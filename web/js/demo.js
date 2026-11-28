@@ -2290,7 +2290,7 @@ ssh_pwauth: true
     },
     // Each upgrade's check and the pairs running now are what
     // homestead_upgrade_check says for these versions. window.__demoUpgradeCheck
-    // shows a newer k3s cluster whose next step leaves KubeVirt's support matrix.
+    // shows a newer k3s cluster whose next step KubeVirt does not test.
     "/api/updates/validated": () => ({ generated: "2026-11-18T00:00:00Z", source: "built-in", stale: false, age_days: 0, signed: false,
       fetched: null, error: "", first_tier: ["ubuntu-26.04-amd64", "ubuntu-26.04-arm64"],
       settings: { platform: "validated", host: "validated", ...(window.__demoValidated || {}) } }),
@@ -2301,13 +2301,13 @@ ssh_pwauth: true
       const matrix = "https://github.com/kubevirt/sig-release/blob/f3d8a41eb14bc3f7ee8b29e8fcf5b940523af7a4/releases/k8s-support-matrix.md";
       const lh = "https://github.com/longhorn/longhorn/tree/v1.12.1/chart", checked = "2026-10-23";
       const eol = v => ({ id: "kubevirt-kubernetes", status: "eol", title: `KubeVirt ${v} on Kubernetes 1.31`, source: matrix, checked,
-        detail: `KubeVirt ${v} supports Kubernetes 1.31, but Kubernetes no longer maintains 1.31 (KubeVirt's support matrix, as of 2026-10-23). None of the Kubernetes versions it supports is still maintained.` });
+        detail: `KubeVirt ${v} is supported on Kubernetes 1.31, but Kubernetes 1.31 no longer gets updates. None of the Kubernetes versions KubeVirt ${v} is supported on still gets updates.` });
       const now = Math.floor(Date.now() / 1000), suc = "Upgraded by Rancher's system-upgrade-controller: servers one at a time, then agents.";
       if (window.__demoUpgradeCheck) return { distribution: "k3s", harvester: false, checked: now, components: [
         { id: "cluster", name: "k3s", installed: "v1.36.4+k3s1", newest: "v1.37.1+k3s1", next: "v1.37.1+k3s1", behind: true, how: "suc", note: suc,
           notes_url: "https://github.com/k3s-io/k3s/releases/tag/v1.37.1+k3s1", nodes: { "node-1": "v1.36.4+k3s1" },
           check: { to: "v1.37.1+k3s1", verdict: "blocked", checked, findings: [{ level: "block", title: "KubeVirt 1.9 is not tested on Kubernetes 1.37", source: matrix,
-            detail: "KubeVirt 1.9 supports Kubernetes 1.34, 1.35 and 1.36 (its support matrix, as of 2026-10-23). It may run, but it is not tested on 1.37. No KubeVirt release in Homestead's table supports 1.37 yet." }] } },
+            detail: "KubeVirt 1.9 is supported on Kubernetes 1.34, 1.35 and 1.36, and this cluster runs Kubernetes 1.37. Virtual machines may still work, but the KubeVirt project does not test KubeVirt 1.9 on 1.37. No KubeVirt release is supported on Kubernetes 1.37 yet, according to KubeVirt's compatibility table, as Homestead last read it on 23 October 2026." }] } },
         { id: "longhorn", name: "Longhorn", installed: "v1.12.0", newest: "v1.13.0", next: "v1.12.1", behind: true, how: "helmchart", steps_left: true, note: "",
           notes_url: "https://github.com/longhorn/longhorn/releases/tag/v1.12.1",
           check: { to: "v1.12.1", verdict: "check", checked, findings: [
@@ -2317,7 +2317,7 @@ ssh_pwauth: true
         { id: "kubevirt", name: "KubeVirt", installed: "v1.9.1", newest: "v1.10.0", next: "", behind: true, how: "helmchart", phase: "Deployed", note: "",
           held: [{ version: "v1.10.0", status: "untested", reason: "" }], versions_note: "1 newer version not yet validated" }],
         pairs: [{ id: "kubevirt-kubernetes", status: "supported", title: "KubeVirt 1.9 on Kubernetes 1.36", source: matrix, checked,
-          detail: "KubeVirt 1.9 supports Kubernetes 1.34, 1.35 and 1.36 (its support matrix, as of 2026-10-23)." }] };
+          detail: "KubeVirt 1.9 is supported on Kubernetes 1.34, 1.35 and 1.36, according to KubeVirt's compatibility table, as Homestead last read it on 23 October 2026." }] };
       if (demoPlatform === "harvester") return { distribution: "harvester", harvester: true, checked: now, pairs: [eol("1.4")], components: [
           { id: "cluster", name: "Harvester", how: "harvester", installed: "" },
           { id: "longhorn", name: "Longhorn", installed: "v1.8.1", newest: "v1.9.1", next: "", behind: true, how: "harvester",

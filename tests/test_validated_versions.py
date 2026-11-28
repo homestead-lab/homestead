@@ -192,7 +192,8 @@ class PlatformOfferTests(Store):
         self.listing(kubevirt=[])
         target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
         self.assertEqual(("v1.9.3", []), (target, held))
-        self.assertIn("has not validated any version", note)
+        self.assertEqual("Not tested by Homestead yet. The Validated only setting cannot hold it back until Homestead has "
+                         "tested a KubeVirt release.", note)
 
     def test_any_version_offers_the_next_step_but_says_when_it_is_bad(self):
         self.listing(kubevirt=[{"version": "v1.9.2", "status": "validated"},

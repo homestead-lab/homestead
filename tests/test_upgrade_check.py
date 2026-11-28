@@ -17,6 +17,30 @@ class PairTests(unittest.TestCase):
         self.assertEqual("KubeVirt 1.9 on Kubernetes 1.37", pair["title"])
         self.assertIn("1.34, 1.35 and 1.36", pair["detail"])
         self.assertIn("sig-release", pair["source"])
+        self.assertEqual("", pair["newer"])
+
+    def test_the_outside_message_says_plainly_what_is_untested_and_what_to_do(self):
+        # Seen as confusing on a real cluster: "Outside its support matrix",
+        # with a dated aside and "No KubeVirt release in Homestead's table".
+        self.assertEqual("KubeVirt 1.9 is supported on Kubernetes 1.34, 1.35 and 1.36, and this cluster runs Kubernetes "
+                         "1.37. Virtual machines may still work, but the KubeVirt project does not test KubeVirt 1.9 on "
+                         "1.37. No KubeVirt release is supported on Kubernetes 1.37 yet, according to KubeVirt's "
+                         "compatibility table, as Homestead last read it on 23 October 2026.",
+                         U.kubevirt_pair("v1.9.1", {(1, 37)})["detail"])
+        newer = U.kubevirt_pair("v1.8.2", {(1, 36)})
+        self.assertEqual("1.9", newer["newer"])
+        self.assertTrue(newer["detail"].endswith("KubeVirt 1.9 is supported on Kubernetes 1.36, so upgrading KubeVirt "
+                                                 "resolves this."), newer["detail"])
+
+    def test_an_already_untested_pair_says_what_to_wait_for_only_when_no_release_helps(self):
+        waits = U.check("cluster", "v1.37.1+k3s1", "v1.37.2+k3s1", {(1, 37)}, {"kubevirt": "v1.9.1"})["findings"][0]
+        self.assertTrue(waits["detail"].endswith(" Upgrade KubeVirt once a release is supported on Kubernetes 1.37."))
+        helps = U.check("kubevirt", "v1.8.1", "v1.8.2", {(1, 36)}, {})["findings"][0]
+        self.assertNotIn("once a release", helps["detail"])
+
+    def test_the_table_date_reads_as_a_date(self):
+        self.assertEqual("23 October 2026", U._day("2026-10-23"))
+        self.assertEqual("soon", U._day("soon"))
 
     def test_a_ticked_pair_is_supported(self):
         self.assertEqual("supported", self.status("v1.9.1", (1, 36)))
@@ -125,7 +149,7 @@ class ReviewFixTests(unittest.TestCase):
         return [f["title"] for f in result["findings"]]
 
     def test_titles_name_only_the_minors_at_fault(self):
-        self.assertEqual(["KubeVirt 1.9 on Kubernetes 1.37 is already outside its support matrix; this upgrade does not change that"],
+        self.assertEqual(["KubeVirt 1.9 is already untested on Kubernetes 1.37, and this upgrade does not change that"],
                          self.titles(U.check("kubevirt", "v1.8.2", "v1.9.1", {(1, 36), (1, 37)}, {})))
         self.assertEqual(["Kubernetes 1.33 is past its end of life"],
                          self.titles(U.check("kubevirt", "v1.8.1", "v1.8.2", {(1, 33), (1, 35)}, {})))
@@ -137,8 +161,8 @@ class ReviewFixTests(unittest.TestCase):
         result = U.check("cluster", "v1.37.1+k3s1", "v1.37.2+k3s1", {(1, 37)}, {"kubevirt": "v1.9.1"})
         self.assertEqual("unchanged", result["verdict"])
         self.assertEqual("already", result["findings"][0]["level"])
-        self.assertIn("already outside", result["findings"][0]["title"])
-        self.assertIn("Upgrade KubeVirt when a release lists Kubernetes 1.37.", result["findings"][0]["detail"])
+        self.assertIn("already untested", result["findings"][0]["title"])
+        self.assertIn("Upgrade KubeVirt once a release is supported on Kubernetes 1.37.", result["findings"][0]["detail"])
 
     def test_a_kubevirt_patch_that_stays_outside_adds_no_problem(self):
         self.assertEqual("unchanged", U.check("kubevirt", "v1.9.0", "v1.9.1", {(1, 37)}, {})["verdict"])
