@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from operator import itemgetter
 from pathlib import Path
 from unittest import mock
 
@@ -267,6 +268,110 @@ class JobTests(StateCase):
         with mock.patch.object(WT, "resolve") as resolve:
             ops.RESOLVERS[WT.KIND]({"id": "j1"})
         resolve.assert_called_once_with({"id": "j1"}, ops.checkpoint)
+
+
+def shared_vol(name, state="attached", node="node-a", **kw):
+    """A ReadWriteMany volume, which Longhorn trims through its share-manager."""
+    return {**vol(name, state, **kw), "spec": {"accessMode": "rwx"},
+            "status": {**vol(name, state, **kw)["status"], "currentNodeID": node}}
+
+
+class SharedJobTests(StateCase):
+    """A shared volume is trimmed on its host, a section at a time, because
+    Longhorn stops a shared volume's trim after one minute (seen weekly on a
+    500 GB share on hard disks: "context deadline exceeded")."""
+    run_job = JobTests.run_job
+
+    def host(self, *answers):
+        """The host runner, answering each run in turn with a script's last line."""
+        runs, replies = [], list(answers)
+
+        def run(node, script, timeout=None):
+            runs.append((node, script))
+            return replies.pop(0) + "\n", ""
+        self.enterContext(mock.patch.object(WT.SHARED_TRIM.HOSTRUN, "run", run))
+        return runs
+
+    def test_a_shared_volume_is_trimmed_on_its_host_over_several_steps(self):
+        runs = self.host(f"AT {4 << 30} {12 << 30} 10", f"AT {8 << 30} {12 << 30} 20", "DONE 30")
+        lh = Cluster([vol("pvc-a", "attached"), shared_vol("pvc-s")])
+        self.assertEqual(("succeeded", 100, "Trimmed 2 volumes, skipped 0"), self.run_job(lh))
+        self.assertEqual(["/volumes/pvc-a?action=trimFilesystem"], [path for _, path, _ in lh.trimmed],
+                         "Longhorn is not asked to trim the shared volume")
+        self.assertEqual(["node-a"] * 3, [node for node, _ in runs])
+        self.assertEqual(["FROM=0;", f"FROM={4 << 30};", f"FROM={8 << 30};"],
+                         [script.split()[1] for _, script in runs], "each step carries on where the last stopped")
+        self.assertEqual(["pvc-a", "pvc-s"], self.state()["last"]["trimmed"])
+        self.assertNotIn("at", self.checkpoints[-1]["ref"])
+
+    def test_progress_says_how_far_the_shared_volume_has_got(self):
+        self.host(f"AT {5 << 30} {10 << 30} 0")
+        lh = self.use(Cluster([shared_vol("pvc-s")]))
+        item = {"id": "j1", "ref": {"phase": "plan", "why": "weekly", "slot": SAT}}
+        WT.resolve(item, lambda i: None)
+        self.assertEqual(("running", "Trimming apps/data-pvc-s on its host, 50% done (1 of 1)"),
+                         itemgetter(0, 2)(WT.resolve(item, lambda i: None)))
+        self.assertEqual(["pvc-s"], item["ref"]["todo"])
+        self.assertEqual([], lh.trimmed)
+
+    def test_a_shared_volume_that_fails_on_its_host_fails_the_run(self):
+        self.host("NOMOUNT")
+        status, _, message = self.run_job(Cluster([shared_vol("pvc-s")]))
+        self.assertEqual("failed", status)
+        self.assertEqual("Trimmed 0 volumes, skipped 0. Failed: apps/data-pvc-s: its share-manager on node-a has no "
+                         "mount of it, so it could not be trimmed", message)
+
+    def test_a_shared_volume_that_detached_mid_run_is_skipped(self):
+        runs = self.host()
+        lh = Cluster([shared_vol("pvc-s", "detached")])
+        ref = {"phase": "trim", "why": "weekly", "slot": SAT, "todo": ["pvc-s"], "done": [], "skipped": [],
+               "pvcs": {"pvc-s": "apps/data-pvc-s"}, "shared": ["pvc-s"], "at": {"offset": 4 << 30}}
+        self.assertEqual(("succeeded", 100, "Trimmed 0 volumes, skipped 1 (1 detached). Skipped: apps/data-pvc-s"),
+                         self.run_job(lh, ref))
+        self.assertEqual([], runs)
+
+    def test_trim_now_on_a_shared_volume_clears_only_its_failure(self):
+        self.host("DONE 30")
+        week = {"slot": SAT, "at": SAT + 60, "why": "weekly", "trimmed": ["pvc-a"], "skipped": [], "unconfirmed": [],
+                "failed": [{"volume": "pvc-s", "pvc": "apps/data-pvc-s", "message": "Longhorn could not trim it: it timed out"},
+                           {"volume": "pvc-b", "pvc": "apps/data-pvc-b", "message": "engine is not running"}]}
+        self.save({"enabled": True, "tried": SAT, "left_out": {"pvc-s": {"pvc": "apps/data-pvc-s"}}, "last": week})
+        lh = Cluster([vol("pvc-a", "attached"), shared_vol("pvc-s", robustness="degraded")])
+        self.assertEqual(("succeeded", 100, "Trimmed apps/data-pvc-s"),
+                         self.run_job(lh, {"phase": "plan", "why": "Trim now", "only": ["pvc-s"]}))
+        self.assertEqual([], lh.trimmed, "only the one volume, and not through Longhorn")
+        last = self.state()["last"]
+        self.assertEqual((SAT, ["pvc-a", "pvc-s"], ["pvc-b"]),
+                         (last["slot"], last["trimmed"], [f["volume"] for f in last["failed"]]))
+        self.assertEqual(SAT, self.state()["tried"])
+
+    def test_trim_now_that_fails_replaces_that_volumes_failure(self):
+        self.host("FAIL 1 fstrim: no space")
+        self.save({"last": {"slot": SAT, "trimmed": [], "skipped": [], "unconfirmed": [],
+                            "failed": [{"volume": "pvc-s", "pvc": "apps/data-pvc-s", "message": "old"}]}})
+        status, _, message = self.run_job(Cluster([shared_vol("pvc-s")]), {"phase": "plan", "why": "Trim now", "only": ["pvc-s"]})
+        self.assertEqual(("failed", "apps/data-pvc-s was not trimmed: fstrim on node-a said: fstrim: no space"), (status, message))
+        self.assertEqual(["fstrim on node-a said: fstrim: no space"], [f["message"] for f in self.state()["last"]["failed"]])
+
+    def test_trim_now_on_a_shared_volume_starts_the_job_for_it(self):
+        lh = self.use(Cluster([shared_vol("pvc-s"), vol("pvc-a", "attached")]))
+        with mock.patch.object(OPS, "start", return_value={"id": "j9"}) as start, \
+                mock.patch.object(WT, "_running", return_value=False), \
+                mock.patch.object(LH_JOBS, "_backend", lh.backend):
+            answer = LH_JOBS.trim_volume("pvc-s")
+        self.assertEqual({"id": "j9"}, answer["operation"])
+        self.assertIn("apps/data-pvc-s is being trimmed on its host", answer["detail"])
+        args, kwargs = start.call_args
+        self.assertEqual((WT.KIND, "Trim apps/data-pvc-s"), args[:2])
+        self.assertEqual({"phase": "plan", "why": "Trim now", "only": ["pvc-s"]}, args[4])
+        self.assertEqual((WT.KIND,), kwargs["unless"])
+        self.assertEqual([], lh.trimmed)
+        self.assertEqual({}, self.state(), "it does not count as the week's run")
+
+    def test_trim_now_waits_for_a_weekly_run(self):
+        with mock.patch.object(WT, "_running", return_value=True), self.assertRaises(ValueError) as caught:
+            WT.start_one("pvc-s", "apps/data-pvc-s")
+        self.assertIn("A weekly trim is running now, and it trims this volume too.", str(caught.exception))
 
 
 def recurring(name, task="filesystem-trim", cron=LH_JOBS.TRIM_CRON, groups=("default", "media"), labels=MANAGED):

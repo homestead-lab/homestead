@@ -18,6 +18,12 @@ reuses as it writes, so a trim of hundreds of gigabytes on a spinning disk
 gains little and can make a copy stop answering. And a volume already short
 of a copy (degraded) or faulted: a trim's I/O on top of a rebuild can push
 over the copy that is still good. Trim now still trims either.
+
+A shared (ReadWriteMany) volume is not trimmed through Longhorn, which stops
+its trim after one minute: Homestead trims it on its host, a section at a
+time, over as many steps as it takes (homestead_shared_trim). Trim now on a
+shared volume starts this job for that one volume ("only"); its result
+replaces only that volume's entries in the last result.
 """
 import os
 import socket
@@ -31,6 +37,7 @@ import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_routes
 import homestead_shared as SHARED
+import homestead_shared_trim as SHARED_TRIM
 
 KIND = "weekly-trim"
 STATE = "weekly-trim.json"
@@ -187,6 +194,16 @@ def start(why="weekly"):
     return operation
 
 
+def start_one(volume, pvc=""):
+    """Trim now for a shared volume: this job, for that one volume. It does
+    not count as the week's run, and it waits for a weekly run to end."""
+    if _running():
+        raise ValueError("A weekly trim is running now, and it trims this volume too. Only one trim job runs at a time.")
+    return OPS.start(KIND, f"Trim {pvc or volume}", {"kind": "Longhorn", "name": pvc or volume},
+                     "/data-protection/settings#housekeeping", {"phase": "plan", "why": "Trim now", "only": [volume]},
+                     "Reading the volume", unless=(KIND,))
+
+
 def _name(ref, volume):
     return (ref.get("pvcs") or {}).get(volume) or volume
 
@@ -215,21 +232,39 @@ def resolve(item, checkpoint):
             volumes, modes = _volumes_and_modes()
         except Exception as error:
             return "failed", 0, f"Longhorn's volumes could not be read: {str(error)[:200]}"
-        chosen = plan(volumes, modes, left_out(last_state()))
+        if ref.get("only"):
+            # Trim now: the one volume, even if it is left out or short of a copy.
+            volumes = [v for v in volumes if v["metadata"]["name"] in ref["only"]]
+            chosen = plan(volumes, modes)
+            chosen["trim"] += [s["volume"] for s in chosen["skipped"] if s["why"] in (DEGRADED, "faulted")]
+            chosen["skipped"] = [s for s in chosen["skipped"] if s["volume"] not in chosen["trim"]]
+        else:
+            chosen = plan(volumes, modes, left_out(last_state()))
         pvcs = {v["metadata"]["name"]: _claim(v) for v in volumes}
         ref.update(phase="trim", todo=chosen["trim"], done=[], skipped=chosen["skipped"],
-                   pvcs={name: pvc for name, pvc in pvcs.items() if pvc})
+                   pvcs={name: pvc for name, pvc in pvcs.items() if pvc},
+                   shared=sorted(v["metadata"]["name"] for v in volumes
+                                 if SHARED_TRIM.shared(v) and v["metadata"]["name"] in chosen["trim"]))
         checkpoint(item)
         return "running", 1, f"Trimming {len(chosen['trim'])} attached volumes, one at a time"
     todo, done = ref.get("todo") or [], ref.setdefault("done", [])
     if todo:
         volume = todo[0]
-        try:
-            LH_JOBS._backend("POST", f"/volumes/{volume}?action=trimFilesystem", {})
-            error = None
-        except Exception as caught:
-            error = caught
-        outcome, why = classify(error)
+        if volume in (ref.get("shared") or ()):
+            outcome, why = _trim_shared(ref, volume)
+            if outcome == "running":
+                checkpoint(item)
+                total = len(done) + len(todo)
+                return "running", max(1, min(99, round(100 * len(done) / total))), \
+                    f"Trimming {_name(ref, volume)} on its host, {SHARED_TRIM.progress(ref['at'])} " \
+                    f"({len(done) + 1} of {total})"
+        else:
+            try:
+                LH_JOBS._backend("POST", f"/volumes/{volume}?action=trimFilesystem", {})
+                error = None
+            except Exception as caught:
+                error = caught
+            outcome, why = classify(error)
         done.append({"volume": volume, "outcome": outcome, "why": why})
         ref["todo"] = todo[1:]
         checkpoint(item)
@@ -239,6 +274,29 @@ def resolve(item, checkpoint):
                 f"Trimmed {_name(ref, volume)} ({len(done)} of {total})" if outcome == "trimmed" else \
                 f"{_name(ref, volume)}: {outcome} ({len(done)} of {total})"
     return _finish(ref)
+
+
+def _trim_shared(ref, volume):
+    """One step of a shared volume's trim on its host: (outcome, why), with
+    "running" while it has more to do. Where it stopped is kept in ref["at"]
+    until the volume is done."""
+    try:
+        found = LH.kget(f"{LH.API}/namespaces/{LH.LHNS}/volumes/{volume}")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return "skipped", "deleted"
+        return "failed", f"Longhorn's volume could not be read: HTTP {error.code}"
+    except Exception as error:
+        return "failed", f"Longhorn's volume could not be read: {str(error)[:200]}"
+    if (found.get("status") or {}).get("state") != "attached":
+        outcome, why = "skipped", "detached"
+    else:
+        outcome, why, at = SHARED_TRIM.step(found, ref.get("at"))
+        if outcome == "running":
+            ref["at"] = at
+            return outcome, why
+    ref.pop("at", None)
+    return outcome, why
 
 
 def _count(n, word):
@@ -255,6 +313,8 @@ def _finish(ref):
                                                           if d["outcome"] == "skipped"],
             "unconfirmed": [{**row(d), "why": d["why"]} for d in done if d["outcome"] == "unconfirmed"],
             "failed": [{**row(d), "message": d["why"]} for d in done if d["outcome"] == "failed"]}
+    if ref.get("only"):
+        return _finish_one(ref, last)
     _update(lambda state: state.update(last=last))
     name = lambda r: r["pvc"] or r["volume"]
     whys = {}
@@ -271,6 +331,31 @@ def _finish(ref):
     if last["skipped"]:
         message += ". Skipped: " + ", ".join(name(s) for s in last["skipped"])
     return ("failed" if last["failed"] else "succeeded"), 100, message
+
+
+def _finish_one(ref, one):
+    """Trim now's result for one volume. The week's last result keeps
+    everything else; this volume's failure or unconfirmed entry is replaced
+    by what this run found, so a trim that works clears its health issue."""
+    names = set(ref.get("only") or ())
+
+    def change(state):
+        last = state.get("last")
+        if not isinstance(last, dict):
+            return
+        for key in ("failed", "unconfirmed"):
+            last[key] = [r for r in last.get(key) or [] if r.get("volume") not in names] + one[key]
+        last["trimmed"] = [v for v in last.get("trimmed") or [] if v not in names] + one["trimmed"]
+
+    _update(change)
+    name = (ref.get("pvcs") or {}).get(next(iter(names), ""), "") or next(iter(names), "the volume")
+    if one["failed"]:
+        return "failed", 100, f"{name} was not trimmed: {one['failed'][0]['message']}"
+    if one["unconfirmed"]:
+        return "succeeded", 100, f"{name}: the trim is not confirmed ({one['unconfirmed'][0]['why']})"
+    if one["skipped"]:
+        return "succeeded", 100, f"{name} was not trimmed: it is {one['skipped'][0]['why']}"
+    return "succeeded", 100, f"Trimmed {name}"
 
 
 def _as_homestead_left_it(job, state):

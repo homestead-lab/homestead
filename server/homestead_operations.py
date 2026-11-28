@@ -1392,7 +1392,8 @@ def _tidy_job_locks(now):
 # only if nobody changed the job meanwhile. Every other kind is resolved under
 # the store's lock, as before; more kinds move here once their requests that
 # change a running job are checked.
-# The weekly trim (homestead_weekly_trim) waits up to 60 s on Longhorn per step.
+# The weekly trim (homestead_weekly_trim) waits up to 60 s on Longhorn per step,
+# or up to 260 s for a section of a shared volume's trim on its host.
 # A host console job (homestead_host_console) runs a script on its host for up
 # to 240 s. It has no canceller or resume: a cancel only stops tracking it, once
 # its step has ended. A step whose result is dropped runs the script again,
