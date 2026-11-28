@@ -378,6 +378,44 @@ class RealPageTests(unittest.TestCase):
         self.assertEqual(len(page.splitlines()) - 1, len(plain.splitlines()))
 
 
+class ShippedPageServed(Served):
+    """The shipped index.html names its files by one placeholder (?v=page); the server
+    always serves it under the running build's name, so no browser it serves sees it."""
+
+    def setUp(self):
+        super().setUp()
+        self.page = (ROOT / "web" / "index.html").read_bytes()
+        Path(server.WEBROOT, "index.html").write_bytes(self.page)
+        STATIC.forget()
+
+    def served(self, version, source_checkout, path="/"):
+        with mock.patch.object(server, "HOMESTEAD_VERSION", version), \
+                mock.patch.object(STATIC, "SOURCE_CHECKOUT", source_checkout):
+            STATIC.forget()
+            status, headers, body = self.get(path)
+        self.assertEqual(200, status)
+        return headers["x-homestead-version"], body
+
+    def test_every_build_serves_the_page_under_its_own_name_never_the_placeholder(self):
+        builds = {"release image": ("9.9.9", False), "CI image": ("ci", False),
+                  "variable set empty": ("", True), "source checkout": ("9.9.9", True)}
+        for label, (version, source_checkout) in builds.items():
+            with self.subTest(label):
+                header, body = self.served(version, source_checkout)
+                name = re.search(rb"/js/core\.js\?v=([^\"]+)", body).group(1)
+                self.assertTrue(name)
+                self.assertNotEqual(b"page", name)
+                if label != "source checkout":
+                    self.assertEqual(header.encode(), name)
+                self.assertEqual({name}, set(re.findall(rb"\?v=([^\"]+)", body)))
+                expected = STATIC._without_demo(self.page).replace(b"?v=page", b"?v=" + name)
+                self.assertEqual(expected, body)
+
+    def test_a_demo_visit_gets_the_same_page_with_its_demo_script(self):
+        _, body = self.served("9.9.9", False, "/?demo=1")
+        self.assertEqual(self.page.replace(b"?v=page", b"?v=9.9.9"), body)
+
+
 class RealVendorTests(unittest.TestCase):
     """The shipped noVNC and Monaco: every file their entry points import by a relative
     path exists, so the versioned prefix reaches all of it."""

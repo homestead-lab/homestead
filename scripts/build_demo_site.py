@@ -14,6 +14,8 @@ import re
 import shutil
 from pathlib import Path
 
+from bump_version import current
+
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 
@@ -29,6 +31,9 @@ def build(base, out):
     shutil.copytree(WEB, out, ignore=shutil.ignore_patterns("sw.js", "manifest.webmanifest"))
 
     page = (out / "index.html").read_text(encoding="utf-8")
+    # The page names its files ?v=page and the server puts the running build's name there;
+    # Pages serves the copy as it is, so the build puts the release there instead.
+    page = page.replace("?v=page", "?v=" + current())
     page = re.sub(r'<link rel="manifest"[^>]*>\n?', "", page)
     # src="/js/app.js" -> src="js/app.js", href="/nodes" -> href="nodes", href="/" -> href="".
     page = re.sub(r'\b(src|href)="/(?!/)', r'\1="', page)
