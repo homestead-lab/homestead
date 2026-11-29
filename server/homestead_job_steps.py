@@ -32,7 +32,8 @@ import time
 
 WORKERS = 3
 # Longer than any bounded step: a host run is up to 60 s to start its helper
-# and 120 s to run; a trim waits up to 60 s on Longhorn.
+# and 120 s to run; a trim waits up to 60 s on Longhorn, or 260 s on a host
+# for a shared volume's sections (homestead_shared_trim).
 OVERDUE_SECONDS = 300
 
 _cond = threading.Condition()
