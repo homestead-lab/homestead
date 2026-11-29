@@ -231,10 +231,10 @@ class JoinRaceTests(unittest.TestCase):
         self.assertIn("unlink it there", said)
         self.assertEqual({}, self.a.fleet._read()[0], "a list was saved after it was removed")
 
-    def test_a_key_change_that_never_stored_its_key_still_links_with_the_key_the_members_hold(self):
+    def test_a_key_change_that_never_stored_its_key_refuses_to_link(self):
         # A remove saved its list (naming a new key) and then failed to store
         # that key: the list and the Secret disagree for good, and the members
-        # still hold the stored key.
+        # still hold the stored key. It must not be given to a new member.
         self.a.fleet.join(self.c.url, "admin", "secret")
         held = self.a.fleet._load(fresh=True)[1]
 
@@ -246,13 +246,15 @@ class JoinRaceTests(unittest.TestCase):
         state, key = self.a.fleet._load(fresh=True)
         self.assertEqual(held, key)
         self.assertNotEqual(self.a.fleet._key_id(key), state[self.a.fleet.KEY_ID])
-        with mock.patch.object(self.a.fleet, "KEY_SETTLE", 0.3):
-            result = self.a.fleet.join(self.b.url, "admin", "secret")
-        self.assertTrue(result["ok"])
-        self.assertEqual({"loft", "shed"}, self.stored_handles())
-        self.assertEqual(held, self.b.fleet._load(fresh=True)[1])
-        headers = self.b.fleet.sign("GET", "/api/fleet/hello")
-        self.assertEqual("fleet:shed", self.a.fleet.verify(headers, "GET", "/api/fleet/hello")["user"])
+        # Join reads the candidate's fleet before checking the source key.
+        # Initialize it here so that read does not look like a key transfer.
+        self.b.fleet._ensure()
+        before = self.b.fleet._load(fresh=True)
+        with mock.patch.object(self.a.fleet, "KEY_SETTLE", 0.3), \
+                self.assertRaisesRegex(ValueError, "key change is not finished"):
+            self.a.fleet.join(self.b.url, "admin", "secret")
+        self.assertEqual({"loft"}, self.stored_handles())
+        self.assertEqual(before, self.b.fleet._load(fresh=True), "the old key was not sent to the new member")
 
     def test_a_key_change_whose_key_is_stored_while_the_link_starts_links_with_the_new_key(self):
         # The other copy saved its list (naming its new key) just before this
