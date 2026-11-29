@@ -127,8 +127,8 @@ const HealthInsights = (() => {
     if (id.startsWith("condition:")) return "health:"+id.slice(10);
     return "";
   }
-  // The version pairs running now (homestead_upgrade_check): one outside its
-  // support matrix, or on a Kubernetes past its end of life, is worth a review.
+  // The version pairs running now (homestead_upgrade_check): one that KubeVirt
+  // does not test, or on a Kubernetes past its end of life, is worth a review.
   // Supported and not-checked pairs show on Platform versions only.
   function pairRows(components) {
     const severity={outside:"medium",eol:"low"};

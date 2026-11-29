@@ -35,6 +35,16 @@ def _listing(minors):
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _day(iso):
+    """A table date as people write it: 2026-10-23 is 23 October 2026."""
+    import datetime
+    try:
+        day = datetime.date.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return str(iso)
+    return f"{day.day} {day:%B %Y}"
+
+
 # ------------------------------------------------------------------ KubeVirt
 def kubevirt_pair(kubevirt, kube_minors):
     """Where KubeVirt `kubevirt` on the Kubernetes minors `kube_minors` (every
@@ -46,42 +56,48 @@ def kubevirt_pair(kubevirt, kube_minors):
     kube = sorted(kube_minors)
     title = f"KubeVirt {_text(here) if here else kubevirt or '?'} on Kubernetes {_listing(kube) if kube else '?'}"
 
-    def pair(status, detail, fault=()):
+    def pair(status, detail, fault=(), newer=""):
         return {"id": "kubevirt-kubernetes", "status": status, "title": title, "detail": detail,
-                "fault": [_text(m) for m in fault], "source": source, "checked": KNOWN.CHECKED}
+                "fault": [_text(m) for m in fault], "newer": newer, "source": source, "checked": KNOWN.CHECKED}
 
     if not here or not kube:
-        return pair("unchecked", "Homestead could not read both versions, so this pair is not checked.")
+        return pair("unchecked", "Homestead could not read both versions, so it has not checked whether they work together.")
+    name = f"KubeVirt {_text(here)}"
+    read = f"KubeVirt's compatibility table, as Homestead last read it on {_day(KNOWN.CHECKED)}"
     row = table["rows"].get(_text(here))
     if not row:
-        return pair("unchecked", f"Homestead's table (checked {KNOWN.CHECKED}) does not list KubeVirt {_text(here)}, "
-                                 "so this pair is not checked.")
+        return pair("unchecked", f"{name} is not in {read}, so Homestead has not checked it against Kubernetes "
+                                 f"{_listing(kube)}.")
     supported = {_key(v) for v in row["supported"]}
     eol = {_key(v) for v in row["eol"]}
     low, high = (_key(v) for v in table["columns"])
     # Support is a run of consecutive minors: a row whose oldest column is
     # neither supported nor EOL supports nothing older than that column.
     below_known = low not in supported and low not in eol
-    says = (f"KubeVirt {_text(here)} supports Kubernetes {_listing(supported)}" if supported
-            else f"KubeVirt {_text(here)} supports no Kubernetes version that is still maintained")
-    says += f" (its support matrix, as of {KNOWN.CHECKED})."
+    tested = (f"{name} is supported on Kubernetes {_listing(supported)}" if supported
+              else f"{name} is not supported on any Kubernetes version that still gets updates")
     outside = [m for m in kube if m > high or (m < low and below_known)
                or (low <= m and m not in supported and m not in eol)]
     if outside:
         newer = sorted(_key(k) for k, r in table["rows"].items()
                        if all(_text(m) in r["supported"] for m in outside))
-        hint = (f" KubeVirt {_text(newer[0])} supports {_listing(outside)}." if newer
-                else f" No KubeVirt release in Homestead's table supports {_listing(outside)} yet.")
-        return pair("outside", f"{says} It may run, but it is not tested on {_listing(outside)}.{hint}", outside)
+        hint = (f" KubeVirt {_text(newer[0])} is supported on Kubernetes {_listing(outside)}, so upgrading KubeVirt "
+                "resolves this." if newer
+                else f" No KubeVirt release is supported on Kubernetes {_listing(outside)} yet, according to {read}.")
+        return pair("outside", f"{tested}, and this cluster runs Kubernetes {_listing(kube)}. Virtual machines may "
+                               f"still work, but the KubeVirt project does not test {name} on {_listing(outside)}.{hint}",
+                    outside, _text(newer[0]) if newer else "")
     if any(m < low for m in kube):
-        return pair("unchecked", f"KubeVirt's matrix starts at Kubernetes {_text(low)}, so this pair is not checked.")
+        return pair("unchecked", f"{read}, starts at Kubernetes {_text(low)}, so Homestead has not checked "
+                                 f"Kubernetes {_listing(kube)}.")
     ended = [m for m in kube if m in eol]
     if ended:
-        now = (f" Of what it supports, Kubernetes still maintains {_listing(supported)}." if supported
-               else " None of the Kubernetes versions it supports is still maintained.")
-        return pair("eol", f"KubeVirt {_text(here)} supports Kubernetes {_listing(ended)}, but Kubernetes no longer "
-                           f"maintains {_listing(ended)} (KubeVirt's support matrix, as of {KNOWN.CHECKED}).{now}", ended)
-    return pair("supported", f"{says}")
+        now = (f" {name} is also supported on Kubernetes {_listing(supported)}, which still "
+               f"{'gets' if len(supported) == 1 else 'get'} updates." if supported
+               else f" None of the Kubernetes versions {name} is supported on still gets updates.")
+        return pair("eol", f"{name} is supported on Kubernetes {_listing(ended)}, but Kubernetes {_listing(ended)} no "
+                           f"longer {'gets' if len(ended) == 1 else 'get'} updates.{now}", ended)
+    return pair("supported", f"{tested}, according to {read}.")
 
 
 def _kubevirt_findings(kubevirt, kube_minors, add, before):
@@ -95,8 +111,8 @@ def _kubevirt_findings(kubevirt, kube_minors, add, before):
     if pair["status"] == "outside":
         if before["status"] == "outside" and set(pair["fault"]) <= set(before["fault"]):
             # A newer KubeVirt in the table is already named in the detail; otherwise the way out is to wait for one.
-            way_out = f" Upgrade KubeVirt when a release lists Kubernetes {fault}." if "No KubeVirt release" in pair["detail"] else ""
-            add("already", f"{name} on Kubernetes {fault} is already outside its support matrix; this upgrade does not change that",
+            way_out = "" if pair["newer"] else f" Upgrade KubeVirt once a release is supported on Kubernetes {fault}."
+            add("already", f"{name} is already untested on Kubernetes {fault}, and this upgrade does not change that",
                 pair["detail"] + way_out, pair["source"])
         else:
             add("block", f"{name} is not tested on Kubernetes {fault}", pair["detail"], pair["source"])

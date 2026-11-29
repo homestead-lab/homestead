@@ -482,7 +482,7 @@ const CHECK_VERDICT = { blocked: ["Check first", "bad"], check: ["Worth checking
   clear: ["No known breaks", "ok"], unchanged: ["No new problems", "ok"], unchecked: ["Not checked", "neutral"] };
 const CHECK_LEVEL = { block: ["Blocks", "bad"], warn: ["Read first", "warn"], already: ["Already true", "neutral"], info: ["Checked", "ok"], unknown: ["Not checked", "neutral"] };
 const PAIR_STATUS = { supported: ["Supported", "ok"], eol: ["Kubernetes past end of life", "warn"],
-  outside: ["Outside its support matrix", "warn"], unchecked: ["Not checked", "neutral"] };
+  outside: ["Not tested together", "warn"], unchecked: ["Not checked", "neutral"] };
 
 const checkSource = url => url ? `<a class="btn sm" href="${safeHref(url)}" target="_blank" rel="noopener noreferrer">${icon("ext")}Source</a>` : "";
 
@@ -521,7 +521,7 @@ function componentCheckSection(r) {
 
 function componentPairsLine(pairs) {
   if (!pairs?.length) return "";
-  return `<div class="component-pairs"><span class="cluster-kicker">VERSION PAIRS</span>${pairs.map(p => {
+  return `<div class="component-pairs"><span class="cluster-kicker">COMPATIBILITY</span>${pairs.map(p => {
     const [label, tone] = PAIR_STATUS[p.status] || PAIR_STATUS.unchecked;
     return `<div class="component-check">${UI.chip(label, tone, { size: "slim" })}<span class="xs"><b>${esc(p.title)}</b>
       <span class="dim">${esc(p.detail)}</span></span>${checkSource(p.source)}</div>`; }).join("")}</div>`;

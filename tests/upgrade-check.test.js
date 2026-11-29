@@ -32,7 +32,7 @@ test("an upgradable row says the verdict and its top finding when it asks for at
 });
 
 test("a problem already true and left as it is reads as no new problems, with its own level", () => {
-  const f = finding("already", "KubeVirt 1.9 on Kubernetes 1.37 is already outside its support matrix; this upgrade does not change that");
+  const f = finding("already", "KubeVirt 1.9 is already untested on Kubernetes 1.37, and this upgrade does not change that");
   const unchanged = { ...check("unchanged", [f]), to: "v1.37.2+k3s1" };
   const html = page()("componentCheckSection")(unchanged);
   assert.match(html, /ui-chip ok[^"]*">No new problems</);
@@ -78,7 +78,8 @@ test("the card shows the pair running now", () => {
   const html = page()("componentsCard")({ components: [row({})], pairs: [
     { id: "kubevirt-kubernetes", status: "outside", title: "KubeVirt 1.9 on Kubernetes 1.37", detail: "d", source: "https://example.com/m" }] });
   assert.match(html, /KubeVirt 1\.9 on Kubernetes 1\.37/);
-  assert.match(html, /ui-chip warn[^"]*">Outside its support matrix</);
+  assert.match(html, /ui-chip warn[^"]*">Not tested together</);
+  assert.match(html, />COMPATIBILITY</);
 });
 
 test("the Updates insight lists a pair outside the matrix, or past Kubernetes' end of life, and nothing else", () => {

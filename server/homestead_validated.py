@@ -53,6 +53,7 @@ MAX_BYTES = 1 << 20
 DEADLINE = 60
 STATUSES = ("validated", "bad", "untested")
 PLATFORM_PARTS = ("k3s", "rke2", "longhorn", "kubevirt", "cdi")
+PART_NAMES = {"k3s": "k3s", "rke2": "RKE2", "longhorn": "Longhorn", "kubevirt": "KubeVirt", "cdi": "CDI"}
 HOST_KEY = re.compile(r"[a-z]+-[0-9][0-9.]*-(amd64|arm64)")
 DATA_DIR = None     # None: homestead_shared's
 fetch = None        # a test's fake for FETCH.get_text
@@ -340,7 +341,10 @@ def platform_offer(part, installed, available, next_step, parse):
     held = [{"version": v, "status": "bad", "reason": e.get("reason", "")} for v, e in looked.items() if e["status"] == "bad"]
     note = ""
     if mode == "validated":
-        note = "Homestead has not validated any version of this yet, so newer versions are offered as before"
+        # Settings > Updates asks for validated versions only, but the list
+        # has none of this part's yet, so nothing can be held back for it.
+        note = (f"Not tested by Homestead yet. The Validated only setting cannot hold it back until Homestead has "
+                f"tested a {PART_NAMES.get(part, part)} release.")
     if target and looked.get(target, {}).get("status") == "bad":
         note = f"{target} is known to break something: {looked[target].get('reason') or 'see the validated-versions list'}"
     return target, held, note
