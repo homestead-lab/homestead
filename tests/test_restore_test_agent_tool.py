@@ -91,10 +91,11 @@ class RestoreTestToolTests(unittest.TestCase):
         RT.bind(K.kget, K.ksend, NAMES, LHB.backups, lambda cfg: {}, lambda item: ("running", 0, ""),
                 lambda: [], lambda: {}, lambda target: {"ok": False}, lambda: "lab",
                 lambda: workloads, lambda: {}, lambda settings: None, lambda value, what: value)
-        self.operations, self.started = [], []
+        self.operations, self.started, self.started_refs = [], [], []
 
         def start(kind, title, resource, href, item, message, unless=()):
             self.started.append((kind, resource["namespace"], resource["name"]))
+            self.started_refs.append(item)
             return {"id": "op1", "kind": kind}
         for name, fake in (("snapshot", lambda: list(self.operations)), ("start", start)):
             patch = mock.patch.object(RT.OPS, name, fake)
@@ -138,6 +139,9 @@ class RestoreTestToolTests(unittest.TestCase):
         row = REQUESTS.get(answer["structuredContent"]["request"])
         self.assertEqual(("admin", "pending"), (row["role"], row["status"]))
         self.assertEqual("Run a restore test of lab/paperless", row["summary"]["action"])
+        current = K.kget("/apis/apps/v1/namespaces/lab/deployments/paperless")["metadata"]
+        self.assertEqual({k: current[k] for k in ("namespace", "name", "uid", "resourceVersion")},
+                         row["summary"]["deployment"])
         self.assertEqual(["paperless-data", "paperless-media"], row["summary"]["restores"])
         self.assertEqual(40.0, row["summary"]["new_volumes_gb"], "two 20 GB volumes are made")
         self.assertNotIn("privileged", row["summary"])
@@ -158,6 +162,11 @@ class RestoreTestToolTests(unittest.TestCase):
         self.assertEqual([(RT.KIND, "lab", "paperless")], self.started)
         self.assertEqual("op1", done["result"]["operation"]["id"])
         self.assertEqual("ada", AUDIT.recent()[0]["approved_by"])
+        approved = self.started_refs[0]["approved_plan"]
+        current = K.kget("/apis/apps/v1/namespaces/lab/deployments/paperless")["metadata"]
+        self.assertEqual({k: current[k] for k in ("namespace", "name", "uid", "resourceVersion")},
+                         approved["deployment"])
+        self.assertEqual(["paperless-data", "paperless-media"], [r["claim"] for r in approved["rows"]])
 
     def test_a_backup_made_between_asking_and_approving_still_approves(self):
         rid = self.request()
@@ -175,10 +184,19 @@ class RestoreTestToolTests(unittest.TestCase):
                 for obj in volume("paperless-extra"):
                     self.kube.add(obj)
                 self.kube.add(deployment("paperless", claims))
-                self.later()
                 done = REQUESTS.approve(rid, "ada", "admin")
                 self.assertEqual("failed", done["status"])
                 self.assertIn("changed since", done["detail"])
+        self.assertEqual([], self.started)
+
+    def test_a_changed_pod_template_with_the_same_claims_fails_the_approval(self):
+        rid = self.request()
+        changed = deployment("paperless", ["paperless-data", "paperless-media"])
+        changed["spec"]["template"]["spec"]["containers"][0]["image"] = "example/changed:1"
+        self.kube.add(changed)
+        done = REQUESTS.approve(rid, "ada", "admin")
+        self.assertEqual("failed", done["status"])
+        self.assertIn("changed since", done["detail"])
         self.assertEqual([], self.started)
 
     def test_a_key_an_admin_set_to_act_without_approval_starts_it_at_once_as_that_admin(self):
