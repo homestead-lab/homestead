@@ -6,6 +6,7 @@ every moved module has whether or not it declares ROUTES: each helper in
 ROUTE_NEEDS is looked up in server.py when it is called, or, once moved
 (server.MOVED), in the module it moved to, so a test that patches it there
 reaches it here too; each name in VALUES is server.py's own value."""
+import queue
 import re
 import threading
 import time
@@ -53,8 +54,12 @@ def _dns_name(value, label="name"):
 _ICON_HEALED = {}
 _ICON_TRIED = {}
 ICON_RETRY_SECONDS = 15 * 60
-ICON_TRIED_MAX = 1024             # the oldest attempt is forgotten past this
+ICON_TRIED_MAX = 1024
+ICON_HEAL_WORKERS = 4
+ICON_HEAL_QUEUE = 64
 _ICON_TRIED_LOCK = threading.Lock()
+_ICON_HEAL_JOBS = queue.Queue(ICON_HEAL_QUEUE)
+_ICON_HEALERS = []
 
 
 def _heal_icon(reference, annotations):
@@ -84,18 +89,57 @@ def _heal_icon(reference, annotations):
         ICONS.uncacheable(reference, failed=not ICONS.is_reference(found))
 
 
+def _icon_healer(jobs):
+    """Run the bounded stream of logo repairs without letting one failure stop it."""
+    while True:
+        reference, annotations = jobs.get()
+        try:
+            _heal_icon(reference, annotations)
+        except Exception:
+            pass
+        finally:
+            jobs.task_done()
+
+
+def _ensure_icon_healers():
+    """Start the fixed set of logo-repair workers once; a list read never waits for them."""
+    while len(_ICON_HEALERS) < ICON_HEAL_WORKERS:
+        worker = threading.Thread(target=_icon_healer, args=(_ICON_HEAL_JOBS,),
+                                  daemon=True, name="icon-heal")
+        try:
+            worker.start()
+        except RuntimeError:
+            return bool(_ICON_HEALERS)
+        _ICON_HEALERS.append(worker)
+    return True
+
+
 def _heal_soon(reference, annotations):
     """Copy the logo into this Homestead's cache in the background, at most
-    every ICON_RETRY_SECONDS for one reference."""
+    every ICON_RETRY_SECONDS for one reference, when the bounded workers have room."""
     with _ICON_TRIED_LOCK:
         now = time.time()
         if now - _ICON_TRIED.get(reference, 0) <= ICON_RETRY_SECONDS:
             return
         if reference not in _ICON_TRIED and len(_ICON_TRIED) >= ICON_TRIED_MAX:
-            _ICON_TRIED.pop(min(_ICON_TRIED, key=_ICON_TRIED.get))
+            # Keep every recent attempt remembered: evicting one here lets a
+            # stable oversized list start every repair again on its next read.
+            expired = [key for key, attempted in _ICON_TRIED.items()
+                       if now - attempted > ICON_RETRY_SECONDS]
+            for key in expired:
+                _ICON_TRIED.pop(key, None)
+            if len(_ICON_TRIED) >= ICON_TRIED_MAX:
+                return
+        if not _ensure_icon_healers():
+            return
+        # Do not copy attacker-controlled annotations for work the queue will reject.
+        if _ICON_HEAL_JOBS.full():
+            return
+        try:
+            _ICON_HEAL_JOBS.put_nowait((reference, dict(annotations or {})))
+        except queue.Full:
+            return
         _ICON_TRIED[reference] = now
-    threading.Thread(target=_heal_icon, args=(reference, dict(annotations or {})),
-                     daemon=True, name="icon-heal").start()
 
 
 def display_icon(annotations):

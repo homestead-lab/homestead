@@ -7,6 +7,7 @@ content-addressed /api/icons/<sha256>.<ext> reference, which the browser
 fetches once and keeps; what it shows does not change."""
 import hashlib
 import json
+import queue
 import sys
 import tempfile
 import threading
@@ -193,16 +194,22 @@ class ListReadTests(Served):
                 self.assertNotIn(b"old.png", body)
 
     def test_an_old_logo_address_is_copied_at_most_once_in_a_while_not_on_every_read(self):
-        started = []
+        jobs, workers, started = queue.Queue(), [], []
         annotations = {NAMES.key("icon"): self.OLD}
-        with mock.patch.object(server.NAMES_HELPERS.threading, "Thread",
-                               lambda **kw: type("T", (), {"start": lambda self: started.append(kw)})()):
+
+        def held_thread(**kw):
+            started.append(kw)
+            return type("T", (), {"start": lambda self: None})()
+        with mock.patch.object(server.NAMES_HELPERS, "_ICON_HEAL_JOBS", jobs), \
+                mock.patch.object(server.NAMES_HELPERS, "_ICON_HEALERS", workers), \
+                mock.patch.object(server.NAMES_HELPERS.threading, "Thread", held_thread):
             for _ in range(4):
                 self.assertEqual("", server.NAMES_HELPERS.display_icon(annotations))
-            self.assertEqual(1, len(started), "four reads, one copy")
+            self.assertEqual(1, jobs.qsize(), "four reads, one copy")
             server.NAMES_HELPERS._ICON_TRIED[self.OLD] -= server.NAMES_HELPERS.ICON_RETRY_SECONDS + 1
             server.NAMES_HELPERS.display_icon(annotations)
-        self.assertEqual(2, len(started), "tried again after ICON_RETRY_SECONDS")
+        self.assertEqual(2, jobs.qsize(), "tried again after ICON_RETRY_SECONDS")
+        self.assertEqual(server.NAMES_HELPERS.ICON_HEAL_WORKERS, len(started), "one fixed worker set")
 
     def copy_old_address(self, picture):
         """The background copy of OLD, as it runs: the reference it was kept as."""
@@ -260,29 +267,77 @@ class ListReadTests(Served):
         self.assertIn(reference, used)
 
     def test_two_reads_at_once_start_one_copy(self):
-        started, gate = [], threading.Barrier(8)
+        jobs, workers, started, gate = queue.Queue(), [], [], threading.Barrier(8)
         annotations = {NAMES.key("icon"): self.OLD}
 
         def read():
             gate.wait()
             server.NAMES_HELPERS._heal_soon(self.OLD, annotations)
+
+        def held_thread(**kw):
+            started.append(kw)
+            return type("T", (), {"start": lambda self: None})()
         readers = [threading.Thread(target=read) for _ in range(8)]
-        with mock.patch.object(server.NAMES_HELPERS.threading, "Thread",
-                               lambda **kw: type("T", (), {"start": lambda self: started.append(kw)})()):
+        with mock.patch.object(server.NAMES_HELPERS, "_ICON_HEAL_JOBS", jobs), \
+                mock.patch.object(server.NAMES_HELPERS, "_ICON_HEALERS", workers), \
+                mock.patch.object(server.NAMES_HELPERS.threading, "Thread", held_thread):
             for reader in readers:
                 reader.start()
             for reader in readers:
                 reader.join()
-        self.assertEqual(1, len(started))
+        self.assertEqual(1, jobs.qsize())
+        self.assertEqual(server.NAMES_HELPERS.ICON_HEAL_WORKERS, len(started))
 
-    def test_the_copy_attempts_kept_are_bounded(self):
+    def test_a_full_retry_record_defers_new_references_until_entries_expire(self):
+        jobs, workers = queue.Queue(10), []
+        held_thread = lambda **kw: type("T", (), {"start": lambda self: None})()
         with mock.patch.object(server.NAMES_HELPERS, "ICON_TRIED_MAX", 4), \
-                mock.patch.object(server.NAMES_HELPERS.threading, "Thread",
-                                  lambda **kw: type("T", (), {"start": lambda self: None})()):
+                mock.patch.object(server.NAMES_HELPERS, "_ICON_HEAL_JOBS", jobs), \
+                mock.patch.object(server.NAMES_HELPERS, "_ICON_HEALERS", workers), \
+                mock.patch.object(server.NAMES_HELPERS.threading, "Thread", held_thread):
             for i in range(10):
                 with mock.patch.object(server.NAMES_HELPERS.time, "time", return_value=5000 + i):
                     server.NAMES_HELPERS._heal_soon(f"https://example.com/{i}.png", {})
-        self.assertEqual([f"https://example.com/{i}.png" for i in (6, 7, 8, 9)], sorted(server.NAMES_HELPERS._ICON_TRIED))
+            for i in range(10):
+                with mock.patch.object(server.NAMES_HELPERS.time, "time", return_value=5010):
+                    server.NAMES_HELPERS._heal_soon(f"https://example.com/{i}.png", {})
+            self.assertEqual(4, jobs.qsize(), "the next traversal queues no more repairs")
+            self.assertEqual([f"https://example.com/{i}.png" for i in range(4)],
+                             sorted(server.NAMES_HELPERS._ICON_TRIED))
+            with mock.patch.object(server.NAMES_HELPERS.time, "time", return_value=6000):
+                server.NAMES_HELPERS._heal_soon("https://example.com/later.png", {})
+        self.assertEqual(["https://example.com/later.png"], sorted(server.NAMES_HELPERS._ICON_TRIED))
+
+    def test_icon_repairs_use_fixed_workers_and_a_bounded_queue(self):
+        jobs, workers, started = queue.Queue(2), [], []
+
+        def held_thread(**kw):
+            started.append(kw)
+            return type("T", (), {"start": lambda self: None})()
+        with mock.patch.object(server.NAMES_HELPERS, "_ICON_HEAL_JOBS", jobs), \
+                mock.patch.object(server.NAMES_HELPERS, "_ICON_HEALERS", workers), \
+                mock.patch.object(server.NAMES_HELPERS.threading, "Thread", held_thread):
+            for _ in range(2):
+                for i in range(10):
+                    server.NAMES_HELPERS._heal_soon(f"https://example.com/burst-{i}.png", {})
+        self.assertEqual(2, jobs.qsize(), "only the bounded queue accepts the burst")
+        self.assertEqual(2, len(server.NAMES_HELPERS._ICON_TRIED), "only accepted work starts its retry window")
+        self.assertEqual(server.NAMES_HELPERS.ICON_HEAL_WORKERS, len(started), "references share fixed workers")
+
+    def test_a_worker_start_failure_does_not_fail_the_list_read(self):
+        jobs, workers = queue.Queue(), []
+
+        def unavailable_thread(**kw):
+            class Unavailable:
+                def start(self):
+                    raise RuntimeError("no threads")
+            return Unavailable()
+        with mock.patch.object(server.NAMES_HELPERS, "_ICON_HEAL_JOBS", jobs), \
+                mock.patch.object(server.NAMES_HELPERS, "_ICON_HEALERS", workers), \
+                mock.patch.object(server.NAMES_HELPERS.threading, "Thread", unavailable_thread):
+            self.assertEqual("", server.NAMES_HELPERS.display_icon({NAMES.key("icon"): self.OLD}))
+        self.assertTrue(jobs.empty())
+        self.assertNotIn(self.OLD, server.NAMES_HELPERS._ICON_TRIED)
 
     def test_only_an_exact_logo_path_is_taken_as_a_cached_logo(self):
         good = self.logo(png("exact", 300))
