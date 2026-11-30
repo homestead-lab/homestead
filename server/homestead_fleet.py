@@ -960,18 +960,20 @@ KEY_SETTLE = 3
 
 
 def _agreed_key():
-    """The list and key as stored, once the list names the key stored. When
-    they still differ after KEY_SETTLE, that key change never stored its key
-    (the Secret write failed, or the copy stopped between the two writes), and
-    the stored key is used, as before. After a remove or leave here the members
-    still hold it: they are sent a new key only once it is stored. After a key
-    taken from another member (adopt), they already hold the new one, and the
-    link is made with the stored key, as before."""
+    """The list and key as stored, once the list names the key stored.
+
+    A key write normally follows its list write immediately, so wait briefly
+    for it. If they still differ, do not give the stored key to a new member:
+    an unlinked member may still hold it, and the writer may yet store the key
+    the list names. A later link can proceed once the key change is finished.
+    """
     end = time.monotonic() + KEY_SETTLE
     state, key = _ensure()
     while state.get(KEY_ID) not in (None, _key_id(key)) and time.monotonic() < end:
         time.sleep(0.1)
         state, key = _ensure()
+    if state.get(KEY_ID) not in (None, _key_id(key)):
+        raise ValueError("The linked clusters' key change is not finished. Wait for it to finish, then try again.")
     return state, key
 
 
@@ -1027,7 +1029,7 @@ def join(url, username, password, own_url="", plain_ok=False):
     if int(there.get("protocol") or 0) != PROTOCOL:
         raise ValueError("That Homestead links clusters differently. Update both to the same release first.")
     state, key = _agreed_key()
-    me, sent_mark = state["self"], state.get(KEY_ID)
+    me = state["self"]
     rows = [dict(m, url=own) if m["id"] == me else m for m in state["members"]]
     revision = int(state.get("revision") or 0) + 1
     # Asked without the lock (#1546): every Fleet read and change takes it,
@@ -1051,7 +1053,7 @@ def join(url, username, password, own_url="", plain_ok=False):
         # The list names its key (KEY_ID) before the key itself is stored: a
         # list saved meanwhile with a new key shows here before its key does.
         if (not stored_key or not hmac.compare_digest(stored_key, key)
-                or state.get(KEY_ID) not in (None, sent_mark)):
+                or state.get(KEY_ID) not in (None, _key_id(key))):
             raise _Stale("the linked clusters' key changed")
         if not {m["id"] for m in rows} <= {m.get("id") for m in state.get("members", [])}:
             raise _Stale("a linked cluster was unlinked")
