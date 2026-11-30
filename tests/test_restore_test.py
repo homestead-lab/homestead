@@ -85,6 +85,9 @@ class Cluster:
     def change_deployment(self, change):
         found = self.kube.object(DEPLOYMENT)
         change(found)
+        # Kube.add preserves an object's resourceVersion when one is supplied.
+        # A real Deployment update receives a new version from the API server.
+        found["metadata"].pop("resourceVersion", None)
         self.kube.add(found)
 
 
@@ -228,6 +231,32 @@ class CopyTests(Base):
 
 
 class JobTests(Base):
+    def approve_current_plan(self):
+        dep = K.kget(DEPLOYMENT)
+        self.item["ref"]["approved_plan"] = RT.approval_plan("lab", "paperless", dep)
+
+    def test_an_approved_job_refuses_a_changed_deployment_before_restoring(self):
+        self.approve_current_plan()
+        self.c.change_deployment(lambda dep: dep["spec"]["template"]["spec"]["containers"][0].update(
+            image="example/changed:1"))
+        status, _, message = self.step(1000)
+        self.assertEqual("failed", status)
+        self.assertIn("changed after", message)
+        self.assertEqual([], self.c.restored)
+
+    def test_an_approved_job_refuses_a_changed_deployment_before_copying(self):
+        self.approve_current_plan()
+        self.assertEqual("running", self.step(1000)[0])
+        self.c.change_deployment(lambda dep: dep["spec"]["template"]["spec"]["containers"][0].update(
+            image="example/changed:1"))
+        status, _, message = self.step(1100)
+        self.assertEqual("failed", status)
+        self.assertIn("copy was not started", message)
+        self.assertNotIn("/apis/apps/v1/namespaces/lab/deployments",
+                         [p for m, p, _ in self.c.sent if m == "POST"])
+        self.assertIn(("DELETE", "/api/v1/namespaces/lab/persistentvolumeclaims/restore-test-abcdef0123-0", None),
+                      self.c.sent)
+
     def test_a_passing_test_cleans_up_and_records_on_the_app(self):
         self.assertEqual("running", self.step(1000)[0])
         self.assertEqual(["backup-data-2"], [r["backup"] for r in self.c.restored])
