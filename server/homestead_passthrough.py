@@ -40,6 +40,7 @@ import json
 import re
 import time
 
+import homestead_host_access as HOSTACCESS
 import homestead_kubevirt_cr as KUBEVIRT_CR
 import homestead_shared as SHARED
 
@@ -790,6 +791,7 @@ def edit_vm(vm, ns, cfg, effects, current_roms=None):
     """Host devices added and removed, and ROMs set or cleared, on vm.
     Returns True when anything changed. The ROMs' ConfigMap is an effect,
     written just before the VM itself."""
+    HOSTACCESS.require_vm_devices()
     tspec = vm["spec"]["template"]["spec"]
     devices = tspec["domain"].setdefault("devices", {})
     hostdevs = list(devices.get("hostDevices") or [])
