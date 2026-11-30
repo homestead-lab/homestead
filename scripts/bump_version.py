@@ -2,9 +2,11 @@
 
     python scripts/bump_version.py 2.8.80
 
-The release is named in server/homestead_version.py, the manifests, the page's cache
-busters, the service worker and a test; this changes all of them, then
-regenerates the files made from the manifest.
+The release is named in server/homestead_version.py, the manifests, the version line
+under the page's wordmark, the service worker and a test; this changes all of them, then
+regenerates the files made from the manifest. The page names its own files ?v=page: the
+server puts the running build's name there as it serves it (and build_demo_site.py for
+the demo), so a release no longer rewrites those.
 """
 import re
 import subprocess
