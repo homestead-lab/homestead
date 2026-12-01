@@ -63,6 +63,9 @@ def _settle(rows, now):
             row.update(status="expired", ended=now, detail="Nobody approved it in time; the agent can ask again")
             AUDIT.record(row["key"], "mcp", row["tool"], row["args"], "expired", addr=row.get("addr", ""))
             changed = True
+        if row["status"] not in ("pending", "running") and "args" in row:
+            _ended(row)      # also a row ended before arguments were dropped at the end
+            changed = True
         if row["status"] not in ("pending", "running") and row.get("ended", now) + KEEP < now:
             rows.pop(rid)
             try:
@@ -158,7 +161,7 @@ def listing(role):
             for field in ("summary", "args", "result"):
                 details.pop(field, None)
         if not can_decide:
-            details.update(app=_app(row.get("args") or {}), details_hidden=True)
+            details.update(app=row["app"] if "app" in row else _app(row.get("args") or {}), details_hidden=True)
         return {**details, "can_decide": can_decide}
     return {"requests": [visible(r) for r in ordered[:100]],
             "pending": sum(1 for r in rows.values() if r["status"] == "pending")}
@@ -199,11 +202,19 @@ def _take(rid, user, role, status):
     return row
 
 
+def _ended(row):
+    """An ended request keeps what the list shows - its headline, plan,
+    state, who and when, and the app's plain name - but not the agent's own
+    arguments: nothing runs from them again, and the audit keeps its record."""
+    row["app"] = _app(row.pop("args", None) or {})
+    return row
+
+
 def _end(rid, **changes):
     with _lock:
         rows = _load()
         if rid in rows:
-            rows[rid].update(ended=time.time(), **changes)
+            _ended(rows[rid]).update(ended=time.time(), **changes)
             _save(rows)
             return rows[rid]
     return changes
