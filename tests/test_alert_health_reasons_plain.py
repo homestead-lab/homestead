@@ -19,15 +19,45 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_alert_webhook as WEBHOOK
 import homestead_alerts as ALERTS
+import homestead_cluster as CLUSTER
 import homestead_longhorn_jobs as LH_JOBS
 import homestead_overview_server as OV
+import homestead_workloads as WORKLOADS
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes.kube import Kube
 from rebind import keep_bound
+import server  # noqa: F401  (binds what the Apps reader uses, as the app does)
 
 NO_MAINTENANCE = (set(), set(), {"open": {}, "ran_out": {}, "ending": {}})
 VOLUME = "pvc-0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 SECRET = "hun" + "ter" + "2-value"
 BACKUP_JOB = {"name": "nightly", "task": "backup", "covers": 2}
+LONG_AGO = "2026-01-01T00:00:00Z"
+
+
+def app_with_pod(pod_name, status):
+    """A Deployment of one replica, none ready, and its one pod with this status."""
+    labels = {"app": pod_name}
+    deployment = {"apiVersion": "apps/v1", "kind": "Deployment",
+                  "metadata": {"namespace": "apps", "name": "app", "creationTimestamp": LONG_AGO},
+                  "spec": {"replicas": 1, "selector": {"matchLabels": labels},
+                           "template": {"metadata": {"labels": labels},
+                                        "spec": {"containers": [{"name": "main", "image": "app:1"}]}}},
+                  "status": {"replicas": 1, "readyReplicas": 0, "unavailableReplicas": 1}}
+    pod = {"apiVersion": "v1", "kind": "Pod",
+           "metadata": {"namespace": "apps", "name": pod_name, "labels": labels, "creationTimestamp": LONG_AGO},
+           "spec": {"containers": [{"name": "main", "image": "app:1"}]}, "status": status}
+    return deployment, pod
+
+
+def waiting(reason, message):
+    return {"phase": "Pending", "containerStatuses": [{"name": "main", "ready": False,
+                                                       "state": {"waiting": {"reason": reason, "message": message}}}]}
+
+
+def unplaced(message):
+    return {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False",
+                                                "reason": "Unschedulable", "message": message}]}
 
 
 def trim_message(longhorn_message):
@@ -94,6 +124,37 @@ class AlertHealthReasonsPlain(unittest.TestCase):
         entry = self.raised([issue])
         self.assertNowhere(entry, "registry.example.com", SECRET)
         self.assertIn("ErrImagePull", entry["body"])
+
+    def workload_issues(self, pod_name, status):
+        """The Workload health issues the real Apps reader and health rules make for this pod."""
+        with Kube(*app_with_pod(pod_name, status)):
+            workloads = WORKLOADS.get_workloads()
+        issues = [i for i in CLUSTER.classify_cluster_health([], workloads, [])["health_issues"]
+                  if i["kind"] == "Workload"]
+        self.assertEqual(1, len(issues), issues)
+        return issues
+
+    def test_a_generated_pod_name_and_its_waiting_reason_stay(self):
+        pod = "app-a-7d9f8b6c5d-x2kqz"
+        entry = self.raised(self.workload_issues(pod, waiting(
+            "ErrImagePull", 'failed to pull image "registry.example.com:5000/app:1": pull access denied')))
+        self.assertTrue(entry["body"].startswith(f"{pod}: ErrImagePull - the registry refused it"), entry["body"])
+        self.assertNowhere(entry, "registry.example.com")
+
+    def test_a_pod_named_like_a_secret_word_keeps_its_waiting_reason(self):
+        for pod in ("auth-0", "signal-0", "token-cache-0"):
+            with self.subTest(pod=pod):
+                self.setUp()
+                entry = self.raised(self.workload_issues(pod, waiting(
+                    "CrashLoopBackOff", "back-off 5m0s restarting failed container main")))
+                self.assertEqual(f"{pod}: CrashLoopBackOff", entry["body"])
+
+    def test_a_pod_that_cannot_be_placed_keeps_its_name_and_hides_an_address(self):
+        pod = "app-b-6c8d7f9b4-q7w2m"
+        entry = self.raised(self.workload_issues(pod, unplaced(
+            "0/1 nodes are available: 1 node(s) at 192.0.2.40:10250 did not answer")))
+        self.assertTrue(entry["body"].startswith(f"{pod} cannot be placed: 0/1 nodes are available"), entry["body"])
+        self.assertNowhere(entry, "192.0.2.40")
 
     def test_homesteads_own_reasons_are_kept_whole(self):
         reasons = ["This cluster has one host, so Longhorn keeps 1 of the 3 copies this volume asks for. An admin "
