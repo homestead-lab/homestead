@@ -352,6 +352,14 @@ def _held_facts(declared, down):
     return facts
 
 
+def _plain_reason(issue):
+    """A health issue's reason as its alert says it: made plain like any outside
+    error (plain_error), since it may quote Longhorn or Kubernetes (the weekly
+    trim's "Longhorn said: ...", a workload's problem line) or name the backup
+    target. Only the first _HEAD characters are read; nothing more is cut."""
+    return plain_error(issue.get("reason", ""), limit=_HEAD + len(" …"))
+
+
 def health_facts(overview):
     # One condition per resource, with every finding retained. The old loop
     # emitted duplicate disk keys, allowing the last finding to hide severity.
@@ -415,7 +423,7 @@ def health_facts(overview):
                 extra["urgent"] = True
         facts.append({**extra, "key": key, "category": "outage" if critical else "degraded",
                       "severity": "critical" if critical else "degraded", "title": title,
-                      "resolved": resolved, "body": "; ".join(dict.fromkeys(i.get("reason", "") for i in issues)),
+                      "resolved": resolved, "body": "; ".join(dict.fromkeys(_plain_reason(i) for i in issues)),
                       "signals": signals, "href": href})
     facts.extend(_held_facts(declared, {row["name"] for row in grouped.values() if row["kind"] == "Node"}))
     # Longhorn's volumes not read cannot prove that a volume warning cleared (#1002).
