@@ -157,6 +157,67 @@ class DecidingTests(Base):
         self.assertNotIn(VALUE, json.dumps(facts))
 
 
+# A host folder an agent's settings name; plain words, made up.
+FOLDER = "/srv/" + "example-" + "folder-" + "5512"
+
+
+class HeadlineAndEndByRoleTests(Base):
+    """A person who cannot decide a request sees what kind of action it is
+    and how it ended, not text built from its settings or its error."""
+
+    def host_folder(self):
+        k = key(["read", "containers:manage"], "operator")
+        refused = HOSTACCESS.Refused(f"only an admin can give a workload the host folder {FOLDER}")
+        with mock.patch.object(TOOLS, "call", side_effect=refused):
+            return self.call("deploy_container", {"settings": {"name": "web", "namespace": "lab", "image": "busybox"}},
+                             k)["structuredContent"]["request"]
+
+    def test_a_request_for_host_access_is_headed_by_its_kind_for_people_who_cannot_decide_it(self):
+        self.host_folder()
+        hidden = self.only("operator")
+        self.assertNotIn(FOLDER, json.dumps(hidden))
+        self.assertEqual(("Deploy a container", "lab/web"), (hidden["action"], hidden["app"]))
+        self.assertEqual("This needs the admin role.", hidden["reason"], "the card says why it waits, in fixed words")
+        shown = self.only("admin")
+        self.assertIn(FOLDER, shown["action"], "the person who decides reads the full headline")
+        self.assertIn(FOLDER, shown["reason"])
+
+    def test_a_failed_request_says_only_that_it_failed_to_people_who_cannot_decide_it(self):
+        k = key(["read", "containers:manage"], "operator")
+        rid = self.call("delete_container", {"namespace": "lab", "name": "old-wiki"}, k)["structuredContent"]["request"]
+        with mock.patch.object(REQUESTS.TOOLS, "digest", side_effect=TOOLS.ToolError(f"{FOLDER} is in use")):
+            self.assertEqual("failed", REQUESTS.approve(rid, "sam", "operator")["status"])
+        hidden = self.only("viewer")
+        self.assertEqual("failed", hidden["status"])
+        self.assertNotIn(FOLDER, json.dumps(hidden))
+        self.assertEqual("It failed. The reason is shown to people who can approve this request.", hidden["detail"])
+        self.assertEqual(f"{FOLDER} is in use", self.only("operator")["detail"])
+
+    def test_the_bell_names_a_request_for_host_access_by_its_kind(self):
+        self.host_folder()
+        facts = REQUESTS.alert_facts()
+        self.assertEqual(1, len(facts))
+        self.assertNotIn(FOLDER, json.dumps(facts), "every viewer reads the bell and the alert log")
+        self.assertEqual(("An AI agent asks to deploy a container",
+                          "Key claude: This needs the admin role. Review it before it expires."),
+                         (facts[0]["title"], facts[0]["body"]))
+
+    def test_the_bell_names_a_planned_request_by_its_kind_and_keeps_the_agents_reason(self):
+        k = key(["read", "containers:manage"], "operator")
+        self.call("delete_container", {"namespace": "lab", "name": "old-wiki", "reason": "it is unused"}, k)
+        fact = REQUESTS.alert_facts()[0]
+        self.assertEqual(("An AI agent asks to delete a container", "Key claude: it is unused. Review it before it expires."),
+                         (fact["title"], fact["body"]))
+
+    def test_how_other_requests_ended_is_still_said_to_everyone(self):
+        k = key(["read", "containers:manage"], "operator")
+        rid = self.call("delete_container", {"namespace": "lab", "name": "old-wiki"}, k)["structuredContent"]["request"]
+        REQUESTS.deny(rid, "sam", "operator")
+        hidden = self.only("viewer")
+        self.assertEqual(("denied", "Denied by sam"), (hidden["status"], hidden["detail"]))
+        self.assertEqual("Delete a container", hidden["action"])
+
+
 class EndedRequestTests(Base):
     """Once a request has ended, its stored row keeps what the list and the
     audit show (headline, plan, state, who, when, app) and not the agent's

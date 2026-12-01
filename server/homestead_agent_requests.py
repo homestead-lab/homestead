@@ -32,6 +32,7 @@ FILE = "agent-requests.json"
 TTL = 30 * 60
 MAX_PENDING = 10
 KEEP = 7 * 86400
+FAILED_HIDDEN = "It failed. The reason is shown to people who can approve this request."
 # Every copy of Homestead reads and saves the same file, so they share the lock.
 _lock = SHARED.SharedLock("agent-requests", directory=lambda: DATA_DIR)
 
@@ -144,6 +145,12 @@ def _app(args):
     return ""
 
 
+def _needs(row):
+    """Why a request waits for a higher role, in fixed words: its own reason
+    is the refusal, which can name what the settings ask for."""
+    return f"This needs the {row['role']} role."
+
+
 def listing(role):
     """Waiting first, then the latest ended, for the bell and the page."""
     with _lock:
@@ -162,6 +169,14 @@ def listing(role):
                 details.pop(field, None)
         if not can_decide:
             details.update(app=row["app"] if "app" in row else _app(row.get("args") or {}), details_hidden=True)
+            # The headline, an escalation's reason and a failure's error can
+            # be built from the settings (host folders, capabilities): they
+            # get the kind of action and fixed words instead.
+            details["action"] = row.get("title")
+            if row.get("escalated"):
+                details["reason"] = _needs(row)
+            if row.get("status") == "failed":
+                details["detail"] = FAILED_HIDDEN
         return {**details, "can_decide": can_decide}
     return {"requests": [visible(r) for r in ordered[:100]],
             "pending": sum(1 for r in rows.values() if r["status"] == "pending")}
@@ -269,8 +284,11 @@ def alert_facts():
     with _lock:
         rows = _settle(_load(), time.time())
     return [{"key": f"agents:{r['id']}", "category": "agents", "severity": "info",
-             "title": f"An AI agent asks to {(r.get('summary') or {}).get('action', r['title']).lower()}"[:200],
-             "body": (f"Key {r['key'].get('name')}" + (f": {r['reason']}" if r.get("reason") else "") +
+             # Every viewer reads the bell and the alert log: the kind of
+             # action, not the plan's headline; the card has the full wording.
+             "title": f"An AI agent asks to {r['title'].lower()}"[:200],
+             "body": (f"Key {r['key'].get('name')}" + (f": {_needs(r)[:-1]}" if r.get("escalated") else
+                                                       f": {r['reason']}" if r.get("reason") else "") +
                       ". Review it before it expires."),
              "resolved": "Answered", "href": f"/agents?request={r['id']}", "urgent": True}
             for r in rows.values() if r["status"] == "pending"]

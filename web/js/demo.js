@@ -3871,7 +3871,9 @@ ssh_pwauth: true
       // As the server does: only a person who can decide a request is given its settings.
       if (can(r.role)) return { ...r, can_decide: true };
       const { summary, args, result, ...rest } = r;
-      return { ...rest, can_decide: false, details_hidden: true, app: args?.namespace && args?.name ? `${args.namespace}/${args.name}` : "" };
+      return { ...rest, can_decide: false, details_hidden: true, app: args?.namespace && args?.name ? `${args.namespace}/${args.name}` : "",
+        action: r.title, ...(r.escalated ? { reason: `This needs the ${r.role} role.` } : {}),
+        ...(r.status === "failed" ? { detail: "It failed. The reason is shown to people who can approve this request." } : {}) };
     }) });
   const demoAgentDecide = approve => (url, init) => {
     const id = JSON.parse(init?.body || "{}").id, at = demoAgent.pending.findIndex(r => r.id === id);
