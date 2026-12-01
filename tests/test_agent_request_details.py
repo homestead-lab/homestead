@@ -157,5 +157,73 @@ class DecidingTests(Base):
         self.assertNotIn(VALUE, json.dumps(facts))
 
 
+class EndedRequestTests(Base):
+    """Once a request has ended, its stored row keeps what the list and the
+    audit show (headline, plan, state, who, when, app) and not the agent's
+    own arguments; the audit keeps its own record of what was asked."""
+
+    def stored(self):
+        rows = json.loads((Path(self.folder.name) / REQUESTS.FILE).read_text(encoding="utf-8"))
+        self.assertEqual(1, len(rows))
+        return next(iter(rows.values()))
+
+    def asked(self):
+        k = key(["read", "containers:manage"], "operator")
+        return self.call("delete_container", {"namespace": "lab", "name": "old-wiki"}, k)["structuredContent"]["request"]
+
+    def test_a_waiting_request_keeps_its_arguments_for_the_approval(self):
+        self.asked()
+        self.assertEqual({"namespace": "lab", "name": "old-wiki"}, self.stored()["args"])
+
+    def test_a_denied_request_is_kept_without_its_arguments(self):
+        rid = self.asked()
+        REQUESTS.deny(rid, "sam", "operator")
+        row = self.stored()
+        self.assertNotIn("args", row)
+        self.assertEqual(("denied", "sam", "Denied by sam"), (row["status"], row["decided_by"], row["detail"]))
+        shown, hidden = self.only("operator"), self.only("viewer")
+        self.assertEqual(("Delete the container lab/old-wiki", "denied"), (shown["action"], shown["status"]))
+        self.assertIn("summary", shown)
+        self.assertEqual("lab/old-wiki", hidden["app"], "the list still names the app")
+
+    def test_a_failed_request_is_kept_without_its_arguments(self):
+        rid = self.asked()
+        with mock.patch.object(REQUESTS.TOOLS, "digest", return_value="changed"):
+            self.assertEqual("failed", REQUESTS.approve(rid, "sam", "operator")["status"])
+        self.assertNotIn("args", self.stored())
+
+    def test_a_request_that_ran_is_kept_without_its_arguments(self):
+        # Only the arguments go: this request's plan (summary) still holds the
+        # settings it was reviewed with, so the file is not checked for VALUE.
+        rid, _ = self.escalated()
+
+        def route(method, path, query=None, body=None, *, user, role):
+            return {"capacity_token": "fresh", "capacity": {}} if path == "/api/preview" else {"ok": True}
+        with mock.patch.object(TOOLS, "call", side_effect=route):
+            self.assertEqual("done", REQUESTS.approve(rid, "ada", "admin")["status"])
+        self.assertNotIn("args", self.stored())
+        self.assertEqual("lab/web", self.only("operator")["app"])
+
+    def test_an_expired_request_is_kept_without_its_arguments_and_the_audit_still_names_it(self):
+        self.asked()
+        later = time.time() + REQUESTS.TTL + 60
+        with mock.patch.object(REQUESTS.time, "time", return_value=later):
+            self.assertEqual("expired", self.only("operator")["status"])
+        self.assertNotIn("args", self.stored())
+        audit = AUDIT.recent()[0]
+        self.assertEqual(("expired", {"namespace": "lab", "name": "old-wiki"}), (audit["outcome"], audit["args"]))
+
+    def test_a_request_ended_before_this_change_loses_its_arguments_when_next_read(self):
+        ended = time.time() - 3600
+        row = {"id": "0123456789abcdef", "tool": "delete_container", "title": "Delete a container",
+               "args": {"namespace": "lab", "name": "old-wiki"}, "summary": {"action": "Delete the container lab/old-wiki"},
+               "digest": "d", "role": "operator", "escalated": False, "key": {"id": "k1", "name": "claude", "owner": "ada"},
+               "reason": "", "addr": "", "created": ended - 60, "expires": ended + 1800, "status": "denied",
+               "decided_by": "sam", "ended": ended, "detail": "Denied by sam"}
+        (Path(self.folder.name) / REQUESTS.FILE).write_text(json.dumps({row["id"]: row}), encoding="utf-8")
+        self.assertEqual("lab/old-wiki", self.only("viewer")["app"])
+        self.assertNotIn("args", self.stored())
+
+
 if __name__ == "__main__":
     unittest.main()
