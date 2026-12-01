@@ -8,9 +8,16 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes.kube import no_cluster
 from test_mcp import AUDIT, TOOLS, Base, key
 
 VALUE = "short-" + "value-1"
+# An address with a login in it, built in pieces.
+ADDRESS = "postgres://" + "app" + ":" + VALUE + "@db.example.com/app?ssl=1"
+
+
+def setUpModule():
+    unittest.enterModuleContext(no_cluster())
 
 
 class EnvShapes(unittest.TestCase):
@@ -26,6 +33,19 @@ class EnvShapes(unittest.TestCase):
     def test_a_list_of_name_equals_value_texts_keeps_names_and_hides_values(self):
         sent = {"environment": [f"DB_URL={VALUE}", "EMPTY="]}
         self.assertEqual({"environment": ["DB_URL=(hidden)", "EMPTY=(hidden)"]}, AUDIT.redact(sent))
+
+    def test_a_name_that_is_not_a_variable_name_is_hidden_whole(self):
+        sent = {"env": [{"name": "X=" + VALUE, "value": "v"}, {"name": ADDRESS}, ADDRESS, "=" + VALUE,
+                        "A B=" + VALUE, "9X=" + VALUE]}
+        self.assertEqual({"env": ["(hidden)"] * 6}, AUDIT.redact(sent))
+
+    def test_variable_names_with_dots_and_dashes_are_kept(self):
+        sent = {"env": ["app.mode=" + VALUE, {"name": "_my-var", "value": VALUE}]}
+        self.assertEqual({"env": ["app.mode=(hidden)", {"name": "_my-var", "value": "(hidden)"}]},
+                         AUDIT.redact(sent))
+
+    def test_a_mapping_keeps_any_name_as_before(self):
+        self.assertEqual({"env": {"X=odd name": "(hidden)"}}, AUDIT.redact({"env": {"X=odd name": VALUE}}))
 
     def test_any_other_item_in_the_list_is_hidden_whole(self):
         sent = {"env": [VALUE, 42, ["DB_URL", VALUE], {"value": VALUE}]}

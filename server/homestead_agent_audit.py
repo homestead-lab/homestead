@@ -27,6 +27,7 @@ MAX_LINES = 20000
 SHOW = 200
 TRIM_EVERY = 500         # records written by this process between trims
 SECRETISH = re.compile(r"pass|secret|token|key|credential|auth|cookie|private", re.I)
+VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,79}")
 _lock = SHARED.SharedLock("agent-audit", directory=lambda: DATA_DIR)
 _written = [0]
 
@@ -42,11 +43,12 @@ def _path():
 
 def _env_item(item):
     """One variable of a list: a Kubernetes-style {name, ...} keeps its name,
-    a Compose-style "NAME=value" its NAME; anything else is hidden whole."""
-    if isinstance(item, dict) and isinstance(item.get("name"), str):
-        return {str(k)[:80]: item["name"][:80] if k == "name" else "(hidden)" for k in list(item)[:10]}
-    if isinstance(item, str) and "=" in item:
-        return item.split("=", 1)[0][:80] + "=(hidden)"
+    a Compose-style "NAME=value" its NAME, when it looks like a variable's
+    name; anything else is hidden whole."""
+    if isinstance(item, dict) and isinstance(item.get("name"), str) and VARIABLE.fullmatch(item["name"]):
+        return {str(k)[:80]: item["name"] if k == "name" else "(hidden)" for k in list(item)[:10]}
+    if isinstance(item, str) and VARIABLE.fullmatch(item.split("=", 1)[0]) and "=" in item:
+        return item.split("=", 1)[0] + "=(hidden)"
     return "(hidden)"
 
 
