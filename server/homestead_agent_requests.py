@@ -32,6 +32,7 @@ FILE = "agent-requests.json"
 TTL = 30 * 60
 MAX_PENDING = 10
 KEEP = 7 * 86400
+FAILED_HIDDEN = "It failed. The reason is shown to people who can approve this request."
 # Every copy of Homestead reads and saves the same file, so they share the lock.
 _lock = SHARED.SharedLock("agent-requests", directory=lambda: DATA_DIR)
 
@@ -162,6 +163,14 @@ def listing(role):
                 details.pop(field, None)
         if not can_decide:
             details.update(app=row["app"] if "app" in row else _app(row.get("args") or {}), details_hidden=True)
+            # The headline, an escalation's reason and a failure's error can
+            # be built from the settings (host folders, capabilities): they
+            # get the kind of action and fixed words instead.
+            details["action"] = row.get("title")
+            if row.get("escalated"):
+                details["reason"] = f"This needs the {row['role']} role."
+            if row.get("status") == "failed":
+                details["detail"] = FAILED_HIDDEN
         return {**details, "can_decide": can_decide}
     return {"requests": [visible(r) for r in ordered[:100]],
             "pending": sum(1 for r in rows.values() if r["status"] == "pending")}
