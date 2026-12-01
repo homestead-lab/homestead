@@ -40,6 +40,25 @@ def _path():
     return os.path.join(DATA_DIR, FILE)
 
 
+def _env_item(item):
+    """One variable of a list: a Kubernetes-style {name, ...} keeps its name,
+    a Compose-style "NAME=value" its NAME; anything else is hidden whole."""
+    if isinstance(item, dict) and isinstance(item.get("name"), str):
+        return {str(k)[:80]: item["name"][:80] if k == "name" else "(hidden)" for k in list(item)[:10]}
+    if isinstance(item, str) and "=" in item:
+        return item.split("=", 1)[0][:80] + "=(hidden)"
+    return "(hidden)"
+
+
+def _env(item):
+    """Environment variables, in any shape they are sent: names kept, every value hidden."""
+    if isinstance(item, dict):
+        return {str(k)[:80]: "(hidden)" for k in list(item)[:60]}
+    if isinstance(item, list):
+        return [_env_item(one) for one in item[:60]]
+    return item if item in (None, "") else "(hidden)"
+
+
 def redact(value, depth=0):
     """What was asked, safe to keep: secret-looking fields hidden, every
     environment variable's value hidden (apps keep passwords there), long
@@ -52,8 +71,8 @@ def redact(value, depth=0):
             key = str(key)[:80]
             if SECRETISH.search(key) and not isinstance(item, (dict, list, bool)) and item not in (None, ""):
                 out[key] = "(hidden)"
-            elif key in ("env", "environment") and isinstance(item, dict):
-                out[key] = {str(k)[:80]: "(hidden)" for k in list(item)[:60]}
+            elif key in ("env", "environment"):
+                out[key] = _env(item)
             elif key == "argv" and isinstance(item, list):
                 # A shell script can carry credentials without named fields.
                 # The exact arguments remain in the administrator's review.
