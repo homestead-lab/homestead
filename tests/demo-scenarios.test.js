@@ -8,7 +8,7 @@ async function fixture(scenario = "", live = false, clock = Date) {
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   return async (path, body) => (await ctx.fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined)).json();
 }
 test("public and local demos start with consistent healthy cluster data", async () => {

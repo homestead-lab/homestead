@@ -928,8 +928,9 @@ without backdrop blur, which in software rendering made a long dialog take
 seconds to draw, so judge the glass effect in the app, not from the captures.
 
 A new page is added to `scripts/audit_pages.mjs` and a new dialog to
-`scripts/audit_dialogs.mjs`, with demo data in `web/js/demo.js` if it needs
-any, so CI checks it from then on.
+`scripts/audit_dialogs.mjs`, with demo data in the demo file for its API area
+(`web/js/demo-<area>.js`, listed in CONTRIBUTING.md) if it needs any, so CI
+checks it from then on.
 
 
 ### Dialog contact sheets

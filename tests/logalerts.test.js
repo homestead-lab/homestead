@@ -88,7 +88,7 @@ test("a rule can be paused and resumed, and a paused one says so, never quiet (#
 });
 
 test("the demo answers like the server: its own ids, names without the query, an hour of preview", () => {
-  const src = fs.readFileSync("web/js/demo.js", "utf8");
+  const src = require("./helpers/demo-source")();
   for (const path of ["/api/logalerts", "/api/logalerts/delete", "/api/logalerts/pause", "/api/logalerts/preview"]) {
     assert.ok(src.includes(`responses["${path}"]`), path);
   }

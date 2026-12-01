@@ -145,7 +145,8 @@ class StylesheetTests(unittest.TestCase):
 
     def test_no_unused_chip_tones(self):
         """#543: every status chip is UI.chip; a pill or tag colour nothing writes any more has no rule."""
-        sources = [f.read_text(encoding="utf-8") for f in (ROOT / "web" / "js").glob("*.js") if f.name != "demo.js"]
+        sources = [f.read_text(encoding="utf-8") for f in (ROOT / "web" / "js").glob("*.js")
+                   if not re.fullmatch(r"demo(-[a-z-]+)?\.js", f.name)]   # the demo files: sample data
         sources.append((ROOT / "web" / "index.html").read_text(encoding="utf-8"))
         lines = [line for text in sources for line in text.splitlines() if re.search(r'class="(pill|tag)\b|"(pill|tag) ', line)]
         names = {"pill": ("ok", "crit", "high", "med", "low", "warn", "info", "neutral", "slim"),

@@ -23,7 +23,7 @@ async function demo(path) {
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   return (await ctx.fetch(path)).json();
 }
 
@@ -103,7 +103,7 @@ test("the demo keeps a moved slot and the dialog is in the dialog audit", async 
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   const call = async (path, body) => (await ctx.fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined)).json();
   const before = await call("/api/weekly-trim");
   assert.deepEqual([before.weekday, before.hour], [5, 4]);
@@ -125,7 +125,7 @@ async function scenario(name) {
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   return async path => (await ctx.fetch(path)).json();
 }
 

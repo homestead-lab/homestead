@@ -178,7 +178,7 @@ test("the image is under the name, not a column of its own", async () => {
 });
 
 test("the demo has a failed job and one that did not run, and the page audit has a filtered variant of each page", () => {
-  const demo = between(fs.readFileSync("web/js/demo.js", "utf8"), '"/api/schedules": [', '"/api/events"');
+  const demo = between(require("./helpers/demo-source")(), '"/api/schedules": [', '"/api/image-updates/progress"');
   assert.match(demo, /result: "failed"/);
   assert.match(demo, /missed: true/);
   const audit = fs.readFileSync("scripts/audit_pages.mjs", "utf8");

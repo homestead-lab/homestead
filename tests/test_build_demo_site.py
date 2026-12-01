@@ -1,5 +1,5 @@
 """scripts/build_demo_site.py: the built demo scripts must not ask for vendored libraries, assets or
-icons at the site root (/api/ paths are left alone: demo.js answers them on purpose)."""
+icons at the site root (/api/ paths are left alone: the demo files answer them on purpose)."""
 import re
 import sys
 import tempfile
