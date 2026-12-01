@@ -156,7 +156,7 @@ async function viewSettings() {
   const placeMode = settings.placement?.mode || "";
   const standbyHosts = new Set(settings.placement?.standby_nodes || []);
   const smart = settings.smart || { temperature: { warning: 55, critical: 65 },
-    reallocated_warning: 1, pending_critical: 1, uncorrectable_critical: 1, notify_failures: true };
+    reallocated_warning: 1, pending_replace: 2, uncorrectable_critical: 1, notify_failures: true };
   const info = settings.info || {};
   // Hosts read before stay only when said to be from the last read.
   const nodes = (hostsUnread ? kept?.nodes : overview.nodes) || STATE.data.nodes || null;
@@ -206,7 +206,7 @@ async function viewSettings() {
           <div class="threshold-card counters"><div><b>Media counters</b> ${tip("NVMe drives report media errors. ATA drives report reallocated, pending and uncorrectable sectors. A counter a drive does not report is shown as unsupported, not as zero.")}<div class="dim xs">Recommended: 1 for each counter, so the first bad sector is reported.</div></div>
             <div class="smart-threshold-values">
               <label>Reallocated · warning ${tip("Sectors the drive has already replaced with spares. A count that does not change may be old. Look into any increase and check that backups work.")} <input id="set_smart_reallocated" type="number" min="1" max="1000000" value="${smart.reallocated_warning}" ${can("admin") ? "" : "disabled"}></label>
-              <label>Pending · critical ${tip("Sectors the drive cannot read reliably at the moment. Check backups and look into any count above zero.")} <input id="set_smart_pending" type="number" min="1" max="1000000" value="${smart.pending_critical}" ${can("admin") ? "" : "disabled"}></label>
+              <label>Pending · replace at ${tip("Sectors the drive could not read and will try again. They often clear when they are written again. A drive with fewer than this many is watched. At this many, or when the drive's newest self-test failed, the drive needs replacing.")} <input id="set_smart_pending" type="number" min="1" max="1000000" value="${smart.pending_replace}" ${can("admin") ? "" : "disabled"}></label>
               <label>Uncorrectable · critical ${tip("Sectors a drive scan could not recover. Check backups and drive test results. Some drives keep old counts.")} <input id="set_smart_uncorrectable" type="number" min="1" max="1000000" value="${smart.uncorrectable_critical}" ${can("admin") ? "" : "disabled"}></label>
             </div></div>
         </div>
@@ -1091,7 +1091,7 @@ function settingsChanges(current) {
   const read = id => ({ warning: +$("#set_" + id + "_warn").value, critical: +$("#set_" + id + "_crit").value });
   if (parts.has("thresholds") && $("#set_cpu_warn")) body.thresholds = { cpu: read("cpu"), memory: read("memory"), disk: read("disk"), temperature: read("temperature") };
   if (parts.has("smart") && $("#set_drive_temperature_warn")) body.smart = { temperature: read("drive_temperature"), reallocated_warning: +$("#set_smart_reallocated").value,
-    pending_critical: +$("#set_smart_pending").value, uncorrectable_critical: +$("#set_smart_uncorrectable").value, notify_failures: $("#set_smart_notify").checked };
+    pending_replace: +$("#set_smart_pending").value, uncorrectable_critical: +$("#set_smart_uncorrectable").value, notify_failures: $("#set_smart_notify").checked };
   if (parts.has("updates") && $("#set_update_policy")) body.updates = { ...(current.updates || {}), policy: $("#set_update_policy").value,
     notify_available: $("#set_notify_available").checked, notify_failures: $("#set_notify_failures").checked,
     maintenance: $("#set_update_start") ? { start: $("#set_update_start").value, duration_minutes: +$("#set_update_duration").value,

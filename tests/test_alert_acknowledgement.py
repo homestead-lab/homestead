@@ -60,8 +60,8 @@ class AcknowledgementTests(unittest.TestCase):
         self.assertFalse(A.active(user="alice")[0]["acknowledged"])
         self.ack();self.assertEqual([],self.tick(disk(25),120))
     def test_new_problem_and_severity_increase_are_not_hidden_by_old_counter(self):
-        facts=disk(24,1);self.assertEqual(1,len(facts));self.assertEqual("critical",facts[0]["severity"])
-        self.assertEqual({"reallocated":24,"pending":1},facts[0]["signals"])
+        facts=disk(24,2);self.assertEqual(1,len(facts));self.assertEqual("critical",facts[0]["severity"])
+        self.assertEqual({"reallocated":24,"pending":2},facts[0]["signals"])
         self.ack();self.tick(facts);self.assertEqual("worsened",self.tick(facts,60)[0]["phase"])
     def test_brief_worsening_does_not_notify_and_does_not_remove_ack(self):
         self.ack();self.tick(disk(25));self.tick(disk(24));self.assertEqual([],self.tick(disk(24),120))
