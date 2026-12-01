@@ -377,6 +377,16 @@ def _plain_reason(issue):
     return " ".join(part for part in (lead and lead.group(0), rest) if part)
 
 
+def drive_verdict(issues):
+    """A drive's findings in the words its page uses: a critical finding is a
+    drive to replace, unless heat is all that is critical; anything else is
+    watched."""
+    critical = [i for i in issues if i.get("severity") == "critical"]
+    if not critical:
+        return "needs watching"
+    return "is too hot" if all(i.get("metric") == "temperature" for i in critical) else "needs replacing"
+
+
 def health_facts(overview):
     # One condition per resource, with every finding retained. The old loop
     # emitted duplicate disk keys, allowing the last finding to hide severity.
@@ -402,7 +412,7 @@ def health_facts(overview):
         if all(i.get("one_host") for i in issues):
             # Short of hosts, not broken (#841): the offer is in Cluster Health.
             href = "/system/cluster?section=health"
-        title = {"Node": f"Host {name} is not ready", "Disk": f"Drive {name} needs attention",
+        title = {"Node": f"Host {name} is not ready", "Disk": f"Drive {name} {drive_verdict(issues)}",
                  "Volume": f"Volume {name} is {'faulted' if critical else 'degraded'}",
                  "Workload": f"{name.split('/')[-1]} is not ready",
                  "Backup": f"Backup protection needs attention: {name}",

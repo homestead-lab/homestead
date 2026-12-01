@@ -94,13 +94,13 @@ class SmartTests(unittest.TestCase):
                   "reallocated": 2, "pending": 0, "uncorrectable": 0}
         issues = server.NODES.smart_disk_issues(report, {
             "temperature": {"warning": 55, "critical": 65},
-            "reallocated_warning": 1, "pending_critical": 1,
+            "reallocated_warning": 1, "pending_replace": 2,
             "uncorrectable_critical": 1})
         self.assertEqual(2, len(issues))
         self.assertTrue(all(row["severity"] == "degraded" for row in issues))
         critical = server.NODES.smart_disk_issues({**report, "health": "failed", "pending": 1}, {
             "temperature": {"warning": 55, "critical": 65},
-            "reallocated_warning": 5, "pending_critical": 1,
+            "reallocated_warning": 5, "pending_replace": 2,
             "uncorrectable_critical": 1})
         self.assertTrue(any(row["severity"] == "critical" for row in critical))
 
@@ -125,7 +125,7 @@ class DiskHealthVerdictTests(unittest.TestCase):
     """One word for a drive, drawn from the counters rather than its own bit."""
 
     CFG = {"temperature": {"warning": 55, "critical": 65}, "reallocated_warning": 1,
-           "pending_critical": 1, "uncorrectable_critical": 1, "notify_failures": True}
+           "pending_replace": 2, "uncorrectable_critical": 1, "notify_failures": True}
 
     def verdict(self, **report):
         base = {"available": True, "health": "passed", "temperature_c": 36,
@@ -147,10 +147,40 @@ class DiskHealthVerdictTests(unittest.TestCase):
         self.assertEqual("attention", result["state"])
         self.assertEqual("24 reallocated sectors", result["summary"])
 
-    def test_pending_sectors_are_critical_however_the_drive_feels(self):
+    def test_pending_sectors_at_the_policy_figure_are_critical_however_the_drive_feels(self):
         result = self.verdict(pending=2)
 
         self.assertEqual("critical", result["state"])
+
+    def test_one_pending_sector_is_watched_not_replaced(self):
+        """A pending sector often clears or is remapped when written again:
+        one is a drive to watch, and only more of them is one to replace."""
+        result = self.verdict(pending=1)
+
+        self.assertEqual("attention", result["state"])
+        self.assertEqual([("degraded", "1 pending sector")], [(i["severity"], i["reason"]) for i in result["issues"]])
+
+    def test_a_policy_of_one_makes_a_single_pending_sector_critical(self):
+        cfg = {**self.CFG, "pending_replace": 1}
+        base = {"available": True, "health": "passed", "temperature_c": 36,
+                "reallocated": 0, "pending": 1, "uncorrectable": 0, "media_errors": 0}
+        self.assertEqual("critical", server.NODES.smart_disk_health(base, cfg)["state"])
+
+    def test_a_failed_newest_self_test_makes_the_drive_critical(self):
+        result = self.verdict(pending=1, self_tests=[
+            {"type": "Extended offline", "status": "Completed: read failure", "lifetime_hours": 51000},
+            {"type": "Short offline", "status": "Completed without error", "lifetime_hours": 50000}])
+
+        self.assertEqual("critical", result["state"])
+        self.assertIn("The last self-test failed (Completed: read failure)", result["summary"])
+
+    def test_an_old_failure_or_a_test_the_host_stopped_is_not_a_failed_self_test(self):
+        older = self.verdict(self_tests=[
+            {"type": "Short offline", "status": "Completed without error"},
+            {"type": "Extended offline", "status": "Completed: read failure"}])
+        stopped = self.verdict(self_tests=[{"type": "Extended offline", "status": "Aborted by host"}])
+
+        self.assertEqual(("healthy", "healthy"), (older["state"], stopped["state"]))
 
     def test_the_failing_overall_health_bit_is_still_believed(self):
         self.assertEqual("critical", self.verdict(health="failed")["state"])
@@ -219,6 +249,19 @@ class DiskHealthVerdictTests(unittest.TestCase):
 
     def test_no_report_at_all_is_not_a_pass(self):
         self.assertEqual("unavailable", server.NODES.smart_disk_health(None, self.CFG)["state"])
+
+class DriveWordsTests(unittest.TestCase):
+    """The alert names a drive in the words its page uses."""
+
+    def test_the_alert_title_says_watch_replace_or_too_hot(self):
+        import homestead_alerts as ALERTS
+        verdict = ALERTS.drive_verdict
+        self.assertEqual("needs watching", verdict([{"severity": "degraded", "metric": "pending"}]))
+        self.assertEqual("needs replacing", verdict([{"severity": "critical", "metric": "pending"},
+                                                     {"severity": "degraded", "metric": "temperature"}]))
+        self.assertEqual("is too hot", verdict([{"severity": "critical", "metric": "temperature"}]))
+        self.assertEqual("needs replacing", verdict([{"severity": "critical", "metric": "temperature"},
+                                                     {"severity": "critical", "metric": "self_test"}]))
 
 
 if __name__ == "__main__":

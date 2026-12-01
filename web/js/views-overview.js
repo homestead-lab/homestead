@@ -269,6 +269,16 @@ function dashboardSummary(o) {
     issues.length > 3 && { text: `${issues.length - 3} more`, note: true }] });
 }
 
+/* A drive's findings in the words its alert uses (homestead_alerts.drive_verdict):
+   a critical finding is a drive to replace, unless heat is all that is
+   critical; anything else is watched. */
+function diskVerdict(issues) {
+  const critical = (issues || []).filter(i => i.severity === "critical");
+  if (!critical.length) return "needs watching";
+  return critical.every(i => i.metric === "temperature") ? "is too hot" : "needs replacing";
+}
+window.diskVerdict = diskVerdict;
+
 /* A health issue in a few words, as the mockup says it ("paperless is down",
    "nextcloud-data is missing a copy"), from the kinds the server reports
    (homestead_cluster.health_verdict, homestead_overview_server, weekly trim).
@@ -278,7 +288,7 @@ function dashboardIssueWords(x) {
   const full = String(x.name || ""), name = full.split("/").pop(), reason = String(x.reason || ""), kind = String(x.kind || "").toLowerCase();
   const copies = reason.match(/(\d+)\/(\d+) replicas ready/);
   if (kind === "node") return `${name} is not ready`;
-  if (kind === "disk") return full.includes("/") ? `${name} on ${full.split("/")[0]} has a drive warning` : `${name} has a drive warning`;
+  if (kind === "disk") return `${full.includes("/") ? `${name} on ${full.split("/")[0]}` : name} ${diskVerdict([x])}`;
   if (kind === "volume") return /faulted/i.test(reason) ? `${name} is faulted` : /still rebuilding/i.test(reason) ? `${name} is still rebuilding a copy` : `${name} is missing a copy`;
   if (kind === "workload" && copies) return Number(copies[1]) === 0 ? `${name} is down` : `${name} has ${copies[1]} of ${copies[2]} copies ready`;
   if (kind === "trim") return `${name}'s weekly trim failed`;
@@ -992,7 +1002,7 @@ window.smartDisk = async (node, disk) => {
         ${UI.chip(diskHealthWord(health.state), diskHealthTone(health.state) || "neutral")}</div>
       ${(t => t ? `<div class="note"><b>${esc(t[0].toUpperCase() + t.slice(1))}.</b> Homestead doesn't wake it: this is its last reading, without a temperature.</div>` : "")(diskAsleepText(s, health))}
       ${s.available ? "" : `<div class="note"><b>SMART unavailable.</b> ${esc(s.unavailable_reason || "This drive or USB bridge does not expose SMART data.")}</div>`}
-      ${health.issues?.length ? `${UI.callout(health.state === "critical" ? "bad" : "warn", { html: `${health.state === "critical" ? "This drive needs replacing." : "This drive needs watching."}` }, `<ul class="diskfindings">${health.issues.map(issue =>
+      ${health.issues?.length ? `${UI.callout(health.state === "critical" ? "bad" : "warn", { html: `This drive ${diskVerdict(health.issues)}.` }, `<ul class="diskfindings">${health.issues.map(issue =>
           `<li>${UI.chip(issue.severity, issue.severity === "critical" ? "bad" : "warn")} ${esc(issue.reason)}</li>`).join("")}</ul>
         <span class="dim xs">Measured against the drive-health policy in Settings.</span>`)}`
       : s.available ? `${UI.callout("ok", { html: `No defects reported.` }, `Every counter is within the thresholds${s.health ? `, and the drive's own check reports ${esc(s.health)}` : ""}.`)}` : ""}

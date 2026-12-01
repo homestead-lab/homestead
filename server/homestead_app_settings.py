@@ -49,7 +49,8 @@ DEFAULTS = {
     "smart": {
         "temperature": {"warning": 55, "critical": 65},
         "reallocated_warning": 1,
-        "pending_critical": 1,
+        # One pending sector is watched; this many is a drive to replace.
+        "pending_replace": 2,
         "uncorrectable_critical": 1,
         "notify_failures": True,
     },
@@ -107,7 +108,12 @@ def validate(value):
     if temp_warning < 1 or temp_critical > 120 or temp_warning >= temp_critical:
         raise ValueError("drive temperature thresholds must be ordered between 1 and 120°C")
     out["smart"]["temperature"] = {"warning": temp_warning, "critical": temp_critical}
-    for key in ("reallocated_warning", "pending_critical", "uncorrectable_critical"):
+    # pending_critical was the old name, when one pending sector was critical by
+    # default. Its old default is not carried over (a stored 1 is that default);
+    # a figure someone raised is.
+    if "pending_replace" not in smart_in and int(smart_in.get("pending_critical") or 0) > 1:
+        smart_in = {**smart_in, "pending_replace": smart_in["pending_critical"]}
+    for key in ("reallocated_warning", "pending_replace", "uncorrectable_critical"):
         count = int(smart_in.get(key, out["smart"][key]))
         if count < 1 or count > 1_000_000:
             raise ValueError(f"{key} must be between 1 and 1000000")
