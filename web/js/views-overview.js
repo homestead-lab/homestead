@@ -129,7 +129,6 @@ async function viewDash() {
   const tight = (cap?.nodes || []).filter(n => n.level !== "ok");
   window.refreshPwaAlerts?.();
   paintHealthPill({ state: o.health_state || o.health, summary: o.health_summary, age_s: o.age_s });
-  $("#lbinfo").textContent = o.lb_ip ? "Virtual IP " + o.lb_ip : "";
   const sv = $("#setVip"), sn = $("#setNodes");
   if (sv) sv.textContent = o.lb_ip || "—";
   if (sn) sn.textContent = `${o.nodes_ready}/${o.nodes_total}`;
