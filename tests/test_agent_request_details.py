@@ -177,7 +177,7 @@ class HeadlineAndEndByRoleTests(Base):
         hidden = self.only("operator")
         self.assertNotIn(FOLDER, json.dumps(hidden))
         self.assertEqual(("Deploy a container", "lab/web"), (hidden["action"], hidden["app"]))
-        self.assertTrue(hidden["reason"], "the card says why it waits, in fixed words")
+        self.assertEqual("This needs the admin role.", hidden["reason"], "the card says why it waits, in fixed words")
         shown = self.only("admin")
         self.assertIn(FOLDER, shown["action"], "the person who decides reads the full headline")
         self.assertIn(FOLDER, shown["reason"])
@@ -192,6 +192,22 @@ class HeadlineAndEndByRoleTests(Base):
         self.assertNotIn(FOLDER, json.dumps(hidden))
         self.assertEqual("It failed. The reason is shown to people who can approve this request.", hidden["detail"])
         self.assertEqual(f"{FOLDER} is in use", self.only("operator")["detail"])
+
+    def test_the_bell_names_a_request_for_host_access_by_its_kind(self):
+        self.host_folder()
+        facts = REQUESTS.alert_facts()
+        self.assertEqual(1, len(facts))
+        self.assertNotIn(FOLDER, json.dumps(facts), "every viewer reads the bell and the alert log")
+        self.assertEqual(("An AI agent asks to deploy a container",
+                          "Key claude: This needs the admin role. Review it before it expires."),
+                         (facts[0]["title"], facts[0]["body"]))
+
+    def test_the_bell_names_a_planned_request_by_its_kind_and_keeps_the_agents_reason(self):
+        k = key(["read", "containers:manage"], "operator")
+        self.call("delete_container", {"namespace": "lab", "name": "old-wiki", "reason": "it is unused"}, k)
+        fact = REQUESTS.alert_facts()[0]
+        self.assertEqual(("An AI agent asks to delete a container", "Key claude: it is unused. Review it before it expires."),
+                         (fact["title"], fact["body"]))
 
     def test_how_other_requests_ended_is_still_said_to_everyone(self):
         k = key(["read", "containers:manage"], "operator")
