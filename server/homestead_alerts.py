@@ -357,7 +357,12 @@ def _held_facts(declared, down):
 # The pod's name (a DNS label, no dots: never an address) and the waiting
 # reason are what a person acts on; plain_error would take a generated pod
 # name for a key, or a name like auth-0 for a field and hide the reason.
-_POD_LEAD = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:: [A-Z][A-Za-z]{0,63}(?= - |$)| cannot be placed:)")
+# Only the waiting reasons the Apps reader writes a pod's line for are kept
+# (homestead_workloads reads this list); any other word is made plain.
+FATAL_WAITS = frozenset({"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff",
+                         "CreateContainerConfigError", "CreateContainerError"})
+_POD_LEAD = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:: (?:" + "|".join(sorted(FATAL_WAITS))
+                       + r")(?= - |$)| cannot be placed:)")
 
 
 def _plain_reason(issue):

@@ -149,6 +149,13 @@ class AlertHealthReasonsPlain(unittest.TestCase):
                     "CrashLoopBackOff", "back-off 5m0s restarting failed container main")))
                 self.assertEqual(f"{pod}: CrashLoopBackOff", entry["body"])
 
+    def test_a_name_before_another_word_is_made_plain_as_a_whole(self):
+        issue = {"severity": "degraded", "kind": "Workload", "name": "apps/app-c",
+                 "reason": "auth-0: Opensesame - see 192.0.2.50"}
+        entry = self.raised([issue])
+        self.assertEqual("auth-0: <hidden> - see <address>", entry["body"],
+                         "only the waiting reasons the Apps reader names a pod for are kept")
+
     def test_a_pod_that_cannot_be_placed_keeps_its_name_and_hides_an_address(self):
         pod = "app-b-6c8d7f9b4-q7w2m"
         entry = self.raised(self.workload_issues(pod, unplaced(

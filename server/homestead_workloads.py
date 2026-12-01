@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 import homestead_affinity as AFFINITY
+import homestead_alerts as ALERTS
 import homestead_auth as AUTH
 import homestead_autoupdate as AUTOUPDATE
 import homestead_capacity_review as CAPACITY_REVIEW
@@ -540,8 +541,7 @@ def get_workloads(pods=None):
         pod_rows = []
         transition_ages = []
         fatal_waits = []
-        fatal_reasons = {"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff",
-                         "CreateContainerConfigError", "CreateContainerError"}
+        fatal_reasons = ALERTS.FATAL_WAITS     # a health alert keeps these after the pod's name
         for p in mine:
             conditions = {c.get("type"): c for c in p.get("status", {}).get("conditions", []) or []}
             ready = conditions.get("Ready", {}).get("status") == "True"
