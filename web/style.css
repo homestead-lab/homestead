@@ -2764,6 +2764,10 @@ textarea{min-height:0}
 .fleet-switch svg{width:11px;height:11px;flex:0 0 auto}
 .fleet-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fleet-caret{font-size:9px;opacity:.7}
+/* Under the brand it is a third line in a block as tall as the top bar, so it
+   is drawn small: at the page's size it reached the divider. */
+.fleet-slot .fleet-switch{max-width:100%;padding:1px 8px 1px 6px;font-size:11.5px;line-height:16px}
+.brand:has(.fleet-switch) .bname{line-height:1.25}
 @media(max-width:420px){
   .crumb:has(.fleet-switch){display:flex}
   .crumb:has(.fleet-switch)>:not(.fleet-switch){display:none}
@@ -4285,7 +4289,7 @@ button.a2port{font-family:inherit;line-height:inherit}
   .searchwrap{width:230px;flex:0 0 230px}
   .searchwrap .search{min-width:0;width:100%}
   .whoami .nm,.whoami .rolechip{display:none}
-  .fleet-slot:not(:empty){margin-top:6px}
+  .fleet-slot:not(:empty){margin-top:4px}
 }
 /* The details sidebar (design.md): everything about one row, at the right,
    over the list; a sheet from the bottom on a phone. It is above the page,
