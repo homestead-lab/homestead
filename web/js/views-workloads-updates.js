@@ -102,7 +102,10 @@ function imagePlacementBlocker(plan) {
    (the lead says it restarts) - goes in Details, not in the warning, so an
    ordinary update asks for no tick. */
 const UNCHANGED_BY_UPDATE = new RegExp([
-  /^No memory limit is set/, /^hostPath contents are node-local/, /^Recreate stops all old pods before replacements start/,
+  /^No memory limit is set/, /^hostPath contents are node-local/, /^Recreate stops all old pods before (replacements|the new ones) start/,
+  // A stopped app: the update changes its template and starts nothing.
+  /^This app is stopped\. The template changes, but no pods are started/, /^this workload is stopped; the template changes/,
+  /^Stopped workloads have no current running image\./,
   /^PVC \S+ uses local storage without verified node affinity/, /^PVC \S+'s volume topology could not be verified/,
   /^ephemeral PVC provisioning and capacity need scheduler review/,
 ].map(re => re.source).join("|"));
