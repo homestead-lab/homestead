@@ -461,11 +461,13 @@
         cpu_now_m: parseInt(cpu_now, 10) || 0, memory_now_mi: parseInt(memory_now, 10) || 0, from_limit: [],
         capped: [], missing: !cpu_now && !memory_now, lowers: false, cpu_p95_m: p95c, mem_p95_mi: p95m, mem_max_mi: maxm, days: 7, hours: 168 });
       const apps = [
-        { id: "lab/paperless", ns: "lab", name: "paperless", replicas: 1, missing: true, changes: [change("paperless", "", "", "65m", "480Mi", 42, 380, 512)] },
-        { id: "lab/home-assistant", ns: "lab", name: "home-assistant", replicas: 1, missing: true,
+        { id: "lab/paperless", kind: "app", ns: "lab", name: "paperless", replicas: 1, rolls: true, missing: true, changes: [change("paperless", "", "", "65m", "480Mi", 42, 380, 512)] },
+        { id: "lab/home-assistant", kind: "app", ns: "lab", name: "home-assistant", replicas: 1, rolls: true, missing: true,
           changes: [change("home-assistant", "", "", "120m", "848Mi", 78, 676, 790), change("mqtt-sidecar", "", "", "10m", "32Mi", 3, 21, 24)] },
-        { id: "lab/frigate", ns: "lab", name: "frigate", replicas: 1, missing: false, changes: [change("frigate", "50m", "128Mi", "180m", "528Mi", 118, 412, 598)] }];
-      const asked = url.searchParams.get("chosen"), chosen = asked === null ? apps.filter(a => a.missing).map(a => a.id) : asked.split(",").filter(Boolean);
+        // A StatefulSet is listed but never ticked by default.
+        { id: "sts:lab/postgres", kind: "sts", ns: "lab", name: "postgres", replicas: 1, rolls: true, missing: true, changes: [change("postgres", "", "", "90m", "640Mi", 60, 500, 560)] },
+        { id: "lab/frigate", kind: "app", ns: "lab", name: "frigate", replicas: 1, rolls: true, missing: false, changes: [change("frigate", "50m", "128Mi", "180m", "528Mi", 118, 412, 598)] }];
+      const asked = url.searchParams.get("chosen"), chosen = asked === null ? apps.filter(a => a.missing && a.kind === "app").map(a => a.id) : asked.split(",").filter(Boolean);
       return { apps: apps.map(a => ({ ...a, chosen: chosen.includes(a.id) })), max: 50, review_token: "demo-requests-" + chosen.join("."),
         skipped: [{ id: "media/jellyfin", why: "Flux applies it (Kustomization flux-system/apps) and would undo the change at its next sync; commit this instead",
             yaml: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: jellyfin\n  namespace: media\nspec:\n  template:\n    spec:\n      containers:\n      - name: jellyfin\n        resources:\n          requests:\n            cpu: 240m\n            memory: 1104Mi" },

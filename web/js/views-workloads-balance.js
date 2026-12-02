@@ -226,28 +226,62 @@ const reserveNow = (c, r) => {
   const value = r === "cpu" ? (c.cpu_now_m ? editCpuWords(c.cpu_now_m) : "none") : (c.memory_now_mi ? reservedMemory(c.memory_now_mi) : "none");
   return (c.from_limit || []).includes(r) ? `${value} (its limit)` : value;
 };
+/* A row's name as people read it: a StatefulSet's id starts sts: (as in the
+   priority dialog), and it shows as lab/postgres with a StatefulSet chip. */
+const reserveName = id => String(id).startsWith("sts:") ? { name: String(id).slice(4), sts: true } : { name: String(id), sts: false };
+const reserveNamed = id => { const n = reserveName(id); return `<span class="mono">${esc(n.name)}</span>${n.sts ? " (StatefulSet)" : ""}`; };
+/* Why a StatefulSet's box is empty, or when it takes the new reservation. */
+const RESERVE_STS_NOTE = {
+  rolls: "It restarts one copy at a time and often holds a database, so it is not ticked by default.",
+  held: "It takes the new reservation when its copies next start. Homestead does not restart them.",
+};
+/* "1 app and 2 StatefulSets", as the job counts them. */
+const reserveCount = rows => {
+  const sets = rows.filter(a => reserveName(a.id).sts).length, apps = rows.length - sets;
+  return [apps || !sets ? plural(apps, "app") : "", sets ? plural(sets, "StatefulSet") : ""].filter(Boolean).join(" and ");
+};
+/* Which ticked rows restart now and how, and which take the reservation
+   later: a StatefulSet that waits for its copies to be deleted, or a
+   stopped one. */
+const reserveRestarts = (chosen, sets) => {
+  const stopped = sets.filter(a => !a.replicas), waiting = sets.filter(a => a.replicas && a.rolls === false);
+  const held = [...waiting, ...stopped], restarting = chosen.filter(a => !held.includes(a));
+  const rolling = restarting.some(a => a.kind === "sts");
+  const who = restarting.length === chosen.length ? (chosen.length === 1 ? "It restarts" : "Each restarts")
+    : `${reserveCount(restarting)} restart${restarting.length === 1 ? "s" : ""}`;
+  const how = restarting.length === 1 ? (rolling ? " one copy at a time" : " once")
+    : ` once, one at a time${rolling ? ", and a StatefulSet one copy at a time" : ""}`;
+  const one = n => n === 1;
+  return { restarting, text: [restarting.length ? `${who}${how}.` : "",
+    waiting.length ? `${plural(waiting.length, "StatefulSet")} ${one(waiting.length) ? "takes its" : "take their"} new reservation when ${one(waiting.length) ? "its" : "their"} copies next start.` : "",
+    stopped.length ? `${plural(stopped.length, "StatefulSet")} ${one(stopped.length) ? "is stopped and takes its" : "are stopped and take their"} new reservation when ${one(stopped.length) ? "it next starts" : "they next start"}.` : ""]
+    .filter(Boolean).map(t => ` ${t}`).join("") };
+};
 function reservationsHtml(plan) {
   const apps = plan.apps || [], chosen = apps.filter(a => RESERVE.chosen.has(a.id));
-  const over = chosen.length > plan.max;
+  const over = chosen.length > plan.max, sets = chosen.filter(a => a.kind === "sts"), restarts = reserveRestarts(chosen, sets);
   const rows = apps.map((a, i) => [
     `<label class="rb-app"><input type="checkbox" id="res_${i}" ${RESERVE.chosen.has(a.id) ? "checked" : ""}
-      onchange="reservationsItem(${jsq(a.id)},this.checked)"> <span class="mono">${esc(a.id)}</span></label>${a.missing ? ` ${UI.chip("reserves nothing", "warn")}` : ""}`,
+      onchange="reservationsItem(${jsq(a.id)},this.checked)"> <span class="mono">${esc(reserveName(a.id).name)}</span></label>${a.kind === "sts" ? ` ${UI.chip("StatefulSet")}` : ""}${a.missing ? ` ${UI.chip("reserves nothing", "warn")}` : ""}`,
     a.changes.map(c => `<div>${a.changes.length > 1 ? `<span class="mono">${esc(c.container)}</span> ` : ""}
       <span>${esc(reserveNow(c, "cpu"))} → <b>${esc(editCpuWords(parseInt(c.cpu, 10)))}</b> CPU · ${esc(reserveNow(c, "memory"))} → <b>${esc(reservedMemory(parseInt(c.memory, 10)))}</b></span>
       <span class="sub">usually at or under ${esc(editCpuWords(c.cpu_p95_m))} and ${esc(reservedMemory(c.mem_p95_mi))}, peak ${esc(reservedMemory(c.mem_max_mi))} over ${esc(editSpan(c))}${c.lowers ? " · lowers it" : ""}${c.capped.length ? " · held at its limit" : ""}${(c.from_limit || []).some(r => !c.capped.includes(r)) ? " · no longer reserves its whole limit" : ""}</span></div>`).join("")
-      + (a.replicas ? "" : `<div class="sub">Stopped. It uses the new reservation when it next starts.</div>`)]);
+      + (a.replicas ? (a.kind === "sts" ? `<div class="sub">${esc(RESERVE_STS_NOTE[a.rolls === false ? "held" : "rolls"])}</div>` : "")
+        : `<div class="sub">Stopped. It uses the new reservation when it next starts.</div>`)]);
   const managed = (plan.skipped || []).filter(s => s.yaml), other = (plan.skipped || []).filter(s => !s.yaml);
   return [
     UI.lead(over ? `${chosen.length} apps are ticked, but one run changes at most ${plan.max}. Untick some, and set the rest afterwards.`
+      : chosen.length && sets.length ? `Sets what ${reserveCount(chosen)} reserve${chosen.length === 1 ? "s from its" : " from their"} use over the last week.${restarts.text}`
       : chosen.length ? `Sets what ${chosen.length} app${chosen.length === 1 ? "" : "s"} reserve${chosen.length === 1 ? "s" : ""} from their use over the last week. Each restarts once, one at a time.`
       : apps.length ? "Tick the apps to change." : "Every app's reservation already matches its use, or has too few readings so far."),
     rows.length ? UI.section(`Apps · ${rows.length}`, UI.table([{ label: "App" }, { label: "Reservation", className: "grow" }], rows)) : "",
-    managed.length ? UI.more(`Applied by Flux or Argo CD · ${managed.length}`, managed.map(s => `<p><span class="mono">${esc(s.id)}</span>: ${esc(s.why)}</p>
+    managed.length ? UI.more(`Applied by Flux or Argo CD · ${managed.length}`, managed.map(s => `<p>${reserveNamed(s.id)}: ${esc(s.why)}</p>
       <pre class="mono small">${esc(s.yaml)}</pre>`).join(""), false, "reserve-managed") : "",
-    other.length ? UI.more(`Not changed · ${other.length}`, `<ul class="ui-list">${other.map(s => `<li><span class="mono">${esc(s.id)}</span>: ${esc(s.why)}</li>`).join("")}</ul>`, false, "reserve-other") : "",
-    UI.more("How the reservations are worked out", `<p>Each container's use is read every five minutes. The reservation is the 95th percentile of the week's readings plus headroom: 1.5 times for CPU and 1.25 times for memory. It is never above a limit. Apps that reserve nothing are ticked. Others are offered unticked, because their reservation may have been set on purpose.</p>
-      <p>Apps change one at a time, and each waits until the previous one is running again. An app is skipped if no host has room for its new reservation, or if it changed since this review. If an app does not come back within ten minutes, the job stops and the rest are not changed. The job can be followed and stopped in Jobs.</p>`, false, "reserve-how"),
-    chosen.length && !over ? UI.ack("reserveRestart", chosen.length === 1 ? "Restart it now" : `Restart these ${chosen.length} apps now`) : "",
+    other.length ? UI.more(`Not changed · ${other.length}`, `<ul class="ui-list">${other.map(s => `<li>${reserveNamed(s.id)}: ${esc(s.why)}</li>`).join("")}</ul>`, false, "reserve-other") : "",
+    UI.more("How the reservations are worked out", `<p>Each container's use is read every five minutes. The reservation is the 95th percentile of the week's readings plus headroom: 1.5 times for CPU and 1.25 times for memory. It is never above a limit. Apps that reserve nothing are ticked. Others are offered unticked, because their reservation may have been set on purpose. StatefulSets are listed but never ticked by default. A StatefulSet restarts one copy at a time, and the job waits up to ten minutes for each copy. One that waits for its copies to be deleted (OnDelete, or a partition at or above its copy count) takes the new reservation when they next start. Homestead never deletes them. Each copy is taken to stay on its host, as it does when its volume is local, so each host needs room for all the copies it runs.</p>
+      <p>Apps change one at a time, and each waits until the previous one is running again. An app is skipped if no host has room for its new reservation, or if it changed since this review. If an app does not come back within ten minutes, or ten minutes a copy for a StatefulSet, the job stops and the rest are not changed. The job can be followed and stopped in Jobs.</p>`, false, "reserve-how"),
+    chosen.length && !over ? UI.ack("reserveRestart", !restarts.restarting.length ? "Set the reservations"
+      : chosen.length === 1 ? "Restart it now" : sets.length ? `Restart ${reserveCount(restarts.restarting)} now` : `Restart these ${chosen.length} apps now`) : "",
   ].join("");
 }
 window.reservationsItem = (id, on) => {
@@ -266,7 +300,7 @@ window.reservationsStart = async () => {
   try {
     await api("/api/workloads/requests", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ apps: apps.map(a => ({ id: a.id, changes: a.changes })), review_token: plan.review_token, restart: true }) });
-    closeModal(); toast(`Setting reservations on ${apps.length} app${apps.length === 1 ? "" : "s"}. Progress is shown in Jobs.`, "ok");
+    closeModal(); toast(`Setting reservations on ${reserveCount(apps)}. Progress is shown in Jobs.`, "ok");
   } catch (e) {
     toast(e.message, "bad");
     if (button) { button.disabled = false; button.textContent = "Set reservations"; }
@@ -373,5 +407,5 @@ window.priorityStart = async () => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  BALANCE, balanceReadOnly, balanceOff, balanceHint, balanceReset, balancePlan, balanceSwitch, balanceTick, balanceSkipped, balanceMetrics, BALANCE_LEAVES_PREFERENCE, balanceContainersHtml, balanceVolumesHtml, balanceMoves, balanceReview, balanceReplanVolumes, RESERVE, reservationsPlan, reserveNow, reservationsHtml, PRIORITY, priorityPlan, PRIORITY_STATUS, prioritySource, priorityStatus, priorityHtml
+  BALANCE, balanceReadOnly, balanceOff, balanceHint, balanceReset, balancePlan, balanceSwitch, balanceTick, balanceSkipped, balanceMetrics, BALANCE_LEAVES_PREFERENCE, balanceContainersHtml, balanceVolumesHtml, balanceMoves, balanceReview, balanceReplanVolumes, RESERVE, reservationsPlan, reserveNow, reserveName, reserveNamed, RESERVE_STS_NOTE, reserveCount, reserveRestarts, reservationsHtml, PRIORITY, priorityPlan, PRIORITY_STATUS, prioritySource, priorityStatus, priorityHtml
 };
