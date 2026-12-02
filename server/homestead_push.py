@@ -254,9 +254,15 @@ def pending(user, endpoint, confirm_delivery=False):
         return {"alerts": [], "active": active, "known": False}
     got = ALERTS.log(after=row.get("cursor", 0), categories=wanted | set(ALERTS.PRIVATE), limit=300)
     own = tag(endpoint)
-    # A test is this device's own; a summary (#921) goes to every device of its person.
-    alerts = [a for a in got["alerts"] if a["category"] not in ALERTS.PRIVATE
-              or a["category"] == "test" and a.get("to") == own or a["category"] == "summary" and a.get("for") == user]
+    # What quiet hours held for this person is never handed out one by one:
+    # it is in the one push that ends them.
+    hide = HIDE[0](user, got["latest"])
+    # A test is this device's own; a summary (#921) goes to every device of its
+    # person, the end of quiet hours to each that wants a kind it tells of.
+    alerts = [a for a in got["alerts"] if not hide(a) and (
+              a["category"] not in ALERTS.PRIVATE or a["category"] == "test" and a.get("to") == own
+              or a["category"] in ALERTS.PER_PERSON and a.get("for") == user
+              and (not a.get("kinds") or bool(wanted & set(a["kinds"]))))]
     # Replace old raises with their latest outcome before displaying a backlog.
     latest = {a["key"]: a for a in alerts}
     current = {a["key"]: a for a in ALERTS.active()}
@@ -279,6 +285,9 @@ def status(user, endpoint):
 # Its routes and who may use them (homestead_routes.py). The bell's own list
 # is homestead_alerts'; it is told this person's devices from here.
 ALERTS.DEVICES[0] = devices
+# Which log lines a person's devices are not handed, as a test of a line:
+# homestead_quiet_hours sets it.
+HIDE = [lambda user, latest=None: (lambda entry: False)]
 ROUTES = {
     ("POST", "/api/alerts/pending"): ("viewer", lambda request: pending(
         request.user, str(request.body.get("endpoint") or ""), request.body.get("confirm_delivery") is True)),

@@ -62,6 +62,7 @@ import homestead_portal as PORTAL
 import homestead_ports as PORTS
 import homestead_probe as PROBE
 import homestead_push as PUSH
+import homestead_quiet_hours as QUIET
 import homestead_timeline_summary as SUMMARY
 import homestead_recovery as RECOVERY
 import homestead_resources as RESOURCES
@@ -394,6 +395,8 @@ def push_alerts(fresh):
     users = {u["name"] for u in AUTH.list_users()}
     urgent = any(e["severity"] == "critical" and e["phase"] in ("raised", "worsened") for e in fresh)
     visible = {user: ALERTS.for_user(fresh, user) for user in users}
+    # Quiet hours hold what is not critical for whoever set them: not pushed now.
+    visible = QUIET.hold(visible, QUIET.kinds, time.time())
     return PUSH.send(lambda row: row["user"] in users and any(
                          e["category"] in row["categories"] for e in visible[row["user"]]),
                      urgency="high" if urgent else "normal")
@@ -426,6 +429,8 @@ def _alerts_loop():
     LOGALERTS.start()
     # The summary push (#921) has its own thread: building one reads the Timeline.
     SUMMARY.start()
+    # Quiet hours send their end pushes on a thread of their own, so they never delay a look.
+    QUIET.start()
     while True:
         # One replica raises alerts, or every notification arrives twice.
         if LEADER.is_leader():

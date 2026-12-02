@@ -280,6 +280,113 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual([("https://fcm.googleapis.com/h", "high")], posted)
 
 
+class QuietHoursPushTests(unittest.TestCase):
+    """Quiet hours, seen from outside: quiet-hours.json written by hand, the
+    wake and what the woken device is shown."""
+    PHONE = "https://fcm.googleapis.com/phone"
+    NIGHT = 1_768_446_000            # 03:00 UTC on Thursday 15 January 2026
+    QUIET = {"users": {"me": {"on": True, "start": "23:00", "end": "07:00", "days": [0, 1, 2, 3, 4, 5, 6],
+                              "tz": "UTC", "held": []}}}
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        keep_bound(self, push, alerts)
+        push.bind(self.dir.name)
+        alerts.bind(self.dir.name)
+        import homestead_shared as SHARED
+        patcher = mock.patch.object(SHARED, "DIR", self.dir.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_quiet(self, data):
+        with open(f"{self.dir.name}/quiet-hours.json", "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+
+    def push_alerts_at_night(self, fresh):
+        posted = []
+        with mock.patch.object(server.AUTH, "list_users", return_value=[{"name": "me"}]), \
+                mock.patch.object(push, "_post", side_effect=lambda e, u: posted.append((e, u)) or 201), \
+                mock.patch("time.time", return_value=self.NIGHT):
+            server.OVERVIEW_ROUTES.push_alerts(fresh)
+        return posted
+
+    def woken_titles(self):
+        """What the device is handed when it asks, as the push wakes it: during the night."""
+        with mock.patch("time.time", return_value=self.NIGHT + 100):
+            return [a["title"] for a in push.pending("me", self.PHONE)["alerts"]]
+
+    def failed_job(self):
+        alerts.observe({"jobs": []}, self.NIGHT - 20)
+        return alerts.observe({"jobs": alerts.job_facts([{"id": "j", "status": "failed", "title": "Backup"}])}, self.NIGHT)
+
+    def test_quiet_hours_hold_a_warning_and_a_critical_still_wakes_the_device_alone(self):
+        self.write_quiet(self.QUIET)
+        push.subscribe("me", {"endpoint": self.PHONE}, ["jobs", "outage"])
+        warning = self.failed_job()
+        critical = alerts.note({"key": "host:node-a", "category": "outage", "severity": "critical", "event": True,
+                                "title": "Host node-a is not ready"}, self.NIGHT + 1)
+        self.assertEqual([], self.push_alerts_at_night(warning))
+        self.assertEqual([(self.PHONE, "high")], self.push_alerts_at_night([critical]))
+        self.assertEqual(["Host node-a is not ready"], self.woken_titles())
+
+    def test_a_line_noted_at_night_is_not_shown_beside_a_critical(self):
+        # An OS rollout notes its own line; it is in no round's fresh alerts.
+        self.write_quiet(self.QUIET)
+        push.subscribe("me", {"endpoint": self.PHONE}, ["degraded", "outage"])
+        alerts.note({"key": "os:node-a", "category": "degraded", "severity": "degraded", "event": True,
+                     "title": "OS update held on node-a"}, self.NIGHT - 7200)
+        critical = alerts.note({"key": "host:node-a", "category": "outage", "severity": "critical", "event": True,
+                                "title": "Host node-a is not ready"}, self.NIGHT)
+        self.assertEqual([(self.PHONE, "high")], self.push_alerts_at_night([critical]))
+        self.assertEqual(["Host node-a is not ready"], self.woken_titles())
+
+    def test_a_withdrawn_alert_at_night_is_not_shown_beside_a_critical(self):
+        fact = {"key": "logs:errors", "category": "degraded", "severity": "degraded", "title": "Errors in the web logs"}
+        day = self.NIGHT - 14 * 3600
+        alerts.observe({"logs": [fact]}, day)
+        alerts.observe({"logs": [fact]}, day + 70)                     # raised by day, pushed then
+        push.subscribe("me", {"endpoint": self.PHONE}, ["degraded", "outage"], cursor=alerts.log(limit=0)["latest"])
+        self.write_quiet(self.QUIET)
+        alerts.withdraw("logs:errors", "Log alert deleted: errors in the web logs", "", self.NIGHT - 1800)
+        critical = alerts.note({"key": "host:node-a", "category": "outage", "severity": "critical", "event": True,
+                                "title": "Host node-a is not ready"}, self.NIGHT)
+        self.assertEqual([(self.PHONE, "high")], self.push_alerts_at_night([critical]))
+        self.assertEqual(["Host node-a is not ready"], self.woken_titles())
+
+    def test_a_warning_that_turns_critical_while_held_is_shown_alone_and_not_counted_after(self):
+        self.write_quiet(self.QUIET)
+        push.subscribe("me", {"endpoint": self.PHONE}, ["degraded", "outage"])
+        fact = {"key": "disk:node-a", "category": "degraded", "severity": "degraded", "title": "Disk almost full on node-a"}
+        alerts.observe({"disk": [fact]}, self.NIGHT - 70)
+        self.assertEqual([], self.push_alerts_at_night(alerts.observe({"disk": [fact]}, self.NIGHT)))
+        worse = {**fact, "severity": "critical"}
+        alerts.observe({"disk": [worse]}, self.NIGHT + 20)
+        worsened = alerts.observe({"disk": [worse]}, self.NIGHT + 90)
+        self.assertEqual([(self.PHONE, "high")], self.push_alerts_at_night(worsened))
+        self.assertEqual(["Worsened: Disk almost full on node-a"],
+                         self.woken_titles())
+        morning = self.NIGHT + 4 * 3600 + 30
+        self.assertEqual([], server.OVERVIEW_ROUTES.QUIET.step(morning, [{"name": "me"}]))
+
+    def test_with_quiet_hours_off_pushes_are_as_before(self):
+        self.write_quiet({"users": {"me": {**self.QUIET["users"]["me"], "on": False}}})
+        push.subscribe("me", {"endpoint": self.PHONE}, ["jobs"])
+        self.assertEqual([(self.PHONE, "normal")], self.push_alerts_at_night(self.failed_job()))
+        self.assertEqual(["Job failed: Backup"], self.woken_titles())
+
+    def test_the_webhook_is_sent_what_quiet_hours_hold(self):
+        self.write_quiet(self.QUIET)
+        push.subscribe("me", {"endpoint": self.PHONE}, ["jobs"])
+        warning = self.failed_job()
+        with mock.patch.object(server.OVERVIEW_ROUTES.ALERT_WEBHOOK, "deliver") as deliver:
+            self.push_alerts_at_night(warning)
+        deliver.assert_called_once_with(warning)
+
+    def test_nobody_with_quiet_hours_hides_nothing(self):
+        self.assertFalse(push.HIDE[0]("nobody")({"id": 1, "category": "jobs", "at": self.NIGHT}))
+
+
 class RouteTests(unittest.TestCase):
     def test_the_app_shell_files_need_no_session(self):
         for path in ("/sw.js", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/maskable-512.png"):
