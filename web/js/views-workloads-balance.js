@@ -257,6 +257,23 @@ const reserveRestarts = (chosen, sets) => {
     stopped.length ? `${plural(stopped.length, "StatefulSet")} ${one(stopped.length) ? "is stopped and takes its" : "are stopped and take their"} new reservation when ${one(stopped.length) ? "it next starts" : "they next start"}.` : ""]
     .filter(Boolean).map(t => ` ${t}`).join("") };
 };
+/* A total's CPU in cores: a share of one core ("19.5%") would read as a
+   share of the cluster. Two decimals under a core, one under ten. */
+const reserveCores = m => {
+  if (!m) return "0 cores";
+  const cores = m / 1000, value = cores >= 10 ? Math.round(cores) : +(cores < 1 ? Math.max(0.01, cores).toFixed(2) : cores.toFixed(1));
+  return `${value} core${value === 1 ? "" : "s"}`;
+};
+/* What the ticked rows reserve before and after, across the cluster: two
+   facts, or "" when they total nothing. held: ticked StatefulSets that take
+   the reservation only when their copies next start, though counted. */
+function reserveTotals(t, held = 0) {
+  if (!t || !(t.cpu_m || t.cpu_now_m || t.memory_mi || t.memory_now_mi)) return "";
+  return UI.facts([
+    ["CPU reserved", esc(`${reserveCores(t.cpu_m)} (now ${t.cpu_now_m ? reserveCores(t.cpu_now_m) : "none"})`)],
+    ["Memory reserved", esc(`${reservedMemory(t.memory_mi)} (now ${t.memory_now_mi ? reservedMemory(t.memory_now_mi) : "none"})`)]])
+    + (held ? `<p class="sub">The totals include ${esc(plural(held, "StatefulSet"))} that ${held === 1 ? "takes" : "take"} the new reservation when ${held === 1 ? "its" : "their"} copies next start.</p>` : "");
+}
 function reservationsHtml(plan) {
   const apps = plan.apps || [], chosen = apps.filter(a => RESERVE.chosen.has(a.id));
   const over = chosen.length > plan.max, sets = chosen.filter(a => a.kind === "sts"), restarts = reserveRestarts(chosen, sets);
@@ -274,11 +291,13 @@ function reservationsHtml(plan) {
       : chosen.length && sets.length ? `Sets what ${reserveCount(chosen)} reserve${chosen.length === 1 ? "s from its" : " from their"} use over the last week.${restarts.text}`
       : chosen.length ? `Sets what ${chosen.length} app${chosen.length === 1 ? "" : "s"} reserve${chosen.length === 1 ? "s" : ""} from their use over the last week. Each restarts once, one at a time.`
       : apps.length ? "Tick the apps to change." : "Every app's reservation already matches its use, or has too few readings so far."),
+    // A stopped StatefulSet adds nothing to the totals, so the line leaves it out.
+    chosen.length && !over ? reserveTotals(plan.totals, sets.filter(a => a.rolls === false && a.replicas).length) : "",
     rows.length ? UI.section(`Apps · ${rows.length}`, UI.table([{ label: "App" }, { label: "Reservation", className: "grow" }], rows)) : "",
     managed.length ? UI.more(`Applied by Flux or Argo CD · ${managed.length}`, managed.map(s => `<p>${reserveNamed(s.id)}: ${esc(s.why)}</p>
       <pre class="mono small">${esc(s.yaml)}</pre>`).join(""), false, "reserve-managed") : "",
     other.length ? UI.more(`Not changed · ${other.length}`, `<ul class="ui-list">${other.map(s => `<li>${reserveNamed(s.id)}: ${esc(s.why)}</li>`).join("")}</ul>`, false, "reserve-other") : "",
-    UI.more("How the reservations are worked out", `<p>Each container's use is read every five minutes. The reservation is the 95th percentile of the week's readings plus headroom: 1.5 times for CPU and 1.25 times for memory. It is never above a limit. Apps that reserve nothing are ticked. Others are offered unticked, because their reservation may have been set on purpose. StatefulSets are listed but never ticked by default. A StatefulSet restarts one copy at a time, and the job waits up to ten minutes for each copy. One that waits for its copies to be deleted (OnDelete, or a partition at or above its copy count) takes the new reservation when they next start. Homestead never deletes them. Each copy is taken to stay on its host, as it does when its volume is local, so each host needs room for all the copies it runs.</p>
+    UI.more("How the reservations are worked out", `<p>Each container's use is read every five minutes. The reservation is the 95th percentile of the week's readings plus headroom: 1.5 times for CPU and 1.25 times for memory. It is never above a limit. Apps that reserve nothing are ticked. Others are offered unticked, because their reservation may have been set on purpose. The totals count the containers the run changes, once per copy. A stopped app adds nothing. StatefulSets are listed but never ticked by default. A StatefulSet restarts one copy at a time, and the job waits up to ten minutes for each copy. One that waits for its copies to be deleted (OnDelete, or a partition at or above its copy count) takes the new reservation when they next start. Homestead never deletes them. Each copy is taken to stay on its host, as it does when its volume is local, so each host needs room for all the copies it runs.</p>
       <p>Apps change one at a time, and each waits until the previous one is running again. An app is skipped if no host has room for its new reservation, or if it changed since this review. If an app does not come back within ten minutes, or ten minutes a copy for a StatefulSet, the job stops and the rest are not changed. The job can be followed and stopped in Jobs.</p>`, false, "reserve-how"),
     chosen.length && !over ? UI.ack("reserveRestart", !restarts.restarting.length ? "Set the reservations"
       : chosen.length === 1 ? "Restart it now" : sets.length ? `Restart ${reserveCount(restarts.restarting)} now` : `Restart these ${chosen.length} apps now`) : "",
@@ -407,5 +426,5 @@ window.priorityStart = async () => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  BALANCE, balanceReadOnly, balanceOff, balanceHint, balanceReset, balancePlan, balanceSwitch, balanceTick, balanceSkipped, balanceMetrics, BALANCE_LEAVES_PREFERENCE, balanceContainersHtml, balanceVolumesHtml, balanceMoves, balanceReview, balanceReplanVolumes, RESERVE, reservationsPlan, reserveNow, reserveName, reserveNamed, RESERVE_STS_NOTE, reserveCount, reserveRestarts, reservationsHtml, PRIORITY, priorityPlan, PRIORITY_STATUS, prioritySource, priorityStatus, priorityHtml
+  BALANCE, balanceReadOnly, balanceOff, balanceHint, balanceReset, balancePlan, balanceSwitch, balanceTick, balanceSkipped, balanceMetrics, BALANCE_LEAVES_PREFERENCE, balanceContainersHtml, balanceVolumesHtml, balanceMoves, balanceReview, balanceReplanVolumes, RESERVE, reservationsPlan, reserveNow, reserveName, reserveNamed, RESERVE_STS_NOTE, reserveCount, reserveRestarts, reserveCores, reserveTotals, reservationsHtml, PRIORITY, priorityPlan, PRIORITY_STATUS, prioritySource, priorityStatus, priorityHtml
 };

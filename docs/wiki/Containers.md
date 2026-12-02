@@ -979,7 +979,12 @@ holds for ten minutes.
 reservation Edit would suggest for every app at once. Apps reserving nothing
 are ticked - at most 50, the most one run changes; apps whose reservation only
 differs from their use are listed unticked, since it may have been set on
-purpose. Ticking or unticking works the plan out again.
+purpose. Ticking or unticking works the plan out again. Below its summary the
+dialog shows the CPU (in cores) and memory that the containers the run
+changes reserve before and after it, once per copy; containers the run leaves
+as they are, and init containers, are not counted. A stopped app adds
+nothing, and a StatefulSet that takes the reservation when its copies next
+start is counted and said.
 
 StatefulSets are listed too, with a **StatefulSet** chip, but never ticked by
 default: a StatefulSet restarts one copy at a time and often holds a

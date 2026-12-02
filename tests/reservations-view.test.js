@@ -10,7 +10,7 @@ function setup() {
   for (const file of ["web/js/core-format.js", "web/js/metrics-utils.js", ...require("./helpers/lifecycle-source").files(),
     "web/js/views-workloads-balance.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), ctx);
   // Top-level consts are not properties of the context; read them by name.
-  for (const name of ["RESERVE", "RESERVE_STS_NOTE", "reserveName"]) ctx[name] = vm.runInContext(name, ctx);
+  for (const name of ["RESERVE", "RESERVE_STS_NOTE", "reserveName", "reserveCores"]) ctx[name] = vm.runInContext(name, ctx);
   return ctx;
 }
 
@@ -111,4 +111,68 @@ test("the restart wording is one across the dialog: next start, never next resta
   const html = c.reservationsHtml(plan([sts({ rolls: false })]));
   assert.doesNotMatch(html, /next restart/);
   assert.match(html, /If an app does not come back within ten minutes, or ten minutes a copy for a StatefulSet, the job stops/);
+});
+
+const ZERO = { cpu_now_m: 0, cpu_m: 0, memory_now_mi: 0, memory_mi: 0 };
+
+test("the ticked apps' total is two facts, before and after", () => {
+  const c = setup(); c.RESERVE.chosen = new Set(["lab/paperless"]);
+  const html = c.reservationsHtml({ ...plan([app({ chosen: true })]),
+    totals: { cpu_now_m: 50, cpu_m: 300, memory_now_mi: 128, memory_mi: 1200 } });
+  assert.match(html, /CPU reserved<\/dt><dd>0\.3 cores \(now 0\.05 cores\)<\/dd>/);
+  assert.match(html, /Memory reserved<\/dt><dd>1\.2 GiB \(now 128 MiB\)<\/dd>/);
+  // Right after the lead.
+  assert.ok(html.indexOf("CPU reserved") > html.indexOf("Sets what 1 app") && html.indexOf("CPU reserved") < html.indexOf("Apps · 1"));
+});
+
+test("nothing ticked shows no total", () => {
+  const c = setup(); c.RESERVE.chosen = new Set();
+  assert.doesNotMatch(c.reservationsHtml({ ...plan([sts()]), totals: ZERO }), /CPU reserved/);
+  // Not even a stale total from the last plan.
+  assert.doesNotMatch(c.reservationsHtml({ ...plan([sts()]), totals: { ...ZERO, cpu_m: 100 } }), /CPU reserved/);
+});
+
+test("a run over its limit, or totals of nothing, show no total", () => {
+  const c = setup(); c.RESERVE.chosen = new Set(["lab/paperless", "lab/web"]);
+  const two = [app({ chosen: true }), app({ id: "lab/web", name: "web", chosen: true })];
+  assert.doesNotMatch(c.reservationsHtml({ ...plan(two), max: 1, totals: { ...ZERO, cpu_m: 100 } }), /CPU reserved/);
+  assert.doesNotMatch(c.reservationsHtml({ ...plan(two), totals: ZERO }), /CPU reserved/);
+  assert.equal(c.reserveTotals(undefined), "");
+});
+
+test("a container reserving nothing now says none", () => {
+  assert.match(setup().reserveTotals({ cpu_now_m: 0, cpu_m: 195, memory_now_mi: 0, memory_mi: 1360 }), /0\.2 cores \(now none\)/);
+});
+
+test("a total's CPU is said in cores, one core in the singular", () => {
+  const c = setup(), cpu = m => c.reserveTotals({ cpu_now_m: 0, cpu_m: m, memory_now_mi: 0, memory_mi: 64 }).match(/CPU reserved<\/dt><dd>([^(]+) \(/)[1];
+  assert.deepEqual([3, 50, 195, 1000, 1500, 12345].map(cpu), ["0.01 cores", "0.05 cores", "0.2 cores", "1 core", "1.5 cores", "12 cores"]);
+  assert.equal(c.reserveCores(0), "0 cores");
+});
+
+test("a stopped StatefulSet adds nothing, so the line under the totals leaves it out", () => {
+  const c = setup(); c.RESERVE.chosen = new Set(["lab/paperless", "sts:lab/postgres", "sts:lab/redis"]);
+  const totals = { cpu_now_m: 0, cpu_m: 200, memory_now_mi: 0, memory_mi: 1024 };
+  const html = c.reservationsHtml({ ...plan([app({ chosen: true }), sts({ rolls: false, chosen: true }),
+    sts({ id: "sts:lab/redis", name: "redis", replicas: 0, chosen: true })]), totals });
+  assert.match(html, /The totals include 1 StatefulSet that takes/);
+  c.RESERVE.chosen = new Set(["lab/paperless", "sts:lab/redis"]);
+  assert.doesNotMatch(c.reservationsHtml({ ...plan([app({ chosen: true }), sts({ id: "sts:lab/redis", name: "redis", replicas: 0, chosen: true })]), totals }),
+    /The totals include/);
+});
+
+test("a ticked StatefulSet that takes the reservation later is said under the totals", () => {
+  const c = setup(); c.RESERVE.chosen = new Set(["lab/paperless", "sts:lab/postgres"]);
+  const html = c.reservationsHtml({ ...plan([app({ chosen: true }), sts({ rolls: false, chosen: true })]),
+    totals: { cpu_now_m: 0, cpu_m: 200, memory_now_mi: 0, memory_mi: 1024 } });
+  assert.match(html, /<\/dl><p class="sub">The totals include 1 StatefulSet that takes the new reservation when its copies next start\.<\/p>/);
+  c.RESERVE.chosen = new Set(["lab/paperless"]);
+  assert.doesNotMatch(c.reservationsHtml({ ...plan([app({ chosen: true })]), totals: { cpu_now_m: 0, cpu_m: 200, memory_now_mi: 0, memory_mi: 1024 } }),
+    /The totals include/);
+});
+
+test("the totals are said to count only the containers the run changes", () => {
+  const c = setup(); c.RESERVE.chosen = new Set(["lab/paperless"]);
+  const html = c.reservationsHtml({ ...plan([app({ chosen: true })]), totals: { ...ZERO, cpu_m: 100 } });
+  assert.match(html, /The totals count the containers the run changes, once per copy\. A stopped app adds nothing\./);
 });
