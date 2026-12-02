@@ -138,6 +138,10 @@ async function applyDeepLink(v, params) {
       detail = params.workload + " console";
       open = () => wlConsole(params.ns, params.workload, true);
     }
+  } else if (v === "nodes" && params.panel === "os-updates") {
+    // A stopped OS update's alert: the OS updates dialog, where Continue is.
+    detail = "OS updates";
+    open = () => osUpdates();
   } else if (v === "workloads" && params.panel === "updates") {
     // An image update's alert: the list of updates to review, not the page.
     detail = "Image updates";

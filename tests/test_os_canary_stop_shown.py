@@ -118,10 +118,11 @@ class CanaryStopShown(unittest.TestCase):
         _, job, later = self.stopped_by_the_canary()
         self.assertEqual([], [e["title"] for e in self.look(later + 20)], "nothing at once: no 'Job failed', and a condition is held a minute")
         raised = self.look(later + 90)
-        self.assertEqual([("raised", "degraded", "degraded", "An OS update stopped after its first host", f"/?job={job['id']}")],
+        self.assertEqual([("raised", "degraded", "degraded", "An OS update stopped after its first host", "/nodes?panel=os-updates")],
                          [(e["phase"], e["category"], e["severity"], e["title"], e["href"]) for e in raised],
-                         "this alert, and no 'Job failed' one")
-        self.assertIn("Service address 192.0.2.50 has no route", raised[0]["body"])
+                         "this alert, and no 'Job failed' one; its link opens OS updates, where Continue is")
+        self.assertIn("found a problem during its day", raised[0]["body"], "said in a sentence")
+        self.assertIn("Service address 192.0.2.50 has no route", raised[0]["more"], "the reason whole, for the Timeline")
 
     def test_dismissing_the_job_clears_the_alert(self):
         _, job, later = self.stopped_by_the_canary()

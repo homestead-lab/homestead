@@ -135,7 +135,7 @@ class RolloutTests(unittest.TestCase):
                 mock.patch.object(ROLLOUT.OPS, "stored", lambda: [{"id": "op-1", "kind": "os-rollout", "ref": {"rollout": "os-1"}}]):
             facts = ROLLOUT.alert_facts()
         self.assertEqual(["An OS update stopped after its first host"], [f["title"] for f in facts])
-        self.assertIn("Restart b from its Restart host… review", facts[0]["body"])
+        self.assertIn("b was updated but not restarted, so a was not updated. Continue the update", facts[0]["body"])
 
     def test_a_run_that_does_not_restart_hosts_still_soaks_its_canary(self):
         state = self.rollout(restart="never", results=[{"node": "b", "ok": True, "restart_needed": True,

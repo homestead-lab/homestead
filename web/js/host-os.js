@@ -329,7 +329,7 @@ window.osUpdates = async (child = false) => {
       <label class="check"><input type="checkbox" id="osu_single" ${s.single_copy ? "checked" : ""}> Restart a host even when a volume has its only healthy copy there - that volume is unavailable until the host is back</label>
       ${UI.actions(UI.button("Save settings", "osUpdatesSave()", { id: "osu_save", attrs: 'data-need="admin"' }))}`)}
     ${UI.more("What an update does", `<p class="small">Updates run one host at a time, on every host or on the chosen ones, with the host running the leading Homestead last. Restarts use the Host actions checks. Running VMs, a single voting host, a volume's only copy, or anything that would stop the drain can prevent a restart, and that host then waits for an admin. Hosts are drained within their disruption budgets, and uncordoned once ready with healthy storage. A failed installation stops the queue. Ubuntu's automatic updates pause on every host during the run.</p>`)}
-    <div id="osu_run">${osUpdatesRunActions(run)}</div></div>`;
+    <div id="osu_run">${osUpdatesRunActions(run, r)}</div></div>`;
   if (window.applyRole) applyRole();
   osUpdatesFollow(run);
 };
@@ -362,11 +362,75 @@ function osUpdatesHoldsHtml(run) {
 // A run of the hosts someone chose, not of every host.
 const osuSmaller = run => run.reason === "asked-hosts" && (run.nodes || []).length;
 const osUpdatesLastRun = last => osuSmaller(last) ? `Last run: ${last.nodes.join(", ")}, ${last.status || "finished"}` : `Last run ${last.status || "finished"}`;
+// A run that stopped after its first host (homestead_os_rollout.stopped_after_first), which Continue finishes.
+const osUpdatesContinuable = r => {
+  const last = r?.rollout;
+  return last && last.status === "stopped" && last.canary && (last.canary_failed || last.canary_unrestarted) ? last : null;
+};
 // A run of one host has nothing to stop after, unless it is waiting for its restart.
-const osUpdatesRunActions = run => run
+const osUpdatesRunActions = (run, r) => run
   ? (run.node?.waiting ? UI.actions(UI.button("Stop and leave this host", "osUpdatesStop()", { attrs: 'data-need="admin"' }))
     : run.nodes.length === 1 ? "" : UI.actions(UI.button("Stop after this host", "osUpdatesStop()", { attrs: 'data-need="admin"' })))
+  : osUpdatesContinuable(r)
+    ? UI.actions(UI.button("Update every host now", "osUpdatesStart()", { attrs: 'data-need="admin"' })
+      + UI.button("Continue the update…", "osUpdatesContinue()", { kind: "pri", attrs: 'data-need="admin"' }))
   : UI.actions(UI.button("Update every host now", "osUpdatesStart()", { kind: "pri", attrs: 'data-need="admin"' }));
+
+/* Continue a run that stopped after its first host: that host again, restarted
+   if it still needs it, with the time it has already run its updates counted,
+   then the hosts it left alone. What holds each host is read now. */
+const osuSpan = seconds => seconds >= 3600 ? `${Math.floor(seconds / 3600)} h` : `${Math.max(1, Math.floor(seconds / 60))} min`;
+function osUpdatesContinueHtml(review) {
+  const first = review.hosts.find(h => h.node === review.canary) || review.hosts[0];
+  const rest = review.hosts.filter(h => h !== first).map(h => h.node);
+  const day = 24 * 3600, left = Math.max(0, day - (review.credit_s || 0));
+  const restart = first.reboot ? `restarts ${esc(first.node)} first, then ` : "";
+  const watch = !left ? `checks ${esc(first.node)} once more, as it has already run its updates for a day,`
+    : review.credit_s ? `watches ${esc(first.node)} for ${osuSpan(left)} more, as it has already run its updates for ${osuSpan(review.credit_s)},`
+    : `watches ${esc(first.node)} for a day,`;
+  // A restart an update cannot do (one only a person can accept) would stop the run again at once.
+  const held = !review.blocked && first.reboot && first.restart_refusal && !first.restart_may_clear && !first.restart_unread;
+  return `<div class="ui-stack">
+    ${review.blocked ? UI.callout("bad", "This cannot continue now.", esc(review.blocked)) : ""}
+    ${held ? UI.callout("warn", `An update cannot restart ${first.node} yet, so continuing now would stop again.`,
+      `Restart it from its Restart host… review, which can accept what an update cannot, then continue. The reasons are under ${esc(first.node)} below.`,
+      { actions: UI.button("Restart host…", `nodePowerReview(${jsArg(first.node)},"reboot")`, { attrs: 'data-need="admin"' }) }) : ""}
+    ${UI.lead(`The update stopped after <b>${esc(first.node)}</b>. Continuing ${restart}${watch} and then updates ${rest.length
+      ? rest.map(n => `<b>${esc(n)}</b>`).join(", then ") : "no other host"}, one at a time. A failure stops the run.`)}
+    ${review.stopped ? UI.more("Why it stopped", `<p class="small">${esc(review.stopped)}</p>`) : ""}
+    ${review.hosts.map(h => UI.section(h.node, osUpdatesReviewHost(h, true, true))).join("")}
+    ${UI.actions(UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' })
+      + UI.button("Continue the update", "osUpdatesContinueApply()", { kind: "pri", id: "osu_continue_go", attrs: 'data-need="admin"', disabled: !!review.blocked || held }))}
+  </div>`;
+}
+let osuContinueReview = null;
+window.osUpdatesContinue = async () => {
+  if ($("#osu_continue_go")) $("#mbody").innerHTML = OSU_REVIEW_LOADING;
+  else childModal("Continue the OS update", OSU_REVIEW_LOADING, true);
+  try { osuContinueReview = await api("/api/os-updates/continue"); }
+  catch (e) { $("#mbody").innerHTML = UI.callout("bad", "The stopped update could not be checked.", esc(e.message)); return; }
+  $("#mbody").innerHTML = osUpdatesContinueHtml(osuContinueReview);
+  if (window.applyRole) applyRole();
+};
+window.osUpdatesContinueApply = async () => {
+  const review = osuContinueReview, button = $("#osu_continue_go");
+  if (!review || !button) return;
+  button.disabled = true;
+  button.textContent = "Continuing…";
+  try {
+    const r = await api("/api/os-updates/continue", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ review_token: review.review_token, continues: review.continues }) });
+    if (r.operation && window.noteOperation) noteOperation(r.operation);
+    toast(r.detail, "ok");
+    closeModal(false);
+    osUpdates();
+    osUpdatesCardPaint();
+  } catch (e) {
+    // Something changed, or the answer was lost: the review is used up, so read it again.
+    toast(e.message, "bad");
+    osUpdatesContinue();
+  }
+};
 
 /* The ticked hosts, and the button that takes them to their review. */
 const osUpdatesTicked = () => [...$$("input[data-osu-pick]")].filter(box => box.checked).map(box => box.dataset.osuPick);
@@ -516,7 +580,7 @@ function osUpdatesFollow(run) {
     $("#osu_status").innerHTML = osUpdatesStatusHtml(r);
     $("#osu_hosts").innerHTML = osUpdatesHostsHtml(r, true);
     if (window.applyRole) applyRole();
-    if (!now !== !run || !now?.node?.waiting !== !run?.node?.waiting) { $("#osu_run").innerHTML = osUpdatesRunActions(now); if (window.applyRole) applyRole(); }
+    if (!now !== !run || !now?.node?.waiting !== !run?.node?.waiting) { $("#osu_run").innerHTML = osUpdatesRunActions(now, r); if (window.applyRole) applyRole(); }
     if (!now) { osUpdatesCardPaint(); return false; }
     run = now;
   }, 3000, { later: true, background: true });

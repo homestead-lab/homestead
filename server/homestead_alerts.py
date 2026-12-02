@@ -114,6 +114,8 @@ def _append(state, fact, phase, now):
              "body": "This condition is no longer reported." if resolved else fact.get("body", ""),
              "href": fact.get("href", "/"), "incident": fact.get("since"),
              "signals": fact.get("signals") or {"condition": 1}, "event": bool(fact.get("event"))}
+    if fact.get("more") and not resolved:
+        entry["more"] = fact["more"]    # the full words a short body leaves out, for the Timeline
     if phase == "worsened":
         entry["title"] = "Worsened: " + entry["title"]
     state["log"] = (state["log"] + [entry])[-LOG_SIZE:]

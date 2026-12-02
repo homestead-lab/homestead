@@ -249,6 +249,7 @@ const DIALOGS = [
   ["os-update-review", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesReview(['harvester-node3'])"],
   ["os-update-review-own-host", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesReview(['harvester-node1'])"],
   ["os-update-review-several", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesReview(['harvester-node1', 'harvester-node3'])"],
+  ["os-update-continue", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesContinue()"],
   ["settings-host-updates", "settings", "settingsTab('updates')", "click:osUpdates()"],
   ["self-address", "network", "selfAddressMove()"],
   ["vip-change", "network", "vipChange('192.0.2.242')"],
