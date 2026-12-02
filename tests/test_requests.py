@@ -497,6 +497,12 @@ class RequestsTests(unittest.TestCase):
         self.sts["lab/postgres"] = statefulset("postgres", replicas=4, max_unavailable=1)
         self.assertIn("sts:lab/postgres", {a["id"] for a in reserve.plan()["apps"]})
 
+    def test_an_id_naming_a_subresource_is_refused_at_the_review(self):
+        for bad in ("sts:lab/postgres/status", "lab/web/scale", "sts:lab/../postgres", "Lab/web"):
+            apps = [{"id": bad, "changes": [{"container": "app", "cpu_now": "", "memory_now": "", "cpu": "10m", "memory": "32Mi"}]}]
+            with self.assertRaisesRegex(ValueError, "Review the reservations again"):
+                reserve.reviewed(apps, reserve.review_token(apps))
+
     def test_a_flux_statefulset_gets_a_patch_naming_its_kind(self):
         self.sts["media/db"] = statefulset("db", ns="media", labels={"kustomize.toolkit.fluxcd.io/name": "apps"})
         self.suggest(("media", "db", "app"), ("100m", "512Mi"))

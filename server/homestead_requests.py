@@ -31,6 +31,7 @@ import copy
 import datetime
 import hashlib
 import json
+import re
 import time
 import urllib.error
 
@@ -94,6 +95,12 @@ def _shown(row_id):
     """A row as people read it: lab/postgres for sts:lab/postgres."""
     _, ns, name = PRIORITY._split(row_id)
     return f"{ns}/{name}"
+
+
+# A namespace is a DNS label and a name a DNS subdomain: nothing that could
+# reach a subresource (sts:lab/postgres/status) or another path.
+NAMESPACE = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
+NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
 
 
 def _controller(obj):
@@ -259,6 +266,9 @@ def reviewed(apps, token, role=None):
         if not isinstance(app, dict) or not isinstance(app.get("id"), str) or "/" not in app["id"] \
                 or not isinstance(app.get("changes"), list) or not app["changes"] \
                 or any(not isinstance(c, dict) or not all(isinstance(c.get(k), str) for k in FIELDS) for c in app["changes"]):
+            raise ValueError("Review the reservations again")
+        _, ns, name = PRIORITY._split(app["id"])
+        if not NAMESPACE.fullmatch(ns) or not NAME.fullmatch(name):
             raise ValueError("Review the reservations again")
         # The token only proves the list is the one reviewed; what is sent
         # must still be a reservation Kubernetes can read.
