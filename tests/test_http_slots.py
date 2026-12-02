@@ -137,31 +137,37 @@ class SlotTests(unittest.TestCase):
         Handler.console_release.set()
         self.assertTrue(self.until(lambda: listener.console_active == 0))
 
-    def test_console_quotas_cover_user_source_target_and_global_limits(self):
-        listener = self.serve(max_consoles=4, max_consoles_per_user=2,
-                              max_consoles_per_source=3, max_consoles_per_target=1)
-        held = [("ada", "source-a", "pod-a"), ("ada", "source-a", "pod-b"),
-                ("bea", "source-a", "pod-c"), ("cy", "source-b", "pod-d")]
+    def test_console_quotas_cover_user_target_and_global_limits(self):
+        listener = self.serve(max_consoles=4, max_consoles_per_user=2, max_consoles_per_target=1)
+        held = [("ada", "pod-a"), ("ada", "pod-b"), ("bea", "pod-c"), ("cy", "pod-d")]
         self.assertTrue(listener.take_console(*held[0]))
-        self.assertFalse(listener.take_console("bea", "source-b", "pod-a"), "target quota")
+        self.assertFalse(listener.take_console("bea", "pod-a"), "target quota")
         self.assertTrue(listener.take_console(*held[1]))
-        self.assertFalse(listener.take_console("ada", "source-b", "pod-e"), "user quota")
+        self.assertFalse(listener.take_console("ada", "pod-e"), "user quota")
         self.assertTrue(listener.take_console(*held[2]))
-        self.assertFalse(listener.take_console("cy", "source-a", "pod-e"), "source quota")
         self.assertTrue(listener.take_console(*held[3]))
-        self.assertFalse(listener.take_console("dee", "source-c", "pod-e"), "global quota")
+        self.assertFalse(listener.take_console("dee", "pod-e"), "global quota")
         for console in held:
             listener.give_console(*console)
         self.assertEqual(0, listener.console_active)
-        self.assertTrue(listener.take_console("dee", "source-c", "pod-e"), "released capacity is reusable")
-        listener.give_console("dee", "source-c", "pod-e")
+        self.assertTrue(listener.take_console("dee", "pod-e"), "released capacity is reusable")
+        listener.give_console("dee", "pod-e")
+
+    def test_distinct_users_can_open_consoles_from_one_peer(self):
+        listener = self.serve(max_connections=2)
+        for number in range(5):
+            _, response = self.console(listener, user=f"user-{number}", target=f"pod-{number}")
+            self.assertIn(b" 101 ", response.split(b"\r\n", 1)[0])
+        self.assertEqual((200, None, b"ok"), self.get(self.client(listener)))
+        Handler.console_release.set()
+        self.assertTrue(self.until(lambda: listener.console_active == 0))
 
     def test_console_limit_reserves_open_capacity_for_ordinary_requests(self):
         listener = self.serve(max_connections=2, max_open=3, max_consoles=10)
         self.assertEqual(1, listener.max_consoles)
-        self.assertTrue(listener.take_console("ada", "source-a", "pod-a"))
-        self.assertFalse(listener.take_console("bea", "source-b", "pod-b"))
-        listener.give_console("ada", "source-a", "pod-a")
+        self.assertTrue(listener.take_console("ada", "pod-a"))
+        self.assertFalse(listener.take_console("bea", "pod-b"))
+        listener.give_console("ada", "pod-a")
 
     def test_too_many_open_connections_get_503_not_a_silent_close(self):
         listener = self.serve(max_connections=2, max_open=3)

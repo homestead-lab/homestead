@@ -24,7 +24,6 @@ BODY_SECONDS = 30
 MAX_CONNECTIONS = 64
 MAX_CONSOLES = 16
 MAX_CONSOLES_PER_USER = 4
-MAX_CONSOLES_PER_SOURCE = 4
 MAX_CONSOLES_PER_TARGET = 2
 REFUSED = (b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\n"
            b"Connection: close\r\n\r\n")
@@ -123,7 +122,6 @@ class BoundedHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, *args, max_connections=MAX_CONNECTIONS, max_open=None,
                  max_consoles=MAX_CONSOLES, max_consoles_per_user=MAX_CONSOLES_PER_USER,
-                 max_consoles_per_source=MAX_CONSOLES_PER_SOURCE,
                  max_consoles_per_target=MAX_CONSOLES_PER_TARGET, **kwargs):
         self._slots = threading.BoundedSemaphore(max_connections)
         self.max_open = max_open or 4 * max_connections
@@ -134,12 +132,10 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         # for every ordinary request slot even when a caller supplies tighter limits.
         self.max_consoles = min(max_consoles, max(0, self.max_open - max_connections))
         self.max_consoles_per_user = max_consoles_per_user
-        self.max_consoles_per_source = max_consoles_per_source
         self.max_consoles_per_target = max_consoles_per_target
         self._console_count = threading.Lock()
         self.console_active = 0
         self._consoles_by_user = {}
-        self._consoles_by_source = {}
         self._consoles_by_target = {}
         # Readable while the server is busy, so idle waits wake once when it
         # becomes busy instead of polling for it.
@@ -192,25 +188,22 @@ class BoundedHTTPServer(ThreadingHTTPServer):
             self.active -= 1
         self._slots.release()
 
-    def take_console(self, user, source, target):
+    def take_console(self, user, target):
         """Move one validated upgrade into quotas separate from HTTP requests."""
         with self._console_count:
             if (self.console_active >= self.max_consoles or
                     self._consoles_by_user.get(user, 0) >= self.max_consoles_per_user or
-                    self._consoles_by_source.get(source, 0) >= self.max_consoles_per_source or
                     self._consoles_by_target.get(target, 0) >= self.max_consoles_per_target):
                 return False
             self.console_active += 1
-            for counts, key in ((self._consoles_by_user, user), (self._consoles_by_source, source),
-                                (self._consoles_by_target, target)):
+            for counts, key in ((self._consoles_by_user, user), (self._consoles_by_target, target)):
                 counts[key] = counts.get(key, 0) + 1
         return True
 
-    def give_console(self, user, source, target):
+    def give_console(self, user, target):
         with self._console_count:
             self.console_active -= 1
-            for counts, key in ((self._consoles_by_user, user), (self._consoles_by_source, source),
-                                (self._consoles_by_target, target)):
+            for counts, key in ((self._consoles_by_user, user), (self._consoles_by_target, target)):
                 left = counts[key] - 1
                 if left:
                     counts[key] = left
@@ -355,9 +348,7 @@ class LimitedHandler(BaseHTTPRequestHandler):
         take = getattr(self.server, "take_console", None)
         if take is None:
             return True
-        client_ip = getattr(self, "_client_ip", None)
-        source = client_ip() if callable(client_ip) else (self.client_address[0] if self.client_address else "")
-        console = (user, source, target)
+        console = (user, target)
         if not take(*console):
             self.send_response(503)
             self.send_header("Retry-After", "1")
