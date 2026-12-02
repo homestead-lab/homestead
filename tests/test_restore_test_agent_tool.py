@@ -198,7 +198,8 @@ class RestoreTestToolTests(unittest.TestCase):
         rid = self.request()
         path = "/apis/apps/v1/namespaces/lab/deployments/paperless"
         before = K.kget(path)["metadata"]
-        K.ksend("PATCH", path, {"spec": {"replicas": 2}}, ctype="application/merge-patch+json")
+        with mock.patch.object(CHANGES, "note_write"):
+            K.ksend("PATCH", path, {"spec": {"replicas": 2}}, ctype="application/merge-patch+json")
         after = K.kget(path)["metadata"]
         self.assertEqual(before["uid"], after["uid"])
         self.assertGreater(after["generation"], before["generation"])
