@@ -144,6 +144,33 @@ class KeyChangeResumesTests(unittest.TestCase):
         self.assertTrue(finish(self.a))
         self.assertNotEqual(group_key, self.assert_one_key(self.a, self.b))
 
+    def test_link_explains_when_an_unfinished_key_change_can_resume(self):
+        self.unlink_garage_without_its_key_stored()
+        aged(self.a)
+        with mock.patch.object(self.a.fleet, "KEY_SETTLE", 0), \
+                self.assertRaises(ValueError) as caught:
+            self.a.fleet._agreed_key()
+        said = str(caught.exception)
+        self.assertIn("key change is not finished", said)
+        self.assertIn("on its own within 15 minutes", said)
+        self.assertIn("Fleet page", said)
+        self.assertFalse(agreed(self.a), "explaining recovery must not write a new key")
+
+    def test_link_uses_the_fleet_page_recovery_for_a_change_it_cannot_finish(self):
+        self.unlink_garage_without_its_key_stored()
+        rewrite_list(self.a, lambda s: s.pop("keyMade", None))
+        aged(self.a)
+        expected = notice(self.a)
+        self.assertIsNotNone(expected)
+        with mock.patch.object(self.a.fleet, "KEY_SETTLE", 0), \
+                self.assertRaises(ValueError) as caught:
+            self.a.fleet._agreed_key()
+        said = str(caught.exception)
+        self.assertIn("key change is not finished", said)
+        self.assertIn(expected["detail"], said)
+        self.assertNotIn("Try again shortly", said)
+        self.assertFalse(agreed(self.a), "explaining recovery must not send or store the old key")
+
     def test_two_copies_finishing_at_once_store_one_key_and_send_it(self):
         group_key, _ = self.unlink_garage_without_its_key_stored()
         copies = [self.restarted(self.a), self.restarted(self.a)]
