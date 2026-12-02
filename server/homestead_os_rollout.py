@@ -249,11 +249,13 @@ def _busy_host(name):
     return ""
 
 
-def start(reason="asked", now=None, only=None, restart=None):
+def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues=""):
     """Begin a rollout over every Ready host, or the hosts in only, all or
     none. restart ("when-needed" or "never") is this run's own answer, over the
     settings. Returns it. A run whose job can't be made does not start: what was
-    saved goes back, and as the lock is held all the while nothing has moved."""
+    saved goes back, and as the lock is held all the while nothing has moved.
+    canary and credit: a continued run's first host, and the seconds it has
+    already run its updates (continue_asked)."""
     p = platform(True) or {}
     if p.get("harvester") or p.get("distribution") not in ("k3s", "rke2"):
         raise ValueError("Homestead updates the OS of k3s and RKE2 hosts. Harvester updates its own.")
@@ -282,7 +284,7 @@ def start(reason="asked", now=None, only=None, restart=None):
             raise ValueError("no host is Ready")
         # On more than one host the least loaded goes first, as the canary
         # (homestead_os_canary): the others wait for a day of it passing.
-        canary = CANARY.pick(names, own)
+        canary = canary if canary in names and len(names) > 1 else CANARY.pick(names, own)
         if canary:
             names.remove(canary)
             names.insert(0, canary)
@@ -296,6 +298,10 @@ def start(reason="asked", now=None, only=None, restart=None):
                    "held_hosts": ready}
         if restart:
             rollout["restart"] = restart
+        if canary and credit > 0:
+            rollout["canary_credit"] = int(min(credit, CANARY.SOAK))
+        if continues:
+            rollout["continues"] = continues
         before = {key: state[key] for key in ("rollout", "last_scheduled", "window_skip") if key in state}
         state["rollout"] = rollout
         if reason != "asked-hosts":
@@ -563,6 +569,10 @@ def step(state, now=None):
                 rollout["stop"], rollout["canary_unrestarted"] = True, True
                 return True
             rollout["phase"], rollout["soak"] = "canary", {"name": rollout["canary"], "since": now}
+            if rollout.get("canary_credit") and not first.get("updates") and not first.get("restarted"):
+                # A continued run whose first host already runs its updates: the
+                # time it has run counts. Alerts still count from now.
+                rollout["soak"]["credit"] = rollout["canary_credit"]
             rollout["message"] = f"{rollout['canary']} is the canary: the other hosts follow after a day of it passing"
             return True
         if rollout.get("stop") or rollout["index"] >= len(rollout["nodes"]):
@@ -951,6 +961,11 @@ def _progress(rollout):
     return min(99, share) if status == "running" else share if status == "stopped" and "index" in rollout else 100
 
 
+def _and(names):
+    """Names as a sentence lists them: "a", "a and b", "a, b and c"."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}" if names else ""
+
+
 def alert_facts():
     """A run its first host's check stopped, as an alert (#1527) until a new run
     starts or its job is dismissed. Raised after the stop and gone once a new run
@@ -963,15 +978,17 @@ def alert_facts():
                 and (item.get("ref") or {}).get("rollout") == rollout.get("id")), "")
     if not job:
         return []    # its job was dismissed
+    canary, left = rollout["canary"], [n for n in rollout["nodes"][rollout.get("index") or 0:] if n != rollout["canary"]]
+    why = (f"{canary} was updated but not restarted" if rollout.get("canary_unrestarted")
+           else f"{canary}'s check found a problem during its day")
     return [{"key": f"os-update-stopped:{rollout.get('id')}", "category": "degraded", "severity": "degraded",
              "title": "An OS update stopped after its first host",
              "resolved": "The stopped OS update no longer needs attention",
-             "body": f"{rollout.get('message') or rollout.get('canary_failed') or ''}. "
-                     + (f"Restart {rollout.get('canary')} from its Restart host… review, which shows what holds it, then start "
-                        "the update again. " if rollout.get("canary_unrestarted") else "")
-                     + "Starting the update again checks the first host for another day before the other hosts. "
-                     "Dismissing its job clears this alert.",
-             "href": f"/?job={job}"}]
+             "body": (f"{why}, so {_and(left) or 'the other hosts'} {'was' if len(left) == 1 else 'were'} not updated. "
+                      "Continue the update shows what holds it now and finishes it. Dismissing its job clears this alert."),
+             # The run's own words, whole: the bell shows them behind More (homestead_alerts keeps the field).
+             "more": f"{rollout.get('message') or rollout.get('canary_failed') or ''}.",
+             "href": "/nodes?panel=os-updates"}]
 
 
 def job_status(item):
@@ -996,6 +1013,8 @@ def report():
 def title(rollout):
     """The job tray's name for a rollout."""
     names = rollout["nodes"]
+    if rollout.get("continues"):
+        return f"Continue the OS update ({len(names)} host{'s' if len(names) != 1 else ''})"
     if rollout.get("reason") != "asked-hosts":
         return f"Update every host's OS ({len(names)} hosts)"
     return f"Update {names[0]}'s OS" if len(names) == 1 else f"Update the OS of {len(names)} hosts"
@@ -1086,6 +1105,75 @@ def start_asked(body=None):
             "detail": f"Updating {which}. Follow it under Jobs."}
 
 
+NOTHING_TO_CONTINUE = "No stopped OS update is waiting to continue."
+
+
+def stopped_after_first(state=None):
+    """The last run, when it stopped after its first host (its check stopped it,
+    or it was not restarted) and can be continued; else None."""
+    rollout = (state if state is not None else _load()).get("rollout") or {}
+    if (rollout.get("status") == "stopped" and rollout.get("canary")
+            and (rollout.get("canary_failed") or rollout.get("canary_unrestarted"))):
+        return rollout
+    return None
+
+
+def _ready_since(name):
+    """When name last became Ready (its Ready condition's lastTransitionTime),
+    or None: after a restart, about when it came back."""
+    item = _nodes().get(name) or {}
+    for condition in (item.get("status") or {}).get("conditions") or []:
+        if condition.get("type") == "Ready" and condition.get("status") == "True":
+            try:
+                return datetime.datetime.strptime(condition.get("lastTransitionTime") or "",
+                                                  "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+            except ValueError:
+                return None
+    return None
+
+
+def _credit(name, now):
+    """The seconds name has already run its updates, for a continued run: since
+    it was last Ready, when nothing waits on it (no update, no restart); else 0."""
+    facts = host_os.stored(name) or {}
+    since = _ready_since(name)
+    if facts.get("reboot") or facts.get("updates") or since is None:
+        return 0
+    return int(min(CANARY.SOAK, max(0, now - since)))
+
+
+def continue_preview(now=None):
+    """What continuing the stopped run would do, read now: its first host and the
+    hosts it left alone, each with what its restart checks say today (preview),
+    and how long the first host has already run its updates (credit_s)."""
+    rollout = stopped_after_first()
+    if not rollout:
+        raise ValueError(NOTHING_TO_CONTINUE)
+    canary = rollout["canary"]
+    rest = [name for name in rollout["nodes"][rollout.get("index") or 0:] if name != canary]
+    review = preview([canary] + rest)
+    review.update(canary=canary, credit_s=_credit(canary, now or time.time()), stopped=rollout.get("message") or "",
+                  continues=rollout.get("id"))
+    return review
+
+
+def continue_asked(body=None):
+    """Continue the stopped run as reviewed: its first host again (restarted if it
+    still needs that, with the time it already ran credited), then the hosts it
+    left alone. A review that no longer holds is refused (409) with a fresh one."""
+    body = body or {}
+    review = continue_preview()
+    if review["blocked"]:
+        raise ValueError(review["blocked"])
+    if body.get("review_token") != review["review_token"] or body.get("continues") != review["continues"]:
+        return ROUTER.Reply(409, {"error": "Something changed since this was reviewed. Review it again.", "preview": review})
+    names = [h["node"] for h in review["hosts"]]
+    rollout = start("asked-hosts", only=names, restart=body.get("restart"), canary=review["canary"],
+                    credit=review["credit_s"], continues=review["continues"])
+    return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
+            "detail": f"Continuing the update with {review['canary']}. Follow it under Jobs."}
+
+
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
     ("POST", "/api/os-updates/start"): ("admin", lambda request: start_asked(request.body)),
@@ -1093,6 +1181,8 @@ ROUTES = {
     ("GET", "/api/os-updates"): ("viewer", lambda request: report()),
     ("POST", "/api/os-updates/settings"): ("admin", lambda request: {"ok": True, "settings": save_settings(request.body)}),
     ("POST", "/api/os-updates/stop"): ("admin", lambda request: stop_asked()),
+    ("GET", "/api/os-updates/continue"): ("admin", lambda request: continue_preview()),
+    ("POST", "/api/os-updates/continue"): ("admin", lambda request: continue_asked(request.body)),
 }
 
 

@@ -197,6 +197,23 @@
       window.__demoOsRun = { nodes, at: Date.now() };
       return { ok: true, rollout: {}, detail: `Updating ${nodes.length === 1 ? nodes[0] : `${nodes.length} hosts`}; follow it under Jobs` };
     },
+    // Continue a run stopped after its first host (host-os.js osUpdatesContinue):
+    // node2 still waits for its restart, held by a workload with nowhere to go.
+    "/api/os-updates/continue": (url, init) => {
+      if ((init?.method || "GET") === "POST") {
+        window.__demoOsRun = { nodes: ["harvester-node2", "harvester-node3", "harvester-node1"], at: Date.now() };
+        return { ok: true, rollout: {}, detail: "Continuing the update with harvester-node2. Follow it under Jobs." };
+      }
+      const host = (node, reboot) => ({ node, ready: true, updates: [], security: 0, reboot, reboot_for: reboot ? "linux-image-6.8.0-90-generic" : "",
+        at: Math.floor(Date.now() / 1000) - 15660, homestead_here: node === "harvester-node1", restart_refusal: reboot ? DEMO_OS_REFUSAL : "",
+        restart_reasons: reboot ? DEMO_OS_REASONS : [], restart_may_clear: false, restart_unread: "", busy: "" });
+      return { restart_policy: "when-needed", single_copy: false, blocked: window.__demoOsRun ? "An OS update is already running. It must end first." : "",
+        review_token: "demo", continues: "os-1", canary: "harvester-node2", credit_s: 0,
+        stopped: "harvester-node2 was updated first but not restarted, so the update stopped there and the other hosts were left as they are. "
+          + "They follow only once harvester-node2 has run its updates for a day; needing a restart: harvester-node2 (some workloads have no other host to run on).",
+        hosts: [host("harvester-node2", true), { ...host("harvester-node3", false), updates: DEMO_OS_WAITING["harvester-node3"] },
+          { ...host("harvester-node1", false), updates: DEMO_OS_WAITING["harvester-node1"] }] };
+    },
     "/api/os-updates/check": () => ({ ok: true, checking: { running: false, hosts: ["harvester-node1", "harvester-node2", "harvester-node3"], done: [], failed: {} } }),
     "/api/node/os": url => {
       const name = url.searchParams.get("name") || "harvester-node1", at = Math.floor(Date.now() / 1000) - 5400, gb = 1024 ** 3;

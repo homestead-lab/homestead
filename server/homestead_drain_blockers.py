@@ -247,7 +247,15 @@ def _auto_said(types, auto):
     return said
 
 
-def _orphan_rows(node, orphans, engines, auto=None):
+def _claim_names(claims):
+    """Each volume's claim as people know it ("namespace/name"), by the volume
+    (the PV, which is the Longhorn volume's name) the claim is bound to."""
+    return {(c.get("spec") or {}).get("volumeName"): f"{c['metadata'].get('namespace', '')}/{c['metadata'].get('name', '')}"
+            for c in claims or [] if (c.get("spec") or {}).get("volumeName") and (c.get("metadata") or {}).get("name")}
+
+
+def _orphan_rows(node, orphans, engines, auto=None, claims=None):
+    named = _claim_names(claims)
     mine = [o for o in orphans if (o.get("spec") or {}).get("nodeID") == node]
     removable, other, removing = [], [], []
     for orphan in sorted(mine, key=lambda o: o["metadata"]["name"]):
@@ -269,7 +277,9 @@ def _orphan_rows(node, orphans, engines, auto=None):
         other.append((orphan, kind, params))
     rows = []
     if removable:
-        volumes = [(e.get("spec") or {}).get("volumeName") or name for _, name, e, _ in removable]
+        # By the claim's name when there is one: pvc-<uuid> means nothing to a person.
+        volumes = [named.get((e.get("spec") or {}).get("volumeName")) or (e.get("spec") or {}).get("volumeName") or name
+                   for _, name, e, _ in removable]
         hosts = sorted({where for *_, where in removable})
         records = [{"name": o["metadata"]["name"], "uid": o["metadata"].get("uid", ""),
                     "resourceVersion": o["metadata"].get("resourceVersion", ""),
@@ -486,7 +496,7 @@ def _for_host(node, now=None, read=None, auto=True):
     if orphans is not None:
         # Read only when the host has orphan records to say it of; unread, it is said, never a blocker.
         mine = any((o.get("spec") or {}).get("nodeID") == node and not _terminating(o) for o in orphans)
-        rows += _orphan_rows(node, orphans, engines, auto_removal(read) if mine and auto else None)
+        rows += _orphan_rows(node, orphans, engines, auto_removal(read) if mine and auto else None, items("claims"))
     named = {r["engine"] for row in rows if row["kind"] == "engine-orphans" for r in row["records"]}
     named |= _removing_engines(node, orphans)
     if managers is not None and engines is not None:

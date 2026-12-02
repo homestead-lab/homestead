@@ -249,7 +249,8 @@ def watch(canary, now=None):
         return "stop", ("the alert log no longer goes back to when the canary's day began, so Homestead "
                         "cannot tell whether an alert was raised in it. The other hosts were left as they are")
     _remember(canary, entries, read)
-    left = SOAK - (now - since)
+    # A continued run credits the time the host already ran its updates.
+    left = SOAK - (now - since) - float(canary.get("credit") or 0)
     mending = ", ".join(_volume(e) for e in repairing[:3])
     if left > 0:
         return "wait", (f"{node} is the canary: checks pass; the other hosts follow in {int(left // 3600)} h "

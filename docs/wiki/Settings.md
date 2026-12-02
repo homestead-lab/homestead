@@ -133,6 +133,14 @@ in progress. A faulted volume stops the run at once.
 If the canary needs a restart that could not be done, the run stops straight
 away rather than wait a day on what the host ran before, and says what held it.
 
+A run that stopped after its first host raises an alert that links to OS
+updates, where **Continue the update…** finishes it. Its review reads each host
+again: what would hold each restart now, and how long the first host has
+already run its updates. Continuing restarts the first host if it still needs
+that, counts the time it has already run towards its day, and then updates the
+hosts the run left alone. When only a person can accept what holds the first
+host's restart, the review says so and offers **Restart host…** for it instead.
+
 Before restarting a host, an update removes the Longhorn orphan records the
 **Restart host…** review offers to remove: those whose engine already runs on
 another host (see [Dashboard and nodes](Dashboard-and-nodes)). The update then

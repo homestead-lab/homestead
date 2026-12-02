@@ -769,7 +769,7 @@ class CatalogueTests(unittest.TestCase):
             "/api/passthrough/inspect", "/api/passthrough/iommu", "/api/passthrough/pci", "/api/passthrough/usb",
             "/api/passthrough/vbios/capture", "/api/hardware/features", "/api/cluster/remove-node",
             "/api/network/uplinks/apply", "/api/network/uplinks/preview", "/api/os-updates/check",
-            "/api/os-updates/settings", "/api/os-updates/start", "/api/os-updates/stop"),
+            "/api/os-updates/continue", "/api/os-updates/settings", "/api/os-updates/start", "/api/os-updates/stop"),
             "hosts, their disks, network links, OS and power are read-only to agents"),
         "/api/host-console": "a host console is a person's, like the node shell",
         **dict.fromkeys(("/api/helm/install", "/api/helm/uninstall", "/api/helm/upgrade"),

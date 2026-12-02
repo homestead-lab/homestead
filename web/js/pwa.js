@@ -233,7 +233,9 @@ const alertLevel=a=>ALERT_LEVELS.some(([level])=>level===a.severity)?a.severity:
 function pwaAlertsHtml(report) {
   const active=report?.active || [], pending=active.filter(a=>!a.acknowledged), acknowledged=active.filter(a=>a.acknowledged);
   const newest=items=>[...items].sort((a,b)=>(Number(b.since)||0)-(Number(a.since)||0));
+  // An alert's full words (more) are behind Details, under its short body.
   const rows=items=>UI.insightList(newest(items).map(a=>({title:a.title,detail:a.body,
+    moreHtml:a.more?UI.more("Details",`<p class="small">${esc(a.more)}</p>`):"",
     tone:a.acknowledged?"info":(ALERT_LEVELS.find(([level])=>level===alertLevel(a))||[])[2],label:"",
     actionsHtml:UI.button("Review",`closeModal();openOperation(${jsArg(a.href || '/')})`)+UI.button(a.acknowledged?"Undo":"Acknowledge",`pwaAcknowledge(${jsArg(a.key)},${jsArg(a.version)},${!!a.acknowledged})`)
   })));
