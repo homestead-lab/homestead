@@ -13,8 +13,13 @@ const fmtAgo = sec => sec ? fmtUp(sec) + " ago" : "—";
 const asDate = v => { const at = v instanceof Date ? v : typeof v === "number" ? new Date(v < 1e12 ? v * 1000 : v) : v ? new Date(v) : null; return at && !isNaN(at) ? at : null; };
 const ageSecs = v => { const at = asDate(v); return at ? Math.max(0, Math.floor((Date.now() - at.getTime()) / 1000)) : 0; };
 const thisYear = at => at.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" };
-const fmtAt = (v, { weekday = false } = {}) => { const at = asDate(v);
-  return at ? at.toLocaleString(undefined, { ...(weekday ? { weekday: "short" } : {}), day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", ...thisYear(at) }) : ""; };
+/* zone: a time in a named zone the page shows beside it (quiet hours), on a
+   24-hour clock; a zone this browser does not know gives the reader's own time. */
+const fmtAt = (v, { weekday = false, zone = "" } = {}) => { const at = asDate(v);
+  if (!at) return "";
+  const parts = { ...(weekday ? { weekday: "short" } : {}), day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", ...thisYear(at) };
+  if (zone) try { return at.toLocaleString(undefined, { ...parts, timeZone: zone, hourCycle: "h23" }); } catch { /* the reader's own time */ }
+  return at.toLocaleString(undefined, parts); };
 const fmtDay = v => { const at = asDate(v); return at ? at.toLocaleDateString(undefined, { day: "numeric", month: "short", ...thisYear(at) }) : ""; };
 /* A day as a heading: "Saturday 24 October". */
 const fmtWeekday = v => { const at = asDate(v); return at ? at.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", ...thisYear(at) }) : ""; };
