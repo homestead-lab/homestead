@@ -242,7 +242,29 @@ def plan(chosen=None, role=None):
     for app in apps:
         app["chosen"] = app["id"] in chosen
     return {"apps": apps, "skipped": sorted(skipped, key=lambda s: s["id"]), "max": MAX_APPS,
-            "review_token": review_token([a for a in apps if a["chosen"]])}
+            "totals": _totals(apps), "review_token": review_token([a for a in apps if a["chosen"]])}
+
+
+def _totals(apps):
+    """What the ticked rows reserve before and after, once per copy: only the
+    containers that change, "before" being what each reserves in effect (its
+    limit where no request is set). A stopped row adds nothing; one whose
+    copies wait to be deleted counts as it will be once they restart. Init
+    containers are not counted: Kubernetes reserves the larger of the
+    largest init container and the sum of the others, and the job changes
+    no init container, so a pod whose init container is the larger
+    reserves more than these figures say."""
+    out = {"cpu_now_m": 0, "cpu_m": 0, "memory_now_mi": 0, "memory_mi": 0}
+    for app in apps:
+        if not app.get("chosen"):
+            continue
+        copies = int(app.get("replicas") or 0)
+        for c in app["changes"]:
+            out["cpu_m"] += copies * int(_quantity(c["cpu"], "cpu"))
+            out["cpu_now_m"] += copies * int(c.get("cpu_now_m") or 0)
+            out["memory_mi"] += copies * int(_quantity(c["memory"], "memory") // 2 ** 20)
+            out["memory_now_mi"] += copies * int(c.get("memory_now_mi") or 0)
+    return out
 
 
 def review_token(apps):
