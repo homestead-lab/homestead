@@ -572,7 +572,7 @@ def filesystem_identity():
 
 def shared_group_init(mounts, gid):
     """Prepare writable share roots without changing owners or descendants."""
-    return {"name": "homestead-share-group", "image": "alpine:3.24",
+    return {"name": "homestead-share-group", "image": NAMES.HELPER_IMAGE,
             "imagePullPolicy": "IfNotPresent",
             "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}},
             "terminationMessagePath": "/dev/termination-log",
@@ -656,10 +656,12 @@ def configured_deployment(deployment, rows, credentials):
              "-g", "create mask = 0664", "-g", "force create mode = 0660",
              "-g", "directory mask = 2775", "-g", "force directory mode = 2770"]
     writable = [mount for mount in mounts if not mount.get("readOnly")]
+    written = next((item for item in spec.get("initContainers", [])
+                    if item.get("name") == "homestead-share-group"), None)
     init = [item for item in spec.get("initContainers", [])
             if item.get("name") != "homestead-share-group"]
     if writable:
-        init.append(shared_group_init(writable, identity["GROUPID"]))
+        init.append(SPECS.kept_image(written, shared_group_init(writable, identity["GROUPID"])))
     if init:
         spec["initContainers"] = init
     else:

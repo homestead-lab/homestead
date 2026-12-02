@@ -282,9 +282,28 @@ class GateTests(unittest.TestCase):
         self.assertNotEqual(0, sc["runAsUser"])
         self.assertEqual("IfNotPresent", gate["imagePullPolicy"])
 
-    def test_gate_image_is_pinned(self):
-        self.assertRegex(START.GATE_IMAGE, r"\Adocker\.io/library/alpine:3\.24@sha256:[0-9a-f]{64}\Z")
+    def test_gate_runs_homesteads_image_of_this_release(self):
+        import homestead_names as NAMES
+        import homestead_version
+        self.assertEqual(NAMES.IMAGE + ":" + homestead_version.VERSION, START.GATE_IMAGE)
         self.assertEqual(START.GATE_IMAGE, START.render(SETTING)["image"])
+
+    def test_a_gate_keeps_the_image_it_was_written_with_until_its_setting_changes(self):
+        for old in ("docker.io/library/alpine:3.24@sha256:" + "7" * 64,
+                    "ghcr.io/homestead-lab/homestead:2.9.1-dev.8"):
+            with self.subTest(old=old):
+                dep = deployment("lab", "app-1")
+                START.apply_to(dep, SETTING)
+                inits(dep)[0]["image"] = old
+                self.assertEqual("rendered", START.gate_state(dep), "an upgrade is no drift")
+                START.apply_to(dep, SETTING)
+                self.assertEqual(old, inits(dep)[0]["image"], "saving the same setting restarts nothing")
+                START.apply_to(dep, stored(("lab", "app-3", 80)))
+                self.assertEqual(START.GATE_IMAGE, inits(dep)[0]["image"], "a new setting, this release's image")
+        dep = deployment("lab", "app-1")
+        START.apply_to(dep, SETTING)
+        inits(dep)[0]["image"] = "example/other:1"
+        self.assertEqual("differs", START.gate_state(dep), "an image Homestead never wrote is drift")
 
     def test_state_differs_when_moved_or_edited(self):
         self.assertEqual("none", START.gate_state(deployment("lab", "app-1")))

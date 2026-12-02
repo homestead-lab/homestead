@@ -43,7 +43,7 @@ IMP = kget = ksend = OPS = None
 platform = lambda: {}
 KIND = "unraid-vm-import"
 TASK = "vm-import"
-IMAGE = "alpine:3.24"
+IMAGE = NAMES.HELPER_IMAGE
 UPLOAD_API = "/apis/upload.cdi.kubevirt.io/v1beta1"
 CDI_API = "/apis/cdi.kubevirt.io/v1beta1"
 # What Unraid's templates name a card, and what KubeVirt calls it.
@@ -798,7 +798,7 @@ def _job(ref, disk, index, token, ca, item=None):
             "metadata": {"labels": NAMES.labels(TASK)},
             "spec": {"restartPolicy": "Never", "automountServiceAccountToken": False,
                      "containers": [{
-                         "name": "copy", "image": IMAGE,
+                         "name": "copy", "image": IMAGE, "securityContext": {"runAsUser": 0},
                          "command": ["sh", "-c", copy_script(src, ref["vm"], disk["path"], disk["bytes"])],
                          "env": [{"name": "SSHPASS", "valueFrom": {"secretKeyRef": {"name": IMP.source_secret(src["name"], src), "key": "password"}}},
                                  {"name": "TOKEN", "valueFrom": {"secretKeyRef": {"name": secret, "key": "token"}}},
