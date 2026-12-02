@@ -8,12 +8,21 @@ in one place, so no module spells a name or key its own way.
 import hashlib
 import urllib.parse
 
+import homestead_version
+
 BRAND = "homestead"
 DOMAIN = "homestead.io"
 NODEPROBE = f"{BRAND}-nodeprobe"
 
 # Where Homestead's own image is published.
 IMAGE = "ghcr.io/homestead-lab/homestead"
+# What Homestead's helper pods and init containers run: its own image, of this
+# release. It is one image Homestead builds, upgrades (apk upgrade) and scans,
+# and the node probe has already put it on every node. The stock alpine:3.24
+# they ran before 2.9.1-dev.10 can lag Alpine's fixes (December 2026: OpenSSL
+# and busybox). The image defaults to Homestead's own user, so a helper that
+# needs root asks for runAsUser 0.
+HELPER_IMAGE = IMAGE + ":" + homestead_version.VERSION
 
 kget = None
 
@@ -31,6 +40,14 @@ def key(suffix):
 def read(meta, suffix, default=""):
     """An annotation or label value from a dict of them."""
     return (meta or {}).get(key(suffix), default)
+
+
+def written_helper_image(image):
+    """Whether image is one a helper container was written with: Homestead's
+    own image of any release, or the stock alpine:3.24 of earlier releases."""
+    image = str(image or "")
+    return (image.startswith(IMAGE + ":") or image == "alpine:3.24"
+            or image.startswith(("alpine:3.24@", "docker.io/library/alpine:3.24")))
 
 
 def object_name(suffix, namespace=None, kind="configmaps"):

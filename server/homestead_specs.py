@@ -30,3 +30,17 @@ def trim(value):
 
 def same(left, right):
     return trim(left) == trim(right)
+
+
+def kept_image(current, rendered):
+    """rendered, with the image current was written with when nothing else
+    differs and that image is a helper's (homestead_names.written_helper_image).
+    An init container or a sidecar Homestead adds to a long-running pod keeps
+    its image until its own setting changes, so an upgrade of Homestead alone
+    restarts nothing."""
+    import homestead_names as NAMES
+    image = (current or {}).get("image")
+    if (not NAMES.written_helper_image(image) or image == rendered.get("image")
+            or not same({**current, "image": None}, {**rendered, "image": None})):
+        return rendered
+    return {**rendered, "image": image}

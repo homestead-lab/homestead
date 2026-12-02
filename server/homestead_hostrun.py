@@ -3,8 +3,9 @@
 Some fixes can only be made on the machine itself - a file k3s reads at
 start, a disk to format and mount. Kubernetes reaches a node only through a
 pod, so this is the node shell's helper (homestead_nodeshell) in miniature:
-a privileged Alpine pod pinned to the node, sharing the host's namespaces,
-that runs one script through nsenter into PID 1 - the host as SSH gives it -
+a privileged pod of Homestead's own image pinned to the node, sharing the
+host's namespaces, that runs one script through nsenter into PID 1 - the host
+as SSH gives it -
 and is deleted when the script ends. Only code in Homestead calls it, with
 scripts written here, never text from a request.
 
@@ -33,7 +34,7 @@ kget = ksend = None
 # server.py binds homestead_pod_exec.run, whose answer also carries exit_code.
 exec_in = None
 NS = "lab"
-IMAGE = "alpine:3.24"
+IMAGE = NAMES.HELPER_IMAGE
 # nsenter leaves the script in this pod's cgroup, so what it runs on the host -
 # apt-get refreshing its lists, mkfs, update-initramfs - shares this limit. At
 # 64Mi the kernel killed apt-get part-way through reading a host's OS.
@@ -164,7 +165,7 @@ def body(node, lifetime=900, name=""):
                      "activeDeadlineSeconds": lifetime, "tolerations": [{"operator": "Exists"}],
                      "containers": [{"name": "host", "image": IMAGE,
                                      "command": ["sh", "-c", f"trap 'exit 0' TERM; sleep {lifetime} & wait"],
-                                     "securityContext": {"privileged": True},
+                                     "securityContext": {"privileged": True, "runAsUser": 0},
                                      "resources": {"requests": {"cpu": "5m", "memory": "8Mi"},
                                                    "limits": {"memory": MEMORY_LIMIT}}}]}}
 

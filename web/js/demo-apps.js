@@ -82,7 +82,7 @@
     } };
   const demoGitLines = after => `metadata:\n  annotations:\n    homestead.io/starts-after: ${JSON.stringify(JSON.stringify({ after, on_timeout: "start", timeout: 300 }))}\n`
     + "spec:\n  template:\n    spec:\n      initContainers:   # first, before any others\n        - name: homestead-start-gate\n"
-    + "          image: \"docker.io/library/alpine:3.24@sha256:…\"\n"
+    + `          image: "ghcr.io/homestead-lab/homestead:${DEMO_RELEASE}"\n`
     + `          env: [{"name": "HS_AFTER", "value": "${after.map(a => `${a.service}.${a.ns}.svc:${a.port}`).join(" ")}"}, …]\n`;
   // The stopped apps a start of ns/name would wait for, as the server's start plan says.
   const demoWaitsFor = (ns, name) => (demoStartsAfter[`${ns}/${name}`] || []).filter(app => !workloads.find(w => w.ns === "lab" && w.name === app)?.desired);

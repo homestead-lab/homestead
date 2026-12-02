@@ -39,7 +39,7 @@ SYSTEM_NAMESPACES = set()
 
 POD_PREFIX = "homestead-files-"
 MOUNT = "/data"
-IMAGE = os.environ.get("FILES_IMAGE", "alpine:3.24")
+IMAGE = os.environ.get("FILES_IMAGE", NAMES.HELPER_IMAGE)
 # A helper pod is cheap but it holds a ReadWriteOnce claim, keeping its
 # workload from starting. So it goes a minute after it was last used: each
 # operation, a person working in the browser (keepalive) and a download or

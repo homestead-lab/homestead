@@ -233,13 +233,11 @@ def clean(dep, value, deployments, services):
 
 
 # ---- the start gate ---------------------------------------------------------
-# alpine 3.24.3 (busybox 1.37.0 nc and sh), by its multi-arch index digest,
-# resolved 2026-10-22. The same repository Homestead already uses
-# (homestead_volowner.IMAGE), so an air-gapped mirror has it. Changing it
-# changes every gate, and so restarts every gated app once: bump it only
-# with a reason (a fix to busybox nc or sh).
-GATE_IMAGE = ("docker.io/library/alpine:3.24"
-              "@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35")
+# Homestead's own image (busybox nc and sh), of the release that writes the
+# gate. A gate keeps the image it was written with, the pinned stock alpine
+# of earlier releases included, until its setting changes (_matches), so an
+# upgrade of Homestead restarts no gated app.
+GATE_IMAGE = NAMES.HELPER_IMAGE
 # Fixed text: names reach it only through env (HS_AFTER, HS_TIMEOUT,
 # HS_ON_TIMEOUT), so nothing a person types becomes shell. It never exits
 # non-zero, which would put the pod in Init:CrashLoopBackOff and delay its
@@ -281,7 +279,10 @@ def render(setting):
 
 def _matches(have, want):
     """have is want, give or take what the API server fills in when it
-    stores a template (terminationMessagePath and the like)."""
+    stores a template (terminationMessagePath and the like) and the release
+    of the helper image it was written with."""
+    if NAMES.written_helper_image(have.get("image")):
+        want = {**want, "image": have["image"]}
     return all(have.get(key) == value for key, value in want.items())
 
 
@@ -415,10 +416,9 @@ def _image_wanted(deployments, get):
     and a cold boot with the internet down could not pull it."""
     if any(c.get("name") == GATE for d in deployments for c in _pod_spec(d).get("initContainers") or []):
         return False
-    digest = GATE_IMAGE.split("@", 1)[1]
     for node in get("/api/v1/nodes").get("items", []) or []:
         for image in (node.get("status") or {}).get("images") or []:
-            if any(name.endswith("@" + digest) for name in image.get("names") or []):
+            if GATE_IMAGE in (image.get("names") or []):
                 return False
     return True
 

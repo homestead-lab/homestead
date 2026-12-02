@@ -53,7 +53,6 @@ bundled or modified.
 
 | Image | Used for | Licence |
 |---|---|---|
-| `alpine:3.24` | file browsing, import copies, ownership changes, node power and terminal helpers | MIT (Alpine base) and package licences |
 | `registry.k8s.io/pause:3.9` | image pre-pulls | Apache-2.0 |
 | `quay.io/minio/minio` | optional backup storage | AGPL-3.0 - run unmodified as a separate service |
 
