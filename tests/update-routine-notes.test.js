@@ -63,6 +63,22 @@ test("the sentences older releases say are still read the same way", () => {
   ]) assert.deepEqual([...concerns({ rollout: {}, warnings: [text] })], [], text);
 });
 
+test("an image update does not warn about host networking, which it does not change", () => {
+  const server = fs.readFileSync("server/homestead_dependencies.py", "utf8");
+  const said = server.match(/hostNetwork"\):\n\s*warnings\.append\("([^"]+)"\)/)[1];
+  const concerns = load();
+  for (const text of [said, "host networking may use undeclared host listeners; only declared ports can be checked"]) {
+    assert.deepEqual([...concerns({ rollout: {}, warnings: [text] })], [], text);
+  }
+  // A deploy, edit or move reads the notes without the update's filter.
+  const source = require("./helpers/workloads-source")();
+  const ctx = { window: {}, plural: n => String(n) };
+  vm.createContext(ctx);
+  vm.runInContext(between(source, "const CAPACITY_ROUTINE", "window.capacityNotes = capacityNotes;")
+    + "\nwindow.capacityNotes = capacityNotes;", ctx);
+  assert.deepEqual([...ctx.window.capacityNotes({ warnings: [said] }).concerns], [said]);
+});
+
 test("the uptime cell stays hidden for an app Homestead does not check", () => {
   const server = fs.readFileSync("server/homestead_uptime.py", "utf8");
   const page = fs.readFileSync("web/js/uptime.js", "utf8");
