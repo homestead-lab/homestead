@@ -2,10 +2,10 @@ name: Security inventory
 
 on:
   pull_request:
-    paths: ['server/**', 'web/vendor/**', 'Dockerfile', 'requirements*.txt', 'scripts/security_scan.sh', '.github/workflows/security.yml']
+    paths: ['server/**', 'web/vendor/**', 'Dockerfile', 'requirements*.txt', 'scripts/security_scan.sh', 'scripts/trivyignore-helpers', '.github/workflows/security.yml']
   push:
     branches: [main, dev]
-    paths: ['server/**', 'web/vendor/**', 'Dockerfile', 'requirements*.txt', 'scripts/security_scan.sh', '.github/workflows/security.yml']
+    paths: ['server/**', 'web/vendor/**', 'Dockerfile', 'requirements*.txt', 'scripts/security_scan.sh', 'scripts/trivyignore-helpers', '.github/workflows/security.yml']
   schedule:
     - cron: '17 6 * * 1'
   workflow_dispatch:
