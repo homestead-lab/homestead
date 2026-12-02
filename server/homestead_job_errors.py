@@ -162,7 +162,7 @@ DEADLINES = {
     "self-data-handoff": ("homestead_self_data_worker", "HOST_LIMIT"),
     "self-data-prepare": ("homestead_self_data_prepare", "manifests", 3600),  # the binding pod's activeDeadlineSeconds
     "set-priority": ("homestead_priority", "PER_POD"),
-    "set-requests": ("homestead_requests", "status", 600),
+    "set-requests": ("homestead_requests", "PER_COPY"),  # per copy for a StatefulSet
     "set-restart": ("homestead_set_restart", "LIMIT"),
     "share-remove": ("homestead_shares", "removal_progress", 1200),
     "smart-test": ("homestead_smart", "_progress", 600),  # once the drive no longer says the test runs
