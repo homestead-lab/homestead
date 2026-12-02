@@ -384,12 +384,14 @@ function osUpdatesContinueHtml(review) {
   const first = review.hosts.find(h => h.node === review.canary) || review.hosts[0];
   const rest = review.hosts.filter(h => h !== first).map(h => h.node);
   const day = 24 * 3600, left = Math.max(0, day - (review.credit_s || 0));
-  const restart = first.reboot ? `restarts ${esc(first.node)} first, then ` : "";
+  // With restarts set to never, the run restarts nothing: neither said nor held.
+  const restarts = first.reboot && review.restart_policy !== "never";
+  const restart = restarts ? `restarts ${esc(first.node)} first, then ` : "";
   const watch = !left ? `checks ${esc(first.node)} once more, as it has already run its updates for a day,`
     : review.credit_s ? `watches ${esc(first.node)} for ${osuSpan(left)} more, as it has already run its updates for ${osuSpan(review.credit_s)},`
     : `watches ${esc(first.node)} for a day,`;
   // A restart an update cannot do (one only a person can accept) would stop the run again at once.
-  const held = !review.blocked && first.reboot && first.restart_refusal && !first.restart_may_clear && !first.restart_unread;
+  const held = !review.blocked && restarts && first.restart_refusal && !first.restart_may_clear && !first.restart_unread;
   return `<div class="ui-stack">
     ${review.blocked ? UI.callout("bad", "This cannot continue now.", esc(review.blocked)) : ""}
     ${held ? UI.callout("warn", `An update cannot restart ${first.node} yet, so continuing now would stop again.`,

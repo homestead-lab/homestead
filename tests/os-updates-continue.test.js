@@ -74,6 +74,9 @@ test("a first host an update cannot restart is said first, Continue waits, and R
   assert.match(html(), /An update cannot restart node-b yet, so continuing now would stop again\./);
   assert.match(html(), /nodePowerReview\(&quot;node-b&quot;,&quot;reboot&quot;\)/);
   assert.match(html(), /id="osu_continue_go"[^>]*disabled|disabled[^>]*id="osu_continue_go"/);
+  const never = setup({ review: review({ reboot: true, restart_refusal: "x" }, { restart_policy: "never" }) });
+  await never.c.osUpdatesContinue();
+  assert.doesNotMatch(never.html(), /cannot restart node-b yet|restarts node-b first/, "restarts set to never: none is said or held");
   const clears = setup({ review: review({ reboot: true, restart_refusal: "being removed", restart_may_clear: true }) });
   await clears.c.osUpdatesContinue();
   assert.doesNotMatch(clears.html(), /cannot restart node-b yet/, "what clears by itself is waited for by the run");
