@@ -6,11 +6,14 @@ that is an afternoon of dialogs, so this offers them together: a plan of each
 container whose use suggests a different reservation, reviewed as a list,
 then applied by a job one app at a time.
 
-What is offered is what Homestead may change: a Deployment outside the system
-namespaces, not Homestead itself (its manifest sets its own on every
-upgrade), and not one Flux or Argo CD applies - their next sync would undo the
-change, so those get the YAML to commit instead. An app with less than a day
-of readings is left out with the reason.
+What is offered is what Homestead may change: a Deployment or StatefulSet
+outside the system namespaces, not Homestead itself (its manifest sets its own
+on every upgrade), and not one Flux or Argo CD applies - their next sync would
+undo the change, so those get the YAML to commit instead. An app with less
+than a day of readings is left out with the reason. A StatefulSet's row id
+starts sts:, as in the priority job (homestead_priority), whose StatefulSet
+rules this uses; it is never ticked by default, since its restart is slower
+and it often holds a database.
 
 Containers with no reservation at all are ticked; ones whose reservation only
 differs from their use are offered unticked, since someone may have set them
@@ -26,6 +29,7 @@ import time
 import urllib.error
 
 import homestead_gitops as GITOPS
+import homestead_kube as KUBE
 import homestead_place as PLACE
 import homestead_pod_resources as RESOURCES
 import homestead_priority as PRIORITY
@@ -65,13 +69,52 @@ def bind(_kget, _ksend, _usage, _managed_by, _own, _system_ns, _is_leader=None, 
     guard = _guard if _guard else _UNBOUND["guard"]
 
 
-def _deployments():
-    for dep in kget("/apis/apps/v1/deployments").get("items", []):
-        meta = dep.get("metadata") or {}
-        ns = meta.get("namespace", "")
+def _workloads():
+    """("app", Deployment) and ("sts", StatefulSet) outside the system
+    namespaces; no StatefulSets where their API answers 404."""
+    sets = KUBE.get_optional(PRIORITY.STATEFULSETS, read=kget, missing=KUBE.GONE)
+    sets = [] if sets is KUBE.GONE else sets.get("items", [])
+    for kind, obj in ([("app", d) for d in kget("/apis/apps/v1/deployments").get("items", [])]
+                      + [("sts", s) for s in sets]):
+        ns = (obj.get("metadata") or {}).get("namespace", "")
         if ns in system_ns or ns.startswith(SYSTEM):
             continue
-        yield dep
+        yield kind, obj
+
+
+def _controller(obj):
+    """The owner that runs it, such as a database operator: it would set
+    the old reservation back and roll it again. None for none."""
+    return next((o for o in (obj.get("metadata") or {}).get("ownerReferences") or [] if o.get("controller")), None)
+
+
+def _at_once(sts):
+    """How many copies a rolling StatefulSet replaces at a time
+    (rollingUpdate.maxUnavailable, a count or a share of its copies rounded
+    up, as the API documents it for StatefulSets; at least 1)."""
+    value = (((sts.get("spec") or {}).get("updateStrategy") or {}).get("rollingUpdate") or {}).get("maxUnavailable")
+    if isinstance(value, str) and value.endswith("%"):
+        try:
+            return max(1, -(-PRIORITY._replicas(sts) * int(value[:-1]) // 100))
+        except ValueError:
+            return 1
+    try:
+        return max(1, int(value or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _left_alone(kind, obj):
+    """Why Homestead leaves a StatefulSet's reservation to someone else, or
+    "": one an operator runs, or one that replaces several copies at once."""
+    if kind != "sts":
+        return ""
+    owner = _controller(obj)
+    if owner:
+        return f"{owner.get('kind', 'Its owner')} {owner.get('name', '')} manages it".replace("  ", " ")
+    if PRIORITY._rolls(obj) and _at_once(obj) > 1:
+        return f"It may replace {_at_once(obj)} copies at once"
+    return ""
 
 
 def _resources(container):
@@ -79,16 +122,18 @@ def _resources(container):
     return res.get("requests") or {}, res.get("limits") or {}
 
 
-def _yaml(dep, changes):
+def _yaml(dep, changes, kind="app"):
     """The change as a patch to commit where Flux or Argo CD reads the app
-    from. Containers are named, so it merges into the ones there."""
+    from. Containers are named, so it merges into the ones there. Items of a
+    list carry no kind, so it is named here."""
+    dep = {**dep, "kind": "StatefulSet" if kind == "sts" else "Deployment", "apiVersion": "apps/v1"}
     return GITOPS.document(dep, {"spec": {"template": {"spec": {"containers": [
         {"name": c["container"], "resources": {"requests": {"cpu": c["cpu"], "memory": c["memory"]}}} for c in changes]}}}})
 
 
 def _changes(dep):
-    """Each container of a Deployment whose use suggests another reservation,
-    and the reason when none can be offered."""
+    """Each container of a Deployment or StatefulSet whose use suggests
+    another reservation, and the reason when none can be offered."""
     meta = dep.get("metadata") or {}
     ns, name = meta.get("namespace", ""), meta.get("name", "")
     out, waiting = [], []
@@ -124,21 +169,34 @@ def plan(chosen=None, role=None):
     nothing, at most MAX_APPS - and the review token covers exactly those.
     role: who asks; apps they may not change are left out, saying why."""
     apps, skipped = [], []
-    for dep in _deployments():
+    found = list(_workloads())
+    # A Deployment and a StatefulSet of one name share one record of use
+    # (homestead_usage keys it by namespace, name and container).
+    both = {(o["metadata"].get("namespace", ""), o["metadata"].get("name", "")) for k, o in found if k == "app"} & {
+        (o["metadata"].get("namespace", ""), o["metadata"].get("name", "")) for k, o in found if k == "sts"}
+    for kind, dep in found:
         meta = dep.get("metadata") or {}
         ns, name = meta.get("namespace", ""), meta.get("name", "")
-        app_id = f"{ns}/{name}"
+        app_id = PRIORITY._row_id(kind, ns, name)
         changes, waiting = _changes(dep)
-        if (ns, name) == own:
+        if kind == "app" and (ns, name) == own:
             if changes:
                 skipped.append({"id": app_id, "why": "Homestead's own reservations come from its manifest, which every upgrade applies again"})
+            continue
+        if changes and (ns, name) in both:
+            skipped.append({"id": app_id, "why": SHARED_NAME})
+            continue
+        alone = _left_alone(kind, dep) if changes else ""
+        if alone:
+            skipped.append({"id": app_id, "why": f"{alone}. Set its reservation there." if alone.endswith("manages it")
+                            else f"{alone}. Set its reservation in its manifest."})
             continue
         owner = managed_by(dep)
         if changes and owner:
             where = f" ({owner['source']})" if owner.get("source") else ""
             why = (f"{owner['by']} applies it{where} and would undo the change at its next sync. Commit this there instead."
                    if owner.get("detected") else f"Marked as updated by {owner['by']}. Make this change there.")
-            skipped.append({"id": app_id, "why": why, "yaml": _yaml(dep, changes)})
+            skipped.append({"id": app_id, "why": why, "yaml": _yaml(dep, changes, kind)})
             continue
         if changes:
             try:
@@ -147,14 +205,19 @@ def plan(chosen=None, role=None):
                 skipped.append({"id": app_id, "why": str(error)})
                 continue
         if changes:
-            apps.append({"id": app_id, "ns": ns, "name": name, "changes": changes,
+            # A StatefulSet's replicas default to 1; a Deployment's count as before.
+            apps.append({"id": app_id, "kind": kind, "ns": ns, "name": name, "changes": changes,
                          "missing": any(c["missing"] for c in changes),
-                         "replicas": int((dep.get("spec") or {}).get("replicas") or 0)})
-        elif waiting and len(waiting) == len((((dep.get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or []):
+                         "rolls": kind == "app" or PRIORITY._rolls(dep),
+                         "replicas": PRIORITY._replicas(dep) if kind == "sts"
+                         else int((dep.get("spec") or {}).get("replicas") or 0)})
+        elif waiting and len(waiting) == len(PRIORITY._pod_spec(dep).get("containers") or []):
             skipped.append({"id": app_id, "why": waiting[0]})
     apps.sort(key=lambda a: (not a["missing"], a["id"]))
-    # The default never ticks more than one run may change.
-    chosen = set([a["id"] for a in apps if a["missing"]][:MAX_APPS] if chosen is None else chosen)
+    # The default never ticks more than one run may change, nor a
+    # StatefulSet: its restart is slower and often a database's, so a person
+    # ticks it on purpose.
+    chosen = set([a["id"] for a in apps if a["missing"] and a["kind"] == "app"][:MAX_APPS] if chosen is None else chosen)
     for app in apps:
         app["chosen"] = app["id"] in chosen
     return {"apps": apps, "skipped": sorted(skipped, key=lambda s: s["id"]), "max": MAX_APPS,
@@ -199,6 +262,10 @@ def reviewed(apps, token, role=None):
         check(ns, name, changes, role, fit=False)
         out.append({"id": app["id"], "ns": ns, "name": name, "changes": changes})
     return out
+
+
+SHARED_NAME = ("A Deployment and a StatefulSet share this name, and Homestead keeps one "
+               "record of use for both, so neither suggestion can be trusted")
 
 
 def check(ns, name, changes, role=None, fit=True):
