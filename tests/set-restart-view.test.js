@@ -173,14 +173,14 @@ test("a 502 names the pods that could not be deleted and offers Review again", a
   assert.equal(t.fields["#sr_run"].textContent, "Review again");
 });
 
-// The demo's own routes (web/js/demo.js) for this action.
+// The demo's own routes (web/js/demo-*.js) for this action.
 async function demoApi(search = "", flags = {}) {
   const ctx = { URL, URLSearchParams, Response, Date, console, setTimeout: () => 0,
     location: { search: `?demo=1&demo-scenario=critical${search}`, origin: "https://demo.example.com" },
     document: { body: null, addEventListener() {} }, ...flags,
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx; vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   return async (path, body) => (await ctx.fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined)).json();
 }
 

@@ -12,8 +12,8 @@ string or a template is checked, and the query string is ignored. A path
 built entirely at run time (a variable, a ternary) cannot be read and is
 counted instead. The server side is homestead_routes' table, the routes
 server.py answers itself (test_module_routes.INLINE_ROUTES) and the one it
-matches by its parts (PART_ROUTES). The demo side is the paths demo.js
-answers; it answers a path whatever the method.
+matches by its parts (PART_ROUTES). The demo side is the paths the demo
+files (web/js/demo.js and its demo-<area>.js parts) answer; it answers a path whatever the method.
 
 The reading is loose where it can't be exact, so it misses some mistakes
 rather than inventing them: a ${...} part matches any text without a / (an
@@ -38,7 +38,8 @@ import source_scan as SS
 from test_module_routes import INLINE_ROUTES
 
 WEB = SS.ROOT / "web" / "js"
-DEMO = WEB / "demo.js"
+# The demo: demo.js and its demo-<area>.js parts (#1335), one table of answers.
+DEMO = sorted(path for path in WEB.glob("demo*.js") if re.fullmatch(r"demo(-[a-z-]+)?\.js", path.name))
 
 # Functions that hand a path on to api(): (where the path is, the method or
 # where the options are, how the path is written into the one api() gets).
@@ -233,7 +234,7 @@ def web_calls():
     """Every page call: (readable calls, how many could not be read)."""
     found, unread = [], 0
     for path in sorted(WEB.glob("*.js")):
-        if path == DEMO:
+        if path in DEMO:
             continue
         wrappers = {**GLOBAL_WRAPPERS, **WRAPPERS.get(path.name, {})}
         for name, wrapper in wrappers.items():
@@ -265,9 +266,11 @@ def server_routes():
 LOOP_KEYS = re.compile(r"for \(const (\w+) of \[([^\]]*)\]\) responses\[`(/api/[^`$]*)\$\{\1\}([^`$]*)`\]\s*=(?!=)")
 
 
-def demo_paths(source=DEMO):
-    """The paths demo.js answers: its keys, the keys it sets later, the paths
+def demo_paths(source=None):
+    """The paths the demo answers: its keys, the keys it sets later, the paths
     it tests for itself, and the keys it sets in a loop over a list."""
+    if source is None:
+        source = SS.code("\n".join(SS.text(path) for path in DEMO))
     source = SS.text(source) if not isinstance(source, SS.Code) else source
     keys = re.findall(r"(?:^|[{,])\s*\"(/api/[^\"]+)\"\s*:", source, re.M)
     keys += re.findall(r"responses\[\"(/api/[^\"]+)\"\]\s*=(?!=)", source)
@@ -421,12 +424,12 @@ class Contract(unittest.TestCase):
 
     def test_every_page_call_has_a_demo_answer(self):
         new = sorted(set(self.no_demo) - set(NO_DEMO_ANSWER))
-        self.assertEqual([], [f"{gap} ({where(self.no_demo[gap])}): add a demo answer for it in web/js/demo.js, "
-                              "as a literal key of responses." for gap in new])
+        self.assertEqual([], [f"{gap} ({where(self.no_demo[gap])}): add a demo answer for it in the demo file for "
+                              "its area (web/js/demo-<area>.js, CONTRIBUTING.md lists them), as a key of responses." for gap in new])
 
     def test_every_demo_answer_has_a_server_route(self):
         new = sorted(set(self.orphans) - set(DEMO_WITHOUT_ROUTE))
-        self.assertEqual([], [f"{path}: web/js/demo.js answers it, but the server has no such route. "
+        self.assertEqual([], [f"{path}: the demo (web/js/demo*.js) answers it, but the server has no such route. "
                               "Remove the answer, or fix its path." for path in new])
 
     def test_the_lists_only_shrink(self):

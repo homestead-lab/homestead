@@ -15,7 +15,7 @@ test("every script tag is in <head> and deferred, written src first", () => {
   const [theme, ...rest] = scripts(head);
   assert.equal(theme, "<script>", "the inline theme script comes first and runs at once");
   assert.ok(rest.length > 0);
-  // src first: homestead_static.DEMO_SCRIPT finds demo.js by its opening `<script src="/js/demo.js`.
+  // src first: homestead_static.DEMO_SCRIPT finds the demo files by their opening `<script src="/js/demo`.
   assert.deepEqual(rest.filter(tag => !/^<script src="\/js\/[a-z0-9-]+\.js\?v=[^"]+" defer>$/.test(tag)), []);
   assert.ok(head.indexOf("<script>") < head.indexOf('<link rel="stylesheet"'), "the theme is set before the stylesheet paints");
 });

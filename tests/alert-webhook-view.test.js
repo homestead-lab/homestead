@@ -74,7 +74,7 @@ test("the card sits under Connections, and the demo answers its calls", () => {
   const settings = fs.readFileSync("web/js/views-settings.js", "utf8");
   assert.match(settings, /settingsCard\(``, \{tab:`connections`, id:`alertHookCard`\}\)/);
   assert.match(settings, /connections: \[[^\]]*alertHookPaint/);
-  const demo = fs.readFileSync("web/js/demo.js", "utf8");
+  const demo = require("./helpers/demo-source")();
   assert.match(demo, /"\/api\/alerts\/webhook":/);
   assert.match(demo, /"\/api\/alerts\/webhook\/test":/);
   assert.match(fs.readFileSync("scripts/audit_dialogs.mjs", "utf8"), /alertHookConfigure\(\)/);

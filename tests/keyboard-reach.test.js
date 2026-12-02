@@ -4,6 +4,7 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
 const between = require("./helpers/between");
+const { isDemoFile } = require("./helpers/demo-source");
 const read = f => fs.readFileSync(f, "utf8");
 const html = read("web/index.html");
 
@@ -59,7 +60,7 @@ test("a click-only element gets a tab stop and a role, and an icon-only button g
 });
 
 test("click-only markup only shrinks", () => {
-  const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "demo.js").map(f => read(`web/js/${f}`)).join("\n");
+  const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !isDemoFile(f)).map(f => read(`web/js/${f}`)).join("\n");
   const count = re => (files.match(re) || []).length;
   // What is left is reached through keyboardReach(); new code uses <button>.
   assert.ok(count(/<(tr|span|div)\b[^>]*\bonclick=/g) <= 12, `${count(/<(tr|span|div)\b[^>]*\bonclick=/g)} click-only tr/span/div`);

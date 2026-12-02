@@ -96,7 +96,7 @@ test("the demo's review echoes the placement chosen in Deploy", async () => {
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   const preview = async body => (await ctx.fetch("/api/preview", { method: "POST", body: JSON.stringify(body) })).json();
   const base = { workload_name: "web", container_name: "web", image: "nginx:alpine", namespace: "lab", target_mode: "new" };
   const nodes = (await (await ctx.fetch("/api/nodes")).json()).map(n => n.name);

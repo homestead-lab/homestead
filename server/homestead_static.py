@@ -7,8 +7,9 @@ Everything else is revalidated: it carries an ETag and a browser that already
 has it gets a 304 with no body. Text is sent gzipped when the browser accepts it, compressed once
 and kept in memory with the file until the file changes on disk.
 
-demo.js is made-up data for the screenshots and the live demo; a plain visit is
-served the page without it, so a real install neither downloads nor parses it.
+demo.js and its demo-<area>.js parts are made-up data for the screenshots and the
+live demo; a plain visit is served the page without them, so a real install neither
+downloads nor parses them.
 
 A vendored file named by its content (Name.<first 10 hex of its sha256>.woff2,
 as scripts/subset_fonts.py names the fonts) is kept for good too, but only
@@ -46,7 +47,9 @@ REVALIDATE = "no-cache"
 MIN_GZIP = 1024
 COMPRESSIBLE = ("text/", "application/javascript", "application/json",
                 "application/manifest+json", "image/svg+xml")
-DEMO_SCRIPT = b'<script src="/js/demo.js'
+# The demo's tags: demo.js and its demo-<area>.js parts (#1335), the same shape as
+# isDemoFile in tests/helpers/demo-source.js.
+DEMO_SCRIPT = re.compile(rb'<script src="/js/demo(-[a-z-]+)?\.js')
 FINGERPRINT = re.compile(r"\.([0-9a-f]{10})\.[a-z0-9]+$")
 # The reads a page repeats on every tick and that grow with the cluster. Each is a
 # GET any role may read (tests/test_api_compression.py checks); add one only if no
@@ -129,7 +132,7 @@ def header_version(version, webroot):
 
 
 def _without_demo(page):
-    return b"".join(line for line in page.splitlines(keepends=True) if DEMO_SCRIPT not in line)
+    return b"".join(line for line in page.splitlines(keepends=True) if not DEMO_SCRIPT.search(line))
 
 
 def _changed(path, plain_page):

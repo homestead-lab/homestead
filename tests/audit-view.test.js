@@ -99,7 +99,7 @@ test("an HTTP status is shown only when it says something went wrong", () => {
 });
 
 test("the demo's audit rows use documentation addresses only", () => {
-  const block = between(fs.readFileSync("web/js/demo.js", "utf8"), "const demoChanges = [", 'responses["/api/audit/log"]');
+  const block = between(require("./helpers/demo-source")(), "const demoChanges = [", 'responses["/api/audit/log"]');
   const addresses = [...block.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map(m => m[0]);
   assert.ok(addresses.length);
   assert.deepEqual(addresses.filter(a => !/^(192\.0\.2|198\.51\.100|203\.0\.113)\./.test(a)), []);
@@ -152,7 +152,7 @@ async function demo() {
     HOMESTEAD_DEMO: false, document: { body: null, addEventListener() {} }, fetch: async () => { throw new Error("no cluster"); } };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   return async path => (await ctx.fetch(path)).json();
 }
 

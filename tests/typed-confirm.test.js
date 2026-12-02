@@ -3,6 +3,7 @@
 // exact text shown, the button disabled until it matches, Enter held too.
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
+const { isDemoFile } = require("./helpers/demo-source");
 
 function context() {
   const elements = {};
@@ -46,7 +47,7 @@ test("Enter does nothing until the text matches", () => {
 
 test("no dialog builds its own typed confirmation", () => {
   const left = [];
-  for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !["ui.js", "demo.js"].includes(f))) {
+  for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "ui.js" && !isDemoFile(f))) {
     fs.readFileSync(`web/js/${file}`, "utf8").split("\n").forEach((line, i) => {
       if (/[Tt]ype <(b|span)[^>]*>[^<]*<\/(b|span)>[^<]{0,40}to confirm|[Tt]ype the [A-Za-z' ]+name|[Tt]ype its name|to confirm( [a-z]+)?<\/label>|UI\.field\(`Type /.test(line)) left.push(`${file}:${i + 1}`);
     });

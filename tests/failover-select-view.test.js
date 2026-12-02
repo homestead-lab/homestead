@@ -64,7 +64,7 @@ test("moving after 90 seconds is offered beside 15 seconds and the default (#130
 });
 
 test("the demo has an app with a time of its own, so the dialog audit shows that choice", () => {
-  const demo = fs.readFileSync("web/js/demo.js", "utf8");
+  const demo = require("./helpers/demo-source")();
   assert.match(demo, /failover: "custom", failover_seconds: \d+/);
 });
 

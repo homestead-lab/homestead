@@ -197,8 +197,8 @@ test("a viewer sees each volume's choice, unchangeable", async () => {
 });
 
 test("the demo's POSTs change what its GET answers", () => {
-  const source = fs.readFileSync("web/js/demo.js", "utf8");
-  const answer = between(source, '"/api/longhorn/fs-freeze": (url, init) => {', '"/api/workloads/rebalance/review"');
+  const source = require("./helpers/demo-source")();
+  const answer = between(source, '"/api/longhorn/fs-freeze": (url, init) => {', '"/api/longhorn/rebalance/plan"');
   const ctx = { window: {}, demoState: {}, JSON, Date, Math, String };
   vm.createContext(ctx);
   const routes = vm.runInContext(`({${answer}})`, ctx);
