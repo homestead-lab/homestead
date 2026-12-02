@@ -973,7 +973,20 @@ def _agreed_key():
         time.sleep(0.1)
         state, key = _ensure()
     if state.get(KEY_ID) not in (None, _key_id(key)):
-        raise ValueError("The linked clusters' key change is not finished. Wait for it to finish, then try again.")
+        age = _unfinished_for(state, key)
+        if age is not None and age >= KEY_RESUME_AFTER:
+            notice = _key_notice(state, key)
+            if notice:
+                guidance = f"Open the Fleet page for recovery instructions. {notice['detail']}"
+            elif _resumable(state, key):
+                guidance = (f"Homestead tries to finish it on its own {FINISHED_WITHIN}. "
+                            "If it remains blocked, open the Fleet page.")
+            else:
+                guidance = "Open the Fleet page for recovery instructions."
+        else:
+            guidance = ("The key change can still finish. Try again shortly. "
+                        "If the link stays blocked for 15 minutes, open the Fleet page for recovery instructions.")
+        raise ValueError(f"The linked clusters' key change is not finished. {guidance}")
     return state, key
 
 

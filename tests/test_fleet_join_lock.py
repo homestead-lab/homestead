@@ -251,7 +251,7 @@ class JoinRaceTests(unittest.TestCase):
         self.b.fleet._ensure()
         before = self.b.fleet._load(fresh=True)
         with mock.patch.object(self.a.fleet, "KEY_SETTLE", 0.3), \
-                self.assertRaisesRegex(ValueError, "key change is not finished"):
+                self.assertRaisesRegex(ValueError, "key change is not finished.*Try again shortly"):
             self.a.fleet.join(self.b.url, "admin", "secret")
         self.assertEqual({"loft"}, self.stored_handles())
         self.assertEqual(before, self.b.fleet._load(fresh=True), "the old key was not sent to the new member")
