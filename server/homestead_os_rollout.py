@@ -557,6 +557,11 @@ def step(state, now=None):
         first = (rollout.get("results") or [{}])[0]
         if (rollout.get("canary") and rollout["index"] == 1 and len(rollout["nodes"]) > 1 and not rollout.get("stop")
                 and not rollout.get("canary_passed") and first.get("node") == rollout["canary"] and first.get("ok")):
+            if first.get("restart_needed") and config["reboot"] == "when-needed":
+                # Its updates wait for a restart that was not done: a day on what
+                # it ran before tests nothing, so the run ends here and says why.
+                rollout["stop"], rollout["canary_unrestarted"] = True, True
+                return True
             rollout["phase"], rollout["soak"] = "canary", {"name": rollout["canary"], "since": now}
             rollout["message"] = f"{rollout['canary']} is the canary: the other hosts follow after a day of it passing"
             return True
@@ -748,6 +753,9 @@ def _finish(state, rollout, now):
         why = rollout["canary_failed"]
         words = [f"{rollout['canary']} was updated first{', and restarted' if first.get('restarted') else ''}, "
                  f"then its check stopped the update. {why[:1].upper()}{why[1:]}"]
+    elif rollout.get("canary_unrestarted"):
+        words = [f"{rollout['canary']} was updated first but not restarted, so the update stopped there and the other "
+                 f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates for a day"]
     if waiting:
         # Why the first was not restarted - the review's reason - so the job
         # says what to fix, not only who waits.
@@ -948,7 +956,7 @@ def alert_facts():
     starts or its job is dismissed. Raised after the stop and gone once a new run
     begins, so it is never new during that run's check (homestead_os_canary)."""
     rollout = _load().get("rollout") or {}
-    if rollout.get("status") != "stopped" or not rollout.get("canary_failed"):
+    if rollout.get("status") != "stopped" or not (rollout.get("canary_failed") or rollout.get("canary_unrestarted")):
         return []
     # Its job, found by its ref: start() saves the run before the job is made.
     job = next((item.get("id") for item in OPS.stored() if item.get("kind") == "os-rollout"
@@ -958,8 +966,11 @@ def alert_facts():
     return [{"key": f"os-update-stopped:{rollout.get('id')}", "category": "degraded", "severity": "degraded",
              "title": "An OS update stopped after its first host",
              "resolved": "The stopped OS update no longer needs attention",
-             "body": f"{rollout.get('message') or rollout['canary_failed']}. Starting the update again checks the first host "
-                     "for another day before the other hosts. Dismissing its job clears this alert.",
+             "body": f"{rollout.get('message') or rollout.get('canary_failed') or ''}. "
+                     + (f"Restart {rollout.get('canary')} from its Restart host… review, which shows what holds it, then start "
+                        "the update again. " if rollout.get("canary_unrestarted") else "")
+                     + "Starting the update again checks the first host for another day before the other hosts. "
+                     "Dismissing its job clears this alert.",
              "href": f"/?job={job}"}]
 
 

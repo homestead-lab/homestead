@@ -788,13 +788,39 @@ def _system_host_path(row):
 def rollout_reboot(node, allow_single_copy=False):
     """A restart for an OS update: the same review Host actions shows, with
     nobody to accept its warnings - so what a person would have to accept
-    stops it, except a volume's only copy when the settings accept that."""
+    stops it, except a volume's only copy when the settings accept that. The
+    one fix the review offers is made first (remove_leftovers)."""
+    remove_leftovers(node)
     power_plan = _unattended_plan(node, allow_single_copy)
     power_plan["reason"] = "OS update"
     try:
         return send_reviewed_power(power_plan)["operation"]["id"]
     except PowerNotSent as e:
         raise ValueError(str(e)) from e
+
+
+def remove_leftovers(node):
+    """Before an OS update restarts node, remove the engine orphan records that
+    the Restart host… review offers to remove, so nobody has to: each one's
+    engine is confirmed running on another host, and each removal is fenced on
+    the record's uid and resourceVersion (homestead_drain_blockers). Longhorn
+    then stops the leftover processes, and until it has, the review says it is
+    removing them, which clears by itself. The names removed; a read or a
+    removal that fails leaves the record for the review to say."""
+    try:
+        rows = DRAIN_BLOCKERS.for_host(node)
+    except Exception:
+        return []
+    records = [{key: record[key] for key in ("name", "uid", "resourceVersion")}
+               for row in rows if row.get("kind") == "engine-orphans" and row.get("can_remove")
+               for record in row.get("records") or []][:DRAIN_BLOCKERS.REMOVE_AT_ONCE]
+    if not records:
+        return []
+    removed = DRAIN_BLOCKERS.remove_engine_orphans(node, records)["removed"]
+    if removed:
+        print(f"OS update: removed {len(removed)} Longhorn orphan record(s) on {node} before its restart: "
+              + ", ".join(removed), flush=True)
+    return removed
 
 
 def rollout_check(node, allow_single_copy=False):
@@ -819,6 +845,10 @@ SINGLE_COPY_SETTING = ('"Restart a host even when a volume has its only healthy 
 IN_REVIEW = "Only a person can accept that, in this host's Restart host… review."
 BY_ITSELF = "This may clear by itself within minutes."
 DRAIN_TICKED = "Tick or remove them in this host's Restart host… review. An automatic restart cannot."
+# The drain blockers an OS update removes itself before a restart (remove_leftovers).
+REMOVED_FIRST = ("An OS update removes these before it restarts the host. Longhorn then stops the leftover "
+                 "processes, and the volumes keep running on their other hosts.")
+ROLLOUT_REMOVES = ("engine-orphans",)
 # The drain blockers, per kind of row: what is said, given how many rows (None:
 # not counted by rows). Engine orphans are counted by their records instead.
 DRAIN_SAID = {
@@ -857,7 +887,9 @@ def _drain_parts(rows):
             text = f"{_counted(count, 'Longhorn orphan record keeps', 'Longhorn orphan records keep')} this host from draining."
         else:
             text = DRAIN_SAID.get(kind, lambda n: "Something would keep this host from draining.")(count)
-        parts.append(_part("drain-" + kind, text, BY_ITSELF if kind in DRAIN_BLOCKERS.CLEARS_BY_ITSELF else DRAIN_TICKED,
+        clears = (BY_ITSELF if kind in DRAIN_BLOCKERS.CLEARS_BY_ITSELF else REMOVED_FIRST if kind in ROLLOUT_REMOVES
+                  else DRAIN_TICKED)
+        parts.append(_part("drain-" + kind, text, clears,
                            [said[row["id"]] for row in these], count))
     return parts
 
@@ -918,7 +950,7 @@ def _unattended_plan(node, allow_single_copy):
         # pod later is the same answer.
         rows = power_plan["drain_blockers"]
         said = "Something would keep this host from draining: " + "; ".join(what for _, what in DRAIN_BLOCKERS.review(rows))
-        clears = all(row["kind"] in DRAIN_BLOCKERS.CLEARS_BY_ITSELF for row in rows)
+        clears = all(row["kind"] in DRAIN_BLOCKERS.CLEARS_BY_ITSELF + ROLLOUT_REMOVES for row in rows)
         (may_clear if clears else stays).append(said)
         (clear_parts if clears else stay_parts).extend(_drain_parts(rows))
     if power_plan.get("stranded"):

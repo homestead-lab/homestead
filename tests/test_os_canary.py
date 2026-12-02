@@ -118,6 +118,32 @@ class RolloutTests(unittest.TestCase):
         self.assertIn("b was updated first, and restarted, then its check stopped the update. The canary failed its checks: b is not Ready",
                       state["rollout"]["message"])
 
+    def test_a_canary_whose_restart_was_not_done_stops_the_run_at_once(self):
+        state = self.rollout(results=[{"node": "b", "ok": True, "restarted": False, "restart_needed": True,
+                                       "note": "updates installed, but the restart was not done: a pod is stuck"}])
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}):
+            ROLLOUT.step(state, now=T)
+            self.assertNotEqual("canary", state["rollout"]["phase"], "a day on what it ran before tests nothing")
+            ROLLOUT.step(state, now=T + 60)
+        rollout = state["rollout"]
+        self.assertEqual("stopped", rollout["status"])
+        self.assertIn("b was updated first but not restarted, so the update stopped there and the other hosts were left "
+                      "as they are. They follow only once b has run its updates for a day", rollout["message"])
+        self.assertIn("needing a restart: b (a pod is stuck)", rollout["message"], "and what holds it")
+        self.assertNotIn("a", [r["node"] for r in rollout["results"]], "the other host was left as it is")
+        with mock.patch.object(ROLLOUT, "_load", lambda: state), \
+                mock.patch.object(ROLLOUT.OPS, "stored", lambda: [{"id": "op-1", "kind": "os-rollout", "ref": {"rollout": "os-1"}}]):
+            facts = ROLLOUT.alert_facts()
+        self.assertEqual(["An OS update stopped after its first host"], [f["title"] for f in facts])
+        self.assertIn("Restart b from its Restart host… review", facts[0]["body"])
+
+    def test_a_run_that_does_not_restart_hosts_still_soaks_its_canary(self):
+        state = self.rollout(restart="never", results=[{"node": "b", "ok": True, "restart_needed": True,
+                                                        "note": "Updates installed. " + ROLLOUT.NEEDS_RESTART}])
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}):
+            ROLLOUT.step(state, now=T)
+        self.assertEqual("canary", state["rollout"]["phase"])
+
     def test_no_canary_on_one_host_or_when_the_first_host_failed(self):
         for extra in ({"canary": ""}, {"results": [{"node": "b", "ok": False, "note": "x"}]}):
             state = self.rollout(**extra)

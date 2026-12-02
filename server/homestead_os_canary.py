@@ -15,6 +15,14 @@ Homestead puts right within it (a Service address it records again) is not
 news; at the end of the day the run waits for such a condition to clear or
 be raised, for at most SETTLE.
 
+A volume that is degraded, not faulted, is one whose copy is missing or
+rebuilding while it stays readable and writable. A restart or an update
+causes that, and Longhorn repairs it, so such an alert stops the run only if
+the volume is still degraded VOLUME_SETTLE after it was raised, or is
+degraded again after Longhorn repaired it. One that is repaired is not
+counted, and the run waits for one still repairing at the end of the day. A
+faulted volume, or one that gets worse, still stops it at once.
+
 The checks need nothing from CI, as the spec says: the host is Ready, the
 pods Homestead depends on there (Longhorn's manager, KubeVirt's handler, the
 node probe) are Ready, and nothing on it is crash-looping.
@@ -33,6 +41,10 @@ SETTLE = 3600
 SERIOUS = ("degraded", "critical")
 # The OS update's own alerts (homestead_os_rollout._alert) never stop it.
 OWN = "os-update-"
+# A degraded volume's alert (homestead_alerts health facts) and how long the
+# run gives its repair: rebuilding a large copy on hard disks takes hours.
+VOLUME = "health:Volume:"
+VOLUME_SETTLE = 6 * 3600
 NEEDED = {"longhorn-manager": "Longhorn's manager", "virt-handler": "KubeVirt's handler",
           "homestead-nodeprobe": "the node probe"}
 
@@ -166,6 +178,38 @@ def pending(since, now=None):
             and row.get("severity") in SERIOUS and float(row.get("since") or 0) >= since]
 
 
+def repairs(raised, active, now):
+    """raised split in two: what stops the run, and the degraded volumes still
+    being repaired. A volume no longer active was repaired, and is neither.
+    One still degraded stops the run when it was raised again in the soak (it
+    was degraded again after a repair) or its latest alert is VOLUME_SETTLE
+    old; each such entry carries why ("again" or "stayed")."""
+    stops, volumes = [], {}
+    for entry in raised:
+        key = str(entry.get("key") or "")
+        if key.startswith(VOLUME) and entry.get("severity") == "degraded":
+            volumes.setdefault(key, []).append(entry)
+        else:
+            stops.append(entry)
+    keys = {row.get("key") for row in active}
+    waiting = []
+    for key, entries in volumes.items():
+        if key not in keys:
+            continue
+        latest = entries[-1]
+        if sum(1 for e in entries if e.get("phase") == "raised") > 1:
+            stops.append({**latest, "volume": "again"})
+        elif now - int(latest.get("at") or 0) >= VOLUME_SETTLE:
+            stops.append({**latest, "volume": "stayed"})
+        else:
+            waiting.append(latest)
+    return sorted(stops, key=lambda e: int(e.get("id") or 0)), waiting
+
+
+def _volume(entry):
+    return str(entry.get("key") or "").removeprefix(VOLUME) or "a volume"
+
+
 def watch(canary, now=None):
     """One look at the soaking canary: ("wait", message), ("go", message) or
     ("stop", why)."""
@@ -183,12 +227,22 @@ def watch(canary, now=None):
         return "wait", f"{node}: reading the alert log again ({str(error)[:80]})"
     read = _record(canary)
     raised = new_alerts(since, entries, read[0] if isinstance(read, list) else None)
+    repairing = []
+    if any(str(e.get("key") or "").startswith(VOLUME) for e in raised):
+        try:
+            raised, repairing = repairs(raised, _active(now), now)
+        except Exception as error:
+            return "wait", f"{node}: reading the alerts again ({str(error)[:80]})"
     if raised:
         first = raised[0]
         title = str(first.get("title") or "an alert")
         what = "an alert was raised"
         if first.get("phase") == "worsened":
             what, title = "an alert got worse", title.removeprefix("Worsened: ")
+        if first.get("volume") == "again":
+            what = "a volume was degraded again after Longhorn repaired it"
+        elif first.get("volume") == "stayed":
+            what = f"a volume stayed degraded for {VOLUME_SETTLE // 3600} h"
         return "stop", (f"{what} while the canary soaked: {title} (see the Timeline). "
                         "The other hosts were left as they are")
     if not _complete(canary, entries, read):
@@ -196,8 +250,13 @@ def watch(canary, now=None):
                         "cannot tell whether an alert was raised in it. The other hosts were left as they are")
     _remember(canary, entries, read)
     left = SOAK - (now - since)
+    mending = ", ".join(_volume(e) for e in repairing[:3])
     if left > 0:
-        return "wait", f"{node} is the canary: checks pass; the other hosts follow in {int(left // 3600)} h {int(left % 3600 // 60)} min"
+        return "wait", (f"{node} is the canary: checks pass; the other hosts follow in {int(left // 3600)} h "
+                        f"{int(left % 3600 // 60)} min" + (f". Longhorn is repairing {mending}" if mending else ""))
+    if repairing:
+        return "wait", (f"{node} is the canary: a day passed. Waiting for Longhorn to finish repairing {mending}, "
+                        f"for at most {VOLUME_SETTLE // 3600} h after its alert")
     waiting = pending(since, now)
     if waiting:
         row = waiting[0]
