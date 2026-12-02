@@ -153,7 +153,9 @@ class MaintenanceEventTests(unittest.TestCase):
         ready = {"node": "node1", "action": "reboot", "ready": True, "blockers": [], "stranded": [], "hold": [],
                  "requires_data_ack": False, "drain_pods": []}
         handed = {}
+        # No leftover Longhorn records for it to remove first (remove_leftovers).
         with mock.patch.object(POWER, "plan", return_value=dict(ready)), \
+             mock.patch.object(POWER_JOBS.DRAIN_BLOCKERS, "for_host", return_value=[]), \
              mock.patch.object(POWER_JOBS, "send_reviewed_power",
                                side_effect=lambda p: handed.update(p) or {"operation": {"id": "op-2"}}):
             self.assertEqual("op-2", POWER_JOBS.rollout_reboot("node1"))
