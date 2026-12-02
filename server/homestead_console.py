@@ -194,7 +194,6 @@ class ConsoleProxy:
             namespace, pod, container = get("ns"), get("pod"), get("container")
             shell = get("shell", "/bin/sh")
             validate_target(namespace, pod, container, shell, self.system_namespaces, self.allowed_namespaces)
-        self.validate_pod(namespace, pod, container)
 
         if (handler.headers.get("Upgrade") or "").lower() != "websocket":
             return handler._send(426, {"error": "websocket upgrade required"})
@@ -209,6 +208,10 @@ class ConsoleProxy:
         authorize = handler._console_authorizer("admin" if node else "operator")
         if not authorize():
             raise PermissionError("console session is no longer authorized")
+        target = ("node", node["node"]) if node else ("pod", namespace, pod, container)
+        if not handler._take_console(user, target):
+            return
+        self.validate_pod(namespace, pod, container)
         upstream = self.connect_upstream(exec_path(namespace, pod, container, shell))
         handler.send_response(101, "Switching Protocols")
         handler.send_header("Upgrade", "websocket")

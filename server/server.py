@@ -1509,6 +1509,7 @@ class H(HTTP.LimitedHandler):
             return
         who = self._who()
         cookies = [value for name, value in self._extra_headers if name == "Set-Cookie"]
+        if not HTTP.reserve_fleet_console(self, target, path): return
         try:
             FLEET.forward(self, target, self._raw_body(), who["user"] if who else "",
                           who["role"] if who else "", cookies)

@@ -80,9 +80,6 @@ class VmConsole:
         get = lambda key, default="": (query.get(key) or [default])[0]
         namespace, name, kind = get("ns"), get("vm"), get("kind", "vnc")
         validate(namespace, name, kind, self.system_namespaces)
-        vmi = self.kget(f"/apis/kubevirt.io/v1/namespaces/{namespace}/virtualmachineinstances/{name}")
-        if (vmi.get("status") or {}).get("phase") != "Running":
-            raise ValueError(f"{name} is not running, so it has no screen to show")
 
         if (handler.headers.get("Upgrade") or "").lower() != "websocket":
             return handler._send(426, {"error": "websocket upgrade required"})
@@ -98,6 +95,11 @@ class VmConsole:
         authorize = handler._console_authorizer("operator")
         if not authorize():
             raise PermissionError("console session is no longer authorized")
+        if not handler._take_console(user, ("vm", namespace, name)):
+            return
+        vmi = self.kget(f"/apis/kubevirt.io/v1/namespaces/{namespace}/virtualmachineinstances/{name}")
+        if (vmi.get("status") or {}).get("phase") != "Running":
+            raise ValueError(f"{name} is not running, so it has no screen to show")
         upstream = self.proxy.connect_upstream(subresource_path(namespace, name, kind), protocol="plain.kubevirt.io")
         handler.send_response(101, "Switching Protocols")
         handler.send_header("Upgrade", "websocket")
