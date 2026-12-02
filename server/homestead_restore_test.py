@@ -133,12 +133,17 @@ def plan(ns, dep, backups_of=None):
 
 
 def deployment_identity(ns, name, dep):
-    """The exact Deployment revision an approved restore test may use."""
+    """The Deployment and generation an approved restore test may use.
+
+    Kubernetes changes resourceVersion for status and metadata writes too. A
+    missing generation must not make an older, persisted approval valid.
+    """
     meta = (dep or {}).get("metadata") or {}
     if ((meta.get("namespace"), meta.get("name")) != (ns, name)
-            or not meta.get("uid") or not meta.get("resourceVersion")):
+            or not isinstance(meta.get("uid"), str) or not meta["uid"]
+            or type(meta.get("generation")) is not int or meta["generation"] < 1):
         raise ValueError("The app's Kubernetes identity/version could not be verified")
-    return {key: meta[key] for key in ("namespace", "name", "uid", "resourceVersion")}
+    return {key: meta[key] for key in ("namespace", "name", "uid", "generation")}
 
 
 def approval_plan(ns, name, dep):
@@ -149,9 +154,11 @@ def approval_plan(ns, name, dep):
 
 
 def _approved_deployment(ref, dep):
-    approved = ref.get("approved_plan")
-    if not approved:
+    if "approved_plan" not in ref:
         return True
+    approved = ref["approved_plan"]
+    if not isinstance(approved, dict):
+        return False
     try:
         current = deployment_identity(ref["namespace"], ref["name"], dep)
     except ValueError:

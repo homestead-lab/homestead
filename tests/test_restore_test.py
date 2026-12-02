@@ -24,7 +24,7 @@ DEPLOYMENT = "/apis/apps/v1/namespaces/lab/deployments/paperless"
 def deployment():
     return {"apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": {"name": "paperless", "namespace": "lab", "labels": {"app": "paperless"},
-                         "annotations": {}},
+                         "annotations": {}, "generation": 1},
             "spec": {"template": {"metadata": {"labels": {"app": "paperless"},
                                                "annotations": {"k8s.v1.cni.cncf.io/networks": "default/lan"}},
                                   "spec": {
@@ -85,8 +85,15 @@ class Cluster:
     def change_deployment(self, change):
         found = self.kube.object(DEPLOYMENT)
         change(found)
+        found["metadata"]["generation"] += 1
         # Kube.add preserves an object's resourceVersion when one is supplied.
-        # A real Deployment update receives a new version from the API server.
+        # A real Deployment spec update receives a new version and generation.
+        found["metadata"].pop("resourceVersion", None)
+        self.kube.add(found)
+
+    def update_deployment_without_spec_change(self, change):
+        found = self.kube.object(DEPLOYMENT)
+        change(found)
         found["metadata"].pop("resourceVersion", None)
         self.kube.add(found)
 
@@ -234,6 +241,31 @@ class JobTests(Base):
     def approve_current_plan(self):
         dep = K.kget(DEPLOYMENT)
         self.item["ref"]["approved_plan"] = RT.approval_plan("lab", "paperless", dep)
+
+    def test_status_and_label_writes_do_not_expire_an_approved_job(self):
+        for change in (lambda dep: dep.setdefault("status", {}).update(readyReplicas=1),
+                       lambda dep: dep["metadata"]["labels"].update(team="docs")):
+            with self.subTest(change=change):
+                self.approve_current_plan()
+                before = self.c.kube.object(DEPLOYMENT)["metadata"]
+                self.c.update_deployment_without_spec_change(change)
+                after = self.c.kube.object(DEPLOYMENT)["metadata"]
+                self.assertNotEqual(before["resourceVersion"], after["resourceVersion"])
+                self.assertEqual(before["generation"], after["generation"])
+                self.assertEqual("running", self.step(1000)[0])
+                self.assertEqual(["backup-data-2"], [r["backup"] for r in self.c.restored])
+                self.c.restored.clear()
+                self.item["ref"] = {"namespace": "lab", "name": "paperless", "phase": "plan"}
+
+    def test_legacy_resource_version_approval_is_rejected_before_restore(self):
+        self.approve_current_plan()
+        approved = self.item["ref"]["approved_plan"]["deployment"]
+        approved["resourceVersion"] = self.c.kube.object(DEPLOYMENT)["metadata"]["resourceVersion"]
+        approved.pop("generation")
+        status, _, message = self.step(1000)
+        self.assertEqual("failed", status)
+        self.assertIn("changed after", message)
+        self.assertEqual([], self.c.restored)
 
     def test_an_approved_job_refuses_a_changed_deployment_before_restoring(self):
         self.approve_current_plan()

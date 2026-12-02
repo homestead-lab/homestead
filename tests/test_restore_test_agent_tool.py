@@ -21,6 +21,7 @@ import homestead_agent_audit as AUDIT
 import homestead_agent_requests as REQUESTS
 import homestead_agent_tools as TOOLS
 import homestead_cache as CACHE
+import homestead_changes as CHANGES
 import homestead_kube as K
 import homestead_longhorn as LH
 import homestead_longhorn_backups as LHB
@@ -40,7 +41,7 @@ def deployment(name, claims, privileged=False):
     container = {"name": "app", "image": "example/app:1"}
     if privileged:
         container["securityContext"] = {"privileged": True}
-    return {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "namespace": "lab"},
+    return {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "namespace": "lab", "generation": 1},
             "spec": {"template": {"spec": {"containers": [container],
                      "volumes": [{"name": c, "persistentVolumeClaim": {"claimName": c}} for c in claims]}}}}
 
@@ -140,7 +141,7 @@ class RestoreTestToolTests(unittest.TestCase):
         self.assertEqual(("admin", "pending"), (row["role"], row["status"]))
         self.assertEqual("Run a restore test of lab/paperless", row["summary"]["action"])
         current = K.kget("/apis/apps/v1/namespaces/lab/deployments/paperless")["metadata"]
-        self.assertEqual({k: current[k] for k in ("namespace", "name", "uid", "resourceVersion")},
+        self.assertEqual({k: current[k] for k in ("namespace", "name", "uid", "generation")},
                          row["summary"]["deployment"])
         self.assertEqual(["paperless-data", "paperless-media"], row["summary"]["restores"])
         self.assertEqual(40.0, row["summary"]["new_volumes_gb"], "two 20 GB volumes are made")
@@ -164,7 +165,7 @@ class RestoreTestToolTests(unittest.TestCase):
         self.assertEqual("ada", AUDIT.recent()[0]["approved_by"])
         approved = self.started_refs[0]["approved_plan"]
         current = K.kget("/apis/apps/v1/namespaces/lab/deployments/paperless")["metadata"]
-        self.assertEqual({k: current[k] for k in ("namespace", "name", "uid", "resourceVersion")},
+        self.assertEqual({k: current[k] for k in ("namespace", "name", "uid", "generation")},
                          approved["deployment"])
         self.assertEqual(["paperless-data", "paperless-media"], [r["claim"] for r in approved["rows"]])
 
@@ -174,6 +175,39 @@ class RestoreTestToolTests(unittest.TestCase):
         self.later()
         self.assertEqual("done", REQUESTS.approve(rid, "ada", "admin")["status"])
         self.assertEqual([(RT.KIND, "lab", "paperless")], self.started)
+
+    def test_status_and_label_writes_do_not_invalidate_an_approval(self):
+        rid = self.request()
+        current = K.kget("/apis/apps/v1/namespaces/lab/deployments/paperless")
+        before = current["metadata"]
+        # These represent controller writes, without Homestead's author annotation.
+        with mock.patch.object(CHANGES, "note_write", lambda *args, **kwargs: None):
+            K.ksend("PUT", "/apis/apps/v1/namespaces/lab/deployments/paperless/status",
+                    {"status": {"readyReplicas": 1}})
+            K.ksend("PATCH", "/apis/apps/v1/namespaces/lab/deployments/paperless",
+                    {"metadata": {"labels": {"team": "docs"}}}, ctype="application/merge-patch+json")
+        after = K.kget("/apis/apps/v1/namespaces/lab/deployments/paperless")["metadata"]
+        self.assertNotEqual(before["resourceVersion"], after["resourceVersion"])
+        self.assertEqual((before["uid"], before["generation"]), (after["uid"], after["generation"]))
+        self.later()
+        done = REQUESTS.approve(rid, "ada", "admin")
+        self.assertEqual("done", done["status"], done.get("detail"))
+        self.assertEqual([(RT.KIND, "lab", "paperless")], self.started)
+
+    def test_spec_write_to_same_deployment_invalidates_an_approval(self):
+        rid = self.request()
+        path = "/apis/apps/v1/namespaces/lab/deployments/paperless"
+        before = K.kget(path)["metadata"]
+        with mock.patch.object(CHANGES, "note_write"):
+            K.ksend("PATCH", path, {"spec": {"replicas": 2}}, ctype="application/merge-patch+json")
+        after = K.kget(path)["metadata"]
+        self.assertEqual(before["uid"], after["uid"])
+        self.assertGreater(after["generation"], before["generation"])
+        self.later()
+        done = REQUESTS.approve(rid, "ada", "admin")
+        self.assertEqual("failed", done["status"])
+        self.assertIn("changed since", done["detail"])
+        self.assertEqual([], self.started)
 
     def test_a_volume_added_or_removed_between_asking_and_approving_fails_the_approval(self):
         for claims in (["paperless-data", "paperless-media", "paperless-extra"], ["paperless-data"]):
