@@ -108,6 +108,9 @@ const UNCHANGED_BY_UPDATE = new RegExp([
   /^Stopped workloads have no current running image\./,
   /^PVC \S+ uses local storage without verified node affinity/, /^PVC \S+'s volume topology could not be verified/,
   /^ephemeral PVC provisioning and capacity need scheduler review/,
+  // An image update keeps the app's host networking and its ports, and the
+  // declared ports are still checked; a deploy, edit or move still warns.
+  /^Host networking may use ports that are not declared\./, /^host networking may use undeclared host listeners/,
 ].map(re => re.source).join("|"));
 const updateConcerns = plan => capacityNotes(plan).concerns.filter(text => !UNCHANGED_BY_UPDATE.test(text));
 function groupedConcerns(rows) {
