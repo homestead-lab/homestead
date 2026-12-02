@@ -27,6 +27,7 @@ MAX_LINES = 20000
 SHOW = 200
 TRIM_EVERY = 500         # records written by this process between trims
 SECRETISH = re.compile(r"pass|secret|token|key|credential|auth|cookie|private", re.I)
+VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,79}")
 _lock = SHARED.SharedLock("agent-audit", directory=lambda: DATA_DIR)
 _written = [0]
 
@@ -38,6 +39,26 @@ def bind(data_dir):
 
 def _path():
     return os.path.join(DATA_DIR, FILE)
+
+
+def _env_item(item):
+    """One variable of a list: a Kubernetes-style {name, ...} keeps its name,
+    a Compose-style "NAME=value" its NAME, when it looks like a variable's
+    name; anything else is hidden whole."""
+    if isinstance(item, dict) and isinstance(item.get("name"), str) and VARIABLE.fullmatch(item["name"]):
+        return {str(k)[:80]: item["name"] if k == "name" else "(hidden)" for k in list(item)[:10]}
+    if isinstance(item, str) and VARIABLE.fullmatch(item.split("=", 1)[0]) and "=" in item:
+        return item.split("=", 1)[0] + "=(hidden)"
+    return "(hidden)"
+
+
+def _env(item):
+    """Environment variables, in any shape they are sent: names kept, every value hidden."""
+    if isinstance(item, dict):
+        return {str(k)[:80]: "(hidden)" for k in list(item)[:60]}
+    if isinstance(item, list):
+        return [_env_item(one) for one in item[:60]]
+    return item if item in (None, "") else "(hidden)"
 
 
 def redact(value, depth=0):
@@ -52,8 +73,8 @@ def redact(value, depth=0):
             key = str(key)[:80]
             if SECRETISH.search(key) and not isinstance(item, (dict, list, bool)) and item not in (None, ""):
                 out[key] = "(hidden)"
-            elif key in ("env", "environment") and isinstance(item, dict):
-                out[key] = {str(k)[:80]: "(hidden)" for k in list(item)[:60]}
+            elif key in ("env", "environment"):
+                out[key] = _env(item)
             elif key == "argv" and isinstance(item, list):
                 # A shell script can carry credentials without named fields.
                 # The exact arguments remain in the administrator's review.

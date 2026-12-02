@@ -1,7 +1,7 @@
 """A shell on a node itself, from the browser.
 
 Kubernetes reaches a node only through a pod on it. So a shell is a small
-privileged helper pod pinned to the node - Alpine, which carries nsenter -
+privileged helper pod pinned to the node - Homestead's image, which carries nsenter -
 sharing the host's process, network and IPC namespaces; the console then
 runs nsenter into PID 1's namespaces, which is the host as SSH would give
 it: its own files, its tools, its login shell.
@@ -35,7 +35,7 @@ import homestead_names as NAMES
 
 kget = ksend = None
 NS = "lab"
-IMAGE = "alpine:3.24"
+IMAGE = NAMES.HELPER_IMAGE
 LIFETIME = 8 * 3600
 TASK = "node-shell"
 # The browser connects within CONNECT_SECONDS of prepare(); a process with a
@@ -79,7 +79,7 @@ def body(node, until=None):
                      "activeDeadlineSeconds": LIFETIME,
                      "tolerations": [{"operator": "Exists"}],
                      "containers": [{"name": "shell", "image": IMAGE, "command": ["sh", "-c", f"trap 'exit 0' TERM; sleep {LIFETIME} & wait"],
-                                     "securityContext": {"privileged": True},
+                                     "securityContext": {"privileged": True, "runAsUser": 0},
                                      "resources": {"requests": {"cpu": "5m", "memory": "8Mi"},
                                                    "limits": {"memory": "64Mi"}}}]}}
 

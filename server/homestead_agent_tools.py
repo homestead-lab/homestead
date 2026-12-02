@@ -533,11 +533,33 @@ def _plan_restore_test(args, ctx):
     run_now checks). The route itself takes any app; the tool reaches no
     further than the page's button."""
     ns, name = _name(args.get("namespace"), "namespace"), _name(args.get("name"), "name")
-    apps = call("GET", "/api/restore-tests", **_as(ctx)).get("apps") or []
-    found = next((a for a in apps if a.get("ns") == ns and a.get("name") == name), None)
-    if found is None:
-        raise ToolError(f"{ns}/{name} is not an app Data protection lists for restore tests: those are apps "
-                        "with Longhorn volumes, other than Homestead's own and the platform's")
+    approved = None
+    if ctx.get("fresh"):
+        try:
+            dep = _bound["kget"](f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code == 404:
+                raise ToolError(f"{ns}/{name} no longer exists") from None
+            raise
+        # Approval must not reuse Data protection's 30-second page cache. This
+        # exact plan and Deployment identity travel with the job instead of
+        # being rediscovered after the person has approved it.
+        approved = RESTORE_TEST.approval_plan(ns, name, dep)
+        found = {"restores": approved["rows"], "without": approved["without"]}
+    else:
+        apps = call("GET", "/api/restore-tests", **_as(ctx)).get("apps") or []
+        found = next((a for a in apps if a.get("ns") == ns and a.get("name") == name), None)
+        if found is None:
+            raise ToolError(f"{ns}/{name} is not an app Data protection lists for restore tests: those are apps "
+                            "with Longhorn volumes, other than Homestead's own and the platform's")
+        try:
+            dep = _bound["kget"](f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code == 404:
+                raise ToolError(f"{ns}/{name} no longer exists") from None
+            raise
     if not found.get("restores"):
         why = "; ".join(f"{w.get('claim')}: {w.get('why')}" for w in found.get("without") or [])
         raise ToolError(f"{ns}/{name} has no volume a restore test can restore ({why or 'no completed backup'})")
@@ -546,8 +568,8 @@ def _plan_restore_test(args, ctx):
     if any(isinstance(j, dict) and j.get("kind") == RESTORE_TEST.KIND
            and j.get("status") not in ("succeeded", "failed", "cancelled") for j in jobs):
         raise ToolError("A restore test is already running. Only one runs at a time.")
-    dep = _bound["kget"](f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
     summary = {"action": f"Run a restore test of {ns}/{name}",
+               "deployment": RESTORE_TEST.deployment_identity(ns, name, dep),
                "test": "Restores the newest backup of each volume into new volumes in the app's namespace, starts a "
                        "fenced copy of the app on them, checks it answers, then removes everything the test made",
                "restores": [r.get("claim") for r in found["restores"]],
@@ -556,7 +578,7 @@ def _plan_restore_test(args, ctx):
                "changes": "No app's data and no backup; the result is recorded on the app"}
     if RESTORE_TEST.privileged(dep):
         summary["privileged"] = "The app runs a privileged container, so its copy runs privileged too"
-    return summary, {"ns": ns, "name": name}
+    return summary, {"ns": ns, "name": name, **({"approved_plan": approved} if approved else {})}
 
 
 def _plan_reclass(args, ctx):

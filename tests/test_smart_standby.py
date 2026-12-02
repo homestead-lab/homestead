@@ -285,7 +285,7 @@ class AsleepAlertTests(Base):
         bad = SMART.keep_last("node-1", {"sda": dict(AWAKE, pending=4)})["sda"]
         self.tick(self.overview(bad, failing))
         opened = self.tick(self.overview(bad, failing), seconds=90)
-        self.assertEqual(["Drive node-1/sda needs attention"], [a["title"] for a in opened])
+        self.assertEqual(["Drive node-1/sda needs replacing"], [a["title"] for a in opened])
         SMART.reset()            # Homestead restarted on a data volume with no reading kept
         SMART.SHARED.DIR = tempfile.mkdtemp(dir=self.store)
         row = SMART.keep_last("node-1", {"sda": {"name": "sda", "available": True, "asleep": True}})["sda"]

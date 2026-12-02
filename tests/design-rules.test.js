@@ -5,10 +5,11 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const between = require("./helpers/between");
+const { isDemoFile } = require("./helpers/demo-source");
 
 const WEB = path.join(__dirname, "..", "web", "js");
-// demo.js is made-up data, not markup; ui.js defines the components.
-const FILES = fs.readdirSync(WEB).filter(f => f.endsWith(".js") && !["demo.js", "ui.js"].includes(f))
+// The demo files are made-up data, not markup; ui.js defines the components.
+const FILES = fs.readdirSync(WEB).filter(f => f.endsWith(".js") && !isDemoFile(f) && f !== "ui.js")
   .map(f => ({ name: `web/js/${f}`, text: fs.readFileSync(path.join(WEB, f), "utf8") }));
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
 

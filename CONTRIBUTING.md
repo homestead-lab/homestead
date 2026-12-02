@@ -30,7 +30,7 @@ How the server talks to Kubernetes, chooses a leader and runs jobs is in
 |---|---|
 | `server/` | `server.py` and one `homestead_*.py` module per feature |
 | `web/` | `index.html`, the stylesheet, `web/js/` and the service worker `sw.js` |
-| `web/js/demo.js` | the sample cluster the demo answers from |
+| `web/js/demo*.js` | the sample cluster the demo answers from: `demo.js` (the shared fixtures, `?demo=1` and its fetch), one `demo-<area>.js` per API area, `demo-scenarios.js` last |
 | `deploy/` | the manifests Homestead installs, some generated (see below) |
 | `charts/` | the Helm chart, rendered by `scripts/render_chart.py` |
 | `tests/` | `test_*.py` for the server, `*.test.js` for browser code |
@@ -73,7 +73,7 @@ PORT=8124 WEBROOT=web DATA_DIR=/tmp/homestead python server/server.py
 ```
 
 Open <http://localhost:8124/?demo=1>. The demo answers every API call from
-deterministic sample data in `web/js/demo.js`, so the whole UI works with no
+deterministic sample data in `web/js/demo*.js`, so the whole UI works with no
 cluster. Without `?demo=1`, Homestead needs a cluster to talk to: run it in
 one, or give it a service-account token the way the Deployment does.
 
@@ -125,8 +125,29 @@ bug fix starts with a test that fails without it.
 - **Browser code** is tested in `tests/<area>.test.js`. These load the real
   file into a `vm` context, so a function needs no export to be tested.
   `tests/helpers/load-ui.js` loads the shared components for view tests.
-- **New API calls** get an answer in `web/js/demo.js`, so the page works in
-  the demo and the browser checks can open it.
+- **New API calls** get an answer in the demo file for their area, so the page
+  works in the demo and the browser checks can open it. The file goes by the
+  path's first part after `/api/`:
+
+  | File | Paths |
+  |---|---|
+  | `demo-hosts.js` | `node`, `nodes`, `cluster`, `os-updates`, `host-console`, `hardware`, `uptime`, `power-schedules`, `passthrough`, `quorum`, `platform`, `capacity`, `placement`, `recovery`, `updates` |
+  | `demo-storage.js` | `volumes`, `storage`, `storageclasses`, `lh`, `longhorn`, `disks`, `shares`, `snapshot-files`, `weekly-trim`, `restore-tests`, `restore-swap`, `files`, `homestead`, `self` |
+  | `demo-apps.js` | `workloads`, `workload`, `container`, `statefulset`, `compose`, `deploy`, `preview`, `appstore`, `edit`, `image-updates`, `images`, `helm`, `logos`, `logo-fit`, `gitops`, `namespaces`, `resources`, `portal`, `schedules` |
+  | `demo-vms.js` | `vm`, `vms`, `vm-disks`, `vmimages` |
+  | `demo-move.js` | `move`, `fleet`, `objectstore`, `import`, `imports`, `sources` |
+  | `demo-network.js` | `network`, `ipam`, `firewall` |
+  | `demo-settings.js` | `settings`, `auth`, `setup`, `agents`, `config`, `mqtt`, `addons` |
+  | `demo-activity.js` | `operations`, `events`, `alerts`, `changes`, `timeline`, `logs`, `history`, `monitoring`, `flow`, `overview`, `welcome`, `onboard`, `diagnostics`, `expiry`, `audit`, `logalerts` |
+
+  A sample several areas read (the hosts, the apps, the volumes) lives in
+  `demo.js` and reaches the other files through `window.__homesteadDemo`,
+  which a file reads at its top. `demo-scenarios.js` loads last and sets the
+  `?demo-scenario=` on the answers the others made. A new file needs its own
+  `<script>` tag next to theirs in `index.html`. Any file in `web/js` named
+  `demo.js` or `demo-<area>.js` (lower-case letters and hyphens) is a demo
+  file: the server leaves it out of a plain visit and the UI guards skip it,
+  so nothing else may take a name of that shape.
 
 Some tests guard the project's structure rather than a feature: routes are
 declared once and `server.py` does not grow (`test_module_routes.py`), pages

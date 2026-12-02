@@ -485,7 +485,7 @@ def run_probe(tag, script, src, timeout=70, *, authenticated=True):
         "spec": {"restartPolicy": "Never", "terminationGracePeriodSeconds": 1,
                  "automountServiceAccountToken": False, "activeDeadlineSeconds": timeout,
                  "containers": [{
-                     "name": "probe", "image": "alpine:3.24",
+                     "name": "probe", "image": NAMES.HELPER_IMAGE, "securityContext": {"runAsUser": 0},
                      "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "256Mi"}},
                      "command": ["sh", "-c",
                                  "set -e\napk add --no-cache openssh-client sshpass >/dev/null 2>&1\n" + setup + script],

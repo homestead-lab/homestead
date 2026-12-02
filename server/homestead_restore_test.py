@@ -132,6 +132,33 @@ def plan(ns, dep, backups_of=None):
     return rows, without
 
 
+def deployment_identity(ns, name, dep):
+    """The exact Deployment revision an approved restore test may use."""
+    meta = (dep or {}).get("metadata") or {}
+    if ((meta.get("namespace"), meta.get("name")) != (ns, name)
+            or not meta.get("uid") or not meta.get("resourceVersion")):
+        raise ValueError("The app's Kubernetes identity/version could not be verified")
+    return {key: meta[key] for key in ("namespace", "name", "uid", "resourceVersion")}
+
+
+def approval_plan(ns, name, dep):
+    """A fresh restore plan bound to the Deployment revision that supplied it."""
+    identity = deployment_identity(ns, name, dep)
+    rows, without = plan(ns, dep)
+    return {"deployment": identity, "rows": rows, "without": without}
+
+
+def _approved_deployment(ref, dep):
+    approved = ref.get("approved_plan")
+    if not approved:
+        return True
+    try:
+        current = deployment_identity(ref["namespace"], ref["name"], dep)
+    except ValueError:
+        return False
+    return current == approved.get("deployment")
+
+
 def room_for(rows, cap, classes):
     """Whether Longhorn has room for every restored volume at its class's copies."""
     for row in rows:
@@ -298,7 +325,13 @@ def _resolve(item, checkpoint, now=None):
         dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
         if not dep:
             return "failed", 0, f"{name} no longer exists"
-        rows, without = plan(ns, dep)
+        approved = ref.get("approved_plan")
+        if not _approved_deployment(ref, dep):
+            return "failed", 0, f"{name} changed after its restore test was approved; nothing was restored"
+        if approved:
+            rows, without = copy.deepcopy(approved["rows"]), copy.deepcopy(approved["without"])
+        else:
+            rows, without = plan(ns, dep)
         if not rows:
             why = "; ".join(f"{w['claim']}: {w['why']}" for w in without) or "it has no volumes"
             return "succeeded", 100, f"Nothing to test on {name} ({why})"
@@ -343,6 +376,8 @@ def _resolve(item, checkpoint, now=None):
         dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
         if not dep:
             return _finish(item, to, False, f"{name} was removed during the test")
+        if not _approved_deployment(ref, dep):
+            return _approval_changed(item)
         to("checking", copy_at=now, ports=_ports(dep), privileged=privileged(dep))
         why, final = _make_copy(item, ns, dep)
         if why:
@@ -354,6 +389,8 @@ def _resolve(item, checkpoint, now=None):
             dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
             if not dep:
                 return _finish(item, to, False, f"{name} was removed during the test")
+            if not _approved_deployment(ref, dep):
+                return _approval_changed(item)
             why, final = _make_copy(item, ns, dep)
             if why:
                 return _not_made(item, to, why, final, now)
@@ -444,6 +481,16 @@ def _remove_made(item, saved=False):
     return left
 
 
+def _approval_changed(item):
+    """Reject an approved job without writing a result onto a changed app."""
+    left = _remove_made(item)
+    forget_plans()
+    message = "The app changed after its restore test was approved, so its copy was not started"
+    if left:
+        message += ". Homestead could not remove " + ", ".join(left) + ". Remove them manually"
+    return "failed", 100, message
+
+
 def cancel_plan(item):
     return {"mode": "stop", "action": "Stop the restore test",
             "undo": ["The test's copy of the app, its network fence and its restored volumes are removed"],
@@ -493,12 +540,15 @@ def forget_plans():
     CACHE.forget_where(lambda key: key == PLANS)
 
 
-def start_test(ns, name, why="Test now", unless=()):
+def start_test(ns, name, why="Test now", unless=(), approved_plan=None):
     """Start one restore test as a job. unless: OPS.start's, checked under the job store's lock."""
     forget_plans()
+    ref = {"namespace": ns, "name": name, "phase": "plan", "why": why}
+    if approved_plan is not None:
+        ref["approved_plan"] = copy.deepcopy(approved_plan)
     return OPS.start(KIND, f"Restore test of {name}",
                      {"kind": "Deployment", "name": name, "namespace": ns},
-                     "/data-protection/restore-tests", {"namespace": ns, "name": name, "phase": "plan", "why": why},
+                     "/data-protection/restore-tests", ref,
                      "Finding each volume's newest backup", unless=unless)
 
 
@@ -566,8 +616,13 @@ def run_now(b):
     ns, name = dns_name(b.get("ns"), "namespace"), dns_name(b.get("name"), "workload name")
     if any(o.get("kind") == KIND and o.get("status") in ("queued", "running") for o in OPS.snapshot()):
         raise ValueError("A restore test is already running. Only one runs at a time.")
+    approved = b.get("approved_plan")
+    if approved is not None:
+        dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
+        if not dep or approval_plan(ns, name, dep) != approved:
+            raise ValueError("The app or its restore plan changed after approval; nothing was started")
     # Again under the job store's lock as it starts: a test started since, or one still cancelling, refuses it.
-    return {"ok": True, "operation": start_test(ns, name, unless=(KIND,))}
+    return {"ok": True, "operation": start_test(ns, name, unless=(KIND,), approved_plan=approved)}
 
 
 # Its routes and who may use them (homestead_routes.py).

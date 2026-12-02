@@ -57,7 +57,15 @@ class SpaRouteTests(unittest.TestCase):
         self.assertEqual(set(server.WEB_PATHS.SPA_ROUTES), routed)
         tabbed = {path for path in routed - hrefs if re.search(r'path: "%s",[^\n]*parent: "' % re.escape(path), router)}
         self.assertEqual(routed - hrefs, tabbed, "every page is in the sidebar or a tab of a page that is")
-        self.assertRegex(html, r'<script src="/js/router\.js\?v=\d+\.\d+\.\d+(?:-dev\.\d+)?" defer></script>')
+        self.assertIn('<script src="/js/router.js?v=page" defer></script>', html)
+
+    def test_the_page_names_its_files_by_one_placeholder_not_a_release(self):
+        # The server puts the running build's name in its place when it serves the
+        # page, and the demo site build does the same, so no release rewrites them.
+        html = SS.text(ROOT / "web" / "index.html")
+        names = re.findall(r'\?v=([^"\s]*)', html)
+        self.assertGreater(len(names), 100)
+        self.assertEqual({"page"}, set(names))
 
     def test_bundled_svg_assets_are_public_without_allowing_traversal(self):
         self.assertTrue(server.WEB_PATHS.is_asset_path("/assets/homestead-mark.svg"))

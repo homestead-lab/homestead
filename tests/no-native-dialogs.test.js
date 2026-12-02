@@ -1,6 +1,7 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
 const between = require("./helpers/between");
+const { isDemoFile } = require("./helpers/demo-source");
 
 /* A browser can silence confirm(), prompt() and alert() for a page, and an
    installed app window may not show them: the button then does nothing at
@@ -8,7 +9,7 @@ const between = require("./helpers/between");
 test("no page code uses the browser's own dialogs", () => {
   const dir = path.join(__dirname, "..", "web", "js");
   const found = [];
-  for (const name of fs.readdirSync(dir).filter(f => f.endsWith(".js") && f !== "demo.js")) {
+  for (const name of fs.readdirSync(dir).filter(f => f.endsWith(".js") && !isDemoFile(f))) {
     fs.readFileSync(path.join(dir, name), "utf8").split("\n").forEach((line, i) => {
       if (/(^|[^\w.$])(confirm|prompt|alert)\(/.test(line) && !/^\s*(\/\/|\*)/.test(line)) found.push(`${name}:${i + 1}`);
     });

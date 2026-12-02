@@ -5,10 +5,11 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
+const { isDemoFile } = require("./helpers/demo-source");
 
 const DIR = path.join(__dirname, "..", "web", "js");
-// demo.js stands in for the server's messages, which have their own pass.
-const FILES = fs.readdirSync(DIR).filter(f => f.endsWith(".js") && f !== "demo.js");
+// The demo files stand in for the server's messages, which have their own pass.
+const FILES = fs.readdirSync(DIR).filter(f => f.endsWith(".js") && !isDemoFile(f));
 
 /* Every string literal in a file, comments left out: '…', "…" and the
    literal parts of `…` (what sits between ${…} is code, not words). */

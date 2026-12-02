@@ -8,6 +8,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
+const { isDemoFile } = require("./helpers/demo-source");
 
 // Hand-written chips left, over the files design-rules scans. Not counted:
 // a class built in a template (`${row ? "tag" : "pill"}`), a className
@@ -92,8 +93,8 @@ const MIGRATED = {
 
 const ROOT = path.join(__dirname, "..");
 const WEB = path.join(ROOT, "web", "js");
-// demo.js is made-up data, not markup; ui.js defines the components.
-const FILES = fs.readdirSync(WEB).filter(f => f.endsWith(".js") && !["demo.js", "ui.js"].includes(f))
+// The demo files are made-up data, not markup; ui.js defines the components.
+const FILES = fs.readdirSync(WEB).filter(f => f.endsWith(".js") && !isDemoFile(f) && f !== "ui.js")
   .map(f => ({ name: `web/js/${f}`, text: fs.readFileSync(path.join(WEB, f), "utf8") }));
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
 

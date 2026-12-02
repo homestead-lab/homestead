@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const between = require("./helpers/between");
+const { isDemoFile } = require("./helpers/demo-source");
 
 // A clock the test moves by hand. advance() runs every timer that falls due,
 // letting the promises each one starts settle before the next.
@@ -515,7 +516,7 @@ function loopSleeps(file, src) {
   return found;
 }
 
-const webFiles = () => fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "demo.js" && f !== "ui.js").sort();
+const webFiles = () => fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !isDemoFile(f) && f !== "ui.js").sort();
 
 test("no new hand-written read loop of the shapes it can see in web/js (use UI.poll); the list left only shrinks", () => {
   const found = webFiles().flatMap(file => handPolls(file, fs.readFileSync(`web/js/${file}`, "utf8")));

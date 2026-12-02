@@ -1216,7 +1216,7 @@ have yet. Grant it once, wherever you use `kubectl` (a Rancher
 **Kubectl Shell** will do):
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.9.1-dev.7/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.9.1-dev.9/deploy/rbac.yaml
 ```
 
 `deploy/rbac.yaml` holds only the permissions - the ServiceAccount, roles and
@@ -1227,7 +1227,7 @@ it cannot update its role.
 Command-line deployment is also available:
 
 ```bash
-TAG=2.9.1-dev.7 HOST=rancher@your-harvester-node ./scripts/deploy.sh
+TAG=2.9.1-dev.9 HOST=rancher@your-harvester-node ./scripts/deploy.sh
 ```
 
 ## Image update behaviour
@@ -2101,8 +2101,11 @@ several apps by hand) is left to the gate, which does the waiting.
 - **What changes:** saving, changing or clearing it restarts the app once;
   saving the same setting again restarts nothing. An unrelated edit keeps it as
   it is, even when an app it waits for has since been removed (an alert names
-  that app). The first gate saved pre-pulls its pinned `alpine` image to every
-  host, so a cold boot without internet can still start a rescheduled app.
+  that app). The gate runs Homestead's own image, of the release that wrote it,
+  and keeps that image until its setting changes, so upgrading Homestead
+  restarts no gated app. The first gate saved pre-pulls the image to every host
+  that does not have it, so a cold boot without internet can still start a
+  rescheduled app.
 - **Flux and Argo CD:** an app they apply is never written. Edit shows the
   annotation and the gate as lines to commit (for a HelmRelease, as chart
   values, or a post-renderer patch when the chart takes no extra init
@@ -2153,7 +2156,7 @@ authenticated.
 | `SESSION_MAX_DAYS` | `90` | hard limit on a session's age, however active |
 | `ENABLE_NODE_POWER` | `true` | Guarded, admin-only reboot/shutdown; set `false` to disable |
 | `COMMUNITY_CATALOG_URL` | AppFeed | the App Store's default catalogue feed; Settings can override it |
-| `FILES_IMAGE` | `alpine:3.20` | image of the helper pod that browses and edits files on a volume |
+| `FILES_IMAGE` | Homestead's own image | image of the helper pod that browses and edits files on a volume |
 | `FILES_SESSION_SECONDS` | `1800` | how long that helper pod may live |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | empty | require Cloudflare Access's signature on requests through a tunnel |
 | `PUSH_CONTACT` | project URL | the `mailto:` or `https:` contact push services see in Homestead's VAPID token |
@@ -2341,10 +2344,10 @@ docs/wiki/                    the wiki's pages, published by .github/workflows/w
 
 Every `vMAJOR.MINOR.PATCH` tag runs the full test suite and publishes an
 `amd64`/`arm64` image to GitHub Container Registry with SBOM and provenance.
-For a release such as `v2.9.1-dev.7`, the workflow publishes:
+For a release such as `v2.9.1-dev.9`, the workflow publishes:
 
 ```text
-ghcr.io/homestead-lab/homestead:2.9.1-dev.7
+ghcr.io/homestead-lab/homestead:2.9.1-dev.9
 ghcr.io/homestead-lab/homestead:2.8
 ghcr.io/homestead-lab/homestead:2
 ghcr.io/homestead-lab/homestead:latest
@@ -2355,8 +2358,8 @@ The workflow authenticates with its short-lived `GITHUB_TOKEN`; no registry
 password is stored in the repository. Create and publish a release with:
 
 ```bash
-git tag v2.9.1-dev.7
-git push origin v2.9.1-dev.7
+git tag v2.9.1-dev.9
+git push origin v2.9.1-dev.9
 ```
 
 The official Homestead package is public and can be pulled without registry credentials.

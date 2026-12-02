@@ -34,7 +34,7 @@ pick_class = None        # () -> (storage class, supports ReadWriteMany)
 share_node = None        # () -> the node the SMB server runs on, for a ReadWriteOnce share
 SHARE_NS = "lab"
 DEFAULT_NS = "lab"
-IMAGE = "alpine:3.24"
+IMAGE = NAMES.HELPER_IMAGE
 CONFIGMAP = "homestead-iso-library"
 LABEL = "homestead.io/iso"
 SOURCE = "homestead.io/iso-source"
@@ -49,7 +49,7 @@ GIB = 1024 ** 3
 
 
 def bind(_kget, _ksend, _shares, _list_files, _pick_class, _share_node, share_ns="lab", default_ns="lab",
-         image="alpine:3.24"):
+         image=NAMES.HELPER_IMAGE):
     global kget, ksend, shares, list_files, pick_class, share_node, SHARE_NS, DEFAULT_NS, IMAGE
     kget, ksend, shares, list_files = _kget, _ksend, _shares, _list_files
     pick_class, share_node, SHARE_NS, DEFAULT_NS, IMAGE = _pick_class, _share_node, share_ns, default_ns, image
@@ -332,7 +332,7 @@ def prepare(share, path, ns=None):
               f"chown {QEMU}:{QEMU} /iso/disk.img; chmod 0444 /iso/disk.img; sync")
     spec = {"restartPolicy": "Never",
             "containers": [{"name": "copy", "image": IMAGE, "command": ["sh", "-c", script],
-                            "env": [{"name": "SRC", "value": source}],
+                            "env": [{"name": "SRC", "value": source}], "securityContext": {"runAsUser": 0},
                             "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}},
                             "volumeMounts": [{"name": "share", "mountPath": "/share", "readOnly": True},
                                              {"name": "iso", "mountPath": "/iso"}]}],

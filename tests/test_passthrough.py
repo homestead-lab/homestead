@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_kube as K
+import homestead_host_access as HOSTACCESS
 import homestead_operations as OPS
 import homestead_passthrough as PASS
 from fakes.kube import Kube
@@ -408,6 +409,28 @@ class VmTests(unittest.TestCase):
 
     def vm(self):
         return {"metadata": {"name": "gaming"}, "spec": {"template": {"metadata": {}, "spec": {"domain": {"devices": {}}}}}}
+
+    def test_only_admins_can_change_vm_devices_or_roms(self):
+        resource = "homestead.io/pci-10de-1e87"
+        changes = (
+            {"add": [{"resource": resource}]},
+            {"map": {"gpu": resource}},
+            {"remove": ["gpu"]},
+            {"roms": {"gpu": base64.b64encode(ROM).decode()}},
+        )
+        for change in changes:
+            with self.subTest(change=change):
+                vm, effects = self.vm(), []
+                before = json.loads(json.dumps(vm))
+                with HOSTACCESS.acting_as("operator"), self.assertRaisesRegex(HOSTACCESS.Refused, "only an admin"):
+                    PASS.edit_vm(vm, "lab", change, effects)
+                self.assertEqual(before, vm)
+                self.assertEqual([], effects)
+
+        vm = self.vm()
+        with HOSTACCESS.acting_as("admin"):
+            self.assertTrue(PASS.edit_vm(vm, "lab", {"add": [{"resource": resource}]}, []))
+        self.assertEqual(resource, PASS.vm_devices(vm)[0]["resource"])
 
     def test_a_device_vms_may_use_is_added_and_one_they_may_not_is_refused(self):
         vm, effects = self.vm(), []

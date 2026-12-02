@@ -251,6 +251,16 @@ class CallTests(Base):
         row = REQUESTS.get(answer["request"])
         self.assertEqual(("admin", True), (row["role"], row["escalated"]))
 
+    def test_vm_device_preview_becomes_a_request_for_an_admin(self):
+        k = key(["read", "vms:manage"], role="operator")
+        settings = {"name": "gaming", "host_devices": {"add": [{"resource": "example.test/gpu"}]}}
+        refusal = HOSTACCESS.Refused("only an admin can change a VM's host devices or vBIOS ROMs")
+        with mock.patch.object(TOOLS, "call", side_effect=refusal):
+            result = self.call("preview_create_vm", {"settings": settings}, k)
+        answer = result["structuredContent"]
+        row = REQUESTS.get(answer["request"])
+        self.assertEqual(("pending_approval", "admin", True), (answer["status"], row["role"], row["escalated"]))
+
     def test_an_approved_host_access_deploy_is_reviewed_again_as_the_admin(self):
         k = key(["read", "containers:manage"], role="operator")
         settings = {"name": "x", "image": "busybox", "privileged": True, "capacity_token": "old"}

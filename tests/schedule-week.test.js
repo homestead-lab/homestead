@@ -246,7 +246,7 @@ test("each run's When is its weekday, date and time in core.js's words, with its
 });
 
 test("the demo has a deliberate clash and a maintenance window to show", () => {
-  const demo = fs.readFileSync("web/js/demo.js", "utf8");
+  const demo = require("./helpers/demo-source")();
   assert.match(demo, /name: "weekly-trim", task: "filesystem-trim", cron: "0 2 \* \* 6"[^}]*groups: \["default"\]/);
   assert.match(demo, /clashes: \[\{ severity: "clash", jobs: \[\{ name: "nightly-backup", task: "backup" \}, \{ name: "weekly-trim", task: "filesystem-trim" \}\]/);
   assert.match(demo, /maintenance: \{ days: \[0, 1, 2, 3, 4, 5, 6\], start: "02:00", duration_minutes: 120 \}/);
@@ -323,7 +323,7 @@ test("the page lists these with the close ones, and the Dashboard still counts o
 });
 
 test("the demo has an app that stops during its backup", () => {
-  const demo = fs.readFileSync("web/js/demo.js", "utf8");
+  const demo = require("./helpers/demo-source")();
   assert.match(demo, /kind: "app", ns: "lab", name: "frigate"[^}]*schedule: \{ stop: "02:01", days: \[6\], tz: "UTC" \}/);
 });
 

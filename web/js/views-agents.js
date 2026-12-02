@@ -113,7 +113,8 @@ function agentCard(r, target) {
       <span class="row">${r.escalated ? UI.chip("admin only", "warn") : ""}${agentStatusChip(r.status)}</span></div>
     ${UI.facts([
       ["Key", `${esc(r.key)}${r.owner ? `<div class="dim xs">made by ${esc(r.owner)}</div>` : ""}`],
-      ["The agent says", r.reason ? esc(r.reason) : '<span class="dim">no reason given</span>'],
+      // A request for a higher role carries Homestead's reason, not the agent's.
+      [r.escalated ? "Why it needs approval" : "The agent says", r.reason ? esc(r.reason) : '<span class="dim">no reason given</span>'],
       ["Asked from", r.addr ? `<span class="mono">${esc(r.addr)}</span>` : '<span class="dim">unknown</span>'],
       pending ? ["Expires", esc(agentLeft(r.expires))] : ["Ended", esc(agentWhen(r.ended || r.created))],
       r.app ? ["App", `<span class="mono">${esc(r.app)}</span>`] : null,

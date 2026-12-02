@@ -111,6 +111,6 @@ test("the settings page reads the status and has somewhere to show it", () => {
   assert.match(source, /placement: \[\(\) => capacityForecastLoad\(\), \(\) => rebalanceStatusLoad\(\)\]/, "the section's own read (#705)");
   assert.match(between(source, "async function rebalanceStatusLoad", "\n}\n"), /api\("\/api\/recovery"\)\.catch/);
   assert.match(source, /id="set_rebalance_status"/);
-  assert.match(fs.readFileSync("web/js/demo.js", "utf8"), /"\/api\/recovery"/);
-  assert.match(fs.readFileSync("web/js/demo.js", "utf8"), /"\/api\/recovery\/resume"/);
+  assert.match(require("./helpers/demo-source")(), /"\/api\/recovery"/);
+  assert.match(require("./helpers/demo-source")(), /"\/api\/recovery\/resume"/);
 });

@@ -156,7 +156,7 @@ async function viewSettings() {
   const placeMode = settings.placement?.mode || "";
   const standbyHosts = new Set(settings.placement?.standby_nodes || []);
   const smart = settings.smart || { temperature: { warning: 55, critical: 65 },
-    reallocated_warning: 1, pending_critical: 1, uncorrectable_critical: 1, notify_failures: true };
+    reallocated_warning: 1, pending_replace: 2, uncorrectable_critical: 1, notify_failures: true };
   const info = settings.info || {};
   // Hosts read before stay only when said to be from the last read.
   const nodes = (hostsUnread ? kept?.nodes : overview.nodes) || STATE.data.nodes || null;
@@ -206,7 +206,7 @@ async function viewSettings() {
           <div class="threshold-card counters"><div><b>Media counters</b> ${tip("NVMe drives report media errors. ATA drives report reallocated, pending and uncorrectable sectors. A counter a drive does not report is shown as unsupported, not as zero.")}<div class="dim xs">Recommended: 1 for each counter, so the first bad sector is reported.</div></div>
             <div class="smart-threshold-values">
               <label>Reallocated · warning ${tip("Sectors the drive has already replaced with spares. A count that does not change may be old. Look into any increase and check that backups work.")} <input id="set_smart_reallocated" type="number" min="1" max="1000000" value="${smart.reallocated_warning}" ${can("admin") ? "" : "disabled"}></label>
-              <label>Pending · critical ${tip("Sectors the drive cannot read reliably at the moment. Check backups and look into any count above zero.")} <input id="set_smart_pending" type="number" min="1" max="1000000" value="${smart.pending_critical}" ${can("admin") ? "" : "disabled"}></label>
+              <label>Pending · replace at ${tip("Sectors the drive could not read and will try again. They often clear when they are written again. A drive with fewer than this many is watched. At this many, or when the drive's newest self-test failed, the drive needs replacing.")} <input id="set_smart_pending" type="number" min="1" max="1000000" value="${smart.pending_replace}" ${can("admin") ? "" : "disabled"}></label>
               <label>Uncorrectable · critical ${tip("Sectors a drive scan could not recover. Check backups and drive test results. Some drives keep old counts.")} <input id="set_smart_uncorrectable" type="number" min="1" max="1000000" value="${smart.uncorrectable_critical}" ${can("admin") ? "" : "disabled"}></label>
             </div></div>
         </div>
@@ -334,6 +334,7 @@ async function viewSettings() {
             <b>${esc(probeWord(info.node_probe?.state))}</b><small>${esc(info.node_probe?.detail || "")}</small>
             ${info.node_probe?.account_command && can("admin") ? `<div class="dim xs" style="margin-top:6px">One feature needs a one-time command: freeing Homestead's data volume when it is stuck after a restart. Run once, wherever you use kubectl:</div>${commandBlock(info.node_probe.account_command)}` : ""}</div>
           ${permissionsCell(info.permissions)}
+          ${can("admin") ? ownProbesCell() : ""}
         </div>
         <div class="row" style="margin-top:12px"><button class="btn sm" onclick="welcomeCheck(true)">Open setup guide</button></div>
       `, {tab:`about`, save:`app`})}
@@ -366,7 +367,7 @@ async function viewSettings() {
 // section on screen reads its data: opening Settings read every section's,
 // some twice, and each section switch read them all again.
 const SETTINGS_LOADERS = {
-  homestead: [() => replicasPaint(), () => homesteadDataPaint(), () => selfHealthPaint()],
+  homestead: [() => replicasPaint(), () => homesteadDataPaint(), () => selfHealthPaint(), () => ownProbesPaint()],
   updates: [
     () => { if (window.homesteadUpdateCardPaint) { homesteadUpdateCardPaint(); if (!STATE.data.imageUpdates) loadImageUpdates(false, true); } },
     () => clusterComponentsPaint(), () => window.osUpdatesCardPaint?.(), () => window.validatedVersionsPaint?.(),
@@ -892,6 +893,34 @@ window.permissionsRecheck = async () => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
+/* ------------------------------------------------ Homestead's own health checks
+   The in-app update changes only the image, so an install keeps the probes it
+   was installed with (#1561). The server compares them with this release's
+   manifest and chooses the fix for how Homestead was installed; this shows it
+   to copy. Nothing here changes the Deployment. */
+const OWN_PROBE_WORDS = { current: "match this release", differs: "differ from this release",
+  unknown: "could not be checked" };
+
+function ownProbesCell(state) {
+  const label = `<span>Health checks ${tip("Kubernetes uses these checks, its probes, to tell whether Homestead is running and can take requests. They come with the install manifest, not with the image, so an update made in Homestead keeps the old ones.")}</span>`;
+  if (!state) return `<div id="ownProbesCell">${label}<b>checking</b></div>`;
+  const fix = state.state === "differs" ? state.fix || {} : {};
+  const line = text => text ? `<div class="dim xs" style="margin-top:6px">${esc(text)}</div>` : "";
+  return `<div id="ownProbesCell">${label}
+    <b>${esc(OWN_PROBE_WORDS[state.state] || state.state)}</b><small>${esc(state.detail || "")}</small>
+    ${state.state === "differs" ? line(state.effect) : ""}${line(fix.note)}
+    ${fix.command ? commandBlock(fix.command) : ""}${fix.values ? commandBlock(fix.values) : ""}</div>`;
+}
+
+async function ownProbesPaint() {
+  if (!can("admin") || !$("#ownProbesCell")) return;
+  let state;
+  try { state = await api("/api/self/probes"); }
+  catch (e) { state = { state: "unknown", detail: `Homestead's health checks could not be read (${e.message}).` }; }
+  const cell = $("#ownProbesCell");
+  if (cell) cell.outerHTML = ownProbesCell(state);
+}
+window.ownProbesPaint = ownProbesPaint;
 
 const probeWord = state => ({ updated: "updated with this release", current: "up to date",
   absent: "not installed", error: "could not be checked" })[state] || "unknown";
@@ -1062,7 +1091,7 @@ function settingsChanges(current) {
   const read = id => ({ warning: +$("#set_" + id + "_warn").value, critical: +$("#set_" + id + "_crit").value });
   if (parts.has("thresholds") && $("#set_cpu_warn")) body.thresholds = { cpu: read("cpu"), memory: read("memory"), disk: read("disk"), temperature: read("temperature") };
   if (parts.has("smart") && $("#set_drive_temperature_warn")) body.smart = { temperature: read("drive_temperature"), reallocated_warning: +$("#set_smart_reallocated").value,
-    pending_critical: +$("#set_smart_pending").value, uncorrectable_critical: +$("#set_smart_uncorrectable").value, notify_failures: $("#set_smart_notify").checked };
+    pending_replace: +$("#set_smart_pending").value, uncorrectable_critical: +$("#set_smart_uncorrectable").value, notify_failures: $("#set_smart_notify").checked };
   if (parts.has("updates") && $("#set_update_policy")) body.updates = { ...(current.updates || {}), policy: $("#set_update_policy").value,
     notify_available: $("#set_notify_available").checked, notify_failures: $("#set_notify_failures").checked,
     maintenance: $("#set_update_start") ? { start: $("#set_update_start").value, duration_minutes: +$("#set_update_duration").value,

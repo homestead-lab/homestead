@@ -9,7 +9,7 @@ const fs = require("node:fs");
    cross-cluster move answer once replaced the node-move one and left the Move
    dialog spinning. */
 test("the demo answers each API path once", () => {
-  const source = fs.readFileSync("web/js/demo.js", "utf8");
+  const source = require("./helpers/demo-source")();
   const paths = [...source.matchAll(/^\s{4}"(\/api\/[^"]+)":/gm)].map(match => match[1]);
   const seen = new Set(), twice = [];
   paths.forEach(path => (seen.has(path) ? twice.push(path) : seen.add(path)));
@@ -20,13 +20,13 @@ test("the demo answers each API path once", () => {
 /* audit_dialogs opens the Flux-managed restore review by setting a flag; the
    demo's plan answer clears it, so later dialogs on the page see the plain plan. */
 test("the demo's Flux restore review is shown once", () => {
-  const source = fs.readFileSync("web/js/demo.js", "utf8");
+  const source = require("./helpers/demo-source")();
   const answer = require("./helpers/between")(source, '"/api/restore-swap/plan"', '"/api/restore-swap":');
   assert.match(answer, /window\.__demoRestoreGitops = false/);
 });
 
 test("the demo's refused-class restore review is shown once", () => {
-  const source = fs.readFileSync("web/js/demo.js", "utf8");
+  const source = require("./helpers/demo-source")();
   const answer = require("./helpers/between")(source, '"/api/restore-swap/plan"', '"/api/restore-swap":');
   assert.match(answer, /window\.__demoRestoreLateClass = false/);
 });

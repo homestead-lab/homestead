@@ -1,9 +1,10 @@
 """scripts/build_demo_site.py: the built demo scripts must not ask for vendored libraries, assets or
-icons at the site root (/api/ paths are left alone: demo.js answers them on purpose)."""
+icons at the site root (/api/ paths are left alone: the demo files answer them on purpose)."""
 import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,18 +18,29 @@ BASE = "/homestead/"
 class SmallSite(unittest.TestCase):
     """build() on a one-script site, so the rewrite is checked on known text."""
 
-    def built(self, source):
+    def built(self, source, page='<meta charset="utf-8">\n', name="js/x.js"):
         with tempfile.TemporaryDirectory() as tmp:
             web = Path(tmp) / "web"
             (web / "js").mkdir(parents=True)
-            (web / "index.html").write_text('<meta charset="utf-8">\n', encoding="utf-8")
+            (web / "index.html").write_text(page, encoding="utf-8")
             (web / "js" / "x.js").write_text(source, encoding="utf-8")
             old, BUILD.WEB = BUILD.WEB, web
             try:
                 BUILD.build(BASE, Path(tmp) / "_site")
             finally:
                 BUILD.WEB = old
-            return (Path(tmp) / "_site" / "js" / "x.js").read_text(encoding="utf-8")
+            return (Path(tmp) / "_site" / name).read_text(encoding="utf-8")
+
+    def test_the_page_names_its_files_by_the_release_as_the_server_would(self):
+        # Pages serves the copy as it is, with no server to put the build's name in.
+        page = ('<meta charset="utf-8">\n<link rel="stylesheet" href="/style.css?v=page">\n'
+                '<script src="/js/x.js?v=page" defer></script>\n')
+        for name in ("index.html", "404.html"):
+            with mock.patch.object(BUILD, "current", lambda: "1.2.3", create=True):
+                out = self.built("", page, name)
+            self.assertNotIn("?v=page", out, name)
+            self.assertIn('href="style.css?v=1.2.3"', out, name)
+            self.assertIn('<script src="js/x.js?v=1.2.3" defer></script>', out, name)
 
     def test_vendor_is_moved_under_the_base_bare_or_with_a_file(self):
         out = self.built('const a = "/vendor"; const b = `/vendor/xterm/xterm.js${v}`; const c = \'/vendor/monaco\';')

@@ -9,6 +9,7 @@ and watch ports stay there and call in here.
 """
 import calendar
 import json
+import re
 import time
 import urllib.parse
 
@@ -190,13 +191,26 @@ def smart_disk_issues(report, settings=None):
     media = int(report.get("media_errors") or 0)
     if reallocated >= cfg["reallocated_warning"]:
         issues.append({"severity": "degraded", "reason": f"{reallocated} reallocated sector{'s' if reallocated != 1 else ''}", "metric": "reallocated", "value": reallocated})
-    if pending >= cfg["pending_critical"]:
-        issues.append({"severity": "critical", "reason": f"{pending} pending sector{'s' if pending != 1 else ''}", "metric": "pending", "value": pending})
+    # A pending sector is one the drive could not read and will retry: it often
+    # clears or is remapped when written again. One is watched; the drive needs
+    # replacing when the count reaches the policy's figure, or its newest
+    # self-test failed (below).
+    if pending:
+        replace = pending >= cfg["pending_replace"]
+        issues.append({"severity": "critical" if replace else "degraded",
+                       "reason": f"{pending} pending sector{'s' if pending != 1 else ''}", "metric": "pending", "value": pending})
     if uncorrectable >= cfg["uncorrectable_critical"]:
         issues.append({"severity": "critical",
                        "reason": f"{uncorrectable} uncorrectable sector{'s' if uncorrectable != 1 else ''}", "metric": "uncorrectable", "value": uncorrectable})
     if media:
         issues.append({"severity": "critical", "reason": f"{media} NVMe media error{'s' if media != 1 else ''}", "metric": "media", "value": media})
+    # The newest entry of the drive's self-test log (newest first). A test
+    # stopped by the host ("Aborted by host", "Interrupted") is not a failure.
+    newest = (report.get("self_tests") or [None])[0]
+    status = str((newest or {}).get("status") or "") if isinstance(newest, dict) else ""
+    if re.search(r"fail", status, re.I):
+        issues.append({"severity": "critical", "reason": f"The last self-test failed ({status[:80]})",
+                       "metric": "self_test", "value": 1})
     return issues
 
 

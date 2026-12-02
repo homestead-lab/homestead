@@ -365,8 +365,14 @@ const CAPACITY_ROUTINE = [
   /^LAN network \S+ exists\. /, /^LAN network \S+ is defined\. /, /^The VM's state is kept on volume /,
   /^Power requests address the VM by name\./,
 ];
+// Each matches the server's sentence as it is now and as older releases (a
+// linked cluster) say it; tests/update-routine-notes.test.js reads the server's.
 const CAPACITY_ROLLOUT_ROUTINE = [
   /^updated pod estimates include every container, not only the added container$/,
+  /^The capacity after the stop assumes the old pods released their ports and volumes\./,
+  /^The RAM in use still includes the old pods, and it is not taken off the cautious estimate$/,
+  /^RollingUpdate allows \d+ extra pod\(s\) and \d+ unavailable replica\(s\)\. /,
+  /^The placement and readiness during a rolling update are not fully checked\./,
   /^post-stop capacity assumes old pods have fully terminated and released ports and volumes; termination and storage detach are not guaranteed$/,
   /^live RAM still includes old pods; it is not subtracted from the conservative projection$/,
   /^RollingUpdate permits \d+ extra pod\(s\) and \d+ unavailable replica\(s\); terminating pods can extend the overlap$/,
@@ -375,10 +381,10 @@ const CAPACITY_ROLLOUT_ROUTINE = [
 function capacityNoteWords(text) {
   if (text.startsWith("memory is not limited for ")) return `No memory limit is set for ${text.slice("memory is not limited for ".length)}, so its memory use can be higher than this estimate.`;
   if (text.startsWith("updated pod estimates include every container")) return "The estimate includes every container and start-up step.";
-  if (text.startsWith("post-stop capacity assumes")) return "Capacity becomes available after the old copies stop and release their ports and volumes. Releasing storage can take longer.";
-  if (text.startsWith("live RAM still includes old pods")) return "Current memory use still includes the old copies, so the estimate counts it until they stop.";
-  if (text.startsWith("intermediate rolling-update placement")) return "The check covers starting the update. Placement and start-up later on can still delay its completion.";
-  const rolling = text.match(/^RollingUpdate permits (\d+) extra pod\(s\) and (\d+) unavailable replica\(s\);/);
+  if (text.startsWith("post-stop capacity assumes") || text.startsWith("The capacity after the stop assumes")) return "Capacity becomes available after the old copies stop and release their ports and volumes. Releasing storage can take longer.";
+  if (text.startsWith("live RAM still includes old pods") || text.startsWith("The RAM in use still includes the old pods")) return "Current memory use still includes the old copies, so the estimate counts it until they stop.";
+  if (text.startsWith("intermediate rolling-update placement") || text.startsWith("The placement and readiness during a rolling update")) return "The check covers starting the update. Placement and start-up later on can still delay its completion.";
+  const rolling = text.match(/^RollingUpdate (?:permits|allows) (\d+) extra pod\(s\) and (\d+) unavailable replica\(s\)[;.]/);
   if (rolling) return `The update allows ${plural(rolling[1], "extra copy", "extra copies")} and ${plural(rolling[2], "unavailable copy", "unavailable copies")}. Copies that are still stopping can briefly increase the total.`;
   return text;
 }

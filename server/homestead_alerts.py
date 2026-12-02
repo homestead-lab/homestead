@@ -352,6 +352,41 @@ def _held_facts(declared, down):
     return facts
 
 
+# A workload's problem line that starts with its pod, as homestead_workloads
+# writes it: "{pod}: {waiting reason}[ - {why}]" or "{pod} cannot be placed: ...".
+# The pod's name (a DNS label, no dots: never an address) and the waiting
+# reason are what a person acts on; plain_error would take a generated pod
+# name for a key, or a name like auth-0 for a field and hide the reason.
+# Only the waiting reasons the Apps reader writes a pod's line for are kept
+# (homestead_workloads reads this list); any other word is made plain.
+FATAL_WAITS = frozenset({"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff",
+                         "CreateContainerConfigError", "CreateContainerError"})
+_POD_LEAD = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:: (?:" + "|".join(sorted(FATAL_WAITS))
+                       + r")(?= - |$)| cannot be placed:)")
+
+
+def _plain_reason(issue):
+    """A health issue's reason as its alert says it: made plain like any outside
+    error (plain_error), since it may quote Longhorn or Kubernetes (the weekly
+    trim's "Longhorn said: ...", a workload's problem line) or name the backup
+    target. A workload's leading pod name and waiting reason stay as they are.
+    Only the first _HEAD characters are read; nothing more is cut."""
+    reason = str(issue.get("reason") or "")
+    lead = _POD_LEAD.match(reason) if issue.get("kind") == "Workload" else None
+    rest = plain_error(reason[lead.end():] if lead else reason, limit=_HEAD + len(" …"))
+    return " ".join(part for part in (lead and lead.group(0), rest) if part)
+
+
+def drive_verdict(issues):
+    """A drive's findings in the words its page uses: a critical finding is a
+    drive to replace, unless heat is all that is critical; anything else is
+    watched."""
+    critical = [i for i in issues if i.get("severity") == "critical"]
+    if not critical:
+        return "needs watching"
+    return "is too hot" if all(i.get("metric") == "temperature" for i in critical) else "needs replacing"
+
+
 def health_facts(overview):
     # One condition per resource, with every finding retained. The old loop
     # emitted duplicate disk keys, allowing the last finding to hide severity.
@@ -377,7 +412,7 @@ def health_facts(overview):
         if all(i.get("one_host") for i in issues):
             # Short of hosts, not broken (#841): the offer is in Cluster Health.
             href = "/system/cluster?section=health"
-        title = {"Node": f"Host {name} is not ready", "Disk": f"Drive {name} needs attention",
+        title = {"Node": f"Host {name} is not ready", "Disk": f"Drive {name} {drive_verdict(issues)}",
                  "Volume": f"Volume {name} is {'faulted' if critical else 'degraded'}",
                  "Workload": f"{name.split('/')[-1]} is not ready",
                  "Backup": f"Backup protection needs attention: {name}",
@@ -415,7 +450,7 @@ def health_facts(overview):
                 extra["urgent"] = True
         facts.append({**extra, "key": key, "category": "outage" if critical else "degraded",
                       "severity": "critical" if critical else "degraded", "title": title,
-                      "resolved": resolved, "body": "; ".join(dict.fromkeys(i.get("reason", "") for i in issues)),
+                      "resolved": resolved, "body": "; ".join(dict.fromkeys(_plain_reason(i) for i in issues)),
                       "signals": signals, "href": href})
     facts.extend(_held_facts(declared, {row["name"] for row in grouped.values() if row["kind"] == "Node"}))
     # Longhorn's volumes not read cannot prove that a volume warning cleared (#1002).

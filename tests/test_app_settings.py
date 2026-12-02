@@ -17,7 +17,8 @@ class AppSettingsTests(unittest.TestCase):
         self.assertLess(settings["thresholds"]["memory"]["warning"],
                         settings["thresholds"]["memory"]["critical"])
         self.assertEqual("approval_required", settings["updates"]["policy"])
-        self.assertEqual(1, settings["smart"]["pending_critical"])
+        self.assertEqual(2, settings["smart"]["pending_replace"])
+        self.assertNotIn("pending_critical", settings["smart"])
 
     def test_partial_update_uses_defaults_for_other_metrics(self):
         settings = server.APP_SETTINGS.validate({
@@ -86,13 +87,24 @@ class AppSettingsTests(unittest.TestCase):
     def test_image_cleanup_is_admin_only(self):
         self.assertEqual("admin", server.needed_role("/api/images/cleanup", "POST"))
 
+    def test_the_old_pending_setting_keeps_only_a_figure_someone_raised(self):
+        """pending_critical defaulted to 1, so a stored 1 is that default and
+        takes the new one; a figure someone raised is kept as pending_replace."""
+        old = lambda count: server.APP_SETTINGS.validate({"smart": {"pending_critical": count}})["smart"]
+        self.assertEqual(2, old(1)["pending_replace"])
+        self.assertEqual(5, old(5)["pending_replace"])
+        both = server.APP_SETTINGS.validate({"smart": {"pending_critical": 5, "pending_replace": 4}})["smart"]
+        self.assertEqual(4, both["pending_replace"])
+        self.assertNotIn("pending_critical", both)
+
     def test_smart_policy_and_test_authorization(self):
         settings = server.APP_SETTINGS.validate({"smart": {
             "temperature": {"warning": 60, "critical": 72},
-            "reallocated_warning": 4, "pending_critical": 2,
+            "reallocated_warning": 4, "pending_replace": 3,
             "uncorrectable_critical": 3, "notify_failures": False,
         }})
         self.assertEqual(72, settings["smart"]["temperature"]["critical"])
+        self.assertEqual(3, settings["smart"]["pending_replace"])
         self.assertFalse(settings["smart"]["notify_failures"])
         with self.assertRaisesRegex(ValueError, "drive temperature"):
             server.APP_SETTINGS.validate({"smart": {
