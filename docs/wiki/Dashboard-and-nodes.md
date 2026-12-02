@@ -371,7 +371,8 @@ finishing, before anything is cordoned:
   `orphan-resource-auto-deletion` setting (`orphan-auto-deletion` before
   Longhorn 1.9). Homestead shows the setting, also under Settings, Hardware and
   storage, and does not change it. When the setting cannot be read, the row
-  says Homestead cannot tell.
+  says Homestead cannot tell. An OS update removes the engine records itself
+  before it restarts a host, with the same checks.
 - Engines the host's instance-manager still lists that run elsewhere, or have
   no engine record.
 - Pods stuck terminating more than 15 minutes past their grace period, and

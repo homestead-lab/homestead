@@ -125,6 +125,20 @@ that nothing on it keeps crashing. If those checks keep passing and no new
 degraded or critical alert is raised in that day, the other hosts follow, one at
 a time. If a check fails, the run stops and the other hosts keep what they run.
 
+A volume that is degraded, with a copy missing or rebuilding, is something a
+restart causes and Longhorn repairs. It stops the run only if it is still
+degraded six hours after its alert was raised, or is degraded again after
+Longhorn repaired it. At the end of the day, the run waits for a repair still
+in progress. A faulted volume stops the run at once.
+If the canary needs a restart that could not be done, the run stops straight
+away rather than wait a day on what the host ran before, and says what held it.
+
+Before restarting a host, an update removes the Longhorn orphan records the
+**Restart host…** review offers to remove: those whose engine already runs on
+another host (see [Dashboard and nodes](Dashboard-and-nodes)). The update then
+waits up to 15 minutes while Longhorn cleans up, and restarts the host. Records
+for a volume's data copy are never removed.
+
 On Harvester, the card links to Cluster because the hosts' operating system
 is upgraded with Harvester.
 

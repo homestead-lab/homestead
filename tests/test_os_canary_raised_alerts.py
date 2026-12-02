@@ -152,11 +152,12 @@ class RaisedAlertTests(unittest.TestCase):
         self.assertIn("an alert got worse while the canary soaked: Volume web-data is faulted", words)
 
     def test_an_acknowledged_alert_still_stops_it(self):
-        self.looks(T + 100, T + 200, volume("degraded"), "health")
+        raised = T + 100 + VIPS.ADDRESS_HOLD + LOOK
+        self.looks(T + 100, raised, unrouted())
         row = ALERTS.active(user="owner")[0]
-        ALERTS.acknowledge("owner", row["key"], row["version"], now=T + 200)
+        ALERTS.acknowledge("owner", row["key"], row["version"], now=raised)
         self.assertTrue(ALERTS.active(user="owner")[0]["acknowledged"])
-        self.assertEqual("stop", self.watch(T + 210)[0],
+        self.assertEqual("stop", self.watch(raised + 10)[0],
                          "seen by one person is not the same as unrelated to the update")
 
     def test_an_alert_raised_in_the_check_s_first_second_counts(self):
@@ -165,6 +166,53 @@ class RaisedAlertTests(unittest.TestCase):
                              "title": "Errors: 12 matching lines in a minute"}], "logs")
         self.assertEqual(T, ALERTS.log(limit=1)["alerts"][-1]["at"], "the log keeps whole seconds")
         self.assertEqual("stop", self.watch(T + 20)[0])
+
+    # ---- a volume repairing a copy (a restart or an update causes that)
+
+    def test_a_volume_degraded_and_repaired_during_the_day_does_not_stop_it(self):
+        self.looks(T + 100, T + 400, volume("degraded"), "health")
+        self.assertGreater(ALERTS.active()[0]["announced"], 0, "raised: the bell said it")
+        verdict, words = self.watch(T + 400)
+        self.assertEqual("wait", verdict, "Longhorn repairs it")
+        self.assertIn("Longhorn is repairing web-data", words)
+        self.looks(T + 400, T + 600, [], "health")
+        self.assertEqual([], ALERTS.active())
+        self.assertEqual("wait", self.watch(T + 700)[0])
+        self.assertEqual("go", self.watch(END)[0], "repaired: not counted")
+
+    def test_a_volume_still_degraded_after_its_repair_time_stops_it(self):
+        self.looks(T + 100, T + 400, volume("degraded"), "health")
+        settled = T + 100 + CANARY.VOLUME_SETTLE
+        self.looks(settled - 200, settled + 120, volume("degraded"), "health")
+        self.assertEqual("wait", self.watch(settled - 100)[0])
+        verdict, words = self.watch(settled + 120)
+        self.assertEqual("stop", verdict)
+        self.assertIn("a volume stayed degraded for 6 h while the canary soaked: Volume web-data is degraded", words)
+
+    def test_a_volume_degraded_again_after_a_repair_stops_it_and_says_so(self):
+        self.looks(T + 100, T + 400, volume("degraded"), "health")
+        self.looks(T + 400, T + 600, [], "health")             # repaired
+        self.assertEqual("wait", self.watch(T + 700)[0])
+        later = T + 10 * 3600                                  # past 6 h from the first alert
+        self.looks(later, later + 300, volume("degraded"), "health")
+        verdict, words = self.watch(later + 300)
+        self.assertEqual("stop", verdict, "degraded twice in the day")
+        self.assertIn("a volume was degraded again after Longhorn repaired it while the canary soaked", words)
+        self.assertNotIn("stayed degraded", words, "it did not stay degraded for 6 h")
+
+    def test_the_day_ends_while_a_volume_repairs_the_others_wait(self):
+        self.looks(END - 600, END - 300, volume("degraded"), "health")
+        verdict, words = self.watch(END)
+        self.assertEqual("wait", verdict)
+        self.assertIn("Waiting for Longhorn to finish repairing web-data", words)
+        self.looks(END, END + 200, [], "health")
+        self.assertEqual("go", self.watch(END + 300)[0])
+
+    def test_a_faulted_volume_stops_it_at_once(self):
+        self.looks(T + 100, T + 400, volume("critical"), "health")
+        verdict, words = self.watch(T + 400)
+        self.assertEqual("stop", verdict)
+        self.assertIn("an alert was raised while the canary soaked: Volume web-data is faulted", words)
 
     # ---- what does not
 

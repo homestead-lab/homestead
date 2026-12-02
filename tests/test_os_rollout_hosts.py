@@ -109,12 +109,32 @@ class UnattendedRestartTests(FakeCluster):
         self.assertEqual(["node-a"], self.sent)
 
     def test_a_drain_blocker_refuses_it_and_is_named(self):
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         with self.assertRaises(ValueError) as refused:
             POWER_JOBS.rollout_reboot("node-a")
-        self.assertIn("3 Longhorn orphan records", str(refused.exception))
+        self.assertNotIsInstance(refused.exception, BLOCKERS.MayClear, "a stuck pod waits for a person")
+        self.assertIn("apps/app-0", str(refused.exception))
         self.assertEqual([], self.sent, "nothing is sent")
         self.assertEqual([], [w for w in self.kube.writes if w[1].startswith("/api/v1/nodes")], "nor cordoned")
+
+    def test_leftover_engine_records_are_removed_first_then_it_waits_for_longhorn(self):
+        self.add(*orphans_on_node_a())
+        with self.assertRaises(BLOCKERS.MayClear) as waiting:
+            POWER_JOBS.rollout_reboot("node-a")
+        deletes = [w for w in self.kube.writes if w[0] == "DELETE"]
+        self.assertEqual(3, len(deletes), "each record the review offers to remove")
+        self.assertTrue(all("/orphans/" in w[1] and w[2]["preconditions"]["uid"] for w in deletes),
+                        "fenced on each record's uid and resourceVersion")
+        self.assertIn("being removed", str(waiting.exception), "until Longhorn has cleaned up")
+        self.assertEqual([], self.sent)
+
+    def test_other_orphan_records_are_never_removed(self):
+        orphan = engine_orphan("vol-z", 7)
+        orphan["spec"]["orphanType"] = "replica-data"
+        self.add(orphan)
+        with self.assertRaises(ValueError):
+            POWER_JOBS.rollout_reboot("node-a")
+        self.assertEqual([], [w for w in self.kube.writes if w[0] == "DELETE"], "a replica-data record is data")
 
     def test_every_blocker_is_named(self):
         self.add(*orphans_on_node_a(), *stuck_pod_on_node_a())
@@ -132,7 +152,7 @@ class UnattendedRestartTests(FakeCluster):
         self.assertEqual([], self.sent)
 
     def test_the_settings_accepting_an_only_copy_do_not_accept_a_blocker(self):
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         with self.assertRaises(ValueError):
             POWER_JOBS.rollout_reboot("node-a", allow_single_copy=True)
         self.assertEqual([], self.sent)
@@ -146,15 +166,24 @@ class UnattendedRestartTests(FakeCluster):
 class AskingTheChecksTests(FakeCluster):
     def test_it_answers_as_the_restart_would_and_changes_nothing(self):
         self.assertEqual("", POWER_JOBS.rollout_check("node-a")[0])
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         before = len(self.kube.writes)
         answer = POWER_JOBS.rollout_check("node-a")[0]
-        self.assertIn("3 Longhorn orphan records", answer)
+        self.assertIn("apps/app-0", answer)
         with self.assertRaises(ValueError) as refused:
             POWER_JOBS.rollout_reboot("node-a")
         self.assertEqual(str(refused.exception), answer, "the same words as the restart itself")
         self.assertEqual([], self.sent)
         self.assertEqual(before, len(self.kube.writes))
+
+    def test_asking_removes_no_leftover_records_and_says_the_update_will(self):
+        self.add(*orphans_on_node_a())
+        before = len(self.kube.writes)
+        text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertEqual(before, len(self.kube.writes), "the check only reads")
+        self.assertIn("3 Longhorn orphan records", text)
+        self.assertTrue(may_clear, "the update clears them itself, so the host does not wait for a person")
+        self.assertEqual([POWER_JOBS.REMOVED_FIRST], [r["clears"] for r in reasons])
 
     def test_the_answer_does_not_change_as_a_pod_stays_stuck(self):
         self.add(*stuck_pod_on_node_a())
@@ -444,7 +473,7 @@ class NoJobNoRunTests(Runs):
 class RefusedRestartInARunTests(Runs):
     def test_every_host_update_refuses_a_drain_blocker_and_goes_on(self):
         self.own = "node-c"
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         ROLLOUT.start()
         done = self.run_it()
         self.assertEqual("succeeded", done["status"], "a refused restart does not stop the run")
@@ -453,12 +482,12 @@ class RefusedRestartInARunTests(Runs):
         row = done["results"][0]
         self.assertEqual("node-a", row["node"])
         self.assertTrue(row["restart_needed"])
-        self.assertIn("3 Longhorn orphan records", row["note"])
+        self.assertIn("apps/app-0", row["note"])
         self.assertIn("needing a restart: node-a", done["message"])
-        self.assertIn("3 Longhorn orphan records", done["message"], "the summary says why")
+        self.assertIn("apps/app-0", done["message"], "the summary says why")
 
     def test_a_chosen_host_waits_the_same_way(self):
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         ROLLOUT.start("asked-hosts", only=["node-a"])
         done = self.run_it()
         self.assertEqual("succeeded", done["status"])
@@ -938,8 +967,20 @@ class ClearsByItselfTests(Runs):
         self.add(*removing_orphan_on_node_a())
         self.assert_waits_then_refuses("being removed")
 
-    def test_a_blocker_that_will_not_clear_is_refused_at_once(self):
+    def test_leftover_engine_records_are_removed_and_the_host_restarts_once_longhorn_is_done(self):
         self.add(*orphans_on_node_a())
+        rollout = self.until_restart_phase()
+        self.assertEqual(("running", "restart"), (rollout["status"], rollout["phase"]))
+        self.assertIn("waiting", rollout["message"])
+        self.assertEqual(3, len([w for w in self.kube.writes if w[0] == "DELETE"]))
+        self.assertEqual([], self.sent)
+        for obj in orphans_on_node_a():      # Longhorn stopped the leftover processes
+            self.kube.discard(self.kube.path_of(obj))
+        ROLLOUT.tick(now=1300)
+        self.assertEqual(["node-a"], self.sent, "no person had to remove them")
+
+    def test_a_blocker_that_will_not_clear_is_refused_at_once(self):
+        self.add(*stuck_pod_on_node_a())
         rollout = self.until_restart_phase()
         self.assertEqual("succeeded", rollout["status"])
         self.assertTrue(rollout["results"][0]["restart_needed"])
@@ -1848,7 +1889,7 @@ class RestartReasonsTests(FakeCluster):
         self.assertEqual(3, orphans["count"])
         self.assertEqual(1, len(orphans["names"]))
         self.assertIn("3 Longhorn orphan records on node-a", orphans["names"][0])
-        self.assertEqual("Tick or remove them in this host's Restart host… review. An automatic restart cannot.", orphans["clears"])
+        self.assertEqual(POWER_JOBS.REMOVED_FIRST, orphans["clears"], "an OS update removes these itself")
         stuck = self.part(reasons, "drain-stuck-pod")
         self.assertEqual(1, stuck["count"])
         self.assertEqual("1 pod is still stopping long after it should have, which keeps this host from draining.", stuck["text"])
