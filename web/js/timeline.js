@@ -161,7 +161,7 @@ const Timeline = (() => {
 
   function summaryCard() {
     return UI.settingsCard(`${UI.moduleHeader("Summary push", "What the Timeline recorded, sent to devices once a day or once a week",
-      UI.button("Change summary", "summaryEdit()", { id: "summaryChange" }))}
+      UI.button("Change summary", "summaryEdit()", { id: "summaryChange", disabled: true }))}
       <div class="srows" id="summaryRows"><div class="empty small"><span class="spin2"></span></div></div>`, { tab: "device", id: "summaryCard" });
   }
 
@@ -188,6 +188,7 @@ const Timeline = (() => {
   }
 
   function summaryEdit() {
+    if (!state.summary || state.summaryError) return; // not read: a dialog would offer Off and overwrite it
     const s = state.summary && state.summary.every ? state.summary : { every: "off" };
     const zone = s.tz || browserZone();
     let zones = [];

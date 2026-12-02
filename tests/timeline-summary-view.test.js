@@ -100,3 +100,13 @@ test("the push opens the Timeline from where the summary starts", async () => {
   await T.view();
   assert.ok(out.calls.includes(`/api/timeline?since=${NOW - 86400}`), out.calls.join());
 });
+
+test("Change summary stays disabled until the setting has been read, and opens nothing before", async () => {
+  const { T, ctx, out } = setup({ every: "weekly", day: 2, hour: 9, tz: "Europe/London", next: NOW });
+  assert.match(T.summaryCard(), /<button[^>]*id="summaryChange"[^>]*disabled/);
+  ctx.summaryEdit();
+  assert.equal(out.modal, undefined, "a dialog on a setting not read yet would offer Off and overwrite it");
+  await T.summaryPaint();
+  ctx.summaryEdit();
+  assert.equal(out.modal.title, "Summary push");
+});
