@@ -386,21 +386,23 @@ function osUpdatesContinueHtml(review) {
   const day = 24 * 3600, left = Math.max(0, day - (review.credit_s || 0));
   // With restarts set to never, the run restarts nothing: neither said nor held.
   const restarts = first.reboot && review.restart_policy !== "never";
-  const restart = restarts ? `restarts ${esc(first.node)} first, then ` : "";
-  const watch = !left ? `checks ${esc(first.node)} once more, as it has already run its updates for a day,`
-    : review.credit_s ? `watches ${esc(first.node)} for ${osuSpan(left)} more, as it has already run its updates for ${osuSpan(review.credit_s)},`
-    : `watches ${esc(first.node)} for a day,`;
+  const restart = restarts ? "restarts it first, then " : "";
+  const watch = !left ? "checks it once more, as it has already run its updates for a day,"
+    : review.credit_s ? `watches it for ${osuSpan(left)} more, as it has already run its updates for ${osuSpan(review.credit_s)},`
+    : "watches it for a day,";
+  const others = review.hosts.filter(h => h !== first);
   // A restart an update cannot do (one only a person can accept) would stop the run again at once.
   const held = !review.blocked && restarts && first.restart_refusal && !first.restart_may_clear && !first.restart_unread;
   return `<div class="ui-stack">
     ${review.blocked ? UI.callout("bad", "This cannot continue now.", esc(review.blocked)) : ""}
     ${held ? UI.callout("warn", `An update cannot restart ${first.node} yet, so continuing now would stop again.`,
-      `Restart it from its Restart host… review, which can accept what an update cannot, then continue. The reasons are under ${esc(first.node)} below.`,
+      "Restart it with Restart host…, which can accept what an update cannot, then continue.",
       { actions: UI.button("Restart host…", `nodePowerReview(${jsArg(first.node)},"reboot")`, { attrs: 'data-need="admin"' }) }) : ""}
     ${UI.lead(`The update stopped after <b>${esc(first.node)}</b>. Continuing ${restart}${watch} and then updates ${rest.length
-      ? rest.map(n => `<b>${esc(n)}</b>`).join(", then ") : "no other host"}, one at a time. A failure stops the run.`)}
+      ? rest.map(n => `<b>${esc(n)}</b>`).join(", then ") : "no other host"}, one at a time.`)}
+    ${UI.section(first.node, osUpdatesReviewHost(first, true, true))}
+    ${others.length ? UI.more(`The other ${osuHosts(others.length)}`, others.map(h => UI.section(h.node, osUpdatesReviewHost(h, true, true))).join(""), false, "osu-continue-others") : ""}
     ${review.stopped ? UI.more("Why it stopped", `<p class="small">${esc(review.stopped)}</p>`) : ""}
-    ${review.hosts.map(h => UI.section(h.node, osUpdatesReviewHost(h, true, true))).join("")}
     ${UI.actions(UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' })
       + UI.button("Continue the update", "osUpdatesContinueApply()", { kind: "pri", id: "osu_continue_go", attrs: 'data-need="admin"', disabled: !!review.blocked || held }))}
   </div>`;

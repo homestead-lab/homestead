@@ -58,13 +58,13 @@ test("a run stopped after its first host offers Continue; any other run does not
 test("the review says what continuing does, with the time already run counted", async () => {
   const { c, html } = setup({ review: review({ reboot: true }) });
   await c.osUpdatesContinue();
-  assert.match(html(), /Continuing restarts node-b first, then watches node-b for a day, and then updates <b>node-c<\/b>, then <b>node-a<\/b>/);
+  assert.match(html(), /stopped after <b>node-b<\/b>\. Continuing restarts it first, then watches it for a day, and then updates <b>node-c<\/b>, then <b>node-a<\/b>/);
   const credited = setup({ review: review({}, { credit_s: 10 * 3600 }) });
   await credited.c.osUpdatesContinue();
-  assert.match(credited.html(), /watches node-b for 14 h more, as it has already run its updates for 10 h/);
+  assert.match(credited.html(), /watches it for 14 h more, as it has already run its updates for 10 h/);
   const done = setup({ review: review({}, { credit_s: 24 * 3600 }) });
   await done.c.osUpdatesContinue();
-  assert.match(done.html(), /checks node-b once more, as it has already run its updates for a day/);
+  assert.match(done.html(), /checks it once more, as it has already run its updates for a day/);
 });
 
 test("a first host an update cannot restart is said first, Continue waits, and Restart host… is offered", async () => {
@@ -76,7 +76,7 @@ test("a first host an update cannot restart is said first, Continue waits, and R
   assert.match(html(), /id="osu_continue_go"[^>]*disabled|disabled[^>]*id="osu_continue_go"/);
   const never = setup({ review: review({ reboot: true, restart_refusal: "x" }, { restart_policy: "never" }) });
   await never.c.osUpdatesContinue();
-  assert.doesNotMatch(never.html(), /cannot restart node-b yet|restarts node-b first/, "restarts set to never: none is said or held");
+  assert.doesNotMatch(never.html(), /cannot restart node-b yet|restarts it first/, "restarts set to never: none is said or held");
   const clears = setup({ review: review({ reboot: true, restart_refusal: "being removed", restart_may_clear: true }) });
   await clears.c.osUpdatesContinue();
   assert.doesNotMatch(clears.html(), /cannot restart node-b yet/, "what clears by itself is waited for by the run");
