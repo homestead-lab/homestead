@@ -181,6 +181,7 @@ function networkAttentionAll() {
     if (c.severity === "info") continue;
     items.push({ kind: "port", section: "ports", what: c.title, why: c.body, where: "" });
   }
+  items.push(...(window.reachAttention?.(STATE.data.exposure) || []));
   return items;
 }
 
@@ -215,10 +216,12 @@ async function viewNetworking() {
   if (key === "firewall") return viewFirewall();
   if (key === "reach") return viewReach();
   if (key === "expiry") return viewExpiry();
-  const [data, baseline] = await Promise.all([api("/api/network"),
+  const [data, baseline, , exposure] = await Promise.all([api("/api/network"),
     key === "overview" ? api("/api/platform/baseline").catch(e => ({ unread: e.message })) : null,
-    key === "overview" || key === "ports" || !window.PORTS_VIEW?.report ? window.portsAcrossHostsPaint?.(true) : null]);
+    key === "overview" || key === "ports" || !window.PORTS_VIEW?.report ? window.portsAcrossHostsPaint?.(true) : null,
+    key === "overview" ? api("/api/network/exposure").catch(e => ({ error: e.message })) : null]);
   STATE.data.network = data;
+  if (key === "overview") STATE.data.exposure = exposure;
   const body = {
     overview: () => networkOverviewHtml(data, baseline),
     services: () => networkServicesHtml(data),

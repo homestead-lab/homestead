@@ -156,9 +156,43 @@ function reachLine(d) {
   return (d.apps || []).length > rows.length ? "No outside path found among the apps shown" : "No outside path found";
 }
 
-/* A Not known row gets a chip and its causes, named short (design.md, a row
-   of a resource list). */
+/* What Overview and the summary point out: an app that answers on every
+   host's address or on its host's own, found by chance today. One item per
+   app, system apps left out; a stopped app stays, marked. One item when the
+   section, or any source that can hide a path, could not be read. */
+const REACH_ATTENTION = {
+  node_port: [p => `${p.ports.length === 1 ? "port" : "ports"} ${reachNumbers(p.ports)} on every host`,
+    "A NodePort Service opens this port on every host's address. Check that this is meant."],
+  host_port: [p => `${p.ports.length === 1 ? "port" : "ports"} ${reachNumbers(p.ports)} on its host`,
+    "The app takes this port on its host's own address. Check that this is meant."],
+  host_network: [() => "uses the host's network", "The app listens on its host's own addresses, outside the firewall rules."],
+};
+// The chip a row needing attention carries, by its first such path.
+const REACH_CHIP = { node_port: "On every host", host_port: "Host port", host_network: "Host network" };
+// A stopped app listens on nothing; only a NodePort still opens on every host.
+const reachConcern = r => r.system ? null
+  : r.paths.find(x => REACH_ATTENTION[x.kind] && (!r.stopped || x.kind === "node_port")) || null;
+function reachAttention(d) {
+  if (!d) return [];
+  if (d.error) return [{ kind: "reach", section: "reach", what: "Who can reach what could not be read", why: d.error, where: "" }];
+  const missed = [...new Set(reachUnreadPaths(d).map(u => REACH_SOURCE[u.source] || u.source))];
+  const partial = missed.length ? [{ kind: "reach", section: "reach", what: "Who can reach what could not be read in full",
+    why: `${reachList(missed)} could not be read.`, where: "" }] : [];
+  return partial.concat((d.apps || []).flatMap(r => {
+    const p = reachConcern(r);
+    if (!p) return [];
+    const [what, why] = REACH_ATTENTION[p.kind];
+    // A stopped app's NodePort still opens the port on every host; it stays listed.
+    return [{ kind: "reach", section: "reach", what: `${r.namespace}/${r.name} · ${what(p)}${r.stopped ? " (stopped)" : ""}`, why,
+      where: `[data-reach="${reachKey(r)}"]` }];
+  }));
+}
+
+/* A row that needs attention gets a chip and its reason (design.md, a row of
+   a resource list). */
 function reachFlag(r, d) {
+  const p = reachConcern(r);
+  if (p) return `${UI.chip(REACH_CHIP[p.kind], "warn")}${UI.reason(esc(REACH_ATTENTION[p.kind][1]), { under: true })}`;
   if (reachGroupOf(r) !== "unknown") return "";
   const doubt = reachDoubts(d);
   return `${UI.chip("Not known", doubt.soft ? "info" : "warn")}${doubt.text ? UI.reason(esc(doubt.text), { under: true }) : ""}`;
@@ -248,7 +282,8 @@ function reachSummary(rows, d) {
     // Information, not a warning: no path from the LAN was found.
     tunnel ? { text: `${tunnel} with no path found besides the ${reachTunnels(d).length > 1 ? "tunnels" : "tunnel"}`,
       run: `networkShow('reach',${jsq('[data-reach-group="tunnel"]')})` } : null,
-    (d.unread || []).length ? { text: reachUnreadWords(d), tone: "warn" } : null] });
+    (d.unread || []).length ? { text: reachUnreadWords(d), tone: "warn" } : null,
+    ...reachAttention(d).filter(item => item.where).map(item => ({ text: item.what, tone: "warn", tip: item.why, run: `networkShow('reach',${jsq(item.where)})` }))] });
 }
 
 async function viewReach() {
@@ -271,3 +306,4 @@ window.viewReach = viewReach;
 window.reachRows = reachRows;
 window.reachHead = reachHead;
 window.reachLine = reachLine;
+window.reachAttention = reachAttention;

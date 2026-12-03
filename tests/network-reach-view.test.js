@@ -259,6 +259,7 @@ test("the summary and the section line count the tunnel group apart from Not kno
   const two = [connector("edge-tunnel"), Object.assign(connector("vpn"), { tunnel: "tailscale" })];
   assert.equal(vm.runInContext("reachLine", ctx)(answer({ apps: [tunnelRow("db")], connectors: two })),
     "1 with no path found besides the tunnels");
+  assert.equal(vm.runInContext("reachAttention", ctx)(d).length, 0);
 });
 
 test("a tunnel's name is escaped in the group line", async () => {
@@ -342,6 +343,92 @@ test("Networking lists the section, opens it by ?tab=reach and loads its file", 
   assert.match(fs.readFileSync("scripts/audit_pages.mjs", "utf8"), /\["network-reach", "network", "networkTab\('reach'\)"\]/);
 });
 
+test("an app on a NodePort, a host port or the host network is an attention item in Who can reach what", () => {
+  const { ctx } = view(answer());
+  const attention = vm.runInContext("reachAttention", ctx);
+  const hostPort = appRow("web", "lan", [path("host_port", "lan", { kind: "App", name: "lab/web" }, { ports: ["18080/TCP"] })]);
+  const items = attention(answer({ apps: [nodePortRow("paperless", 30800), hostNetRow("home-assistant"), hostPort, lanRow("plain"),
+    sysHostNetRow("svclb")] }));
+  assert.deepEqual(JSON.parse(JSON.stringify(items.map(i => [i.kind, i.section, i.what]))), [
+    ["reach", "reach", "lab/paperless · port 30800 on every host"],
+    ["reach", "reach", "lab/home-assistant · uses the host's network"],
+    ["reach", "reach", "lab/web · port 18080 on its host"]]);
+  assert.equal(items[0].where, '[data-reach="Deployment/lab/paperless"]');
+  assert.equal(items[0].why, "A NodePort Service opens this port on every host's address. Check that this is meant.");
+  assert.equal(items[1].why, "The app listens on its host's own addresses, outside the firewall rules.");
+  assert.equal(items[2].why, "The app takes this port on its host's own address. Check that this is meant.");
+});
+
+test("an app with several such paths is one item, and several ports are counted", () => {
+  const { ctx } = view(answer());
+  const both = appRow("nvr", "lan", [path("node_port", "lan", { kind: "Service", name: "lab/nvr" }, { ports: ["30080/TCP", "30443/TCP"] }),
+    path("host_port", "lan", { kind: "App", name: "lab/nvr" }, { ports: ["18080/TCP"] })]);
+  const items = vm.runInContext("reachAttention", ctx)(answer({ apps: [both] }));
+  assert.deepEqual(JSON.parse(JSON.stringify(items.map(i => i.what))), ["lab/nvr · ports 30080, 30443 on every host"]);
+});
+
+test("a failed read is one attention item, not silence", () => {
+  const { ctx } = view(answer());
+  const attention = vm.runInContext("reachAttention", ctx);
+  assert.deepEqual(JSON.parse(JSON.stringify(attention({ error: "HTTP 503" }).map(i => [i.what, i.why]))),
+    [["Who can reach what could not be read", "HTTP 503"]]);
+  assert.equal(attention(undefined).length, 0);
+});
+
+test("the section's summary names each attention item and opens its row", async () => {
+  const { out } = await shown(answer({ apps: [nodePortRow("paperless", 30800)] }));
+  assert.match(text(out.summary), /lab\/paperless · port 30800 on every host/);
+  assert.match(out.summary, /networkShow\('reach',&#34;\[data-reach=\\&#34;Deployment\/lab\/paperless\\&#34;\]&#34;\)/);
+});
+
+test("Networking's Overview reads the map beside the network and lists what it gives", async () => {
+  const network = fs.readFileSync("web/js/views-network.js", "utf8");
+  const run = async exposure => {
+    const calls = [];
+    const ctx = { console, STATE: { data: {} }, document: { addEventListener() {} }, CSS: { escape: s => String(s) },
+      $: () => null, $$: () => [], icon: () => "", esc: v => String(v ?? ""), plural: (n, w) => `${n} ${w}`,
+      jsArg: s => JSON.stringify(String(s ?? "")), moreMenu: () => "", actionBar: () => "",
+      api: async p => {
+        calls.push(p);
+        if (p !== "/api/network/exposure") return { summary: {} };
+        if (exposure instanceof Error) throw exposure;
+        return exposure;
+      } };
+    ctx.window = ctx; vm.createContext(ctx);
+    vm.runInContext(network, ctx);
+    Object.assign(ctx, { networkTab: () => "overview", networkOverviewHtml: () => "", networkSummary: () => "",
+      selfAddressPaint() {}, networkPage: () => {},
+      reachAttention: d => d.error ? [{ section: "reach", what: d.error }] : [{ section: "reach" }] });
+    await vm.runInContext("viewNetworking()", ctx);
+    return { ctx, calls, items: JSON.parse(JSON.stringify(vm.runInContext("networkAttentionAll()", ctx))) };
+  };
+  const got = await run({ apps: [] });
+  assert.ok(got.calls.includes("/api/network/exposure"));
+  assert.deepEqual(JSON.parse(JSON.stringify(got.ctx.STATE.data.exposure)), { apps: [] });
+  assert.deepEqual(got.items.map(i => i.section), ["reach"]);
+  const failed = await run(new Error("HTTP 503"));
+  assert.deepEqual(JSON.parse(JSON.stringify(failed.ctx.STATE.data.exposure)), { error: "HTTP 503" });
+  assert.deepEqual(failed.items.map(i => i.what), ["HTTP 503"]);
+});
+
+test("part of the map not read is one attention item, and firewall rules alone are not", () => {
+  const { ctx } = view(answer());
+  const attention = vm.runInContext("reachAttention", ctx);
+  const items = JSON.parse(JSON.stringify(attention(answer({ apps: [lanRow("web")],
+    unread: [{ source: "services", error: "x" }, { source: "ingresses", error: "y" }] }))));
+  assert.deepEqual(items.map(i => [i.what, i.why, i.where]),
+    [["Who can reach what could not be read in full", "Services and Ingresses could not be read.", ""]]);
+  assert.equal(attention(answer({ unread: [{ source: "networkpolicies", error: "x" }] })).length, 0);
+});
+
+test("a stopped app stays an attention item, marked stopped", () => {
+  const { ctx } = view(answer());
+  const off = nodePortRow("off", 30080);
+  off.stopped = true;
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext("reachAttention", ctx)(answer({ apps: [off] })).map(i => i.what))),
+    ["lab/off · port 30080 on every host (stopped)"]);
+});
+
 test("a served route kind Homestead does not read is named once, with the LAN caveat", async () => {
   const { out, all } = await shown(answer({ apps: [lanRow("web"), unknownRow("db")], not_read: [
     { group: "traefik.io", reason: "routes", error: "" }, { group: "traefik.containo.us", reason: "routes", error: "" },
@@ -365,6 +452,15 @@ test("warnings are a list, so the notice is a summary bar", async () => {
   assert.match(out.html, /<ul class="ui-list ui-issues">/);
   assert.equal((out.html.match(/<li class="ui-issue"/g) || []).length, 2);
   assert.doesNotMatch(out.html, /<div><b>Services could not be read/);
+});
+
+test("rows that need attention carry a chip and a reason", async () => {
+  const { out, all } = await shown(answer({ apps: [nodePortRow("np", 30080), hostNetRow("ha"), unknownRow("db"), lanRow("web")],
+    connectors: [connector("edge-tunnel")], unread: [{ source: "services", error: "x" }] }));
+  assert.match(all, /On every host .*A NodePort Service opens this port on every host's address/);
+  assert.match(all, /Host network .*The app listens on its host's own addresses/);
+  assert.match(all, /Not known Services and lab\/edge-tunnel \(cloudflared\)/);
+  assert.equal((out.html.match(/class="ui-chip warn/g) || []).length, 3);
 });
 
 test("an IPv6 address with a port is written in brackets", async () => {
@@ -418,6 +514,16 @@ test("a failed count with no unread list in the answer still draws one warning",
   assert.equal((out.html.match(/class="ui-callout (?:info|ok|warn|bad)\b/g) || []).length, 1);
 });
 
+test("a stopped app's host port or host network is no attention item; its NodePort is", () => {
+  const { ctx } = view(answer());
+  const stop = r => Object.assign(r, { stopped: true });
+  const hostPort = appRow("hp", "lan", [path("host_port", "lan", { kind: "App", name: "lab/hp" }, { ports: ["18080/TCP"] })]);
+  const both = appRow("both", "lan", [path("host_network", "lan", { kind: "App", name: "lab/both" }, { ports: ["8123/TCP"] }),
+    path("node_port", "lan", { kind: "Service", name: "lab/both" }, { ports: ["30123/TCP"] })]);
+  const items = vm.runInContext("reachAttention", ctx)(answer({ apps: [stop(hostNetRow("hn")), stop(hostPort), stop(both)] }));
+  assert.deepEqual(JSON.parse(JSON.stringify(items.map(i => i.what))), ["lab/both · port 30123 on every host (stopped)"]);
+});
+
 test("names and errors from the cluster are escaped in the notice and the reasons", async () => {
   const bad = "<img src=x onerror=alert(1)>";
   const edge = connector(`edge${bad}`);
@@ -429,7 +535,7 @@ test("names and errors from the cluster are escaped in the notice and the reason
   assert.match(out.html, /&#60;img src=x onerror=alert\(1\)&#62;/);
 });
 
-test("an app kind that could not be read is the named cause of Not known, in the notice", async () => {
+test("an app kind that could not be read is the named cause of Not known, in the notice and on Overview", async () => {
   const pg = unknownRow("pg", { kind: "StatefulSet" });
   const d = answer({ apps: [pg], unread: [{ source: "deployments", error: "HTTP Error 403: Forbidden" }] });
   const { out, all } = await shown(d);
@@ -437,6 +543,9 @@ test("an app kind that could not be read is the named cause of Not known, in the
   assert.match(all, /Deployments could not be read\. HTTP Error 403: Forbidden/);
   assert.match(all, /Some sources could not be read, so this list is incomplete/);
   assert.equal((out.html.match(/class="ui-chip warn/g) || []).length, 1);
+  const { ctx } = view(answer());
+  const items = JSON.parse(JSON.stringify(vm.runInContext("reachAttention", ctx)(d)));
+  assert.deepEqual(items.map(i => [i.what, i.why]), [["Who can reach what could not be read in full", "Deployments could not be read."]]);
 });
 
 test("the page has words for every value the server's shape sheet allows", () => {
