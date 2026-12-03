@@ -151,6 +151,19 @@ a volume nothing else names shows as unknown, never as orphaned, and installing
 an app over a leftover volume of the same name is refused, because Homestead
 cannot check what uses it.
 
+Networking's **Who can reach what** has read-only `get` and `list` on the route
+kinds of the ingress controllers it counts: Traefik's `ingressroutes`,
+`ingressroutetcps` and `ingressrouteudps` (`traefik.io`, `traefik.containo.us`);
+Gateway API's `httproutes`, `grpcroutes`, `tlsroutes`, `tcproutes` and
+`udproutes` (`gateway.networking.k8s.io`); Contour's `httpproxies`
+(`projectcontour.io`); Istio's `gateways` (`networking.istio.io`); Kong's
+`tcpingresses` and `udpingresses` (`configuration.konghq.com`); OpenShift's
+`routes` (`route.openshift.io`); and APISIX's `apisixroutes`
+(`apisix.apache.org`). It asks for one object of each kind at most, only to know
+whether any route exists that it does not read; none is read into the map. Where
+those routes cannot be counted, apps with no path found are listed as not known,
+never as having no outside path.
+
 ## Next
 
 [Installing Homestead](Installing-Homestead) covers first sign-in, users,
