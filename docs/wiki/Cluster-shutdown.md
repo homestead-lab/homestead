@@ -66,6 +66,146 @@ found without the Secret journal, inspect the original run from a cluster consol
 wait for its helper deadlines and verify that all helpers have terminated before
 retiring that old journal. Do not treat editing its phase as recovery.
 
+## In a power cut
+
+With a UPS set up and its rule turned on (**Settings → Connections → UPS →
+Cluster shutdown on battery**, off by default; [details](Settings#cluster-shutdown-on-battery)),
+Homestead starts this shutdown by itself when a power cut reaches the rule's
+limit. No person confirms it: it is the same review, checks and start as the
+**Shut down cluster** button, and the review must be ready. The job in
+Activity reads "Shut down cluster · started by the UPS rule".
+
+What the rule never does:
+
+- **It never starts from silence.** Only a fresh battery reading counts. A
+  UPS that stops answering, a late reading, a reading with no power state,
+  `OL` together with `OB`, or a calibration (`CAL`) holds the countdown where
+  it is and raises a critical alert. A fresh mains reading before the start
+  ends the countdown.
+- **It never starts on one reading**, except when the UPS reports a forced
+  shutdown (`FSD`) on battery. The time on battery, a runtime below the limit
+  and low battery (`LB`) each need two battery readings in a row.
+- **It never forces a blocked plan.** When the review is not ready (a job
+  running, a host not Ready, a faulted volume), nothing starts: a critical
+  alert gives how many checks block it, the Cluster page shows what they are
+  to admins, and the review runs again every 30 seconds.
+- **It starts the shutdown at most once in a power cut**, and never tries
+  again. When it starts, a critical alert says **The UPS rule started the
+  cluster shutdown**; quiet hours never hold it. If no shutdown runs for its
+  start (the start failed, or the shutdown failed, stayed in its first step
+  with no progress for 5 minutes, or passed its deadline), a critical alert
+  says **The UPS rule could not shut the cluster down**: shut it down by
+  hand. Either holds until a fresh mains reading, however long the UPS is
+  silent meanwhile. If the shutdown's record
+  cannot be read, the rule holds, starts nothing else, and warns after three
+  looks (about 90 seconds).
+- **It sends the UPS no command.** Homestead only reads the UPS.
+
+**Cancel UPS shutdown** holds the rule for the rest of the power cut, low
+battery included, until a fresh mains reading, however long the UPS is
+silent meanwhile. A countdown that was not cancelled ends with a fresh mains
+reading too, or when no battery reading has come for 5 minutes: the next
+battery reading then starts a new count from zero, so a count never carries
+over from an earlier cut. An admin who cancels the rule's shutdown from
+**Shut down cluster** has cancelled the power cut's shutdown too: the card
+says so, with no alert. **Remove UPS** forgets a cancel, and the mark of a
+start, along with the countdown.
+
+Turning the rule on during a power cut counts from then: the countdown
+starts at zero, and low battery still needs two readings in a row after it,
+unless this power cut's shutdown was already cancelled or started: turning
+the rule off and on again keeps that. Nothing is counted while the rule is
+off.
+
+Once the shutdown has started, power coming back does not stop it: cancel it
+here until the power handover, as for any shutdown.
+
+### Leave the battery enough time
+
+A shutdown can take up to 30 minutes (its deadline): it stops the VMs,
+drains the apps (up to ten minutes), waits for the volumes to detach (up to
+five), and only then turns the hosts off. All of it runs on battery. Set the
+time limit so the battery lasts through the whole shutdown. Low battery and
+a forced shutdown are a last resort: a UPS usually reports them with a
+minute or two of battery left, which is less than most shutdowns take. On a
+UPS with a short runtime they may do more harm than good, because of what
+follows.
+
+If the battery runs out before the power handover, the hosts lose power
+still cordoned, and the recovery helper that would bring the apps back was
+never created. A plain power loss comes back by itself; a shutdown cut short
+does not. Once power returns, follow **Starting again** below: uncordon a
+host from a control-plane console so Homestead can start, then recover
+scheduling from **Shut down cluster**.
+
+The shutdown's helpers run Homestead's image on every host. A host that has
+never run it pulls it, and in a power cut the internet is often down: then
+the shutdown fails, and the rule says it could not shut the cluster down.
+
+Do not also run NUT's `upsmon` as a secondary on the cluster hosts: it would
+power a host off by itself on low battery, under Homestead's drain. This
+rests on how NUT's `upsmon` behaves; Homestead does not check for it.
+
+Limits to know:
+
+- The rule runs only while a copy of Homestead leads, which needs the
+  cluster's API server. If the API server stops answering, nobody watches the
+  UPS.
+- It knows only what one NUT server says. The NUT server, and every switch
+  between it and the cluster, must be on the UPS too: if the NUT server goes
+  down first, the countdown holds and no shutdown starts.
+- The time on battery is counted from readings, so a slow round counts less
+  than real time: the shutdown starts after **at least** the set minutes.
+- A UPS self-test switches to battery for a short time, and counts as on
+  battery: keep the time limit longer than a self-test.
+- An old battery may report low battery (`LB`) whenever the UPS switches to
+  battery, or even on mains. Then any power cut longer than about 20 seconds
+  starts the shutdown. The card and an alert say when the UPS reports low
+  battery on mains.
+- A UPS that reports no runtime never meets the runtime limit; only the time
+  on battery, low battery and a forced shutdown start the shutdown. When the
+  UPS reports less runtime on mains than the limit (an ageing battery), the
+  runtime limit is held, with a warning, until it is saved again.
+
+These rest on how UPSes and NUT usually behave, not on anything Homestead
+checks: what a self-test, an old battery and a forced shutdown look like.
+
+### Try it without powering anything off
+
+**Practise UPS shutdown** (admins, **Settings → Connections → UPS**) runs the
+rule's own code against a made-up power cut, whether the rule is on or off.
+Pick what to practise: the time on battery, the runtime limit (when set), low
+battery or a forced shutdown. In a few seconds of made-up readings it goes
+through the same count, the same records (kept apart from the real
+countdown) and the real, read-only shutdown review of this cluster, and
+stops where the rule would start the shutdown. It then says **The shutdown
+would start now**, with the hosts, apps and volumes it would stop, or how
+many checks would block it and what they are.
+
+It also reads the UPS once and shows what the rule sees now: on mains or on
+battery, the runtime and charge it reports, its status words and its NUT
+driver. That is how to check a UPS before relying on the rule: whether it
+reports a runtime at all, how much on mains, and whether it reports low
+battery on mains.
+
+Admins get the alert a power cut raises, in the bell and as a push, with
+titles starting "Practice: ". It is a warning, not critical, so quiet hours
+hold its push. It ends with the run, and is not in the Timeline. Other roles
+and the alert webhook do not get it. A practice never starts the
+shutdown, and never touches the real countdown or its alerts. It runs on the
+leading copy of Homestead, one at a time and at most 4 an hour, and refuses
+while the UPS is on battery, a countdown runs or a shutdown record exists.
+
+**Who turns the hosts on again.** The hosts power off and stay off. If the
+battery then runs out and mains returns later, hosts set to always power on
+after a power loss (a BIOS setting) start by themselves; with "last state",
+a host that was powered off stays off. If mains returns after the hosts are
+off but before the battery is empty, the hosts never lose power, so they
+stay off until something cycles the UPS's power (for example the NUT
+primary's `upsmon`, with an outlet off-delay and on-delay) or a person turns
+them on. Homestead does not do this. What the BIOS settings do rests on
+general knowledge of them, not on anything Homestead checks.
+
 ## Starting again
 
 Power the hosts on through their consoles or power buttons. **Homestead comes

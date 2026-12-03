@@ -722,11 +722,52 @@ keeps reading the UPS with the last settings it read. Only the leading copy of
 Homestead reads the UPS and raises alerts. With no leading copy, which
 includes the cluster's API server not answering for more than about 10
 seconds, nobody reads the UPS and no UPS alert is raised. **Remove UPS** ends
-both alerts as removed. Homestead does not
-shut the cluster down by itself; on battery, the card offers **Shut down
-cluster**, the same review as the Cluster page's menu. The UPS settings are
+the UPS alerts as removed and turns the shutdown rule off. Unless the rule
+below is on, Homestead does not shut the cluster down by itself; on battery,
+the card offers **Shut down cluster**, the same review as the Cluster page's
+menu. The UPS settings are
 kept in the ConfigMap `homestead-ups`. They are not in the
 [configuration backup](#configuration-backup) yet.
+
+### Cluster shutdown on battery
+
+Off by default. With a UPS set up, **Turn on** shows what the shutdown does
+(the whole cluster goes offline and the hosts stay off until turned on), the
+plan it would run now (the same review as **Shut down cluster**), what the UPS
+reports now (its status words, runtime and NUT driver), the limits and a box
+to tick. The row in Settings says, whether the rule is on or off, that power
+coming back does not stop a started shutdown, that the rule works only while
+Homestead runs and reaches the cluster and the NUT server, and that a UPS
+self-test counts as on battery. In a power cut the rule then starts the
+shutdown, with no person present:
+
+- after at least **N minutes on battery** (5; 1 to 120), counted only from
+  battery readings in a row;
+- when the UPS reports **less than M minutes of runtime**: off by default
+  (0). It counts only after a minute on battery and on two readings in a row
+  below the limit, so a short blip never meets it. The limit must be below
+  the runtime the UPS reports on mains: one that reports 12 minutes cannot
+  have a limit of 15. When the UPS later reports less on mains than the
+  limit, the runtime trigger is held, with a warning, until the limit is
+  saved again. A UPS that reports no runtime (or 0) never meets it; editing
+  the rule then keeps the saved limit;
+- on low battery (`OB LB`) seen on two readings in a row, or at once when the
+  UPS reports a forced shutdown (`FSD`) on battery.
+
+A shutdown can take up to 30 minutes, all on battery, so the time limit must
+leave the battery enough for it; low battery is a last resort. The Cluster
+page card shows the countdown, and the on-battery alert says when the
+cluster shutdown starts ("in about 4 minutes"). **Cancel UPS shutdown**
+(admins) holds it for the rest of this power cut, low battery included,
+until a fresh mains reading; **Remove UPS** forgets a cancel. Turning the
+rule on during a power cut counts from then, unless this power cut's
+shutdown was already cancelled or started.
+**Practise UPS shutdown** (admins) runs the rule against a made-up power cut
+and stops before anything changes. What the rule does, what it never does
+and how to practise it are in
+[Shut down the whole cluster](Cluster-shutdown#in-a-power-cut). The rule's
+settings are `rule.json`, the countdown is `countdown.json` and a practice
+run's record is `practice.json`, all in the ConfigMap `homestead-ups`.
 
 ## Notifications
 
