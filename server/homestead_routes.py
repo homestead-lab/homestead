@@ -98,6 +98,7 @@ MODULES = (
     "homestead_disks",
     "homestead_drain_blockers",
     "homestead_expiry",
+    "homestead_exposure",
     "homestead_files",
     "homestead_firewall",
     "homestead_fleet",

@@ -152,4 +152,34 @@
     { cidr: "192.0.2.0/24", name: "Home LAN", free: ["192.0.2.231", "192.0.2.232", "192.0.2.233", "192.0.2.236",
       "192.0.2.237", "192.0.2.238", "192.0.2.241", "192.0.2.247", "192.0.2.248", "192.0.2.249", "192.0.2.251", "192.0.2.253"] },
     { cidr: "10.20.0.0/24", name: "Lab VLAN", free: ["10.20.0.10", "10.20.0.11", "10.20.0.12", "10.20.0.13"] }];
+  // Who can reach what: the paths in to each app, as GET /api/network/exposure answers them.
+  const reachPath = (kind, reach, via, more = {}) => ({ kind, reach, address: "", ports: [], host: "", path: "", network: "",
+    signin: "", via, ...more });
+  const reachRow = (kind, namespace, name, group, paths, firewall = {}, more = {}) => ({ kind, namespace, name, system: false,
+    self: false, stopped: false, orphan: "", group, paths, firewall: { state: "open", policies: [], allowing: [], not_covered: [], ...firewall }, ...more });
+  const reachService = name => ({ kind: "Service", name });
+  responses["/api/network/exposure"] = () => ({
+    apps: [
+      reachRow("Deployment", "kube-system", "traefik", "lan", [reachPath("load_balancer", "lan", reachService("kube-system/traefik"),
+        { address: "192.0.2.210", ports: ["80/TCP", "443/TCP"] })], {}, { system: true }),
+      reachRow("Deployment", "lab", "frigate", "lan", [reachPath("load_balancer", "lan", reachService("lab/frigate"),
+        { address: "192.0.2.214", ports: ["5000/TCP"] })], { state: "limited", policies: ["lab/homestead-fw-frigate"] }),
+      reachRow("Deployment", "lab", "home-assistant", "lan", [reachPath("host_network", "lan",
+        { kind: "App", name: "lab/home-assistant" }, { ports: ["8123/TCP"] })], { not_covered: ["host_network"] }),
+      reachRow("Deployment", "lab", "homestead", "lan", [reachPath("load_balancer", "lan", reachService("lab/homestead"),
+        { address: "192.0.2.242", ports: ["8088/TCP"] })], {}, { self: true }),
+      reachRow("Deployment", "lab", "paperless", "lan", [
+        reachPath("ingress", "lan", { kind: "Ingress", name: "lab/paperless" }, { address: "192.0.2.210", host: "docs.example.com", path: "/" }),
+        reachPath("node_port", "lan", reachService("lab/paperless"), { ports: ["30800/TCP"] })]),
+      reachRow("Service", "lab", "sonarr-old", "lan", [reachPath("load_balancer", "lan", reachService("lab/sonarr-old"),
+        { address: "192.0.2.246", ports: ["8989/TCP"] })], { state: "unmatched" }, { orphan: "none" }),
+      // No path from the LAN; the tunnel may publish them (the "tunnel" group).
+      reachRow("Deployment", "lab", "edge-tunnel", "tunnel", []),
+      reachRow("StatefulSet", "lab", "postgres", "tunnel", [reachPath("cluster_address", "cluster", reachService("lab/postgres"),
+        { address: "10.43.0.15", ports: ["5432/TCP"] })])],
+    unread: [],
+    not_read: [],
+    connectors: [{ namespace: "lab", name: "edge-tunnel", kind: "Deployment", tunnel: "cloudflared", state: "not_read",
+      routes: 0, error: "" }],
+    unmatched_routes: [] });
 })(window.__homesteadDemo);

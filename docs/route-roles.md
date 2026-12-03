@@ -398,6 +398,7 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/namespaces/delete` | admin |  | homestead_namespaces |
 | GET | `/api/namespaces/manage` | viewer |  | homestead_namespaces |
 | GET | `/api/network` | viewer |  | homestead_networking |
+| GET | `/api/network/exposure` | viewer |  | homestead_exposure |
 | POST | `/api/network/plan` | operator |  | homestead_networking |
 | GET | `/api/network/service/delete` | admin |  | homestead_route_policy |
 | POST | `/api/network/service/delete` | admin |  | homestead_networking |

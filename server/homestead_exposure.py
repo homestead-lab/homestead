@@ -1,10 +1,10 @@
 """Who can reach what: every path from outside the cluster into each app that
 Homestead can see, how it knows, and the firewall rules that select the app.
 
-build() works it out from the Kubernetes objects it is given: Deployments,
-StatefulSets, DaemonSets, VMs, Services, Ingresses and NetworkPolicies. A path
-is only what one of those objects says; nothing is probed. route_counts()
-reads API discovery and counts the route kinds Homestead does not read.
+Read only. It lists Deployments, StatefulSets, DaemonSets, VMs, Services,
+Ingresses and NetworkPolicies through homestead_kube, changes nothing, sends no
+request outside the cluster's API server and never reads a Secret or a pod's
+log. A path is only what one of those objects says; nothing is probed.
 
 REACH (a path's kind to how far it reaches) and group_for() are the one place
 reach is decided; the page shows the group it is sent. An app with no LAN or
@@ -28,6 +28,9 @@ import homestead_dependencies as DEPS
 import homestead_firewall as FIREWALL
 import homestead_kube as KUBE
 import homestead_lan as LAN
+import homestead_names as NAMES
+import homestead_network_state as STATE
+import homestead_routes
 
 OBJECT_KINDS = ("deployments", "statefulsets", "daemonsets", "virtualmachines", "services", "ingresses", "networkpolicies")
 APP_KINDS = {"deployments": "Deployment", "statefulsets": "StatefulSet", "daemonsets": "DaemonSet",
@@ -520,3 +523,42 @@ def route_counts(seconds=COUNT_SECONDS):
             if row:
                 not_read.append(row)
     return [], not_read
+
+
+LISTS = {"deployments": ("/apis/apps/v1/deployments", None),
+         "statefulsets": ("/apis/apps/v1/statefulsets", None),
+         "daemonsets": ("/apis/apps/v1/daemonsets", None),
+         "virtualmachines": ("/apis/kubevirt.io/v1/virtualmachines", "kubevirt.io"),
+         "services": ("/api/v1/services", None),
+         "ingresses": ("/apis/networking.k8s.io/v1/ingresses", None),
+         "networkpolicies": ("/apis/networking.k8s.io/v1/networkpolicies", None)}
+
+
+def read_objects():
+    """The lists the map is built from first, each read on its own, strictly
+    (homestead_kube.items: a list cut short is a failure); then discovery and
+    the route counts (route_counts()), so a slow route API costs at most
+    their time, not the map. A failed read is named in unread and gives no
+    rows: build() never reads it as "none there". VMs are asked with KubeVirt
+    as an optional group: not installed is no VMs, not a failed read."""
+    objects, unread = {}, []
+    for source in OBJECT_KINDS:
+        path, group = LISTS[source]
+        try:
+            objects[source] = KUBE.items(path, optional_group=group)
+        except Exception as error:   # any failure: named, never an empty list
+            unread.append({"source": source, "error": _failed(error, source)})
+            objects[source] = []
+    failed, not_read = route_counts()
+    return objects, unread + failed, not_read
+
+
+def exposure():
+    objects, unread, not_read = read_objects()
+    return build(objects, unread, tunnels=None, not_read=not_read, system_namespaces=STATE.SYSTEM_NAMESPACES,
+                 own=(FIREWALL.NS, NAMES.BRAND))
+
+
+ROUTES = {
+    ("GET", "/api/network/exposure"): ("viewer", lambda request: homestead_routes.cached("exposure", 20, exposure)),
+}

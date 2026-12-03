@@ -18,6 +18,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import homestead_exposure as EXP
+import homestead_firewall as FIREWALL
+import homestead_network_state as STATE
+import homestead_routes as ROUTES_MOD
 from fakes.kube import Kube
 
 
@@ -768,6 +771,139 @@ class RouteCountTest(unittest.TestCase):
 def _http(path, text):
     """An HTTP error whose reason and body carry text, as a proxy's could."""
     return urllib.error.HTTPError(path, 403, text, {}, io.BytesIO(text.encode()))
+
+
+class ReadTest(unittest.TestCase):
+    """exposure() on the shared fake: the lists first, each on its own, a failed
+    one named; then discovery and the route counts."""
+
+    def setUp(self):
+        for patch in (mock.patch.object(FIREWALL, "NS", "lab"),
+                      mock.patch.object(STATE, "SYSTEM_NAMESPACES", {"kube-system"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def answer(self, *objs, fail=(), react=(), absent=("kubevirt.io",)):
+        with Kube(*objs, absent_groups=absent) as kube:
+            for path, code in fail:
+                kube.fail(path, code)
+            for path, answer in react:
+                kube.react("GET", path, answer)
+            self.kube = kube
+            return EXP.exposure()
+
+    def routes(self, *extra, fail=()):
+        """exposure() with discovery and resource lists as a real API server gives them."""
+        with Kube(dep("db"), svc("db", selector={"app": "db"}), *extra, absent_groups=("kubevirt.io",)) as kube:
+            kube.react("GET", "/apis", lambda method, path, body: DISCOVERY_ANSWER)
+            for where, answer in RESOURCE_LISTS.items():
+                kube.react("GET", where, lambda method, path, body, answer=answer: answer)
+            for path, code in fail:
+                kube.fail(path, code)
+            self.kube = kube
+            return EXP.exposure()
+
+    def test_everything_read_gives_the_join(self):
+        a = self.answer(dep("web"), svc("web", type="LoadBalancer", selector={"app": "web"}, ports=((80, 8080, 31080),),
+                        lb=("192.0.2.10",)), dep("homestead"), dep("traefik", ns="kube-system"),
+                        ing("web", "web.example.com", "web"), pol("fw-web", {"matchLabels": {"app": "web"}}))
+        self.assertEqual(a["unread"], [])
+        web = row(a, "web")
+        self.assertEqual((web["group"], sorted(p["kind"] for p in web["paths"]), web["firewall"]["state"]),
+                         ("lan", ["ingress", "load_balancer"], "limited"))
+        self.assertEqual((row(a, "homestead")["self"], row(a, "traefik")["system"]), (True, True))
+
+    def test_ingresses_refused_are_named_and_never_read_as_none(self):
+        a = self.answer(dep("web"), svc("web", selector={"app": "web"}),
+                        fail=[("/apis/networking.k8s.io/v1/ingresses", 403)])
+        self.assertEqual(a["unread"], [{"source": "ingresses", "error": "Kubernetes answered HTTP 403 (HTTPError)."}])
+        self.assertEqual(row(a, "web")["group"], "unknown")
+        self.assertEqual(self.kube.writes, [])
+
+    def test_a_list_cut_short_is_unread(self):
+        cut = lambda method, path, body: {"kind": "ServiceList", "apiVersion": "v1", "items": [],
+                                          "metadata": {"continue": "x"}}
+        a = self.answer(dep("web"), react=[("/api/v1/services", cut)])
+        self.assertEqual([u["source"] for u in a["unread"]], ["services"])
+        self.assertEqual(row(a, "web")["group"], "unknown")
+
+    def test_a_timed_out_read_is_unread(self):
+        a = self.answer(dep("web"), fail=[("/apis/apps/v1/statefulsets", TimeoutError("timed out"))])
+        self.assertEqual(a["unread"], [{"source": "statefulsets", "error": "Kubernetes did not answer in time (TimeoutError)."}])
+
+    MARK = "secret-marker-7f3a"
+
+    def test_no_error_text_from_a_list_reaches_the_answer_or_the_log(self):
+        """A failed read is told as a fixed sentence, the error's type and an
+        HTTP status: never the error's own text, which a viewer could read."""
+        for source, (where, _) in EXP.LISTS.items():
+            for error in (_http(where, self.MARK), RuntimeError(self.MARK), TimeoutError(self.MARK)):
+                with self.subTest(where=where, error=type(error).__name__):
+                    log = io.StringIO()
+                    with contextlib.redirect_stdout(log):
+                        a = self.answer(dep("web"), fail=[(where, error)], absent=())
+                    self.assertIn(source, [u["source"] for u in a["unread"]])
+                    self.assertNotIn(self.MARK, json.dumps(a) + log.getvalue())
+        broken = self.answer(dep("web"), fail=[("/api/v1/services", RuntimeError(self.MARK))])
+        self.assertEqual(broken["unread"], [{"source": "services", "error": "The read failed (RuntimeError)."}])
+
+    def test_the_lists_are_read_before_discovery_and_the_route_counts(self):
+        self.routes()
+        read = [p for p, _ in self.kube.reads]
+        last_list = max(read.index(p) for p, _ in EXP.LISTS.values())
+        counts = [i for i, p in enumerate(read) if p in RESOURCE_LISTS or "?limit=1" in p]
+        self.assertEqual(len(counts), 12)
+        self.assertLess(last_list, min(counts))
+        self.assertEqual(read[last_list + 1:].count(EXP.DISCOVERY), 1)
+
+    def test_a_route_counted_makes_a_no_path_app_not_known(self):
+        route = {"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRouteTCP", "metadata": {"name": "db", "namespace": "lab"},
+                 "spec": {"routes": [{"match": "HostSNI(`*`)", "services": [{"name": "db", "port": 5432}]}]}}
+        a = self.routes(route)
+        self.assertEqual((a["not_read"], row(a, "db")["group"]), ([{"group": "traefik.io", "reason": "routes", "error": ""}], "unknown"))
+        b = self.routes()
+        self.assertEqual((b["not_read"], row(b, "db")["group"]), ([], "cluster"))
+
+    def test_a_refused_app_kind_marks_service_rows_app_not_known(self):
+        a = self.answer(svc("pg", type="LoadBalancer", selector={"app": "pg"}, lb=("192.0.2.14",)),
+                        fail=[("/apis/apps/v1/statefulsets", 403)])
+        self.assertEqual(row(a, "pg", "Service")["orphan"], "not_known")
+
+    def test_no_kubevirt_is_no_vms_not_a_failed_read(self):
+        a = self.answer(dep("web"), svc("web", selector={"app": "web"}))
+        self.assertEqual((a["unread"], a["not_read"], row(a, "web")["group"]), ([], [], "cluster"))
+
+    def test_deployments_refused_make_a_statefulset_with_no_path_not_known(self):
+        a = self.answer(dep("pg", kind="StatefulSet"), svc("pg", selector={"app": "pg"}),
+                        fail=[("/apis/apps/v1/deployments", 403)])
+        self.assertEqual([u["source"] for u in a["unread"]], ["deployments"])
+        self.assertEqual(row(a, "pg", "StatefulSet")["group"], "unknown")
+
+    def test_a_refused_discovery_read_is_named_and_makes_no_path_apps_not_known(self):
+        # KubeVirt installed, so the VM list does not ask discovery itself first.
+        a = self.answer(dep("db"), svc("db", selector={"app": "db"}), fail=[("/apis", 403)], absent=())
+        self.assertEqual([u["source"] for u in a["unread"]], ["discovery"])
+        self.assertEqual(row(a, "db")["group"], "unknown")
+
+    def test_vms_are_read_when_kubevirt_is_there(self):
+        a = self.answer(vm("guest"), absent=())
+        self.assertEqual([(r["kind"], r["name"]) for r in a["apps"]], [("VirtualMachine", "guest")])
+
+    def test_it_reads_the_seven_lists_no_secret_no_log_and_writes_nothing(self):
+        self.answer(dep("web"), svc("web", selector={"app": "web"}), vm("guest"), absent=())
+        read = [path for path, _ in self.kube.reads]
+        self.assertEqual(sorted(set(read)), sorted([EXP.DISCOVERY] + [path for path, _ in EXP.LISTS.values()]))
+        self.assertEqual([p for p in read if "/secrets" in p or p.endswith("/log") or "/pods" in p], [])
+        self.assertEqual(self.kube.writes, [])
+
+    def test_the_route_is_for_viewers_and_its_module_is_listed(self):
+        self.assertIn("homestead_exposure", ROUTES_MOD.MODULES)
+        self.assertEqual(EXP.ROUTES[("GET", "/api/network/exposure")][0], "viewer")
+
+    def test_the_route_answers_the_map(self):
+        with Kube(dep("web"), absent_groups=("kubevirt.io",)):
+            a = EXP.ROUTES[("GET", "/api/network/exposure")][1](None)
+        self.assertEqual([r["name"] for r in a["apps"]], ["web"])
 
 
 if __name__ == "__main__":
