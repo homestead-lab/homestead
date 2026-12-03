@@ -326,10 +326,35 @@
         status:{state, fails:silent ? 3 : 0, flags:battery ? ['DISCHRG', 'OB'] : ['CHRG', 'OL'], charge:battery ? 71 : 100,
           runtime:battery ? 720 : 2400, load:20, model:'Example UPS 1500', driver:'usbhid-ups', read_at:silent ? now - 45 : now - 4,
           battery_since:battery ? now - 180 : 0,
+          // The rule's view: with window.__demoUpsRule on, a countdown on battery.
+          rule:{phase:battery && window.__demoUpsRule?.on ? 'counting' : 'idle', reason:'', hold:'', left:battery ? 240 : null,
+            seconds:battery ? 60 : 0, countdown:!!(battery && window.__demoUpsRule?.on), blocker_count:0, on:!!window.__demoUpsRule?.on},
           error:state === 'unreachable' ? '192.0.2.10:3493 did not finish its answer within 5 seconds.'
             : state === 'no-status' ? 'The UPS reports no power state.' : ''}};
     },
     "/api/ups/test": () => ({ok:true, detail:'192.0.2.10:3493 answered. The UPS is on mains power, at 100% charge.'}),
+    // The shutdown rule: off; window.__demoUpsRule = {on:true, ...} turns it on.
+    "/api/ups/rule": (url, init) => {
+      const rule = window.__demoUpsRule || {on:false, after_minutes:5, runtime_below_minutes:0};
+      if (init?.method === 'POST') {
+        const body = JSON.parse(init.body || '{}');
+        window.__demoUpsRule = {on:!!body.on, after_minutes:body.after_minutes ?? rule.after_minutes,
+          runtime_below_minutes:body.runtime_below_minutes ?? rule.runtime_below_minutes};
+        return {ok:true, rule:window.__demoUpsRule};
+      }
+      return rule;
+    },
+    "/api/ups/cancel": () => ({ok:true}),
+    // Practise UPS shutdown: would start, or (window.__demoShutdownBlocked) would be blocked.
+    "/api/ups/practice": () => {
+      const reading = {state:'mains', runtime:2400, charge:100, flags:['CHRG', 'OL'], driver:'usbhid-ups'};
+      return window.__demoShutdownBlocked
+        ? {ok:true, trigger:'time', outcome:'blocked', words:'The shutdown would be blocked by 2 checks.',
+          reason:'On battery for 5 minutes', after:300, readings:31, plan:null, reading,
+          blockers:['Finish or recover job: Move app', 'Every host must be Ready with a verified identity and boot ID']}
+        : {ok:true, trigger:'time', outcome:'start', words:'The shutdown would start now.', reason:'On battery for 5 minutes',
+          after:300, readings:31, plan:{hosts:3, apps:14, volumes:6, vms:1}, blockers:[], reading};
+    },
     // Rebooting a host: one app has nowhere else to go, one volume keeps a
     // single copy elsewhere while the host is down.
     // Removing Longhorn's leftover engine records from the restart review:

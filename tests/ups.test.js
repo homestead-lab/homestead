@@ -181,3 +181,270 @@ test("the Cluster page has the slot and paints it; Connections loads the card; t
   assert.match(fs.readFileSync("web/index.html", "utf8"), /<script src="\/js\/ups\.js\?v=page" defer><\/script>/);
   assert.match(fs.readFileSync("scripts/audit_dialogs.mjs", "utf8"), /\["ups-configure", "settings", "settingsTab\('connections'\)", "upsConfigure\(\)"\]/);
 });
+
+// The shutdown rule (homestead_ups_rule.py) on the cards.
+const RULE_ON = { on: true, phase: "counting", hold: "", left: 240, seconds: 60, countdown: true, blocker_count: 0 };
+
+test("rule off: the battery notice says Homestead does not shut the cluster down by itself", () => {
+  const { ctx, callouts } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 995, battery_since: 900,
+    rule: { on: false, phase: "idle" } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The cluster runs on battery"]]);
+  assert.match(html, /Homestead does not shut the cluster down by itself/);
+});
+
+test("counting: a local clock time estimated in the browser, and a cancel for admins", () => {
+  const { ctx, callouts } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000, battery_since: 900, rule: RULE_ON } }, 1005);
+  assert.deepEqual(callouts, [["bad", "The cluster runs on battery"]]);
+  assert.match(html, /The cluster shutdown starts at about clock\(1240\) unless power returns\./);
+  assert.doesNotMatch(html, /does not shut the cluster down by itself/);
+});
+
+test("blocked: a count of checks only, never the review's words", () => {
+  const { ctx, callouts } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "held", hold: "blocked", blocker_count: 2, blockers: ["node-a secret"] } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The UPS shutdown cannot start"]]);
+  assert.match(html, /blocked by 2 checks\. Homestead checks again every 30 seconds and never forces the shutdown\./);
+  assert.doesNotMatch(html, /node-a secret/);
+});
+
+test("silence during a countdown: on hold, nothing starts without a reading", () => {
+  const { ctx, callouts } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "unreachable", fails: 3, read_at: 900, error: "x",
+    rule: { ...RULE_ON, phase: "held", hold: "silent", reason: "The UPS cannot be read" } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The UPS shutdown countdown is on hold"]]);
+  assert.match(html, /The UPS cannot be read\. Nothing starts without a fresh battery reading\./);
+});
+
+test("started, cancelled and a UPS with no runtime are said plainly", () => {
+  let { ctx, callouts } = load();
+  ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000, rule: { ...RULE_ON, phase: "started" } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The cluster is shutting down"]]);
+  ({ ctx, callouts } = load());
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "held", hold: "cancelled", countdown: false, no_runtime: true } } }, 1000);
+  assert.match(html, /cancelled for this power cut/);
+  assert.match(html, /It counts again after a fresh mains reading\./);
+  assert.doesNotMatch(html, /without a reading/, "a cancel holds through any silence (D3)");
+  assert.match(html, /The UPS reports no runtime/);
+});
+
+test("the rule row: nothing without a UPS, Turn on when off, Edit rule and Turn off when on", () => {
+  const { ctx, actions } = load();
+  assert.equal(ctx.upsRuleRowHtml({ configured: false }, { on: true }), "");
+  ctx.upsRuleRowHtml(SET, { on: false, after_minutes: 5, runtime_below_minutes: 15 });
+  assert.deepEqual(actions.map(a => a.label), ["Turn on", "Practise UPS shutdown"]);
+  actions.length = 0;
+  const html = ctx.upsRuleRowHtml(SET, { on: true, after_minutes: 5, runtime_below_minutes: 0 });
+  assert.deepEqual(actions.map(a => a.label), ["Edit rule", "Turn off", "Practise UPS shutdown"]);
+  assert.match(html, /After 5 minutes on battery, on low battery, or a forced shutdown \(FSD\)\./);
+  actions.length = 0;
+  assert.match(ctx.upsRuleRowHtml(SET, { unreadable: true }), /could not be read/);
+});
+
+test("a mark with no shutdown behind it: said plainly, with Shut down cluster for admins", () => {
+  const { ctx, callouts } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "held", hold: "unstarted", countdown: false } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The UPS rule could not shut the cluster down"]]);
+  assert.match(html, /The UPS rule could not shut the cluster down in this power cut\. Shut it down by hand\./);
+});
+
+test("a plan that changed before the start is not a blocker", () => {
+  const { ctx, callouts } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "held", hold: "changed", blocker_count: 0 } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The cluster runs on battery"]]);
+  assert.match(html, /The plan changed\. Homestead reviews it again in 30 seconds\./);
+  assert.doesNotMatch(html, /blocked by/);
+});
+
+test("the rule row when its settings could not be read now, and Practise for admins either way", () => {
+  const { ctx, actions } = load();
+  const html = ctx.upsRuleRowHtml(SET, { failed: true });
+  assert.match(html, /could not be read now/);
+  assert.doesNotMatch(html, /Saving the rule repairs them/);
+  actions.length = 0;
+  ctx.upsRuleRowHtml(SET, { on: false, after_minutes: 5, runtime_below_minutes: 0 });
+  assert.deepEqual(actions.map(a => [a.label, a.need]), [["Turn on", "admin"], ["Practise UPS shutdown", "admin"]]);
+  actions.length = 0;
+  ctx.upsRuleRowHtml(SET, { on: true, after_minutes: 5, runtime_below_minutes: 0 });
+  assert.deepEqual(actions.map(a => a.label), ["Edit rule", "Turn off", "Practise UPS shutdown"]);
+});
+
+function dialog(status, rule = { on: false, after_minutes: 5, runtime_below_minutes: 0 }, plan = { ready: true, blockers: [], nodes: [{}, {}], pods: 4, volumes: 2 }) {
+  const t = load(), shown = [];
+  Object.assign(t.ctx, { modal: (title, html) => shown.push([title, html]), toast: () => {},
+    api: async () => plan });
+  t.ctx.STATE.data.ups = { ...SET, status };
+  t.ctx.STATE.data.upsRule = rule;
+  return t.ctx.upsRuleOpen().then(() => shown[0]);
+}
+
+test("turning it on shows the runtime the UPS reports now, the driver, and how long a shutdown takes", async () => {
+  const [title, html] = await dialog({ state: "mains", runtime: 720, read_at: 1, driver: "usbhid-ups" });
+  assert.equal(title, "Turn on UPS shutdown");
+  assert.match(html, /Runtime now: About 12 min/);
+  assert.match(html, /UPS driver: usbhid-ups/);
+  assert.match(html, /id="ups_runtime"[^>]*value="0"/, "the runtime limit is off by default");
+  assert.match(html, /A shutdown can take up to 30 minutes/);
+  assert.match(html, /last resort/);
+  assert.doesNotMatch(html, /the countdown starts at the turn-on/, "on mains there is no countdown to start");
+});
+
+test("turning it on while the UPS is on battery says the countdown starts then", async () => {
+  const [, html] = await dialog({ state: "battery", runtime: 720, read_at: 1 });
+  assert.match(html, /The UPS is on battery now, so the countdown starts at the turn-on, unless this power cut's shutdown was cancelled or started\./, "D4, marks survive the rule being off");
+});
+
+test("editing the rule does not say the countdown starts now", async () => {
+  const [title, html] = await dialog({ state: "mains", runtime: 720, read_at: 1 }, { on: true, after_minutes: 5, runtime_below_minutes: 0 });
+  assert.equal(title, "Edit UPS shutdown");
+  const [, onBattery] = await dialog({ state: "battery", runtime: 720, read_at: 1 }, { on: true, after_minutes: 5, runtime_below_minutes: 0 });
+  assert.doesNotMatch(html + onBattery, /the countdown starts at the turn-on/);
+});
+
+test("a UPS that reports no runtime: the dialog says the runtime limit cannot work and offers none", async () => {
+  const [, html] = await dialog({ state: "mains", runtime: null, read_at: 1, driver: "usbhid-ups" });
+  assert.doesNotMatch(html, /id="ups_runtime"/);
+  assert.match(html, /The UPS reports no runtime, so a runtime limit cannot work\./);
+});
+
+test("NUT's test driver is warned about plainly before the rule is turned on", async () => {
+  const [, html] = await dialog({ state: "mains", runtime: 720, read_at: 1, driver: "dummy-ups" });
+  assert.match(html, /UPS driver: dummy-ups, a test driver, not a real UPS/);
+});
+
+// Practise UPS shutdown (homestead_ups_practice.py).
+function practise(rule, answer) {
+  const t = load(), shown = [], posted = [];
+  Object.assign(t.ctx, { modal: (title, html) => shown.push([title, html]), toast: () => {}, $: () => ({ value: "low-battery" }),
+    api: async (path, init) => { posted.push([path, JSON.parse(init.body)]); return answer; } });
+  t.ctx.STATE.data.ups = { ...SET, status: { state: "mains" } };
+  t.ctx.STATE.data.upsRule = rule;
+  return { ...t, shown, posted };
+}
+
+test("the practice dialog offers the triggers that are set, and says nothing powers off", () => {
+  let t = practise({ on: false, after_minutes: 5, runtime_below_minutes: 0 });
+  t.ctx.upsPractiseOpen();
+  let [title, html] = t.shown[0];
+  assert.equal(title, "Practise UPS shutdown");
+  assert.match(html, /Nothing powers off/);
+  assert.match(html, /<option value="time">On battery for 5 minutes<\/option>/);
+  assert.doesNotMatch(html, /value="runtime"/);
+  assert.match(html, /<option value="low-battery">/);
+  assert.match(html, /<option value="fsd">/);
+  assert.match(html, /Practice: /, "it says phones get the alert, marked as practice");
+  assert.match(html, /Admins get the alert/, "admins only (D1)");
+  assert.match(html, /Quiet hours hold its push\./, "not critical (D1)");
+  t = practise({ on: true, after_minutes: 5, runtime_below_minutes: 15 });
+  t.ctx.upsPractiseOpen();
+  assert.match(t.shown[0][1], /<option value="runtime">Runtime below 15 minutes<\/option>/);
+});
+
+test("a practice run that would start shows the plan and what the rule sees now", async () => {
+  const t = practise({ on: false, after_minutes: 5, runtime_below_minutes: 0 },
+    { ok: true, outcome: "start", words: "The shutdown would start now.", reason: "The UPS reports low battery", after: 20,
+      plan: { hosts: 3, apps: 12, volumes: 4, vms: 1 }, blockers: [],
+      reading: { state: "mains", runtime: 720, charge: 100, flags: ["OL"], driver: "dummy-ups" } });
+  await t.ctx.upsPractiseRun();
+  assert.deepEqual(t.posted, [["/api/ups/practice", { trigger: "low-battery" }]]);
+  const [, html] = t.shown.at(-1);
+  assert.deepEqual(t.callouts.at(-1), ["ok", "The shutdown would start now"]);
+  assert.match(html, /The UPS reports low battery/);
+  assert.match(html, /Hosts: 3/);
+  assert.match(html, /Runtime now: About 12 min/);
+  assert.match(html, /UPS driver: dummy-ups, a test driver, not a real UPS/);
+  assert.match(html, /Nothing was shut down/);
+});
+
+test("a practice run that would be blocked lists the checks, for the admin who ran it", async () => {
+  const t = practise({ on: false, after_minutes: 5, runtime_below_minutes: 0 },
+    { ok: true, outcome: "blocked", words: "The shutdown would be blocked by 2 checks.", reason: "", after: 0,
+      plan: null, blockers: ["Finish or recover job: Move app", "Host node-a is not ready"],
+      reading: { error: "The UPS could not be read. The connection failed (OSError)." } });
+  await t.ctx.upsPractiseRun();
+  const [, html] = t.shown.at(-1);
+  assert.deepEqual(t.callouts.at(-1), ["bad", "The shutdown would be blocked by 2 checks"]);
+  assert.match(html, /<li>Finish or recover job: Move app<\/li>/);
+  assert.match(html, /The UPS could not be read\. The connection failed \(OSError\)\./);
+});
+
+// The second review: what a person consents to, always visible.
+const BLOCKED = { ready: false, blockers: ["Finish or recover job: Move app"], nodes: [{}], pods: 1, volumes: 1 };
+for (const [name, plan] of [["ready", undefined], ["blocked", BLOCKED]]) {
+  test(`turning it on (${name}): the outage, a shutdown cut short, and the UPS's status words, always shown`, async () => {
+    const [, html] = await dialog({ state: "mains", runtime: 720, read_at: 1, driver: "usbhid-ups", flags: ["CHRG", "OL"] },
+      undefined, plan);
+    assert.match(html, /the whole cluster goes offline/i);
+    assert.match(html, /hosts stay off until/);
+    assert.match(html, /An empty battery during a shutdown leaves the hosts cordoned/);
+    assert.match(html, /Status words: CHRG OL/);
+    assert.doesNotMatch(html, /<details/, "nothing a person consents to is folded away");
+  });
+}
+
+test("the Settings row says, always, what the rule cannot do", () => {
+  const { ctx } = load();
+  for (const rule of [{ on: false, after_minutes: 5, runtime_below_minutes: 0 }, { on: true, after_minutes: 5, runtime_below_minutes: 0 }]) {
+    const html = ctx.upsRuleRowHtml(SET, rule);
+    assert.match(html, /Power coming back does not stop a started shutdown\./);
+    assert.match(html, /only while Homestead runs and reaches the cluster and the NUT server/);
+    assert.match(html, /A UPS self-test counts as on battery\./);
+  }
+  assert.match(ctx.upsRuleRowHtml(SET, { on: true, after_minutes: 5, runtime_below_minutes: 0 }), /or a forced shutdown \(FSD\)/);
+});
+
+test("editing with no runtime reported now keeps the saved runtime limit and says why", async () => {
+  const t = load(), shown = [], posted = [];
+  Object.assign(t.ctx, { modal: (title, html) => shown.push(html), toast: () => {}, closeModal: () => {}, setTimeout: () => {},
+    $: sel => sel === "#ups_after" ? { value: "6" } : null,
+    api: async (path, init) => { if (init) posted.push(JSON.parse(init.body)); return { ready: true, blockers: [], nodes: [] }; } });
+  t.ctx.STATE.data.ups = { ...SET, status: { state: "battery", runtime: null } };
+  t.ctx.STATE.data.upsRule = { on: true, after_minutes: 5, runtime_below_minutes: 15 };
+  await t.ctx.upsRuleOpen();
+  assert.match(shown[0], /Below minutes of runtime: 15/);
+  assert.match(shown[0], /The UPS reports no runtime now, so the limit stays as saved\./);
+  await t.ctx.upsRuleSave();
+  assert.deepEqual(posted.at(-1), { on: true, after_minutes: 6, ack: false });
+});
+
+test("the card: a shutdown cancelled by an admin, a record that cannot be read, a held runtime limit, LB on mains", () => {
+  let { ctx, callouts } = load();
+  let html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "held", hold: "cancelled", countdown: false, reason: "An admin cancelled the cluster shutdown of this power cut" } } }, 1000);
+  assert.match(html, /An admin cancelled the cluster shutdown of this power cut\./);
+  ({ ctx, callouts } = load());
+  html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "held", hold: "journal", countdown: false } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The UPS shutdown's state cannot be read"]]);
+  ({ ctx } = load());
+  html = ctx.upsClusterCardHtml({ ...SET, status: { state: "mains", read_at: 1000, flags: ["LB", "OL"],
+    rule: { on: true, phase: "idle", runtime_held: true, lb_on_mains: true } } }, 1000);
+  assert.match(html, /The UPS runtime limit is above what the UPS reports on mains\./);
+  assert.match(html, /The UPS reports low battery while on mains/);
+  assert.match(html, /Status words: LB OL/);
+});
+
+test("Cancel UPS shutdown says when the power cut ends, and its other button keeps the countdown", async () => {
+  const t = load(); let asked, options;
+  Object.assign(t.ctx, { ask: async (text, opts) => { asked = text; options = opts; return false; } });
+  await t.ctx.upsCancel();
+  assert.match(asked, /The power cut ends with a fresh mains reading\./);
+  assert.doesNotMatch(asked, /without a reading/, "a cancel holds through any silence (D3)");
+  assert.equal(options.ok, "Cancel UPS shutdown");
+  assert.equal(options.cancel, "Keep countdown", "not a second Cancel next to Cancel UPS shutdown (N4)");
+});
+
+test("the practice result says low battery on mains when it saw it", async () => {
+  const t = practise({ on: false, after_minutes: 5, runtime_below_minutes: 0 },
+    { ok: true, outcome: "start", words: "The shutdown would start now.", reason: "On battery for 5 minutes", after: 300,
+      plan: { hosts: 1, apps: 1, volumes: 1, vms: 0 }, blockers: [], lb_on_mains: true,
+      lb_words: "The UPS reports low battery while on mains. With the rule on, any power cut longer than about 20 seconds starts the cluster shutdown.",
+      reading: { state: "mains", runtime: 720, charge: 100, flags: ["LB", "OL"], driver: "usbhid-ups" } });
+  await t.ctx.upsPractiseRun();
+  assert.match(t.shown.at(-1)[1], /The UPS reports low battery while on mains/);
+});

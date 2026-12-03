@@ -24,11 +24,78 @@ const upsRuntime = seconds => seconds < 60 ? "Under 1 min" : `About ${Math.round
 const upsDriver = s => !s?.driver ? ""
   : ` · driver ${esc(s.driver)}${s.driver === "dummy-ups" ? ", a test driver, not a real UPS" : ""}`;
 
+/* The shutdown rule's part of the card (homestead_ups_rule.py), from the
+   leader's view of it in status.rule; "" when the rule is off. The local clock
+   time is an estimate made here: the server keeps seconds left, not a time. */
+const UPS_SHOW_PROGRESS = () => UI.button("Show progress", "clusterShutdown()", { attrs: 'data-need="admin"' });
+function upsRuleNotice(s, now) {
+  const r = s.rule || {};
+  if (!r.on) return "";
+  const cancel = UI.button("Cancel UPS shutdown", "upsCancel()", { kind: "danger", attrs: 'data-need="admin"' });
+  if (r.hold === "unstarted") {
+    // A start was marked, but no shutdown runs for it: never retried, so a person acts.
+    return UI.callout("bad", "The UPS rule could not shut the cluster down",
+      "The UPS rule could not shut the cluster down in this power cut. Shut it down by hand.",
+      { actions: UI.button("Shut down cluster", "clusterShutdown()", { kind: "danger", attrs: 'data-need="admin"' }) });
+  }
+  if (r.phase === "started" || r.hold === "started") {
+    return UI.callout("bad", "The cluster is shutting down", "Started by the UPS rule.", { actions: UPS_SHOW_PROGRESS() });
+  }
+  if (r.hold === "journal" && !r.countdown) {
+    // The mark's shutdown cannot be looked at: held as it is, never started again.
+    return UI.callout("bad", "The UPS shutdown's state cannot be read",
+      "The cluster shutdown's record could not be read. Homestead looks again every 30 seconds and starts no other shutdown.",
+      { actions: UPS_SHOW_PROGRESS() });
+  }
+  if (r.hold === "running") {
+    return UI.callout("bad", "The cluster runs on battery", "A cluster shutdown is already running.", { actions: UPS_SHOW_PROGRESS() });
+  }
+  if (r.hold === "cancelled") {
+    return UI.callout("bad", "The cluster runs on battery",
+      `${esc(String(r.reason || "The UPS shutdown is cancelled for this power cut").replace(/\.$/, ""))}. It counts again after a fresh mains reading.`);
+  }
+  if (r.hold === "blocked") {
+    // A count only: viewers read this status. Check shutdown (admins) shows what blocks it.
+    const n = Math.max(1, +r.blocker_count || 0);
+    return UI.callout("bad", "The UPS shutdown cannot start",
+      `The cluster shutdown is blocked by ${n === 1 ? "1 check" : `${esc(n)} checks`}. Homestead checks again every 30 seconds and never forces the shutdown.`,
+      { actions: UI.button("Check shutdown", "clusterShutdown()", { attrs: 'data-need="admin"' }) + cancel });
+  }
+  if (r.hold === "changed") {
+    return UI.callout("bad", "The cluster runs on battery", "The plan changed. Homestead reviews it again in 30 seconds.",
+      { actions: cancel });
+  }
+  if (r.countdown && (r.phase === "held" || s.stale)) {
+    const why = s.stale ? "The last UPS reading is late" : String(r.reason || "The UPS cannot be read").replace(/\.$/, "");
+    return UI.callout("bad", "The UPS shutdown countdown is on hold",
+      `${esc(why)}. Nothing starts without a fresh battery reading.`, { actions: cancel });
+  }
+  if (s.state === "battery" && r.phase === "counting" && typeof r.left === "number") {
+    const at = (s.read_at || now) + r.left;
+    return UI.callout("bad", "The cluster runs on battery",
+      `The cluster shutdown starts at about ${esc(fmtClock(at))} unless power returns.`, { actions: cancel });
+  }
+  return "";
+}
+
+/* The rule's warnings that hold while on mains too (homestead_ups_rule.facts
+   raises them as alerts): a runtime limit the UPS no longer meets, and low
+   battery reported on mains. Fixed words, the same as the alerts'. */
+function upsRuleWarnings(r) {
+  if (!r?.on) return "";
+  return (r.runtime_held ? '<p class="dim small">The UPS runtime limit is above what the UPS reports on mains. The runtime trigger is off until the limit is saved again.</p>' : "") +
+    (r.lb_on_mains ? '<p class="dim small">The UPS reports low battery while on mains. With the UPS shutdown rule on, any power cut longer than about 20 seconds starts the cluster shutdown.</p>' : "");
+}
+
 function upsNotice(s, now) {
+  const rule = upsRuleNotice(s, now);
+  if (rule) return rule;
   if (s.state === "battery") {
     const late = s.stale ? ` The last reading is ${Math.round(now - (s.read_at || 0))} seconds old.` : "";
+    // With the rule on and nothing above to say, the rule is waiting for its next reading.
+    const by = s.rule?.on ? "The UPS rule waits for the next reading." : "Homestead does not shut the cluster down by itself.";
     return UI.callout("bad", "The cluster runs on battery",
-      `On battery since ${esc(fmtClock(s.battery_since))}. Homestead does not shut the cluster down by itself.${late}`,
+      `On battery since ${esc(fmtClock(s.battery_since))}. ${by}${late}`,
       { actions: UI.button("Shut down cluster", "clusterShutdown()", { kind: "danger", attrs: 'data-need="admin"' }) });
   }
   if (s.stale) {
@@ -61,12 +128,16 @@ function upsClusterCardHtml(report, now = Date.now() / 1000) {
     ["Load", upsValue(s.load, v => `${Math.round(v)}%`), "pulse"],
     s.state === "battery" && s.battery_since ? ["On battery since", esc(fmtClock(s.battery_since)), "clock"] : null,
     last,
+    s.flags?.length ? ["Status words", esc(s.flags.join(" ")), "chip"] : null,
     s.model ? ["Model", esc(s.model), "chip"] : null]) : last ? UI.facts([last]) : "";
   const shared = s.shared_age ? `<p class="dim small">Shared by the leading copy ${esc(fmtAgo(s.shared_age))}.</p>` : "";
   const waiting = !powered && !s.stale && !["unreachable", "no-status", "unread"].includes(s.state)
     ? '<p class="dim small">Waiting for the first reading.</p>' : "";
+  // The rule's runtime limit needs a runtime; a UPS without one would turn it off unsaid.
+  const noRuntime = s.rule?.on && s.rule.no_runtime
+    ? '<p class="dim small">The UPS reports no runtime, so the runtime limit of the UPS rule cannot start the shutdown.</p>' : "";
   return `<section class="card flat cluster-wide">${UI.moduleHeader("UPS power", report.host ? `${esc(report.ups)} on ${esc(report.host)}${upsDriver(s)}` : "", UI.chip(label, tone))}
-    ${upsNotice(s, now)}${shared}${waiting}${facts}</section>`;
+    ${upsNotice(s, now)}${shared}${waiting}${noRuntime}${upsRuleWarnings(s.rule)}${facts}</section>`;
 }
 window.upsClusterCardHtml = upsClusterCardHtml;
 
@@ -102,12 +173,146 @@ window.upsSettingsCardHtml = upsSettingsCardHtml;
 async function upsSettingsPaint() {
   const host = $("#upsCard");
   if (!host) return;
-  let report;
+  let report, rule;
   try { report = await api("/api/ups"); } catch (e) { host.innerHTML = UI.callout("bad", "The UPS settings could not be read", esc(e.message)); return; }
+  // A read that failed now is not settings that cannot be read: the row says which.
+  try { rule = await api("/api/ups/rule"); } catch (e) { rule = { failed: true }; }
   STATE.data.ups = report;
-  host.innerHTML = upsSettingsCardHtml(report);
+  STATE.data.upsRule = rule;
+  host.innerHTML = upsSettingsCardHtml(report) + upsRuleRowHtml(report, rule);
 }
+
+/* The shutdown rule's row under the UPS: "" until a UPS is set up. */
+const upsRuleWords = r => r.runtime_below_minutes
+  ? `After ${r.after_minutes} minutes on battery, below ${r.runtime_below_minutes} minutes of runtime, on low battery, or a forced shutdown (FSD).`
+  : `After ${r.after_minutes} minutes on battery, on low battery, or a forced shutdown (FSD).`;
+/* What a person consents to that the turn-on dialog has no room for: always
+   shown on the row, whether the rule is on or off. */
+const UPS_RULE_LIMITS = " Power coming back does not stop a started shutdown. It works only while Homestead runs and reaches the cluster and the NUT server. A UPS self-test counts as on battery.";
+function upsRuleRowHtml(report, rule) {
+  if (!report?.configured) return "";
+  const r = rule || {}, name = "Cluster shutdown on battery";
+  // A practice run works whether the rule is on or off: it never shuts anything down.
+  const practise = { label: "Practise UPS shutdown", run: "upsPractiseOpen()", need: "admin" };
+  if (r.failed) {
+    return serviceRow(name, UI.chip("not read", "warn"), "The rule's settings could not be read now. Refresh the page to try again.", "");
+  }
+  if (r.unreadable) {
+    return serviceRow(name, UI.chip("settings unreadable", "warn"), "The rule's settings could not be read, so it does not run. Saving the rule repairs them.",
+      actionBar([{ label: "Edit rule", run: "upsRuleOpen()", need: "admin" }]));
+  }
+  if (!r.on) {
+    return serviceRow(name, UI.chip("off", "neutral"), "Optional. Runs the cluster shutdown by itself in a power cut." + UPS_RULE_LIMITS,
+      actionBar([{ label: "Turn on", run: "upsRuleOpen()", need: "admin", pri: true }, practise]));
+  }
+  const runtime = r.runtime_below_minutes && report.status?.rule?.no_runtime ? " The UPS reports no runtime, so the runtime limit cannot apply." : "";
+  return serviceRow(name, UI.chip("on", "ok"), esc(upsRuleWords(r)) + runtime + UPS_RULE_LIMITS + upsRuleWarnings(report.status?.rule),
+    actionBar([{ label: "Edit rule", run: "upsRuleOpen()", need: "admin" }, { label: "Turn off", run: "upsRuleOff()", need: "admin" }, practise]));
+}
+window.upsRuleRowHtml = upsRuleRowHtml;
+
+/* What the rule would see of the UPS now: its runtime on mains (a runtime
+   limit must stay below it, homestead_ups_rule._check_runtime_limit), or
+   null when it reports none; its status words; and its NUT driver. */
+const upsRuntimeNow = s => typeof s?.runtime === "number" && isFinite(s.runtime) && s.runtime > 0 ? s.runtime : null;
+const upsDriverFact = s => s?.driver
+  ? ["UPS driver", `${esc(s.driver)}${s.driver === "dummy-ups" ? ", a test driver, not a real UPS" : ""}`] : null;
+const upsFlagsFact = s => ["Status words", s?.flags?.length ? esc(s.flags.join(" ")) : "none"];
+/* Turn on or edit: what the shutdown does, the plan it would run now (as the
+   Shut down cluster review reads it), what the UPS reports now and the limits.
+   Each paragraph's first sentence is what a person consents to; the rest
+   (shown on a tap) is the detail. Turning on asks for the tick. */
+window.upsRuleOpen = async () => {
+  const r = STATE.data.upsRule || {}, on = !!r.on && !r.unreadable;
+  const s = STATE.data.ups?.status || {}, runtime = upsRuntimeNow(s);
+  // No runtime reported now: a saved limit stays as saved, never turned off unsaid.
+  const kept = runtime === null && r.runtime_below_minutes > 0 ? r.runtime_below_minutes : null;
+  let plan;
+  try { plan = await api("/api/cluster/shutdown/plan"); } catch (e) { toast(e.message, "bad"); return; }
+  const blockers = plan.blockers || [], n = blockers.length;
+  modal(on ? "Edit UPS shutdown" : "Turn on UPS shutdown",
+    UI.lead("In a power cut the whole cluster goes offline: apps stop and the hosts stay off until turned on.") +
+    (plan.ready
+      ? UI.callout("warn", "Power coming back does not stop a started shutdown", "It runs to its end.")
+      : UI.callout("bad", n === 1 ? "One thing blocks the shutdown now" : `${n} things block the shutdown now`,
+        `<ul class="ui-list">${blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)) +
+    UI.facts([["Hosts", esc((plan.nodes || []).length)], ["Apps", esc(plan.pods ?? 0)], ["Volumes", esc(plan.volumes ?? 0)],
+      upsFlagsFact(s), ["Runtime now", runtime === null ? "not reported" : esc(upsRuntime(runtime))], upsDriverFact(s),
+      kept === null ? null : ["Below minutes of runtime", esc(kept)]]) +
+    UI.fields(
+      UI.field("Minutes on battery", `<input id="ups_after" type="number" min="1" max="120" value="${esc(r.after_minutes ?? 5)}">`),
+      runtime === null ? "" : UI.field("Below minutes of runtime", `<input id="ups_runtime" type="number" min="0" max="120" value="${esc(r.runtime_below_minutes ?? 0)}">`,
+        { tipHtml: ` ${tip("0 turns this limit off. Set it below the runtime the UPS reports now.")}` })) +
+    (runtime === null ? `<p class="dim small">${kept === null ? "The UPS reports no runtime, so a runtime limit cannot work."
+      : "The UPS reports no runtime now, so the limit stays as saved."}</p>` : "") +
+    '<p class="dim small">A shutdown can take up to 30 minutes, all on battery. Set the time so the battery lasts through it. Low battery on two readings, or a forced shutdown (FSD), starts it at once as a last resort.</p>' +
+    // What a shutdown cut short leaves (docs/wiki/Cluster-shutdown.md, Starting again).
+    '<p class="dim small">An empty battery during a shutdown leaves the hosts cordoned until someone recovers them. Once power returns, uncordon a host from a control-plane console so Homestead can start, then open Shut down cluster and recover scheduling.</p>' +
+    // A turn-on mid-cut counts from zero (homestead_ups_rule.save_rule): said when it applies.
+    (on ? "" : (s.state === "battery" ? '<p class="dim small">The UPS is on battery now, so the countdown starts at the turn-on, unless this power cut\'s shutdown was cancelled or started.</p>' : "") +
+      UI.ack("ups_ack", "The cluster shuts down by itself")) +
+    UI.actions(UI.cancel() + UI.button(on ? "Save rule" : "Turn on UPS shutdown", "upsRuleSave()", { kind: "pri" })));
+};
+window.upsRuleSave = async () => {
+  const r = STATE.data.upsRule || {}, on = !!r.on && !r.unreadable;
+  if (!on && !$("#ups_ack")?.checked) { toast("Tick the box to turn on the rule", "bad"); return; }
+  // A limit not shown (no runtime reported now) is left out, so the saved one stays.
+  const field = $("#ups_runtime");
+  const body = { on: true, after_minutes: +($("#ups_after")?.value || 5),
+    ...(field ? { runtime_below_minutes: +(field.value || 0) } : {}), ack: !on };
+  try {
+    await api("/api/ups/rule", upsInit(body));
+    toast(on ? "UPS rule saved" : "UPS shutdown turned on", "ok"); closeModal(); upsRepaint();
+  } catch (e) { toast(e.message, "bad"); }
+};
+window.upsRuleOff = async () => {
+  try { await api("/api/ups/rule", upsInit({ on: false })); toast("UPS shutdown turned off", "ok"); upsRepaint(); }
+  catch (e) { toast(e.message, "bad"); }
+};
+window.upsCancel = async () => {
+  if (!(await ask("The cluster does not shut down by itself for the rest of this power cut, low battery included. The power cut ends with a fresh mains reading.",
+    { title: "Cancel UPS shutdown", ok: "Cancel UPS shutdown", cancel: "Keep countdown", danger: true }))) return;
+  try { await api("/api/ups/cancel", upsInit({})); toast("UPS shutdown cancelled for this power cut", "ok"); upsRepaint(); }
+  catch (e) { toast(e.message, "bad"); }
+};
 window.upsSettingsPaint = upsSettingsPaint;
+
+/* Practise UPS shutdown (homestead_ups_practice.py): the rule's own code
+   against a made-up power cut, stopping where the shutdown would start. The
+   triggers offered are the ones set; the result is for the admin who ran it. */
+const upsPractiseOptions = r => [["time", `On battery for ${r.after_minutes ?? 5} minutes`],
+  r.runtime_below_minutes ? ["runtime", `Runtime below ${r.runtime_below_minutes} minutes`] : null,
+  ["low-battery", "Low battery"], ["fsd", "Forced shutdown (FSD)"]].filter(Boolean);
+window.upsPractiseOpen = () => {
+  const options = upsPractiseOptions(STATE.data.upsRule || {})
+    .map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join("");
+  modal("Practise UPS shutdown",
+    UI.lead("Runs the UPS rule against a made-up power cut and stops where the shutdown would start. Nothing powers off.") +
+    UI.fields(UI.field("What to practise", `<select id="ups_practise">${options}</select>`)) +
+    '<p class="dim small">Admins get the alert a power cut raises, in the bell and as a push, starting "Practice: ". Quiet hours hold its push. It ends with the run. The alert webhook does not get it.</p>' +
+    UI.actions(UI.cancel() + UI.button("Practise UPS shutdown", "upsPractiseRun()", { kind: "pri" })));
+};
+const upsAfter = s => s < 60 ? `${Math.round(s)} seconds` : `${Math.round(s / 60)} minutes`;
+window.upsPractiseRun = async () => {
+  const what = $("#ups_practise")?.value || "time";
+  let got;
+  try { got = await api("/api/ups/practice", upsInit({ trigger: what })); } catch (e) { toast(e.message, "bad"); return; }
+  const blockers = got.blockers || [], seen = got.reading || {}, runtime = upsRuntimeNow(seen);
+  const heading = String(got.words || "").replace(/\.$/, "");
+  const notice = got.outcome === "start"
+    ? UI.callout("ok", heading, `${esc(got.reason)}, ${esc(upsAfter(got.after || 0))} into the made-up power cut.`)
+    : got.outcome === "blocked"
+      ? UI.callout("bad", heading, `<ul class="ui-list">${blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
+      : UI.callout("warn", "The shutdown would not start", esc(got.words));
+  const plan = got.plan ? UI.facts([["Hosts", esc(got.plan.hosts)], ["Apps", esc(got.plan.apps)], ["Volumes", esc(got.plan.volumes)]]) : "";
+  const now = seen.error ? `<p class="dim small">${esc(seen.error)}</p>`
+    : UI.facts([["UPS now", esc(seen.state || "no power state")], ["Runtime now", runtime === null ? "not reported" : esc(upsRuntime(runtime))],
+      ["Charge", typeof seen.charge === "number" ? `${esc(Math.round(seen.charge))}%` : "not reported"], upsDriverFact(seen),
+      ["Status words", esc((seen.flags || []).join(" ") || "none")]]);
+  const lb = got.lb_on_mains ? `<p class="dim small">${esc(got.lb_words)}</p>` : "";
+  modal("Practise UPS shutdown", UI.lead("The practice run is over. Nothing was shut down.") + notice + plan + now + lb +
+    UI.actions(UI.cancel("Close")));
+};
 
 /* Its fields, in a dialog. Works before anything was read (the dialog audit). */
 window.upsConfigure = () => {
