@@ -3422,6 +3422,8 @@ html[data-motion="off"] .iconbtn.setupbtn.pulse svg{animation:none}
 .wltable .wl-row-meta{margin:3px 0 0 37px;overflow-wrap:anywhere;white-space:normal}
 .wltable .wl-name{max-width:none;min-width:160px;width:27%}
 .wltable .wl-state-tags{gap:4px;flex-wrap:wrap}
+/* The Starts after hint's button looks like the chip it holds (views-workloads-list.js startHintChip). */
+.start-hint{background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;border-radius:999px;display:inline-flex}
 .wltable .wl-actions .actionbar{justify-content:flex-end;flex-wrap:nowrap}
 .wltable .wl-actions .actionbar>.btn{gap:5px;min-width:30px;padding:4px 8px;white-space:nowrap}
 /* A narrow list keeps a row's main button as its icon, so the table fits; the

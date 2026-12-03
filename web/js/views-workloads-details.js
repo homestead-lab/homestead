@@ -155,6 +155,8 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["app-status"] = key => {
       a && !["off", "down", "slow"].includes(a.state) && ["Monitoring", esc(`${ANSWER_WORDS[a.state] || a.state} · ${answerDetail(a)}`), "pulse"],
       a && a.state !== "off" && ["Last 30 days", esc(answerShare(a.uptime_30d)), "check"],
       !off && w.uptime && ["Running for", esc(fmtUp(w.uptime)), "clock"],
+      // The Starts after hint: the reason behind the row's start order chip.
+      startsHintLine(w) && ["Start order", esc(startsHintLine(w)), "clock"],
     ],
     link: problem && !off ? { label: "Open logs", onclick: `wlLogs(${JSON.stringify(w.ns)},${JSON.stringify(w.pods?.[0]?.name || "")},${JSON.stringify(w.name)})` }
       : { label: "Open details", onclick: `openDetails('app',${JSON.stringify(key)})` },
