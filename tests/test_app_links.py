@@ -2,6 +2,9 @@
 
 The values the links come from (env values and ConfigMap values) stay on the
 server: only names leave homestead_app_links, and no Secret is read."""
+import contextlib
+import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -10,9 +13,15 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import homestead_app_links as LINKS
+import homestead_kube as K
+import homestead_routes as ROUTER
 import homestead_start_order as START
 import homestead_workloads as WORKLOADS
-from fakes.kube import no_cluster
+from fakes.kube import Kube, no_cluster
+
+# A value planted where a person keeps settings. Not shaped like any token;
+# matched in any case, since host names are lower-cased on the way.
+PLANT = "PLANTED-7f3a"
 
 
 def setUpModule():
@@ -232,6 +241,218 @@ class LinkTests(SystemNamespaces):
         user = wl("lab", "web", env=[env("DB_HOST", "db")])
         got = LINKS.links(START.targets([wl("lab", "db")], [user]), [svc("lab", "db", "db", 5432)], {})
         self.assertEqual("StatefulSet", got[("lab", "web")][0]["user_kind"], "drawn, but Starts after cannot gate it")
+
+
+def listed(obj, kind, api="apps/v1"):
+    return {**obj, "apiVersion": api, "kind": kind}
+
+
+def cm(ns, name, data):
+    return {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name, "namespace": ns}, "data": data}
+
+
+def leaks(text):
+    return PLANT.lower() in str(text).lower()
+
+
+class ReadingTests(SystemNamespaces):
+    def kube(self, *objects):
+        return self.enterContext(Kube(*objects))
+
+    def test_only_named_configmaps_are_read_one_by_one(self):
+        app = wl("lab", "web", env_from=[{"configMapRef": {"name": "web-env"}}])
+        kube = self.kube(listed(app, "Deployment"), listed(wl("lab", "db"), "Deployment"),
+                         listed(svc("lab", "db", "db", 5432), "Service", "v1"), cm("lab", "web-env", {"DB_HOST": "db"}),
+                         cm("lab", "unrelated", {"DB_HOST": "db"}))
+        got = LINKS.reading(K.kget)
+        self.assertEqual(["db"], [link["app"] for link in got["links"][("lab", "web")]])
+        paths = [p for p, _ in kube.reads]
+        self.assertIn("/api/v1/namespaces/lab/configmaps/web-env", paths)
+        self.assertFalse(any(p.endswith("/configmaps") or "unrelated" in p for p in paths))
+        self.assertFalse(any("/secrets" in p for p in paths), "no Secret is read")
+        self.assertEqual(0, got["not_read"])
+        self.assertEqual("read", LINKS.uses_state(got))
+
+    def test_a_missing_or_unreadable_configmap_is_counted_and_env_still_links(self):
+        app = wl("lab", "web", env=[env("DB_HOST", "db")], env_from=[{"configMapRef": {"name": "gone", "optional": True}},
+                                                                     {"configMapRef": {"name": "locked"}}])
+        kube = self.kube(listed(app, "Deployment"), listed(wl("lab", "db"), "Deployment"),
+                         listed(svc("lab", "db", "db", 5432), "Service", "v1"), cm("lab", "locked", {"X_HOST": "db"}))
+        kube.fail("/api/v1/namespaces/lab/configmaps/locked", 403)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = LINKS.reading(K.kget)
+        self.assertEqual(["db"], [link["app"] for link in got["links"][("lab", "web")]])
+        self.assertEqual(1, got["not_read"], "a 404 is no ConfigMap; a 403 is one not read")
+        self.assertEqual("partial", LINKS.uses_state(got))
+        self.assertEqual("app links: ConfigMap lab/locked not read (HTTP 403)", out.getvalue().strip())
+
+    def test_long_values_and_configmaps_over_the_limit_are_skipped_and_counted(self):
+        names = [f"cm-{i:03d}" for i in range(LINKS.MAX_CONFIGMAPS + 5)]
+        app = wl("lab", "web", env_from=[{"configMapRef": {"name": n}} for n in names])
+        kube = self.kube(listed(app, "Deployment"), listed(wl("lab", "db"), "Deployment"),
+                         listed(svc("lab", "db", "db", 5432), "Service", "v1"),
+                         *[cm("lab", n, {"CONFIG": "db.lab:5432\n" + "x" * 2000}) for n in names])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = LINKS.reading(K.kget)
+        self.assertEqual([], got["links"].get(("lab", "web"), []), "a value over HOST_VALUE_MAX is skipped whole")
+        self.assertEqual(5, got["not_read"])
+        self.assertEqual(LINKS.MAX_CONFIGMAPS, sum(1 for p, _ in kube.reads if "/configmaps/" in p))
+        self.assertEqual("app links: 5 ConfigMaps not read (at most 100 are read)", out.getvalue().strip())
+
+    def test_a_failed_list_is_none_and_one_log_line(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(LINKS.ROUTER, "cached", lambda key, s, fn: fn()):
+            self.assertIsNone(LINKS.cached_links(mock.Mock(side_effect=RuntimeError(PLANT))))
+        self.assertEqual("app links: not read (RuntimeError)", out.getvalue().strip())
+        self.assertEqual("unread", LINKS.uses_state(None))
+        self.assertIsNone(LINKS.links_of(None))
+        self.assertEqual([], LINKS.flow_uses(None, "lab", "web"))
+
+    def test_the_reading_is_kept_under_its_key_for_a_minute(self):
+        seen = []
+        with mock.patch.object(LINKS.ROUTER, "cached", lambda key, s, fn: seen.append((key, s)) or {"links": {}, "not_read": 0}):
+            LINKS.cached_links(K.kget)
+        self.assertEqual([("applinks", 60)], seen)
+
+    def test_a_reading_that_keeps_failing_is_not_served_past_twice_its_keep_time(self):
+        """The cache serves the last reading kept, of any age, while new ones
+        fail: past twice LINKS_SECONDS the links count as not read."""
+        import homestead_cache as CACHE
+        self.kube(listed(wl("lab", "web", env=[env("DB_HOST", "db")]), "Deployment"),
+                  listed(wl("lab", "db", image="postgres:17"), "Deployment"),
+                  listed(svc("lab", "db", "db", 5432), "Service", "v1"))
+        CACHE.forget_where(lambda key: key == LINKS.CACHE_KEY)
+        self.addCleanup(CACHE.forget_where, lambda key: key == LINKS.CACHE_KEY)
+        clock = [1.8e9]
+        self.enterContext(mock.patch.object(CACHE.time, "time", lambda: clock[0]))
+        self.enterContext(mock.patch.object(LINKS.ROUTER, "cached", CACHE.cached))
+        found = LINKS.cached_links(K.kget)
+        self.assertEqual(["db"], [link["app"] for link in LINKS.links_of(found)[("lab", "web")]])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(LINKS, "reading", side_effect=RuntimeError("down")):
+            clock[0] += LINKS.LINKS_SECONDS + 1
+            self.assertEqual("read", LINKS.uses_state(LINKS.cached_links(K.kget)), "a short failure keeps the last reading")
+            clock[0] += LINKS.LINKS_SECONDS
+            stale = LINKS.cached_links(K.kget)
+        self.assertIsNone(stale, "older than twice its keep time: not read")
+        self.assertEqual("unread", LINKS.uses_state(stale))
+        self.assertEqual([], LINKS.flow_uses(stale, "lab", "web"))
+        self.assertIn("app links: not read (the last reading is too old)", out.getvalue())
+
+    def test_only_short_values_and_referenced_keys_are_kept(self):
+        app = wl("lab", "web", env=[{"name": "MQ", "valueFrom": {"configMapKeyRef": {"name": "web-config", "key": "mq"}}}],
+                 env_from=[{"configMapRef": {"name": "web-env"}}])
+        self.kube(listed(app, "Deployment"), listed(wl("lab", "db"), "Deployment"),
+                  listed(svc("lab", "db", "db", 5432), "Service", "v1"),
+                  cm("lab", "web-env", {"DB_HOST": "db", "BIG": "x" * 2000}),
+                  cm("lab", "web-config", {"mq": "db:5432", "other": "zzz", "big": "y" * 5000}))
+        kept = {}
+        real = LINKS.links
+
+        def spy(workloads, services, configmaps):
+            kept.update(configmaps)
+            return real(workloads, services, configmaps)
+        with mock.patch.object(LINKS, "links", spy):
+            LINKS.reading(K.kget)
+        self.assertEqual({("lab", "web-env"): {"DB_HOST": "db"}, ("lab", "web-config"): {"mq": "db:5432"}}, kept)
+
+    def test_a_reading_cut_short_by_the_request_deadline_is_not_kept(self):
+        import homestead_cache as CACHE
+        import homestead_read_deadline as DEADLINE
+        app = wl("lab", "web", env=[env("DB_HOST", "db")], env_from=[{"configMapRef": {"name": "web-env"}}])
+        kube = self.kube(listed(app, "Deployment"), listed(wl("lab", "db"), "Deployment"),
+                         listed(svc("lab", "db", "db", 5432), "Service", "v1"), cm("lab", "web-env", {"X_HOST": "db"}))
+        kube.fail("/api/v1/namespaces/lab/configmaps/web-env", DEADLINE.Spent(DEADLINE.MESSAGE))
+        CACHE.forget_where(lambda key: key == LINKS.CACHE_KEY)
+        self.addCleanup(CACHE.forget_where, lambda key: key == LINKS.CACHE_KEY)
+        with self.assertRaises(DEADLINE.Spent):
+            CACHE.cached(LINKS.CACHE_KEY, LINKS.LINKS_SECONDS, lambda: LINKS.reading(K.kget))
+        self.assertIsNone(CACHE._last(LINKS.CACHE_KEY), "not kept as a reading with that ConfigMap missing")
+
+    def test_a_reading_that_fails_after_the_lists_carries_no_text(self):
+        """The cache prints an error no one waited for (homestead_cache._fly,
+        background): what the reading raises must say nothing of a value."""
+        import homestead_cache as CACHE
+        self.kube(listed(wl("lab", "web", env=[env("DB_HOST", "db")]), "Deployment"))
+        CACHE.forget_where(lambda key: key == LINKS.CACHE_KEY)
+        self.addCleanup(CACHE.forget_where, lambda key: key == LINKS.CACHE_KEY)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(LINKS, "links", side_effect=ValueError(PLANT)):
+            self.assertTrue(CACHE._background.acquire(blocking=False))
+            flight = CACHE._Flight(0)
+            CACHE._fly(LINKS.CACHE_KEY, lambda: LINKS.reading(K.kget), flight, True)
+        self.assertIsNotNone(flight.error)
+        self.assertIn("cache: applinks not read in the background", out.getvalue(), "the background path ran")
+        self.assertFalse(leaks(out.getvalue()))
+        self.assertFalse(leaks(repr(flight.error)) or leaks(str(flight.error)))
+
+
+class ValuesStayOnTheServerTests(SystemNamespaces):
+    """Acceptance: a value planted in an env, in a URL's user and password and
+    in a ConfigMap never appears in an answer, in what is cached, or in a log
+    line, on the failure paths too (a ConfigMap that cannot be read, a value
+    that cannot be parsed, a value too long to be an address)."""
+
+    def planted(self):
+        app = wl("lab", "web", env=[env("DATABASE_URL", f"postgres://{PLANT}:{PLANT}@db.lab.svc:5432/{PLANT}?sslmode={PLANT}"),
+                                    env("EXT_HOST", f"{PLANT}.example.com"), env("BAD_HOST", f"db:{PLANT}"),
+                                    env("NOTE", PLANT), env("WEIRD_URL", f"://@{PLANT}@:/?#[{PLANT}"),
+                                    env("LONG", f"db.lab:5432/{PLANT}" + "x" * 2000)],
+                 env_from=[{"configMapRef": {"name": "web-env"}}, {"configMapRef": {"name": "locked"}},
+                           {"configMapRef": {"name": "broken"}}])
+        pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web-0", "namespace": "lab", "labels": {"app": "web"},
+               "ownerReferences": [{"kind": "StatefulSet", "name": "web", "controller": True}]},
+               "spec": app["spec"]["template"]["spec"], "status": {"phase": "Running"}}
+        kube = self.enterContext(Kube(listed(app, "StatefulSet"), listed(wl("lab", "db", image="postgres:17"), "Deployment"),
+                                      listed(svc("lab", "db", "db", 5432), "Service", "v1"), pod,
+                                      cm("lab", "web-env", {"REDIS_URL": f"redis://{PLANT}@db.lab:5432", "NOTE": PLANT,
+                                                            "BIG": f"db.lab:5432 {PLANT}" + "y" * 2000}),
+                                      cm("lab", "locked", {"X": PLANT}), cm("lab", "broken", {"Y": PLANT})))
+        kube.fail("/api/v1/namespaces/lab/configmaps/locked", 403)
+        kube.fail("/api/v1/namespaces/lab/configmaps/broken", OSError(f"read failed near {PLANT}"))
+        return kube
+
+    def test_no_planted_value_reaches_the_reading_or_a_log(self):
+        self.planted()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            found = LINKS.reading(K.kget)
+        link = found["links"][("lab", "web")]
+        self.assertEqual([("db", ["DATABASE_URL", "REDIS_URL"])], [(l["app"], [v["env"] for v in l["via"]]) for l in link],
+                         "the test is not vacuous")
+        self.assertEqual(2, found["not_read"])
+        self.assertFalse(leaks(repr(found)), "what is cached holds no value")
+        self.assertFalse(leaks(out.getvalue()))
+        self.assertIn("app links: ConfigMap lab/broken not read (OSError)", out.getvalue())
+
+    def test_only_this_module_parses_values(self):
+        """The parser's results are pieces of values: nothing else calls it."""
+        server = Path(__file__).resolve().parents[1] / "server"
+        for path in server.glob("*.py"):
+            if path.name == "homestead_app_links.py":
+                continue
+            text = path.read_text(encoding="utf-8")
+            for name in ("_hosts_in", "_candidates", "_pieces", "_host_port", "_keyword_dsn", "_env_values"):
+                self.assertNotIn(f".{name}(", text, f"{path.name} calls {name}")
+
+    def test_no_planted_value_reaches_an_answer_or_a_log(self):
+        import server
+        ROUTER.forget("applinks")
+        self.addCleanup(ROUTER.forget, "applinks")
+        self.planted()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(server.FLOW, "kget", K.kget):
+            flow = server.FLOW.get_flow2()
+        card = next(w for w in flow["workloads"] if w["id"] == "w:lab/web")
+        self.assertEqual(["w:lab/db"], [u["id"] for u in card["uses"]], "the test is not vacuous")
+        self.assertEqual("partial", flow["uses_state"])
+        self.assertFalse(leaks(json.dumps(flow, default=str)))
+        self.assertFalse(leaks(out.getvalue()))
+        answer = json.dumps(flow, default=str)
+        for name in ("DATABASE_URL", "REDIS_URL", "web-env", "via"):
+            self.assertNotIn(name, answer, "no env name or source reaches the page until something shows it")
 
 
 if __name__ == "__main__":

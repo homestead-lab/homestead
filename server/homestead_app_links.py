@@ -20,7 +20,12 @@ from the app to the Deployment or StatefulSet behind that Service.
   skipped whole.
 """
 import re
+import time
+import urllib.parse
 
+import homestead_kube as KUBE
+import homestead_read_deadline as DEADLINE
+import homestead_routes as ROUTER
 import homestead_start_order as START_ORDER
 
 # F5: an env name that says its value is an address, alone or after "_".
@@ -42,7 +47,12 @@ PROVIDER_IMAGES = {
 }
 PROVIDER_PORTS = {5432: "database", 3306: "database", 27017: "database", 6379: "cache", 11211: "cache",
                   1883: "broker", 8883: "broker", 5672: "broker", 4222: "broker"}
+MAX_CONFIGMAPS = 100
 MAX_VIA = 3
+LINKS_SECONDS = 60
+# While new readings fail, the last one kept is used up to this age, then none.
+KEPT_AT_MOST = 2 * LINKS_SECONDS
+CACHE_KEY = "applinks"
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
@@ -351,3 +361,99 @@ def links(workloads, services, configmaps):
             out[(ns, name)] = [found[key] for key in sorted(found)]
     return out
 
+
+def _code(error):
+    code = getattr(error, "code", None)
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+def reading(get):
+    """{"links", "not_read"}: three lists and at most MAX_CONFIGMAPS
+    ConfigMaps, each read by name. A list that cannot be read raises.
+    not_read counts the ConfigMaps that failed (a 404 is none) and those
+    over the limit."""
+    workloads = START_ORDER.targets(KUBE.items("/apis/apps/v1/deployments", read=get),
+                                    KUBE.items("/apis/apps/v1/statefulsets", read=get))
+    services = KUBE.items("/api/v1/services", read=get)
+    try:
+        return _read_configmaps_and_link(workloads, services, get)
+    except DEADLINE.Spent:
+        raise   # its text is fixed (homestead_read_deadline.MESSAGE)
+    except Exception:
+        # Raised again with no text: the cache prints an error no one waited
+        # for (homestead_cache._fly), and an error here could quote a value.
+        raise RuntimeError("app links failed") from None
+
+
+def _read_configmaps_and_link(workloads, services, get):
+    wanted = wanted_configmaps(workloads)
+    keys = _wanted_keys(workloads)
+    configmaps, not_read = {}, 0
+    for ns, name in wanted[:MAX_CONFIGMAPS]:
+        path = f"/api/v1/namespaces/{urllib.parse.quote(ns, safe='')}/configmaps/{urllib.parse.quote(name, safe='')}"
+        try:
+            cm = KUBE.get_optional(path, read=get)
+        except DEADLINE.Spent:
+            raise   # the request's time ran out: a reading cut short is not kept
+        except Exception as error:
+            not_read += 1
+            code = _code(error)
+            print(f"app links: ConfigMap {ns}/{name} not read "
+                  f"({f'HTTP {code}' if code is not None else type(error).__name__})", flush=True)
+            continue
+        if cm is None:
+            continue
+        data = cm.get("data") if isinstance(cm, dict) else None
+        want = keys.get((ns, name))
+        # Only what can be an address is kept: a short value of a key the app reads.
+        configmaps[(ns, name)] = ({k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)
+                                   and len(v) <= HOST_VALUE_MAX and (want is None or k in want)}
+                                  if isinstance(data, dict) else {})
+        del cm, data
+    over = max(0, len(wanted) - MAX_CONFIGMAPS)
+    if over:
+        not_read += over
+        print(f"app links: {over} ConfigMaps not read (at most {MAX_CONFIGMAPS} are read)", flush=True)
+    return {"links": links(workloads, services, configmaps), "not_read": not_read}
+
+
+def _too_old():
+    """Whether the reading kept under CACHE_KEY is older than KEPT_AT_MOST.
+    The cache serves the last one kept, of any age, while new readings fail."""
+    at = ROUTER.CACHE.kept_at(CACHE_KEY)
+    return at is not None and time.time() - at > KEPT_AT_MOST
+
+
+def cached_links(get):
+    """reading(get), kept LINKS_SECONDS per replica under CACHE_KEY; None,
+    and one log line, when it cannot be read, or when the only reading left
+    is older than KEPT_AT_MOST (new ones keep failing)."""
+    try:
+        found = ROUTER.cached(CACHE_KEY, LINKS_SECONDS, lambda: reading(get))
+    except Exception as error:
+        code = _code(error)
+        print(f"app links: not read ({type(error).__name__}{f' {code}' if code is not None else ''})", flush=True)
+        return None
+    if _too_old():
+        print("app links: not read (the last reading is too old)", flush=True)
+        return None
+    return found
+
+
+def links_of(found):
+    """The per-app links of a reading, or None when it could not be read."""
+    return None if found is None else found["links"]
+
+
+def flow_uses(found, ns, name):
+    """The Architecture card's "uses": [{"id", "provides"}]. Where each was
+    found (via) stays on the server: the page does not show it."""
+    return [{"id": f"w:{link['ns']}/{link['app']}", "provides": link["provides"]}
+            for link in ((links_of(found) or {}).get((ns, name)) or [])]
+
+
+def uses_state(found):
+    """"read", "partial" (some ConfigMaps not read) or "unread"."""
+    if found is None:
+        return "unread"
+    return "partial" if found.get("not_read") else "read"
