@@ -632,7 +632,7 @@
     } }; },
     // Starts after (#746): Edit's block, and its own save.
     "/api/workloads/starts-after": (url, init) => {
-      const ports = { postgres: [5432], frigate: [5000, 8554] };
+      const ports = { postgres: [5432], frigate: [5000, 8554], mosquitto: [1883] };
       if (init?.method === "POST") {
         const body = JSON.parse(init.body || "{}");
         const picked = (body.after || []).map(a => ({ ns: a.ns || "lab", app: a.app, service: a.service || a.app, port: a.port || ports[a.app]?.[0] || 80 }));
@@ -642,8 +642,10 @@
       const after = (demoStartsAfter[`${ns}/${name}`] || []).map(app => ({ ns: "lab", app, service: app, port: ports[app]?.[0] || 80 }));
       return { after, timeout: 300, on_timeout: "start", unreadable: false, managed_by: by,
         gate: !after.length ? "none" : by ? "not-committed" : "rendered", git: by && after.length ? demoGitLines(after) : "",
-        candidates: workloads.filter(w => !(w.ns === ns && w.name === name) && (w.self || !w.homestead)).map(w => ({ ns: w.ns, app: w.name,
-          services: [{ name: w.name, ports: ports[w.name] || (w.ports || []).map(p => p.port) }] })) };
+        candidates: [...workloads.filter(w => !(w.ns === ns && w.name === name) && (w.self || !w.homestead)).map(w => ({ ns: w.ns, app: w.name,
+          kind: "Deployment", stopped: !w.desired, services: [{ name: w.name, ports: ports[w.name] || (w.ports || []).map(p => p.port) }] })),
+          // A StatefulSet can be waited for too (most databases and brokers run as one).
+          { ns: "lab", app: "mosquitto", kind: "StatefulSet", stopped: false, services: [{ name: "mosquitto", ports: [1883] }] }] };
     },
     "/api/edit": (url, init) => {
       const body = JSON.parse(init?.body || "{}");

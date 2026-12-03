@@ -117,6 +117,14 @@ test("which picked apps are stopped, so a start would wait", () => {
     ["postgres", "gone"]);
 });
 
+test("a StatefulSet it waits for is stopped only when the form says so", () => {
+  const c = load();
+  const cands = [{ ns: "data", app: "pg", kind: "StatefulSet", stopped: false, services: [{ name: "pg", ports: [5432] }] },
+    { ns: "data", app: "cache", kind: "StatefulSet", stopped: true, services: [{ name: "cache", ports: [6379] }] }];
+  assert.deepEqual([...c.startsAfterStopped([{ ns: "data", app: "pg" }, { ns: "data", app: "cache" }], [], cands)], ["cache"]);
+  assert.deepEqual([...c.startsAfterStopped([{ ns: "lab", app: "gone" }], [], cands)], ["gone"], "no candidate: today's rule");
+});
+
 const NOW = Date.parse("2026-10-23T07:10:00Z") / 1000;
 test("a row waiting for an app gets the Waiting chip and how long", () => {
   const w = { name: "app-1", start_wait: { waiting_for: ["app-2"], since: NOW - 180 }, start_setting: { timeout: 300, after: [] }, start_gate: "rendered" };

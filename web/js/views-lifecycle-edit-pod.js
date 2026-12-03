@@ -324,9 +324,13 @@ function startsAfterProblem(value) {
 function startsAfterManagedNote(form, dirty) {
   return form?.managed_by && dirty ? `Starts after is not saved here, because ${form.managed_by} manages this app. Commit the lines shown under Placement.` : "";
 }
-/* The picked apps that are stopped or gone: a start would wait for them. */
-function startsAfterStopped(after, others) {
-  return (after || []).filter(a => !(others || []).some(o => o.ns === a.ns && o.name === a.app && o.desired)).map(a => a.app);
+/* The picked apps that are stopped or gone: a start would wait for them. The form's
+   candidate says it for each app it offers (a StatefulSet is not on the Apps list). */
+function startsAfterStopped(after, others, candidates = []) {
+  return (after || []).filter(a => {
+    const cand = (candidates || []).find(c => c.ns === a.ns && c.app === a.app && typeof c.stopped === "boolean");
+    return cand ? cand.stopped : !(others || []).some(o => o.ns === a.ns && o.name === a.app && o.desired);
+  }).map(a => a.app);
 }
 function startsAfterReviewLine(name, value) {
   if (!value) return "";
@@ -348,7 +352,7 @@ function startsAfterNote() {
   const note = $("#e_starts_note"), form = EDIT_STARTS.form;
   if (!note || !form || form.error) return;
   const rows = startsAfterRows(), name = EDIT_STARTS.ctx.name, seconds = Math.round((+$("#e_starts_min")?.value || 0) * 60), lines = [];
-  const stopped = startsAfterStopped(rows, APP_FORM_PLACEMENT.e.others);
+  const stopped = startsAfterStopped(rows, APP_FORM_PLACEMENT.e.others, form.candidates);
   if (stopped.length) lines.push(`${startsWords(stopped)} ${stopped.length > 1 ? "are" : "is"} stopped: ${name}'s pods will wait for ${stopped.length > 1 ? "them" : "it"} ${$("#e_starts_on")?.value === "wait" ? `until ${stopped.length > 1 ? "they are" : "it is"} up` : `up to ${startsSpan(seconds)}`} each time they start.`);
   if (new Set(rows.map(startsKey)).size !== rows.length) lines.push("An app is listed twice. It is waited for once.");
   if (rows.length && seconds > 600) lines.push("A wait over 10 min can show an update as not progressing in Kubernetes; it carries on once the app is up.");
