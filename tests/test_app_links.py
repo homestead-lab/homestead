@@ -405,10 +405,16 @@ class ValuesStayOnTheServerTests(SystemNamespaces):
         pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web-0", "namespace": "lab", "labels": {"app": "web"},
                "ownerReferences": [{"kind": "StatefulSet", "name": "web", "controller": True}]},
                "spec": app["spec"]["template"]["spec"], "status": {"phase": "Running"}}
+        # A Deployment user too, so it has an Apps row and an Edit form. Its values are all in
+        # ConfigMaps: Edit itself has always shown an app's own literal env values.
+        api = wl("lab", "api", env=[{"name": "API_DATABASE_URL", "valueFrom": {"configMapKeyRef": {"name": "api-config", "key": "url"}}}],
+                 env_from=[{"configMapRef": {"name": "api-config"}, "prefix": "API_"}])
         kube = self.enterContext(Kube(listed(app, "StatefulSet"), listed(wl("lab", "db", image="postgres:17"), "Deployment"),
-                                      listed(svc("lab", "db", "db", 5432), "Service", "v1"), pod,
+                                      listed(svc("lab", "db", "db", 5432), "Service", "v1"), pod, listed(api, "Deployment"),
                                       cm("lab", "web-env", {"REDIS_URL": f"redis://{PLANT}@db.lab:5432", "NOTE": PLANT,
                                                             "BIG": f"db.lab:5432 {PLANT}" + "y" * 2000}),
+                                      cm("lab", "api-config", {"url": f"postgres://{PLANT}:{PLANT}@db:5432/{PLANT}?x={PLANT}",
+                                                               "NOTE": PLANT, "BAD_HOST": f"db:{PLANT}"}),
                                       cm("lab", "locked", {"X": PLANT}), cm("lab", "broken", {"Y": PLANT})))
         kube.fail("/api/v1/namespaces/lab/configmaps/locked", 403)
         kube.fail("/api/v1/namespaces/lab/configmaps/broken", OSError(f"read failed near {PLANT}"))
@@ -453,6 +459,32 @@ class ValuesStayOnTheServerTests(SystemNamespaces):
         answer = json.dumps(flow, default=str)
         for name in ("DATABASE_URL", "REDIS_URL", "web-env", "via"):
             self.assertNotIn(name, answer, "no env name or source reaches the page until something shows it")
+
+    def test_no_planted_value_env_name_or_configmap_name_reaches_the_rows_or_the_form(self):
+        """The Starts after hint (Apps rows, Edit, its form): no value
+        anywhere, and no env name or ConfigMap name in any answer the hint
+        adds to (Edit's own payload has always shown the app's own env)."""
+        import server
+        import homestead_lifecycle as LC
+        ROUTER.forget("applinks")
+        self.addCleanup(ROUTER.forget, "applinks")
+        self.planted()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(server.KUBE_HELPERS, "kget", K.kget), \
+                mock.patch.object(LC, "kget", K.kget), mock.patch.object(server.FLOW, "kget", K.kget):
+            rows = server.WORKLOADS.get_workloads()
+            form = START.form("lab", "api")   # after the rows: it uses only a reading already kept
+            edit = server.WORKLOADS.workload_edit_payload("lab", "api", K.kget("/apis/apps/v1/namespaces/lab/deployments/api"))
+            flow = server.FLOW.get_flow2()
+        row = next(w for w in rows if (w["ns"], w["name"]) == ("lab", "api"))
+        self.assertEqual([{"ns": "lab", "app": "db", "provides": "database"}], row["start_hint"], "the test is not vacuous")
+        self.assertEqual(["db"], [h["app"] for h in form["hint"]], "the form's hint: not vacuous either")
+        for name, answer in (("rows", rows), ("form", form), ("edit", edit), ("flow", flow), ("log", out.getvalue())):
+            self.assertFalse(leaks(json.dumps(answer, default=str)), f"a value reached the {name}")
+        for name, answer in (("rows", rows), ("form", form), ("flow", flow), ("log", out.getvalue())):
+            text = json.dumps(answer, default=str)
+            for env_name in ("API_DATABASE_URL", "API_url", "api-config", "DATABASE_URL", "REDIS_URL", "web-env", "via"):
+                self.assertNotIn(env_name, text, f"{env_name} reached the {name}")
 
 
 if __name__ == "__main__":

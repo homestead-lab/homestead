@@ -367,14 +367,17 @@ def _code(error):
     return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
-def reading(get):
+def reading(get, deployments=None, services=None):
     """{"links", "not_read"}: three lists and at most MAX_CONFIGMAPS
     ConfigMaps, each read by name. A list that cannot be read raises.
     not_read counts the ConfigMaps that failed (a 404 is none) and those
-    over the limit."""
-    workloads = START_ORDER.targets(KUBE.items("/apis/apps/v1/deployments", read=get),
+    over the limit. deployments and services, when given, are the caller's
+    own lists of them, read just now (the Apps list): they are not listed
+    again."""
+    workloads = START_ORDER.targets(KUBE.items("/apis/apps/v1/deployments", read=get) if deployments is None else deployments,
                                     KUBE.items("/apis/apps/v1/statefulsets", read=get))
-    services = KUBE.items("/api/v1/services", read=get)
+    if services is None:
+        services = KUBE.items("/api/v1/services", read=get)
     try:
         return _read_configmaps_and_link(workloads, services, get)
     except DEADLINE.Spent:
@@ -424,12 +427,13 @@ def _too_old():
     return at is not None and time.time() - at > KEPT_AT_MOST
 
 
-def cached_links(get):
+def cached_links(get, deployments=None, services=None):
     """reading(get), kept LINKS_SECONDS per replica under CACHE_KEY; None,
     and one log line, when it cannot be read, or when the only reading left
-    is older than KEPT_AT_MOST (new ones keep failing)."""
+    is older than KEPT_AT_MOST (new ones keep failing). deployments and
+    services: as for reading()."""
     try:
-        found = ROUTER.cached(CACHE_KEY, LINKS_SECONDS, lambda: reading(get))
+        found = ROUTER.cached(CACHE_KEY, LINKS_SECONDS, lambda: reading(get, deployments, services))
     except Exception as error:
         code = _code(error)
         print(f"app links: not read ({type(error).__name__}{f' {code}' if code is not None else ''})", flush=True)
@@ -438,6 +442,26 @@ def cached_links(get):
         print("app links: not read (the last reading is too old)", flush=True)
         return None
     return found
+
+
+def kept_links():
+    """The reading kept under CACHE_KEY, if one no older than KEPT_AT_MOST is
+    kept, else None. It never starts a reading: for a request's own thread
+    (Edit's form), where a cold or slow one could spend the request's
+    deadline and make the route answer 503 (homestead_read_deadline)."""
+    kept = ROUTER.CACHE.kept(CACHE_KEY)
+    if kept is None or time.time() - kept[0] > KEPT_AT_MOST:
+        return None
+    return kept[1]
+
+
+def request_links(get, deployments=None, services=None):
+    """cached_links(), or on a thread with a request's deadline only
+    kept_links(): the Apps list read directly on a request thread (the
+    Dashboard, the setup guide) must not have its deadline cut by it."""
+    if DEADLINE.remaining() is not None:
+        return kept_links()
+    return cached_links(get, deployments, services)
 
 
 def links_of(found):
