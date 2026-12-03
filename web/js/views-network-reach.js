@@ -17,6 +17,7 @@ const REACH_GROUPS = {
   internet: [() => "Internet", () => "A tunnel route sends requests from the internet to these apps."],
   lan: [() => "LAN", () => "Devices on the LAN can connect to these apps. The internet can too if the router forwards their ports."],
   unknown: [() => "Not known", () => "No path from outside was found, but some sources were not read. These apps may be reachable."],
+  tunnel: [d => `No path found besides the ${reachTunnels(d).length > 1 ? "tunnels" : "tunnel"}`, d => reachTunnelLine(d)],
   cluster: [() => "No outside path found", () => `Homestead found no path from outside the cluster to these apps. It counts the routes of Traefik, Gateway API, Contour, Istio, Kong, OpenShift and APISIX without reading them, and does not look at any other ingress controller's own routes. Tunnels are found only by the image names cloudflared, tailscale, ngrok and newt, and only in the cluster. ${REACH_UNSEEN}`],
 };
 const REACH_TUNNEL_CAVEAT = "A tunnel in this cluster may also publish them.";
@@ -102,6 +103,11 @@ const REACH_ROUTE_SAID = { routes: w => `${w} exist, and Homestead does not read
 // "Firewall rules could not be read" when they are all that failed: the paths are complete then.
 const reachUnreadWords = d => reachUnreadPaths(d).length ? "Some sources could not be read" : "Firewall rules could not be read";
 
+// The tunnel group's line: what was found, the tunnels named once, and what is not seen.
+function reachTunnelLine(d) {
+  return `Homestead found no path from the LAN to these apps. ${reachTunnelSentence(reachTunnels(d))} ${REACH_UNSEEN}`;
+}
+
 /* What makes an app with no path found Not known, each named short for its
    row (the notice says each in full): a source that could not be read, a
    route kind not read, a tunnel. soft is true when the only cause is a
@@ -141,8 +147,9 @@ function reachLine(d) {
   if (d?.error) return "Could not be read";
   const rows = reachVisible(d), count = test => rows.filter(test).length;
   const reachable = count(r => r.group === "internet" || r.group === "lan");
-  const unknown = count(r => reachGroupOf(r) === "unknown");
-  const said = [reachable && `${reachable} reachable from outside`, unknown && `${unknown} not known`].filter(Boolean).join(" · ");
+  const unknown = count(r => reachGroupOf(r) === "unknown"), tunnel = count(r => reachGroupOf(r) === "tunnel");
+  const said = [reachable && `${reachable} reachable from outside`, unknown && `${unknown} not known`,
+    tunnel && `${tunnel} with no path found besides the ${reachTunnels(d).length > 1 ? "tunnels" : "tunnel"}`].filter(Boolean).join(" · ");
   const unread = (d.unread || []).length ? reachUnreadWords(d) : "";
   if (said) return said + (unread ? ` · ${unread.replace(" could not be read", " not read").toLowerCase()}` : "");
   if (unread) return unread;
@@ -191,14 +198,17 @@ function reachActions(r) {
 }
 
 /* The one notice above the groups, as a list, each thing said in full once:
-   what could not be read, the route kinds not read, and the tunnels. A
-   failed read or count is a warning; the rest alone is information. */
-function reachNotice(d) {
+   what could not be read, the route kinds not read, and the tunnels when no
+   group line names them (rows is what the search leaves: a tunnel group the
+   search empties names nothing). A failed read or count is a warning; the
+   rest alone is information. */
+function reachNotice(d, rows) {
   const unread = d.unread || [], routes = reachRouteKinds(d), tunnels = reachTunnels(d);
+  const named = rows.some(r => reachGroupOf(r) === "tunnel");
   const lines = [
     ...unread.map(u => `<li><b>${esc(`${REACH_SOURCE[u.source] || u.source} could not be read.`)}</b> ${esc(u.error)}</li>`),
     ...routes.map(k => `<li>${esc(`${(REACH_ROUTE_SAID[k.reason] || REACH_ROUTE_SAID.failed)(k.words)} ${k.error}`.trim())}</li>`),
-    ...(tunnels.length ? [`<li>${esc(reachTunnelSentence(tunnels).replace(/ them\.$/, " apps."))}</li>`] : [])];
+    ...(tunnels.length && !named ? [`<li>${esc(reachTunnelSentence(tunnels).replace(/ them\.$/, " apps."))}</li>`] : [])];
   if (!lines.length) return "";
   const broken = routes.some(k => k.reason === "failed");
   const title = unread.length ? (reachUnreadPaths(d).length ? "Some sources could not be read, so this list is incomplete" : reachUnreadWords(d))
@@ -231,10 +241,13 @@ function reachGuide() {
 
 function reachSummary(rows, d) {
   const count = group => rows.filter(r => reachGroupOf(r) === group).length;
-  const internet = count("internet"), unknown = count("unknown");
+  const internet = count("internet"), unknown = count("unknown"), tunnel = count("tunnel");
   return UI.summary({ head: `<b>${esc(reachHead(rows, d))}</b>`, parts: [
     internet ? { text: `${internet} from the internet`, note: true } : null,
     unknown ? { text: `${unknown} not known`, tone: reachDoubts(d).soft ? "" : "warn", run: `networkShow('reach',${jsq('[data-reach-group="unknown"]')})` } : null,
+    // Information, not a warning: no path from the LAN was found.
+    tunnel ? { text: `${tunnel} with no path found besides the ${reachTunnels(d).length > 1 ? "tunnels" : "tunnel"}`,
+      run: `networkShow('reach',${jsq('[data-reach-group="tunnel"]')})` } : null,
     (d.unread || []).length ? { text: reachUnreadWords(d), tone: "warn" } : null] });
 }
 
@@ -249,7 +262,7 @@ async function viewReach() {
   }
   STATE.data.exposure = d;
   const rows = reachRows(d);
-  networkPage("reach", `${reachNotice(d)}
+  networkPage("reach", `${reachNotice(d, rows)}
     ${reachGroupsHtml(rows, d) || `<div class="ui-empty">${esc(STATE.q ? "Nothing matches." : "Homestead found no app.")}</div>`}
     ${reachGuide()}`, { actions: menu, summary: reachSummary(reachVisible(d), d) });
 }

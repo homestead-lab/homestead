@@ -212,9 +212,63 @@ test("a tunnel in the cluster with no app left to it is named once in the notice
   }
 });
 
+/* A cluster with a tunnel run by token: its routes can never be read, so
+   every app with no LAN path is in doubt for that one reason. The server
+   groups them apart; the page gives the group one line, and no warning per
+   row. */
+test("the tunnel group has one line naming the tunnel and what is not seen, and no chip per row", async () => {
+  const { out, all } = await shown(answer({ apps: [lanRow("web"), tunnelRow("db"), tunnelRow("cache")],
+    connectors: [connector("edge-tunnel")] }));
+  assert.deepEqual(groups(out.html), ["lan", "tunnel"]);
+  assert.match(all, /No path found besides the tunnel Homestead found no path from the LAN to these apps\. Tunnel lab\/edge-tunnel \(cloudflared\) runs in this cluster and may publish them\. A proxy app, a tunnel found by no known image name, or one running on a host can also reach these apps\. Homestead does not see those\./);
+  // The tunnel is named once on the page, in the group's line: no notice, no reason per row.
+  assert.equal(all.split("lab/edge-tunnel").length - 1, 1);
+  assert.equal((out.html.match(/class="ui-callout /g) || []).length, 0);
+  assert.equal((out.html.match(/class="ui-chip /g) || []).length, 0);
+  assert.doesNotMatch(all.split("Where this comes from")[0], /Not known/);
+});
+
+test("several tunnels are named in the one group line, under a plural heading", async () => {
+  const other = Object.assign(connector("vpn"), { tunnel: "tailscale" });
+  const { all } = await shown(answer({ apps: [tunnelRow("db")], connectors: [connector("edge-tunnel"), other] }));
+  assert.match(all, /No path found besides the tunnels Homestead found no path from the LAN to these apps\. Tunnels lab\/edge-tunnel \(cloudflared\) and lab\/vpn \(tailscale\) run in this cluster and may publish them\./);
+});
+
+test("a search that hides the whole tunnel group leaves the tunnel named in the notice", async () => {
+  const d = answer({ apps: [lanRow("web"), tunnelRow("db")], connectors: [connector("edge-tunnel")] });
+  const { out, all } = await shown(d, { q: "web" });
+  assert.deepEqual(groups(out.html), ["lan"]);
+  assert.equal(all.split("lab/edge-tunnel").length - 1, 1);
+  assert.match(all, /Tunnel lab\/edge-tunnel \(cloudflared\) runs in this cluster and may publish apps\./);
+});
+
 test("with no tunnel and no doubt, No outside path found is shown", async () => {
   const { out } = await shown(answer({ apps: [lanRow("web"), clusterRow("db")] }));
   assert.deepEqual(groups(out.html), ["lan", "cluster"]);
+});
+
+test("the summary and the section line count the tunnel group apart from Not known, as information", async () => {
+  const d = answer({ apps: [lanRow("web"), tunnelRow("db"), tunnelRow("cache")], connectors: [connector("edge-tunnel")] });
+  const { ctx, out } = await shown(d);
+  const said = text(out.summary);
+  assert.match(said, /2 with no path found besides the tunnel/);
+  assert.doesNotMatch(said, /not known/);
+  assert.doesNotMatch(out.summary, /sum-warn/);
+  assert.match(out.summary, /networkShow\('reach',&#34;\[data-reach-group=\\&#34;tunnel\\&#34;\]&#34;\)/);
+  assert.equal(vm.runInContext("reachLine", ctx)(d), "1 reachable from outside · 2 with no path found besides the tunnel");
+  const two = [connector("edge-tunnel"), Object.assign(connector("vpn"), { tunnel: "tailscale" })];
+  assert.equal(vm.runInContext("reachLine", ctx)(answer({ apps: [tunnelRow("db")], connectors: two })),
+    "1 with no path found besides the tunnels");
+});
+
+test("a tunnel's name is escaped in the group line", async () => {
+  const bad = "<img src=x onerror=alert(1)>";
+  const edge = connector(`edge${bad}`);
+  const { out, all } = await shown(answer({ apps: [tunnelRow("db")], connectors: [edge] }));
+  assert.deepEqual(groups(out.html), ["tunnel"]);
+  assert.doesNotMatch(out.html, /<img/);
+  assert.match(out.html, /Tunnel lab\/edge&#60;img src=x onerror=alert\(1\)&#62; \(cloudflared\) runs in this cluster/);
+  assert.match(all, /may publish them/);
 });
 
 test("with a failed read and a tunnel the page still shows one notice", async () => {
