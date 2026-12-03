@@ -831,6 +831,7 @@ class CatalogueTests(unittest.TestCase):
         **dict.fromkeys(("/api/ups", "/api/ups/test"), "which NUT server Homestead connects to is a person's call"),
         **dict.fromkeys(("/api/ups/rule", "/api/ups/cancel"),
                         "starting or holding the whole cluster's shutdown with no person present is a person's call"),
+        "/api/ups/practice": "a practice of the whole cluster's shutdown sends practice alerts to every phone: a person's call",
         **dict.fromkeys(("/api/snapshot-files/close", "/api/snapshot-files/restore",
                          "/api/snapshot-files/restore/plan", "/api/snapshot-files/start"),
                         "file-level restore opens a volume's files, which agents are never given"),

@@ -526,6 +526,7 @@ def reset(state="starting"):
 
 
 _term = [0]
+ROUND_HOOKS = []        # called after each leader round, quick and without arguments
 _rule_fails = [0]       # the shutdown rule's rounds failed in a row; a round that works ends it
 
 
@@ -674,6 +675,11 @@ def step(now=None, *, leading=None, read=None, beat=None, clock=time.monotonic):
         _set(round_at=now)
         _share(now)
         beat("ups", EVERY, settings_error or rule_error, leader_only=True)
+        for hook in list(ROUND_HOOKS):      # work left from a request (a practice run's end)
+            try:
+                hook()
+            except Exception as error:
+                print(f"ups: a round's follow-up failed ({_kind(error)})", flush=True)
     except Exception as error:      # a bug here must not stop the loop
         beat("ups", EVERY, f"A UPS round failed ({_kind(error)}).", leader_only=True)
         print(f"ups: a round failed ({_kind(error)})", flush=True)

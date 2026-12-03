@@ -660,6 +660,7 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | GET | `/api/ups` | viewer |  | homestead_ups |
 | POST | `/api/ups` | admin |  | homestead_ups |
 | POST | `/api/ups/cancel` | admin |  | homestead_ups_rule |
+| POST | `/api/ups/practice` | admin |  | homestead_ups_practice |
 | GET | `/api/ups/rule` | viewer |  | homestead_ups_rule |
 | POST | `/api/ups/rule` | admin |  | homestead_ups_rule |
 | POST | `/api/ups/test` | admin |  | homestead_ups |
