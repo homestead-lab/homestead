@@ -1275,6 +1275,12 @@ pointing to the app it waits for, dashed while its start gate is not committed
 yet, and says "after app-2" on its
 card (on a phone, where the lines are not drawn, that is all there is).
 
+A dotted arrow marks an app that uses another: its settings, or a ConfigMap it
+reads, name that app's Service. These are the links found in settings and
+ConfigMaps. Secrets are not read, so a link kept in a Secret is not shown. A
+pair with a Starts after rule is drawn once, as Starts after. The card says
+"uses mosquitto", which is all a phone shows.
+
 A volume no container, VM or scheduled job references is **disconnected**. Those
 retained and old volumes are hidden by default; **Show disconnected** reveals a
 red group beneath the live volumes without letting it obscure the active paths.

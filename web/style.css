@@ -963,7 +963,13 @@ svg use,#nav a svg,.iconbtn svg,.sicon svg{stroke:currentColor;fill:none;stroke-
 .a2link.starts-after{stroke:var(--arch-after)}.a2link.starts-after.pending{stroke-dasharray:5 4}
 .a2flow.starts-after{stroke:var(--arch-after)}
 .a2arrowhead{fill:var(--arch-after);opacity:.6}
-.a2after{flex:0 1 auto;min-width:0;max-width:45%;color:var(--dim);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Uses: app to app, found in settings and ConfigMaps; neutral, in round
+   dots, so it is not read as a replica's dashed line (--arch-copy). */
+:root{--arch-uses:var(--dim)}
+.a2link.uses{stroke:var(--arch-uses);stroke-dasharray:0 5;stroke-linecap:round;stroke-width:2}
+.a2flow.uses{stroke:var(--arch-uses)}
+.a2usehead{fill:var(--arch-uses);opacity:.6}
+.a2after,.a2uses{flex:0 1 auto;min-width:0;max-width:45%;color:var(--dim);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 html[data-theme="light"] .a2item{background:#fff}
 html[data-theme="light"] .a2act{background:rgba(0,0,0,.07)}
 /* Too narrow for four columns: they pair up, and the lines, which would cross
