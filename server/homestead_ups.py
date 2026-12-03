@@ -12,11 +12,19 @@ A reading with neither OB (on battery) nor OL (on mains) in ups.status, an
 ERR answer, silence, a timeout or an answer cut off is never "on battery" and
 never "on mains": it is a failed read.
 """
+import json
 import math
 import re
+import socket
+import threading
 import time
+import urllib.error
 
+import homestead_kube as KUBE
+import homestead_names as NAMES
 import homestead_outage as OUTAGE
+import homestead_routes as ROUTER
+import homestead_self as SELF
 
 DEFAULT_PORT = 3493
 READ_SECONDS = 5.0              # the whole read: connect and every receive
@@ -27,6 +35,63 @@ UPS_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 class NutError(ValueError):
     """upsd answered ERR, or something the protocol does not allow."""
+
+
+class Unreadable(ValueError):
+    """The stored UPS record is there but is not settings: not JSON, not an
+    object, or values a read could not use. Not raised for a read of the
+    record that failed (the API server's answer cut off or garbled)."""
+
+
+class SettingsError(ValueError):
+    """Settings this module refuses, in its own words."""
+
+
+class AddressRefused(OUTAGE.Refused):
+    """An address the guard refuses (checked_addresses), in its own words."""
+
+
+class NotDone(RuntimeError):
+    """A step failed for a cause outside this module, said in fixed words (_said)."""
+
+
+# ---- what an error may say -----------------------------------------------------
+# GET /api/ups, the leader's share, the alerts and their pushes and Homestead's
+# health reach every role, and the log reaches whoever reads it. An
+# exception's text can carry object names, paths and API answers, so it goes
+# into none of them: only the module's own sentences (these classes, which
+# only this module raises with words it wrote) and, for anything else, a fixed
+# sentence by error class with the type and an HTTP error's status code.
+OWN = (NutError, Unreadable, SettingsError, AddressRefused, NotDone)
+CLASS_WORDS = (
+    (urllib.error.HTTPError, "The cluster's API server answered with an error"),
+    (socket.gaierror, "The name could not be looked up"),
+    (TimeoutError, "The connection timed out"),
+    (ConnectionRefusedError, "The connection was refused"),
+    (ConnectionError, "The connection broke off"),
+    (OSError, "The connection failed"),
+    (ValueError, "An answer could not be read"),
+)
+UNEXPECTED = "An unexpected error stopped it"
+
+
+def _kind(error):
+    """The error's type, and the status code of an HTTP error: never its text."""
+    code = getattr(error, "code", None)
+    return type(error).__name__ + (f" {code}" if isinstance(code, int) and not isinstance(code, bool) else "")
+
+
+def _said(error, lead):
+    """The one place an error becomes words people read. One of the module's
+    own errors is its sentence; anything else is lead (a whole sentence on
+    what failed), a fixed sentence by error class, and _kind()."""
+    if isinstance(error, OWN):
+        return str(error)[:200]
+    words = next((text for cls, text in CLASS_WORDS if isinstance(error, cls)), UNEXPECTED)
+    return f"{lead} {words} ({_kind(error)})."
+
+
+_wake = threading.Event()       # a save wakes the loop for a reading now
 
 
 # ---- the protocol: the read-only subset --------------------------------------
@@ -196,6 +261,221 @@ def list_vars(addresses, port, ups, *, timeout=READ_SECONDS, limit=MAX_ANSWER):
         sock.close()
 
 
+# ---- settings: one ConfigMap of its own, as MQTT keeps ----------------------
+DEFAULTS = {"host": "", "port": DEFAULT_PORT, "ups": "ups"}
+HOST = re.compile(r"[A-Za-z0-9.\-:]{1,253}")
+UNREADABLE = "The UPS settings could not be read (ups.json is not a JSON object)."
+
+
+def _store():
+    return f"/api/v1/namespaces/{SELF.NS}/configmaps/{NAMES.object_name('ups')}"
+
+
+def clean(cfg):
+    """The connection settings, checked; ValueError names the field."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    host = str(cfg.get("host") or "").strip()
+    if host.startswith("[") and host.endswith("]"):     # an IPv6 address as written in a URL
+        host = host[1:-1]
+    if host and not HOST.fullmatch(host):
+        raise SettingsError("The NUT server is a host name or IP address, like 192.0.2.10.")
+    port = cfg.get("port")
+    try:
+        port = DEFAULT_PORT if port is None or port == "" else int(port)
+    except (TypeError, ValueError):
+        port = 0
+    if not 1 <= port <= 65535:
+        raise SettingsError("The port is between 1 and 65535.")
+    name = cfg.get("ups")
+    name = DEFAULTS["ups"] if name is None else str(name).strip()
+    if not UPS_NAME.fullmatch(name):
+        raise SettingsError("The UPS name is letters, numbers, dots, dashes and underscores, like ups.")
+    return {"host": host, "port": port, "ups": name}
+
+
 def _where(host, port):
     """host:port, with an IPv6 address in brackets so its port stands apart."""
     return f"[{host}]:{port}" if ":" in str(host) else f"{host}:{port}"
+
+
+def checked_addresses(host, port):
+    """Every address host resolves to, each checked: none may be this host,
+    link-local, multicast, reserved or a cloud metadata address (the outage
+    webhook's guard). LAN and public addresses are fine. Called on save and
+    again on every read, and a read connects only to what it returns."""
+    try:
+        found = OUTAGE._resolve(host, port)
+    except (OSError, UnicodeError):
+        found = []
+    if not found:
+        raise NutError(f"{host} could not be found. Enter the NUT server's IP address.")
+    if any(OUTAGE._kind(ip) == "never" for ip in found):
+        raise AddressRefused(f"{host} is this host, a link-local or a cloud metadata address. "
+                             "Homestead never reads a UPS there.")
+    return list(found)
+
+
+def _stored(raw):
+    """The stored JSON object, {} when there is none; Unreadable otherwise."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise Unreadable(UNREADABLE)
+    return raw
+
+
+def _record(cm):
+    """The settings in a ConfigMap as read; Unreadable when they are not."""
+    text = ((cm or {}).get("data") or {}).get("ups.json")
+    try:
+        stored = _stored(json.loads(text) if text is not None else None)
+    except Unreadable:
+        raise
+    except ValueError:
+        raise Unreadable(UNREADABLE) from None
+    try:
+        return clean({**DEFAULTS, **{k: v for k, v in stored.items() if k in DEFAULTS}})
+    except ValueError as error:
+        said = _said(error, "A value is not one a read can use.")     # clean()'s own words
+        raise Unreadable(f"The UPS settings could not be read. {said}") from None
+
+
+def load():
+    """The connection settings as stored, defaults filled in and checked as
+    a save checks them. A missing ConfigMap is no UPS. Unreadable for a
+    record that is not settings; a failed read raises as it failed."""
+    return _record(KUBE.get_optional(_store()))
+
+
+def save(body):
+    """Save the connection settings. Keys the store holds that are not these
+    are kept as they are. An empty host removes the UPS. A failure is said
+    in the module's own words, or in fixed words by its class (_said)."""
+    cfg = clean(body)
+    try:
+        if cfg["host"]:
+            checked_addresses(cfg["host"], cfg["port"])
+        _write(cfg)
+    except (NutError, Unreadable, SettingsError):
+        raise
+    except Exception as error:
+        refused = isinstance(error, (ValueError, AddressRefused))
+        raise (SettingsError if refused else NotDone)(_said(error, SAVE_FAILED)) from None
+    if not cfg["host"]:
+        _withdraw_alerts()
+    _wake.set()
+    return {"ok": True, "config": public()}
+
+
+SAVE_FAILED = "The UPS settings could not be saved."
+
+
+def _write(cfg):
+    """Write the settings, keeping the store's other keys."""
+    def change(current):
+        try:
+            return {**_stored(current), **cfg}
+        except Unreadable:
+            raise Unreadable(UNREADABLE + " Nothing was changed.") from None
+    try:
+        KUBE.update_json(_store(), "ups.json", change, indent=1)
+    except ValueError:
+        # Remove UPS writes over a record that is not settings, so the page
+        # can repair what it cannot read. Only when a read now shows the
+        # record itself is broken: never on an answer that came back garbled.
+        if cfg["host"] or not _record_broken():
+            raise
+
+        def overwrite(_):
+            # Run again on every attempt (a 409 re-reads): a valid save made
+            # meanwhile is never written over.
+            if not _record_broken():
+                raise SettingsError("The UPS settings changed meanwhile. Nothing was changed.")
+            return dict(cfg)
+        KUBE.update_json(_store(), "ups.json", overwrite, replace=True, indent=1)
+
+
+def _record_broken():
+    try:
+        _record(KUBE.get_optional(_store()))
+    except Unreadable:
+        return True
+    return False
+
+
+def _withdraw_alerts():
+    """Remove UPS: its alerts end as removed, not as "back on mains". The
+    leader's last status, read before this, is then not taken as news
+    (each fact carries its round's time as "collected")."""
+    import homestead_alerts as ALERTS
+    for key in ("ups:on-battery", "ups:not-reachable"):
+        ALERTS.withdraw(key, "The UPS was removed", "Homestead no longer reads a UPS, so its UPS alerts end.")
+
+
+def read_ups(cfg):
+    """One reading of the UPS these settings name. The address is checked
+    again first: a name may resolve somewhere else since it was saved."""
+    addresses = checked_addresses(cfg["host"], cfg["port"])
+    return reading(list_vars(addresses, cfg["port"], cfg["ups"]))
+
+
+TEST_LIMIT, TEST_WINDOW = 5, 60   # Test connection: at most this many a minute, as the webhook tests
+_tests = []
+_tests_lock = threading.Lock()
+
+
+def _allow_test(now=None):
+    """At most TEST_LIMIT tests a minute from this copy of Homestead: an
+    admin's Test connection is not a port scanner."""
+    now = now or time.time()
+    with _tests_lock:
+        _tests[:] = [t for t in _tests if now - t < TEST_WINDOW]
+        if len(_tests) >= TEST_LIMIT:
+            return False
+        _tests.append(now)
+        return True
+
+
+POWER_WORDS = {"mains": "is on mains power", "battery": "is on battery", None: "reports no power state"}
+
+
+def test(body):
+    """Test connection: one read with these settings, said in words."""
+    cfg = clean(body)
+    if not cfg["host"]:
+        raise ValueError("Enter the NUT server's address first.")
+    if not _allow_test():
+        return ROUTER.Reply(429, {"error": f"At most {TEST_LIMIT} tests a minute. Wait a little and test again."})
+    where = _where(cfg["host"], cfg["port"])
+    try:
+        got = read_ups(cfg)
+    except NutError:
+        raise
+    except Exception as error:      # the guard's own words, or fixed words by class
+        raise SettingsError(_said(error, f"{where} could not be reached.")) from None
+    charge = f", at {got['charge']:.0f}% charge" if got["power"] and got["charge"] is not None else ""
+    return {"ok": True, "detail": f"{where} answered. The UPS {POWER_WORDS[got['power']]}{charge}."}
+
+
+def public():
+    """What the page shows: the settings, and whether a UPS is set up."""
+    try:
+        cfg = load()
+    except Unreadable as error:
+        said = _said(error, UNREADABLE)
+        return {**DEFAULTS, "configured": True, "status": {"state": "unread", "error": said}}
+    except Exception as error:      # the API server did not answer, or garbled it
+        raise NotDone(_said(error, SETTINGS_UNREAD)) from None
+    return {**cfg, "configured": bool(cfg["host"])}
+
+
+SETTINGS_UNREAD = "The UPS settings could not be read."
+
+
+# Its routes and who may use them (homestead_routes.py). Viewers see the NUT
+# server's address, as they see the MQTT broker's.
+ROUTES = {
+    ("GET", "/api/ups"): ("viewer", lambda request: public()),
+    ("POST", "/api/ups"): ("admin", lambda request: save(request.body)),
+    ("POST", "/api/ups/test"): ("admin", lambda request: test(request.body)),
+}

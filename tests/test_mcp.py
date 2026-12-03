@@ -828,6 +828,7 @@ class CatalogueTests(unittest.TestCase):
         "/api/move/holds/release": "ending a transfer's hold can start a workload on two clusters at once, and deletes its backups: a person's call",
         "/api/move/holds/tidy": "removing a transfer's leftovers deletes backups: a person's call",
         **dict.fromkeys(("/api/mqtt", "/api/mqtt/control", "/api/mqtt/test"), "the MQTT broker's credentials"),
+        **dict.fromkeys(("/api/ups", "/api/ups/test"), "which NUT server Homestead connects to is a person's call"),
         **dict.fromkeys(("/api/snapshot-files/close", "/api/snapshot-files/restore",
                          "/api/snapshot-files/restore/plan", "/api/snapshot-files/start"),
                         "file-level restore opens a volume's files, which agents are never given"),

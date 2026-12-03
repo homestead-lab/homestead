@@ -1889,6 +1889,7 @@ data apps configmap homestead-portal
 data apps configmap homestead-ipam
 data apps configmap homestead-group-tiers
 data apps configmap homestead-mqtt
+data apps configmap homestead-ups
 data apps configmap homestead-hardware
 data apps configmap homestead-sources
 data apps configmap homestead-vm-store
