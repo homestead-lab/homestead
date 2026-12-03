@@ -75,6 +75,7 @@ const PAGES = [
   ["ip-addresses", "network", "networkTab('ip')"],
   ["firewall", "network", "networkTab('firewall')"],
   ["certificates-and-keys", "network", "networkTab('expiry')"],
+  ["network-reach", "network", "networkTab('reach')"],
   ["import", "imports"],
   ["schedules", "schedules"],
   ["schedules-system", "schedules", "schedulesFilter('kind', 'system')"],
