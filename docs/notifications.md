@@ -50,6 +50,8 @@ Two pushes are timed, and a person asks for each: the [summary push](#summary-pu
 | Host services | Failed systemd units reported | A newly failed unit |
 | Host updates | Security updates, required restart, or automatic restarts without drain reported | Security-update count increases; other conditions recur after recovery |
 | Service address | Address has no route | Recurrence after confirmed recovery |
+| UPS on battery | The UPS a NUT server reports has OB (on battery) in `ups.status`; raised at once and pushed as critical. A UPS that cannot be read keeps it as it was; a battery reading over 30 seconds old still raises it; removing the UPS ends it as removed | Low battery (`LB`), after the usual 60-second hold |
+| UPS not readable | Three reads in a row (about 30 seconds) with no answer, or with neither OL nor OB in `ups.status`; a last reading over 30 seconds old ("UPS readings are late"); or UPS settings that cannot be read | Recurrence after confirmed recovery |
 | Failed job | A background operation fails | Once per operation |
 | Previous volume | A volume an app was moved off by Restore into app will be deleted within a day (info, under Warnings); a note when it is deleted, or kept because something mounts it again | Clears when it is kept, mounted again or deleted |
 | Scheduled job | A CronJob in any namespace: its last run failed (one that runs more than once an hour: no success for 30 minutes), or a run it was due to start has not started 15 minutes after its time (or its own starting deadline, if longer). Paused CronJobs and Longhorn's recurring jobs are not watched here. Runs that could not be read neither raise nor clear it | Recurrence after confirmed recovery |

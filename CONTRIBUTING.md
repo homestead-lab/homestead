@@ -131,7 +131,7 @@ bug fix starts with a test that fails without it.
 
   | File | Paths |
   |---|---|
-  | `demo-hosts.js` | `node`, `nodes`, `cluster`, `os-updates`, `host-console`, `hardware`, `uptime`, `power-schedules`, `passthrough`, `quorum`, `platform`, `capacity`, `placement`, `recovery`, `updates` |
+  | `demo-hosts.js` | `node`, `nodes`, `cluster`, `os-updates`, `host-console`, `hardware`, `uptime`, `power-schedules`, `passthrough`, `quorum`, `platform`, `capacity`, `placement`, `recovery`, `updates`, `ups` |
   | `demo-storage.js` | `volumes`, `storage`, `storageclasses`, `lh`, `longhorn`, `disks`, `shares`, `snapshot-files`, `weekly-trim`, `restore-tests`, `restore-swap`, `files`, `homestead`, `self` |
   | `demo-apps.js` | `workloads`, `workload`, `container`, `statefulset`, `compose`, `deploy`, `preview`, `appstore`, `edit`, `image-updates`, `images`, `helm`, `logos`, `logo-fit`, `gitops`, `namespaces`, `resources`, `portal`, `schedules` |
   | `demo-vms.js` | `vm`, `vms`, `vm-disks`, `vmimages` |
