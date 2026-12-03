@@ -61,6 +61,7 @@ const editContainerPanel = (container, index, section, mode = "edit") => {
       </div>
       ${editUsageSuggestion(container.usage, index)}
       <div class="f"><label>Memory max (optional) ${tip('The most memory this container may use. Above it, the container is stopped and restarted. Leave it empty for no limit. It cannot be lower than Memory reserved.')}</label>${UI.quantity("memory", `e_mem_limit_${index}`, container.memory_limit || "", { placeholder: "No limit", label: "Memory max", reserved: `e_mem_${index}` })}</div>
+      ${editLimitAdvice(container.limit_advice, index)}
       <div class="subsec">Hardware passed to this container</div>
       <div class="hwchoices">${hardwareChoices(`e_hw_${index}`, container.hardware || [])}</div>
       <div class="subsec">Privileges</div>
@@ -138,6 +139,65 @@ window.editUseSuggested = (index, cpu, memory) => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("focusout", { bubbles: true }));
   });
+};
+/* A higher Memory max, for a container whose week peaked near it or that ran
+   out of memory at it: advice only. Use suggested fills that one field, and
+   nothing changes until the edit is saved (a Flux or Argo CD app's review then
+   shows the change as YAML to commit). The value leads, so the first sentence
+   carries it wherever a long line is cut short. It is held at the largest
+   host's memory: Edit reads the hosts when it opens, and a maximum no host
+   has is no use (EDIT_HOST_MIB; 0 when no host says). */
+let EDIT_HOST_MIB = 0;
+/* A Kubernetes quantity in MiB: 16264708Ki, 8Gi, 8G, 536870912; null if not one. */
+function editQuantityMiB(text) {
+  const m = String(text ?? "").trim().match(/^(\d+(?:\.\d+)?)(?:e(\d+))?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$/);
+  if (!m) return null;
+  const unit = { Ki: 1 / 1024, Mi: 1, Gi: 1024, Ti: 1024 ** 2, Pi: 1024 ** 3, Ei: 1024 ** 4,
+    k: 1e3 / 2 ** 20, M: 1e6 / 2 ** 20, G: 1e9 / 2 ** 20, T: 1e12 / 2 ** 20, P: 1e15 / 2 ** 20, E: 1e18 / 2 ** 20 }[m[3]] ?? 1 / 2 ** 20;
+  return Number(m[1]) * 10 ** Number(m[2] || 0) * unit;
+}
+/* The largest memory a schedulable host can give its pods, in whole steps of 16 MiB. */
+function editLargestHostMiB(nodes) {
+  const sizes = (nodes || []).filter(n => n.schedulable !== false).map(n => editQuantityMiB(n.allocatable?.memory)).filter(Boolean);
+  return sizes.length ? Math.floor(Math.max(...sizes) / 16) * 16 : 0;
+}
+function editLimitAdvice(advice, index, hostMiB = EDIT_HOST_MIB) {
+  if (!advice) return "";
+  const days = plural(advice.days, "day"), least = advice.at_least ? "at least " : "";
+  const follow = ` data-advice-for="e_mem_limit_${index}" data-limit-mi="${esc(advice.limit_mi ?? "")}"`;
+  const unread = advice.kills === null ? " The restart record could not be read." : "";
+  const stopped = advice.kills ? `It ran out of memory ${least}${plural(advice.kills, "time")} in ${days}` : "";
+  if (advice.outside) {
+    // True both for a limit set elsewhere and for a Memory max cleared in Edit since.
+    return `<div class="ui-help usage-suggest"${follow}>${esc(stopped)}, at a limit of ${esc(advice.outside)}. Memory max sets none now.</div>`;
+  }
+  const cap = Math.floor((hostMiB || 0) / 16) * 16, held = cap > 0 && advice.memory_mi > cap;
+  const value = held ? cap : advice.memory_mi;
+  if (held && value <= advice.limit_mi) {
+    const said = stopped || `It peaked at ${reservedMemory(advice.peak_mi)} in ${days}`;
+    return `<div class="ui-help usage-suggest"${follow}>${esc(said)}. Memory max is already at least the largest host's memory.${unread}</div>`;
+  }
+  // Short, as the hardware step is at its word cap: the value, then why. The
+  // button beside it says "Use suggested" (aria-label "Use suggested Memory max").
+  const why = advice.kills ? `${least}${plural(advice.kills, "out-of-memory stop")} in ${days}` : `peak ${reservedMemory(advice.peak_mi)} in ${days}`;
+  return `<div class="usage-suggest between"${follow}><span class="ui-help"><b>${esc(reservedMemory(value))}</b>: ${esc(why)}.${held ? " Held at the largest host's memory." : ""}${unread}</span>
+    <button class="btn sm" type="button" aria-label="Use suggested Memory max" onclick="editUseSuggestedLimit(${index},${jsq(`${value}Mi`)})">Use suggested</button></div>`;
+}
+/* The advice is for the limit the form opened with: once Memory max holds
+   another (typed, or filled by Use suggested), the line is hidden. */
+function editLimitAdviceFollow(input) {
+  if (!/^e_mem_limit_\d+$/.test(input?.id || "")) return;
+  const line = document.querySelector(`[data-advice-for="${CSS.escape(input.id)}"]`);
+  if (!line) return;
+  line.hidden = Math.round(UI.parseMemory(input.value, "Mi").mib || 0) !== Number(line.dataset.limitMi);
+}
+document.addEventListener("input", event => editLimitAdviceFollow(event.target));
+window.editUseSuggestedLimit = (index, memory) => {
+  const input = document.querySelector(`.qty[data-target="${CSS.escape(`e_mem_limit_${index}`)}"]`)?.querySelector(".qty-text");
+  if (!input) return;
+  input.value = memory;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("focusout", { bubbles: true }));
 };
 
 /* Placement's rules, rows and notes are app-form.js's, shared with Deploy (#844). */
@@ -442,6 +502,7 @@ window.wlEdit = async (ns, name, fromRoute = false) => {
     appFormPlacementContext("e", { ns, name, others: (others || []).filter(x => !(x.ns === ns && x.name === name)),
       nodes: nodes0(liveNodes).length, volumes: () => readVolumeRows($("#e_containers")), pvcs: () => EDIT_STORAGE.pvcs || [] });
     if (liveNodes.length) STATE.data.nodes = liveNodes;
+    EDIT_HOST_MIB = editLargestHostMiB(liveNodes);
     // Its own host stays on the list when cordoned, so Save does not unpin it.
     const nodes = (liveNodes.length ? liveNodes : (STATE.data.ov ? STATE.data.ov.nodes : [])).filter(n => n.schedulable !== false || n.name === w.node);
     const seeds = w.seed_configs || [];
@@ -836,7 +897,8 @@ window.doMove = async (ns, name) => {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   editEnvRow, editPortRow, EDIT_STORAGE, editVolumeRow, editVolumePicker, editContainerPanel, editCpuWords,
-  editSpan, editUsageWords, editSuggestionChange, editUsageSuggestion, EDIT_CONTAINER_NEXT, EDIT_REMOVED_PANELS,
+  editSpan, editUsageWords, editSuggestionChange, editUsageSuggestion, EDIT_HOST_MIB, editQuantityMiB, editLargestHostMiB, editLimitAdvice,
+  editLimitAdviceFollow, EDIT_CONTAINER_NEXT, EDIT_REMOVED_PANELS,
   EDIT_SAVE_UNCERTAIN, nodes0, editAddressNow, FAILOVER_WORDS, FAILOVER_HELP, failoverAfter, failoverSelect, PRIORITY_HELP,
   prioritySelect, priorityGroupLabel, priorityGroupHelp, priorityFixed, STARTS_HELP, EDIT_STARTS, startsKey,
   startsAfterRow, startsAfterPorts, startsAfterBlock, startsAfterValue, startsAfterRows, readStartsAfter,

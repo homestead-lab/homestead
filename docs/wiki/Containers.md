@@ -82,7 +82,23 @@ The form asks, in order:
   at least the request. Leave max blank for no container memory limit. A limit
   set too low can OOM-kill and restart the app. Edit shows each container's
   current values, including sidecars. Compose imports carry `mem_limit` and
-  `deploy.resources.limits.memory` into Memory max.
+  `deploy.resources.limits.memory` into Memory max. When a container's peak
+  over the last seven days reaches 90% of Memory max, or it ran out of memory
+  at its current Memory max in that time, Edit suggests a higher one: at least
+  1.25 times the peak, never below the suggested reservation, and after an
+  out-of-memory stop at least 1.5 times the current limit, rounded up to
+  16 MiB. An out-of-memory stop needs no readings, so it is offered without
+  them; a peak alone waits for a day of readings. The suggestion is held at
+  the largest schedulable host's memory, and when Memory max is already that
+  large it offers no value. Stops come from the restart record: a record that
+  kept several restarts makes the count a lower bound ("at least"). With no
+  Memory max in the form, stops at a limit set elsewhere (a namespace default,
+  for example) are named with no value. A namespace's LimitRange maximum is
+  not read. **Use suggested** under Memory max fills that field only, and the
+  line hides once the field holds another value; nothing changes until the
+  edit is saved. For an app Flux or Argo CD applies, the review shows the
+  change as YAML to commit. Set reservations from use never changes Memory
+  max.
 - **What it uses, and what to reserve.** Homestead records each app
   container's CPU and memory every five minutes, from metrics-server (k3s and
   RKE2 have it; without it, Settings -> Homestead says so), and keeps two
