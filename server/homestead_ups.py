@@ -683,6 +683,102 @@ def _figures(status):
     return {**status, "charge": None, "runtime": None, "load": None} if status["stale"] else status
 
 
+# ---- alerts: the alert loop takes these on the leader; they read STATUS only --
+# The Review link is written out in each fact: tests/test_alert_links.py reads it there.
+
+
+def _minutes(seconds):
+    minutes = int(seconds // 60) if math.isfinite(seconds) else 0
+    return "under a minute" if minutes < 1 else "1 minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def _age(seconds):
+    seconds = int(max(0, seconds))
+    return f"{seconds} seconds" if seconds < 120 else f"{seconds // 60} minutes"
+
+
+def _finite(value, low, high):
+    """The value when it is a finite number in [low, high], else None."""
+    ok = isinstance(value, (int, float)) and math.isfinite(value) and low <= value <= high
+    return value if ok else None
+
+
+def _battery_body(status, now):
+    """Never raises: a value that is not a usable number is left out."""
+    # How long: battery readings in a row, on the monotonic clock (battery_for).
+    lasted = _minutes(_finite(status.get("battery_for"), 0, math.inf) or 0)
+    if status.get("battery_gap"):
+        parts = [f"On battery again after a gap in readings, for {lasted}."]
+    elif status.get("battery_partial"):
+        parts = [f"On battery. Readings have shown it for {lasted}."]
+    else:
+        parts = [f"On battery for {lasted}."]
+    charge = _finite(status.get("charge"), 0, 100)
+    if charge is not None:
+        parts.append(f"Charge {charge:.0f}%.")
+    runtime = _finite(status.get("runtime"), 0, MAX_RUNTIME)
+    if runtime is not None:
+        parts.append("Under a minute of runtime left." if runtime < 60 else
+                     f"About {_minutes(runtime + 30)} of runtime left.")
+    return " ".join(parts)
+
+
+def alert_facts(now=None):
+    """On battery: an urgent critical alert, worse on low battery. Not
+    readable (no answer, or no power state) after 3 reads in a row: a
+    warning, with the battery alert held as it was, never cleared. One or
+    two failed reads, or no reading yet: everything held."""
+    now = time.time() if now is None else now
+    with _lock:
+        status = dict(STATUS)
+    facts = _facts(status, now)
+    # When it was read: a removal after this wins over it (homestead_alerts.observe).
+    return [{**f, "collected": status["round_at"]} if "key" in f else f for f in facts]
+
+
+def _battery_fact(status, now, late=""):
+    return {"key": "ups:on-battery", "category": "outage", "severity": "critical", "urgent": True,
+            "title": "The UPS is on battery", "resolved": "The UPS is back on mains power",
+            "body": (_battery_body(status, now) + late)[:240], "href": "/system/cluster#clusterUps",
+            "signals": {"low_battery": 1 if "LB" in status["flags"] else 0}}
+
+
+def _facts(status, now):
+    state = status["state"]
+    if _stale(status, now):
+        # Readings come, but late (a slow name lookup, say): never silent.
+        # A late battery reading is still evidence of a power cut; a late
+        # mains reading is not evidence the power is on.
+        age = _age(now - (status.get("read_at") or 0))
+        late = {"key": "ups:not-reachable", "category": "degraded", "severity": "degraded",
+                "title": "UPS readings are late", "resolved": "The UPS can be read again",
+                "body": f"The last UPS reading is {age} old. Homestead treats the power state as "
+                        "unknown until a reading comes in time.", "href": "/system/cluster#clusterUps"}
+        if state == "battery":
+            return [_battery_fact(status, now, f" The last reading is {age} old."), late]
+        return [late, {"unknown_key": "ups:on-battery"}]
+    if state in ("off", "mains") and not status["fails"]:
+        return []
+    if state == "battery" and not status["fails"]:
+        return [_battery_fact(status, now)]
+    if state in ("unreachable", "no-status", "unread"):
+        if state == "unread":
+            title = "The UPS settings could not be read"
+            body = f"{status['error'][:150]} Homestead cannot tell whether the cluster runs on mains or on battery."
+        elif state == "unreachable":
+            title = "The UPS could not be read"
+            body = f"{status['error'][:150]} Homestead cannot tell whether the cluster runs on mains or on battery."
+        else:
+            title = "The UPS reports no power state"
+            body = ("The NUT server is waiting for its driver. Homestead treats the power state as unknown."
+                    if status["flags"] == ["WAIT"] else
+                    "The NUT server answered without OL or OB in ups.status. Homestead treats the power state as unknown.")
+        return [{"key": "ups:not-reachable", "category": "degraded", "severity": "degraded", "title": title,
+                 "body": body, "resolved": "The UPS can be read again", "href": "/system/cluster#clusterUps"},
+                {"unknown_key": "ups:on-battery"}]
+    return [{"unknown_prefix": "ups:"}]
+
+
 # Its routes and who may use them (homestead_routes.py). Viewers see the NUT
 # server's address, as they see the MQTT broker's.
 ROUTES = {

@@ -363,6 +363,8 @@ def _alert_sources():
     take("gitops", GITOPS.alert_facts)
     take("expiry", EXPIRY.alert_facts)
     take("recovery", RECOVERY.alert_facts)
+    # The UPS is read on its own thread; this takes its last reading.
+    take("ups", UPS.alert_facts)
     # Log alerts read on their own thread; this only takes their last count.
     take("logs", LOGALERTS.alert_facts)
     take("previous-volumes", lambda: cached("previous-volumes", 60, RESTORE_SWAP.alert_facts))
