@@ -12,6 +12,7 @@ A reading with neither OB (on battery) nor OL (on mains) in ups.status, an
 ERR answer, silence, a timeout or an answer cut off is never "on battery" and
 never "on mains": it is a failed read.
 """
+import contextlib
 import json
 import math
 import re
@@ -21,6 +22,7 @@ import time
 import urllib.error
 
 import homestead_kube as KUBE
+import homestead_leader_state as LEADER_STATE
 import homestead_names as NAMES
 import homestead_outage as OUTAGE
 import homestead_routes as ROUTER
@@ -458,18 +460,227 @@ def test(body):
 
 
 def public():
-    """What the page shows: the settings, and whether a UPS is set up."""
+    """What the page shows: the settings, whether a UPS is set up, and the
+    last reading (the leader's, on a copy that is not leading)."""
     try:
         cfg = load()
     except Unreadable as error:
         said = _said(error, UNREADABLE)
-        return {**DEFAULTS, "configured": True, "status": {"state": "unread", "error": said}}
+        return {**DEFAULTS, "configured": True, "status": {**shown_status(), "state": "unread", "error": said}}
     except Exception as error:      # the API server did not answer, or garbled it
         raise NotDone(_said(error, SETTINGS_UNREAD)) from None
-    return {**cfg, "configured": bool(cfg["host"])}
+    return {**cfg, "configured": bool(cfg["host"]), "status": shown_status()}
 
 
 SETTINGS_UNREAD = "The UPS settings could not be read."
+READ_FAILED = "The UPS could not be read."
+
+
+# ---- the loop: the leader reads, every copy can show -------------------------
+EVERY = 10                      # seconds between reads
+FAILS_UNREACHABLE = 3           # failed reads in a row before "not reachable"
+SHARE_EVERY = 30                # the leader shares its status at least this often
+STALE_AFTER = 3 * EVERY         # a mains or battery reading older than this is not known
+NO_POWER_STATE = "The UPS reports no power state."
+# state: off (no UPS set up), unread (settings unreadable), standby (not the
+# leader), starting (no reading yet), mains, battery, no-status (readings with
+# neither OL nor OB) or unreachable (no answer). A failed read keeps the last
+# state until FAILS_UNREACHABLE in a row; the alerts hold meanwhile.
+_FRESH = {"state": "starting", "charge": None, "runtime": None, "load": None, "model": "", "driver": "", "flags": [],
+          "read_at": 0, "battery_since": 0, "fails": 0, "error": "", "round_at": 0,
+          "battery_gap": False, "battery_for": None, "battery_partial": False}
+STATUS = dict(_FRESH)
+_lock = threading.Lock()
+_last = {"cfg": None}
+# The monotonic time of this battery spell's first reading: how long it has
+# lasted is measured on it, never on the wall clock (NTP may step that hours).
+_spell = {"began": None}
+_starting = threading.Lock()
+_started = []
+
+
+def reset(state="starting"):
+    """Forget the leader's memory: for a copy that is not leading, new
+    settings and the tests."""
+    with _lock:
+        STATUS.clear()
+        STATUS.update(_FRESH, flags=[], state=state)
+    _last["cfg"] = None
+    _spell["began"] = None
+
+
+def _set(**values):
+    with _lock:
+        STATUS.update(values)
+        return dict(STATUS)
+
+
+def _is_leader():
+    import homestead_leader as LEADER
+    return LEADER.is_leader()
+
+
+def _beat(*args, **kwargs):
+    import homestead_heartbeats as HEART
+    return HEART.beat(*args, **kwargs)
+
+
+def _share(now=None):
+    """The leader's status for the other copies, with whether its reading is
+    old by the leader's own clock: they add only their own check of how old
+    the share is (shown_status)."""
+    with _lock:
+        status = dict(STATUS)
+    stale = _stale(status, time.time() if now is None else now)
+    LEADER_STATE.put("ups", {**status, "stale": stale}, every=SHARE_EVERY, key=f"{status['state']}:{stale}", now=now)
+
+
+def _failed(error, state):
+    """A read that gave no power state: counted, and only after
+    FAILS_UNREACHABLE in a row does it change the state. "On battery since"
+    means battery readings in a row, so it ends there: the next battery
+    reading starts it again (mains may have come back in the gap)."""
+    with _lock:
+        fails = STATUS["fails"] + 1
+        STATUS.update(fails=fails, error=error)
+        if fails >= FAILS_UNREACHABLE:
+            # battery_gap: a power cut whose readings stopped; the next
+            # battery reading is "again after a gap", until a mains reading.
+            gap = STATUS["battery_gap"] or STATUS["state"] == "battery"
+            # The last good reading's figures are not current any more.
+            STATUS.update(state=state, battery_since=0, battery_gap=gap, battery_for=None, battery_partial=False,
+                          charge=None, runtime=None, load=None)
+            _spell["began"] = None
+
+
+def step(now=None, *, leading=None, read=None, beat=None, clock=time.monotonic):
+    """One round: on the leader, one read of the UPS; elsewhere, nothing.
+    round_at is when the round began (the "collected" time of its facts);
+    read_at is when its read finished. Returns a copy of STATUS."""
+    now = time.time() if now is None else now
+    leading = _is_leader() if leading is None else leading
+    read, beat = read or read_ups, beat or _beat
+    if not leading:
+        reset("standby")
+        return dict(STATUS)
+    try:
+        try:
+            cfg = load()
+        except Unreadable as error:     # stored, but not settings a read could use
+            said = _said(error, UNREADABLE)
+            reset("unread")
+            _set(error=said)
+            _set(round_at=now)
+            _share(now)
+            beat("ups", EVERY, said, leader_only=True)
+            return dict(STATUS)
+        except Exception as error:      # not read: the API server did not answer, or garbled it
+            said = _said(error, SETTINGS_UNREAD)
+            if _last["cfg"] is None:    # nothing read yet: nothing to watch with
+                _failed(said, "unread")
+                _set(round_at=now)
+                _share(now)
+                beat("ups", EVERY, said, leader_only=True)
+                return dict(STATUS)
+            # Keep watching the UPS with the last settings read: an API
+            # server that cannot answer is no reason to stop, least of all
+            # in a power event. Homestead's own health says the read failed.
+            cfg, settings_error = _last["cfg"], said
+        else:
+            settings_error = None
+        if not cfg["host"]:
+            reset("off")
+            _last["cfg"] = cfg
+        else:
+            if cfg != _last["cfg"]:     # new settings: nothing read from them yet
+                reset()
+                _last["cfg"] = cfg
+            began = clock()
+            try:
+                got = read(cfg)
+                ended = clock()
+                finished = now + max(0.0, ended - began)
+            except Exception as error:      # silence, a cut answer, ERR, a refused address
+                _failed(_said(error, READ_FAILED), "unreachable")
+            else:
+                if got["power"] is None:
+                    _set(flags=got["flags"])        # what it said instead ("WAIT", say)
+                    _failed(NO_POWER_STATE, "no-status")
+                else:
+                    with _lock:
+                        since = (STATUS["battery_since"] or int(finished)) if got["power"] == "battery" else 0
+                        if got["power"] == "mains":
+                            STATUS.update(battery_gap=False, battery_for=None, battery_partial=False)
+                            _spell["began"] = None
+                        else:
+                            if _spell["began"] is None:     # this spell's first reading
+                                _spell["began"] = ended
+                                # Before it this copy had no reading: the cut may have begun earlier.
+                                STATUS["battery_partial"] = not STATUS["read_at"]
+                            STATUS["battery_for"] = int(max(0.0, ended - _spell["began"]))
+                        STATUS.update(state=got["power"], fails=0, error="", read_at=int(finished), battery_since=since,
+                                      **{k: got[k] for k in ("charge", "runtime", "load", "model", "driver", "flags")})
+        _set(round_at=now)
+        _share(now)
+        beat("ups", EVERY, settings_error, leader_only=True)
+    except Exception as error:      # a bug here must not stop the loop
+        beat("ups", EVERY, f"A UPS round failed ({_kind(error)}).", leader_only=True)
+        print(f"ups: a round failed ({_kind(error)})", flush=True)
+    return dict(STATUS)
+
+
+def run(activity=contextlib.nullcontext):
+    """For ever: a round, then EVERY seconds or until a save wakes it."""
+    while True:
+        try:
+            with activity():
+                step()
+        except Exception as error:      # the activity itself; the round handles its own
+            print(f"ups: a round could not start ({_kind(error)})", flush=True)
+        _wake.wait(EVERY)
+        _wake.clear()
+
+
+def start(activity=contextlib.nullcontext):
+    """Start the loop once; the alert loop calls this, so server.py does not."""
+    with _starting:
+        if _started:
+            return
+        _started.append(threading.Thread(target=run, args=(activity,), name="ups", daemon=True))
+    _started[0].start()
+
+
+def _stale(status, now):
+    """A mains or battery state whose last reading is over STALE_AFTER old:
+    the rounds have stopped answering in time (a name lookup that hangs,
+    say), so the power state is not known."""
+    return status.get("state") in ("mains", "battery") and now - (status.get("read_at") or 0) > STALE_AFTER
+
+
+def shown_status(now=None):
+    """This copy's status; on a copy that is not leading, the leader's while
+    it is fresh. "stale" says its reading is too old to go by."""
+    now = time.time() if now is None else now
+    with _lock:
+        local = dict(STATUS)
+    if local["state"] in ("standby", "starting"):
+        shared, when = LEADER_STATE.get("ups", now=now)
+        if isinstance(shared, dict) and shared.get("state") in ("off", "unread", "mains", "battery", "no-status", "unreachable"):
+            local = {k: shared.get(k, v) for k, v in local.items()}
+            # The leader's own verdict, or a share that stopped coming. Not
+            # the reading's age by this copy's clock: the leader shares on a
+            # change and every SHARE_EVERY, so that would flap.
+            late_share = now - when > 3 * SHARE_EVERY
+            old = bool(shared.get("stale")) or late_share
+            # shared_age: the leading copy has stopped sharing; said for any state.
+            return _figures({**local, "stale": old and local["state"] in ("mains", "battery"),
+                             "shared_age": int(now - when) if late_share else None})
+    return _figures({**local, "stale": _stale(local, now), "shared_age": None})
+
+
+def _figures(status):
+    """A late reading's figures are not current: none are shown."""
+    return {**status, "charge": None, "runtime": None, "load": None} if status["stale"] else status
 
 
 # Its routes and who may use them (homestead_routes.py). Viewers see the NUT

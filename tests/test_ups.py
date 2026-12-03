@@ -14,6 +14,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
 import homestead_ups as UPS  # noqa: E402
 
+REAL_SHARE = UPS._share     # the Loop tests patch it; one test puts it back
+
 
 def _quoted(value):
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -486,6 +488,288 @@ class Settings(unittest.TestCase):
                 UPS.test({"host": "192.0.2.10", "ups": "rack"})
         with self.assertRaisesRegex(ValueError, "Enter the NUT server's address first"):
             UPS.test({"host": ""})
+
+
+class Loop(unittest.TestCase):
+    CFG = {"host": "192.0.2.10", "port": 3493, "ups": "rack"}
+
+    def setUp(self):
+        UPS.reset()
+        self.beats = []
+        self.share = mock.patch.object(UPS, "_share").start()
+        self.load = mock.patch.object(UPS, "load", return_value=dict(self.CFG)).start()
+        self.addCleanup(mock.patch.stopall)
+        self.addCleanup(UPS.reset)
+
+    def round(self, now, answer, leading=True):
+        def read(cfg):
+            if isinstance(answer, Exception):
+                raise answer
+            return UPS.reading(answer)
+        return UPS.step(now, leading=leading, read=read, beat=lambda *a, **k: self.beats.append((a, k)))
+
+    def slow_round(self, now, answer, seconds):
+        """A round whose read takes `seconds` (a name lookup that hangs, say)."""
+        ticks = iter([0.0, float(seconds)])
+        return UPS.step(now, leading=True, read=lambda cfg: UPS.reading(answer),
+                        beat=lambda *a, **k: None, clock=lambda: next(ticks))
+
+    def test_a_reading_is_stamped_when_the_read_finished_and_the_round_when_it_began(self):
+        status = self.slow_round(1000, {"ups.status": "OL"}, 40)
+        self.assertEqual((status["read_at"], status["round_at"]), (1040, 1000))
+
+    def test_a_standby_copy_reads_nothing_and_does_not_beat(self):
+        status = self.round(1000, RuntimeError("must not read"), leading=False)
+        self.assertEqual((status["state"], self.beats), ("standby", []))
+        self.share.assert_not_called()
+
+    def test_no_ups_set_up_is_off_and_still_beats(self):
+        self.load.return_value = {"host": "", "port": 3493, "ups": "ups"}
+        self.assertEqual(self.round(1000, RuntimeError("must not read"))["state"], "off")
+        self.assertEqual(self.beats, [(("ups", 10, None), {"leader_only": True})])
+
+    def test_a_good_reading_is_kept_with_its_values(self):
+        status = self.round(1000, {"ups.status": "OL CHRG", "battery.charge": "97", "battery.runtime": "1500",
+                                   "ups.load": "20", "device.model": "Smart-UPS 1500", "driver.name": "usbhid-ups"})
+        self.assertEqual({k: status[k] for k in ("state", "charge", "runtime", "load", "model", "driver", "flags",
+                                                 "read_at", "fails")},
+                         {"state": "mains", "charge": 97.0, "runtime": 1500.0, "load": 20.0, "model": "Smart-UPS 1500",
+                          "driver": "usbhid-ups", "flags": ["CHRG", "OL"], "read_at": 1000, "fails": 0})
+        self.share.assert_called()
+
+    def test_three_failed_reads_make_it_not_reachable(self):
+        self.round(1000, {"ups.status": "OL", "battery.charge": "100"})
+        for now, fails in ((1010, 1), (1020, 2)):
+            status = self.round(now, OSError("connection refused"))
+            self.assertEqual((status["state"], status["fails"]), ("mains", fails))
+        status = self.round(1030, OSError("connection refused"))
+        self.assertEqual(status["state"], "unreachable")
+        # Fixed words by class and the type, never the exception's own text.
+        self.assertEqual(status["error"], "The UPS could not be read. The connection failed (OSError).")
+        self.assertEqual(status["read_at"], 1000)
+        # The UPS's silence is the NUT side's: the round ran, so it beats healthy.
+        self.assertEqual({b[0][2] for b in self.beats}, {None})
+
+    def test_silence_from_the_start_never_shows_a_power_state(self):
+        for now in (1000, 1010):
+            self.assertEqual(self.round(now, UPS.NutError("cut"))["state"], "starting")
+        self.assertEqual(self.round(1020, UPS.NutError("cut"))["state"], "unreachable")
+
+    def test_a_reading_with_no_status_is_never_mains_or_battery(self):
+        self.round(1000, {"ups.status": "OB"})
+        for now in (1010, 1020, 1030):
+            status = self.round(now, {"battery.charge": "50"})
+        self.assertEqual(status["state"], "no-status")
+        self.assertEqual(status["error"], "The UPS reports no power state.")
+        self.assertEqual(status["read_at"], 1000)
+
+    def test_an_answer_after_silence_is_read_again(self):
+        for now in (1000, 1010, 1020):
+            self.round(now, OSError("refused"))
+        status = self.round(1030, {"ups.status": "OL"})
+        self.assertEqual((status["state"], status["fails"], status["error"]), ("mains", 0, ""))
+
+    def test_battery_since_is_set_once_and_cleared_on_mains(self):
+        self.round(1000, {"ups.status": "OB"})
+        self.assertEqual(self.round(1010, {"ups.status": "OB"})["battery_since"], 1000)
+        self.assertEqual(self.round(1020, {"ups.status": "OL"})["battery_since"], 0)
+
+    def test_on_battery_since_starts_again_after_a_gap_in_readings(self):
+        self.round(1000, {"ups.status": "OB"})
+        for now in (1010, 1020, 1030):
+            status = self.round(now, OSError("refused"))
+        self.assertEqual((status["state"], status["battery_since"]), ("unreachable", 0))
+        # Two hours of silence, in which mains may have come back and a second cut begun.
+        self.assertEqual(self.round(8200, {"ups.status": "OB"})["battery_since"], 8200)
+
+    def ticked(self, now, mono, answer):
+        """A round at wall time `now` and monotonic time `mono` (a read that takes no time)."""
+        ticks = iter([mono, mono])
+        return UPS.step(now, leading=True, read=lambda cfg: UPS.reading(answer),
+                        beat=lambda *a, **k: None, clock=lambda: next(ticks))
+
+    def test_on_battery_for_is_shared_with_the_other_copies(self):
+        with mock.patch.object(UPS, "_share", REAL_SHARE), mock.patch.object(UPS.LEADER_STATE, "put") as put:
+            self.ticked(1000, 0, {"ups.status": "OL"})
+            self.ticked(1010, 10, {"ups.status": "OB"})
+            self.ticked(1020, 20, {"ups.status": "OB"})
+        self.assertEqual(put.call_args.args[1]["battery_for"], 10)
+
+    def test_figures_end_with_the_power_state(self):
+        self.round(1000, {"ups.status": "OB", "battery.charge": "80", "battery.runtime": "900", "ups.load": "30"})
+        for now in (1010, 1020):
+            status = self.round(now, OSError("refused"))
+            self.assertEqual(status["charge"], 80.0)
+        status = self.round(1030, OSError("refused"))
+        self.assertEqual((status["charge"], status["runtime"], status["load"]), (None, None, None))
+        for now in (1040, 1050, 1060):
+            status = self.round(now, {"ups.status": "OFF", "battery.charge": "50"})
+        self.assertEqual((status["state"], status["charge"]), ("no-status", None))
+
+    def test_a_gap_while_on_mains_or_a_failed_read_or_two_is_no_gap_in_a_power_cut(self):
+        self.round(1000, {"ups.status": "OL"})
+        for now in (1010, 1020, 1030):
+            self.round(now, OSError("refused"))
+        self.assertFalse(self.round(1100, {"ups.status": "OB"})["battery_gap"])
+        for now in (1110, 1120):
+            self.round(now, OSError("refused"))
+        self.assertFalse(self.round(1130, {"ups.status": "OB"})["battery_gap"])
+
+    def test_a_follower_says_how_old_a_dead_leaders_share_is_whatever_its_state(self):
+        self.round(1000, RuntimeError("x"), leading=False)
+        for state in ("unreachable", "off", "mains"):
+            shared = {**UPS.STATUS, "state": state, "read_at": 900}
+            with mock.patch.object(UPS.LEADER_STATE, "get", return_value=(shared, 900)):
+                self.assertEqual(UPS.shown_status(now=1000)["shared_age"], 100, state)
+            with mock.patch.object(UPS.LEADER_STATE, "get", return_value=(shared, 975)):
+                self.assertIsNone(UPS.shown_status(now=1000)["shared_age"], state)
+        self.round(1010, {"ups.status": "OL"})
+        self.assertIsNone(UPS.shown_status(now=1012)["shared_age"])
+
+    def test_a_failed_read_or_two_keeps_on_battery_since(self):
+        self.round(1000, {"ups.status": "OB"})
+        for now in (1010, 1020):
+            self.assertEqual(self.round(now, OSError("refused"))["battery_since"], 1000)
+        self.assertEqual(self.round(1030, {"ups.status": "OB"})["battery_since"], 1000)
+
+    def test_no_power_state_also_starts_on_battery_since_again(self):
+        self.round(1000, {"ups.status": "OB"})
+        for now in (1010, 1020, 1030):
+            status = self.round(now, {"ups.status": "OFF"})
+        self.assertEqual((status["state"], status["battery_since"]), ("no-status", 0))
+
+    def test_new_settings_start_again_from_no_reading(self):
+        self.round(1000, {"ups.status": "OB"})
+        self.load.return_value = {**self.CFG, "host": "192.0.2.11"}
+        status = self.round(1010, OSError("refused"))
+        self.assertEqual((status["state"], status["battery_since"], status["fails"]), ("starting", 0, 1))
+
+    def test_settings_that_cannot_be_read_are_unread_and_beat_an_error(self):
+        self.load.side_effect = UPS.Unreadable("The UPS settings could not be read")
+        status = self.round(1000, RuntimeError("must not read"))
+        self.assertEqual(status["state"], "unread")
+        self.assertIn("could not be read", status["error"])
+        self.assertIsNotNone(self.beats[0][0][2])
+
+    def test_with_no_settings_read_yet_an_api_server_that_cannot_answer_is_unread_after_three_rounds(self):
+        self.load.side_effect = OSError("the API server cannot answer")
+        for now in (1000, 1010):
+            self.assertEqual(self.round(now, RuntimeError("must not read"))["state"], "starting")
+        status = self.round(1020, RuntimeError("must not read"))
+        self.assertEqual(status["state"], "unread")
+        self.assertIn("The UPS settings could not be read", status["error"])
+
+    def test_a_garbled_answer_is_not_a_broken_record(self):
+        self.round(1000, {"ups.status": "OB"})
+        self.load.side_effect = ValueError("Expecting value: line 1 column 1")
+        status = self.round(1010, {"ups.status": "OB"})
+        self.assertNotEqual(status["state"], "unread")
+        self.assertEqual(status["battery_since"], 1000)
+
+    def test_a_standby_copy_shows_the_leaders_fresh_status(self):
+        self.round(1000, RuntimeError("x"), leading=False)
+        with mock.patch.object(UPS.LEADER_STATE, "get", return_value=({**UPS.STATUS, "state": "battery", "read_at": 985}, 990)):
+            self.assertEqual(UPS.shown_status(now=1000)["state"], "battery")
+        with mock.patch.object(UPS.LEADER_STATE, "get", return_value=(None, 0)):
+            self.assertEqual(UPS.shown_status(now=1000)["state"], "standby")
+
+    def test_a_standby_copy_takes_old_from_the_leader_and_the_share_age_only(self):
+        self.round(1000, RuntimeError("x"), leading=False)
+        # Read 100 s ago, shared 25 s ago, not old for the leader: not old here either.
+        shared = {**UPS.STATUS, "state": "mains", "read_at": 900, "stale": False}
+        with mock.patch.object(UPS.LEADER_STATE, "get", return_value=(shared, 975)):
+            self.assertFalse(UPS.shown_status(now=1000)["stale"])
+        # The leader has not shared for 100 s: old.
+        with mock.patch.object(UPS.LEADER_STATE, "get", return_value=(shared, 900)):
+            self.assertTrue(UPS.shown_status(now=1000)["stale"])
+        # The leader said its reading was old.
+        with mock.patch.object(UPS.LEADER_STATE, "get", return_value=({**shared, "stale": True}, 995)):
+            self.assertTrue(UPS.shown_status(now=1000)["stale"])
+
+    def test_the_leader_shares_whether_its_reading_is_old(self):
+        with mock.patch.object(UPS, "_share", REAL_SHARE), mock.patch.object(UPS.LEADER_STATE, "put") as put:
+            self.round(1000, {"ups.status": "OL"})
+            self.assertIs(put.call_args.args[1]["stale"], False)
+            with UPS._lock:
+                UPS.STATUS["read_at"] = 900
+            UPS._share(1000)
+            self.assertIs(put.call_args.args[1]["stale"], True)
+            self.assertNotEqual(put.call_args_list[0].kwargs["key"], put.call_args.kwargs["key"])
+
+    def test_public_says_whether_a_ups_is_set_up_and_shows_unreadable_settings(self):
+        self.round(1000, {"ups.status": "OL"})
+        self.assertEqual({k: v for k, v in UPS.public().items() if k != "status"},
+                         {**self.CFG, "configured": True})
+        self.assertEqual(UPS.public()["status"]["state"], "mains")
+        self.load.side_effect = UPS.Unreadable("The UPS settings could not be read (ups.json is not a JSON object).")
+        shown = UPS.public()
+        self.assertEqual((shown["configured"], shown["status"]["state"]), (True, "unread"))
+
+    def test_routes_roles_and_wiring(self):
+        import homestead_routes as ROUTER
+        import homestead_self_health as HEALTH
+        import server
+        self.assertIn("homestead_ups", ROUTER.MODULES)
+        self.assertEqual({k: v[0] for k, v in UPS.ROUTES.items()},
+                         {("GET", "/api/ups"): "viewer", ("POST", "/api/ups"): "admin", ("POST", "/api/ups/test"): "admin"})
+        self.assertEqual(HEALTH.LOOP_WORDS["ups"], "UPS readings")
+        self.assertIn("UPS.start(self_data_activity)", inspect.getsource(server.OVERVIEW_ROUTES._alerts_loop))
+
+    def test_start_runs_one_thread_however_often_it_is_called(self):
+        started = []
+        with mock.patch.object(UPS.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = lambda: started.append(1)
+            with mock.patch.object(UPS, "_started", []):
+                UPS.start()
+                UPS.start()
+        self.assertEqual((thread.call_count, started), (1, [1]))
+        self.assertEqual(thread.call_args.kwargs["name"], "ups")
+
+
+class Numbers(unittest.TestCase):
+    """Values a NUT server may send that Python reads as numbers but a page
+    or an alert body cannot use: never a lost power cut, never bad JSON."""
+    CFG = {"host": "nut.example.com", "port": 0, "ups": "rack"}
+
+    def setUp(self):
+        UPS.reset()
+        self.addCleanup(UPS.reset)
+        mock.patch.object(UPS, "_share").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def battery_round(self, values):
+        with FakeUpsd("rack", {"ups.status": "OB DISCHRG", **values}) as fake, \
+             mock.patch.object(UPS, "checked_addresses", return_value=["127.0.0.1"]), \
+             mock.patch.object(UPS, "load", return_value={**self.CFG, "port": fake.port}):
+            return UPS.step(1000, leading=True, beat=lambda *a, **k: None)
+
+    def test_numbers_out_of_range_are_unknown_not_an_edge(self):
+        got = UPS.reading({"ups.status": "OB", "battery.charge": "150", "ups.load": "-3",
+                           "battery.runtime": "-60"})
+        self.assertEqual((got["charge"], got["load"], got["runtime"]), (None, None, None))
+        self.assertIsNone(UPS.reading({"battery.runtime": "1e300"})["runtime"])
+        self.assertIsNone(UPS.reading({"battery.runtime": str(UPS.MAX_RUNTIME + 1)})["runtime"])
+        # A little over 100% is a UPS rounding: it reads as full.
+        got = UPS.reading({"battery.charge": "104.5", "ups.load": "105"})
+        self.assertEqual((got["charge"], got["load"]), (100.0, 105.0))
+        self.assertIsNone(UPS.reading({"battery.charge": "105.1"})["charge"])
+        got = UPS.reading({"battery.charge": "0", "battery.runtime": "0", "ups.load": "100"})
+        self.assertEqual((got["charge"], got["runtime"], got["load"]), (0.0, 0.0, 100.0))
+        for odd in ("nan", "inf", "-inf", "1e999"):
+            self.assertIsNone(UPS.reading({"battery.charge": odd})["charge"], odd)
+
+    def test_an_overload_is_reported_not_hidden(self):
+        self.assertEqual(UPS.reading({"ups.status": "OL OVER", "ups.load": "110"})["load"], 110.0)
+        self.assertEqual(UPS.reading({"ups.load": "200"})["load"], 200.0)
+        self.assertIsNone(UPS.reading({"ups.load": "200.5"})["load"])
+
+    def test_status_words_are_capped_and_the_power_flags_kept(self):
+        junk = " ".join(f"JUNK{i:03d}" + "X" * 40 for i in range(500))
+        got = UPS.reading({"ups.status": f"{junk} OB LB"})
+        self.assertEqual(got["power"], "battery")
+        self.assertLessEqual(len(got["flags"]), 16)
+        self.assertTrue(all(len(flag) <= 16 for flag in got["flags"]))
+        self.assertTrue({"OB", "LB"} <= set(got["flags"]), got["flags"])
 
 
 if __name__ == "__main__":
