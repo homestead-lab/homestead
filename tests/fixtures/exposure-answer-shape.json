@@ -1,0 +1,100 @@
+{
+  "answer": [
+    "apps",
+    "unread",
+    "connectors",
+    "unmatched_routes"
+  ],
+  "app": [
+    "kind",
+    "namespace",
+    "name",
+    "system",
+    "self",
+    "stopped",
+    "orphan",
+    "group",
+    "paths"
+  ],
+  "path": [
+    "kind",
+    "reach",
+    "address",
+    "ports",
+    "host",
+    "path",
+    "network",
+    "signin",
+    "via"
+  ],
+  "via": [
+    "kind",
+    "name"
+  ],
+  "connector": [
+    "namespace",
+    "name",
+    "kind",
+    "tunnel",
+    "state",
+    "routes",
+    "error"
+  ],
+  "unread": [
+    "source",
+    "error"
+  ],
+  "values": {
+    "group": [
+      "internet",
+      "lan",
+      "unknown",
+      "tunnel",
+      "cluster"
+    ],
+    "orphan": [
+      "",
+      "none",
+      "not_known",
+      "manual"
+    ],
+    "path.kind": [
+      "tunnel",
+      "load_balancer",
+      "external_ip",
+      "node_port",
+      "host_port",
+      "host_network",
+      "lan_address",
+      "lan_network",
+      "ingress",
+      "cluster_address"
+    ],
+    "connector.state": [
+      "not_read",
+      "read",
+      "remote",
+      "no_config",
+      "unread"
+    ],
+    "connector.tunnel": [
+      "cloudflared",
+      "tailscale",
+      "ngrok",
+      "newt"
+    ],
+    "connector.kind": [
+      "Deployment",
+      "StatefulSet",
+      "DaemonSet"
+    ],
+    "unread.source": [
+      "deployments",
+      "statefulsets",
+      "daemonsets",
+      "virtualmachines",
+      "services",
+      "ingresses"
+    ]
+  }
+}
