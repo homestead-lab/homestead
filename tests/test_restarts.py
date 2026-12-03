@@ -493,6 +493,28 @@ class MemoryKillTests(unittest.TestCase):
                          R.memory_stops(records, "app", R.ANY_LIMIT, since=0))
 
 
+class RestartReadTests(RestartBase):
+    def test_an_unchanged_record_is_parsed_once(self):
+        path = os.path.join(self.dir, R.FILE)
+        key = R.app_key("lab", "Deployment", "web", "u1")
+        record = {"at": R._iso(T0), "kind": "restart", "reason": "Ran out of memory", "container": "app", "detail": "limit 512 MiB"}
+        SHARED.write_json(path, {"apps": {key: {"records": [record]}}})
+        with mock.patch.object(R, "_load", wraps=R._load) as load:
+            self.assertEqual(1, len(R.for_app("lab", "web", "Deployment", "u1")["records"]))
+            R.for_app("lab", "web", "Deployment", "u1")["records"][0]["reason"] = "changed by a caller"
+            self.assertEqual("Ran out of memory", R.for_app("lab", "web", "Deployment", "u1")["records"][0]["reason"])
+            self.assertEqual(1, load.call_count)
+            SHARED.write_json(path, {"apps": {key: {"records": [record, {**record, "container": "side"}]}}})
+            self.assertEqual(2, len(R.for_app("lab", "web", "Deployment", "u1")["records"]))
+            self.assertEqual(2, load.call_count)
+
+    def test_an_unreadable_record_still_raises(self):
+        with open(os.path.join(self.dir, R.FILE), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        with self.assertRaises(SHARED.Unreadable):
+            R.for_app("lab", "web", "Deployment", "u1")
+
+
 class LaterTests(unittest.TestCase):
     def test_the_pages_never_wait_for_the_record_and_one_look_runs_at_a_time(self):
         import threading
