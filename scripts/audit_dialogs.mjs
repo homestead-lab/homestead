@@ -231,6 +231,7 @@ const DIALOGS = [
   ["summary-push", "settings", "settingsTab('you')", "summaryEdit()"],
   ["quiet-hours", "settings", "settingsTab('you')", "quietEdit()"],
   ["alert-webhook-configure", "settings", "settingsTab('connections')", "alertHookConfigure()"],
+  ["ups-configure", "settings", "settingsTab('connections')", "upsConfigure()"],
   ["cluster-storage", "settings", "settingsTab('fleet')", "clusterReady('staging')", "clusterStorage('staging')"],
   ["move-review", "settings", "settingsTab('fleet')", "moveReview('branch','container','frigate')"],
   ["vm-cluster-copy", "settings", "settingsTab('fleet')", "moveReview('branch','vm','home-assistant-os','copy','default')"],
