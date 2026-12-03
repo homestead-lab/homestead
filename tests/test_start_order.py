@@ -45,6 +45,15 @@ def service(ns, name, app, port, **spec):
     return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": ns}, "spec": body}
 
 
+def statefulset(ns, name, replicas=1, ready=1):
+    """As the API server lists it: no kind, no apiVersion."""
+    return {"metadata": {"name": name, "namespace": ns},
+            "spec": {"replicas": replicas, "selector": {"matchLabels": {"app": name}},
+                     "template": {"metadata": {"labels": {"app": name}},
+                                  "spec": {"containers": [{"name": "db", "image": "example/db:1"}]}}},
+            "status": {"readyReplicas": ready}}
+
+
 def stored(*pairs, timeout=300, on_timeout="start"):
     """A stored setting: after (ns, app, port) for each pair."""
     return {"after": [{"ns": ns, "app": app, "service": app, "port": port} for ns, app, port in pairs],
@@ -116,6 +125,29 @@ class SettingTests(Fixture):
         self.assertEqual({"ns": "lab", "app": "app-2", "service": "app-2", "port": 5432},
                          self.clean("lab", "app-1", {"after": [{"ns": "lab", "app": "app-2"}]})["after"][0],
                          "the Service and its first TCP port are picked when none is named")
+
+    def test_a_headless_service_with_a_named_target_port_counts_when_it_names_that_port(self):
+        self.svcs = [s for s in self.svcs if s["metadata"]["name"] != "app-2"]
+        self.svcs.append(service("lab", "app-2-hl", "app-2", 5432, clusterIP="None"))
+        self.svcs[-1]["spec"]["ports"][0]["targetPort"] = "postgresql"
+        container = self.dep("lab", "app-2")["spec"]["template"]["spec"]["containers"][0]
+        container["ports"] = [{"name": "postgresql", "containerPort": 5432}]
+        self.assertEqual([{"name": "app-2-hl", "ports": [5432]}], START.services_for("lab", "app-2", self.deps, self.svcs))
+        container["ports"] = [{"name": "postgresql", "containerPort": 15432}]
+        self.assertEqual([], START.services_for("lab", "app-2", self.deps, self.svcs),
+                         "the pods listen elsewhere, and a headless name reaches the pods themselves")
+        container["ports"] = []
+        self.assertEqual([], START.services_for("lab", "app-2", self.deps, self.svcs), "a name nothing declares")
+
+    def test_a_named_target_port_resolves_to_its_first_declaration(self):
+        self.svcs = [s for s in self.svcs if s["metadata"]["name"] != "app-2"]
+        self.svcs.append(service("lab", "app-2-hl", "app-2", 8080, clusterIP="None"))
+        self.svcs[-1]["spec"]["ports"][0]["targetPort"] = "http"
+        spec = self.dep("lab", "app-2")["spec"]["template"]["spec"]
+        spec["containers"][0]["ports"] = [{"name": "http", "containerPort": 8080}]
+        spec["containers"].append({"name": "sidecar", "image": "example/proxy:1", "ports": [{"name": "http", "containerPort": 9090}]})
+        self.assertEqual([{"name": "app-2-hl", "ports": [8080]}], START.services_for("lab", "app-2", self.deps, self.svcs),
+                         "Kubernetes takes the first container port of that name")
 
     def test_services_that_cannot_show_readiness_are_refused(self):
         for spec in ({"type": "ExternalName", "externalName": "db.example.com"},
@@ -221,6 +253,56 @@ def inits(dep):
 
 def _template(dep):
     return dep["spec"]["template"]["spec"]
+
+
+class StatefulSetTargetTests(Fixture):
+    """The app waited for may be a StatefulSet; the app that waits stays a Deployment."""
+
+    def setUp(self):
+        super().setUp()
+        self.sts = [statefulset("data", "pg")]
+        self.svcs.append(service("data", "pg", "pg", 5432))
+        self.all = START.targets(self.deps, self.sts)
+
+    def test_targets_tag_kind_from_the_list_and_a_deployment_wins_a_shared_name(self):
+        plain = deployment("lab", "db")
+        plain.pop("kind")
+        plain.pop("apiVersion")
+        got = START.targets([plain], [statefulset("lab", "db"), statefulset("lab", "pg")])
+        self.assertEqual([("lab", "db", "Deployment"), ("lab", "pg", "StatefulSet")],
+                         [(w["metadata"]["namespace"], w["metadata"]["name"], w["kind"]) for w in got])
+        raw = statefulset("lab", "pg")
+        START.targets([], [raw])
+        self.assertNotIn("kind", raw, "the listed object itself is not changed")
+        self.assertNotIn("kind", plain)
+
+    def test_a_statefulset_with_a_service_can_be_waited_for(self):
+        got = START.clean(self.dep("lab", "app-1"), {"after": [{"ns": "data", "app": "pg"}]}, self.all, self.svcs)
+        self.assertEqual([{"ns": "data", "app": "pg", "service": "pg", "port": 5432}], got["after"])
+
+    def test_the_gate_uses_a_service_that_can_show_readiness(self):
+        self.svcs.insert(0, service("data", "pg-hl", "pg", 5432, clusterIP="None", publishNotReadyAddresses=True))
+        got = START.clean(self.dep("lab", "app-1"), {"after": [{"ns": "data", "app": "pg"}]}, self.all, self.svcs)
+        self.assertEqual("pg", got["after"][0]["service"])
+
+    def test_a_statefulset_whose_only_service_publishes_unready_pods_is_refused(self):
+        svcs = [s for s in self.svcs if s["metadata"]["name"] != "pg"] + [
+            service("data", "pg-hl", "pg", 5432, clusterIP="None", publishNotReadyAddresses=True)]
+        with self.assertRaises(ValueError) as caught:
+            START.clean(self.dep("lab", "app-1"), {"after": [{"ns": "data", "app": "pg"}]}, self.all, svcs)
+        self.assertEqual(START.NO_SERVICE.format(app="pg"), str(caught.exception))
+
+    def test_rows_and_start_plans_see_a_statefulset_as_there_and_running(self):
+        self.put("lab", "app-1", stored(("data", "pg", 5432)))
+        dep = self.dep("lab", "app-1")
+        fields = START.row_fields(dep, [], self.all)
+        self.assertEqual([{"ns": "data", "app": "pg", "gone": False}], fields["start_setting"]["after"])
+        self.assertEqual([], START.stopped_dependencies(dep, self.all))
+        self.sts[0]["spec"]["replicas"] = 0
+        self.assertEqual(["pg"], START.stopped_dependencies(dep, START.targets(self.deps, self.sts)))
+        self.sts[0]["status"]["readyReplicas"] = 0
+        waiting = START.pod_wait(dep, [gated_pod("p1", ("running", T0))], START.targets(self.deps, self.sts))
+        self.assertEqual(["pg"], waiting["waiting_for"])
 
 
 class GateTests(unittest.TestCase):
@@ -356,6 +438,21 @@ class SaveTests(Fixture):
 
     def deployment_writes(self):
         return [w for w in self.kube.writes if "/deployments/" in w[1]]
+
+    def test_the_form_offers_statefulsets_with_their_kind_and_whether_stopped(self):
+        self.kube.add({**statefulset("data", "pg", replicas=0), "apiVersion": "apps/v1", "kind": "StatefulSet"})
+        self.kube.add(service("data", "pg", "pg", 5432))
+        apps = {(c["ns"], c["app"]): c for c in START.form("lab", "app-1")["candidates"]}
+        self.assertEqual({"ns": "data", "app": "pg", "kind": "StatefulSet", "stopped": True,
+                          "services": [{"name": "pg", "ports": [5432]}]}, apps[("data", "pg")])
+        self.assertEqual(("Deployment", False), (apps[("lab", "app-2")]["kind"], apps[("lab", "app-2")]["stopped"]))
+
+    def test_its_own_save_accepts_a_statefulset(self):
+        self.kube.add({**statefulset("data", "pg"), "apiVersion": "apps/v1", "kind": "StatefulSet"})
+        self.kube.add(service("data", "pg", "pg", 5432))
+        self.assertTrue(START.save({"ns": "lab", "name": "app-1", "after": [{"ns": "data", "app": "pg"}]})["ok"])
+        self.assertEqual([{"ns": "data", "app": "pg", "service": "pg", "port": 5432}],
+                         START.read(self.live("lab", "app-1"))["after"])
 
     def test_restore_gate_puts_the_gate_back(self):
         """A gate changed outside Homestead: the same setting saved again is
@@ -660,7 +757,8 @@ class OrderTests(Fixture):
         self.put("lab", "app-1", stored(("lab", "app-2", 5432)))
         self.dep("lab", "app-2")["spec"]["replicas"] = 0
         by_path = {f"/apis/apps/v1/namespaces/lab/deployments/app-1": self.dep("lab", "app-1"),
-                   "/apis/apps/v1/deployments": {"items": self.deps}}
+                   "/apis/apps/v1/deployments": {"items": self.deps},
+                   "/apis/apps/v1/statefulsets": {"items": []}}
         overview = server.OVERVIEW_ROUTES
         settings = mock.patch.object(overview, "get_app_settings", return_value=server.DEFAULT_APP_SETTINGS)
         settings.start()
@@ -875,6 +973,78 @@ class MalformedTests(Fixture):
         self.assertIn(("lab", "app-2"), rows)
         self.assertFalse(rows[("lab", "app-2")]["start_unreadable"])
 
+    def unread_rows(self, fail=True):
+        import server
+        items = {"/apis/apps/v1/deployments": {"items": self.deps}, "/api/v1/pods": {"items": []},
+                 "/apis/apps/v1/statefulsets": {"items": []}}
+        reads = []
+
+        def kget(path, **kw):
+            reads.append(path)
+            if path == "/apis/apps/v1/statefulsets" and fail:
+                raise RuntimeError("Too Many Requests")
+            return copy.deepcopy(items.get(path, {"items": []}))
+        with mock.patch.object(server.KUBE_HELPERS, "kget", side_effect=kget):
+            rows = {(w["ns"], w["name"]): w for w in server.WORKLOADS.get_workloads()}
+        return rows, reads
+
+    def test_an_unread_statefulset_list_holds_its_alerts_and_raises_none(self):
+        """One failed StatefulSet list (a 429, a time-out) must not call a
+        StatefulSet gone, nor the gate changed: either alert would tell the
+        person to restart a healthy app. What it cannot know is held."""
+        import tempfile
+        import homestead_alerts as ALERTS
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        old = ALERTS.DATA_DIR
+        ALERTS.bind(directory.name)
+        self.addCleanup(ALERTS.bind, old)
+        # app-1 waits for data/pg, a StatefulSet that has really gone: alerted.
+        self.put("lab", "app-1", stored(("data", "pg", 5432)))
+        START.apply_to(self.dep("lab", "app-1"), START.read(self.dep("lab", "app-1")))
+        key = "starts-after:gone:lab/app-1"
+        rows, _ = self.unread_rows(fail=False)
+        raised = START.alert_facts(list(rows.values()), now=T0)
+        self.assertIn(key, [f.get("key") for f in raised])
+        for at in (T0, T0 + ALERTS.HOLD):
+            ALERTS.observe({"starts-after": raised}, now=at)
+        before = next(r for r in ALERTS.active(now=T0 + ALERTS.HOLD) if r["key"] == key)
+        # Then the StatefulSet list cannot be read.
+        rows, _ = self.unread_rows()
+        app_1 = rows[("lab", "app-1")]
+        self.assertEqual(("rendered", False, None), (app_1["start_gate"], app_1["start_unreadable"],
+                                                     app_1["start_setting"]["after"][0]["gone"]))
+        self.assertNotIn("start_note", app_1, "its setting itself was read")
+        self.assertNotIn("start_note", rows[("lab", "app-3")])
+        self.assertFalse(rows[("lab", "app-3")]["start_unreadable"])
+        facts = START.alert_facts(list(rows.values()), now=T0 + 100)
+        self.assertEqual([], [f["key"] for f in facts if "key" in f], "nothing raised on an unread list")
+        self.assertIn({"unknown_key": key}, facts)
+        ALERTS.observe({"starts-after": facts}, now=T0 + ALERTS.HOLD + 20)
+        after = [r for r in ALERTS.active(now=T0 + ALERTS.HOLD + 20) if r["key"] == key]
+        self.assertEqual(1, len(after), "held, not cleared")
+        self.assertEqual((before["since"], before["announced"]), (after[0]["since"], after[0]["announced"]),
+                         "held, not raised again")
+
+    def test_while_the_list_is_unread_a_waiting_row_names_only_apps_known_to_be_down(self):
+        self.put("lab", "app-1", stored(("lab", "app-2", 5432), ("data", "pg", 5432)))
+        dep, pods = self.dep("lab", "app-1"), [gated_pod("p1", ("running", T0))]
+        self.dep("lab", "app-2")["status"]["readyReplicas"] = 0
+        wait = START.row_fields(dep, pods, self.deps, unread=True)["start_wait"]
+        self.assertEqual(["app-2"], wait["waiting_for"], "pg is not known to be down")
+        self.dep("lab", "app-2")["status"]["readyReplicas"] = 1
+        wait = START.row_fields(dep, pods, self.deps, unread=True)["start_wait"]
+        self.assertEqual(["app-2", "pg"], wait["waiting_for"], "none known down: it waits for one of them")
+        self.dep("lab", "app-2")["status"]["readyReplicas"] = 0
+        wait = START.row_fields(dep, pods, self.deps)["start_wait"]
+        self.assertEqual(["app-2", "pg"], wait["waiting_for"], "read: an app not listed is gone, so down")
+
+    def test_the_statefulset_list_is_read_only_when_an_app_has_a_setting(self):
+        _, reads = self.unread_rows(fail=False)
+        self.assertNotIn("/apis/apps/v1/statefulsets", reads)
+        self.put("lab", "app-1", stored(("lab", "app-2", 5432)))
+        _, reads = self.unread_rows(fail=False)
+        self.assertIn("/apis/apps/v1/statefulsets", reads)
 
 if __name__ == "__main__":
     unittest.main()

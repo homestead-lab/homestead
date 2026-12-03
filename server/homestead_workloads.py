@@ -487,6 +487,16 @@ def get_workloads(pods=None):
         svcs = None
     tiers = GROUPS.stored(kget)    # each group's tier (#430); None when it can't be read
     hardware_definitions = HW.features()    # one read for every app, not one each (#977)
+    # Starts after may wait for a StatefulSet: listed only when an app has a
+    # setting. Unread, an app it names that is not a Deployment is not known
+    # to be gone, and its alert is held.
+    targets = START_ORDER.targets(deps, [])
+    if any(START_ORDER.read(d) is not None for d in deps):
+        try:
+            targets = START_ORDER.targets(deps, KUBE.items("/apis/apps/v1/statefulsets", read=kget))
+        except Exception as error:
+            print(f"Apps: could not read the StatefulSets ({type(error).__name__})", flush=True)
+            targets = None
 
     out = []
     for d in deps:
@@ -671,16 +681,20 @@ def get_workloads(pods=None):
             "prefers_balance": bool(PLACE.balance_preference(d)),
             "lan": (LAN.read(d) or {}).get("address", ""),
             # Starts after (#746): its setting, its gate, and whether a pod waits.
-            **_start_fields(d, mine, deps),
+            **_start_fields(d, mine, deps, targets),
         })
     return sorted(out, key=lambda x: (x["ns"], x["name"]))
 
 
-def _start_fields(dep, pods, deps):
+def _start_fields(dep, pods, deps, targets):
     """Starts after's row fields; a setting that breaks them marks that app
-    and never the whole list."""
+    and never the whole list. targets is None when the StatefulSet list
+    could not be read: the setting and its gate are still shown as they are,
+    and an app it names that is not a Deployment is not known to be gone."""
     try:
-        return START_ORDER.row_fields(dep, pods, deps)
+        if targets is None:
+            return START_ORDER.row_fields(dep, pods, deps, unread=True)
+        return START_ORDER.row_fields(dep, pods, targets)
     except Exception as error:
         print(f"workloads: starts-after of {dep['metadata'].get('namespace')}/{dep['metadata'].get('name')} "
               f"not read: {str(error)[:160]}", flush=True)
