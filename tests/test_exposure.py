@@ -6,14 +6,19 @@ build() is pure and is tested on plain API-shaped dicts. The fixtures fill in
 what a real API server would (a Service's type, protocol, cluster IP and
 allocated node ports, a load balancer's status); the shared fake fills in none
 of that, so the reader tests set it too."""
+import contextlib
+import io
 import json
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import homestead_exposure as EXP
+from fakes.kube import Kube
 
 
 def dep(name, ns="lab", labels=None, kind="Deployment", containers=None, annotations=None, **pod):
@@ -79,9 +84,9 @@ def objects(**lists):
     return {kind: list(lists.get(kind, [])) for kind in EXP.OBJECT_KINDS}
 
 
-def run(objs, unread=(), tunnels=None):
+def run(objs, unread=(), tunnels=None, not_read=()):
     return EXP.build(objs, [{"source": s, "error": "HTTP Error 403: Forbidden"} for s in unread],
-                     tunnels=tunnels, system_namespaces={"kube-system"}, own=("lab", "homestead"))
+                     tunnels=tunnels, not_read=not_read, system_namespaces={"kube-system"}, own=("lab", "homestead"))
 
 
 def row(answer, name, kind=None):
@@ -199,7 +204,7 @@ class BuildTest(unittest.TestCase):
                          [("DaemonSet", "read", 1), ("Deployment", "not_read", 0)])
 
     def test_no_cluster_read_at_all_and_no_connector_is_an_empty_answer(self):
-        self.assertEqual(run(objects()), {"apps": [], "unread": [], "connectors": [], "unmatched_routes": []})
+        self.assertEqual(run(objects()), {"apps": [], "unread": [], "not_read": [], "connectors": [], "unmatched_routes": []})
 
     def test_host_port_and_host_network_are_lan_paths(self):
         hp = dep("hp", containers=[{"name": "c", "image": "i", "ports": [{"containerPort": 8080, "hostPort": 18080}]}])
@@ -392,7 +397,7 @@ class AnswerShapeTest(unittest.TestCase):
                                   svc("old", selector={"app": "gone"})],
                         ingresses=[ing("web", "web.example.com", "web")],
                         networkpolicies=[pol("fw", {"matchLabels": {"app": "web"}})]),
-                unread=("ingresses",))
+                unread=("ingresses",), not_read=[{"group": "traefik.io", "reason": "routes", "error": ""}])
         self.assertEqual(sorted(a), sorted(sheet["answer"]))
         for r in a["apps"]:
             self.assertEqual(sorted(r), sorted(sheet["app"]))
@@ -409,6 +414,10 @@ class AnswerShapeTest(unittest.TestCase):
         for u in a["unread"]:
             self.assertEqual(sorted(u), sorted(sheet["unread"]))
             self.assertIn(u["source"], sheet["values"]["unread.source"])
+        for n in a["not_read"]:
+            self.assertEqual(sorted(n), sorted(sheet["not_read"]))
+            self.assertIn(n["reason"], sheet["values"]["not_read.reason"])
+            self.assertIn(n["group"], sheet["values"]["not_read.group"])
         self.assertEqual(sorted(sheet["values"]["path.kind"]), sorted(EXP.REACH))
         self.assertEqual(sheet["values"]["group"], list(EXP.GROUPS))
 
@@ -419,6 +428,8 @@ class AnswerShapeTest(unittest.TestCase):
         self.assertEqual(sorted(sheet["values"]["connector.tunnel"]), sorted(EXP.TUNNEL_NAMES))
         self.assertEqual(sorted(sheet["values"]["connector.state"]), sorted(EXP.CONNECTOR_STATES))
         self.assertEqual(sorted(sheet["values"]["connector.kind"]), sorted(EXP.CONNECTOR_KINDS))
+        self.assertEqual(sorted(sheet["values"]["not_read.reason"]), sorted(EXP.NOT_READ_REASONS))
+        self.assertEqual(sorted(sheet["values"]["not_read.group"]), sorted(EXP.ROUTE_GROUPS))
         self.assertEqual(sorted(sheet["values"]["unread.source"]), sorted(EXP.UNREAD_SOURCES))
 
     def test_every_tunnel_group_answer_matches_the_sheet(self):
@@ -526,6 +537,237 @@ class FirewallTest(unittest.TestCase):
         self.assertEqual(row(other, "printer")["firewall"]["state"], "unmatched")
         none = run(objects(services=[lan]))
         self.assertEqual(row(none, "printer")["firewall"]["state"], "open")
+
+
+# /apis as a real API server answers it: every version a group serves, the
+# preferred one named. Gateway API with its experimental CRDs prefers v1, but
+# TCPRoute, TLSRoute and UDPRoute exist only at v1alpha2.
+def _group(name, *versions):
+    listed = [{"groupVersion": f"{name}/{v}", "version": v} for v in versions]
+    return {"name": name, "versions": listed, "preferredVersion": listed[0]}
+
+
+DISCOVERY_ANSWER = {"kind": "APIGroupList", "apiVersion": "v1", "groups": [
+    _group("apps", "v1"), _group("networking.k8s.io", "v1"), _group("traefik.io", "v1alpha1"),
+    _group("gateway.networking.k8s.io", "v1", "v1beta1", "v1alpha2")]}
+
+
+def _resources(group_version, *names):
+    """/apis/<group>/<version> as a real API server answers it: an APIResourceList,
+    with each kind's status subresource beside it."""
+    rows = []
+    for name in names:
+        kind = name[:-1].title()
+        rows.append({"name": name, "singularName": name[:-1], "namespaced": True, "kind": kind,
+                     "verbs": ["delete", "deletecollection", "get", "list", "patch", "create", "update", "watch"]})
+        rows.append({"name": f"{name}/status", "singularName": "", "namespaced": True, "kind": kind,
+                     "verbs": ["get", "patch", "update"]})
+    return {"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": group_version, "resources": rows}
+
+
+RESOURCE_LISTS = {
+    "/apis/traefik.io/v1alpha1": _resources("traefik.io/v1alpha1", "ingressroutes", "ingressroutetcps",
+                                            "ingressrouteudps", "middlewares"),
+    "/apis/gateway.networking.k8s.io/v1": _resources("gateway.networking.k8s.io/v1", "gatewayclasses", "gateways",
+                                                     "httproutes", "grpcroutes"),
+    "/apis/gateway.networking.k8s.io/v1beta1": _resources("gateway.networking.k8s.io/v1beta1", "httproutes",
+                                                          "referencegrants"),
+    "/apis/gateway.networking.k8s.io/v1alpha2": _resources("gateway.networking.k8s.io/v1alpha2", "grpcroutes",
+                                                           "tcproutes", "tlsroutes", "udproutes"),
+}
+
+
+class RouteCountTest(unittest.TestCase):
+    """route_counts(): API discovery and the route kinds Homestead counts and
+    does not read, as a real API server answers them. A route, or a count
+    that could not be made, keeps apps with no path found out of "cluster"."""
+
+    def counts(self, *objs, fail=(), discovery=None, lists=None, fake_discovery=False, groups=()):
+        """(unread, not_read) from route_counts(), discovery and resource lists as a
+        real API server gives them: traefik.io at v1alpha1, Gateway API at v1,
+        v1beta1 and v1alpha2."""
+        with Kube(*objs, groups=groups, absent_groups=("kubevirt.io",)) as kube:
+            if not fake_discovery:
+                kube.react("GET", "/apis", lambda method, path, body: discovery or DISCOVERY_ANSWER)
+                for where, answer in {**RESOURCE_LISTS, **(lists or {})}.items():
+                    kube.react("GET", where, lambda method, path, body, answer=answer: answer)
+            for path, code in fail:
+                kube.fail(path, code)
+            self.kube = kube
+            return EXP.route_counts()
+
+    def counted(self):
+        return sorted(p for p, _ in self.kube.reads if "?limit=1" in p)
+
+    def test_a_route_kind_in_doubt_makes_no_path_apps_not_known(self):
+        objs = objects(deployments=[dep("db"), dep("web")], services=[svc("db", selector={"app": "db"}),
+                       svc("web", type="LoadBalancer", selector={"app": "web"}, lb=("192.0.2.10",))])
+        for reason in EXP.NOT_READ_REASONS:
+            with self.subTest(reason=reason):
+                a = run(objs, not_read=[{"group": "traefik.io", "reason": reason, "error": ""},
+                                        {"group": "gateway.networking.k8s.io", "reason": "refused", "error": "x"}])
+                self.assertEqual((row(a, "db")["group"], row(a, "web")["group"]), ("unknown", "lan"))
+                self.assertEqual([n["group"] for n in a["not_read"]], ["gateway.networking.k8s.io", "traefik.io"])
+
+    def test_a_tunnel_and_a_route_kind_in_doubt_keep_no_path_apps_not_known(self):
+        tunnel = dep("edge", containers=[{"name": "c", "image": "cloudflare/cloudflared:1"}])
+        objs = objects(deployments=[tunnel, dep("db")], services=[svc("db", selector={"app": "db"})])
+        for reason in EXP.NOT_READ_REASONS:
+            with self.subTest(reason=reason):
+                a = run(objs, not_read=[{"group": "traefik.io", "reason": reason, "error": ""}])
+                self.assertEqual(row(a, "db")["group"], "unknown")
+
+    def test_a_failed_discovery_read_is_unread_and_unsure(self):
+        tunnel = dep("edge", containers=[{"name": "c", "image": "cloudflare/cloudflared:1"}])
+        for apps in ([dep("db")], [tunnel, dep("db")]):
+            with self.subTest(tunnel=len(apps) > 1):
+                self.assertEqual(row(run(objects(deployments=apps), unread=("discovery",)), "db")["group"], "unknown")
+
+    def test_route_groups_served_with_no_routes_are_no_doubt(self):
+        self.assertEqual(self.counts(), ([], []))
+        # Each kind once, at the first version (preferred first) whose resource list names it;
+        # a status subresource is no kind; a kind no version lists is not asked.
+        self.assertEqual(self.counted(), ["/apis/gateway.networking.k8s.io/v1/grpcroutes?limit=1",
+                                          "/apis/gateway.networking.k8s.io/v1/httproutes?limit=1",
+                                          "/apis/gateway.networking.k8s.io/v1alpha2/tcproutes?limit=1",
+                                          "/apis/gateway.networking.k8s.io/v1alpha2/tlsroutes?limit=1",
+                                          "/apis/gateway.networking.k8s.io/v1alpha2/udproutes?limit=1",
+                                          "/apis/traefik.io/v1alpha1/ingressroutes?limit=1",
+                                          "/apis/traefik.io/v1alpha1/ingressroutetcps?limit=1",
+                                          "/apis/traefik.io/v1alpha1/ingressrouteudps?limit=1"])
+        self.assertEqual(sorted(p for p, _ in self.kube.reads if p in RESOURCE_LISTS), sorted(RESOURCE_LISTS))
+        self.assertEqual([p for p, _ in self.kube.reads].count(EXP.DISCOVERY), 1)
+        self.assertEqual(self.kube.writes, [])
+
+    def test_a_tcproute_served_only_at_an_older_version_is_counted(self):
+        route = {"apiVersion": "gateway.networking.k8s.io/v1alpha2", "kind": "TCPRoute",
+                 "metadata": {"name": "db", "namespace": "lab"},
+                 "spec": {"rules": [{"backendRefs": [{"name": "db", "port": 5432}]}]}}
+        # As the API server answers: TCPRoute is not served at v1 (the fake keeps no versions).
+        _, not_read = self.counts(route, fail=[("/apis/gateway.networking.k8s.io/v1/tcproutes", 404)])
+        self.assertEqual(not_read, [{"group": "gateway.networking.k8s.io", "reason": "routes", "error": ""}])
+
+    def test_one_route_of_a_kind_homestead_does_not_read_is_a_doubt(self):
+        route = {"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRouteTCP", "metadata": {"name": "db", "namespace": "lab"},
+                 "spec": {"routes": [{"match": "HostSNI(`*`)", "services": [{"name": "db", "port": 5432}]}]}}
+        self.assertEqual(self.counts(route), ([], [{"group": "traefik.io", "reason": "routes", "error": ""}]))
+
+    def test_a_count_refused_is_refused_and_one_that_failed_is_failed(self):
+        _, not_read = self.counts(fail=[("/apis/gateway.networking.k8s.io/v1/httproutes", 403),
+                                        ("/apis/traefik.io/v1alpha1/ingressroutes", TimeoutError("timed out"))])
+        self.assertEqual(sorted((n["group"], n["reason"], n["error"]) for n in not_read),
+                         [("gateway.networking.k8s.io", "refused", "Kubernetes answered HTTP 403 (HTTPError)."),
+                          ("traefik.io", "failed", "Kubernetes did not answer in time (TimeoutError).")])
+
+    def test_a_resource_list_that_cannot_be_read_fails_the_group(self):
+        _, not_read = self.counts(fail=[("/apis/gateway.networking.k8s.io/v1alpha2", 500)])
+        self.assertEqual([(n["group"], n["reason"]) for n in not_read], [("gateway.networking.k8s.io", "failed")])
+        self.assertEqual([p for p in self.counted() if "gateway" in p], [])
+
+    def test_a_group_with_no_version_said_fails(self):
+        _, not_read = self.counts(fake_discovery=True, groups=("traefik.io",))   # the fake's discovery names no version
+        self.assertEqual([(n["group"], n["reason"]) for n in not_read], [("traefik.io", "failed")])
+
+    def test_counts_and_resource_lists_use_the_short_timeout(self):
+        real = EXP.KUBE.kget
+        with mock.patch.object(EXP.KUBE, "kget", side_effect=real) as kget:
+            self.counts()
+        short = [c for c in kget.call_args_list if "?limit=1" in c.args[0] or c.args[0] in RESOURCE_LISTS]
+        self.assertEqual(len(short), 12)
+        self.assertEqual({c.args[1] if len(c.args) > 1 else c.kwargs.get("timeout") for c in short}, {EXP.KUBE.OBJECT_TIMEOUT})
+
+    def test_discovery_and_the_counts_share_one_time_budget(self):
+        """Once the budget is spent, what is left is failed for its group (so
+        apps with no path found are Not known), and nothing more is asked."""
+        now = [0.0]
+        real = EXP.KUBE.kget
+
+        def slow(path, timeout=None, *rest):
+            if path in RESOURCE_LISTS or "?limit=1" in path:
+                self.assertLessEqual(timeout, EXP.KUBE.OBJECT_TIMEOUT)
+                self.assertGreater(timeout, 0)
+                now[0] += 4   # each count or resource list takes 4 s
+            return real(path, timeout, *rest)
+        with mock.patch.object(EXP, "clock", lambda: now[0]), mock.patch.object(EXP.KUBE, "kget", side_effect=slow):
+            unread, not_read = self.counts()
+        self.assertEqual(EXP.COUNT_SECONDS, 10)
+        # Gateway API (first in order): its resource lists take 12 s; Traefik is never asked.
+        self.assertEqual((unread, [(n["group"], n["reason"], n["error"]) for n in not_read]),
+                         ([], [("gateway.networking.k8s.io", "failed", EXP.OUT_OF_TIME),
+                               ("traefik.io", "failed", EXP.OUT_OF_TIME)]))
+        self.assertEqual([p for p, _ in self.kube.reads if "traefik" in p], [])
+
+    ISTIO = dict(DISCOVERY_ANSWER, groups=DISCOVERY_ANSWER["groups"] + [_group("networking.istio.io", "v1", "v1beta1")])
+    ISTIO_LISTS = {"/apis/networking.istio.io/v1": _resources("networking.istio.io/v1", "gateways", "virtualservices",
+                                                              "destinationrules"),
+                   "/apis/networking.istio.io/v1beta1": _resources("networking.istio.io/v1beta1", "gateways", "sidecars")}
+
+    def test_istio_installed_with_no_gateway_is_no_doubt(self):
+        # Mesh-only routing (a VirtualService) publishes nothing outside; only a Gateway does.
+        mesh = {"apiVersion": "networking.istio.io/v1", "kind": "VirtualService", "metadata": {"name": "db", "namespace": "lab"},
+                "spec": {"hosts": ["db"], "tcp": [{"route": [{"destination": {"host": "db"}}]}]}}
+        self.assertEqual(self.counts(mesh, discovery=self.ISTIO, lists=self.ISTIO_LISTS), ([], []))
+        self.assertIn("/apis/networking.istio.io/v1/gateways?limit=1", self.counted())
+        self.assertNotIn("/apis/networking.istio.io/v1/virtualservices?limit=1", self.counted())
+
+    def test_one_istio_gateway_is_a_doubt(self):
+        gateway = {"apiVersion": "networking.istio.io/v1", "kind": "Gateway", "metadata": {"name": "edge", "namespace": "lab"},
+                   "spec": {"servers": [{"port": {"number": 443, "protocol": "HTTPS"}, "hosts": ["*.example.com"]}]}}
+        _, not_read = self.counts(gateway, discovery=self.ISTIO, lists=self.ISTIO_LISTS)
+        self.assertEqual(not_read, [{"group": "networking.istio.io", "reason": "routes", "error": ""}])
+
+    def test_envoy_gateway_served_is_no_doubt_of_its_own(self):
+        # Envoy Gateway routes through Gateway API, which is counted; its own group holds no route kind.
+        envoy = dict(DISCOVERY_ANSWER, groups=DISCOVERY_ANSWER["groups"] + [_group("gateway.envoyproxy.io", "v1alpha1")])
+        self.assertEqual(self.counts(discovery=envoy), ([], []))
+        self.assertEqual([p for p, _ in self.kube.reads if "envoyproxy" in p], [])
+
+    def test_an_empty_page_that_says_more_follow_counts_as_routes(self):
+        for meta in ({"continue": "next"}, {"remainingItemCount": 3}):
+            with self.subTest(meta=meta):
+                page = lambda method, path, body, meta=meta: {"kind": "IngressRouteList", "apiVersion": "traefik.io/v1alpha1",
+                                                              "metadata": meta, "items": []}
+                with Kube(absent_groups=("kubevirt.io",)) as kube:
+                    kube.react("GET", "/apis", lambda method, path, body: DISCOVERY_ANSWER)
+                    for where, answer in RESOURCE_LISTS.items():
+                        kube.react("GET", where, lambda method, path, body, answer=answer: answer)
+                    kube.react("GET", "/apis/traefik.io/v1alpha1/ingressroutes", page)
+                    _, not_read = EXP.route_counts()
+                self.assertEqual(not_read, [{"group": "traefik.io", "reason": "routes", "error": ""}])
+
+    def test_the_counted_kinds_per_group(self):
+        self.assertEqual(EXP.ROUTE_KINDS["projectcontour.io"], ("httpproxies",))
+        self.assertEqual(EXP.ROUTE_KINDS["networking.istio.io"], ("gateways",))
+        self.assertEqual(EXP.ROUTE_KINDS["configuration.konghq.com"], ("tcpingresses", "udpingresses"))
+        self.assertEqual(EXP.ROUTE_KINDS["route.openshift.io"], ("routes",))
+        self.assertEqual(EXP.ROUTE_KINDS["apisix.apache.org"], ("apisixroutes",))
+        self.assertNotIn("gateway.envoyproxy.io", EXP.ROUTE_KINDS)
+        self.assertFalse(hasattr(EXP, "SERVED_ONLY_GROUPS"))
+        self.assertNotIn("served", EXP.NOT_READ_REASONS)
+
+    def test_a_refused_discovery_read_is_named_and_nothing_is_counted(self):
+        self.assertEqual(self.counts(fail=[("/apis", 403)]),
+                         ([{"source": "discovery", "error": "Kubernetes answered HTTP 403 (HTTPError)."}], []))
+        self.assertEqual(self.counted(), [])
+
+    MARK = "secret-marker-7f3a"
+
+    def test_no_error_text_from_discovery_or_a_count_reaches_the_answer_or_the_log(self):
+        """A failed read is told as a fixed sentence, the error's type and an
+        HTTP status: never the error's own text, which a viewer could read."""
+        for where in [EXP.DISCOVERY] + list(RESOURCE_LISTS) + ["/apis/traefik.io/v1alpha1/ingressroutes"]:
+            for error in (_http(where, self.MARK), RuntimeError(self.MARK), TimeoutError(self.MARK)):
+                with self.subTest(where=where, error=type(error).__name__):
+                    log = io.StringIO()
+                    with contextlib.redirect_stdout(log):
+                        unread, not_read = self.counts(fail=[(where, error)])
+                    self.assertTrue(unread or not_read, where)
+                    self.assertNotIn(self.MARK, json.dumps([unread, not_read]) + log.getvalue())
+
+
+def _http(path, text):
+    """An HTTP error whose reason and body carry text, as a proxy's could."""
+    return urllib.error.HTTPError(path, 403, text, {}, io.BytesIO(text.encode()))
 
 
 if __name__ == "__main__":

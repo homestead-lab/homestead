@@ -2,6 +2,7 @@
   "answer": [
     "apps",
     "unread",
+    "not_read",
     "connectors",
     "unmatched_routes"
   ],
@@ -97,10 +98,25 @@
       "ngrok",
       "newt"
     ],
+    "not_read.reason": [
+      "routes",
+      "refused",
+      "failed"
+    ],
     "connector.kind": [
       "Deployment",
       "StatefulSet",
       "DaemonSet"
+    ],
+    "not_read.group": [
+      "apisix.apache.org",
+      "configuration.konghq.com",
+      "gateway.networking.k8s.io",
+      "networking.istio.io",
+      "projectcontour.io",
+      "route.openshift.io",
+      "traefik.containo.us",
+      "traefik.io"
     ],
     "unread.source": [
       "deployments",
@@ -109,7 +125,13 @@
       "virtualmachines",
       "services",
       "ingresses",
-      "networkpolicies"
+      "networkpolicies",
+      "discovery"
     ]
-  }
+  },
+  "not_read": [
+    "group",
+    "reason",
+    "error"
+  ]
 }

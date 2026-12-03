@@ -3,24 +3,30 @@ Homestead can see, how it knows, and the firewall rules that select the app.
 
 build() works it out from the Kubernetes objects it is given: Deployments,
 StatefulSets, DaemonSets, VMs, Services, Ingresses and NetworkPolicies. A path
-is only what one of those objects says; nothing is probed.
+is only what one of those objects says; nothing is probed. route_counts()
+reads API discovery and counts the route kinds Homestead does not read.
 
 REACH (a path's kind to how far it reaches) and group_for() are the one place
 reach is decided; the page shows the group it is sent. An app with no LAN or
 internet path is:
 - "unknown" when a source that could hold such a path was not read: Services,
-  Ingresses or any app kind (UNSURE_SOURCES);
+  Ingresses, API discovery or any app kind (UNSURE_SOURCES), or a counted
+  route kind holds a route or could not be counted (not_read);
 - else "tunnel" when a tunnel connector runs in the cluster (scaled to 0 or
   not, its routes read or not): no path from the LAN was found, and the
   tunnel may publish the app;
 - else "cluster": no outside path found in what Homestead reads.
-Every read that failed is named in the answer's "unread"; nothing is inferred
-from a read that failed.
+Every read that failed is named in the answer's "unread" with a fixed sentence
+(failure_text()), never the error's own text; nothing is inferred from a read
+that failed.
 """
 import json
+import time
+import urllib.error
 
 import homestead_dependencies as DEPS
 import homestead_firewall as FIREWALL
+import homestead_kube as KUBE
 import homestead_lan as LAN
 
 OBJECT_KINDS = ("deployments", "statefulsets", "daemonsets", "virtualmachines", "services", "ingresses", "networkpolicies")
@@ -35,8 +41,32 @@ REACH_ORDER = ("internet", "lan", "cluster")
 # "unknown", not "cluster". An app kind not read hides its own apps, their host
 # ports and host network, and any tunnel connector of that kind. (VMs absent
 # because KubeVirt is not installed are no failed read.)
-UNSURE_SOURCES = {"services", "ingresses", "deployments", "statefulsets", "daemonsets", "virtualmachines"}
-UNREAD_SOURCES = OBJECT_KINDS
+UNSURE_SOURCES = {"services", "ingresses", "discovery", "deployments", "statefulsets", "daemonsets",
+                  "virtualmachines"}
+UNREAD_SOURCES = OBJECT_KINDS + ("discovery",)
+# Route kinds that can publish an app and that Homestead does not read into
+# the map. Stock k3s serves traefik.io (and often Gateway API) with no route
+# at all, so a served group is only a doubt when it holds a route: each kind
+# is counted (?limit=1) at a version whose resource list names it, never read
+# into the map. A group with a route is "routes"; one whose count was refused
+# (403) is "refused"; one whose count or resource list failed otherwise is
+# "failed". Either way apps with no path found are "unknown", not "cluster".
+# Which kinds publish an app, per controller (from each project's own
+# documentation, not checked on a cluster; trim to taste): an Istio Gateway,
+# not a VirtualService (mesh-only routing publishes nothing outside); Kong's
+# TCP and UDP ingresses (its HTTP routes are Ingresses or Gateway API, read
+# or counted already). Envoy Gateway routes through Gateway API, counted here.
+ROUTE_KINDS = {"apisix.apache.org": ("apisixroutes",),
+               "configuration.konghq.com": ("tcpingresses", "udpingresses"),
+               "gateway.networking.k8s.io": ("httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes"),
+               "networking.istio.io": ("gateways",),
+               "projectcontour.io": ("httpproxies",),
+               "route.openshift.io": ("routes",),
+               "traefik.containo.us": ("ingressroutes", "ingressroutetcps", "ingressrouteudps"),
+               "traefik.io": ("ingressroutes", "ingressroutetcps", "ingressrouteudps")}
+ROUTE_GROUPS = tuple(ROUTE_KINDS)
+NOT_READ_REASONS = ("routes", "refused", "failed")
+DISCOVERY = "/apis"
 # Tunnel connectors, found by the last part of their image's name (any
 # registry or mirror): the name itself, or the name and "-" (a build of it),
 # but not an exporter that only reports on one.
@@ -52,6 +82,11 @@ NETWORKS = "k8s.v1.cni.cncf.io/networks"
 VM_LABEL = "vm.kubevirt.io/name"
 # A connector's error, as the caller of build() words it, is cut to this.
 ERROR_CHARS = 160
+# Seconds for API discovery and the route counts together, read after the
+# lists the map needs. A count not made when they run out is "failed".
+COUNT_SECONDS = 10
+OUT_OF_TIME = "The time for counting routes ran out."
+clock = time.monotonic   # tests put a fake clock here
 
 
 def _path(kind, via_kind, via_name, address="", ports=(), host="", path="", network=""):
@@ -314,12 +349,15 @@ def _sort_paths(paths):
     return sorted(paths, key=lambda p: (REACH_ORDER.index(p["reach"]), p["kind"], p["address"], p["host"], p["path"]))
 
 
-def build(objects, unread, *, tunnels=None, system_namespaces, own):
+def build(objects, unread, *, tunnels=None, not_read=(), system_namespaces, own):
     """The answer of GET /api/network/exposure, from the lists read (objects,
     keyed by OBJECT_KINDS) and the reads that failed (unread: {"source",
-    "error"}). tunnels maps a connector's (namespace, name, kind) to what was
-    read of its routes ({"state", "routes", "error"}); a connector it does not
-    name is not read."""
+    "error"}, the error already a fixed sentence, failure_text()). tunnels
+    maps a connector's (namespace, name, kind) to what was read of its routes
+    ({"state", "routes", "error"}); a connector it does not name is not read.
+    not_read lists the ROUTE_GROUPS that hold a route or whose routes could
+    not be counted ({"group", "reason", "error"}): routes that may publish an
+    app and that are not read into the map."""
     unread = [{"source": u["source"], "error": str(u.get("error") or "")} for u in unread]
     failed = {u["source"] for u in unread}
     rows = apps(objects, set(system_namespaces), own)
@@ -355,8 +393,9 @@ def build(objects, unread, *, tunnels=None, system_namespaces, own):
             connector.update(state=given.get("state", "not_read"), routes=len(given.get("routes") or []),
                              error=str(given.get("error") or "")[:ERROR_CHARS])
     policies = objects.get("networkpolicies") or []
+    not_read = sorted((dict(n) for n in not_read), key=lambda n: n["group"])
     # Decided once for every app: what may hide a path, and whether a tunnel runs.
-    unsure, tunnel = bool(UNSURE_SOURCES & failed), bool(connectors)
+    unsure, tunnel = bool(UNSURE_SOURCES & failed) or bool(not_read), bool(connectors)
     answer = []
     for app in rows:
         paths = _sort_paths(app["paths"])
@@ -365,4 +404,119 @@ def build(objects, unread, *, tunnels=None, system_namespaces, own):
                        "group": group_for(paths, unsure, tunnel), "paths": paths,
                        "firewall": firewall_for(dict(app, paths=paths), policies, "networkpolicies" in failed)})
     answer.sort(key=lambda r: (GROUPS.index(r["group"]), r["namespace"], r["name"], r["kind"]))
-    return {"apps": answer, "unread": unread, "connectors": connectors, "unmatched_routes": []}
+    return {"apps": answer, "unread": unread, "not_read": not_read, "connectors": connectors, "unmatched_routes": []}
+
+
+def failure_text(error):
+    """What the answer and the log say of a read that failed: a fixed sentence,
+    the error's type name and, for an HTTP error, its status code. Never the
+    error's own text: a viewer reads the answer, and that text can carry what
+    the API server or a proxy sent back."""
+    name = type(error).__name__
+    if isinstance(error, urllib.error.HTTPError):
+        return f"Kubernetes answered HTTP {error.code} ({name})."
+    if isinstance(error, TimeoutError):
+        return f"Kubernetes did not answer in time ({name})."
+    return f"The read failed ({name})."
+
+
+def _failed(error, source):
+    """Close an HTTP error's body, log the read that failed and give its words."""
+    if isinstance(error, urllib.error.HTTPError):
+        error.close()
+    said = failure_text(error)
+    print(f"Exposure: could not read {source}. {said}", flush=True)
+    return said
+
+
+def served_groups(timeout=None):
+    """{group: [group/version, ...], the preferred one first} for every API
+    group the cluster serves, from one API discovery read (open to every
+    signed-in account, as homestead_kube.items and homestead_platform read it)."""
+    groups = KUBE.kget(DISCOVERY, timeout).get("groups")
+    if not isinstance(groups, list) or any(not isinstance(g, dict) for g in groups):
+        raise KUBE.Incomplete("Kubernetes did not say which APIs it serves. Refresh and try again.")
+    served = {}
+    for group in groups:
+        preferred = (group.get("preferredVersion") or {}).get("groupVersion")
+        listed = [v.get("groupVersion") for v in group.get("versions") or [] if isinstance(v, dict) and v.get("groupVersion")]
+        served[group.get("name")] = list(dict.fromkeys(([preferred] if preferred else []) + listed))
+    return served
+
+
+def _not_counted(group, error):
+    """A not_read row for a count that could not be made: "refused" for a
+    403, "failed" for anything else."""
+    refused = isinstance(error, urllib.error.HTTPError) and error.code == 403
+    return {"group": group, "reason": "refused" if refused else "failed", "error": _failed(error, group)}
+
+
+class _OutOfTime(Exception):
+    """The time for counting routes ran out before this read."""
+
+
+def count_routes(group, versions, left=lambda wanted: wanted):
+    """None when the group holds no route of the kinds it serves, else a
+    not_read row. Each served version's resource list is read once; each
+    kind is asked for one object (?limit=1) at the first version (preferred
+    first) that lists it, and a kind no version lists is skipped. It stops at
+    the group's first route or first failure. Each read is given left(the
+    short object timeout): what is left of the time for counting; with none
+    left the group is "failed". Nothing is read into the map."""
+    versions = [v for v in versions if v.startswith(group + "/")]
+    if not versions:
+        return {"group": group, "reason": "failed", "error": "Kubernetes did not say which versions it serves."}
+
+    def get(path):
+        timeout = left(KUBE.OBJECT_TIMEOUT)
+        if timeout <= 0:
+            raise _OutOfTime()
+        return KUBE.kget(path, timeout)
+    where = {}
+    try:
+        for version in versions:
+            listing = get(f"/apis/{version}")
+            names = listing.get("resources") if isinstance(listing, dict) else None
+            if not isinstance(names, list):
+                return {"group": group, "reason": "failed", "error": f"Kubernetes returned no resource list for {version}."}
+            served = {r.get("name") for r in names if isinstance(r, dict) and "/" not in str(r.get("name"))}
+            for kind in ROUTE_KINDS[group]:
+                if kind in served:
+                    where.setdefault(kind, version)
+        for kind in ROUTE_KINDS[group]:
+            if kind not in where:
+                continue
+            listing = get(f"/apis/{where[kind]}/{kind}?limit=1")
+            if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):
+                return {"group": group, "reason": "failed", "error": f"Kubernetes returned no list for {kind}."}
+            meta = listing.get("metadata") or {}
+            # An empty page that says more follow still means routes exist.
+            if listing["items"] or meta.get("continue") or meta.get("remainingItemCount"):
+                return {"group": group, "reason": "routes", "error": ""}
+    except _OutOfTime:
+        return {"group": group, "reason": "failed", "error": OUT_OF_TIME}
+    except Exception as error:   # a resource list or count that failed: named, never read as "none"
+        return _not_counted(group, error)
+    return None
+
+
+def route_counts(seconds=COUNT_SECONDS):
+    """API discovery, then the counted route groups it names, all within
+    seconds: (unread rows, not_read rows). Each read is given what is left,
+    or its own timeout when that is shorter. A failed discovery is named in
+    unread as "discovery" and nothing is counted."""
+    until = clock() + seconds
+
+    def left(wanted):
+        return min(wanted, until - clock())
+    try:
+        served = served_groups(left(KUBE.LIST_TIMEOUT))
+    except Exception as error:   # named: apps with no path found are then not known
+        return [{"source": "discovery", "error": _failed(error, "discovery")}], []
+    not_read = []
+    for group in ROUTE_GROUPS:
+        if group in served:
+            row = count_routes(group, served[group], left)
+            if row:
+                not_read.append(row)
+    return [], not_read
