@@ -14,7 +14,8 @@
     "stopped",
     "orphan",
     "group",
-    "paths"
+    "paths",
+    "firewall"
   ],
   "path": [
     "kind",
@@ -30,6 +31,12 @@
   "via": [
     "kind",
     "name"
+  ],
+  "firewall": [
+    "state",
+    "policies",
+    "allowing",
+    "not_covered"
   ],
   "connector": [
     "namespace",
@@ -57,6 +64,13 @@
       "none",
       "not_known",
       "manual"
+    ],
+    "firewall.state": [
+      "limited",
+      "allows_all",
+      "open",
+      "unread",
+      "unmatched"
     ],
     "path.kind": [
       "tunnel",
@@ -94,7 +108,8 @@
       "daemonsets",
       "virtualmachines",
       "services",
-      "ingresses"
+      "ingresses",
+      "networkpolicies"
     ]
   }
 }

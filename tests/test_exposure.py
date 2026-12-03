@@ -65,6 +65,16 @@ def ing(name, host, service, port=80, ns="lab", address="192.0.2.30", path="/", 
             "spec": spec, "status": {"loadBalancer": {"ingress": [{"ip": address}] if address else []}}}
 
 
+def pol(name, selector, ns="lab", types=("Ingress",), ingress=None):
+    spec = {"podSelector": selector}
+    if types is not None:
+        spec["policyTypes"] = list(types)
+    if ingress is not None:
+        spec["ingress"] = ingress
+    return {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": {"name": name, "namespace": ns}, "spec": spec}
+
+
 def objects(**lists):
     return {kind: list(lists.get(kind, [])) for kind in EXP.OBJECT_KINDS}
 
@@ -297,7 +307,7 @@ class BuildTest(unittest.TestCase):
 
     def test_a_row_carries_only_the_answer_fields(self):
         r = row(run(objects(deployments=[dep("web")])), "web")
-        self.assertEqual(sorted(r), ["group", "kind", "name", "namespace", "orphan", "paths", "self", "stopped", "system"])
+        self.assertEqual(sorted(r), ["firewall", "group", "kind", "name", "namespace", "orphan", "paths", "self", "stopped", "system"])
 
     def test_every_path_has_the_same_fields(self):
         v = vm("guest", networks=(("lan", {"multus": {"networkName": "lab/vlan20"}}),))
@@ -380,13 +390,16 @@ class AnswerShapeTest(unittest.TestCase):
         a = run(objects(deployments=[dep("web"), dep("hn", hostNetwork=True), tunnel], virtualmachines=[v],
                         services=[svc("web", type="NodePort", selector={"app": "web"}, ports=((80, 80, 30080),)),
                                   svc("old", selector={"app": "gone"})],
-                        ingresses=[ing("web", "web.example.com", "web")]),
+                        ingresses=[ing("web", "web.example.com", "web")],
+                        networkpolicies=[pol("fw", {"matchLabels": {"app": "web"}})]),
                 unread=("ingresses",))
         self.assertEqual(sorted(a), sorted(sheet["answer"]))
         for r in a["apps"]:
             self.assertEqual(sorted(r), sorted(sheet["app"]))
+            self.assertEqual(sorted(r["firewall"]), sorted(sheet["firewall"]))
             self.assertIn(r["group"], sheet["values"]["group"])
             self.assertIn(r["orphan"], sheet["values"]["orphan"])
+            self.assertIn(r["firewall"]["state"], sheet["values"]["firewall.state"])
             for p in r["paths"]:
                 self.assertEqual(sorted(p), sorted(sheet["path"]))
                 self.assertEqual(sorted(p["via"]), sorted(sheet["via"]))
@@ -401,6 +414,7 @@ class AnswerShapeTest(unittest.TestCase):
 
     def test_the_sheets_value_sets_are_the_modules(self):
         sheet = json.loads((Path(__file__).resolve().parent / "fixtures" / "exposure-answer-shape.json").read_text())
+        self.assertEqual(sorted(sheet["values"]["firewall.state"]), sorted(EXP.FIREWALL_STATES))
         self.assertEqual(sorted(sheet["values"]["orphan"]), sorted(EXP.ORPHANS))
         self.assertEqual(sorted(sheet["values"]["connector.tunnel"]), sorted(EXP.TUNNEL_NAMES))
         self.assertEqual(sorted(sheet["values"]["connector.state"]), sorted(EXP.CONNECTOR_STATES))
@@ -410,10 +424,108 @@ class AnswerShapeTest(unittest.TestCase):
     def test_every_tunnel_group_answer_matches_the_sheet(self):
         sheet = json.loads((Path(__file__).resolve().parent / "fixtures" / "exposure-answer-shape.json").read_text())
         tunnel = dep("edge", kind="DaemonSet", containers=[{"name": "c", "image": "cloudflare/cloudflared:1"}])
-        a = run(objects(daemonsets=[tunnel], deployments=[dep("db")]))
+        a = run(objects(daemonsets=[tunnel], deployments=[dep("db")]), unread=("networkpolicies",))
         self.assertEqual({r["group"] for r in a["apps"]}, {"tunnel"})
         self.assertIn("tunnel", sheet["values"]["group"])
         self.assertEqual([c["kind"] for c in a["connectors"]], ["DaemonSet"])
+
+
+class FirewallTest(unittest.TestCase):
+    def test_a_policy_selecting_the_app_that_restricts_inbound_limits_it(self):
+        a = run(objects(deployments=[dep("web")], networkpolicies=[pol("fw-web", {"matchLabels": {"app": "web"}})]))
+        self.assertEqual(row(a, "web")["firewall"], {"state": "limited", "policies": ["lab/fw-web"], "allowing": [], "not_covered": []})
+
+    def test_an_empty_selector_selects_every_app_in_its_namespace_only(self):
+        a = run(objects(deployments=[dep("web"), dep("db", ns="apps")], networkpolicies=[pol("deny", {})]))
+        self.assertEqual((row(a, "web")["firewall"]["state"], row(a, "db")["firewall"]["state"]), ("limited", "open"))
+
+    def test_an_outbound_only_policy_does_not_limit_inbound(self):
+        a = run(objects(deployments=[dep("web")], networkpolicies=[pol("out", {"matchLabels": {"app": "web"}}, types=("Egress",))]))
+        self.assertEqual(row(a, "web")["firewall"]["state"], "open")
+
+    def test_policy_types_absent_counts_ingress_rules(self):
+        p = pol("old", {"matchLabels": {"app": "web"}}, types=None, ingress=[{"from": [{"ipBlock": {"cidr": "192.0.2.0/24"}}]}])
+        self.assertEqual(row(run(objects(deployments=[dep("web")], networkpolicies=[p])), "web")["firewall"]["state"], "limited")
+
+    def test_policies_unread_is_said_on_every_row_and_moves_no_group(self):
+        a = run(objects(deployments=[dep("db")], services=[svc("db", selector={"app": "db"})]), unread=("networkpolicies",))
+        self.assertEqual((row(a, "db")["firewall"]["state"], row(a, "db")["group"]), ("unread", "cluster"))
+        # Firewall rules hide no path: with a tunnel they leave it the only doubt.
+        tunnel = dep("edge", containers=[{"name": "c", "image": "cloudflare/cloudflared:1"}])
+        a = run(objects(deployments=[tunnel, dep("db")]), unread=("networkpolicies",))
+        self.assertEqual(row(a, "db")["group"], "tunnel")
+
+    def test_the_host_network_and_lan_cards_are_outside_every_firewall_rule(self):
+        hp = dep("hp", containers=[{"name": "c", "image": "i", "ports": [{"containerPort": 8080, "hostPort": 18080}]}])
+        hn = dep("hn", hostNetwork=True)
+        cam = dep("cam", annotations={"homestead.io/lan": json.dumps({"network": "lab/vlan20", "address": "192.0.2.70", "prefix": 24, "gateway": ""})})
+        guest = vm("guest", networks=(("lan", {"multus": {"networkName": "lab/vlan20"}}),))
+        a = run(objects(deployments=[hp, hn, cam], virtualmachines=[guest], networkpolicies=[pol("deny", {})]))
+        self.assertEqual({r["name"]: r["firewall"]["not_covered"] for r in a["apps"]},
+                         {"hp": [], "hn": ["host_network"], "cam": ["lan"], "guest": ["lan"]})
+
+    def test_a_selector_homestead_cannot_read_is_unmatched_not_open(self):
+        p = pol("odd", {"matchExpressions": [{"key": "app", "operator": "Gt", "values": ["1"]}]})
+        self.assertEqual(row(run(objects(deployments=[dep("web")], networkpolicies=[p])), "web")["firewall"]["state"], "unmatched")
+
+    def test_a_limiting_policy_wins_over_one_that_could_not_be_matched(self):
+        odd = pol("odd", {"matchExpressions": [{"key": "app", "operator": "Gt", "values": ["1"]}]})
+        a = run(objects(deployments=[dep("web")], networkpolicies=[odd, pol("fw-web", {"matchLabels": {"app": "web"}})]))
+        self.assertEqual(row(a, "web")["firewall"], {"state": "limited", "policies": ["lab/fw-web"], "allowing": [], "not_covered": []})
+
+    def test_policies_are_named_in_order(self):
+        a = run(objects(deployments=[dep("web")], networkpolicies=[pol("b", {}), pol("a", {"matchLabels": {"app": "web"}})]))
+        self.assertEqual(row(a, "web")["firewall"]["policies"], ["lab/a", "lab/b"])
+
+    def test_a_vm_is_selected_by_its_stable_label(self):
+        a = run(objects(virtualmachines=[vm("guest")],
+                        networkpolicies=[pol("fw-guest", {"matchLabels": {"vm.kubevirt.io/name": "guest"}})]))
+        self.assertEqual(row(a, "guest")["firewall"]["state"], "limited")
+
+    def test_a_policy_that_allows_every_inbound_connection_does_not_limit(self):
+        everything = pol("all", {}, ingress=[{}])
+        a = run(objects(deployments=[dep("web")], networkpolicies=[everything]))
+        self.assertEqual(row(a, "web")["firewall"], {"state": "allows_all", "policies": ["lab/all"], "allowing": ["lab/all"], "not_covered": []})
+
+    def test_an_address_block_of_the_whole_internet_allows_all_unless_it_has_exceptions(self):
+        for cidr in ("0.0.0.0/0", "::/0"):
+            with self.subTest(cidr=cidr):
+                p = pol("wide", {}, ingress=[{"from": [{"ipBlock": {"cidr": cidr}}]}])
+                self.assertEqual(row(run(objects(deployments=[dep("web")], networkpolicies=[p])), "web")["firewall"]["state"],
+                                 "allows_all")
+        cut = pol("cut", {}, ingress=[{"from": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["192.0.2.0/24"]}}]}])
+        ports = pol("ports", {}, ingress=[{"ports": [{"port": 443, "protocol": "TCP"}]}])
+        a = run(objects(deployments=[dep("web"), dep("db", ns="apps")], networkpolicies=[cut, ports]))
+        self.assertEqual(row(a, "web")["firewall"]["state"], "limited")
+
+    def test_one_policy_that_allows_everything_outweighs_one_that_limits(self):
+        a = run(objects(deployments=[dep("web")], networkpolicies=[pol("all", {}, ingress=[{}]),
+                                                                    pol("fw-web", {"matchLabels": {"app": "web"}})]))
+        self.assertEqual(row(a, "web")["firewall"], {"state": "allows_all", "policies": ["lab/all", "lab/fw-web"], "allowing": ["lab/all"], "not_covered": []})
+
+    def test_a_service_with_no_selector_gets_no_verdict_about_pods(self):
+        nas = svc("nas", type="LoadBalancer", lb=("192.0.2.17",))
+        deny = run(objects(services=[nas], networkpolicies=[pol("deny", {})]))
+        self.assertEqual(row(deny, "nas", "Service")["firewall"], {"state": "unmatched", "policies": [], "allowing": [],
+                                                                    "not_covered": []})
+        everything = run(objects(services=[nas], networkpolicies=[pol("all", {}, ingress=[{}])]))
+        self.assertEqual(row(everything, "nas", "Service")["firewall"]["state"], "unmatched")
+        self.assertEqual(row(run(objects(services=[nas])), "nas", "Service")["firewall"]["state"], "open")
+
+    def test_the_rules_that_allow_everything_are_named(self):
+        a = run(objects(deployments=[dep("web")], networkpolicies=[pol("fw-web", {"matchLabels": {"app": "web"}}),
+                                                                    pol("all", {}, ingress=[{}])]))
+        self.assertEqual(row(a, "web")["firewall"]["allowing"], ["lab/all"])
+
+    def test_a_service_row_is_limited_only_by_a_policy_its_selector_proves(self):
+        lan = svc("printer", type="LoadBalancer", selector={"app": "gone"}, lb=("192.0.2.15",))
+        limited = run(objects(services=[lan], networkpolicies=[pol("fw", {"matchLabels": {"app": "gone"}})]))
+        self.assertEqual(row(limited, "printer")["firewall"]["state"], "limited")
+        # Its pods may carry more labels than the selector names: another policy may select them.
+        other = run(objects(services=[lan], networkpolicies=[pol("fw", {"matchLabels": {"tier": "front"}})]))
+        self.assertEqual(row(other, "printer")["firewall"]["state"], "unmatched")
+        none = run(objects(services=[lan]))
+        self.assertEqual(row(none, "printer")["firewall"]["state"], "open")
 
 
 if __name__ == "__main__":

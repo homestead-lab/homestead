@@ -1,9 +1,9 @@
 """Who can reach what: every path from outside the cluster into each app that
-Homestead can see, and how it knows.
+Homestead can see, how it knows, and the firewall rules that select the app.
 
 build() works it out from the Kubernetes objects it is given: Deployments,
-StatefulSets, DaemonSets, VMs, Services and Ingresses. A path is only what one
-of those objects says; nothing is probed.
+StatefulSets, DaemonSets, VMs, Services, Ingresses and NetworkPolicies. A path
+is only what one of those objects says; nothing is probed.
 
 REACH (a path's kind to how far it reaches) and group_for() are the one place
 reach is decided; the page shows the group it is sent. An app with no LAN or
@@ -20,9 +20,10 @@ from a read that failed.
 import json
 
 import homestead_dependencies as DEPS
+import homestead_firewall as FIREWALL
 import homestead_lan as LAN
 
-OBJECT_KINDS = ("deployments", "statefulsets", "daemonsets", "virtualmachines", "services", "ingresses")
+OBJECT_KINDS = ("deployments", "statefulsets", "daemonsets", "virtualmachines", "services", "ingresses", "networkpolicies")
 APP_KINDS = {"deployments": "Deployment", "statefulsets": "StatefulSet", "daemonsets": "DaemonSet",
              "virtualmachines": "VirtualMachine"}
 REACH = {"tunnel": "internet", "load_balancer": "lan", "external_ip": "lan", "node_port": "lan", "host_port": "lan",
@@ -43,6 +44,7 @@ TUNNEL_NAMES = ("cloudflared", "tailscale", "ngrok", "newt")
 # The app kinds whose containers are looked at for one (a VM's are not).
 CONNECTOR_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
 CONNECTOR_STATES = ("not_read", "read", "remote", "no_config", "unread")
+FIREWALL_STATES = ("limited", "allows_all", "open", "unread", "unmatched")
 ORPHANS = ("", "none", "not_known", "manual")
 # The API server's own Service: its endpoints are the API server, set by it.
 API_SERVICE = ("default", "kubernetes")
@@ -242,6 +244,72 @@ def _ingress_paths(ingress):
     return found
 
 
+_EVERY_ADDRESS = {"0.0.0.0/0", "::/0"}
+
+
+def _allows_all(policy):
+    """An inbound rule with no port limit whose sources are everything: no
+    "from", or an address block of every address with no exceptions."""
+    for rule in (policy.get("spec") or {}).get("ingress") or []:
+        if rule.get("ports"):
+            continue
+        peers = rule.get("from") or []
+        if not peers or any((peer.get("ipBlock") or {}).get("cidr") in _EVERY_ADDRESS
+                            and not (peer.get("ipBlock") or {}).get("except") for peer in peers):
+            return True
+    return False
+
+
+def _limits_inbound(policy):
+    spec = policy.get("spec") or {}
+    types = spec.get("policyTypes")
+    return "Ingress" in types if types else "ingress" in spec
+
+
+def firewall_for(app, policies, unread):
+    """The NetworkPolicies in the app's namespace that select it and limit
+    inbound traffic. "allows_all" when one of them lets every connection in:
+    policies add up, so that one decides. "unmatched" when one may select it
+    and Homestead cannot tell: a selector operator it does not know, or a
+    Service row, whose pods can carry more labels than its selector names. A
+    Service with no selector may have no pods at all (its endpoints are set by
+    hand): policies select pods, so it is never "limited", only "unmatched"
+    when its namespace has an inbound policy. "allowing" names the policies
+    that let everything in. Paths on the host network or a LAN network card
+    are outside every policy (as the firewall says)."""
+    kinds = {p["kind"] for p in app["paths"]}
+    not_covered = (["host_network"] if "host_network" in kinds else []) + (
+        ["lan"] if kinds & {"lan_address", "lan_network"} else [])
+    if unread:
+        return {"state": "unread", "policies": [], "allowing": [], "not_covered": not_covered}
+    if app.get("orphan") == "manual":
+        inbound = any(_meta(p).get("namespace", "") == app["namespace"] and _limits_inbound(p) for p in policies)
+        return {"state": "unmatched" if inbound else "open", "policies": [], "allowing": [], "not_covered": not_covered}
+    limited, unsure, allowing = [], False, []
+    for policy in policies:
+        meta = _meta(policy)
+        if meta.get("namespace", "") != app["namespace"] or not _limits_inbound(policy):
+            continue
+        selector = (policy.get("spec") or {}).get("podSelector") or {}
+        try:
+            selected = FIREWALL.matches(selector, app["labels"])
+        except ValueError:
+            unsure = True
+            continue
+        if app["kind"] == "Service":
+            proven = selected and not any(e.get("operator") in ("NotIn", "DoesNotExist")
+                                          for e in selector.get("matchExpressions") or [])
+            unsure = unsure or not proven
+            selected = proven
+        if selected:
+            name = f"{meta.get('namespace', '')}/{meta.get('name', '')}"
+            limited.append(name)
+            if _allows_all(policy):
+                allowing.append(name)
+    state = "allows_all" if allowing else "limited" if limited else "unmatched" if unsure else "open"
+    return {"state": state, "policies": sorted(limited), "allowing": sorted(allowing), "not_covered": not_covered}
+
+
 def _sort_paths(paths):
     return sorted(paths, key=lambda p: (REACH_ORDER.index(p["reach"]), p["kind"], p["address"], p["host"], p["path"]))
 
@@ -286,6 +354,7 @@ def build(objects, unread, *, tunnels=None, system_namespaces, own):
         if given:
             connector.update(state=given.get("state", "not_read"), routes=len(given.get("routes") or []),
                              error=str(given.get("error") or "")[:ERROR_CHARS])
+    policies = objects.get("networkpolicies") or []
     # Decided once for every app: what may hide a path, and whether a tunnel runs.
     unsure, tunnel = bool(UNSURE_SOURCES & failed), bool(connectors)
     answer = []
@@ -293,6 +362,7 @@ def build(objects, unread, *, tunnels=None, system_namespaces, own):
         paths = _sort_paths(app["paths"])
         answer.append({"kind": app["kind"], "namespace": app["namespace"], "name": app["name"],
                        "system": app["system"], "self": app["self"], "stopped": app["stopped"], "orphan": app.get("orphan", ""),
-                       "group": group_for(paths, unsure, tunnel), "paths": paths})
+                       "group": group_for(paths, unsure, tunnel), "paths": paths,
+                       "firewall": firewall_for(dict(app, paths=paths), policies, "networkpolicies" in failed)})
     answer.sort(key=lambda r: (GROUPS.index(r["group"]), r["namespace"], r["name"], r["kind"]))
     return {"apps": answer, "unread": unread, "connectors": connectors, "unmatched_routes": []}
