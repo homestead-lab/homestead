@@ -35,6 +35,8 @@ const PAGES = [
   ["containers-details", "workloads", "setViewLayout('containers','renderWorkloads','rows');document.querySelector('.wl-open')?.click()"],
   // Every card's pod list open (#873): an app with a pod on each host.
   ["containers-card-pods", "workloads", "setViewLayout('containers','renderWorkloads','cards');document.querySelectorAll('.wcard .workloadtree').forEach((d) => { d.open = true; })"],
+  // An app with a Starts after hint (the demo's home-assistant): its details' Settings line.
+  ["containers-details-hint", "workloads", "setViewLayout('containers','renderWorkloads','rows');document.querySelector('.wl-row[data-row-key*=\"home-assistant\"] .wl-open')?.click();detailsTab('settings')"],
   ["containers-details-pods", "workloads", "setViewLayout('containers','renderWorkloads','rows');document.querySelector('.wl-row[data-row-key*=\"edge-tunnel\"] .wl-open')?.click();detailsTab('settings');document.querySelectorAll('#detailsPanel .workloadtree').forEach((d) => { d.open = true; })"],
   // Every linked cluster at once.
   ["containers-all", "workloads", "localStorage.setItem('homestead.fleet.mode','all');viewWorkloads()"],

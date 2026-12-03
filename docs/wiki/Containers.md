@@ -865,6 +865,15 @@ waiting.
 - **Apps Flux or Argo CD applies** are never changed. Edit shows the lines to
   commit where they are applied; **Show the lines to commit** gives them for the
   apps you chose. Until they are committed, Architecture draws the link dashed.
+- **A hint:** an app that uses a database, cache or broker (found in its
+  settings and ConfigMaps) with no Starts after rule for it shows **No start
+  order** on its row (**Start order: 1 missing** when it already has rules
+  for other apps). Its status card and its details say what it uses. For an
+  operator the chip is a button that opens Edit at Placement on Starts
+  after's **＋ Add**, where that app is first in the list. Nothing is filled
+  in or changed until the app is added and Edit is saved. For an app Flux or
+  Argo CD applies, **Show the lines to commit** gives the lines. Secrets are
+  not read, so a link kept in a Secret gives no hint.
 - **While it waits,** the app's row says **Waiting** and its details say for
   what and for how long ("Waiting for app-2 (3 min of 5 min)"). If it started
   anyway, its details say when and without what, and an alert says so until it
