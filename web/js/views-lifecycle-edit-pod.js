@@ -107,7 +107,9 @@ function editUsageWords(usage, kind) {
   if (!usage?.samples || usage.cpu_p95_m === undefined) return "";
   const [usual, peak] = kind === "cpu" ? [editCpuWords(usage.cpu_p95_m), editCpuWords(usage.cpu_max_m)]
     : [reservedMemory(usage.mem_p95_mi), reservedMemory(usage.mem_max_mi)];
-  return `<span data-tip="95% of readings over ${esc(editSpan(usage))} were at or under ${esc(usual)}">usually at or under ${esc(usual)} · peak ${esc(peak)} over ${esc(editSpan(usage))}</span>`;
+  // Said briefly (the hardware step's word budget): the span is in the tooltip
+  // and in the suggestion line under these fields.
+  return `<span data-tip="95% of readings over ${esc(editSpan(usage))} were at or under ${esc(usual)}. The highest was ${esc(peak)}.">usually up to ${esc(usual)}, peak ${esc(peak)}</span>`;
 }
 /* Each resource on its own, since one can go up while the other comes down. */
 function editSuggestionChange(name, change, to, now) {
@@ -126,7 +128,7 @@ function editUsageSuggestion(usage, index) {
   const cpu = editSuggestionChange("CPU", s.cpu_change, editCpuWords(parseInt(s.cpu, 10)), s.cpu_now_m ? editCpuWords(s.cpu_now_m) : "");
   const memory = editSuggestionChange("memory", s.memory_change, reservedMemory(parseInt(s.memory, 10)),
     s.memory_now_mi ? reservedMemory(s.memory_now_mi) : "");
-  return `<div class="usage-suggest between"><span class="ui-help">Based on ${esc(editSpan(usage))} of use: ${cpu}, ${memory}.${esc(capped)}
+  return `<div class="usage-suggest between"><span class="ui-help">From ${esc(editSpan(usage))} of use: ${cpu}, ${memory}.${esc(capped)}
       Saving restarts the app.</span>
     <button class="btn sm" type="button" onclick="editUseSuggested(${index},${jsq(s.cpu)},${jsq(s.memory)})">Use suggested</button></div>`;
 }

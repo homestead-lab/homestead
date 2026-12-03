@@ -140,3 +140,16 @@ test("the advice hides once Memory max no longer holds the limit it was worked o
   ctx.editLimitAdviceFollow({ id: "e_mem_2", value: "960Mi" });
   assert.equal(asked.length, 2, "another field is not followed");
 });
+// The hardware step's word budget (design.md, Verbosity budget) with the Memory max
+// advice shown: the use and the reservation are said in fewer words, nothing lost.
+test("use beside a field is said briefly, with its span and peak in the tooltip", () => {
+  const html = setup().editUsageWords(week(), "memory");
+  assert.equal(shown(html), "usually up to 412 MiB, peak 598 MiB");
+  assert.match(html, /data-tip="95% of readings over 7 days were at or under 412 MiB\. The highest was 598 MiB\."/);
+});
+test("the reservation suggestion names its span and says on screen that saving restarts the app", () => {
+  const html = setup().editUsageSuggestion(week({ cpu_change: "raise", memory_change: "raise" }), 0);
+  // A consequence is never only in a tooltip: a tap on a button never shows it (design.md).
+  assert.match(shown(html), /^From 7 days of use: raise CPU to 18% \(now 20%\), raise memory to [^.]+\. Saving restarts the app\. Use suggested$/);
+  assert.doesNotMatch(html, /data-tip="[^"]*Saving restarts/);
+});
