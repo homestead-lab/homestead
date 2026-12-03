@@ -34,6 +34,8 @@ legacy_clock = time.monotonic
 ANNOTATION = "homestead.io/cluster-shutdown"
 KIND = "cluster-shutdown"
 CONFIRM = "SHUT DOWN CLUSTER"
+# What may start a shutdown when no person does, and how its job names it.
+ORIGINS = {"ups": "the UPS rule"}
 LH = "/apis/longhorn.io/v1beta2/volumes"
 INFRA = {"kube-system", "longhorn-system"}
 LIFETIME = 1800
@@ -320,7 +322,12 @@ class Shutdown:
             if error.code != 404:
                 raise
 
-    def start(self, body, ops):
+    def start(self, body, ops, origin=None):
+        """origin: what started it when no person did ({"by": "ups", ...}),
+        kept in the journal and named in the job; everything else is the
+        same review, token and start as the button's."""
+        if origin is not None and (not isinstance(origin, dict) or origin.get("by") not in ORIGINS):
+            raise ValueError("The shutdown was asked for by something Homestead does not know.")
         if body.get("confirm") != CONFIRM:
             raise ValueError("Type " + CONFIRM + " to confirm the entire cluster outage")
         plan = self.review()
@@ -331,6 +338,8 @@ class Shutdown:
         state = {"run": uuid.uuid4().hex[:16], "phase": "preparing", "progress": 0,
                  "message": "Preparing the shutdown helpers. No host has been shut down.",
                  "deadline": self.clock() + LIFETIME, "plan": plan["snapshot"], "review_token": plan["review_token"]}
+        if origin is not None:
+            state["origin"] = dict(origin)
         previous = self.read()
         journal = {"apiVersion": "v1", "kind": "Secret", "type": JOURNAL_TYPE,
               "metadata": {"name": NAME, "namespace": self.ns},
@@ -341,8 +350,9 @@ class Shutdown:
             journal["metadata"]["resourceVersion"] = previous["metadata"]["resourceVersion"]
         journal = self.write("PUT" if previous else "POST", self.path if previous else self.path.rsplit("/", 1)[0], journal)
         uid = journal["metadata"]["uid"]
-        op = ops.start(KIND, "Shut down cluster", {"kind": "Cluster", "name": "cluster"}, "/cluster",
-                       {"run": state["run"], "namespace": self.ns}, state["message"])
+        title = "Shut down cluster" + (f" · started by {ORIGINS[origin['by']]}" if origin else "")
+        ref = {"run": state["run"], "namespace": self.ns, **({"started_by": origin["by"]} if origin else {})}
+        op = ops.start(KIND, title, {"kind": "Cluster", "name": "cluster"}, "/cluster", ref, state["message"])
         # The singleton journal is retained even if submission/its reply is lost.
         self.send("POST", f"/api/v1/namespaces/{self.ns}/pods",
                   self.pod_body(state, uid, "coordinator", plan["homestead_node"]))
