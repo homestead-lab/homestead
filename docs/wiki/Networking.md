@@ -17,7 +17,9 @@ phone the list comes first. A link or alert can name a section with
 | | **IP addresses** | Every address on your subnets |
 | Network | **LAN networks** | Networks that put a VM or container on your LAN; host bridges |
 | | **Host ports** | Every host's ports and bonds; on Harvester, **Ports and uplinks** with cluster network uplinks |
-| Protection | **Firewall** | Workload NetworkPolicies |
+| Protection | **Who can reach what** | Each app's paths from the LAN and the internet, how Homestead knows, and its firewall rules |
+| | **Firewall** | Workload NetworkPolicies |
+| | **Certificates and keys** | Certificates and keys that expire, and when |
 
 ![Networking](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-networking.jpg)
 
@@ -125,6 +127,72 @@ With per-service kube-vip elections, sharing an IP requires a common lease. Home
 adds a per-address lease annotation on supported kube-vip releases (1.2.3+), and refuses
 unsafe sharing with older/unmigrated Services or across namespaces. Use separate VIPs
 for independently placed Local-traffic Services such as NFS.
+
+## Who can reach what
+
+**Networking → Who can reach what** lists, for each app, every path into it
+from outside the cluster that Homestead can see, and the firewall rules that
+select it. Under each path a quiet line names the object Homestead read to know
+it, such as "Service lab/web · load balancer address". Homestead reads
+Services, Ingresses, firewall rules (NetworkPolicies) and each app's own
+settings: host ports, the host network and LAN addresses.
+
+The apps are in up to five groups. Homestead's server decides each app's
+group; the page shows it.
+
+- **Internet**: a tunnel route sends requests from the internet to the app.
+- **LAN**: a device on the LAN can connect through a load balancer address,
+  an external IP, a NodePort, a host port, the host network, a LAN address, an
+  extra network card or an Ingress.
+- **Not known**: no path was found, but a source that could hold one was not
+  read. Services, Ingresses, the list of APIs the cluster serves, or the
+  Deployments, StatefulSets, DaemonSets or VMs could not be read; or routes of
+  an ingress controller Homestead counts exist or could not be counted. It
+  counts, one object of each kind at most and at every version the cluster
+  serves, but does not read: Traefik IngressRoutes, Gateway API routes,
+  Contour HTTPProxies, Istio Gateways, Kong TCP and UDP ingresses, OpenShift
+  Routes and APISIX routes. Each cause is said in full once, above the groups,
+  and each Not known row names it short. A refused count is shown as
+  information, a failed read as a warning.
+- **No path found besides the tunnel**: no path from the LAN was found and
+  nothing else is in doubt, but a tunnel runs in the cluster and may publish
+  these apps to the internet. A tunnel connector counts even when it is scaled
+  to 0. This is common with a Cloudflare Tunnel started with a token, whose
+  routes are kept at Cloudflare. The group's line names the tunnels once, and
+  its rows carry no warning: the group is information, not an item needing
+  attention.
+- **No outside path found**: no path was found in what Homestead reads, and no
+  tunnel runs in the cluster. A path through something it does not read
+  (below) is not shown, so this is not proof that nothing outside can reach
+  the app.
+
+While any tunnel connector runs in the cluster, apps with no other path are
+never under No outside path found. A source that could not be read is named
+above the groups; when only the firewall rules could not be read, the paths
+are complete and the notice says just that.
+
+An Ingress counts as LAN, never as internet. Homestead cannot see the router,
+so it does not know which ports the router forwards from the internet. A load
+balancer Service also opens its ports on every host's address, as a NodePort
+Service does; these are not listed apart. A tunnel is found only by its
+image's name (cloudflared, tailscale, ngrok or newt, from any registry) and
+only in the cluster.
+
+Not read: Tailscale Serve and Funnel, any other ingress controller's own
+routes, and pods that no Deployment, StatefulSet, DaemonSet or VM starts. A
+proxy app, a tunnel found by no known image name, or one running on a host
+can also reach apps; Homestead does not see those. Only Kubernetes
+NetworkPolicies are read as firewall rules; Cilium and Calico policies are
+not. A firewall rule that lets every connection in is shown as such, not as a
+limit. Firewall rules filter traffic only when the network plugin enforces
+them.
+
+The section is read only. It changes nothing, never reads a Secret or a pod's
+log, and sends no request outside the cluster. An app on a NodePort, a host
+port or the host network is also listed on the Overview as needing attention.
+A stopped app (scaled to 0) stays listed, marked "(stopped)", only for a
+NodePort, which still opens its port on every host; a map that could not be
+read in full is listed too.
 
 ## Availability is more than a VIP
 
