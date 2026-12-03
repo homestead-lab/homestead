@@ -56,6 +56,11 @@ MEM_FACTOR_CRITICAL = 1.5
 # A reservation within this share of the suggestion already matches it: the
 # suggestion moves a little every day, and a restart for 5% is not worth it.
 CLOSE = 0.10
+# Memory max advice: a week's peak at LIMIT_NEAR of the limit, or a stop for
+# running out of memory at it, asks for more. A five-minute reading misses the
+# spike that kills, so the peak gets LIMIT_PEAK_FACTOR, and a stop half as
+# much again as the limit it hit.
+LIMIT_NEAR, LIMIT_PEAK_FACTOR, LIMIT_AFTER_KILL = 0.9, 1.25, 1.5
 # Exclusive across replicas: during a leader handoff two may record a round.
 _lock = SHARED.SharedLock("usage")
 _cache = {"stamp": None, "data": None}
@@ -216,7 +221,7 @@ def summary(ns, workload, container, requests=None, limits=None, now=None, tier=
         out["why"] = f"A suggestion needs a day of readings; {hours} hour{'' if hours == 1 else 's'} so far."
         return out
     cpu_m = max(CPU_FLOOR_M, _round_up(cpu * CPU_FACTOR, CPU_STEP_M))
-    mem_mi = max(MEM_FLOOR_MI, _round_up(mem * (MEM_FACTOR_CRITICAL if tier == "critical" else MEM_FACTOR), MEM_STEP_MI))
+    mem_mi = _memory_reservation(mem, tier)
     # Kubernetes refuses a request above the limit, so a suggestion never
     # passes one; it says so, since the limit itself may be what is wrong.
     capped = []
@@ -248,6 +253,41 @@ def summary(ns, workload, container, requests=None, limits=None, now=None, tier=
                       "lowers": "lower" in (cpu_change, mem_change),
                       "differs": (cpu_change, mem_change) != ("keep", "keep")}
     return out
+
+
+def _memory_reservation(p95_mi, tier):
+    """The memory to reserve for a 95th percentile, before any limit caps it."""
+    return max(MEM_FLOOR_MI, _round_up(p95_mi * (MEM_FACTOR_CRITICAL if tier == "critical" else MEM_FACTOR), MEM_STEP_MI))
+
+
+def limit_advice(found, limits, kills, tier="", at_least=False, outside=""):
+    """A higher Memory max for a container, from summary()'s answer (found),
+    its limits, and how often it ran out of memory at its current limit over
+    the window (kills; None when the restart record could not be read;
+    at_least when a record held several restarts). None when there is nothing
+    to say: a peak well under the limit and no stop, or under a day of
+    readings and no stop. With no limit in the form, stops at a limit set
+    elsewhere (outside, as a person reads it) are said with no value. Advice
+    only: Edit offers it, and nothing is written until the edit is saved."""
+    limit = _mebibytes((limits or {}).get("memory"))
+    if not limit:
+        return {"kills": kills, "at_least": at_least, "days": WINDOW_DAYS, "outside": outside} if kills and outside else None
+    peak = found.get("mem_max_mi") if found.get("samples") else None
+    if not kills and (peak is None or peak < LIMIT_NEAR * limit):
+        return None
+    if peak is None or found.get("rounds", 0) < MIN_ROUNDS:
+        if not kills:
+            return None         # a peak alone waits for a day of readings
+        # A stop needs no readings: half as much again as the limit it hit.
+        figures = [limit * LIMIT_AFTER_KILL, (peak or 0) * LIMIT_PEAK_FACTOR]
+    else:
+        # The uncapped reservation keeps a critical app's 1.5 x p95 within the
+        # limit; a request is never above the limit, and both other figures pass it.
+        figures = [peak * LIMIT_PEAK_FACTOR, _memory_reservation(found.get("mem_p95_mi") or 0, tier),
+                   limit * LIMIT_AFTER_KILL if kills else 0]
+    memory_mi = _round_up(max(figures), MEM_STEP_MI)
+    return {"memory": f"{memory_mi}Mi", "memory_mi": memory_mi, "limit_mi": round(limit), "peak_mi": peak,
+            "kills": kills, "at_least": at_least, "days": WINDOW_DAYS}
 
 
 def readings(pods, metrics, owner, skip_ns=()):

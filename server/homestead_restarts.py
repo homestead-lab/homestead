@@ -482,6 +482,28 @@ def for_app(ns, name, kind="Deployment", uid=""):
     return {"since": state.get("since"), "records": records}
 
 
+ANY_LIMIT = "*"
+
+
+def memory_stops(records, container, limit, since):
+    """The container's out-of-memory stops among for_app()'s records, at or
+    after since (epoch): at the limit it has now (limit, a quantity such as
+    512Mi), or at any limit (ANY_LIMIT), for a limit set outside Edit.
+    kills counts records, not their count: a record of several restarts kept
+    the reason of its last one only, so then the count is a lower bound
+    (at_least). limit is the newest stop's limit as a person reads it. Stops
+    at an older limit are not counted, so a raised limit ends Edit's advice."""
+    if limit != ANY_LIMIT and not str(limit or "").strip():
+        return {"kills": 0, "at_least": False, "limit": ""}
+    wanted = None if limit == ANY_LIMIT else f"limit {memory(limit)}"
+    found = [r for r in records or []
+             if r.get("kind") == "restart" and r.get("reason") == "Ran out of memory"
+             and r.get("container") == container and str(r.get("detail") or "").startswith("limit ")
+             and (wanted is None or r.get("detail") == wanted) and (_at(r.get("at")) or 0) >= since]
+    return {"kills": len(found), "at_least": any(int(r.get("count") or 1) > 1 for r in found),
+            "limit": found[0]["detail"][len("limit "):] if found else ""}
+
+
 def recent(since):
     """Every app's records after since (epoch), newest first, without log
     tails (#748's timeline). Raises SHARED.Unreadable."""
