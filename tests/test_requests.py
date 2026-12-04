@@ -903,6 +903,33 @@ class RequestsTests(unittest.TestCase):
                       reserve.status(self.job(["sts:lab/postgres"]))[2])
         self.assertEqual("1.5 cores", reserve._cpu_words(1500))
 
+    # ------------------------------------------------------------ totals
+    def test_the_total_covers_exactly_the_ticked_apps_once_per_copy(self):
+        self.deps["lab/web"]["spec"]["replicas"] = 2
+        totals = reserve.plan(["lab/paperless", "lab/web", "lab/frigate"])["totals"]
+        # paperless 60m/480Mi; web (20m/64Mi + 10m/32Mi) x2; frigate 180m/528Mi from 50m/128Mi
+        self.assertEqual({"cpu_now_m": 50, "cpu_m": 300, "memory_now_mi": 128, "memory_mi": 1200}, totals)
+        self.assertEqual({"cpu_now_m": 50, "cpu_m": 180, "memory_now_mi": 128, "memory_mi": 528},
+                         reserve.plan(["lab/frigate"])["totals"])
+
+    def test_a_stopped_app_adds_nothing_to_the_total(self):
+        self.deps["lab/paperless"]["spec"]["replicas"] = 0
+        self.assertEqual({"cpu_now_m": 0, "cpu_m": 0, "memory_now_mi": 0, "memory_mi": 0},
+                         reserve.plan(["lab/paperless"])["totals"])
+
+    def test_nothing_ticked_totals_nothing(self):
+        self.assertEqual({"cpu_now_m": 0, "cpu_m": 0, "memory_now_mi": 0, "memory_mi": 0}, reserve.plan([])["totals"])
+
+    def test_a_statefulset_with_no_replica_count_counts_one_copy(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=None)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.assertEqual({"cpu_now_m": 0, "cpu_m": 100, "memory_now_mi": 0, "memory_mi": 512},
+                         reserve.plan(["sts:lab/postgres"])["totals"])
+
+    def test_the_default_ticks_are_totalled(self):
+        # paperless and web, the two reserving nothing: 60m/480Mi + 30m/96Mi
+        self.assertEqual({"cpu_now_m": 0, "cpu_m": 90, "memory_now_mi": 0, "memory_mi": 576}, reserve.plan()["totals"])
+
 
 if __name__ == "__main__":
     unittest.main()

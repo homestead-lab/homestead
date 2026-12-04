@@ -468,7 +468,13 @@
         { id: "sts:lab/postgres", kind: "sts", ns: "lab", name: "postgres", replicas: 1, rolls: true, missing: true, changes: [change("postgres", "", "", "90m", "640Mi", 60, 500, 560)] },
         { id: "lab/frigate", kind: "app", ns: "lab", name: "frigate", replicas: 1, rolls: true, missing: false, changes: [change("frigate", "50m", "128Mi", "180m", "528Mi", 118, 412, 598)] }];
       const asked = url.searchParams.get("chosen"), chosen = asked === null ? apps.filter(a => a.missing && a.kind === "app").map(a => a.id) : asked.split(",").filter(Boolean);
-      return { apps: apps.map(a => ({ ...a, chosen: chosen.includes(a.id) })), max: 50, review_token: "demo-requests-" + chosen.join("."),
+      // What the ticked rows reserve before and after, once per copy (homestead_requests._totals).
+      const totals = { cpu_now_m: 0, cpu_m: 0, memory_now_mi: 0, memory_mi: 0 };
+      for (const a of apps.filter(a => chosen.includes(a.id))) for (const c of a.changes) {
+        totals.cpu_m += a.replicas * parseInt(c.cpu, 10); totals.cpu_now_m += a.replicas * c.cpu_now_m;
+        totals.memory_mi += a.replicas * parseInt(c.memory, 10); totals.memory_now_mi += a.replicas * c.memory_now_mi;
+      }
+      return { apps: apps.map(a => ({ ...a, chosen: chosen.includes(a.id) })), max: 50, totals, review_token: "demo-requests-" + chosen.join("."),
         skipped: [{ id: "media/jellyfin", why: "Flux applies it (Kustomization flux-system/apps) and would undo the change at its next sync; commit this instead",
             yaml: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: jellyfin\n  namespace: media\nspec:\n  template:\n    spec:\n      containers:\n      - name: jellyfin\n        resources:\n          requests:\n            cpu: 240m\n            memory: 1104Mi" },
           { id: "lab/unifi", why: "A suggestion needs a day of readings; 8 hours so far." }] };
