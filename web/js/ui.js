@@ -572,10 +572,17 @@ const UI = (() => {
      cores. Typed amounts are understood ("390M", "1.5G", "1Gi", "50m"),
      and the line under the field says what was understood, or why not. The
      Kubernetes quantity the form sends is kept in a hidden input with the
-     id the form reads, so nothing that reads it changes. */
+     id the form reads, so nothing that reads it changes. An amount read from
+     the cluster keeps its Kubernetes meaning (500M is 500,000,000 bytes, a
+     plain number is bytes) and is sent back as read until it is changed. */
   const MEMORY_UNITS = { Mi: ["mi", "mib", "mb", "m", "megabyte", "megabytes"], Gi: ["gi", "gib", "gb", "g", "gigabyte", "gigabytes"],
     Ki: ["ki", "kib", "kb", "k"], Ti: ["ti", "tib", "tb", "t"] };
   const MIB = { Ki: 1 / 1024, Mi: 1, Gi: 1024, Ti: 1024 * 1024 };
+  const KUBE_BYTES = { "": 1, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4 };
+  const kubeMib = value => {
+    const match = String(value ?? "").trim().match(/^(\d+(?:\.\d+)?)(k|M|G|T|[KMGT]i)?$/);
+    return match ? Number(match[1]) * KUBE_BYTES[match[2] || ""] / 1024 ** 2 : null;
+  };
   const parseMemory = (raw, unit = "Mi") => {
     const text = String(raw ?? "").trim();
     if (!text) return { value: "", mib: null, said: "" };
@@ -609,8 +616,8 @@ const UI = (() => {
     if (kind === "memory") {
       const m = text.match(/^(\d+(?:\.\d+)?)(Mi|Gi)$/);
       if (m) return [m[1], m[2]];
-      const parsed = parseMemory(text, "Mi");
-      return parsed.mib ? (parsed.mib >= 1024 && Number.isInteger(parsed.mib / 1024) ? [String(parsed.mib / 1024), "Gi"] : [String(parsed.mib), "Mi"]) : [text, "Mi"];
+      const mib = kubeMib(text) ?? parseMemory(text, "Mi").mib;
+      return mib ? (mib >= 1024 && Number.isInteger(mib / 1024) ? [String(mib / 1024), "Gi"] : [String(Math.max(1, Math.round(mib))), "Mi"]) : [text, "Mi"];
     }
     const parsed = parseCpu(text, "cores");
     if (!parsed.millicores) return [text, "%"];
@@ -623,7 +630,7 @@ const UI = (() => {
     const [shown, unit] = value ? quantityShown(kind, value) : ["", kind === "memory" ? "Mi" : "%"];
     const units = kind === "memory" ? [["Mi", "MiB"], ["Gi", "GiB"]] : [["%", "% of a core"], ["cores", "cores"]];
     const said = value ? (kind === "memory" ? parseMemory(shown, unit) : parseCpu(shown, unit)).said || "" : "";
-    return `<div class="qty" data-kind="${text(kind)}" data-target="${text(id)}"${reserved ? ` data-reserved="${text(reserved)}"` : ""}>
+    return `<div class="qty" data-kind="${text(kind)}" data-target="${text(id)}"${kind === "memory" && value ? ` data-read="${text(value)}"` : ""}${reserved ? ` data-reserved="${text(reserved)}"` : ""}>
       <input class="qty-text mono" type="text" inputmode="decimal" autocomplete="off" value="${text(shown)}" placeholder="${text(placeholder)}" aria-label="${text(label || kind)}">
       <select class="qty-unit" aria-label="${text(label ? label + " unit" : "unit")}">${units.map(([v, l]) => `<option value="${text(v)}"${v === unit ? " selected" : ""}>${text(l)}</option>`).join("")}</select>
       <input type="hidden" id="${text(id)}" value="${text(value)}"></div>
@@ -633,6 +640,9 @@ const UI = (() => {
     const kind = box.dataset.kind, input = box.querySelector(".qty-text"), select = box.querySelector(".qty-unit");
     const hidden = document.getElementById(box.dataset.target), said = document.getElementById(box.dataset.target + "_said");
     let parsed = kind === "memory" ? parseMemory(input.value, select.value) : parseCpu(input.value, select.value);
+    // An amount read from the cluster and left alone is sent as read: 500M stays 500M.
+    const read = box.dataset.read;
+    if (read && !parsed.error && quantityShown(kind, read).join() === [input.value.trim(), select.value].join()) parsed = { ...parsed, value: read, mib: kubeMib(read) ?? parsed.mib };
     // A unit typed into the box moves into the picker.
     const typed = input.value.trim().match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z%]+)$/);
     if (typed && !parsed.error) {
@@ -641,7 +651,8 @@ const UI = (() => {
     }
     let warn = parsed.error || "";
     if (!warn && kind === "memory" && box.dataset.reserved && parsed.mib) {
-      const floor = parseMemory(document.getElementById(box.dataset.reserved)?.value || "", "Mi").mib;
+      const held = document.getElementById(box.dataset.reserved)?.value || "";
+      const floor = kubeMib(held) ?? parseMemory(held, "Mi").mib;
       if (floor && parsed.mib < floor) warn = "Below Memory reserved. Kubernetes refuses a maximum lower than the reservation.";
     }
     box.classList.toggle("bad", !!warn);
