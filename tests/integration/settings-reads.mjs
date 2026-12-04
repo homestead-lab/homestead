@@ -23,6 +23,11 @@ const HOMESTEAD = ["/api/self/health", "/api/self/replicas", "/api/homestead/dat
 // Settings' own paths; others (the setup guide's check) run on their own timers.
 const settingsReads = reads => reads.filter(path => [...BASE, ...ELSEWHERE, ...HOMESTEAD].includes(path.split("@")[0]));
 const twice = reads => [...new Set(reads.filter((path, i) => reads.indexOf(path) !== i))];
+// Read after sign-in on the app's own timers, whatever page is open: the setup
+// guide's check (once, 900 ms), the jobs tray (3 s) and image updates (3.5 s).
+// One can land in any step, so the steps that count every read leave them out.
+const BACKGROUND = ["/api/setup", "/api/operations", "/api/image-updates"];
+const notBackground = reads => reads.filter(path => !BACKGROUND.includes(path.split("@")[0]));
 
 try {
   const context = await browser.newContext({viewport: {width: 1440, height: 900}});
@@ -93,7 +98,7 @@ try {
   }
   await page.evaluate(() => settingsGo("monitoring"));
   const monitoring = await settled("opening monitoring");
-  assert.deepEqual(monitoring.filter(path => !BASE.includes(path)), [], "Monitoring reads nothing beyond the base reads");
+  assert.deepEqual(notBackground(monitoring).filter(path => !BASE.includes(path)), [], "Monitoring reads nothing beyond the base reads");
   for (const section of ["you", "homestead"]) {
     await page.evaluate(id => settingsGo(id), section);
     const shown = await settled(`opening ${section}`);
