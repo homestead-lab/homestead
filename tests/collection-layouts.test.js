@@ -172,6 +172,19 @@ test("an app's sidebar and hover cards are built from the list the page read",()
   assert.equal(c.DETAIL_KINDS.app.head('["","apps","gone"]'),null,"an app that is gone has nothing to show");
   assert.equal(c.HOVER_CARDS.app('["","apps","gone"]'),"");
 });
+test("an app's status card and its Settings give the Starts after hint, for every role",()=>{
+  const c=context(),w=workload(null,"frigate");w.start_hint=[{ns:"apps",app:"mosquitto",provides:"broker"}];
+  vm.runInContext(`STATE.data.wl=${JSON.stringify([w])}`,c);
+  const key=c.workloadRowKey(w),line=/Uses mosquitto\. After a cluster restart, this app can start before it\./;
+  assert.match(c.HOVER_CARDS["app-status"](key),/Start order[\s\S]*Uses mosquitto\. After a cluster restart, this app can start before it\./,"hover or focus on the row's status shows why");
+  assert.match(c.workloadSettingsTab(key),line);
+  assert.match(c.workloadTableRows([w]),/data-card="app-status\|[^"]*"[^>]*>[\s\S]*aria-label="Add start order for mosquitto"/,"the button sits in the status the card describes");
+  const waiting={...w,start_wait:{waiting_for:["mosquitto"],since:Math.floor(Date.now()/1000)-5},start_setting:{timeout:300}};
+  vm.runInContext(`STATE.data.wl=${JSON.stringify([waiting])}`,c);
+  assert.doesNotMatch(c.HOVER_CARDS["app-status"](key),/Start order/,"while it waits it says so instead");
+  vm.runInContext(`STATE.data.wl=${JSON.stringify([{...w,start_hint:[]}])}`,c);
+  assert.doesNotMatch(c.HOVER_CARDS["app-status"](key),/Start order/);
+});
 test("a ⋯ menu puts a heading over each run of items with a new group, and none without groups",()=>{
   const c=context();
   const html=c.actionBar([{label:"A",run:"a()"},{label:"B",run:"b()",group:"Use"},{label:"C",run:"c()",group:"Use"},{label:"D",run:"d()",group:"Remove"}],{shown:1});

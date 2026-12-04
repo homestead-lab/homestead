@@ -2116,7 +2116,8 @@ several apps by hand) is left to the gate, which does the waiting.
 - **API:** `GET /api/workloads/starts-after?ns=&name=` (viewer) gives the
   setting, the gate's state, who applies the app and the apps to choose from
   (`candidates`: `{ns, app, kind, stopped, services}`, Deployments and
-  StatefulSets).
+  StatefulSets), and `hint`: the rules worth adding (below), each
+  `{ns, app, service, port, provides}`.
   `POST /api/workloads/starts-after` (operator) saves `{ns, name, after:
   [{ns, app, service, port}], timeout, on_timeout}`, with Edit's checks;
   with `"lines": true` it saves nothing and answers `{git}`, the lines to
@@ -2124,8 +2125,22 @@ several apps by hand) is left to the gate, which does the waiting.
   object as `starts_after`. Both take `"restore_gate": true` to render a gate
   changed outside Homestead from the setting again: the same setting saved
   again without it is no change. The Apps list's rows carry
-  `starts_after`, `start_gate` and `start_wait`; a start plan carries
-  `waits_for`, and `waits_for_error` when that could not be read.
+  `starts_after`, `start_gate`, `start_wait` and `start_hint`
+  (`{ns, app, provides}` only); a start plan carries `waits_for`, and
+  `waits_for_error` when that could not be read.
+- **Hints:** an app whose settings or ConfigMaps name a database, cache or
+  broker it has no rule for (the links Architecture draws, see "Links
+  between apps" in `docs/security.md`) gets a hint on its row, in its status
+  card and in its details. It is offered only for a Deployment that can
+  wait, a target that is the only app behind its Service, is not stopped and
+  does not use the app in turn, and a rule that passes every check above on
+  a fresh read and fits under the 10-app limit. None is offered while the
+  links, the StatefulSets or the Services cannot be read, or when the links
+  were last read more than two minutes ago. Edit's form uses only links
+  already read, never a new reading. For an operator the row's button opens
+  Edit at Placement, where the hinted app comes first in Starts after's
+  list; nothing is filled in, and only Edit's save writes, after its
+  review.
 
 ## Workload logos
 

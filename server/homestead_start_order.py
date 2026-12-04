@@ -475,8 +475,12 @@ def _setting_of(dep):
 
 def form(ns, name):
     """Edit's Starts after: the setting, who applies the app, the gate as it
-    is, the apps it may start after, and for a managed app the lines to
-    commit."""
+    is, the apps it may start after, for a managed app the lines to commit,
+    and the rules worth adding (hints), which Edit lists first. It runs on
+    the request thread, so it uses only a links reading already kept
+    (homestead_app_links.kept_links): a cold one could spend the request's
+    deadline. With none kept there is no hint."""
+    import homestead_app_links as APP_LINKS
     import homestead_lifecycle as LC
     ns, name = LC.dns_label(ns, "namespace"), LC.dns_label(name, "app name")
     dep = LC.kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
@@ -496,7 +500,8 @@ def form(ns, name):
             "on_timeout": (setting or {}).get("on_timeout", ON_TIMEOUT[0]),
             "unreadable": bool((read(dep) or {}).get("unreadable")),
             "managed_by": (owner or {}).get("by"), "gate": gate, "candidates": candidates,
-            "git": git_lines(dep, setting) if owner else ""}
+            "git": git_lines(dep, setting) if owner else "",
+            "hint": hints(dep, APP_LINKS.links_of(APP_LINKS.kept_links()), deployments, services)}
 
 
 def _is_self(ns, name):
@@ -723,6 +728,87 @@ def row_fields(dep, pods, deployments, unread=False):
                 "timeout": setting["timeout"], "on_timeout": setting["on_timeout"], "managed": bool(_managed(dep))}}
 
 
+# ---- hints: a rule worth adding ------------------------------------------------
+# A link (homestead_app_links) from an app to the database, cache or broker its
+# settings name, with no rule for it yet. A wrong hint costs a real init
+# container and a restart of the app, so when in doubt there is none.
+HINT_PROVIDES = ("database", "cache", "broker")
+HINT_TARGETS = ("Deployment", "StatefulSet")
+
+
+def _hintable(link):
+    """The link's own conditions: a Deployment uses it (only a Deployment can
+    wait), it is a Deployment or StatefulSet that provides a database, cache
+    or broker, its Service selects that one app, and a Service of it can show
+    it is ready (gate)."""
+    gate = link.get("gate") if isinstance(link, dict) else None
+    return (isinstance(gate, dict) and isinstance(gate.get("service"), str) and _int(gate.get("port"), 1, 65535)
+            and link.get("user_kind") == "Deployment" and link.get("workload") in HINT_TARGETS
+            and link.get("provides") in HINT_PROVIDES and _int(link.get("owners"), 1, 1))
+
+
+def _stopped(ref, workloads):
+    """Whether the app ref is scaled to 0 in workloads (targets())."""
+    for workload in workloads:
+        if _ref(workload) == ref:
+            return (workload.get("spec") or {}).get("replicas", 1) == 0
+    return False
+
+
+def hints(dep, links, workloads, services):
+    """The Starts after rules to offer dep: [{"ns", "app", "service", "port",
+    "provides"}], no env name. links is homestead_app_links.links_of() (None
+    when the links could not be read); workloads (targets()) and services are
+    a fresh read, None when one could not be read: then there are none. Each
+    rule must pass clean(), as a save would, with the stored rules and the
+    hints before it: no loop, not itself, a Service that can show readiness,
+    a port it has, cluster DNS. Never for an app that is never gated, a
+    setting that cannot be read, a target that is never gated (Homestead
+    itself excepted, as form() offers it), past MAX_AFTER rules, a target
+    that is stopped (replicas 0), or a target that uses dep in turn."""
+    if links is None or workloads is None or services is None:
+        return []
+    ns, name = _ref(dep)
+    stored = read(dep)
+    if never_gated(ns, name) or (stored or {}).get("unreadable"):
+        return []
+    setting = stored or {"after": [], "timeout": TIMEOUT[1], "on_timeout": ON_TIMEOUT[0]}
+    named = {(a["ns"], a["app"]) for a in setting["after"]}
+    rules, out = list(setting["after"]), []
+    for link in links.get((ns, name)) or []:
+        if len(rules) >= MAX_AFTER:
+            break
+        if not _hintable(link):
+            continue
+        ref = (link.get("ns"), link.get("app"))
+        if ref in named or (never_gated(*ref) and not _is_self(*ref)):
+            continue
+        if _stopped(ref, workloads):
+            continue   # the app would wait for it until it is started
+        if any((back.get("ns"), back.get("app")) == (ns, name) for back in links.get(ref) or [] if isinstance(back, dict)):
+            continue   # each uses the other: which starts first is a guess
+        rule = {"ns": ref[0], "app": ref[1], "service": link["gate"]["service"], "port": link["gate"]["port"]}
+        try:
+            clean(dep, {**setting, "after": rules + [rule]}, workloads, services)
+        except ValueError:
+            continue
+        named.add(ref)
+        rules.append(rule)
+        out.append({**rule, "provides": link["provides"]})
+    return out
+
+
+def may_hint(links):
+    """Whether any link could become a hint: the Apps list then reads the
+    StatefulSets fresh, as for a setting, to check it."""
+    return any(_hintable(link) for found in (links or {}).values() for link in found or [])
+
+
+def row_hints(found):
+    """What an Apps row carries of its hints: the app and what it provides."""
+    return [{"ns": h["ns"], "app": h["app"], "provides": h["provides"]} for h in found]
+
+
 def _words(names):
     names = list(names)
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
@@ -801,7 +887,7 @@ def alert_facts(workloads, now=None):
 def row_unread():
     """The row's fields when they could not be worked out: empty, and said."""
     return {"starts_after": [], "start_unreadable": True, "start_gate": "differs", "start_wait": None,
-            "start_setting": None, "start_note": "its Starts after setting could not be read"}
+            "start_setting": None, "start_note": "its Starts after setting could not be read", "start_hint": []}
 
 
 def flow_after(dep):

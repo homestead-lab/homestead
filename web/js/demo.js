@@ -424,6 +424,13 @@
   const demoStartsAfter = { "lab/home-assistant": ["postgres"], "lab/paperless": ["postgres"], "lab/doublecommander": ["postgres"] };
   // Flux applies doublecommander: Edit shows the lines to commit, and they aren't committed yet.
   const demoManaged = { "lab/doublecommander": "Flux" };
+  // The Starts after hint: a broker found in the app's settings, with no rule for it. Frigate
+  // has no setting ("No start order"); home-assistant has a rule for postgres ("Start order:
+  // 1 missing"). Edit's form gets the rule; the Apps rows only the app and what it provides.
+  const demoStartsHint = {
+    "lab/home-assistant": [{ ns: "lab", app: "mosquitto", service: "mosquitto", port: 1883, provides: "broker" }],
+    "lab/frigate": [{ ns: "lab", app: "mosquitto", service: "mosquitto", port: 1883, provides: "broker" }],
+  };
   workloads.push({ name: "postgres", ns: "lab", kind: "Deployment", failover: "move", desired: 0, ready: 0, uptime: 0,
     cpu: 0, mem_mb: 0, nodes: [], hardware: [], images: ["docker.io/library/postgres:17"], ports: [], claims: ["postgres-data"],
     pod_count: 0, container_count: 1, pods: [] });
@@ -431,7 +438,8 @@
     const after = demoStartsAfter[`${w.ns}/${w.name}`] || [];
     const managed = !!demoManaged[`${w.ns}/${w.name}`];
     Object.assign(w, { starts_after: after, start_unreadable: false, start_gate: !after.length ? "none" : managed ? "missing" : "rendered", start_wait: null,
-      start_setting: after.length ? { after: after.map(app => ({ ns: "lab", app, gone: false })), timeout: 300, on_timeout: "start", managed } : null });
+      start_setting: after.length ? { after: after.map(app => ({ ns: "lab", app, gone: false })), timeout: 300, on_timeout: "start", managed } : null,
+      start_hint: (demoStartsHint[`${w.ns}/${w.name}`] || []).map(h => ({ ns: h.ns, app: h.app, provides: h.provides })) });
   }
   Object.assign(workloads.find(w => w.name === "paperless"), { ready: 0, uptime: 0, cpu: 0, mem_mb: 0,
     start_wait: { waiting_for: ["postgres"], since: Math.floor(Date.now() / 1000) - 140 },
@@ -445,7 +453,7 @@
   // What the demo files share while they load (demo-scenarios.js removes it).
   window.__homesteadDemo = { live, scenario, DEMO_RELEASE, withHealth, nodes, demoUptime, demoDisks, demoNodeIps, pod,
     demoPlatform, demoVms, demoState, demoGitops, DEMO_ICON_OK, workloads, storage, hardware, volumes, network, place,
-    deployOptions, demoStartsAfter, demoManaged, responses, ago };
+    deployOptions, demoStartsAfter, demoManaged, demoStartsHint, responses, ago };
   // On the live demo, say so on every page.
   if (live) {
     const banner = () => {

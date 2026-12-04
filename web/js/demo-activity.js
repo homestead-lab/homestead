@@ -448,7 +448,7 @@
           // Found in its settings, with no Starts after rule: a dotted "uses" arrow.
           uses: [{ id: "w:lab/mosquitto", provides: "broker" }] },
         { id: "w:lab/home-assistant", name: "home-assistant", ns: "lab", kind: "container", node: "harvester-node1", hardware: [], uptime: 912400, cpu: .31, mem_mb: 738, claims: [{ pvc: "home-assistant", vid: "v:home" }], ports: [{ name: "web", port: 8123, vip: "192.0.2.215" }],
-          after: [{ id: "w:lab/postgres", committed: true }] },
+          after: [{ id: "w:lab/postgres", committed: true }], uses: [{ id: "w:lab/mosquitto", provides: "broker" }] },
         { id: "w:lab/paperless", name: "paperless", ns: "lab", kind: "container", node: "harvester-node3", hardware: [], uptime: 220190, cpu: .18, mem_mb: 512, claims: [{ pvc: "paperless-data", vid: "v:paperless" }], ports: [{ name: "web", port: 8000, vip: "192.0.2.216" }],
           // Also found in its settings: drawn once, as Starts after.
           after: [{ id: "w:lab/postgres", committed: true }], uses: [{ id: "w:lab/postgres", provides: "database" }] },

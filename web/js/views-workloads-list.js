@@ -270,12 +270,43 @@ function startWaitsLine(name, waits, timeout, onTimeout = "start", error = "") {
 }
 /* The app's details: Starts after, and what its start is waiting on. */
 function startsAfterFact(w) {
-  const names = startsAfterNames(w), said = startWaitText(w);
+  const names = startsAfterNames(w), said = startWaitText(w)?.line || startsHintLine(w);
   if (!names && !said) return "";
-  return `<div class="wl-detail-starts"><span>Starts after</span><b>${esc(names || "—")}</b>${said ? `<div class="dim xs">${esc(said.line)}</div>` : ""}</div>`;
+  return `<div class="wl-detail-starts"><span>Starts after</span><b>${esc(names || "—")}</b>${said ? `<div class="dim xs">${esc(said)}</div>` : ""}</div>`;
 }
 const startWaitChip = w => { const said = startWaitText(w); return said?.chip ? UI.chip(said.chip, said.tone, { size: "slim", tip: said.line }) : ""; };
 window.startWaitText = startWaitText;
+/* The Starts after hint: a database, cache or broker the app uses (found in
+   its settings and ConfigMaps) with no rule for it. Advice, so neutral. */
+function startsHintText(hints) {
+  const many = (hints || []).length > 1;
+  return `Uses ${startsWords((hints || []).map(h => h.app))}. After a cluster restart, this app can start before ${many ? "them" : "it"}.`;
+}
+/* The hint's sentence for the row's status card and the details; none while
+   the app waits, which they say instead. */
+const startsHintLine = w => w.start_hint?.length && !startWaitText(w) ? startsHintText(w.start_hint) : "";
+/* The row's chip: "No start order" when the app has no Starts after setting,
+   else how many are missing. For a role that may edit, a button that opens
+   Edit at Placement, named for what it leads to; it has no tip of its own,
+   as the row's status card, where it sits, gives the reason. A viewer gets
+   the plain chip. None for a linked cluster's app, whose Edit is its own
+   Homestead's. */
+function startHintChip(w) {
+  if (!w.start_hint?.length || (typeof remoteRow === "function" && remoteRow(w))) return "";
+  const some = (w.starts_after || []).length || w.start_setting;
+  const chip = UI.chip(some ? `Start order: ${w.start_hint.length} missing` : "No start order", "neutral", { size: "slim" });
+  if (typeof can === "function" && !can("operator")) return chip;
+  return `<button type="button" class="start-hint" aria-label="${esc(`Add start order for ${startsWords(w.start_hint.map(h => h.app))}`)}" onclick="startsHintOpen(${jsq(w.ns)},${jsq(w.name)})">${chip}</button>`;
+}
+/* Opens the app's Edit at Placement, with focus on Starts after's own add
+   button; the hinted app is first in its list. It writes and fills in
+   nothing: the person adds the app, reviews and saves as for any change, and
+   for an app Flux or Argo CD applies uses Show the lines to commit. */
+window.startsHintOpen = async (ns, name) => {
+  await window.wlEdit(ns, name);
+  document.getElementById("e_steps-tab-placement")?.click();
+  document.getElementById("e_starts_add")?.focus();
+};
 
 /* A workload's state tags, the same in a row and a card so the two can't
    drift: its schedule, how it updates, who updates it, and an update waiting.
@@ -284,7 +315,9 @@ window.startWaitText = startWaitText;
 function workloadStateTags(w, update, { row = false } = {}) {
   const owner = updateOwner(update);
   const button = row && update?.available && !owner && (typeof can !== "function" || can("operator"));
-  return `${startWaitChip(w)}${scheduleTag(w)}${row ? "" : autoUpdateTag(w)}${owner ? updateOwnerPill(update, row)
+  // The hint: rows only, and not on a phone (rows stay compact; the status card and the details show it there).
+  const hint = row && !startWaitChip(w) && startHintChip(w);
+  return `${startWaitChip(w)}${hint ? `<span class="hide-sm">${hint}</span>` : ""}${scheduleTag(w)}${row ? "" : autoUpdateTag(w)}${owner ? updateOwnerPill(update, row)
     : update?.available && !button ? UI.chip("update available", "warn") : ""}${uncheckedMark(update)}`;
 }
 
@@ -613,5 +646,5 @@ window.wlScaleGo = async (ns, name, n, confirmed = false, reviewed = false) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
+  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
 };

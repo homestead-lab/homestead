@@ -307,7 +307,9 @@ const STARTS_HELP = "Each time this app starts, for example after a power cut, a
 let EDIT_STARTS = { form: null, ctx: {}, dirty: false };
 const startsKey = a => `${a.ns}/${a.app}`;
 function startsAfterRow(row = {}, form = EDIT_STARTS.form, ctx = EDIT_STARTS.ctx) {
-  const candidates = form?.candidates || [], key = row.app ? startsKey(row) : "";
+  const key = row.app ? startsKey(row) : "", hinted = new Set((form?.hint || []).map(startsKey));
+  // A hinted app first (form.hint): what the row's start order button leads to. No visible word, as Placement is at its budget.
+  const candidates = [...(form?.candidates || [])].sort((a, b) => hinted.has(startsKey(b)) - hinted.has(startsKey(a)));
   const found = candidates.find(c => startsKey(c) === key);
   const apps = candidates.map(c => {
     const value = startsKey(c), none = !(c.services || []).length;
@@ -342,7 +344,7 @@ function startsAfterBlock(form, ctx = {}) {
     ${form.unreadable ? `<div class="dim small" id="e_starts_unread">Its Starts after setting cannot be read, because it was changed outside Homestead. Set it again below, or ${UI.button("Clear it", "startsAfterClear()", { kind: "sm" })}</div>` : ""}
     <div class="place-grid two">
       <div class="f"><label id="e_starts_apps">Apps it waits for</label><div id="e_starts_rows" role="group" aria-labelledby="e_starts_apps">${(form.after || []).map(row => startsAfterRow(row, form, ctx)).join("")}</div>
-        <button class="btn sm" type="button" onclick="startsAfterAdd()">＋ Add</button></div>
+        <button class="btn sm" type="button" id="e_starts_add" onclick="startsAfterAdd()">＋ Add</button></div>
       <div class="starts-when"><div class="f"><label for="e_starts_min">Wait up to (minutes)</label><input type="number" id="e_starts_min" min="0.5" max="60" step="0.5" value="${esc((form.timeout || 300) / 60)}"></div>
       <div class="f"><label for="e_starts_on">If it never comes up</label><select id="e_starts_on">${[["start", "Start anyway"], ["wait", "Keep waiting"]].map(([value, label]) =>
         `<option value="${value}"${(form.on_timeout || "start") === value ? " selected" : ""}>${label}</option>`).join("")}</select></div></div></div>

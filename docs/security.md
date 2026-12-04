@@ -108,8 +108,12 @@ linked cluster, which applies its own rules to them.
   environment values and the ConfigMaps they take environment from, each by
   name and at most 100 at a time. From each link it keeps only names and a
   port: the environment variable's name, the ConfigMap's name, the Service,
-  the app behind it, and a port of that Service. The browser gets only the
-  two apps. No value is kept, logged or sent to the browser, and no Secret is
+  the app behind it, and a port of that Service. Architecture, the Apps list,
+  an app's details and Edit's Starts after form get only the two apps, and
+  whether the one used is a database, cache or broker. These answers are
+  viewer routes, so what a viewer newly learns is which database, cache or
+  broker an app uses. No value, environment variable's name or ConfigMap's
+  name is sent to the browser, no value is kept or logged, and no Secret is
   read for this.
 - **Linked clusters**: every request between them is HMAC-signed with a shared
   key over its sender, time, a single-use nonce, method, path, person, role

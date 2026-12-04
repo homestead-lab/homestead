@@ -3,7 +3,7 @@
    schedules. Loaded after demo.js (see there). */
 (function (D) {
   if (!D) return;
-  const { DEMO_RELEASE, demoGitops, workloads, place, deployOptions, demoStartsAfter, demoManaged, responses, ago } = D;
+  const { DEMO_RELEASE, demoGitops, workloads, place, deployOptions, demoStartsAfter, demoManaged, demoStartsHint, responses, ago } = D;
   // Deploy's YAML for git (#920): a new app as its Deployment, Service and a
   // claim; a container added to an app as the patch. The secret is named only.
   function demoDeployYaml(body, app, container, joining) {
@@ -653,7 +653,9 @@
       }
       const ns = url.searchParams.get("ns"), name = url.searchParams.get("name"), by = demoManaged[`${ns}/${name}`] || null;
       const after = (demoStartsAfter[`${ns}/${name}`] || []).map(app => ({ ns: "lab", app, service: app, port: ports[app]?.[0] || 80 }));
-      return { after, timeout: 300, on_timeout: "start", unreadable: false, managed_by: by,
+      // The hint, as the server sends it: none for an app its rules already name.
+      const hint = (demoStartsHint[`${ns}/${name}`] || []).filter(h => !after.some(a => a.ns === h.ns && a.app === h.app));
+      return { after, timeout: 300, on_timeout: "start", unreadable: false, managed_by: by, hint,
         gate: !after.length ? "none" : by ? "not-committed" : "rendered", git: by && after.length ? demoGitLines(after) : "",
         candidates: [...workloads.filter(w => !(w.ns === ns && w.name === name) && (w.self || !w.homestead)).map(w => ({ ns: w.ns, app: w.name,
           kind: "Deployment", stopped: !w.desired, services: [{ name: w.name, ports: ports[w.name] || (w.ports || []).map(p => p.port) }] })),
