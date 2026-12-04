@@ -391,6 +391,44 @@
       const next = nextOf(s);
       return { ...s, next, sent_at: s.result ? next - 7 * 86400 + 40 : undefined };
     },
+    // Quiet hours: the demo person has them every night from 23:00 to 07:00,
+    // with two alerts held while they last; a change lasts until the page
+    // reloads. Worked out in this browser's own time, near enough for a demo
+    // (the server uses the chosen zone).
+    "/api/alerts/quiet-hours": (url, init) => {
+      const shown = s => {
+        const now = Date.now() / 1000, at = (day, hhmm) => {
+          const [h, m] = String(hhmm).split(":").map(Number), when = new Date();
+          when.setDate(when.getDate() + day); when.setHours(h, m, 0, 0);
+          return Math.round(when / 1000);
+        };
+        let until = null, next = null, ended = null;
+        for (let day = -1; s.on && day <= 7; day++) {
+          const start = at(day, s.start), end = at(day + (s.end <= s.start ? 1 : 0), s.end);
+          if (!s.days.includes((new Date(start * 1000).getDay() + 6) % 7)) continue;
+          if (start <= now && now < end) until = end;
+          else if (start > now && next === null) next = start;
+          else if (end <= now) ended = end;
+        }
+        return { on: !!s.on, start: s.start, end: s.end, days: s.days, tz: s.tz, quiet_now: until !== null, until,
+          next, held: until !== null ? s.held || 0 : 0,
+          sent_at: ended && ended + 60, result: ended ? "sent to 2 devices" : "" };
+      };
+      const old = demoState.quietHours || { on: true, start: "23:00", end: "07:00", days: [0, 1, 2, 3, 4, 5, 6], tz: "Europe/London", held: 2 };
+      if (init?.method !== "POST") return shown(old);
+      const body = JSON.parse(init.body || "{}"), before = shown(old);
+      // Refused as the server refuses them, with its words.
+      if (body.on) {
+        if (!Array.isArray(body.days) || !body.days.length) throw new Error("Choose at least one day.");
+        if (body.start === body.end) throw new Error("Quiet hours need a start and an end that differ.");
+        try { new Intl.DateTimeFormat("en", { timeZone: body.tz }); } catch { throw new Error(`The time zone ${body.tz} is not one Homestead knows.`); }
+      }
+      // Saved again unchanged, nothing is sent (as on the server).
+      if (body.on === old.on && (!body.on || ["start", "end", "tz"].every(k => body[k] === old[k]) && String(body.days) === String(old.days)))
+        return { ...before, releasing: 0 };
+      demoState.quietHours = body.on ? { ...body, held: 0 } : { ...old, on: false, held: 0 };
+      return { ...shown(demoState.quietHours), releasing: before.held };
+    },
     "/api/changes/undo": (url, init) => ({ ok: true, detail: `${JSON.parse(init?.body || "{}").name} is back to its settings from before that change; its pods are being replaced` }),
     "/api/flow": {
       nodes: nodes.map((n, i) => ({ id: `n:${n.name}`, name: n.name, copies: i === 0

@@ -229,6 +229,7 @@ const DIALOGS = [
   ["update-window", "settings", "settingsTab('updates')", "updateWindowEdit()"],
   ["catalog-edit", "settings", "settingsTab('connections')", "catalogEdit()"],
   ["summary-push", "settings", "settingsTab('you')", "summaryEdit()"],
+  ["quiet-hours", "settings", "settingsTab('you')", "quietEdit()"],
   ["alert-webhook-configure", "settings", "settingsTab('connections')", "alertHookConfigure()"],
   ["cluster-storage", "settings", "settingsTab('fleet')", "clusterReady('staging')", "clusterStorage('staging')"],
   ["move-review", "settings", "settingsTab('fleet')", "moveReview('branch','container','frigate')"],

@@ -296,6 +296,7 @@ async function viewSettings() {
 
       ${pwaCard()}
       ${Timeline.summaryCard()}
+      ${QuietHours.card()}
 
       ${ipamUnifiCard()}
 
@@ -381,7 +382,7 @@ const SETTINGS_LOADERS = {
     () => unifiCardLoad()],
   access: [() => window.apiKeysPaint?.(), () => window.mcpCardPaint?.()],
   troubleshooting: [() => window.troubleshootingPaint?.()],
-  you: [() => pwaPaint(), () => Timeline.summaryPaint()],
+  you: [() => pwaPaint(), () => Timeline.summaryPaint(), () => QuietHours.paint()],
 };
 /* Read the section's cards once per painted page: a section shown again
    without a repaint keeps what it read. */

@@ -36,6 +36,13 @@ test("a future time is said in the same format, with its weekday and without ago
   assert.match(next, /Mon|Tue|Wed|Thu|Fri|Sat|Sun/);
 });
 
+test("a time in a named zone is that zone's, on a 24-hour clock; an unknown zone gives the reader's", () => {
+  // 08:09 UTC is 17:09 in Tokyo and 09:09 in Berlin (the reader's zone here).
+  assert.match(run(`fmtAt("${year}-03-04T08:09:10Z", { zone: "Asia/Tokyo" })`), /17:09/);
+  assert.match(run(`fmtAt("${year}-03-04T08:09:10Z", { zone: "Mars/Olympus" })`), /09:09/);
+  assert.equal(run(`fmtAt("${year}-03-04T08:09:10Z", { zone: "" })`), run(`fmtAt("${year}-03-04T08:09:10Z")`));
+});
+
 test("a date alone and a clock time alone come from the same helpers", () => {
   assert.doesNotMatch(run(`fmtDay("${year}-03-04T08:09:10Z")`), /09:09/);
   assert.match(run(`fmtDay("2019-03-04T08:09:10Z")`), /2019/);
