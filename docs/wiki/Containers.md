@@ -855,11 +855,13 @@ than break it). The editor warns when a rule cannot be met.
 ### Starts after
 
 **Starts after** (in Edit → Placement) names the apps this one needs, a
-database say. Each time a pod of the app starts, it first waits until those
-apps answer on their Service, then starts. Choose each app and, where it
-listens on more than one port, the port to wait for. **Wait up to** sets how
-long (30 seconds to 60 minutes, 5 by default), and **If it never comes up**
-whether it then starts anyway or keeps waiting.
+database say. The app it waits for can be a Deployment or a StatefulSet, as
+most databases are. The app that waits is a Deployment. Each time a pod of the
+app starts, it first waits until those apps answer on their Service, then
+starts. Choose each app and, where it listens on more than one port, the
+port to wait for. **Wait up to** sets how long (30 seconds to 60 minutes, 5 by
+default), and **If it never comes up** whether it then starts anyway or keeps
+waiting.
 
 - **What counts as a start:** every new pod of the app, whatever made it: a
   cold boot after a power cut, a host restart or drain, an update, a move, a

@@ -18,6 +18,7 @@ homestead_workloads and homestead_lifecycle already have.
 import json
 import re
 
+import homestead_kube as KUBE
 import homestead_names as NAMES
 import homestead_namespaces as NAMESPACES
 
@@ -109,6 +110,12 @@ def services_for(ns, app, deployments, services):
     if dep is None:
         return []
     labels = ((((dep.get("spec") or {}).get("template") or {}).get("metadata") or {}).get("labels") or {})
+    # A named targetPort: the first container port of that name, as Kubernetes resolves it.
+    named = {}
+    for c in _pod_spec(dep).get("containers") or []:
+        for p in c.get("ports") or []:
+            if isinstance(p, dict) and p.get("name"):
+                named.setdefault(p["name"], p.get("containerPort"))
     found = []
     for svc in services:
         if _meta(svc).get("namespace") != ns:
@@ -121,7 +128,8 @@ def services_for(ns, app, deployments, services):
         headless = spec.get("clusterIP") == "None"
         ports = [p["port"] for p in spec.get("ports") or []
                  if isinstance(p.get("port"), int) and str(p.get("protocol") or "TCP").upper() == "TCP"
-                 and (not headless or p.get("targetPort") in (None, p["port"]))]
+                 and (not headless or p.get("targetPort") in (None, p["port"])
+                      or (isinstance(p.get("targetPort"), str) and named.get(p["targetPort"]) == p["port"]))]
         if ports:
             found.append({"name": _meta(svc).get("name", ""), "ports": ports})
     return found
@@ -333,9 +341,33 @@ def gate_state(dep):
 
 # ---- saving it ---------------------------------------------------------------
 
+def targets(deployments, statefulsets):
+    """The apps a rule may name: shallow copies with "kind" set from the list
+    each came from (an API server's list items carry no kind), Deployments
+    first. A rule names {ns, app} only, so a StatefulSet with a Deployment's
+    ns/name is left out: the Deployment wins. The inputs are not changed."""
+    seen = set()
+    out = []
+    for kind, rows in (("Deployment", deployments), ("StatefulSet", statefulsets)):
+        for row in rows or []:
+            ref = _ref(row)
+            if ref in seen:
+                continue
+            seen.add(ref)
+            out.append({**row, "kind": kind})
+    return out
+
+
+def workloads(get):
+    """Every Deployment and StatefulSet, as targets() tags them. A list that
+    cannot be read raises: a guess would call an app gone (#620)."""
+    return targets(KUBE.items("/apis/apps/v1/deployments", read=get),
+                   KUBE.items("/apis/apps/v1/statefulsets", read=get))
+
+
 def lists(get):
-    """Every Deployment and Service, which the checks need."""
-    return (get("/apis/apps/v1/deployments").get("items", []) or [],
+    """Every Deployment, StatefulSet and Service, which the checks need."""
+    return (workloads(get),
             get("/api/v1/services").get("items", []) or [])
 
 
@@ -454,8 +486,10 @@ def form(ns, name):
     gate = gate_state(dep)
     if owner and gate == "missing":
         gate = "not-committed"
-    candidates = [{"ns": d_ns, "app": d_name, "services": services_for(d_ns, d_name, deployments, services)}
-                  for d_ns, d_name in sorted(_ref(d) for d in deployments)
+    candidates = [{"ns": d_ns, "app": d_name, "kind": d.get("kind"),
+                   "stopped": not ((d.get("spec") or {}).get("replicas") or 0),
+                   "services": services_for(d_ns, d_name, deployments, services)}
+                  for d in sorted(deployments, key=_ref) for d_ns, d_name in [_ref(d)]
                   if (d_ns, d_name) != (ns, name) and not (never_gated(d_ns, d_name) and not _is_self(d_ns, d_name))]
     return {"after": (setting or {}).get("after", []),
             "timeout": (setting or {}).get("timeout", TIMEOUT[1]),
@@ -600,7 +634,7 @@ def waits_for(ns, name, get):
     dep = get(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
     if not after_of(dep):
         return []
-    return stopped_dependencies(dep, get("/apis/apps/v1/deployments").get("items", []) or [])
+    return stopped_dependencies(dep, workloads(get))
 
 
 # ---- what the person is told: rows, alerts, flow ------------------------------
@@ -619,10 +653,11 @@ def _gate_status(pod):
                  if s.get("name") == GATE), None)
 
 
-def pod_wait(dep, pods, deployments):
+def pod_wait(dep, pods, deployments, unread=False):
     """From the pods the Apps list has already read: {"waiting_for", "since"}
     while a gate waits, {"started_without", "at"} when the newest pod's gate
-    gave up waiting, else None."""
+    gave up waiting, else None. unread: an app not in deployments may be a
+    StatefulSet that could not be listed, so it is not named as down."""
     setting = _setting_of(dep)
     if not setting:
         return None
@@ -630,8 +665,9 @@ def pod_wait(dep, pods, deployments):
     running = [_epoch(((_gate_status(p) or {}).get("state") or {}).get("running", {}).get("startedAt"))
                for p in pods if ((_gate_status(p) or {}).get("state") or {}).get("running")]
     if running:
-        down = [a["app"] for a in setting["after"] if (a["ns"], a["app"]) not in by_ref
-                or not ((by_ref[(a["ns"], a["app"])].get("status") or {}).get("readyReplicas") or 0)]
+        down = [a["app"] for a in setting["after"] if ((a["ns"], a["app"]) not in by_ref and not unread)
+                or ((a["ns"], a["app"]) in by_ref
+                    and not ((by_ref[(a["ns"], a["app"])].get("status") or {}).get("readyReplicas") or 0))]
         return {"waiting_for": down or [a["app"] for a in setting["after"]], "since": min(running)}
     # Every pod of the template the newest one runs: with several copies,
     # any one that gave up started without its apps.
@@ -669,17 +705,20 @@ def waiting_in_gate(dep, get):
     return [a["app"] for a in setting["after"]], setting["timeout"]
 
 
-def row_fields(dep, pods, deployments):
+def row_fields(dep, pods, deployments, unread=False):
     """What the Apps list shows of it: the apps it starts after, its gate,
-    whether a pod is waiting, and the setting the alerts read."""
+    whether a pod is waiting, and the setting the alerts read. unread: some
+    of the apps it may wait for could not be listed (the StatefulSets), so
+    one not in deployments is not known to be gone: "gone" is then None."""
     setting = _setting_of(dep)
     existing = {_ref(d) for d in deployments}
+    gone = (lambda ref: None if ref not in existing else False) if unread else (lambda ref: ref not in existing)
     return {"starts_after": [a["app"] for a in (setting or {}).get("after", [])],
             "start_unreadable": bool((read(dep) or {}).get("unreadable")),
             "start_gate": gate_state(dep),
-            "start_wait": pod_wait(dep, pods, deployments),
+            "start_wait": pod_wait(dep, pods, deployments, unread),
             "start_setting": None if not setting else {
-                "after": [{"ns": a["ns"], "app": a["app"], "gone": (a["ns"], a["app"]) not in existing}
+                "after": [{"ns": a["ns"], "app": a["app"], "gone": gone((a["ns"], a["app"]))}
                           for a in setting["after"]],
                 "timeout": setting["timeout"], "on_timeout": setting["on_timeout"], "managed": bool(_managed(dep))}}
 
@@ -718,7 +757,10 @@ def alert_facts(workloads, now=None):
                                   f"for {_span(setting['timeout'])}. Start it, or set {name} to Start anyway.",
                           "resolved": f"{name} started", "href": href, "signals": {}})
         gone = [a["app"] for a in (setting or {}).get("after", []) if a.get("gone")]
-        if gone:
+        if any(a.get("gone") is None for a in (setting or {}).get("after", [])):
+            # Not known (a list could not be read): held, neither raised nor cleared.
+            facts.append({"unknown_key": f"starts-after:gone:{ns}/{name}"})
+        elif gone:
             facts.append({"key": f"starts-after:gone:{ns}/{name}", "category": "degraded", "severity": "degraded",
                           "title": f"{name} waits for {_words(gone)}, which no longer exists",
                           "body": f"Remove it from Starts after in {name}'s Edit. Until then, each start of {name} "

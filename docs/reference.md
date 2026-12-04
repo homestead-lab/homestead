@@ -2069,7 +2069,7 @@ Homestead wrote and leaves any added by hand or by a chart.
 
 An app can **start after** other apps: a database before the app that uses
 it, say. The setting is the `homestead.io/starts-after` annotation on its
-Deployment. From it Homestead renders a start gate, a small init container
+Deployment. The apps it names can be Deployments or StatefulSets. From it Homestead renders a start gate, a small init container
 (`homestead-start-gate`) that is always first in the pod. It waits until each
 app it names answers on its Service's TCP port, then exits, and only then do
 the app's own containers start. A Service routes only to pods that are ready,
@@ -2114,7 +2114,9 @@ several apps by hand) is left to the gate, which does the waiting.
   rolled back. They get the gate's timeout on top of the usual 10 minutes;
   after that the job fails, and says so, without rolling back.
 - **API:** `GET /api/workloads/starts-after?ns=&name=` (viewer) gives the
-  setting, the gate's state, who applies the app and the apps to choose from.
+  setting, the gate's state, who applies the app and the apps to choose from
+  (`candidates`: `{ns, app, kind, stopped, services}`, Deployments and
+  StatefulSets).
   `POST /api/workloads/starts-after` (operator) saves `{ns, name, after:
   [{ns, app, service, port}], timeout, on_timeout}`, with Edit's checks;
   with `"lines": true` it saves nothing and answers `{git}`, the lines to
