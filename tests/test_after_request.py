@@ -90,8 +90,14 @@ class HookPoint(unittest.TestCase):
         connection = self.client(listener)
         connection.request("GET", "/")
         connection.getresponse().read()
+        # One slot, given back only after its answer is sent: a request sent the moment
+        # the last answer is read can find it still held and get 503 (seen in a gate run).
+        free = lambda: until(lambda: listener.active == 0)
+        self.assertTrue(free())
         self.raw(listener, b"GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nab")       # send_error 400
+        self.assertTrue(free())
         self.raw(listener, b"GET /upgrade HTTP/1.1\r\nHost: x\r\n\r\n")                       # 101
+        self.assertTrue(free())
         busy = threading.Thread(target=lambda: self.raw(listener, b"GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"), daemon=True)
         busy.start()
         self.assertTrue(until(lambda: listener.active == 1))
