@@ -155,6 +155,7 @@ MODULES = (
     "homestead_priority",
     "homestead_promote",
     "homestead_push",
+    "homestead_quiet_hours",
     "homestead_readyz",
     "homestead_rebalance",
     "homestead_reclass",

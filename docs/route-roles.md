@@ -49,6 +49,8 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/alerts/acknowledge` | viewer |  | homestead_overview_server |
 | POST | `/api/alerts/delivered` | viewer |  | homestead_overview_server |
 | POST | `/api/alerts/pending` | viewer |  | homestead_push |
+| GET | `/api/alerts/quiet-hours` | viewer |  | homestead_quiet_hours |
+| POST | `/api/alerts/quiet-hours` | viewer |  | homestead_quiet_hours |
 | GET | `/api/alerts/webhook` | viewer |  | homestead_alert_webhook |
 | POST | `/api/alerts/webhook` | admin |  | homestead_alert_webhook |
 | POST | `/api/alerts/webhook/test` | admin |  | homestead_alert_webhook |

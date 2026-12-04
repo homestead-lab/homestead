@@ -38,9 +38,12 @@ WITHDRAWN_KEEP = 600            # seconds a withdrawn key outranks facts taken b
 # and the alert list stays readable while Homestead's data is moved.
 _lock = SHARED.SharedLock("alerts")
 SEVERITY = {"info": 0, "degraded": 1, "critical": 2}
-# Log lines meant for one device (a test) or one person (their summary, #921):
+# Log lines meant for one person: their summary (#921) and the push that ends
+# their quiet hours (homestead_quiet_hours). Each person keeps only the latest of each.
+PER_PERSON = ("summary", "quiet")
+# Log lines meant for one device (a test) or one person (PER_PERSON):
 # never in the shared list, the Timeline or the alert webhook.
-PRIVATE = ("test", "summary")
+PRIVATE = ("test",) + PER_PERSON
 
 
 def bind(data_dir):
@@ -289,15 +292,19 @@ def forget_user(user):
 def note(fact, now=None):
     with _lock:
         state = _load()
-        if fact.get("category") == "summary":
-            # A person's newer summary replaces their older one, so summaries
-            # never push real alerts out of the log's LOG_SIZE lines (#921).
-            state["log"] = [e for e in state["log"] if e.get("category") != "summary" or e.get("for") != fact.get("for")]
+        if fact.get("category") in PER_PERSON:
+            # A person's newer summary or end of quiet hours replaces their older
+            # one of the same kind, so these never push real alerts out of the
+            # log's LOG_SIZE lines (#921).
+            state["log"] = [e for e in state["log"]
+                            if e.get("category") != fact["category"] or e.get("for") != fact.get("for")]
         entry = _append(state, fact, "raised", now or time.time())
         if fact.get("to"):
             entry["to"] = fact["to"]
         if fact.get("for"):
             entry["for"] = fact["for"]
+        if fact.get("kinds"):
+            entry["kinds"] = list(fact["kinds"])      # the end of quiet hours: the kinds it tells of
         _save(state)
         return entry
 

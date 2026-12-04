@@ -32,7 +32,8 @@ The leader evaluates sources every 20 seconds. Persistent conditions, worsening
 and recovery require 60 seconds of observations. An unavailable source does not
 resolve its conditions or count toward that confirmation period. Missing SMART
 readings retain the last warning. Unchanged conditions do not repeat on a timer.
-The one timed push is the [summary push](#summary-push), which a person asks for.
+Two pushes are timed, and a person asks for each: the [summary push](#summary-push), and the push that ends
+[quiet hours](#quiet-hours).
 
 | Source | Initial condition or event | Worsening |
 | --- | --- | --- |
@@ -108,10 +109,10 @@ was repaired, or an update was installed without evidence.
 ## Summary push
 
 Push says when something starts, so a quiet week sends nothing. Each person
-can ask for a summary as well: **Settings → You → Summary push**, Off (the
+can ask for a summary as well: **Settings → Personal → Summary push**, Off (the
 default), Daily, or Weekly on a chosen day, at a chosen hour of their time
-zone (the browser's, unless they pick another). It is the one push sent on a
-timer.
+zone (the browser's, unless they pick another). It is sent on a timer. Quiet
+hours do not hold it.
 
 At that hour the leader sends one push to each of that person's devices with
 notifications on, whatever categories the device has chosen. It counts what the
@@ -137,6 +138,108 @@ changing it, starts from the next time, not at once. The hour follows the
 person's time zone through daylight saving changes: an hour the clocks skip or
 repeat still sends once that day. A person with no device set up for
 notifications is sent nothing, and the card says so.
+
+## Quiet hours
+
+Each person can set quiet hours: a start and an end time, the days, and a time
+zone (the browser's, unless another is chosen), under **Settings → Personal →
+Quiet hours**. Hours that run past midnight belong to the day they start. During
+them, pushes for alerts that are not critical wait. A critical alert, raised or
+worse than before, still pushes at once, whatever its kind; its clear waits. An
+AI agent request also waits, so it can expire unseen after 30 minutes. Only
+kinds that one of the person's devices asks for wait and are counted.
+
+Quiet hours hold from the moment they are saved, also when saved during their
+own hours: alerts recorded before that were pushed as usual and are not held.
+Saving the same setting again changes nothing. One rule decides what waits: a
+line of the alert log waits when it is not critical (raised or worse), not a
+person's own line (a test, a summary, the end of quiet hours), recorded after
+quiet hours were turned on and before that night's end push, stamped in the
+night (or up to five seconds before it starts), and of a kind one of the
+person's devices asks for. That covers lines that come from no alert look too
+(an OS update held, a log alert, a deleted log alert's clear). The leader
+records every such line at each look, before anything is pushed, and once more
+when the night ends, so a line from its last seconds is counted too. A device
+asking what is new, on any copy of Homestead running this version, is never
+handed a line the rule keeps, even one recorded since the last look. A critical alert takes earlier
+lines of its own condition out of what is counted: it has been told already.
+
+When quiet hours end, the leader sends one push to each of that person's
+devices that asks for a kind of alert that was held, within about 20 seconds of
+the end, from a round of its own: an alert look waits at most two seconds for
+the file's lock, and only while both need `quiet-hours.json` at once; the look's
+own write of the file comes on top of that. "3 alerts held during
+quiet hours · 1 cleared", with the latest titles, newest first. Tapping it
+opens the Timeline from the first alert held. A condition counts once, and one acknowledged before
+the end is left out. Nothing held, nothing sent. A device woken during quiet
+hours by a critical alert is shown that alert, if it is still open when the
+device asks, and nothing held; one that asks only after the alert has cleared
+is shown nothing, and the clear is counted in the end push. Afterwards a device
+is never shown the held alerts one by one, and a device that asks for none of
+the kinds held is not handed the end push either. Changing or turning
+off quiet hours ends the night at that moment: what it holds, also a line no
+look could record yet, is sent in one push within about 20 seconds, and the
+hours go on under the new setting from the change. Each line held belongs to
+its night, so a night that ends is sent for at the next quiet hours round,
+within about 20 seconds, however short the gap before the next night.
+
+Only the push waits. The bell, the app badge, the Timeline, the alert log, the
+alert webhook, the summary push and a device's test push are unchanged. The
+setting and what waits are kept per person in `quiet-hours.json` on
+Homestead's data volume, so a restart or a leader change sends nothing early
+and loses nothing held. As with the summary, the leader marks the push sent
+before it pushes: a copy that stops between the two, or a push service that
+refuses that push, loses that one push, and it is never sent twice.
+
+When a look cannot record what waits, a later look holds and counts it. An
+alert can then be told twice, once at night and once in the morning, never not
+at all. While `quiet-hours.json` cannot be written (a read-only volume,
+Homestead's data being moved) or another copy keeps it busy for more than two
+seconds, critical alerts push as always, other alerts are not pushed, and the
+"Quiet hours" check on Homestead's health can show failing. Once the
+file can be written again, the next look holds everything from that night and
+sends the end push, even after quiet hours ended. If that is only during the
+next night, that push comes then, and the new night waits as usual. While the
+file cannot be read, alerts push as they would without quiet hours, and asking
+for the setting answers that it could not be read. While the alert log cannot
+be read, turning quiet hours on or changing them is refused: "Quiet hours were
+not saved: the alert log could not be read. Try again in a minute." Turning
+them off works even while the alert log cannot be read; what they held is sent
+once it can be read again. Turning them off is still refused while
+`quiet-hours.json` itself cannot be read or written.
+A person whose entry in the file is not as Homestead writes it gets every push
+as without quiet hours, and the setting reads as off until it is saved again;
+nobody else is affected.
+
+What a look can still find is bounded. It goes back through the nights of the
+last seven days, and only through the alert log's last 300 lines: a line that
+left the log before any look recorded it is neither counted nor shown one by
+one. Each condition held is kept once, by its latest line, so a condition that
+changes all night never pushes another out of the count; at most the 300 most
+recently changed conditions are counted. When the alert log
+starts again (its file lost, so its numbers restart), the nights recorded
+before match no new line and alerts push as without quiet hours until the next
+look, which starts quiet hours afresh from there.
+
+Start and end follow the time zone through daylight saving changes: a time the
+clocks skip is the moment they change, a time they repeat is its first
+occurrence, so a night ends once. A line stamped up to five seconds before the
+start still waits, for a copy whose clock is a little behind the leader's. A
+line stamped in the night but recorded after that night's end push was claimed
+(a copy whose clock is behind, near the end) is pushed on its own instead of
+counted. A time zone the server no longer knows counts as not quiet; what was
+held for a night is still sent when that night was to end. Removing an account
+removes its setting; if the file cannot be read at that moment, the account is
+still removed and its account history says the setting was left. The leader
+drops such a setting once one of its nights ends, so a new account of the same name
+starts with none.
+
+**Upgrade and rollback.** During a rolling update, a copy of an older version
+ignores `quiet-hours.json`: until every copy is updated, an older copy can hand
+a device an alert that waits, or a device can be woken with nothing to show.
+After a rollback to an older version, the end-of-quiet-hours lines left in the
+alert log show to every viewer until newer lines push them out. A later upgrade
+sends one late end push for the nights of the last seven days.
 
 ## Outage webhooks
 

@@ -143,6 +143,9 @@ class UnreadNeverClearsTests(unittest.TestCase):
         self.enterContext(mock.patch.dict(self.OV.CHECKS._LATEST, {"report": None, "number": 0, "finished": 0.0}))
         self.enterContext(mock.patch.object(self.OV.LEADER, "is_leader", lambda: True))
         self.enterContext(mock.patch.object(self.OV.LOGALERTS, "start", lambda: None))
+        # The summary and quiet hours threads are not this test's: none is started for the rest of the run.
+        self.enterContext(mock.patch.object(self.OV.SUMMARY, "start", lambda: None))
+        self.enterContext(mock.patch.object(self.OV.QUIET, "start", lambda: None))
         self.pushed = []
         self.enterContext(mock.patch.object(self.OV, "push_alerts", lambda fresh: self.pushed.extend(fresh or [])))
         self.failing, self.failed = None, {}
