@@ -5,6 +5,7 @@ and no Kubernetes labels. A host's own read (/api/node) keeps them, and so
 does everything in the server that reads the host rows."""
 import json
 import sys
+import time
 import types
 import unittest
 from pathlib import Path
@@ -21,6 +22,7 @@ import homestead_node_probes as PROBES
 from test_page_snapshot import Cluster, clean_cache, clean_snapshot, setUpModule  # noqa: F401 (restart record off)
 
 HOSTS = {"node-a": "192.0.2.20", "node-b": "192.0.2.21"}
+REAL_READ = PROBES._read     # before any test patches it
 
 
 def devices(i):
@@ -97,6 +99,10 @@ class HostListReadsTests(unittest.TestCase):
                 raise OSError("no SMART helper in these tests")
             return json.loads(json.dumps(answers[ip]))
         self.enterContext(mock.patch.object(PROBES, "_read", read))
+        # Cleanups run last first: a SMART pass still running (its own thread, #974)
+        # ends here, while the fake reads are in place, or its read after them goes
+        # to the host's real address.
+        self.addCleanup(PROBES.smart_settled, 5)
 
     def table(self, path, **query):
         handler = self.cluster.server.MODULE_ROUTES.table()[("GET", path)].handler
@@ -156,6 +162,30 @@ class HostListReadsTests(unittest.TestCase):
         self.assertEqual(24, len(one["temps"]["mounts"]))
         self.assertEqual(10, len(one["temps"]["iscsi"]))
         self.assertEqual(labels("node-a"), {k: v for k, v in one["labels"].items() if k in labels("node-a")})
+
+    def test_a_smart_pass_still_running_ends_on_the_fake_reads(self):
+        # The SMART pass reads on a thread of its own (#974). A pass still running when
+        # the test ends must finish on the fake reads: after them, its read went to the
+        # host's real address (the network guard refused one, and a later file's nested
+        # run counted it). The pass is held here until the fake reads are gone (or 1 s).
+        def signed(body):
+            deadline = time.monotonic() + 1
+            while PROBES._read is not REAL_READ and time.monotonic() < deadline:
+                time.sleep(0.01)
+        real = []
+
+        def urlopen(request, timeout=None):
+            real.append(request if isinstance(request, str) else request.full_url)
+            raise OSError("no real host in this test")
+        held = mock.patch.object(PROBES.SMART, "signed", signed)
+        held.start()
+        try:
+            self.table("/api/nodes")
+            with mock.patch.object(PROBES.urllib.request, "urlopen", urlopen):
+                self.doCleanups()          # what runs when the test ends, last first
+        finally:
+            held.stop()
+        self.assertEqual([], real)
 
     def test_the_servers_own_readers_still_get_the_full_rows(self):
         # The list reads leave the kept rows alone: placement, /api/v1, metrics

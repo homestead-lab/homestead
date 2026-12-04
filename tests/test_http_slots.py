@@ -133,6 +133,8 @@ class SlotTests(unittest.TestCase):
 
         _, refused = self.console(listener, user="bea", target="pod-b")
         self.assertIn(b" 503 ", refused.split(b"\r\n", 1)[0])
+        # The refusal is sent while it still holds the only request slot, given back just after.
+        self.assertTrue(self.until(lambda: listener.active == 0), "the refused console gives its request slot back")
         self.assertEqual((200, None, b"ok"), self.get(self.client(listener)))
         Handler.console_release.set()
         self.assertTrue(self.until(lambda: listener.console_active == 0))
