@@ -1,0 +1,65 @@
+"""A copy Longhorn is rebuilding runs, but it is not whole yet: the engine has
+it write-only (WO) until the rebuild is done. The Volumes page showed both
+dots green at "Rebuilding 81%"; the copy being rebuilt is now amber."""
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+import homestead_storage as STORAGE
+
+
+def replica(name, volume, host):
+    return {"metadata": {"name": name}, "status": {"currentState": "running"},
+            "spec": {"volumeName": volume, "nodeID": host, "diskPath": "/mnt/sda",
+                     "healthyAt": "2026-12-04T05:00:00Z"}}
+
+
+def engine(volume, modes, state="running"):
+    return {"metadata": {"name": f"{volume}-e-0"}, "spec": {"volumeName": volume},
+            "status": {"currentState": state, "replicaModeMap": modes}}
+
+
+def copies(replicas, engines=None, engines_fail=False):
+    def kget(path):
+        if path.endswith("/replicas"):
+            return {"items": replicas}
+        if path.endswith("/engines"):
+            if engines_fail:
+                raise RuntimeError("engines could not be read")
+            return {"items": engines or []}
+        return {"items": []}
+    with mock.patch.object(STORAGE, "kget", side_effect=kget):
+        return STORAGE.volume_copies()
+
+
+class RebuildingCopyTests(unittest.TestCase):
+    def test_a_copy_the_engine_has_write_only_is_rebuilding_not_healthy(self):
+        got = copies([replica("nas-r-1", "nas", "node-a"), replica("nas-r-2", "nas", "node-b")],
+                     [engine("nas", {"nas-r-1": "RW", "nas-r-2": "WO"})])
+        rows = {c["node"]: c for c in got["nas"]}
+        self.assertEqual((True, True, False, "running"),
+                         (rows["node-a"]["healthy"], rows["node-a"]["whole"], rows["node-a"]["rebuilding"], rows["node-a"]["state"]))
+        self.assertEqual((False, False, True, "rebuilding"),
+                         (rows["node-b"]["healthy"], rows["node-b"]["whole"], rows["node-b"]["rebuilding"], rows["node-b"]["state"]))
+
+    def test_copies_the_engine_has_read_write_stay_healthy(self):
+        got = copies([replica("v-r-1", "v", "node-a"), replica("v-r-2", "v", "node-b")],
+                     [engine("v", {"v-r-1": "RW", "v-r-2": "RW"})])
+        self.assertEqual([True, True], [c["healthy"] for c in got["v"]])
+        self.assertEqual([False, False], [c["rebuilding"] for c in got["v"]])
+
+    def test_a_stopped_engines_map_is_not_read(self):
+        got = copies([replica("v-r-1", "v", "node-a")], [engine("v", {"v-r-1": "WO"}, state="stopped")])
+        self.assertTrue(got["v"][0]["healthy"])
+        self.assertFalse(got["v"][0]["rebuilding"])
+
+    def test_engines_that_cannot_be_read_leave_the_copies_as_their_state_says(self):
+        got = copies([replica("v-r-1", "v", "node-a")], engines_fail=True)
+        self.assertTrue(got["v"][0]["healthy"])
+        self.assertFalse(got["v"][0]["rebuilding"])
+
+
+if __name__ == "__main__":
+    unittest.main()

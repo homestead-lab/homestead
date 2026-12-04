@@ -41,7 +41,7 @@ try {
       Object.assign(volume, { robustness: "healthy", health_reason: "", conditions: [], scheduling_error: "" });
       delete volume.rebuild; delete volume.restore;
       const existing = new Set((volume.copies || []).map(row => row.node));
-      volume.copies = (volume.copies || []).map(row => ({ ...row, healthy: true, state: "running" }));
+      volume.copies = (volume.copies || []).map(row => ({ ...row, healthy: true, rebuilding: false, state: "running" }));
       for (const node of nodes) if (volume.copies.length < volume.replicas && !existing.has(node.name)) {
         volume.copies.push({ node: node.name, disk: "nvme1n1", healthy: true, state: "running" });
         existing.add(node.name);

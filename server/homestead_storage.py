@@ -427,6 +427,14 @@ def volume_copies():
                     tags[uuid] = disk.get("tags") or []
     except Exception:
         pass
+    # A copy being rebuilt runs too, so its state alone reads as healthy: the
+    # engine has it write-only (WO) until the rebuild is done.
+    try:
+        modes = {name: mode for e in kget(f"{base}/engines").get("items", [])
+                 if (e.get("status") or {}).get("currentState") == "running"
+                 for name, mode in ((e.get("status") or {}).get("replicaModeMap") or {}).items()}
+    except Exception:
+        modes = {}
     out = {}
     # A volume with no running copy is detached. Its copies are stopped, not
     # lost: Longhorn counts one that was healthy and has not failed as whole,
@@ -442,13 +450,16 @@ def volume_copies():
         disk_tags = tags.get(spec.get("diskID"), [])
         os_disk = "os" in disk_tags or path in ("/var/lib/longhorn", "/var/lib/harvester/defaultdisk")
         label = ("OS disk" if os_disk else path.rsplit("/", 1)[-1] if path.startswith("/mnt/") else path) or "?"
+        rebuilding = modes.get((r.get("metadata") or {}).get("name")) == "WO"
         out.setdefault(spec["volumeName"], []).append({
             "node": spec.get("nodeID", ""), "path": path, "disk": label, "os": os_disk,
-            "healthy": not spec.get("failedAt") and (status.get("currentState") == "running"
-                                                     or detached and bool(spec.get("healthyAt"))),
+            "healthy": not spec.get("failedAt") and not rebuilding and (status.get("currentState") == "running"
+                                                                         or detached and bool(spec.get("healthyAt"))),
             "detached": detached,
-            "whole": LHREBUILD.whole(r),
-            "state": status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
+            "whole": LHREBUILD.whole(r) and not rebuilding,
+            "rebuilding": rebuilding,
+            "state": "rebuilding" if rebuilding else
+                     status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
     for rows in out.values():
         rows.sort(key=lambda c: (c["node"], c["disk"]))
     return out
