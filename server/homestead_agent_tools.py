@@ -1058,7 +1058,8 @@ TOOLS = [
          "next start.",
          {"settings": SETTINGS}, ["settings"], run=_settings_post("/api/workloads/priority")),
     Tool("preview_reservations", "Preview reservations from use", "read", READ,
-         "What each app used over the past week and the reservation suggested; chosen limits it to these app ids.",
+         "What each app and StatefulSet used over the past week and the reservation suggested; "
+         "chosen limits it to these ids (a StatefulSet's starts sts:).",
          {"chosen": S}, run=_get("/api/workloads/requests/plan", {"chosen": "chosen"})),
     Tool("set_reservations", "Set reservations from use", "containers:manage", CHANGE,
          "Applies reservations as preview_reservations reviewed them: settings {apps, review_token, restart: true}.",

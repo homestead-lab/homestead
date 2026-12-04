@@ -1,8 +1,10 @@
 """Setting reservations from use for many apps: what is offered, what is left
 out and why, the review, and the job that applies it one app at a time."""
 import copy
+import datetime
 import io
 import sys
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -29,6 +31,52 @@ def deployment(name, ns="lab", containers=(("app", {}),), labels=None, generatio
                        "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1 if settled else 0}}
 
 
+def statefulset(name, ns="lab", containers=(("app", {}),), replicas=1, strategy=None, partition=0, labels=None,
+                ready=True, revision_pending=False, generation=1, owner=None, max_unavailable=None):
+    """A StatefulSet as a list item from the API gives it: no kind. owner:
+    (kind, name) of a controller that runs it, such as a database operator."""
+    count = 1 if replicas is None else replicas
+    strategy_spec = {}
+    if strategy:
+        strategy_spec["type"] = strategy
+    if partition:
+        strategy_spec["rollingUpdate"] = {"partition": partition}
+    if max_unavailable is not None:
+        strategy_spec.setdefault("rollingUpdate", {})["maxUnavailable"] = max_unavailable
+    spec = {"template": {"spec": {"containers": [
+        {"name": c, "resources": {"requests": dict(r)} if r else {}} for c, r in containers]}}}
+    if replicas is not None:
+        spec["replicas"] = replicas
+    if strategy_spec:
+        spec["updateStrategy"] = strategy_spec
+    meta = {"name": name, "namespace": ns, "labels": labels or {}, "generation": generation, "resourceVersion": "100"}
+    if owner:
+        meta["ownerReferences"] = [{"apiVersion": "example.com/v1", "kind": owner[0], "name": owner[1], "controller": True}]
+    return {"metadata": meta,
+            "spec": spec,
+            "status": {"observedGeneration": generation, "replicas": count,
+                       "readyReplicas": count if ready else count - 1,
+                       "updatedReplicas": 0 if revision_pending else count,
+                       "currentRevision": "r1", "updateRevision": "r2" if revision_pending else "r1"}}
+
+
+def copy_pod(i, node="n1", memory="400Mi", revision="r1", ready=True, unschedulable=False, name="postgres", ns="lab",
+             unschedulable_for=120, nominated=None, overhead=None):
+    """One copy of a StatefulSet: its pod, on a host or not yet. unschedulable_for:
+    seconds since the scheduler said no host would take it."""
+    conditions = [{"type": "Ready", "status": "True" if ready and node and not unschedulable else "False"}]
+    if unschedulable:
+        since = datetime.datetime.fromtimestamp(time.time() - unschedulable_for, datetime.timezone.utc)
+        conditions.append({"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                           "lastTransitionTime": since.strftime("%Y-%m-%dT%H:%M:%SZ")})
+    return {"metadata": {"namespace": ns, "name": f"{name}-{i}", "labels": {"controller-revision-hash": revision},
+                         "ownerReferences": [{"kind": "StatefulSet", "name": name, "controller": True}]},
+            "spec": {**({"nodeName": node} if node else {}), **({"overhead": overhead} if overhead else {}),
+                     "containers": [{"name": "app", "resources": {"requests": {"memory": memory}}}]},
+            "status": {"phase": "Running" if node and not unschedulable else "Pending", "conditions": conditions,
+                       **({"nominatedNodeName": nominated} if nominated else {})}}
+
+
 # What each container's week of use suggests: None when it has too few readings.
 SUGGEST = {("lab", "paperless", "app"): ("60m", "480Mi"), ("lab", "frigate", "app"): ("180m", "528Mi"),
            ("lab", "web", "app"): ("20m", "64Mi"), ("lab", "web", "sidecar"): ("10m", "32Mi"),
@@ -43,6 +91,8 @@ def usage(ns, name, container, requests=None, limits=None, tier=""):
     cpu, memory = found
     return {"days": 7, "samples": 2016, "cpu_p95_m": 40, "mem_p95_mi": 380, "mem_max_mi": 500,
             "suggest": {"cpu": cpu, "memory": memory, "capped": [],
+                        "cpu_now_m": int(reserve._quantity((requests or {}).get("cpu"), "cpu")),
+                        "memory_now_mi": int(reserve._quantity((requests or {}).get("memory"), "memory") // 2 ** 20),
                         "differs": (requests or {}).get("cpu") != cpu or (requests or {}).get("memory") != memory}}
 
 
@@ -65,20 +115,45 @@ class RequestsTests(unittest.TestCase):
             "kube-system/coredns": deployment("coredns", ns="kube-system"),
         }
         SUGGEST[("lab", "settled", "app")] = ("20m", "64Mi")
+        self.sts, self.pods, self.node_list = {}, [], None
         self.sent, self.node_memory = [], "16Gi"
         keep_bound(self, reserve)   # put back what reserve.bind() sets
-        reserve.bind(self.kget, lambda *a, **k: self.sent.append((a, k)), usage, managed,
+        reserve.bind(self.kget, self.ksend, usage, managed,
                      ("homestead", "homestead"), {"kube-system"}, lambda: True)
+
+    def ksend(self, *a, **k):
+        """Records each write. A StatefulSet patched gets a new generation and
+        resourceVersion, as the API server gives them; its controller has not
+        seen the new generation yet."""
+        self.sent.append((a, k))
+        if a[0] == "PATCH" and "/statefulsets/" in a[1]:
+            ns, name = a[1].split("/namespaces/")[1].split("/statefulsets/")
+            if f"{ns}/{name}" in self.sts:
+                meta = self.sts[f"{ns}/{name}"]["metadata"]
+                meta["generation"] += 1
+                meta["resourceVersion"] = str(int(meta["resourceVersion"]) + 1)
 
     def kget(self, path):
         if path == "/apis/apps/v1/deployments":
             return {"items": [copy.deepcopy(d) for d in self.deps.values()]}
         if path == "/api/v1/nodes":
+            if self.node_list is not None:
+                return {"items": copy.deepcopy(self.node_list)}
             return {"items": [{"metadata": {"name": "n1"}, "spec": {},
                                "status": {"allocatable": {"cpu": "4", "memory": self.node_memory},
                                           "conditions": [{"type": "Ready", "status": "True"}]}}]}
         if path == "/api/v1/pods":
-            return {"items": []}
+            return {"items": copy.deepcopy(self.pods)}
+        if path.startswith("/api/v1/namespaces/") and path.endswith("/pods"):
+            ns = path.split("/")[4]
+            return {"items": [copy.deepcopy(p) for p in self.pods if p["metadata"]["namespace"] == ns]}
+        if path == "/apis/apps/v1/statefulsets":
+            return {"items": [copy.deepcopy(s) for s in self.sts.values()]}
+        if "/statefulsets/" in path:
+            ns, name = path.split("/namespaces/")[1].split("/statefulsets/")
+            if f"{ns}/{name}" not in self.sts:
+                raise urllib.error.HTTPError(path, 404, "not found", {}, io.BytesIO())
+            return copy.deepcopy(self.sts[f"{ns}/{name}"])
         ns, name = path.split("/namespaces/")[1].split("/deployments/")
         if f"{ns}/{name}" not in self.deps:
             raise urllib.error.HTTPError(path, 404, "not found", {}, io.BytesIO())
@@ -374,6 +449,459 @@ class RequestsTests(unittest.TestCase):
         change = app["changes"][0]
         self.assertEqual((2000, 2048, ["cpu", "memory"], False), (change["cpu_now_m"], change["memory_now_mi"],
                                                                  change["from_limit"], change["missing"]))
+
+    def suggest(self, key, value):
+        SUGGEST[key] = value
+        self.addCleanup(SUGGEST.pop, key)
+
+    # ------------------------------------------------------- StatefulSets
+    def test_a_statefulset_is_listed_unticked_with_its_own_id(self):
+        self.sts["lab/postgres"] = statefulset("postgres")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        row = {a["id"]: a for a in reserve.plan()["apps"]}["sts:lab/postgres"]
+        self.assertEqual(("sts", "lab", "postgres", True, False, True),
+                         (row["kind"], row["ns"], row["name"], row["missing"], row["chosen"], row["rolls"]))
+
+    def test_a_statefulset_and_a_deployment_of_one_name_are_both_left_out(self):
+        # Their recorded use shares one key in homestead_usage, so neither suggestion can be trusted.
+        self.sts["lab/paperless"] = statefulset("paperless")
+        plan = reserve.plan(["lab/paperless", "sts:lab/paperless"])
+        self.assertFalse({"lab/paperless", "sts:lab/paperless"} & {a["id"] for a in plan["apps"]})
+        skipped = {s["id"]: s["why"] for s in plan["skipped"]}
+        for row in ("lab/paperless", "sts:lab/paperless"):
+            self.assertIn("share this name", skipped[row])
+
+    def test_a_statefulset_an_operator_runs_is_left_out_and_refused(self):
+        self.sts["lab/postgres"] = statefulset("postgres", owner=("Postgres", "main"))
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        plan = reserve.plan()
+        self.assertNotIn("sts:lab/postgres", {a["id"] for a in plan["apps"]})
+        self.assertTrue({s["id"]: s for s in plan["skipped"]}["sts:lab/postgres"]["why"].startswith("Postgres main manages it"))
+        # Handed to an operator after the review: refused before any write.
+        self.sts["lab/postgres"] = statefulset("postgres")
+        item = self.job(["sts:lab/postgres"])
+        self.sts["lab/postgres"] = statefulset("postgres", owner=("Postgres", "main"))
+        self.assertIn("Postgres main manages lab/postgres", reserve.status(item)[2])
+        self.assertEqual([], self.sent)
+
+    def test_a_deployment_with_a_controller_is_still_offered(self):
+        # Left as before: a Deployment's controller owner is not checked (a gap of its own).
+        self.deps["lab/paperless"]["metadata"]["ownerReferences"] = [{"kind": "Thing", "name": "x", "controller": True}]
+        self.assertIn("lab/paperless", {a["id"] for a in reserve.plan()["apps"]})
+
+    def test_a_statefulset_replacing_several_copies_at_once_is_left_out(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=4, max_unavailable="50%")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        why = {s["id"]: s for s in reserve.plan()["skipped"]}["sts:lab/postgres"]["why"]
+        self.assertIn("2 copies at once", why)
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=4, max_unavailable=1)
+        self.assertIn("sts:lab/postgres", {a["id"] for a in reserve.plan()["apps"]})
+
+    def test_an_id_naming_a_subresource_is_refused_at_the_review(self):
+        for bad in ("sts:lab/postgres/status", "lab/web/scale", "sts:lab/../postgres", "Lab/web"):
+            apps = [{"id": bad, "changes": [{"container": "app", "cpu_now": "", "memory_now": "", "cpu": "10m", "memory": "32Mi"}]}]
+            with self.assertRaisesRegex(ValueError, "Review the reservations again"):
+                reserve.reviewed(apps, reserve.review_token(apps))
+
+    def test_a_flux_statefulset_gets_a_patch_naming_its_kind(self):
+        self.sts["media/db"] = statefulset("db", ns="media", labels={"kustomize.toolkit.fluxcd.io/name": "apps"})
+        self.suggest(("media", "db", "app"), ("100m", "512Mi"))
+        patch = {s["id"]: s for s in reserve.plan()["skipped"]}["sts:media/db"]["yaml"]
+        self.assertTrue(patch.startswith("apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: db\n  namespace: media"), patch)
+
+    def test_a_statefulset_in_a_system_namespace_is_not_offered(self):
+        self.sts["kube-system/etcd"] = statefulset("etcd", ns="kube-system")
+        self.suggest(("kube-system", "etcd", "app"), ("100m", "512Mi"))
+        plan = reserve.plan()
+        self.assertNotIn("sts:kube-system/etcd", {a["id"] for a in plan["apps"]} | {s["id"] for s in plan["skipped"]})
+
+    def test_an_ondelete_statefulset_is_offered_and_marked_as_not_rolling(self):
+        self.sts["lab/postgres"] = statefulset("postgres", strategy="OnDelete")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.assertFalse({a["id"]: a for a in reserve.plan()["apps"]}["sts:lab/postgres"]["rolls"])
+
+    def test_no_statefulset_api_lists_deployments_as_before(self):
+        get = self.kget
+        def kget(path):
+            if path == "/apis/apps/v1/statefulsets":
+                raise urllib.error.HTTPError(path, 404, "not found", {}, io.BytesIO())
+            return get(path)
+        keep_bound(self, reserve)
+        reserve.bind(kget, lambda *a, **k: None, usage, managed, ("homestead", "homestead"), {"kube-system"}, lambda: True)
+        self.assertEqual(["lab/paperless", "lab/web", "lab/frigate"], [a["id"] for a in reserve.plan()["apps"]])
+
+
+    def test_a_statefulset_is_patched_at_its_own_path_and_may_take_ten_minutes_a_copy(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=3)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        item = self.job(["sts:lab/postgres"])
+        state, _, message = reserve.status(item)
+        (method, path, body), kwargs = self.sent[0]
+        self.assertEqual(("PATCH", "/apis/apps/v1/namespaces/lab/statefulsets/postgres"), (method, path))
+        self.assertEqual("application/strategic-merge-patch+json", kwargs["ctype"])
+        self.assertEqual(("rolling", 1800), (item["ref"]["stage"], item["ref"]["limit"]))
+        self.assertEqual("Setting lab/postgres (1 of 1). It restarts one copy at a time.", message)
+
+    def test_a_statefulset_still_on_its_old_revision_is_waited_for(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        postgres = self.sts["lab/postgres"]
+        self.assertEqual("Waiting for lab/postgres to restart (1 of 1)", reserve.status(item)[2])   # not observed yet
+        postgres["status"].update(observedGeneration=2, updateRevision="r2", updatedReplicas=0)
+        self.assertEqual("Waiting for lab/postgres to restart (1 of 1)", reserve.status(item)[2])
+        postgres["status"].update(updatedReplicas=2)                 # every copy updated, revision not caught up yet
+        self.assertEqual("Waiting for lab/postgres to restart (1 of 1)", reserve.status(item)[2])
+        postgres["status"]["currentRevision"] = "r2"
+        self.assertEqual("lab/postgres is running with its new reservations", reserve.status(item)[2])
+        self.assertEqual("Set reservations on 1 StatefulSet", reserve.status(item)[2])
+
+    def test_an_ondelete_statefulset_is_written_and_not_waited_for(self):
+        self.sts["lab/postgres"] = statefulset("postgres", strategy="OnDelete", revision_pending=True)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        item = self.job(["sts:lab/postgres"])
+        state, _, message = reserve.status(item)
+        self.assertEqual(1, len(self.sent))
+        self.assertEqual("lab/postgres takes its new reservation when its copies next start.", message)
+        self.assertEqual((1, 1, 1), (item["ref"]["index"], item["ref"]["done"], item["ref"]["done_sts"]))
+
+    def test_a_partition_at_or_above_its_copies_is_not_waited_for(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2, partition=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        item = self.job(["sts:lab/postgres"])
+        self.assertIn("when its copies next start", reserve.status(item)[2])
+        self.assertEqual(1, len(self.sent))
+
+    def test_a_partition_below_its_copies_is_waited_for_above_it_only(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=3, partition=1)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        item = self.job(["sts:lab/postgres"])
+        self.assertIn("one copy at a time", reserve.status(item)[2])
+        self.assertEqual(1800, item["ref"]["limit"])
+        # The copies at or above the partition restart; the one below keeps its revision.
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2", updatedReplicas=1)
+        self.assertEqual("Waiting for lab/postgres to restart (1 of 1)", reserve.status(item)[2])
+        self.sts["lab/postgres"]["status"]["updatedReplicas"] = 2
+        self.assertEqual("lab/postgres is running with its new reservations on 2 of its 3 copies. "
+                         "The other 1 keeps the old one until it next starts.", reserve.status(item)[2])
+
+    def test_a_statefulset_with_no_replica_count_runs_one_copy(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=None)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.assertEqual(1, {a["id"]: a for a in reserve.plan()["apps"]}["sts:lab/postgres"]["replicas"])
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.assertEqual(("rolling", 600), (item["ref"]["stage"], item["ref"]["limit"]))
+
+    def test_a_stopped_statefulset_is_written_and_not_waited_for(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=0)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.node_memory = "256Mi"                       # no room needed when stopped
+        item = self.job(["sts:lab/postgres"])
+        self.assertEqual("lab/postgres is stopped. It uses the new reservation when it next starts.", reserve.status(item)[2])
+        self.assertEqual(1, len(self.sent))
+        self.assertEqual((1, 1, 1), (item["ref"]["index"], item["ref"]["done"], item["ref"]["done_sts"]))
+
+    def test_a_statefulset_that_does_not_come_back_stops_after_ten_minutes_a_copy(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.pods = [copy_pod(0, memory="100Mi"), copy_pod(1, memory="100Mi")]
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2", readyReplicas=1, updatedReplicas=1)
+        self.pods[1] = copy_pod(1, revision="r2", ready=False)       # placed, but not starting
+        item["ref"]["started"] -= 1199
+        self.assertEqual("running", reserve.status(item)[0])
+        item["ref"]["started"] -= 2
+        state, _, message = reserve.status(item)
+        self.assertEqual("failed", state)
+        self.assertTrue(message.startswith("lab/postgres did not come back within 20 minutes. The rest were not changed."), message)
+        # A database may replay its log for longer than the limit: the reservation may not be the cause.
+        # It reserved nothing before, and applying a manifest without a reservation keeps the new one.
+        self.assertIn("Its copy postgres-1 is not running. If the new reservation is the cause, remove it from the "
+                      "StatefulSet itself (applying a manifest without one leaves it in place), then delete postgres-1 "
+                      "so it starts again.", message)
+        self.assertNotIn("Edit", message)
+
+    def test_the_time_limit_says_to_set_old_values_back_when_there_were_some(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2, containers=(("app", {"cpu": "50m", "memory": "256Mi"}),))
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.pods = [copy_pod(0, memory="100Mi"), copy_pod(1, memory="100Mi")]
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2", readyReplicas=1, updatedReplicas=1)
+        self.pods[1] = copy_pod(1, revision="r2", ready=False)
+        item["ref"]["started"] -= 1201
+        message = reserve.status(item)[2]
+        self.assertIn("It reserved app: CPU 50m, memory 256Mi before. Its copy postgres-1 is not running. "
+                      "If the new reservation is the cause, set the old one back in its manifest, then delete "
+                      "postgres-1 so it starts with it.", message)
+
+    def test_a_copy_that_no_host_can_take_stops_the_job_at_once(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.pods = [copy_pod(0, memory="100Mi"), copy_pod(1, memory="100Mi")]
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2", readyReplicas=1)
+        self.pods[1] = copy_pod(1, node=None, revision="r2", unschedulable=True)
+        state, _, message = reserve.status(item)
+        self.assertEqual("failed", state)
+        self.assertTrue(message.startswith("lab/postgres cannot restart: no host would take its copy postgres-1. "
+                                           "The rest were not changed."), message)
+        self.assertIn("Remove the new reservation from the StatefulSet itself (applying a manifest without one leaves "
+                      "it in place), then delete postgres-1 so it starts again.", message)
+        # A copy still on the old revision waiting for a host is not this job's doing.
+        self.setUp()
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.pods = [copy_pod(0, memory="100Mi"), copy_pod(1, memory="100Mi")]
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2")
+        self.pods[1] = copy_pod(1, node=None, revision="r1", unschedulable=True)
+        self.assertEqual("running", reserve.status(item)[0])
+
+    def test_every_copy_on_a_host_needs_room_there_at_the_new_reservation(self):
+        # Both copies on n1, 400Mi each, n1 1Gi: 224 free. A copy stays on its host (its
+        # volume is often there), and each one replaced keeps the larger reservation.
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "600Mi"))
+        self.pods, self.node_memory = [copy_pod(0), copy_pod(1)], "1Gi"
+        message = reserve.status(self.job(["sts:lab/postgres"]))[2]   # 2 x 600 > 224 + 800
+        self.assertIn("n1 has no room for its 2 copies at the new reservation of 600 MiB. "
+                      "They need 1200 MiB there, and 1024 MiB is free for them.", message)
+        self.assertEqual([], self.sent)
+        SUGGEST[("lab", "postgres", "app")] = ("100m", "500Mi")      # 2 x 500 fits in 1024
+        reserve.status(self.job(["sts:lab/postgres"]))
+        self.assertEqual(1, len(self.sent))
+
+    def test_copies_on_two_hosts_each_need_their_own_room(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "900Mi"))
+        other = {"metadata": {"namespace": "lab", "name": "cache"},
+                 "spec": {"nodeName": "x", "containers": [{"name": "app", "resources": {"requests": {"memory": "500Mi"}}}]},
+                 "status": {"phase": "Running"}}
+        self.pods = [copy_pod(0, node="x", memory="500Mi"), other, copy_pod(1, node="y", memory="500Mi")]
+        self.node_list = [self.node("x", "1000Mi"), self.node("y", "1450Mi")]   # x: 0 free; y: 950 free
+        message = reserve.status(self.job(["sts:lab/postgres"]))[2]
+        self.assertIn("x has no room for its 1 copy at the new reservation of 900 MiB", message)
+        self.assertEqual([], self.sent)
+        self.pods.remove(other)                                      # x: 500 free + 500 of its own
+        reserve.status(self.job(["sts:lab/postgres"]))
+        self.assertEqual(1, len(self.sent))
+
+    def test_a_copy_not_on_a_host_yet_is_refused_rather_than_guessed(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "200Mi"))
+        self.pods = [copy_pod(0), copy_pod(1, node=None)]
+        self.assertIn("postgres-1 is not on a host yet", reserve.status(self.job(["sts:lab/postgres"]))[2])
+        self.assertEqual([], self.sent)
+
+    def test_a_statefulset_not_running_as_it_should_is_left_alone(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2, ready=False)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.assertIn("not running as it should", reserve.status(self.job(["sts:lab/postgres"]))[2])
+        self.assertEqual([], self.sent)
+
+    def test_the_job_counts_statefulsets_apart(self):
+        self.sts["lab/postgres"] = statefulset("postgres")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        started = []
+        jobs = mock.Mock(TERMINAL={"succeeded", "failed", "cancelled"}, snapshot=lambda: [],
+                         start=lambda *a: started.append(a) or {"id": "op1"})
+        plan = reserve.plan(["lab/paperless", "sts:lab/postgres"])
+        apps = [{"id": a["id"], "changes": a["changes"]} for a in plan["apps"] if a["chosen"]]
+        with mock.patch.object(reserve, "operations", jobs):
+            reserve.start({"apps": apps, "review_token": plan["review_token"], "restart": True}, "operator")
+        self.assertEqual("Set reservations on 1 app and 1 StatefulSet", started[0][1])
+        self.assertEqual(["app", "sts"], [a["kind"] for a in started[0][4]["apps"]])
+        self.assertEqual("Stopped after setting 2 apps and 1 StatefulSet",
+                         reserve.cancel_run({"ref": {"done": 3, "done_sts": 1}}, None))
+
+    def test_a_job_queued_before_the_upgrade_runs_its_apps_as_deployments(self):
+        item = self.job(["lab/paperless"])
+        for app in item["ref"]["apps"]:
+            app.pop("kind", None)
+        reserve.status(item)
+        self.assertEqual("/apis/apps/v1/namespaces/lab/deployments/paperless", self.sent[0][0][1])
+        self.assertEqual(600, item["ref"]["limit"])
+        item["ref"].pop("limit")
+        self.deps["lab/paperless"]["status"]["readyReplicas"] = 0
+        item["ref"]["started"] -= 601
+        self.assertIn("within 10 minutes", reserve.status(item)[2])
+
+
+    # ----------------------------------------- StatefulSets: where copies run
+    def test_a_host_running_a_copy_must_still_take_it_back(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "200Mi"))
+        self.pods = [copy_pod(0, node="a"), copy_pod(1, node="b")]
+        cordoned, not_ready, tainted = self.node("b", "64Gi"), self.node("b", "64Gi"), self.node("b", "64Gi")
+        cordoned["spec"]["unschedulable"] = True
+        not_ready["status"]["conditions"] = [{"type": "Ready", "status": "False"}]
+        tainted["spec"]["taints"] = [{"key": "node.kubernetes.io/disk-pressure", "effect": "NoSchedule"}]
+        for b, why in ((cordoned, "b takes no new apps (cordoned)."), (not_ready, "b is not ready."),
+                       (tainted, "b no longer takes its copies (a taint or a pin rules them out).")):
+            self.node_list = [self.node("a", "64Gi"), b]
+            message = reserve.status(self.job(["sts:lab/postgres"]))[2]
+            self.assertIn(why, message)
+            self.assertIn("A copy replaced there could not come back.", message)
+        self.assertEqual([], self.sent)
+
+    def test_a_taint_its_copies_tolerate_still_takes_them(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=1)
+        self.sts["lab/postgres"]["spec"]["template"]["spec"]["tolerations"] = [
+            {"key": "homestead.io/role", "operator": "Equal", "value": "db", "effect": "NoSchedule"}]
+        self.suggest(("lab", "postgres", "app"), ("100m", "200Mi"))
+        self.pods = [copy_pod(0, node="b")]
+        self.node_list = [self.node("b", "64Gi", taints=[{"key": "homestead.io/role", "value": "db", "effect": "NoSchedule"}])]
+        reserve.status(self.job(["sts:lab/postgres"]))
+        self.assertEqual(1, len(self.sent))
+
+    def test_a_copys_runtime_overhead_is_asked_for_each_copy(self):
+        # n1 1Gi; two copies of 300Mi plus 100Mi overhead: 224 free, 1024 with their own back.
+        # At 450Mi each copy asks 550 with its overhead: 1100 > 1024, though 900 would fit.
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "450Mi"))
+        self.pods = [copy_pod(i, memory="300Mi", overhead={"memory": "100Mi"}) for i in (0, 1)]
+        self.node_memory = "1Gi"
+        self.assertIn("n1 has no room for its 2 copies at the new reservation of 550 MiB",
+                      reserve.status(self.job(["sts:lab/postgres"]))[2])
+        self.assertEqual([], self.sent)
+
+    def stuck_job(self, pod):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.pods = [copy_pod(0, memory="100Mi"), copy_pod(1, memory="100Mi")]
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2", readyReplicas=1)
+        self.pods[1] = pod
+        return reserve.status(item)
+
+    def test_a_copy_preempting_others_or_just_found_unplaced_is_waited_for(self):
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.assertEqual("running", self.stuck_job(copy_pod(1, node=None, revision="r2", unschedulable=True, nominated="n1"))[0])
+        self.setUp()
+        self.assertEqual("running", self.stuck_job(copy_pod(1, node=None, revision="r2", unschedulable=True, unschedulable_for=10))[0])
+        self.setUp()
+        self.assertEqual("failed", self.stuck_job(copy_pod(1, node=None, revision="r2", unschedulable=True,
+                                                           unschedulable_for=reserve.UNPLACED_FOR + 5))[0])
+
+    def test_the_time_limit_names_the_highest_copy_by_its_number(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=11)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.pods = [copy_pod(i, memory="10Mi") for i in range(11)]
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2", readyReplicas=9)
+        self.pods[9], self.pods[10] = copy_pod(9, revision="r2", ready=False), copy_pod(10, revision="r2", ready=False)
+        item["ref"]["started"] -= 11 * 600 + 1
+        self.assertIn("Its copy postgres-10 is not running.", reserve.status(item)[2])
+
+    def test_a_share_of_copies_at_once_is_rounded_up(self):
+        # 50% of 3 is 1.5: Kubernetes takes 2 for a StatefulSet, so it is left out.
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=3, max_unavailable="50%")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.assertIn("2 copies at once", {s["id"]: s for s in reserve.plan()["skipped"]}["sts:lab/postgres"]["why"])
+
+    # ------------------------------------- StatefulSets: what the job says
+    def missing_copy_job(self):
+        """postgres with 2 copies, rolling: postgres-1 deleted for the update
+        and not created again (a quota, a LimitRange or a webhook refused it)."""
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        self.pods = [copy_pod(0, memory="100Mi"), copy_pod(1, memory="100Mi")]
+        item = self.job(["sts:lab/postgres"])
+        reserve.status(item)
+        self.sts["lab/postgres"]["status"].update(observedGeneration=2, updateRevision="r2", readyReplicas=1, replicas=1)
+        self.pods = self.pods[:1]
+        return item
+
+    def test_a_copy_not_created_again_is_waited_for_a_while_then_named(self):
+        item = self.missing_copy_job()
+        self.assertEqual("running", reserve.status(item)[0])          # first seen missing
+        self.assertEqual("postgres-1", item["ref"]["missing"]["copy"])
+        item["ref"]["missing"]["since"] -= 10
+        self.assertEqual("running", reserve.status(item)[0])          # a copy is often missing for a moment
+        item["ref"]["missing"]["since"] -= 55
+        state, _, message = reserve.status(item)
+        self.assertEqual("failed", state)
+        self.assertTrue(message.startswith("lab/postgres cannot restart: its copy postgres-1 was not created again within "
+                                           "a minute, so Kubernetes may have refused it (a quota, a limit range or a "
+                                           "policy). Its events in Containers say why. The rest were not changed."), message)
+        # No pod to delete: once the reservation is set back, the StatefulSet makes it again.
+        self.assertIn("If the new reservation is the cause, remove it from the StatefulSet itself (applying a manifest "
+                      "without one leaves it in place). The StatefulSet then creates postgres-1 again.", message)
+        self.assertNotIn("delete", message)
+
+    def test_a_copy_back_before_the_minute_is_up_is_forgotten(self):
+        item = self.missing_copy_job()
+        reserve.status(item)
+        item["ref"]["missing"]["since"] -= 30
+        self.pods.append(copy_pod(1, revision="r2", ready=False))      # created again
+        self.assertEqual("running", reserve.status(item)[0])
+        self.assertNotIn("missing", item["ref"])
+
+    def test_copies_that_cannot_be_read_are_not_taken_as_missing(self):
+        item = self.missing_copy_job()
+        get = self.kget
+        def kget(path):
+            if path == "/api/v1/namespaces/lab/pods":
+                raise urllib.error.HTTPError(path, 403, "forbidden", {}, io.BytesIO())
+            return get(path)
+        keep_bound(self, reserve)
+        reserve.bind(kget, self.ksend, usage, managed, ("homestead", "homestead"), {"kube-system"}, lambda: True)
+        self.assertEqual("running", reserve.status(item)[0])
+        self.assertNotIn("missing", item["ref"])
+
+    def test_a_statefulset_patch_carries_the_version_the_check_read(self):
+        self.sts["lab/postgres"] = statefulset("postgres")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        reserve.status(self.job(["sts:lab/postgres"]))
+        self.assertEqual("100", self.sent[0][0][2]["metadata"]["resourceVersion"])
+        # A Deployment's patch is as before, with no precondition.
+        reserve.status(self.job(["lab/paperless"]))
+        self.assertNotIn("metadata", self.sent[1][0][2])
+
+    def test_a_statefulset_changed_after_the_check_is_skipped_as_changed_since_the_review(self):
+        self.sts["lab/postgres"] = statefulset("postgres")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        item = self.job(["sts:lab/postgres"])
+        conflict = urllib.error.HTTPError("x", 409, "Conflict", {}, io.BytesIO(
+            b'{"message": "the object has been modified; please apply your changes to the latest version and try again"}'))
+        keep_bound(self, reserve)
+        reserve.bind(self.kget, mock.Mock(side_effect=[conflict]), usage, managed, ("homestead", "homestead"), {"kube-system"}, lambda: True)
+        state, _, message = reserve.status(item)
+        self.assertEqual(("running", "Skipped lab/postgres: lab/postgres changed since the review"), (state, message))
+        self.assertEqual(1, item["ref"]["index"])
+
+    def test_a_deployment_and_a_statefulset_sharing_a_name_since_the_review_are_refused(self):
+        self.sts["lab/postgres"] = statefulset("postgres")
+        self.suggest(("lab", "postgres", "app"), ("100m", "512Mi"))
+        item = self.job(["sts:lab/postgres", "lab/paperless"])
+        self.deps["lab/postgres"] = deployment("postgres")
+        self.sts["lab/paperless"] = statefulset("paperless")
+        for _ in range(2):
+            message = reserve.status(item)[2]
+            self.assertIn("A Deployment and a StatefulSet share this name", message)
+        self.assertEqual([], self.sent)
+
+    def test_stopping_says_a_statefulset_stuck_on_a_copy_stays_as_it_is(self):
+        self.assertIn("An app already restarting finishes with its new reservations, or stays as it is if a copy cannot start",
+                      reserve.cancel_plan({})["keeps"])
+
+    def test_room_says_cpu_as_the_dialog_does(self):
+        self.sts["lab/postgres"] = statefulset("postgres", replicas=2)
+        self.suggest(("lab", "postgres", "app"), ("200m", "100Mi"))
+        self.pods = [copy_pod(0, memory="10Mi"), copy_pod(1, memory="10Mi")]
+        self.node_list = [{"metadata": {"name": "n1"}, "spec": {},
+                           "status": {"allocatable": {"cpu": "300m", "memory": "64Gi"},
+                                      "conditions": [{"type": "Ready", "status": "True"}]}}]
+        self.assertIn("n1 has no room for its 2 copies at the new CPU reservation of 20% of a core. "
+                      "They need 40% of a core there, and 30% of a core is free for them.",
+                      reserve.status(self.job(["sts:lab/postgres"]))[2])
+        self.assertEqual("1.5 cores", reserve._cpu_words(1500))
 
 
 if __name__ == "__main__":

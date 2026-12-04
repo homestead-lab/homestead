@@ -981,15 +981,47 @@ are ticked - at most 50, the most one run changes; apps whose reservation only
 differs from their use are listed unticked, since it may have been set on
 purpose. Ticking or unticking works the plan out again.
 
+StatefulSets are listed too, with a **StatefulSet** chip, but never ticked by
+default: a StatefulSet restarts one copy at a time and often holds a
+database, so it is ticked on purpose. The job waits up to ten minutes for each
+copy. One that waits for its copies to be deleted (`OnDelete`, or a partition
+at or above its copy count) gets the new reservation written and takes it when
+its copies next start; Homestead never deletes them. A stopped one takes it
+when it next starts.
+
+Room is weighed where a StatefulSet's copies run. Each copy is taken to stay
+on its host, as it does when its volume is local to that host, and every host
+that runs copies needs room for all of them at the new reservation. That host
+must also still take them back: ready, not cordoned, and with no taint or pin
+ruling them out. A copy not on a host yet leaves the StatefulSet as it is.
+
+The job stops early on a StatefulSet copy that cannot start: one no host
+would take for a minute (no room, or a taint or pin rules it out), or one
+not created again for a minute (a namespace quota, a limit range or a policy
+webhook may refuse a new pod, which room does not weigh). The message names
+the copy and the way back: set the old reservation back in the manifest or,
+where there was none, remove it from the StatefulSet itself, since applying a
+manifest without a reservation leaves the new one in place; then delete a
+stuck copy so it starts again (a copy never created needs no delete). A
+StatefulSet does not go on rolling by itself once a copy is stuck. A
+StatefulSet changed since the job's last check before its write is skipped,
+and so is one that a Deployment of the same name joined since the review.
+
 These are left out, with the reason:
 
 - apps Flux or Argo CD apply, since their next sync would undo the change -
-  each shows a patch to commit instead, a Deployment with only the
-  containers' `resources` set;
+  each shows a patch to commit instead, a Deployment or StatefulSet with only
+  the containers' `resources` set;
 - Homestead itself, whose reservations come from its manifest;
 - apps with less than a day of readings;
 - for an operator, apps only an admin may change - management, system,
-  service-account or host-privileged ones, as in Edit.
+  service-account or host-privileged ones, as in Edit;
+- a StatefulSet another controller runs, such as a database operator, which
+  would set the change back;
+- a StatefulSet that replaces several copies at once (`maxUnavailable` above
+  1);
+- a Deployment and a StatefulSet that share one name in one namespace, since
+  Homestead keeps one record of use for both.
 
 Starting it runs a job, **Set reservations on N apps**, that changes one app
 at a time - all its containers in one restart - and waits for it to run again
@@ -1002,11 +1034,11 @@ required affinity, and the hosts' taints - so an app pinned to one full host
 is skipped however empty the others are. A stopped app takes its new
 reservation when it next starts. A container that reserved only through a
 limit is shown with that limit; a lower reservation means it no longer
-reserves all of it. One that does not come back within ten minutes stops the
-job; the rest are not changed, and the job says what that app reserved
-before. Follow and stop it in **Jobs**. An app scaled by a
-HorizontalPodAutoscaler on CPU or memory use scales against the new
-reservation, since its targets are a share of it.
+reserves all of it. One that does not come back within ten minutes, or ten
+minutes per copy for a StatefulSet, stops the job; the rest are not changed,
+and the job says what that app reserved before. Follow and stop it in
+**Jobs**. An app scaled by a HorizontalPodAutoscaler on CPU or memory use
+scales against the new reservation, since its targets are a share of it.
 
 ### Priority tiers
 
