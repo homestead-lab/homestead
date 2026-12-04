@@ -63,7 +63,8 @@ function volumeSummary(v, st, { q = "", reading = false } = {}) {
 if (typeof window === "object") window.volumeNeedsOnly = on => { STATE.volNeeds = on; viewStorage(); };
 
 /* Copies as dots: one for each copy the volume should have, filled when it is
-   whole, amber when it is not running, an empty ring when it is missing. */
+   whole, amber when it is not running or is being rebuilt, an empty ring when
+   it is missing. */
 function volumeCopyDots(x) {
   if (x.copies === null) return `<span class="dim xs" data-tip="${esc(volumeCopiesTip(x))}">Unknown</span>`;
   const copies = x.copies || [], short = x.copies_short;
