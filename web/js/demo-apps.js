@@ -356,7 +356,12 @@
         usage: index ? { days: 1, hours: 3, samples: 40, rounds: 40, window_days: 7, since: "", cpu_p95_m: 3, cpu_max_m: 6, mem_p95_mi: 21, mem_max_mi: 24,
             why: "A suggestion needs a day of readings; 3 hours so far." }
           : { days: 7, hours: 168, samples: 2016, rounds: 2016, window_days: 7, since: "", cpu_p95_m: 118, cpu_max_m: 640, mem_p95_mi: 412, mem_max_mi: 598,
-            suggest: { cpu: "180m", memory: "528Mi", capped: [], cpu_now_m: 50, memory_now_mi: 128, cpu_change: "raise", memory_change: "raise", lowers: false, differs: true } } }));
+            suggest: { cpu: "180m", memory: "528Mi", capped: [], cpu_now_m: 50, memory_now_mi: 128, cpu_change: "raise", memory_change: "raise", lowers: false, differs: true } },
+        // frigate peaked at 598 of its 640 MiB Memory max and ran out of memory
+        // twice at it: Edit offers 640 x 1.5 = 960 MiB, under its audited hardware step.
+        ...(found.name === "frigate" && !index
+          ? { memory_limit: "640Mi", limit_advice: { memory: "960Mi", memory_mi: 960, limit_mi: 640, peak_mi: 598, kills: 2, at_least: false, days: 7 } }
+          : { limit_advice: null }) }));
       return { ns: found.ns, name: found.name, container_name: containers[0].name,
         pod_volumes: [{ name: "config", kind: "pvc", source: `${found.name}-config` }], has_service: true,
         pod_hostname: found.name === "frigate" ? "frigate-core" : "", image: found.images[0], replicas: found.desired,

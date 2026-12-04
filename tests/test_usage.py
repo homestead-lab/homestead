@@ -202,6 +202,118 @@ class UsageTests(unittest.TestCase):
             payload = server.WORKLOADS.workload_edit_payload("lab", "web", deployment, hardware_definitions=[], services=[])
         self.assertIn("suggest", payload["containers"][0]["usage"])
 
+    def edit_payload(self, for_app, uid="u1", limits=None, advice="mocked"):
+        self.week(container="app")
+        deployment = {"metadata": {"name": "web", "namespace": "lab", **({"uid": uid} if uid else {})},
+                      "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "web"}},
+                               "template": {"metadata": {"labels": {"app": "web"}},
+                                            "spec": {"containers": [{"name": "app", "image": "nginx",
+                                                                     "resources": {"requests": {"cpu": "50m"},
+                                                                                   "limits": {"memory": "512Mi"} if limits is None else limits}}]}}}}
+        seen = []
+
+        def mocked(found, limits, kills, tier="", **more):
+            seen.append((found, limits, kills, more))
+            return {"kills": kills, **more}
+        with mock.patch.object(WORKLOAD_EDIT, "seed_configs", return_value=[]), \
+                mock.patch.object(usage.time, "time", return_value=NOW), \
+                mock.patch("homestead_restarts.for_app", for_app), \
+                mock.patch.object(usage, "limit_advice", mocked if advice == "mocked" else usage.limit_advice):
+            payload = server.WORKLOADS.workload_edit_payload("lab", "web", deployment, hardware_definitions=[], services=[])
+        return payload["containers"][0], seen
+
+    def stop(self, ago=3600, detail="limit 512 MiB", count=1):
+        import homestead_restarts as RESTARTS
+        return {"at": RESTARTS._iso(NOW - ago), "kind": "restart", "reason": "Ran out of memory", "container": "app",
+                "detail": detail, "count": count}
+
+    def test_the_edit_dialog_gets_memory_limit_advice_with_stops_at_this_limit(self):
+        records = [self.stop(), self.stop(), self.stop(ago=8 * DAY)]
+        calls = []
+        container, seen = self.edit_payload(lambda ns, name, kind, uid: calls.append((ns, name, kind, uid)) or {"records": records})
+        self.assertEqual([("lab", "web", "Deployment", "u1")], calls)
+        found, limits, kills, more = seen[0]
+        self.assertEqual(({"memory": "512Mi"}, 2, {"at_least": False, "outside": ""}), (limits, kills, more))
+        self.assertIs(container["usage"], found, "the use already worked out, not read twice")
+        self.assertEqual({"kills": 2, "at_least": False, "outside": ""}, container["limit_advice"])
+
+    def test_the_whole_advice_is_worked_out_from_the_records_and_the_week(self):
+        # A steady 400 MiB under a 512 MiB maximum, stopped twice at it (one record of
+        # three restarts): 512 x 1.5 = 768, and the count is a lower bound.
+        records = [self.stop(), self.stop(count=3)]
+        advice = self.edit_payload(lambda *a: {"records": records}, advice="real")[0]["limit_advice"]
+        self.assertEqual({"memory": "768Mi", "memory_mi": 768, "limit_mi": 512, "peak_mi": 400, "kills": 2,
+                          "at_least": True, "days": 7}, advice)
+
+    def test_stops_at_a_limit_the_form_does_not_set_are_named(self):
+        records = [self.stop(detail="limit 256 MiB"), self.stop(ago=7200, detail="limit 256 MiB")]
+        advice = self.edit_payload(lambda *a: {"records": records}, limits={}, advice="real")[0]["limit_advice"]
+        self.assertEqual({"kills": 2, "at_least": False, "days": 7, "outside": "256 MiB"}, advice)
+
+    def test_an_unreadable_restart_record_passes_no_count(self):
+        import homestead_shared as SHARED
+
+        def broken(*a):
+            raise SHARED.Unreadable("restarts.json could not be read")
+        self.assertIsNone(self.edit_payload(broken)[0]["limit_advice"]["kills"])
+
+    def test_an_app_without_a_uid_has_no_record_to_read(self):
+        def never(*a):
+            raise AssertionError("read without a uid")
+        self.assertEqual(0, self.edit_payload(never, uid="")[0]["limit_advice"]["kills"])
+
+    # Memory max advice: a higher limit for a container near it or stopped by it.
+    def week_found(self, peak, p95=400, rounds=2016):
+        return {"rounds": rounds, "hours": rounds * 300 // 3600, "samples": rounds, "mem_p95_mi": p95, "mem_max_mi": peak}
+
+    def advice(self, memory_mi, limit_mi, peak_mi, kills, at_least=False):
+        return {"memory": f"{memory_mi}Mi", "memory_mi": memory_mi, "limit_mi": limit_mi, "peak_mi": peak_mi,
+                "kills": kills, "at_least": at_least, "days": 7}
+
+    def test_a_peak_near_the_memory_max_suggests_a_higher_one(self):
+        # 590 is past 90% of 640; 590 x 1.25 = 737.5, rounded up to 16 MiB.
+        self.assertEqual(self.advice(752, 640, 590, 0), usage.limit_advice(self.week_found(590), {"memory": "640Mi"}, 0))
+
+    def test_a_peak_well_under_the_memory_max_gives_no_advice(self):
+        self.assertIsNone(usage.limit_advice(self.week_found(500), {"memory": "640Mi"}, 0))
+
+    def test_running_out_of_memory_asks_for_half_as_much_again(self):
+        self.assertEqual(self.advice(768, 512, 300, 2, at_least=True),
+                         usage.limit_advice(self.week_found(300, p95=250), {"memory": "512Mi"}, 2, at_least=True))
+
+    def test_a_critical_apps_limit_is_never_below_its_suggested_reservation(self):
+        # 580 x 1.5 = 870 -> 880, above 590 x 1.25 = 737.5
+        self.assertEqual(880, usage.limit_advice(self.week_found(590, p95=580), {"memory": "640Mi"}, 0, tier="critical")["memory_mi"])
+
+    def test_limits_in_gibibytes_and_in_decimal_megabytes(self):
+        # 1Gi is 1024 MiB: a 950 MiB peak is near it, 950 x 1.25 = 1187.5 -> 1200.
+        self.assertEqual(self.advice(1200, 1024, 950, 0), usage.limit_advice(self.week_found(950), {"memory": "1Gi"}, 0))
+        # 500M is 476.8 MiB: one stop asks for 715.3 -> 720.
+        self.assertEqual(self.advice(720, 477, 300, 1), usage.limit_advice(self.week_found(300, p95=250), {"memory": "500M"}, 1))
+
+    def test_no_memory_limit_no_advice(self):
+        self.assertIsNone(usage.limit_advice(self.week_found(590), {}, 3))
+        self.assertIsNone(usage.limit_advice(self.week_found(590), None, 3))
+
+    def test_stops_at_a_limit_set_elsewhere_are_said_without_a_value(self):
+        self.assertEqual({"kills": 3, "at_least": True, "days": 7, "outside": "512 MiB"},
+                         usage.limit_advice(self.week_found(590), {}, 3, at_least=True, outside="512 MiB"))
+        self.assertIsNone(usage.limit_advice(self.week_found(590), {}, 0, outside="512 MiB"))
+
+    def test_stops_with_no_readings_still_ask_for_half_as_much_again(self):
+        # No metrics-server, or not sampled yet: the stops need no readings.
+        self.assertEqual(self.advice(768, 512, None, 3), usage.limit_advice({"rounds": 0, "hours": 0, "samples": 0}, {"memory": "512Mi"}, 3))
+        self.assertIsNone(usage.limit_advice({"rounds": 0, "hours": 0, "samples": 0}, {"memory": "512Mi"}, 0))
+        self.assertIsNone(usage.limit_advice({"rounds": 0, "hours": 0, "samples": 0}, {"memory": "512Mi"}, None))
+
+    def test_with_less_than_a_day_a_stop_asks_for_half_as_much_again_and_a_peak_alone_waits(self):
+        self.assertEqual(self.advice(768, 512, 300, 1), usage.limit_advice(self.week_found(300, rounds=96), {"memory": "512Mi"}, 1))
+        self.assertIsNone(usage.limit_advice(self.week_found(500, rounds=96), {"memory": "512Mi"}, 0))
+
+    def test_an_unread_restart_record_still_gives_advice_from_the_peak(self):
+        self.assertIsNone(usage.limit_advice(self.week_found(590), {"memory": "640Mi"}, None)["kills"])
+        self.assertIsNone(usage.limit_advice(self.week_found(400), {"memory": "640Mi"}, None))
+
 
 
 class LoopTests(unittest.TestCase):

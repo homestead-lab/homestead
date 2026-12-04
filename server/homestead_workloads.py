@@ -48,6 +48,7 @@ import homestead_restructure as RESTRUCTURE
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_routes as ROUTER
 import homestead_schedules as SCHEDULES
+import homestead_shared as SHARED
 import homestead_start_order as START_ORDER
 import homestead_updates as UPDATES
 import homestead_update_rollouts as ROLLOUTS
@@ -953,6 +954,18 @@ def workload_edit_payload(ns, name, deployment, hardware_definitions=None, servi
             return f"Resource field · {ref['resourceFieldRef'].get('resource', '')}".strip(" ·")
         return "Managed Kubernetes reference"
 
+    # Its out-of-memory stops, read once for every container's Memory max
+    # advice; None when the record could not be read, which the advice says.
+    # Imported here: homestead_restarts imports this module.
+    import homestead_restarts as RESTARTS
+    uid = deployment["metadata"].get("uid", "")
+    try:
+        kill_records = RESTARTS.for_app(ns, name, "Deployment", uid)["records"] if uid else []
+    except SHARED.Unreadable:
+        kill_records = None
+    kills_since = time.time() - USAGE.WINDOW_DAYS * 86400
+    tier = PRIORITY.tier_of(pspec)[0]
+
     containers = []
     for container in pspec.get("containers", []) or []:
         mounts, hardware = [], []
@@ -982,11 +995,19 @@ def workload_edit_payload(ns, name, deployment, hardware_definitions=None, servi
                 if item.get("name") and item.get("valueFrom") and item["name"] not in own_values]
         requests = (container.get("resources", {}) or {}).get("requests", {}) or {}
         limits = (container.get("resources", {}) or {}).get("limits", {}) or {}
+        used = USAGE.summary(ns, name, container.get("name", ""), requests, limits, tier=tier)
+        # Stops at the limit the form sets; with none set, at any limit (a
+        # namespace default, a webhook), which the advice names.
+        stops = None if kill_records is None else RESTARTS.memory_stops(
+            kill_records, container.get("name", ""), limits.get("memory") or RESTARTS.ANY_LIMIT, kills_since)
         containers.append({
             "original_name": container.get("name", ""), "name": container.get("name", ""),
             "image": container.get("image", ""), "cpu": requests.get("cpu", ""), "memory": requests.get("memory", ""),
             "memory_limit": limits.get("memory", ""),
-            "usage": USAGE.summary(ns, name, container.get("name", ""), requests, limits, tier=PRIORITY.tier_of(pspec)[0]),
+            "usage": used,
+            "limit_advice": USAGE.limit_advice(
+                used, limits, None if stops is None else stops["kills"], tier=tier, at_least=bool(stops and stops["at_least"]),
+                outside="" if stops is None or limits.get("memory") else stops["limit"]),
             "env": literals, "env_refs": refs, "secret_env": sorted(own_values),
             "ports": [{"container": port.get("containerPort"), "name": port.get("name", ""),
                        "protocol": port.get("protocol", "TCP"),
