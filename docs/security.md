@@ -84,6 +84,26 @@ linked cluster, which applies its own rules to them.
   drops each page at once. It keeps and shows kind, namespace, name, expiry and
   state only; never a key, and nothing from inside the certificate. API keys
   and their owners are listed there for admins only.
+- **Who can reach what**: the map reads Services, Ingresses, NetworkPolicies,
+  the apps' own settings (host ports, host network, LAN addresses) and the
+  list of APIs the cluster serves. Where Traefik or Gateway API routes are
+  served, it reads which kinds each version serves and asks for at most one
+  object of each route kind, only to know whether any exist; it does not read
+  them into the map. The same goes for Contour, Istio, Kong, OpenShift and
+  APISIX route kinds. It changes nothing, never reads a Secret or a pod's log,
+  and makes no request outside the cluster. Viewers can see it, as they can
+  see Networking. `GET /api/network/exposure` tells a viewer, cluster-wide:
+  every Deployment, StatefulSet, DaemonSet and VM, with its namespace, kind
+  and whether it is stopped; the names of the Services in front of them, and
+  Services that match no app; load balancer addresses, external IPs, cluster
+  IPs, NodePort numbers, host ports and their host addresses, which apps use
+  the host network, LAN addresses and network names; Ingress names, host
+  names, paths and addresses; the NetworkPolicies that select each app, and
+  which of them allow everything; which route groups hold any route or could
+  not be counted; and tunnel connectors by name, kind and tunnel type.
+  A read that failed is named with a fixed sentence, the error's type and,
+  for an HTTP error, its status code; no error text from the cluster reaches
+  a viewer or the log.
 - **Linked clusters**: every request between them is HMAC-signed with a shared
   key over its sender, time, a single-use nonce, method, path, person, role
   and body. See `docs/multi-cluster.md`.

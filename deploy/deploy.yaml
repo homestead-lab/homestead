@@ -244,6 +244,32 @@ rules:
   - apiGroups: ["helm.cattle.io"]
     resources: [helmcharts]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Who can reach what: counts the routes of Traefik, Gateway API and other
+  # ingress controllers, one object of each kind at most, only to know
+  # whether a route Homestead does not read may publish an app (none is read
+  # into the map). Read only; named here so it does not rest on the
+  # Resources rule below.
+  - apiGroups: ["traefik.io", "traefik.containo.us"]
+    resources: [ingressroutes, ingressroutetcps, ingressrouteudps]
+    verbs: [get, list]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: [httproutes, grpcroutes, tlsroutes, tcproutes, udproutes]
+    verbs: [get, list]
+  - apiGroups: ["projectcontour.io"]
+    resources: [httpproxies]
+    verbs: [get, list]
+  - apiGroups: ["networking.istio.io"]
+    resources: [gateways]
+    verbs: [get, list]
+  - apiGroups: ["configuration.konghq.com"]
+    resources: [tcpingresses, udpingresses]
+    verbs: [get, list]
+  - apiGroups: ["route.openshift.io"]
+    resources: [routes]
+    verbs: [get, list]
+  - apiGroups: ["apisix.apache.org"]
+    resources: [apisixroutes]
+    verbs: [get, list]
   # Reconcile now (#742): an admin asks Flux to apply an app again, as
   # `flux reconcile` does, by setting one annotation on the Kustomization or
   # HelmRelease that applies it. Named here, patch only, so it does not rest

@@ -1,0 +1,137 @@
+{
+  "answer": [
+    "apps",
+    "unread",
+    "not_read",
+    "connectors",
+    "unmatched_routes"
+  ],
+  "app": [
+    "kind",
+    "namespace",
+    "name",
+    "system",
+    "self",
+    "stopped",
+    "orphan",
+    "group",
+    "paths",
+    "firewall"
+  ],
+  "path": [
+    "kind",
+    "reach",
+    "address",
+    "ports",
+    "host",
+    "path",
+    "network",
+    "signin",
+    "via"
+  ],
+  "via": [
+    "kind",
+    "name"
+  ],
+  "firewall": [
+    "state",
+    "policies",
+    "allowing",
+    "not_covered"
+  ],
+  "connector": [
+    "namespace",
+    "name",
+    "kind",
+    "tunnel",
+    "state",
+    "routes",
+    "error"
+  ],
+  "unread": [
+    "source",
+    "error"
+  ],
+  "values": {
+    "group": [
+      "internet",
+      "lan",
+      "unknown",
+      "tunnel",
+      "cluster"
+    ],
+    "orphan": [
+      "",
+      "none",
+      "not_known",
+      "manual"
+    ],
+    "firewall.state": [
+      "limited",
+      "allows_all",
+      "open",
+      "unread",
+      "unmatched"
+    ],
+    "path.kind": [
+      "tunnel",
+      "load_balancer",
+      "external_ip",
+      "node_port",
+      "host_port",
+      "host_network",
+      "lan_address",
+      "lan_network",
+      "ingress",
+      "cluster_address"
+    ],
+    "connector.state": [
+      "not_read",
+      "read",
+      "remote",
+      "no_config",
+      "unread"
+    ],
+    "connector.tunnel": [
+      "cloudflared",
+      "tailscale",
+      "ngrok",
+      "newt"
+    ],
+    "not_read.reason": [
+      "routes",
+      "refused",
+      "failed"
+    ],
+    "connector.kind": [
+      "Deployment",
+      "StatefulSet",
+      "DaemonSet"
+    ],
+    "not_read.group": [
+      "apisix.apache.org",
+      "configuration.konghq.com",
+      "gateway.networking.k8s.io",
+      "networking.istio.io",
+      "projectcontour.io",
+      "route.openshift.io",
+      "traefik.containo.us",
+      "traefik.io"
+    ],
+    "unread.source": [
+      "deployments",
+      "statefulsets",
+      "daemonsets",
+      "virtualmachines",
+      "services",
+      "ingresses",
+      "networkpolicies",
+      "discovery"
+    ]
+  },
+  "not_read": [
+    "group",
+    "reason",
+    "error"
+  ]
+}
