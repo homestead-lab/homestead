@@ -24,11 +24,14 @@ function archMissingCallout(missing) {
 }
 function architectureData(data) {
   if(!Array.isArray(data.clusters))return data;
-  const graph={workloads:[],volumes:[],nodes:[],vips:[],jobs:[],missing:data.missing || []};
+  const graph={workloads:[],volumes:[],nodes:[],vips:[],jobs:[],missing:data.missing || [],uses_state:"read"};
   for(const cluster of data.clusters){
     const site=cluster.site, key=id=>id?archId(id,site):id;
     graph.workloads.push(...cluster.workloads.map(w=>({...w,site,id:key(w.id),claims:w.claims.map(c=>({...c,vid:key(c.vid)})),
-      after:(w.after||[]).map(a=>({...a,id:key(a.id)}))})));
+      after:(w.after||[]).map(a=>({...a,id:key(a.id)})),uses:(w.uses||[]).map(u=>({...u,id:key(u.id)}))})));
+    // The worst state of any cluster; a member that sends none counts as read.
+    const rank={read:0,partial:1,unread:2}, state=rank[cluster.uses_state]===undefined?"read":cluster.uses_state;
+    if(rank[state]>rank[graph.uses_state||"read"])graph.uses_state=state;
     graph.volumes.push(...cluster.volumes.map(v=>({...v,site,id:key(v.id)})));
     graph.nodes.push(...cluster.nodes.map(n=>({...n,site,id:key(n.id),copies:n.copies.map(c=>({...c,vid:key(c.vid)}))})));
     graph.vips.push(...cluster.vips.map(v=>({...v,site,id:key(v.id)})));
@@ -49,6 +52,7 @@ async function viewFlow() {
   f.workloads.forEach(w => w.claims.forEach(c => { if (c.vid) links.push([w.id, c.vid, "mount"]); }));
   f.nodes.forEach(n => n.copies.forEach(c => links.push([c.vid, `${n.id}|${c.vid}`, "copy"])));
   links.push(...archStartLinks(f.workloads));
+  links.push(...archUseLinks(f.workloads));
   STATE.data.alinks = links;
   const used = new Set(links.flat());
   const mountedVolumes = mountedVolumeIds(links, f.jobs);
@@ -61,6 +65,7 @@ async function viewFlow() {
           ${appAvatar(w.name, w.icon)}<span class="a2name">${esc(w.name)}</span>
           <span class="a2meta">${esc(kind(w))}</span>
           ${(w.after || []).length ? `<span class="a2after">after ${esc(w.after.map(a => f.workloads.find(x => x.id === a.id)?.name || a.id.split("/").pop()).join(", "))}</span>` : ""}
+          ${archUsesText(w, f.workloads) ? `<span class="a2uses" title="Found in settings and ConfigMaps">${esc(archUsesText(w, f.workloads))}</span>` : ""}
           ${w.kind === "vm" && !w.running ? "" : `<button class="a2act" data-need="operator" title="${w.kind === "vm" ? "Migrate" : "Move to another host"}"
             onclick="event.stopPropagation();${w.kind === "vm" ? `vmMove(${jsq(w.ns || "lab")},${jsq(w.name)})` : `moveWorkload(${jsq(w.name)},${jsq(w.ns || "lab")})`}">⇄</button>`}
         </div>`;
@@ -121,6 +126,7 @@ async function viewFlow() {
           <span><i style="background:var(--arch-mount)"></i>mount</span>
           <span><i style="background:repeating-linear-gradient(90deg,var(--arch-copy) 0 3px,transparent 3px 7px)"></i>replica</span>
           ${f.workloads.some(w => (w.after || []).length) ? `<span><i style="background:var(--arch-after)"></i>starts after (→ the app it waits for)</span>` : ""}
+          ${f.workloads.some(w => (w.uses || []).length) || (f.uses_state && f.uses_state !== "read") ? archUsesLegend(f.uses_state) : ""}
         </div>
       `, {actionsClass:`arch-head-actions`})}
     ${archMissingCallout(f.missing)}
@@ -136,7 +142,30 @@ async function viewFlow() {
 function archStartLinks(workloads) {
   return (workloads || []).flatMap(w => (w.after || []).map(a => [w.id, a.id, a.committed ? "starts-after" : "starts-after pending"]));
 }
-const archStartsAfter = type => String(type).startsWith("starts-after");
+/* Uses: an app to each app its settings or ConfigMaps name, as [from, to,
+   "uses"]. A pair with a Starts after rule is drawn once, as Starts after. */
+function archUseLinks(workloads) {
+  return (workloads || []).flatMap(w => archUsesOnly(w).map(u => [w.id, u.id, "uses"]));
+}
+const archUsesOnly = w => (w.uses || []).filter(u => !(w.after || []).some(a => a.id === u.id));
+/* Starts after and uses join two apps, not a path to their data. */
+function archAppToApp(type) { return String(type).startsWith("starts-after") || type === "uses"; }
+/* The card's words for the phone, where no line is drawn. */
+function archUsesText(w, workloads) {
+  const names = archUsesOnly(w).map(u => (workloads || []).find(x => x.id === u.id)?.name || u.id.split("/").pop());
+  return names.length ? `uses ${names.join(", ")}` : "";
+}
+/* Where the links come from. Never "all": Secrets are not read. */
+const ARCH_USES_FOUND = "An app's settings, or a ConfigMap it reads, name another app's Service. Secrets are not read, so a link kept in a Secret is not shown.";
+const ARCH_USES_WORDS = {
+  read: ["uses: links found in settings and ConfigMaps", ARCH_USES_FOUND],
+  partial: ["uses: links found in settings and ConfigMaps", `${ARCH_USES_FOUND} Some ConfigMaps could not be read, so their links are not shown.`],
+  unread: ["uses: links could not be read", "The apps' settings could not be read. Refresh to try again."],
+};
+function archUsesLegend(state) {
+  const [label, words] = ARCH_USES_WORDS[state] || ARCH_USES_WORDS.read;
+  return `<span><i style="background:radial-gradient(circle,var(--arch-uses) 1px,transparent 1.5px) 0 0/5px 3px repeat-x"></i>${esc(label)} ${tip(words)}</span>`;
+}
 
 /* The volumes something is defined to mount: an app's or a VM's, and one
    only a scheduled job mounts - a backup target - which is in use too. */
@@ -233,13 +262,13 @@ function archRelated(id) {
   // either side of the one traced light up, and the trace does not go on.
   const walk = (from, forward) => {
     links.forEach(([a, b, type]) => {
-      if (archStartsAfter(type)) return;
+      if (archAppToApp(type)) return;
       const next = forward ? (a === from ? b : null) : (b === from ? a : null);
       if (next && !keep.has(next)) { keep.add(next); walk(next, forward); }
     });
   };
   start.forEach(item => { walk(item, true); walk(item, false); });
-  links.forEach(([a, b, type]) => { if (archStartsAfter(type) && (a === id || b === id)) { keep.add(a); keep.add(b); } });
+  links.forEach(([a, b, type]) => { if (archAppToApp(type) && (a === id || b === id)) { keep.add(a); keep.add(b); } });
   beside.forEach(item => keep.add(item));
   return keep;
 }
@@ -248,8 +277,8 @@ function drawArch(keep = STATE.data.archKeep) {
   $$(".arch2wrap").forEach((wrap,index)=>{
   const svg=wrap.querySelector(".archsvg");
   if(!svg)return;
-  const arrow=`a2arrow-${index}`;
-  let arrows=false;
+  const arrow=`a2arrow-${index}`, useArrow=`a2use-${index}`;
+  let arrows=false, useArrows=false;
   const localKeep=keep && [...wrap.querySelectorAll("[data-id]")].some(el=>el.dataset.id===STATE.data.archHover)?keep:null;
   const R = wrap.getBoundingClientRect();
   svg.setAttribute("viewBox", `0 0 ${R.width} ${R.height}`);
@@ -267,21 +296,24 @@ function drawArch(keep = STATE.data.archKeep) {
     const A = box(a), B = box(b);
     if (!A || !B) return "";
     const lit = localKeep && localKeep.has(a) && localKeep.has(b);
-    const after = archStartsAfter(type);
-    arrows ||= after;
+    const after = archAppToApp(type), uses = type === "uses";
+    arrows ||= after && !uses;
+    useArrows ||= uses;
     const bend = after ? 18 + Math.min(42, Math.abs(B.y - A.y) / 5) : Math.max(24, (B.l - A.r) / 2);
     // Both apps are in one column: starts after loops out on its right, to an arrowhead.
     const d = after ? `M ${A.r} ${A.y} C ${A.r + bend} ${A.y} ${B.r + bend} ${B.y} ${B.r + 2} ${B.y}`
       : `M ${A.r} ${A.y} C ${A.r + bend} ${A.y} ${B.l - bend} ${B.y} ${B.l} ${B.y}`;
     const cls = `a2link ${type}${localKeep ? (lit ? " lit" : " faded") : ""}`;
-    return `<path class="${cls}" d="${d}"${after ? ` marker-end="url(#${arrow})"` : ""}/>` + (lit && motion ? `<path class="a2flow ${type}" d="${d}"/>` : "");
+    return `<path class="${cls}" d="${d}"${after ? ` marker-end="url(#${uses ? useArrow : arrow})"` : ""}/>` + (lit && motion ? `<path class="a2flow ${type}" d="${d}"/>` : "");
   }).join("");
-  if (arrows) svg.insertAdjacentHTML("afterbegin", `<defs><marker id="${arrow}" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path class="a2arrowhead" d="M0,0L6,3L0,6z"/></marker></defs>`);
+  const marker = (id, cls) => `<marker id="${id}" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path class="${cls}" d="M0,0L6,3L0,6z"/></marker>`;
+  if (arrows || useArrows) svg.insertAdjacentHTML("afterbegin", `<defs>${arrows ? marker(arrow, "a2arrowhead") : ""}${useArrows ? marker(useArrow, "a2usehead") : ""}</defs>`);
   });
 }
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  ROB, archId, archMissingCallout, architectureData, viewFlow, archStartLinks, archStartsAfter, mountedVolumeIds,
+  ROB, archId, archMissingCallout, architectureData, viewFlow, archStartLinks, archUseLinks, archUsesOnly, archAppToApp, archUsesText,
+  ARCH_USES_FOUND, ARCH_USES_WORDS, archUsesLegend, mountedVolumeIds,
   scheduledJobs, archAddressWords, archWatch, archHighlight, archRelated, drawArch
 };

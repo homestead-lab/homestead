@@ -104,6 +104,13 @@ linked cluster, which applies its own rules to them.
   A read that failed is named with a fixed sentence, the error's type and,
   for an HTTP error, its status code; no error text from the cluster reaches
   a viewer or the log.
+- **Links between apps**: to draw which app uses which, Homestead reads apps'
+  environment values and the ConfigMaps they take environment from, each by
+  name and at most 100 at a time. From each link it keeps only names and a
+  port: the environment variable's name, the ConfigMap's name, the Service,
+  the app behind it, and a port of that Service. The browser gets only the
+  two apps. No value is kept, logged or sent to the browser, and no Secret is
+  read for this.
 - **Linked clusters**: every request between them is HMAC-signed with a shared
   key over its sender, time, a single-use nonce, method, path, person, role
   and body. See `docs/multi-cluster.md`.

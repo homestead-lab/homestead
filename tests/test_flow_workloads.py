@@ -7,6 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import server
+import homestead_routes as ROUTER
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakes.kube import no_cluster
 
@@ -165,6 +166,15 @@ class FlowWorkloadTests(unittest.TestCase):
             by = {w["id"]: w for w in server.FLOW.get_flow2()["workloads"]}
         self.assertEqual([{"id": "w:lab/shared-postgres", "committed": True}], by["w:lab/web"]["after"])
         self.assertEqual([], by["w:staging/web"]["after"])
+
+    def test_flow_says_when_the_links_could_not_be_read(self):
+        ROUTER.forget("applinks")
+        self.addCleanup(ROUTER.forget, "applinks")
+        # API holds no StatefulSet list, so the links reading fails.
+        with mock.patch.object(server.FLOW, "kget", side_effect=lambda path: API[path]):
+            flow = server.FLOW.get_flow2()
+        self.assertEqual("unread", flow["uses_state"])
+        self.assertTrue(all(w.get("uses") == [] for w in flow["workloads"] if w["kind"] == "container"))
 
     def test_unreadable_cronjobs_leave_the_page_without_a_jobs_lane(self):
         def kget(path):
