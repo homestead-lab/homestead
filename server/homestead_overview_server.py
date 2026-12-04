@@ -79,6 +79,7 @@ import homestead_storage as STORAGE
 import homestead_update_checks as CHECKS
 import homestead_weekly_trim as WEEKLY_TRIM
 import homestead_upgrades as UPGRADES
+import homestead_ups as UPS
 import homestead_uptime as UPTIME
 import homestead_vips as VIPS
 import homestead_vm_list as VM_LIST
@@ -362,6 +363,8 @@ def _alert_sources():
     take("gitops", GITOPS.alert_facts)
     take("expiry", EXPIRY.alert_facts)
     take("recovery", RECOVERY.alert_facts)
+    # The UPS is read on its own thread; this takes its last reading.
+    take("ups", UPS.alert_facts)
     # Log alerts read on their own thread; this only takes their last count.
     take("logs", LOGALERTS.alert_facts)
     take("previous-volumes", lambda: cached("previous-volumes", 60, RESTORE_SWAP.alert_facts))
@@ -431,6 +434,8 @@ def _alerts_loop():
     SUMMARY.start()
     # Quiet hours send their end pushes on a thread of their own, so they never delay a look.
     QUIET.start()
+    # The UPS is read every 10 s on a thread of its own, on the leader.
+    UPS.start(self_data_activity)
     while True:
         # One replica raises alerts, or every notification arrives twice.
         if LEADER.is_leader():

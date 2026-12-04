@@ -146,6 +146,9 @@ class UnreadNeverClearsTests(unittest.TestCase):
         # The summary and quiet hours threads are not this test's: none is started for the rest of the run.
         self.enterContext(mock.patch.object(self.OV.SUMMARY, "start", lambda: None))
         self.enterContext(mock.patch.object(self.OV.QUIET, "start", lambda: None))
+        # The UPS is read on its own thread too, started by the loop; the loop
+        # only takes its last status ("starting" here: nothing read, so held).
+        self.enterContext(mock.patch.object(self.OV.UPS, "start", lambda activity=None: None))
         self.pushed = []
         self.enterContext(mock.patch.object(self.OV, "push_alerts", lambda fresh: self.pushed.extend(fresh or [])))
         self.failing, self.failed = None, {}

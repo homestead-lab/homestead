@@ -755,6 +755,7 @@ class LoopTests(unittest.TestCase):
             raise _StopLoop()
         with mock.patch.object(OV.LOGALERTS, "start", lambda: None), \
                 mock.patch.object(OV.SUMMARY, "start", lambda: None), \
+                mock.patch.object(OV.UPS, "start", lambda activity=None: None), \
                 mock.patch.object(OV.QUIET, "start") as start, \
                 mock.patch.object(OV.QUIET, "step") as step, \
                 mock.patch.object(OV.LEADER, "is_leader", lambda: True), \
@@ -1001,6 +1002,7 @@ class OneRuleTests(DataDir):
                 mock.patch("builtins.print"):
             with mock.patch.object(OV.LOGALERTS, "start", lambda: None), \
                     mock.patch.object(OV.SUMMARY, "start", lambda: None), \
+                    mock.patch.object(OV.UPS, "start", lambda activity=None: None), \
                     mock.patch.object(OV.QUIET, "start", lambda: None), \
                     mock.patch.object(OV.LEADER, "is_leader", lambda: True), \
                     mock.patch.object(OV, "self_data_activity", contextlib.nullcontext, create=True), \

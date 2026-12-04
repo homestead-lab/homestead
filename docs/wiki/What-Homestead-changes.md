@@ -361,7 +361,7 @@ because a reinstall picks them up, and because some cannot be made again.
 | `PersistentVolumeClaim` `homestead-data` | Homestead's namespace | settings, job history, stats and the audit log. Depending on the volume's reclaim policy, the data is gone for good |
 | `Secret` `homestead-auth` | `lab` | Homestead's user accounts. Keep it if you may reinstall and want the same accounts |
 | `ConfigMap` `homestead-install` | `lab` | the installer's request to Homestead |
-| `ConfigMap`s `homestead-settings`, `homestead-outage-carry`, `homestead-portal`, `homestead-ipam`, `homestead-group-tiers`, `homestead-mqtt`, `homestead-hardware`, `homestead-sources`, `homestead-vm-store`, `homestead-vips`, `homestead-fleet`, `homestead-fleet-replay`, `homestead-clusters`, `homestead-iso-library` | `lab` | Homestead's records: settings, portal links, IP records, group tiers, hardware mappings, import sources, the VM store's list of kept images, address records, linked clusters, clusters known for moves, the ISO library's list. Your apps and VMs keep running without them |
+| `ConfigMap`s `homestead-settings`, `homestead-outage-carry`, `homestead-portal`, `homestead-ipam`, `homestead-group-tiers`, `homestead-mqtt`, `homestead-ups`, `homestead-hardware`, `homestead-sources`, `homestead-vm-store`, `homestead-vips`, `homestead-fleet`, `homestead-fleet-replay`, `homestead-clusters`, `homestead-iso-library` | `lab` | Homestead's records: settings, portal links, IP records, group tiers, the UPS settings, hardware mappings, import sources, the VM store's list of kept images, address records, linked clusters, clusters known for moves, the ISO library's list. Your apps and VMs keep running without them |
 | `Secret`s `homestead-unifi`, `homestead-mqtt`, `homestead-fleet-key` | `lab` | the UniFi and MQTT passwords, and the key linked clusters know this one by |
 | `Lease` `homestead-leader` | Homestead's namespace | which copy of Homestead led; nothing else reads it |
 | Homestead's own address, `Service` `homestead-vip`, if you gave it one | Homestead's namespace | nothing once Homestead is gone, but it keeps the address taken while it is there. It goes only if it selects Homestead |
@@ -388,6 +388,7 @@ And only if you want the accounts, records and data gone too, for good:
 kubectl -n lab delete secret/homestead-auth configmap/homestead-install \
   configmap/homestead-settings configmap/homestead-outage-carry configmap/homestead-portal \
   configmap/homestead-ipam configmap/homestead-group-tiers configmap/homestead-mqtt \
+  configmap/homestead-ups \
   configmap/homestead-hardware configmap/homestead-sources configmap/homestead-vm-store \
   configmap/homestead-vips configmap/homestead-fleet configmap/homestead-fleet-replay \
   configmap/homestead-clusters configmap/homestead-iso-library \

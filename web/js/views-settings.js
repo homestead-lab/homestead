@@ -82,7 +82,7 @@ const SETTINGS_SECTIONS = [
   ["monitoring", "Monitoring", "Thresholds and drives", ["monitoring", "health"], "Cluster", "pulse"],
   ["hardware", "Hardware and storage", "Devices, add-ons, Longhorn", ["hardware", "cluster", "namespaces"], "Cluster", "chip"],
   ["fleet", "Linked clusters", "Other Homesteads, moves", ["fleet"], "Cluster", "link"],
-  ["connections", "Connections", "UniFi, MQTT, alert webhook, App Store", ["connections", "mqtt", "apps", "integrations"], "Cluster", "plug"],
+  ["connections", "Connections", "UniFi, MQTT, UPS, alert webhook, App Store", ["connections", "mqtt", "apps", "integrations"], "Cluster", "plug"],
   ["access", "Users and access", "Accounts and roles", ["access"], "Cluster", "users"],
   ["troubleshooting", "Troubleshooting", "Bug reports and logs", ["troubleshooting"], "Cluster", "bug"],
   ["you", "Personal", "Appearance, this device, account", ["you", "device", "general"], "This account only", "user"],
@@ -301,6 +301,7 @@ async function viewSettings() {
       ${ipamUnifiCard()}
 
       ${UI.settingsCard(``, {tab:`mqtt`, id:`mqttCard`})}
+      ${UI.settingsCard(``, {tab:`connections`, id:`upsCard`})}
       ${UI.settingsCard(``, {tab:`connections`, id:`alertHookCard`})}
       ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span> asking each cluster</div>`, {tab:`fleet`, id:`fleetCard`})}
       ${UI.settingsCard(``, {tab:`fleet`, id:`fleetMovesCard`, hidden:true})}
@@ -377,7 +378,7 @@ const SETTINGS_LOADERS = {
   placement: [() => capacityForecastLoad(), () => rebalanceStatusLoad()],
   hardware: [() => namespacesPaint(), () => lhSettingsPaint(), () => window.storageClassesPaint?.(), () => window.addonsPaint?.()],
   fleet: [() => window.fleetSettingsPaint?.()],
-  connections: [() => mqttPaint(), () => alertHookPaint(),
+  connections: [() => mqttPaint(), () => upsSettingsPaint(), () => alertHookPaint(),
     // The UniFi card needs the IPAM record, which Settings does not otherwise load.
     () => unifiCardLoad()],
   access: [() => window.apiKeysPaint?.(), () => window.mcpCardPaint?.()],

@@ -656,6 +656,9 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/timeline/summary` | viewer |  | homestead_timeline_summary |
 | GET | `/api/updates/validated` | viewer |  | homestead_validated |
 | POST | `/api/updates/validated/settings` | admin |  | homestead_validated |
+| GET | `/api/ups` | viewer |  | homestead_ups |
+| POST | `/api/ups` | admin |  | homestead_ups |
+| POST | `/api/ups/test` | admin |  | homestead_ups |
 | GET | `/api/uptime` | viewer |  | homestead_uptime |
 | POST | `/api/uptime/setting` | operator |  | homestead_uptime |
 | DELETE | `/api/v1/*` | operator | yes | homestead_api_v1 |

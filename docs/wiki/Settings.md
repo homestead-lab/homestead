@@ -12,7 +12,7 @@ Settings has ten sections: nine that change the cluster for everyone, and
 | **Monitoring** | when bars and node cards turn amber or red; drive health |
 | **Hardware and storage** | hardware features (a Coral, an iGPU, a Zigbee stick) and **Rescan**; add-ons - the node probe, SMB and NFS shares, and Longhorn, KubeVirt, Multus and kube-vip where the cluster lacks them; Longhorn over-provisioning, minimum free space, replica rebuilds, whether apps with storage may move off a failed host and the V2 engine; storage classes; namespaces |
 | **Linked clusters** | other Homesteads managed from this one, and moving workloads between them |
-| **Connections** | UniFi Network; MQTT and Home Assistant - stats, and power control for the containers and VMs you pick; the alert webhook (alerts to ntfy, Gotify or any webhook, see [Alerts and PWA notifications](https://github.com/homestead-lab/homestead/blob/main/docs/notifications.md#alert-webhook)); the App Store catalogue |
+| **Connections** | UniFi Network; MQTT and Home Assistant - stats, and power control for the containers and VMs you pick; a UPS read from a NUT server (see [UPS](#ups)); the alert webhook (alerts to ntfy, Gotify or any webhook, see [Alerts and PWA notifications](https://github.com/homestead-lab/homestead/blob/main/docs/notifications.md#alert-webhook)); the App Store catalogue |
 | **Users and access** | users and their roles, and [API keys](API) |
 | **Troubleshooting** | bug reports and logs |
 | **Personal** | appearance, notifications on this device, your summary push, quiet hours, refresh rate, your password and signing out |
@@ -679,6 +679,54 @@ from the top bar shows that cluster's MQTT card and its own list. If two
 clusters use the same broker, give each its own base topic; the base topic is
 then part of each power control entity's id, so they don't overwrite each
 other in Home Assistant.
+
+## UPS
+
+Under **Connections**, **UPS** reads one UPS from a NUT server (the machine
+that runs `upsd`, usually the one the UPS's USB cable is plugged into).
+**Connect UPS** asks for the NUT server's address, its port (3493) and the UPS
+name from its `ups.conf`, as in `upsc ups@192.0.2.10`. An IP address works
+best: the cluster cannot look up `.local` names. **Test connection** reads the
+UPS once and says whether it is on mains power or on battery; it can be used
+5 times a minute.
+
+Homestead only reads. Every 10 seconds the leading copy asks the NUT server
+for the UPS's values, with no username or password, and sends the UPS no
+command. The NUT server must listen on its network address, not only on
+127.0.0.1 (`LISTEN` in `upsd.conf`). Homestead never reaches this host, a
+link-local or a cloud metadata address; it checks the address on save and on
+every read.
+
+Once a UPS is set up, the **Cluster** page shows a **UPS power** card: on mains
+or on battery, the charge, the runtime left, the load and when it was last
+read. The card names the NUT driver the UPS reports; `dummy-ups` is NUT's test
+driver, and the card says it is not a real UPS. New settings are read within 10
+seconds. A value the UPS does not report is shown as `?`, and so is a value out
+of its range; after three failed reads
+in a row, or with a late reading, no figures are shown. **On battery since**
+counts battery readings in a row: it starts again after three failed reads in
+a row, or when another copy of Homestead takes over the reading. How long the
+UPS has been on battery is measured on a clock that NTP cannot step. A reading
+over 30 seconds old is late: a late battery reading still counts as on battery,
+and a late mains reading counts as no power state. Two alerts come with it:
+
+| Alert | When |
+|---|---|
+| **The UPS is on battery** | the UPS reports OB (on battery); critical, raised at once. Low battery makes it worse, and that is sent about a minute after the UPS reports it |
+| **The UPS could not be read** | three reads in a row (about 30 seconds) with no answer, or with neither OL nor OB in `ups.status`; also **UPS readings are late** (the last reading is over 30 seconds old) and **The UPS settings could not be read** |
+
+A UPS that cannot be read is never taken as on mains or on battery: a battery
+alert already raised stays until the UPS answers again. If one read of the UPS
+settings fails or comes back garbled while this copy still leads, Homestead
+keeps reading the UPS with the last settings it read. Only the leading copy of
+Homestead reads the UPS and raises alerts. With no leading copy, which
+includes the cluster's API server not answering for more than about 10
+seconds, nobody reads the UPS and no UPS alert is raised. **Remove UPS** ends
+both alerts as removed. Homestead does not
+shut the cluster down by itself; on battery, the card offers **Shut down
+cluster**, the same review as the Cluster page's menu. The UPS settings are
+kept in the ConfigMap `homestead-ups`. They are not in the
+[configuration backup](#configuration-backup) yet.
 
 ## Notifications
 

@@ -189,6 +189,7 @@ MODULES = (
     "homestead_updates",
     "homestead_upgrades",
     "homestead_uplinks",
+    "homestead_ups",
     "homestead_uptime",
     "homestead_validated",
     "homestead_vm_disk_remove",

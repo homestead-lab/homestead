@@ -138,6 +138,7 @@ async function viewCluster() {
       <div class="row"><button class="btn" data-need="admin" onclick="clusterRemovePick()">Remove a host</button>
         <button class="btn" data-need="admin" onclick="clusterOnboarding()">Add a host</button></div></section>
   </div>
+  <div id="clusterUps">${STATE.data.upsHtml || ""}</div>
   <div id="clusterGitops"></div>
   <div id="clusterComponents">${STATE.data.componentsHtml || ""}</div>
   <div id="clusterUpgrades">${STATE.data.upgradeHtml || ""}</div>
@@ -148,6 +149,7 @@ async function viewCluster() {
   clusterUpgradesPaint();
   clusterComponentsPaint();
   clusterGitopsPaint();
+  upsClusterPaint();
   HealthInsights.load();
 }
 

@@ -316,6 +316,20 @@
       return {ok:true};
     },
     "/api/cluster/shutdown/recover": () => { window.__demoShutdown = null; return {ok:true}; },
+    // One UPS, on mains; window.__demoUps = "battery", "unreachable", "no-status" or "none" (not set up).
+    "/api/ups": (url, init) => {
+      if (init?.method === 'POST') return {ok:true};
+      const state = window.__demoUps || 'mains', now = Math.floor(Date.now() / 1000);
+      if (state === 'none') return {host:'', port:3493, ups:'ups', configured:false, status:{state:'off', fails:0, flags:[], read_at:0, battery_since:0, error:''}};
+      const battery = state === 'battery', silent = state === 'unreachable' || state === 'no-status';
+      return {host:'192.0.2.10', port:3493, ups:'ups', configured:true,
+        status:{state, fails:silent ? 3 : 0, flags:battery ? ['DISCHRG', 'OB'] : ['CHRG', 'OL'], charge:battery ? 71 : 100,
+          runtime:battery ? 720 : 2400, load:20, model:'Example UPS 1500', driver:'usbhid-ups', read_at:silent ? now - 45 : now - 4,
+          battery_since:battery ? now - 180 : 0,
+          error:state === 'unreachable' ? '192.0.2.10:3493 did not finish its answer within 5 seconds.'
+            : state === 'no-status' ? 'The UPS reports no power state.' : ''}};
+    },
+    "/api/ups/test": () => ({ok:true, detail:'192.0.2.10:3493 answered. The UPS is on mains power, at 100% charge.'}),
     // Rebooting a host: one app has nowhere else to go, one volume keeps a
     // single copy elsewhere while the host is down.
     // Removing Longhorn's leftover engine records from the restart review:
