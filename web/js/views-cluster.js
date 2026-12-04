@@ -314,21 +314,42 @@ window.componentUpgrade = async id => {
     <div class="note">${esc(COMPONENT_EFFECT[id](c, c.next).replace(/\s+/g, " "))}</div>
     ${componentCheckSection(c.check)}
     ${c.notes_url ? `<p class="small"><a href="${safeHref(c.notes_url)}" target="_blank" rel="noopener noreferrer">Read ${esc(c.next)}'s release notes ${icon("ext")}</a> first.</p>` : ""}
+    <div id="cmp_upgrade_status" role="status" aria-live="polite"></div>
     ${UI.actions(`<button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>
-      <button class="btn pri" onclick="componentUpgradeGo(${jsq(id)}, ${jsq(c.next)})">Upgrade to ${esc(c.next)}</button>`)}`);
+      <button id="cmp_upgrade_go" class="btn pri" onclick="componentUpgradeGo(${jsq(id)}, ${jsq(c.next)})">Upgrade to ${esc(c.next)}</button>`)}`);
 };
 
+/* Starting an upgrade reads every component again and fetches the release
+   before it answers, which can take a while: the dialog says so meanwhile.
+   The id keeps foldDialogNotes from moving it into "How this works". */
+const COMPONENT_STARTING = `<div class="note" id="cmp_upgrade_starting"><span class="spin2" aria-hidden="true"></span>
+  Checking the cluster and starting the upgrade. This can take up to a minute.</div>`;
+let componentUpgradeSending = false;
+
 window.componentUpgradeGo = async (id, to) => {
+  if (componentUpgradeSending) return;
   const ack = $("#cmp_check_ack");
   if (ack && !ack.checked) return toast("First tick the box to confirm that the problems were read", "bad");
+  const button = $("#cmp_upgrade_go"), status = $("#cmp_upgrade_status"), label = button?.textContent;
+  const open = () => !!button && $("#cmp_upgrade_go") === button;
+  componentUpgradeSending = true;
+  if (button) { button.disabled = true; button.textContent = "Starting…"; }
+  if (ack) ack.disabled = true;
+  if (status) status.innerHTML = COMPONENT_STARTING;
   try {
     const r = await api("/api/cluster/components/upgrade", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ component: id, to, ...(ack ? { accept_check: true } : {}) }) });
-    closeModal();
+    if (open()) closeModal();
     toast(r.detail, "ok");
     if (window.noteOperation) noteOperation(r.operation);
     clusterComponentsPaint();
-  } catch (e) { toast(e.message, "bad"); }
+  } catch (e) {
+    if (open() && status) status.innerHTML = UI.callout("bad", "The upgrade did not start", `<p>${esc(e.message)}</p>`);
+    else toast(e.message, "bad");
+  } finally {
+    componentUpgradeSending = false;
+    if (open()) { button.disabled = false; button.textContent = label; if (ack) ack.disabled = false; }
+  }
 };
 
 const componentManagePending = new Set();

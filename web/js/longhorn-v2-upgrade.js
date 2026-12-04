@@ -76,7 +76,8 @@ function lhV2UpgradePaint() {
       + UI.checklist(blockers.length ? blockers.map(title => ({state:'bad',title})) : [{state:'ok',title: view.mode === 'live' ? 'Hosts and V2 replicas meet the live upgrade requirements.' : 'V2 volumes are detached and their replicas are stopped.'}])
       + (view.mode === 'live' ? UI.ack('lhV2UpgradeBackup','I have backed up the V2 volumes before this upgrade.') : '')
       + lhV2UpgradeCheck(view.target)
-      + UI.actions([UI.cancel(),UI.button(`Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',disabled:!!blockers.length})].join(''))
+      + (LH_V2_STARTING ? '<div class="note" id="lhV2UpgradeStarting" role="status"><span class="spin2" aria-hidden="true"></span> Checking the cluster and starting the upgrade. This can take up to a minute.</div>' : '')
+      + UI.actions([UI.cancel(),UI.button(LH_V2_STARTING ? 'Starting…' : `Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',disabled:!!blockers.length || LH_V2_STARTING})].join(''))
       : (rows.length ? UI.section('Host progress',UI.table(['Host','Stage'],rows)) : UI.lead('No V2 host upgrade is recorded.')))
     + (!view.target && supported && admin ? UI.actions([
       UI.button(u.enabled ? 'Pause before next host' : 'Enable / resume live upgrades',`lhV2UpgradeSettings(${!u.enabled})`),
@@ -110,6 +111,7 @@ window.lhV2UpgradeStart = async () => {
   const ack = $('#cmp_check_ack');
   if (ack && !ack.checked) return toast('First tick the box to confirm that the problems were read','bad');
   LH_V2_STARTING = true;
+  lhV2UpgradePaint();
   try {
     const result = await api('/api/cluster/components/upgrade',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({component:'longhorn',to:view.target,v2_mode:view.mode,confirm_backup:view.mode === 'live',...(ack ? {accept_check:true} : {})})});
@@ -118,7 +120,7 @@ window.lhV2UpgradeStart = async () => {
     if (window.noteOperation) noteOperation(result.operation);
     clusterComponentsPaint();
   } catch (e) { toast(e.message,'bad'); }
-  finally { LH_V2_STARTING = false; }
+  finally { LH_V2_STARTING = false; if (LH_V2_UPGRADE.review === view && $('#lhV2UpgradeBody')) lhV2UpgradePaint(); }
 };
 
 window.lhV2UpgradeSettings = (enabled, timeoutOnly = false) => {
