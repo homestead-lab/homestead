@@ -144,6 +144,7 @@ const NETWORK_SECTIONS = [
   ["ip", "IP addresses", "Addresses", "ipam", "Every address on the subnets: static, reserved, DHCP, and those the cluster uses"],
   ["lan", "LAN networks", "Network", "network", "Networks that put a VM or app on the LAN like any other machine"],
   ["ports", "Ports and uplinks", "Network", "port", "Each host's network ports, bonds and uplinks, with link, speed and errors"],
+  ["reach", "Who can reach what", "Protection", "users", "Which apps the LAN and the internet can reach, and how Homestead knows"],
   ["firewall", "Firewall", "Protection", "shield", "Rules for the network traffic between apps"],
   ["expiry", "Certificates and keys", "Protection", "clock", "Certificates and keys that expire, and when"],
 ];
@@ -164,6 +165,7 @@ function networkSectionLine(key) {
     ip: () => STATE.data.ipam ? plural((STATE.data.ipam.subnets || []).length, "subnet") : "Subnets, DHCP and reservations",
     lan: () => window.__vmCreateOptions ? plural((window.__vmCreateOptions.network_details || []).length, "network") : "VLANs and bridges",
     ports: () => ports && `${plural(ports.counts?.ports || 0, "port")} on ${plural(ports.counts?.hosts || 0, "host")}`,
+    reach: () => STATE.data.exposure ? reachLine(STATE.data.exposure) : "Paths into each app",
     firewall: () => STATE.data.firewall ? plural(STATE.data.firewall.policies.length, "policy", "policies") : "Workload policies",
     expiry: () => STATE.data.expiry ? expiryLine(STATE.data.expiry) : "What expires, and when",
   }[key]?.() || "";
@@ -179,6 +181,7 @@ function networkAttentionAll() {
     if (c.severity === "info") continue;
     items.push({ kind: "port", section: "ports", what: c.title, why: c.body, where: "" });
   }
+  items.push(...(window.reachAttention?.(STATE.data.exposure) || []));
   return items;
 }
 
@@ -211,11 +214,14 @@ async function viewNetworking() {
   const key = networkTab();
   if (key === "ip") return viewIpam();
   if (key === "firewall") return viewFirewall();
+  if (key === "reach") return viewReach();
   if (key === "expiry") return viewExpiry();
-  const [data, baseline] = await Promise.all([api("/api/network"),
+  const [data, baseline, , exposure] = await Promise.all([api("/api/network"),
     key === "overview" ? api("/api/platform/baseline").catch(e => ({ unread: e.message })) : null,
-    key === "overview" || key === "ports" || !window.PORTS_VIEW?.report ? window.portsAcrossHostsPaint?.(true) : null]);
+    key === "overview" || key === "ports" || !window.PORTS_VIEW?.report ? window.portsAcrossHostsPaint?.(true) : null,
+    key === "overview" ? api("/api/network/exposure").catch(e => ({ error: e.message })) : null]);
   STATE.data.network = data;
+  if (key === "overview") STATE.data.exposure = exposure;
   const body = {
     overview: () => networkOverviewHtml(data, baseline),
     services: () => networkServicesHtml(data),
