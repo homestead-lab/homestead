@@ -1,3 +1,4 @@
+import contextlib
 import pathlib
 import sys
 import tempfile
@@ -6,6 +7,29 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import run_tests as RUN
+sys.path.insert(0, str(RUN.TESTS))
+import network_guard as NETWORK
+
+
+@contextlib.contextmanager
+def own_guard():
+    """A run inside this test process (RUN.run) with a network record of its own.
+    run() ends with the guard's report, and the guard keeps one record for the whole
+    process: without this, a thread another file's test left behind that reached the
+    network failed the nested run (seen twice in a row in one shard), and the nested
+    report used up the process's one wait for left-over threads before its own final
+    check. Marked as waited here: the nested run's tests start no threads to wait for.
+    What was refused meanwhile goes back into the process's record on the way out, so
+    another thread's call in that time still reaches the final check."""
+    outer, own = NETWORK.seen, {}
+    try:
+        with mock.patch.object(NETWORK, "seen", own), mock.patch.object(NETWORK, "_settled", [True]), \
+                mock.patch.object(NETWORK, "_waited", {}):
+            yield
+    finally:
+        with NETWORK._lock:
+            for test, calls in own.items():
+                outer.setdefault(test, []).extend(calls)
 
 
 class ShardTests(unittest.TestCase):
@@ -38,10 +62,22 @@ class NoClusterSummaryTests(unittest.TestCase):
                 K.kget("/api/v1/nodes")
         one = unittest.TestSuite([unittest.FunctionTestCase(reads_the_cluster)])
         out = io.StringIO()
-        with mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
-                mock.patch.dict(RUN.os.environ), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            self.assertTrue(RUN.run([]))
+        # Another file's test in this process reached the network (a thread it left
+        # behind): the nested run reports its own tests, not that one.
+        elsewhere = "test_elsewhere.T.test_it"
+        calls = [("connect to ('192.0.2.1', 9100)", "server/elsewhere.py:1 (read)")]
+        late = ("connect to ('192.0.2.2', 9100)", "server/elsewhere.py:2 (read)")
+        settled = list(NETWORK._settled)
+        with mock.patch.object(NETWORK, "seen", {elsewhere: list(calls)}):
+            with mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
+                    mock.patch.dict(RUN.os.environ), own_guard(), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertTrue(RUN.run([]))
+                # A left-over thread refused while the nested record is in place.
+                NETWORK.seen.setdefault("test_elsewhere.T.test_late", []).append(late)
+            self.assertEqual({elsewhere: calls, "test_elsewhere.T.test_late": [late]}, NETWORK.seen,
+                             "the process's own record keeps what it had and what was refused meanwhile")
+        self.assertEqual(settled, NETWORK._settled, "the process's final wait for left-over threads is still to come")
         self.assertRegex(out.getvalue(), r"(?m)^no_cluster: \d+ requests from \d+ tests turned away \(top: ")
 
 
@@ -58,7 +94,7 @@ class PodNameTests(unittest.TestCase):
             one = unittest.TestSuite([unittest.FunctionTestCase(lambda: seen.append(RUN.os.environ.get("HOSTNAME")))])
             with self.subTest(machine=machine), mock.patch.dict(RUN.os.environ, machine), \
                     mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    own_guard(), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 if not machine:
                     RUN.os.environ.pop("HOSTNAME", None)
                 RUN.run([])
