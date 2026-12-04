@@ -4,13 +4,15 @@
    something is in it. The page shows each under a divider that folds, with a
    chip per group to show just that one. */
 const NO_GROUP = "(none)";
+/* The group picked narrows this visit to Containers only, like a search: go()
+   clears it on the way to another page, and a reload starts at All groups.
+   Folded groups are a layout choice, so they are remembered. Earlier versions
+   remembered the pick too; that stored value is dropped. */
+try { localStorage.removeItem("homestead.containers.group"); } catch (e) { /* nothing stored */ }
 function workloadGroupPrefs() {
-  let pick = "", folded = [];
-  try {
-    pick = localStorage.getItem("homestead.containers.group") || "";
-    folded = JSON.parse(localStorage.getItem("homestead.containers.folded") || "[]");
-  } catch (e) { /* defaults */ }
-  return { pick, folded: new Set(Array.isArray(folded) ? folded : []) };
+  let folded = [];
+  try { folded = JSON.parse(localStorage.getItem("homestead.containers.folded") || "[]"); } catch (e) { /* defaults */ }
+  return { pick: STATE.containersGroup || "", folded: new Set(Array.isArray(folded) ? folded : []) };
 }
 function workloadGroupNames(rows) {
   return [...new Set(rows.map(w => w.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
@@ -23,7 +25,7 @@ function groupKeyIndex(key) {
   return at;
 }
 window.pickWorkloadGroup = index => {
-  try { localStorage.setItem("homestead.containers.group", WL_GROUP_KEYS[index] || ""); } catch (e) { /* this visit only */ }
+  STATE.containersGroup = WL_GROUP_KEYS[index] || "";
   renderWorkloads();
 };
 window.foldWorkloadGroup = index => {

@@ -207,6 +207,8 @@ function go(v, options = {}) {
   // Its polls (page: true) end with it; a poll's reads do not use the page's signal alone.
   window.UI?.stopPagePolls?.();
   STATE.busy = false;
+  // The group picked on Containers belongs to that visit (views-workloads-groups.js).
+  if (v !== STATE.view) STATE.containersGroup = "";
   STATE.view = v;
   // A search narrows the page it was typed on. Going somewhere else starts
   // unfiltered - unless a search result was what led here, or the address
