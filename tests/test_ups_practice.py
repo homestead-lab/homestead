@@ -20,7 +20,7 @@ import homestead_ups as UPS  # noqa: E402
 import homestead_ups_practice as PRACTICE  # noqa: E402
 import homestead_ups_rule as RULE  # noqa: E402
 from fakes.kube import Kube  # noqa: E402
-from test_ups_rule import AT_ONCE, MARKER, ON, STORE, Stub, configmap  # noqa: E402
+from test_ups_rule import AT_LIMIT, MARKER, ON, STORE, Stub, configmap  # noqa: E402
 
 READING = {"power": "mains", "runtime": 2400.0, "charge": 100.0, "load": 20.0, "model": "Example UPS",
            "driver": "usbhid-ups", "flags": ["OL"]}
@@ -91,18 +91,18 @@ class Practice(unittest.TestCase):
             data = kube.object(STORE)["data"]
             self.assertNotIn("countdown.json", data, "the real countdown is never touched")
             self.assertEqual(json.loads(data[PRACTICE.PRACTICE_KEY]), {}, "the practice record is cleared at the end")
-        self.assertEqual(got["trigger"], "fsd")
+        self.assertEqual(got["trigger"], "runtime")
 
     def test_the_practice_walks_the_rules_real_records_in_its_own_key(self):
         kube = self.kube()
         written = []
         kube.react("PUT", STORE, lambda method, path, body: written.append(dict(body["data"])) or None)
-        got = self.practise("low-battery")
+        got = self.practise("time")
         practice = [json.loads(w[PRACTICE.PRACTICE_KEY]) for w in written if PRACTICE.PRACTICE_KEY in w]
         self.assertTrue(any(p.get("outage", "").startswith("practice-") and "seconds" in p for p in practice), practice)
         self.assertTrue(any(p.get("started") for p in practice), "the start is marked, in the practice record")
         self.assertTrue(all("countdown.json" not in w for w in written))
-        self.assertEqual((got["reason"], got["readings"]), ("The UPS reports low battery", 3))
+        self.assertEqual((got["reason"], got["readings"]), ("On battery for 5 minutes", 31))
 
     def test_time_on_battery_is_simulated_not_waited_for(self):
         self.kube(rule={**ON, "on": False, "after_minutes": 120})
@@ -121,12 +121,12 @@ class Practice(unittest.TestCase):
         for on in (True, False):
             self.kube(rule={**ON, "on": on})
             PRACTICE._runs.update(running=False, at=[])
-            self.assertEqual(self.practise("fsd")["outcome"], "start", on)
+            self.assertEqual(self.practise("time")["outcome"], "start", on)
 
     def test_a_blocked_review_says_how_many_checks_and_names_them_to_the_admin_only(self):
         self.kube()
         self.stub = Stub(ready=False, blockers=[f"Finish or recover job: {MARKER}", "Host node-a is not ready"])
-        got = self.practise("fsd")
+        got = self.practise("time")
         self.assertEqual((got["outcome"], got["words"]), ("blocked", "The shutdown would be blocked by 2 checks."))
         self.assertEqual(got["blockers"], [f"Finish or recover job: {MARKER}", "Host node-a is not ready"])
         self.assertIn("ups-practice:shutdown-blocked", self.keys_raised())
@@ -137,7 +137,7 @@ class Practice(unittest.TestCase):
     def test_a_review_that_raises_is_one_blocking_check_in_fixed_words(self):
         self.kube()
         self.stub.review = mock.Mock(side_effect=RuntimeError(MARKER))
-        got = self.practise("fsd")
+        got = self.practise("time")
         self.assertEqual((got["outcome"], got["words"]), ("blocked", "The shutdown would be blocked by 1 check."))
         self.assertNotIn(MARKER, json.dumps(got))
 
@@ -162,7 +162,7 @@ class Practice(unittest.TestCase):
     def test_it_never_touches_the_real_alerts_countdown_or_marks(self):
         kube = self.kube(rule=ON)
         UPS.STATUS["rule"] = before = {**RULE.IDLE, "on": True, "phase": "idle"}
-        self.practise("fsd")
+        self.practise("time")
         for results, _ in self.raised:
             self.assertEqual(list(results), ["ups-practice"])
         self.assertTrue(all(w[0].startswith("ups-practice:") for w in self.withdrawn))
@@ -198,7 +198,7 @@ class Practice(unittest.TestCase):
             UPS._set(state="battery", read_at=1_000_000)     # the loop read OB meanwhile
             return real_review()
         self.stub.review = review
-        got = self.practise("fsd")
+        got = self.practise("time")
         self.assertEqual(got["outcome"], "stopped")
         self.assertEqual(got["words"], "A real power cut began, so the practice stopped. The UPS rule takes over.")
         self.assertEqual(self.stub.calls, [])
@@ -206,9 +206,9 @@ class Practice(unittest.TestCase):
         # The real rule, with nothing from the practice.
         self.stub.review = real_review
         self.assertEqual(RULE._memory["streak"], 0)
-        ticks = iter([0.0, 0.0])
-        UPS.step(1_000_000, leading=True, read=lambda cfg: UPS.reading({"ups.status": AT_ONCE}),
-                 beat=lambda *a, **k: None, clock=lambda: next(ticks))
+        for mono in range(0, 310, 10):      # battery readings up to the time limit
+            UPS.step(1_000_000 + mono, leading=True, read=lambda cfg: UPS.reading({"ups.status": AT_LIMIT}),
+                     beat=lambda *a, **k: None, clock=lambda m=float(mono): m)
         self.assertEqual(len(self.stub.calls), 1)
         real = json.loads(kube.object(STORE)["data"]["countdown.json"])
         self.assertFalse(real["outage"].startswith("practice-"))
@@ -237,8 +237,9 @@ class Practice(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Set up the UPS"):
             self.practise()
         self.kube()
-        with self.assertRaisesRegex(ValueError, "Pick what to practise"):
-            self.practise("cosmic-rays")
+        for trigger in ("cosmic-rays", "low-battery", "fsd"):
+            with self.assertRaisesRegex(ValueError, "Pick what to practise: time on battery or runtime."):
+                self.practise(trigger)
 
     # -- what the rule would see now --------------------------------------------------
     def test_it_reads_the_ups_once_and_shows_what_the_rule_would_see(self):
@@ -308,7 +309,7 @@ class PracticeReview2(unittest.TestCase):
         self.read.return_value = {**READING, "flags": ["LB", "OL"]}
         got = self.practise("time")
         self.assertTrue(got["lb_on_mains"])
-        self.assertIn("any power cut", got["lb_words"])
+        self.assertIn("The battery may need replacing.", got["lb_words"])
         self.read.return_value = dict(READING)
         self.assertFalse(self.practise("time")["lb_on_mains"])
 
@@ -323,7 +324,7 @@ class PracticeReview2(unittest.TestCase):
     def test_the_practice_blocked_alert_promises_no_second_look(self):
         self.kube()
         self.stub = Stub(ready=False, blockers=["a", "b"])
-        self.practise("fsd")
+        self.practise("time")
         bodies = [f["body"] for results, _ in self.raised for facts in results.values() for f in facts]
         self.assertTrue(any("blocked by 2 checks" in b for b in bodies))
         self.assertFalse(any("checks again" in b for b in bodies))
@@ -372,7 +373,7 @@ class PracticeReview3(unittest.TestCase):
     def test_every_practice_alert_is_for_admins_and_not_critical(self):
         self.kube()
         self.stub = Stub(ready=False, blockers=["a"])
-        self.practise("fsd")
+        self.practise("time")
         facts = [f for results, _ in self.raised for facts in results.values() for f in facts]
         self.assertEqual({f["key"] for f in facts}, set(PRACTICE.ALERT_KEYS))
         for fact in facts:

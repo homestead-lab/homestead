@@ -6,7 +6,7 @@ is on or off, to see what a power cut would do without powering anything off.
 What it runs, in order, all of it the rule's:
 - one real read of the UPS, to show what the rule would see now;
 - decide() over simulated readings for the trigger picked (on battery for the
-  set time, a runtime below the limit, low battery, or a forced shutdown),
+  set time, or a runtime below the limit),
   in simulated time, so it takes seconds, not minutes;
 - the countdown record's writes (_swap, then _mark) in a record of its own,
   PRACTICE_KEY, never the real countdown;
@@ -36,7 +36,7 @@ import homestead_ups as UPS
 import homestead_ups_rule as RULE
 
 PRACTICE_KEY = "practice.json"          # its countdown record: never countdown.json
-TRIGGERS = ("time", "runtime", "low-battery", "fsd")
+TRIGGERS = ("time", "runtime")
 LIMIT, WINDOW = 4, 3600                 # practice runs an hour, from this copy
 STEP = UPS.EVERY                        # seconds between simulated readings, as the loop reads
 SOURCE = "ups-practice"                 # its alerts' source and key prefix: never the rule's
@@ -78,11 +78,7 @@ def _readings(what, rule):
     below = rule["runtime_below_minutes"] * 60
     for n in range(rounds):
         mono = float(n * STEP)
-        if what == "fsd":
-            yield mono, ["FSD", "OB"], None
-        elif what == "low-battery":
-            yield mono, (["LB", "OB"] if n else ["OB"]), None
-        elif what == "runtime":
+        if what == "runtime":
             yield mono, ["OB"], float(max(1, below - 30))
         else:
             yield mono, ["OB"], None
@@ -174,7 +170,7 @@ def practise(body):
     body = body if isinstance(body, dict) else {}
     what = body.get("trigger")
     if what not in TRIGGERS:
-        raise ValueError("Pick what to practise: time on battery, runtime, low battery or a forced shutdown.")
+        raise ValueError("Pick what to practise: time on battery or runtime.")
     now = time.time()
     with _lock:
         if _runs["running"]:

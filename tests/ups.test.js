@@ -239,7 +239,10 @@ test("the rule row: nothing without a UPS, Turn on when off, Edit rule and Turn 
   actions.length = 0;
   const html = ctx.upsRuleRowHtml(SET, { on: true, after_minutes: 5, runtime_below_minutes: 0 });
   assert.deepEqual(actions.map(a => a.label), ["Edit rule", "Turn off", "Practise UPS shutdown"]);
-  assert.match(html, /After 5 minutes on battery, on low battery, or a forced shutdown \(FSD\)\./);
+  assert.match(html, /After 5 minutes on battery\./);
+  assert.doesNotMatch(html, /low battery|FSD/);
+  assert.match(ctx.upsRuleRowHtml(SET, { on: true, after_minutes: 5, runtime_below_minutes: 15 }),
+    /After 5 minutes on battery, or below 15 minutes of runtime\./);
   actions.length = 0;
   assert.match(ctx.upsRuleRowHtml(SET, { unreadable: true }), /could not be read/);
 });
@@ -290,7 +293,8 @@ test("turning it on shows the runtime the UPS reports now, the driver, and how l
   assert.match(html, /UPS driver: usbhid-ups/);
   assert.match(html, /id="ups_runtime"[^>]*value="0"/, "the runtime limit is off by default");
   assert.match(html, /A shutdown can take up to 30 minutes/);
-  assert.match(html, /last resort/);
+  assert.match(html, /Low battery \(LB\) and a forced shutdown \(FSD\) never start it/);
+  assert.doesNotMatch(html, /last resort|at once/);
   assert.doesNotMatch(html, /the countdown starts at the turn-on/, "on mains there is no countdown to start");
 });
 
@@ -320,7 +324,7 @@ test("NUT's test driver is warned about plainly before the rule is turned on", a
 // Practise UPS shutdown (homestead_ups_practice.py).
 function practise(rule, answer) {
   const t = load(), shown = [], posted = [];
-  Object.assign(t.ctx, { modal: (title, html) => shown.push([title, html]), toast: () => {}, $: () => ({ value: "low-battery" }),
+  Object.assign(t.ctx, { modal: (title, html) => shown.push([title, html]), toast: () => {}, $: () => ({ value: "time" }),
     api: async (path, init) => { posted.push([path, JSON.parse(init.body)]); return answer; } });
   t.ctx.STATE.data.ups = { ...SET, status: { state: "mains" } };
   t.ctx.STATE.data.upsRule = rule;
@@ -335,8 +339,7 @@ test("the practice dialog offers the triggers that are set, and says nothing pow
   assert.match(html, /Nothing powers off/);
   assert.match(html, /<option value="time">On battery for 5 minutes<\/option>/);
   assert.doesNotMatch(html, /value="runtime"/);
-  assert.match(html, /<option value="low-battery">/);
-  assert.match(html, /<option value="fsd">/);
+  assert.doesNotMatch(html, /value="low-battery"|value="fsd"/, "low battery and FSD never start the shutdown");
   assert.match(html, /Practice: /, "it says phones get the alert, marked as practice");
   assert.match(html, /Admins get the alert/, "admins only (D1)");
   assert.match(html, /Quiet hours hold its push\./, "not critical (D1)");
@@ -347,14 +350,14 @@ test("the practice dialog offers the triggers that are set, and says nothing pow
 
 test("a practice run that would start shows the plan and what the rule sees now", async () => {
   const t = practise({ on: false, after_minutes: 5, runtime_below_minutes: 0 },
-    { ok: true, outcome: "start", words: "The shutdown would start now.", reason: "The UPS reports low battery", after: 20,
+    { ok: true, outcome: "start", words: "The shutdown would start now.", reason: "On battery for 5 minutes", after: 300,
       plan: { hosts: 3, apps: 12, volumes: 4, vms: 1 }, blockers: [],
       reading: { state: "mains", runtime: 720, charge: 100, flags: ["OL"], driver: "dummy-ups" } });
   await t.ctx.upsPractiseRun();
-  assert.deepEqual(t.posted, [["/api/ups/practice", { trigger: "low-battery" }]]);
+  assert.deepEqual(t.posted, [["/api/ups/practice", { trigger: "time" }]]);
   const [, html] = t.shown.at(-1);
   assert.deepEqual(t.callouts.at(-1), ["ok", "The shutdown would start now"]);
-  assert.match(html, /The UPS reports low battery/);
+  assert.match(html, /On battery for 5 minutes, 5 minutes into the made-up power cut/);
   assert.match(html, /Hosts: 3/);
   assert.match(html, /Runtime now: About 12 min/);
   assert.match(html, /UPS driver: dummy-ups, a test driver, not a real UPS/);
@@ -395,7 +398,6 @@ test("the Settings row says, always, what the rule cannot do", () => {
     assert.match(html, /only while Homestead runs and reaches the cluster and the NUT server/);
     assert.match(html, /A UPS self-test counts as on battery\./);
   }
-  assert.match(ctx.upsRuleRowHtml(SET, { on: true, after_minutes: 5, runtime_below_minutes: 0 }), /or a forced shutdown \(FSD\)/);
 });
 
 test("editing with no runtime reported now keeps the saved runtime limit and says why", async () => {
@@ -425,7 +427,8 @@ test("the card: a shutdown cancelled by an admin, a record that cannot be read, 
   html = ctx.upsClusterCardHtml({ ...SET, status: { state: "mains", read_at: 1000, flags: ["LB", "OL"],
     rule: { on: true, phase: "idle", runtime_held: true, lb_on_mains: true } } }, 1000);
   assert.match(html, /The UPS runtime limit is above what the UPS reports on mains\./);
-  assert.match(html, /The UPS reports low battery while on mains/);
+  assert.match(html, /The UPS reports low battery while on mains\. The battery may need replacing\./);
+  assert.doesNotMatch(html, /any power cut/);
   assert.match(html, /Status words: LB OL/);
 });
 
@@ -443,7 +446,7 @@ test("the practice result says low battery on mains when it saw it", async () =>
   const t = practise({ on: false, after_minutes: 5, runtime_below_minutes: 0 },
     { ok: true, outcome: "start", words: "The shutdown would start now.", reason: "On battery for 5 minutes", after: 300,
       plan: { hosts: 1, apps: 1, volumes: 1, vms: 0 }, blockers: [], lb_on_mains: true,
-      lb_words: "The UPS reports low battery while on mains. With the rule on, any power cut longer than about 20 seconds starts the cluster shutdown.",
+      lb_words: "The UPS reports low battery while on mains. The battery may need replacing.",
       reading: { state: "mains", runtime: 720, charge: 100, flags: ["LB", "OL"], driver: "usbhid-ups" } });
   await t.ctx.upsPractiseRun();
   assert.match(t.shown.at(-1)[1], /The UPS reports low battery while on mains/);

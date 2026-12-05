@@ -22,17 +22,17 @@ REAL_SHARE = UPS._share     # the stepped tests patch it; the viewer tests put i
 ON = {"on": True, "after_minutes": 5, "runtime_below_minutes": 15}
 FP = RULE.fingerprint(ON)
 WALL = 1_000_000.0          # the wall clock of the last counted reading in cut()
-AT_ONCE = "OB FSD"          # a reading that starts the shutdown on its own
+AT_LIMIT = "OB"             # after reach_limit(), the battery reading that reaches the time limit
 
 
 def seen(state="battery", flags=("OB",), fresh=True, runtime=None, wall=WALL + 10, look=None):
     return {"state": state, "flags": list(flags), "fresh": fresh, "runtime": runtime, "wall": wall, "look": look}
 
 
-def mem(streak=0, last=None, lb=0, low=0, counted=("o", 7)):
+def mem(streak=0, last=None, low=0, counted=("o", 7)):
     """This copy's memory: readings in a row, the last one's monotonic time, and
     which reading of which cut it last counted (cut() below is reading 7 of "o")."""
-    return {"streak": streak, "last": last, "lb": lb, "low": low, "counted": counted if streak else None}
+    return {"streak": streak, "last": last, "low": low, "counted": counted if streak else None}
 
 
 def cut(seconds=0.0, **more):
@@ -68,13 +68,12 @@ class Decide(unittest.TestCase):
             ("a calibration on battery", seen("battery", ("CAL", "OB"))),
             ("a calibration on battery with LB", seen("battery", ("CAL", "LB", "OB"))),
             ("one battery reading, little runtime", seen("battery", ("OB",), runtime=30.0)),
-            ("one low battery reading", seen("battery", ("LB", "OB"))),
         ]
         for name, s in rows:
-            for memory in (mem(), mem(5, 90.0, lb=3, low=3)):
+            for memory in (mem(), mem(5, 90.0, low=3)):
                 for countdown in ({}, cut(290.0)):
                     view, _, _ = decide(s, countdown=countdown, memory=memory)
-                    if name in ("one battery reading, little runtime", "one low battery reading") and memory["streak"]:
+                    if name == "one battery reading, little runtime" and memory["streak"]:
                         continue    # the second reading in a row: a real trigger, tested below
                     self.assertNotEqual(view["phase"], "start", (name, memory, countdown))
 
@@ -100,22 +99,20 @@ class Decide(unittest.TestCase):
         view, record, _ = RULE.decide(seen("battery", ("FSD", "OB")), ON, None, mem(3, 90.0), 100.0, "new")
         self.assertEqual((view["phase"], view["hold"], record), ("held", "store", None))
 
-    def test_low_battery_needs_two_readings_in_a_row(self):
-        view, record, memory = decide(seen("battery", ("LB", "OB")))
-        self.assertEqual((view["phase"], memory["lb"]), ("counting", 1), "one low battery reading starts nothing")
-        view, _, _ = decide(seen("battery", ("LB", "OB")), countdown=record, memory=memory, mono=110.0)
-        self.assertEqual(view["phase"], "start")
-        self.assertIn("low battery", view["reason"])
-        # A reading without LB between them starts the pair again.
-        _, record, memory = decide(seen("battery", ("LB", "OB")))
-        _, record, memory = decide(seen(), countdown=record, memory=memory, mono=110.0)
-        view, _, _ = decide(seen("battery", ("LB", "OB")), countdown=record, memory=memory, mono=120.0)
-        self.assertEqual(view["phase"], "counting")
-
-    def test_fsd_with_ob_starts_at_once(self):
-        view, _, _ = decide(seen("battery", ("FSD", "OB")))
-        self.assertEqual(view["phase"], "start")
-        self.assertEqual(view["reason"], "The UPS reports a forced shutdown (FSD) on battery")
+    def test_low_battery_and_a_forced_shutdown_never_start_it(self):
+        # A UPS reports LB or FSD with a minute or two of battery left: too
+        # late for a shutdown that can take 30. Only the two limits start it.
+        for flags in (("LB", "OB"), ("FSD", "OB"), ("FSD", "LB", "OB")):
+            record, memory = {}, mem()
+            for n in range(10):             # 100 seconds of them, well short of the 5-minute limit
+                view, record, memory = decide(seen("battery", flags, wall=WALL + 10 * n), countdown=record,
+                                              memory=memory, mono=100.0 + 10 * n)
+                self.assertEqual(view["phase"], "counting", (flags, n))
+            self.assertEqual(record["seconds"], 90.0, flags)
+            # They count as battery readings toward the time limit, as any other.
+            view, record, _ = decide(seen("battery", flags, wall=WALL + 100), countdown={**record, "seconds": 290.0},
+                                     memory=memory, mono=200.0)
+            self.assertEqual((view["phase"], view["reason"]), ("start", "On battery for 5 minutes"), flags)
 
     def test_time_on_battery_at_its_threshold_and_one_round_before(self):
         view, record, _ = decide(seen(), countdown=cut(280.0), memory=mem(2, 90.0), mono=99.0)
@@ -192,7 +189,7 @@ class Decide(unittest.TestCase):
         for stored, hold in (({"outage": "o", "cancelled": True, "at": WALL, "seq": 7}, "cancelled"),
                              ({"outage": "o", "started": "a1", "at": WALL, "seq": 7}, "started")):
             for flags in (("OB",), ("LB", "OB"), ("FSD", "OB")):
-                view, record, _ = decide(seen("battery", flags), countdown=stored, memory=mem(9, 90.0, lb=9))
+                view, record, _ = decide(seen("battery", flags), countdown=stored, memory=mem(9, 90.0))
                 self.assertEqual((view["phase"], view["hold"], record["outage"]), ("held", hold, "o"), flags)
                 self.assertEqual(record.get("started"), stored.get("started"))
 
@@ -248,7 +245,7 @@ class Decide(unittest.TestCase):
                             ({"outage": "o", "started": "a", "at": WALL, "seq": 3}, "unstarted")):
             for gap in (RULE.GAP + 1, 3 * 3600, -3600):
                 view, record, _ = decide(seen(("battery"), ("FSD", "OB"), wall=WALL + gap, look="none"),
-                                         countdown=marks, memory=mem(9, 90.0, lb=9))
+                                         countdown=marks, memory=mem(9, 90.0))
                 self.assertEqual((view["phase"], view["hold"], record["outage"]), ("held", hold, "o"), (marks, gap))
                 self.assertEqual((record.get("started"), record.get("cancelled")),
                                  (marks.get("started"), marks.get("cancelled")))
@@ -268,7 +265,7 @@ class Decide(unittest.TestCase):
     def test_a_started_mark_with_no_shutdown_behind_it_is_said_and_never_retried(self):
         marked = {"outage": "o", "started": "a", "at": WALL, "seq": 7}
         for flags in (("OB",), ("FSD", "OB"), ("LB", "OB")):
-            view, record, _ = decide(seen("battery", flags, look="none"), countdown=marked, memory=mem(9, 90.0, lb=9))
+            view, record, _ = decide(seen("battery", flags, look="none"), countdown=marked, memory=mem(9, 90.0))
             self.assertEqual((view["phase"], view["hold"]), ("held", "unstarted"), flags)
             self.assertEqual(view["reason"], "The UPS rule could not shut the cluster down in this power cut. "
                                              "Shut it down by hand")
@@ -379,6 +376,12 @@ class Stepped(unittest.TestCase):
         return UPS.step(1_000_000 + mono if now is None else now, leading=leading, read=read,
                         beat=lambda *a, **k: None, clock=lambda: next(ticks))
 
+    def reach_limit(self, at, minutes=5):
+        """Battery readings every 10 seconds up to just before `at`, so the
+        battery reading at `at` reaches the time limit and starts the shutdown."""
+        for mono in range(int(at) - minutes * 60, int(at), 10):
+            self.step(float(mono))
+
     def stored(self, kube, key="countdown.json"):
         text = (kube.object(STORE)["data"] or {}).get(key)
         return json.loads(text) if text is not None else None
@@ -400,7 +403,7 @@ class Stepped(unittest.TestCase):
                                             {"origin": {"by": "ups", "outage": outage}})])
         self.assertEqual(status["rule"]["phase"], "started")
         for mono in range(310, 400, 10):
-            self.step(float(mono), status=AT_ONCE)
+            self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 1, "never twice in one power cut")
         [line] = [c.args[0] for c in self.audit.call_args_list]
         self.assertEqual({k: line[k] for k in ("via", "user", "event", "method", "path")},
@@ -505,14 +508,15 @@ class Stepped(unittest.TestCase):
         self.assertEqual(self.starts(), 1)
         self.assertIn("runtime", self.audit.call_args.args[0]["detail"])
 
-    def test_low_battery_on_one_reading_starts_nothing_on_two_it_starts(self):
+    def test_low_battery_and_forced_shutdown_readings_start_nothing_before_the_time_limit(self):
         self.kube()
-        self.step(0.0, status="OB LB")
-        self.step(10.0, status="OB")
-        self.step(20.0, status="OB LB")
+        for mono in range(0, 300, 10):
+            status = self.step(float(mono), status="OB LB" if mono % 20 else "OB FSD")
+            self.assertEqual(status["rule"]["phase"], "counting", mono)
         self.assertEqual(self.starts(), 0)
-        self.step(30.0, status="OB LB")
-        self.assertEqual(self.starts(), 1)
+        status = self.step(300.0, status="OB LB FSD")
+        self.assertEqual(self.starts(), 1, "the time limit starts it")
+        self.assertIn("On battery for 5 minutes", self.audit.call_args.args[0]["detail"])
 
     def test_a_rule_changed_mid_outage_counts_again(self):
         kube = self.kube()
@@ -583,12 +587,13 @@ class Stepped(unittest.TestCase):
     def test_a_blocked_plan_starts_nothing_names_its_blockers_and_is_reviewed_every_30_seconds(self):
         self.kube()
         self.stub = Stub(ready=False, blockers=["Finish or recover job: Move app", "Every host must be Ready with a verified identity and boot ID"])
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.assertEqual((self.starts(), self.stub.reviews), (0, 1))
         for mono in (10.0, 20.0):
-            self.step(mono, status=AT_ONCE)
+            self.step(mono, status=AT_LIMIT)
         self.assertEqual(self.stub.reviews, 1, "not every round")
-        status = self.step(30.0, status=AT_ONCE)
+        status = self.step(30.0, status=AT_LIMIT)
         self.assertEqual((self.stub.reviews, self.starts()), (2, 0))
         self.assertEqual(status["rule"]["blocker_count"], 2)
         [blocked] = [f for f in UPS.alert_facts(now=1_000_030) if f.get("key") == "ups:shutdown-blocked"]
@@ -598,9 +603,9 @@ class Stepped(unittest.TestCase):
         self.assertLessEqual(len(blocked["body"]), 240)
         # Unblocked while the cut goes on: it starts, with the button's call.
         self.stub.plan.update(ready=True, blockers=[])
-        self.step(40.0, status=AT_ONCE)
+        self.step(40.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 0, "the next review is due at 60 s")
-        self.step(60.0, status=AT_ONCE)
+        self.step(60.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         args, kwargs = self.stub.calls[0]
         self.assertEqual(args[0], {"confirm": "SHUT DOWN CLUSTER", "review_token": "t1"})
@@ -609,7 +614,8 @@ class Stepped(unittest.TestCase):
     def test_a_blocked_plan_then_mains_starts_nothing(self):
         self.kube()
         self.stub = Stub(ready=False, blockers=["Host node-a is not ready"])
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.plan.update(ready=True, blockers=[])
         self.step(10.0, status="OL")
         self.step(40.0, status="OL")
@@ -620,7 +626,8 @@ class Stepped(unittest.TestCase):
         self.stub.refuse = ValueError("The effect on the cluster changed. Review the shutdown again.")
         # The plan moved between the rule's review and start()'s own: a new token.
         self.stub.on_start = lambda: self.stub.plan.update(review_token="t2")
-        status = self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        status = self.step(0.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         self.assertEqual((status["rule"]["hold"], status["rule"]["blocker_count"]), ("changed", 0))
         self.assertEqual(status["rule"]["reason"], "The plan changed. Homestead reviews it again in 30 seconds")
@@ -628,16 +635,17 @@ class Stepped(unittest.TestCase):
         keys = [f.get("key") for f in UPS.alert_facts(now=1_000_000)]
         self.assertNotIn("ups:shutdown-blocked", keys, "a changed plan is not a blocker")
         self.stub.refuse = self.stub.on_start = None
-        self.step(10.0, status=AT_ONCE)
+        self.step(10.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1, "reviewed again 30 s later, not at once")
-        self.step(30.0, status=AT_ONCE)
+        self.step(30.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 2)
         self.assertEqual(self.stub.calls[1][0][0]["review_token"], "t2")
 
     def test_a_start_refused_with_the_same_plan_is_one_blocking_check(self):
         kube = self.kube()
         self.stub.refuse = ValueError("A shutdown already exists. Check it before trying again.")
-        status = self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        status = self.step(0.0, status=AT_LIMIT)
         self.assertEqual((status["rule"]["hold"], status["rule"]["blocker_count"]), ("blocked", 1))
         self.assertNotIn("started", self.stored(kube))
 
@@ -656,7 +664,8 @@ class Stepped(unittest.TestCase):
             RULE._memory.update(memory[0])
             RULE._review.update(memory[1])
         self.stub.on_start = second_leader
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.assertTrue(seen_inside[0], "the mark was stored before start was called")
         self.assertEqual(self.starts(), 1)
 
@@ -674,7 +683,8 @@ class Stepped(unittest.TestCase):
                 current["metadata"]["resourceVersion"] = str(int(current["metadata"]["resourceVersion"]) + 7)
             return None
         kube.react("PUT", STORE, other)
-        status = self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        status = self.step(0.0, status=AT_LIMIT)
         self.assertEqual(raced, [True])
         self.assertEqual(self.starts(), 0, "the other copy marked it first")
         self.assertEqual(self.stored(kube)["started"], "other")
@@ -682,13 +692,14 @@ class Stepped(unittest.TestCase):
 
     def test_a_restart_right_after_start_does_not_start_again(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         UPS.reset()
         RULE.forget()
         self.stub.journal = None            # even a journal that cannot show it
         for mono in range(20, 400, 10):
-            self.step(float(mono), status=AT_ONCE)
+            self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         self.assertTrue(self.stored(kube)["started"])
 
@@ -699,10 +710,11 @@ class Stepped(unittest.TestCase):
             self.stub.journal = {"phase": "preparing", "origin": {"by": "ups", "outage": self.stored(kube)["outage"]}}
         self.stub.on_start = lost_reply
         self.stub.refuse = OSError("the reply was lost")
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.refuse = None
         for mono in range(10, 200, 10):
-            self.step(float(mono), status=AT_ONCE)
+            self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         self.assertTrue(self.stored(kube)["started"])
 
@@ -711,31 +723,35 @@ class Stepped(unittest.TestCase):
         self.stub.refuse = ValueError("A shutdown already exists. Check it before trying again.")
         # Read once before the start (nothing there), then no more.
         with mock.patch.object(Stub, "state", side_effect=[None] + [OSError("timed out")] * 50):
-            self.step(0.0, status=AT_ONCE)
+            self.reach_limit(0.0)
+            self.step(0.0, status=AT_LIMIT)
             for mono in range(10, 200, 10):
-                self.step(float(mono), status=AT_ONCE)
+                self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         self.assertTrue(self.stored(kube)["started"])
 
     def test_a_failed_or_cancelled_rule_shutdown_is_not_started_again_in_the_cut(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         outage = self.stored(kube)["outage"]
         for phase, rounds in (("failed", range(10, 100, 10)), ("released", range(100, 190, 10))):
             self.stub.journal = {"phase": phase, "origin": {"by": "ups", "outage": outage}}
             for mono in rounds:
-                self.step(float(mono), status=AT_ONCE)
+                self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         # A new power cut counts again.
         self.step(200.0, status="OL")
-        self.step(210.0, status=AT_ONCE)
+        self.reach_limit(510.0)
+        self.step(510.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 2)
 
     def test_a_copy_that_stopped_leading_before_the_start_starts_nothing(self):
         kube = self.kube()
         # Leading when the round began, not any more when the start comes.
+        self.reach_limit(0.0)
         with mock.patch.object(UPS, "_is_leader", side_effect=[True, False, False, False]):
-            UPS.step(1_000_000, read=lambda cfg: UPS.reading({"ups.status": AT_ONCE}),
+            UPS.step(1_000_000, read=lambda cfg: UPS.reading({"ups.status": AT_LIMIT}),
                      beat=lambda *a, **k: None, clock=lambda: 0.0)
         self.assertEqual(self.starts(), 0)
         self.assertNotIn("started", self.stored(kube))
@@ -743,7 +759,8 @@ class Stepped(unittest.TestCase):
     def test_a_shutdown_already_running_is_left_alone(self):
         self.kube()
         self.stub.journal = {"phase": "draining"}
-        status = self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        status = self.step(0.0, status=AT_LIMIT)
         self.assertEqual((self.starts(), status["rule"]["hold"]), (0, "running"))
 
     # -- a mark with no shutdown behind it (the journal look) ------------------
@@ -755,7 +772,8 @@ class Stepped(unittest.TestCase):
         self.stub.refuse = OSError("the process died")       # start() raised: the mark stays
         # ... and the failure could not be kept in the record: only this copy knows.
         with mock.patch.object(RULE, "_failed", side_effect=OSError("timed out")):
-            status = self.step(0.0, status=AT_ONCE)
+            self.reach_limit(0.0)
+            status = self.step(0.0, status=AT_LIMIT)
         self.stub.refuse = None
         self.assertEqual(self.starts(), 1)
         self.assertEqual(status["rule"]["hold"], "unstarted", "this copy saw the start fail: said at once")
@@ -763,11 +781,11 @@ class Stepped(unittest.TestCase):
         UPS.reset()
         RULE.forget()
         for mono in range(10, 60, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
             self.assertEqual(status["rule"]["hold"], "started", mono)
         self.assertEqual(self.unstarted_facts(1_000_050), [])
         for mono in range(60, 600, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 1, "never retried")
         self.assertEqual(status["rule"]["hold"], "unstarted")
         [fact] = self.unstarted_facts(1_000_590)
@@ -785,30 +803,33 @@ class Stepped(unittest.TestCase):
             RULE.forget()
             kube = self.kube()
             self.stub = Stub()
-            self.step(0.0, status=AT_ONCE)
+            self.reach_limit(0.0)
+            self.step(0.0, status=AT_LIMIT)
             outage = self.stored(kube)["outage"]
             self.stub.journal = {"phase": phase, "progress": 30, "deadline": deadline,
                                  "origin": {"by": "ups", "outage": outage}}
             for mono in range(10, 120, 10):
-                status = self.step(float(mono), status=AT_ONCE)
+                status = self.step(float(mono), status=AT_LIMIT)
             self.assertEqual((status["rule"]["hold"], self.starts()), ("unstarted", 1), phase)
             self.assertEqual(len(self.unstarted_facts(1_000_110)), 1, phase)
 
     def test_a_rule_shutdown_that_runs_is_not_said(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         for mono in range(10, 300, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(status["rule"]["hold"], "started")
         self.assertEqual(self.unstarted_facts(1_000_290), [])
         self.assertTrue(self.stored(kube)["started"])
 
     def test_the_journal_is_looked_at_most_every_30_seconds(self):
         self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         reads = self.stub.reads
         for mono in range(10, 310, 10):
-            self.step(float(mono), status=AT_ONCE)
+            self.step(float(mono), status=AT_LIMIT)
         self.assertLessEqual(self.stub.reads - reads, 10)
         self.assertGreaterEqual(self.stub.reads - reads, 9)
 
@@ -816,7 +837,8 @@ class Stepped(unittest.TestCase):
         # Power came back mid-shutdown, the write fence refused the clear, the
         # cluster was recovered, and a second cut begins before the mark is cleared.
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         first = self.stored(kube)["outage"]
         self.stub.journal = {"phase": "released", "origin": {"by": "ups", "outage": first}}
         self.stub.committed = True
@@ -828,26 +850,28 @@ class Stepped(unittest.TestCase):
     def test_a_released_shutdown_that_never_handed_power_over_is_not_spent(self):
         # Cancelled (or failed) and then recovered by hand: no second start in this cut.
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         first = self.stored(kube)["outage"]
         self.stub.journal = {"phase": "released", "origin": {"by": "ups", "outage": first}}
         for mono in range(10, 200, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual((status["rule"]["hold"], self.starts()), ("unstarted", 1))
         self.assertEqual(self.stored(kube)["outage"], first)
 
     def test_a_blocked_attempt_and_a_mark_with_no_start_leave_audit_lines(self):
         self.kube()
         self.stub = Stub(ready=False, blockers=["a", "b"])
+        self.reach_limit(0.0)
         for mono in range(0, 100, 10):
-            self.step(float(mono), status=AT_ONCE)
+            self.step(float(mono), status=AT_LIMIT)
         events = [c.args[0]["event"] for c in self.audit.call_args_list]
         self.assertEqual(events, ["ups-shutdown-blocked"], "once while the same checks block it")
         self.assertIn("2 checks", self.audit.call_args.args[0]["detail"])
         self.stub.plan.update(ready=True, blockers=[])
         self.stub.refuse = OSError("lost")
         for mono in range(100, 200, 10):
-            self.step(float(mono), status=AT_ONCE)
+            self.step(float(mono), status=AT_LIMIT)
         events = [c.args[0]["event"] for c in self.audit.call_args_list]
         self.assertEqual(events, ["ups-shutdown-blocked", "ups-shutdown-unstarted"])
         self.assertIn("OSError", self.audit.call_args.args[0]["detail"])
@@ -922,17 +946,18 @@ class Stepped(unittest.TestCase):
         self.assertLess(battery["body"].index("old."), battery["body"].index("The cluster shutdown starts"))
 
     # -- cancel -------------------------------------------------------------
-    def test_cancel_holds_for_the_rest_of_the_cut_low_battery_included_and_ends_on_mains(self):
+    def test_cancel_holds_for_the_rest_of_the_cut_and_ends_on_mains(self):
         kube = self.kube()
         self.step(0.0)
         self.step(10.0)
         RULE.cancel()
-        for mono in range(20, 1000, 10):
-            status = self.step(float(mono), status="OB LB" if mono % 20 else AT_ONCE)
+        for mono in range(20, 1000, 10):        # well past the time limit
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual((self.starts(), status["rule"]["hold"]), (0, "cancelled"))
         self.step(1000.0, status="OL")
         self.assertEqual(self.stored(kube), {})
-        self.step(1010.0, status=AT_ONCE)
+        self.reach_limit(1310.0)
+        self.step(1310.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
 
     def test_cancel_refuses_with_no_countdown_and_after_the_start(self):
@@ -948,21 +973,21 @@ class Stepped(unittest.TestCase):
     def test_rule_off_starts_nothing_and_writes_nothing(self):
         kube = self.kube(rule={**ON, "on": False})
         for mono in range(0, 1000, 10):
-            self.step(float(mono), status=AT_ONCE)
+            self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 0)
         self.assertEqual([w for w in kube.writes if w[1] == STORE], [])
         self.assertEqual(self.stub.reviews, 0, "the shutdown code is never touched")
 
     def test_no_rule_record_is_off(self):
         kube = self.kube(rule=None)
-        for mono in range(0, 100, 10):
-            self.step(float(mono), status=AT_ONCE)
+        for mono in range(0, 400, 10):
+            self.step(float(mono), status=AT_LIMIT)
         self.assertEqual((self.starts(), kube.writes), (0, []))
 
     def test_unreadable_rule_settings_start_nothing_and_warn(self):
         kube = self.kube(rule="{not json", countdown={"outage": "o", "rule": FP, "seconds": 290.0})
         for mono in range(0, 100, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual((self.starts(), status["rule"]["hold"]), (0, "rule"))
         self.assertEqual(self.stored(kube), {})
         keys = [f.get("key") for f in UPS.alert_facts(now=1_000_090)]
@@ -970,8 +995,8 @@ class Stepped(unittest.TestCase):
 
     def test_an_unreadable_countdown_record_starts_nothing(self):
         kube = self.kube(countdown="[broken")
-        for mono in range(0, 100, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+        for mono in range(0, 400, 10):
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual((self.starts(), status["rule"]["hold"]), (0, "store"))
         self.assertEqual(kube.object(STORE)["data"]["countdown.json"], "[broken", "nothing writes over it")
 
@@ -979,8 +1004,8 @@ class Stepped(unittest.TestCase):
         kube = self.kube()
         kube.fail(STORE, 500, times=100, method="PUT")
         kube.fail("/api/v1/namespaces/lab/configmaps", 500, times=100, method="POST")
-        for mono in range(0, 100, 10):
-            self.step(float(mono), status=AT_ONCE)
+        for mono in range(0, 400, 10):
+            self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 0)
 
     def test_while_its_shutdown_runs_a_refused_countdown_write_is_logged_once_a_minute(self):
@@ -990,7 +1015,8 @@ class Stepped(unittest.TestCase):
         import contextlib
         import io
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         fence = ValueError("A cluster shutdown is running. Open Cluster → Shut down cluster to see its progress.")
         out = io.StringIO()
@@ -1008,7 +1034,7 @@ class Stepped(unittest.TestCase):
         self.step(0.0)
         kube.fail(STORE, 500, times=100, method="GET")
         for mono in range(10, 1000, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual((self.starts(), status["rule"]["hold"]), (0, "store"))
 
     def test_removing_the_ups_clears_the_countdown_turns_the_rule_off_and_withdraws_its_alerts(self):
@@ -1022,7 +1048,8 @@ class Stepped(unittest.TestCase):
         withdrawn = {c.args[0] for c in withdraw.call_args_list}
         self.assertTrue({"ups:shutdown-blocked", "ups:countdown-held", "ups:rule-unread"} <= withdrawn, withdrawn)
         self.assertFalse(json.loads(kube.object(STORE)["data"]["rule.json"])["on"])
-        status = self.step(20.0, status=AT_ONCE)
+        self.reach_limit(20.0)
+        status = self.step(20.0, status=AT_LIMIT)
         self.assertEqual((self.starts(), self.stored(kube), status["rule"]["phase"]), (0, {}, "idle"))
 
     def test_a_ups_that_reports_no_runtime_is_said_when_the_runtime_limit_is_on(self):
@@ -1065,6 +1092,7 @@ class NothingFreeLeavesForViewers(unittest.TestCase):
 
     setUp = Stepped.setUp
     kube, step, stored, starts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts
+    reach_limit = Stepped.reach_limit
 
     def everything_a_viewer_can_read(self, run):
         import contextlib
@@ -1092,7 +1120,8 @@ class NothingFreeLeavesForViewers(unittest.TestCase):
     def test_a_blocker_text_reaches_no_viewer_but_the_admin_review_shows_it(self):
         self.k = self.kube()
         self.stub = Stub(ready=False, blockers=[f"Finish or recover job: {MARKER}", "Host node-a is not ready"])
-        seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_ONCE))
+        self.reach_limit(0.0)
+        seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_LIMIT))
         self.assert_hidden(seen)
         self.assertEqual((UPS.STATUS["rule"]["hold"], UPS.STATUS["rule"]["blocker_count"]), ("blocked", 2))
         [blocked] = [f for f in UPS.alert_facts(now=1_000_500) if f.get("key") == "ups:shutdown-blocked"]
@@ -1106,7 +1135,8 @@ class NothingFreeLeavesForViewers(unittest.TestCase):
     def test_a_review_that_raises_reaches_no_viewer(self):
         self.k = self.kube()
         self.stub.review = mock.Mock(side_effect=RuntimeError(MARKER))
-        seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_ONCE))
+        self.reach_limit(0.0)
+        seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_LIMIT))
         self.assert_hidden(seen)
         self.assertEqual(UPS.STATUS["rule"]["hold"], "blocked")
         self.assertIn("RuntimeError", seen["log"])
@@ -1117,7 +1147,8 @@ class NothingFreeLeavesForViewers(unittest.TestCase):
     def test_a_journal_read_that_raises_reaches_no_viewer(self):
         self.k = self.kube()
         self.stub.state = self.stub.public_state = mock.Mock(side_effect=OSError(MARKER))
-        seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_ONCE))
+        self.reach_limit(0.0)
+        seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_LIMIT))
         self.assert_hidden(seen)
         self.assertEqual((UPS.STATUS["rule"]["hold"], UPS.STATUS["rule"]["reason"]), ("journal", RULE.HOLD_WORDS["journal"]))
         import homestead_cluster_shutdown as CS
@@ -1131,7 +1162,8 @@ class NothingFreeLeavesForViewers(unittest.TestCase):
             RULE.forget()
             self.k = self.kube()
             self.stub = Stub(refuse=error)
-            seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_ONCE))
+            self.reach_limit(0.0)
+            seen = self.everything_a_viewer_can_read(lambda: self.step(0.0, status=AT_LIMIT))
             self.assert_hidden(seen)
             self.assertNotIn(MARKER, json.dumps(UPS.STATUS["rule"]))
 
@@ -1148,12 +1180,13 @@ class NothingFreeLeavesForViewers(unittest.TestCase):
         self.stub.refuse = OSError(MARKER)
 
         def run():
-            self.step(0.0, status=AT_ONCE)
+            self.reach_limit(0.0)
+            self.step(0.0, status=AT_LIMIT)
             self.stub.refuse = None
             self.stub.state = mock.Mock(return_value={"phase": "failed", "message": MARKER,
                                                       "origin": {"by": "ups", "outage": self.stored(self.k)["outage"]}})
             for mono in range(10, 100, 10):
-                self.step(float(mono), status=AT_ONCE)
+                self.step(float(mono), status=AT_LIMIT)
         seen = self.everything_a_viewer_can_read(run)
         self.assert_hidden(seen)
         self.assertIn("ups:shutdown-not-started", seen["facts"])
@@ -1185,8 +1218,9 @@ class RealShutdown(unittest.TestCase):
         with Kube(configmap()), mock.patch.object(RULE, "_shutdown", return_value=fake.s), \
              mock.patch.object(RULE, "_ops", return_value=ops), mock.patch.object(RULE, "_audit"), \
              mock.patch.object(UPS, "_share"):
-            UPS.step(1_000_000, leading=True, read=lambda cfg: UPS.reading({"ups.status": AT_ONCE}),
-                     beat=lambda *a, **k: None, clock=lambda: 0.0)
+            for mono in range(-300, 10, 10):    # battery readings up to the time limit, then the start
+                UPS.step(1_000_000 + mono, leading=True, read=lambda cfg: UPS.reading({"ups.status": AT_LIMIT}),
+                         beat=lambda *a, **k: None, clock=lambda m=float(mono): m)
         state = fake.s.state()
         self.assertEqual(state["origin"]["by"], "ups")
         self.assertEqual(ops.start.call_args[0][1], "Shut down cluster · started by the UPS rule")
@@ -1387,6 +1421,7 @@ class Review2(unittest.TestCase):
     setUp = Stepped.setUp
     kube, step, stored, starts, unstarted_facts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts, \
         Stepped.unstarted_facts
+    reach_limit = Stepped.reach_limit
 
     def facts(self, key, now):
         return [f for f in UPS.alert_facts(now=now) if f.get("key") == key]
@@ -1400,48 +1435,52 @@ class Review2(unittest.TestCase):
                                  "origin": {"by": "ups", "outage": self.stored(kube)["outage"]}}
         self.stub.on_start = wrote_then_failed
         self.stub.refuse = OSError("the coordinator pod could not be created")
-        status = self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        status = self.step(0.0, status=AT_LIMIT)
         self.assertEqual(status["rule"]["hold"], "unstarted")
         self.assertEqual(len(self.unstarted_facts(1_000_000)), 1)
         self.stub.refuse = None
         for mono in range(10, 120, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
             self.assertEqual(status["rule"]["hold"], "unstarted", mono)
         self.assertEqual(self.starts(), 1, "never retried")
 
     def test_a_rule_shutdown_stuck_in_its_first_phase_counts_as_not_running(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         outage = self.stored(kube)["outage"]
         self.stub.journal = {"phase": "preparing", "progress": 0, "deadline": 1_000_000 + 1800,
                              "origin": {"by": "ups", "outage": outage}}
         grace = RULE.START_GRACE
         for mono in range(10, grace, 10):
-            self.assertEqual(self.step(float(mono), status=AT_ONCE)["rule"]["hold"], "started", mono)
+            self.assertEqual(self.step(float(mono), status=AT_LIMIT)["rule"]["hold"], "started", mono)
         for mono in range(grace, grace + 70, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(status["rule"]["hold"], "unstarted")
         # One that has moved on is running.
         RULE.forget()
         self.stub.journal = {**self.stub.journal, "progress": 10}
-        self.assertEqual(self.step(grace + 70.0, status=AT_ONCE)["rule"]["hold"], "started")
+        self.assertEqual(self.step(grace + 70.0, status=AT_LIMIT)["rule"]["hold"], "started")
 
     # -- I2 -------------------------------------------------------------------------
     def test_an_admin_who_cancelled_the_rules_shutdown_gets_no_critical_alert(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         outage = self.stored(kube)["outage"]
         self.stub.journal = {"phase": "failed", "progress": 25, "origin": {"by": "ups", "outage": outage}}
         self.stub.cancelled = True
         for mono in range(10, 120, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(status["rule"]["hold"], "cancelled")
         self.assertEqual(self.unstarted_facts(1_000_110), [])
         self.assertEqual(self.starts(), 1)
 
     def test_cancel_accepts_a_mark_whose_shutdown_failed_or_was_cancelled_and_refuses_one_that_runs(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         outage = self.stored(kube)["outage"]
         self.stub.journal = {"phase": "draining", "progress": 30, "origin": {"by": "ups", "outage": outage}}
         with self.assertRaisesRegex(ValueError, "The cluster shutdown has started"):
@@ -1452,7 +1491,7 @@ class Review2(unittest.TestCase):
             RULE.cancel()
             self.assertTrue(self.stored(kube)["cancelled"])
             self.assertEqual(self.stored(kube)["started"] is not None, True)
-        status = self.step(10.0, status=AT_ONCE)
+        status = self.step(10.0, status=AT_LIMIT)
         self.assertEqual(status["rule"]["hold"], "cancelled")
         self.assertEqual(self.unstarted_facts(1_000_010), [])
 
@@ -1464,14 +1503,15 @@ class Review2(unittest.TestCase):
     # -- I3 -------------------------------------------------------------------------
     def test_a_shutdown_record_that_cannot_be_read_holds_and_warns_after_three_looks(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.read = mock.Mock(side_effect=OSError("timed out"))
         for mono in range(10, 70, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(status["rule"]["hold"], "journal")
         self.assertEqual(self.facts("ups:shutdown-unread", 1_000_060), [], "two failed looks: not yet")
         for mono in range(70, 700, 10):
-            status = self.step(float(mono), status=AT_ONCE)
+            status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(status["rule"]["hold"], "journal")
         [fact] = self.facts("ups:shutdown-unread", 1_000_690)
         self.assertEqual((fact["severity"], fact["category"]), ("degraded", "degraded"))
@@ -1516,7 +1556,8 @@ class Review2(unittest.TestCase):
         self.step(0.0, status="OL LB")
         [fact] = self.facts("ups:low-battery-on-mains", 1_000_000)
         self.assertTrue(fact["body"].startswith("The UPS reports low battery while on mains."), fact["body"])
-        self.assertIn("any power cut", fact["body"])
+        self.assertIn("The battery may need replacing.", fact["body"])
+        self.assertNotIn("any power cut", fact["body"], "low battery no longer starts the shutdown")
         for mono in range(10, 300, 10):
             self.step(float(mono), status="OL")
         self.assertEqual(len(self.facts("ups:low-battery-on-mains", 1_000_290)), 1, "recent: within the hour")
@@ -1547,14 +1588,15 @@ class Review2(unittest.TestCase):
     # -- M3 -------------------------------------------------------------------------
     def test_turning_the_rule_on_mid_cut_starts_its_readings_in_a_row_again(self):
         self.kube(rule={**ON, "on": False})
-        self.step(0.0, status="OB LB")
-        self.step(10.0, status="OB LB")
+        self.step(0.0, runtime=600)
+        self.step(10.0, runtime=600)
         UPS._set(state="mains", runtime=4000.0, read_at=int(__import__("time").time()))
-        RULE.save_rule({"on": True, "ack": True, "runtime_below_minutes": 0})
-        self.step(20.0, status="OB LB")
-        self.assertEqual(self.starts(), 0, "the readings before the save are not in a row with this one")
-        self.step(30.0, status="OB LB")
-        self.assertEqual(self.starts(), 1)
+        RULE.save_rule({"on": True, "ack": True, "runtime_below_minutes": 15})
+        for mono in range(20, 80, 10):
+            self.step(float(mono), runtime=600)
+        self.assertEqual(self.starts(), 0, "the readings before the save are not counted")
+        self.step(80.0, runtime=600)
+        self.assertEqual(self.starts(), 1, "a minute of readings after the save")
 
     # -- M2, M11, M12 ---------------------------------------------------------------
     def test_the_record_writes_name_their_key_every_time(self):
@@ -1587,6 +1629,7 @@ class Review3(unittest.TestCase):
     setUp = Stepped.setUp
     kube, step, stored, starts, unstarted_facts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts, \
         Stepped.unstarted_facts
+    reach_limit = Stepped.reach_limit
     facts = Review2.facts
 
     def elsewhere(self, body):
@@ -1600,7 +1643,8 @@ class Review3(unittest.TestCase):
     # -- B1, D3: a started or cancelled mark ends only with a fresh mains reading ----
     def run_started(self, kube):
         """A start, then its shutdown running for 400 s (longer than GAP)."""
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         outage = self.stored(kube)["outage"]
         self.stub.journal = {"phase": "draining", "progress": 30, "deadline": 1_000_000 + 1800,
@@ -1621,7 +1665,8 @@ class Review3(unittest.TestCase):
         self.assertEqual(self.stored(kube)["outage"], outage)
         self.stub.journal = {**self.stub.journal, "phase": "released"}     # recovered meanwhile
         self.step(1200.0, status="OL")
-        self.step(1210.0, status=AT_ONCE)
+        self.reach_limit(1210.0)
+        self.step(1210.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 2, "a fresh mains reading ends the cut")
 
     def test_a_rule_shutdown_that_failed_after_running_longer_than_gap_stays_said_and_is_never_started_again(self):
@@ -1645,8 +1690,8 @@ class Review3(unittest.TestCase):
         RULE.cancel()
         for mono in range(20, 20 + 3600, 10):       # an hour with no answer from the UPS
             self.step(float(mono), fail=True)
-        for mono in range(3620, 4400, 10):          # then the cut goes on, low battery and FSD included
-            status = self.step(float(mono), status=AT_ONCE)
+        for mono in range(3620, 4400, 10):          # then the cut goes on, past the time limit
+            status = self.step(float(mono), status=AT_LIMIT)
             self.assertEqual(status["rule"]["hold"], "cancelled", mono)
         self.assertEqual(self.starts(), 0)
         self.assertTrue(self.stored(kube)["cancelled"])
@@ -1654,42 +1699,44 @@ class Review3(unittest.TestCase):
         self.assertEqual(self.stored(kube), {})
 
     # -- S1, D4: nothing counts while the rule is off; a turn-on counts from zero ----
-    def test_low_battery_readings_while_off_do_not_count_after_a_turn_on_on_another_copy(self):
+    def test_low_runtime_readings_while_off_do_not_count_after_a_turn_on_on_another_copy(self):
         self.kube(rule={**ON, "on": False})
         for mono in range(0, 60, 10):
-            self.step(float(mono), status="OB LB")
+            self.step(float(mono), runtime=600)
         UPS._set(state="mains", runtime=4000.0, read_at=int(__import__("time").time()))
-        self.elsewhere({"on": True, "ack": True, "runtime_below_minutes": 0})
-        status = self.step(60.0, status="OB LB")
-        self.assertEqual((self.starts(), status["rule"]["phase"]), (0, "counting"),
-                         "one low battery reading after the turn-on")
-        self.step(70.0, status="OB LB")
-        self.assertEqual(self.starts(), 1, "the second one in a row")
+        self.elsewhere({"on": True, "ack": True, "runtime_below_minutes": 15})
+        for mono in range(60, 120, 10):
+            status = self.step(float(mono), runtime=600)
+            self.assertEqual((self.starts(), status["rule"]["phase"]), (0, "counting"), mono)
+        self.step(120.0, runtime=600)
+        self.assertEqual(self.starts(), 1, "a minute of readings after the turn-on")
 
     def test_an_off_and_on_between_two_rounds_on_another_copy_counts_from_zero(self):
         kube = self.kube(rule={**ON, "runtime_below_minutes": 0})
         for mono in range(0, 210, 10):
-            self.step(float(mono), status="OB LB" if mono == 200 else "OB")
+            self.step(float(mono))
         self.assertEqual(self.stored(kube)["seconds"], 200.0)
         UPS._set(state="mains", runtime=4000.0, read_at=int(__import__("time").time()))
         self.elsewhere({"on": False})
         self.elsewhere({"on": True, "ack": True})
-        status = self.step(210.0, status="OB LB")
-        self.assertEqual(self.starts(), 0, "the low battery reading before the turn-on is not in a row with this one")
+        status = self.step(210.0)
+        self.assertEqual(self.starts(), 0, "the readings before the turn-on are not counted")
         self.assertEqual((status["rule"]["phase"], self.stored(kube)["seconds"]), ("counting", 0.0))
         self.assertEqual(status["rule"]["left"], 300.0, "the countdown starts at the turn-on")
 
     def test_decide_keeps_no_readings_in_a_row_while_the_rule_is_off(self):
         memory = mem()
         for n in range(3):
-            _, _, memory = RULE.decide(seen("battery", ("LB", "OB")), {**ON, "on": False}, {}, memory, 10.0 * n, "new")
+            _, _, memory = RULE.decide(seen("battery", ("OB",), runtime=30.0), {**ON, "on": False}, {}, memory, 10.0 * n,
+                                       "new")
             self.assertEqual(memory, RULE.FORGOTTEN, n)
 
     # -- D2: a critical alert when the rule starts the shutdown ----------------------
     def test_a_started_shutdown_raises_one_critical_alert_until_the_cut_ends(self):
         self.kube()
         self.assertEqual(self.facts("ups:shutdown-started", 1_000_000), [])
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         [fact] = self.facts("ups:shutdown-started", 1_000_000)
         self.assertEqual((fact["severity"], fact["urgent"], fact["category"], fact["title"]),
                          ("critical", True, "outage", "The UPS rule started the cluster shutdown"))
@@ -1703,7 +1750,8 @@ class Review3(unittest.TestCase):
     def test_a_start_that_failed_raises_no_started_alert(self):
         self.kube()
         self.stub.refuse = OSError("the process died")
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.assertEqual(self.facts("ups:shutdown-started", 1_000_000), [])
         self.assertEqual(len(self.unstarted_facts(1_000_000)), 1)
 
@@ -1738,7 +1786,8 @@ class Review3(unittest.TestCase):
     # -- N1: a slow coordinator pod is not a failed start -----------------------------
     def test_a_rule_shutdown_still_preparing_after_two_minutes_is_running(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         outage = self.stored(kube)["outage"]
         self.stub.journal = {"phase": "preparing", "progress": 0, "deadline": 1_000_000 + 1800,
                              "origin": {"by": "ups", "outage": outage}}
@@ -1756,6 +1805,7 @@ class Review4(unittest.TestCase):
     setUp = Stepped.setUp
     kube, step, stored, starts, unstarted_facts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts, \
         Stepped.unstarted_facts
+    reach_limit = Stepped.reach_limit
     facts = Review2.facts
     elsewhere = Review3.elsewhere
 
@@ -1784,7 +1834,8 @@ class Review4(unittest.TestCase):
 
     def test_a_started_alert_holds_through_a_store_or_round_that_fails(self):
         kube = self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.assertIn("ups:shutdown-started", self.keys(1_000_000))
         self.hold_rounds(kube, "ups:shutdown-started", "ups:shutdown-not-started", 10)
         self.assertEqual(self.starts(), 1)
@@ -1792,7 +1843,8 @@ class Review4(unittest.TestCase):
     def test_a_not_started_alert_holds_through_a_store_or_round_that_fails(self):
         kube = self.kube()
         self.stub.refuse = OSError("the process died")
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.refuse = None
         self.assertIn("ups:shutdown-not-started", self.keys(1_000_000))
         self.hold_rounds(kube, "ups:shutdown-not-started", "ups:shutdown-started", 10)
@@ -1802,7 +1854,8 @@ class Review4(unittest.TestCase):
     def test_a_failed_start_stays_said_after_this_copy_forgets(self):
         kube = self.kube()
         self.stub.refuse = OSError("the process died")      # start() raised: nothing behind the mark
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.refuse = None
         self.assertEqual(self.stored(kube)["failed"], self.stored(kube)["started"])
         self.assertEqual(len(self.audited("ups-shutdown-unstarted")), 1)
@@ -1847,7 +1900,8 @@ class Review4(unittest.TestCase):
                                  "origin": {"by": "ups", "outage": self.stored(kube)["outage"]}}
         self.stub.on_start = lost_reply
         self.stub.refuse = OSError("the reply to the pod's create was lost")
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.refuse = None
         self.assertIn("failed", self.stored(kube))
         # The coordinator came up after all and reports progress.
@@ -1870,7 +1924,8 @@ class Review4(unittest.TestCase):
                                  "origin": {"by": "ups", "outage": self.stored(kube)["outage"]}}
         self.stub.on_start = wrote_then_failed
         self.stub.refuse = OSError("the coordinator pod could not be created")
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.refuse = None
         RULE.forget()
         status = self.step(10.0)             # well within START_GRACE
@@ -1880,7 +1935,8 @@ class Review4(unittest.TestCase):
     # -- round 3, 2: a hold that cannot tell keeps "nothing said" after a cancel ----------
     def test_after_an_admin_cancelled_the_rules_shutdown_an_unreadable_record_raises_no_started_alert(self):
         self.kube()
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.cancelled = True              # cancelled from Shut down cluster
         for mono in range(10, 60, 10):
             status = self.step(float(mono))
@@ -1896,7 +1952,8 @@ class Review4(unittest.TestCase):
     def test_a_new_leader_that_cannot_read_the_journal_says_a_recorded_failed_start_as_not_started(self):
         kube = self.kube()
         self.stub.refuse = OSError("the process died")
-        self.step(0.0, status=AT_ONCE)
+        self.reach_limit(0.0)
+        self.step(0.0, status=AT_LIMIT)
         self.stub.refuse = None
         self.assertIn("failed", self.stored(kube))
         RULE.forget()

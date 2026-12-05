@@ -14,8 +14,9 @@ Every doubt resolves to not starting:
   and never jumps ahead; a gap of GAP since the last battery reading ends the
   power cut, so a count never carries into the next one; a started or
   cancelled mark is never ended by a gap, only by a fresh mains reading;
-- the time and runtime limits and low battery each need READINGS readings in
-  a row; the runtime limit is off by default, needs RUNTIME_AFTER seconds
+- only the time and runtime limits start it, each after READINGS readings in
+  a row; low battery (LB) and a forced shutdown (FSD) never do, as a UPS
+  reports them with too little battery left for the shutdown; the runtime limit is off by default, needs RUNTIME_AFTER seconds
   counted first, and is held when the UPS reports less runtime on mains than
   the limit (until the limit is saved again);
 - a review that is not ready starts nothing, raises an alert with a count of
@@ -55,7 +56,7 @@ LOOK_FAILS = 3                      # failed looks in a row before the warning
 # its first report. Only what is said depends on it: a mark is never retried.
 START_GRACE = 300
 MAX_STEP = UPS.STALE_AFTER          # at most this much is counted between two readings
-READINGS = 2                        # readings in a row the time, runtime and low-battery limits need
+READINGS = 2                        # readings in a row the time and runtime limits need
 RUNTIME_AFTER = 60                  # seconds counted on battery before the runtime limit can start it
 GAP = 300                           # seconds since the last battery reading that end a power cut
 CLOCK_SLACK = MAX_STEP              # a wall clock this far behind that reading is not yet a gap
@@ -86,13 +87,12 @@ HOLD_WORDS = {
 CANCELLED_SHUTDOWN = "An admin cancelled the cluster shutdown of this power cut"
 RUNTIME_HELD_WORDS = ("The UPS runtime limit is above what the UPS reports on mains. "
                       "The runtime trigger is off until the limit is saved again.")
-LB_ON_MAINS_WORDS = ("The UPS reports low battery while on mains. With the UPS shutdown rule on, any power cut "
-                     "longer than about 20 seconds starts the cluster shutdown. The battery may need replacing.")
+LB_ON_MAINS_WORDS = "The UPS reports low battery while on mains. The battery may need replacing."
 IDLE = UPS.RULE_IDLE
 # This copy's memory of readings: how many in a row, the last one's monotonic
-# time, how many in a row had LB and a runtime below the limit, and which
+# time, how many in a row had a runtime below the limit, and which
 # reading of which power cut it last counted.
-FORGOTTEN = {"streak": 0, "last": None, "lb": 0, "low": 0, "counted": None}
+FORGOTTEN = {"streak": 0, "last": None, "low": 0, "counted": None}
 _kind = UPS._kind
 
 
@@ -415,7 +415,6 @@ def decide(seen, rule, countdown, memory, mono, new_id):
     before = {**FORGOTTEN, **(memory or {})}
     if clean:
         memory = {"streak": int(before["streak"] or 0) + 1, "last": mono, "counted": before["counted"],
-                  "lb": int(before["lb"] or 0) + 1 if "LB" in flags else 0,
                   "low": int(before["low"] or 0) + 1 if below and runtime is not None and runtime < below else 0}
     else:
         memory = dict(FORGOTTEN)
@@ -500,8 +499,7 @@ def decide(seen, rule, countdown, memory, mono, new_id):
     if record.get("rule") != fingerprint(rule):     # a new cut, turned on or changed: counts from now
         record = {"outage": record["outage"], "rule": fingerprint(rule), "seconds": 0.0}
         # Readings in a row too: none before this one counts toward a limit.
-        memory.update(streak=1, lb=int("LB" in flags),
-                      low=int(bool(below and runtime is not None and runtime < below)))
+        memory.update(streak=1, low=int(bool(below and runtime is not None and runtime < below)))
     else:
         go = before["streak"] >= 1 and before["last"] is not None and \
             before["counted"] == (record["outage"], record.get("seq"))
@@ -509,10 +507,6 @@ def decide(seen, rule, countdown, memory, mono, new_id):
         record["seconds"] = round(float(record.get("seconds") or 0.0) + step, 1)
     record = counted(record)
     seconds, limit = record["seconds"], rule["after_minutes"] * 60
-    if "FSD" in flags:
-        return done(view("start", reason="The UPS reports a forced shutdown (FSD) on battery", record=record), record)
-    if memory["lb"] >= READINGS:
-        return done(view("start", reason="The UPS reports low battery", record=record), record)
     if memory["streak"] >= READINGS:
         if below and not runtime_held and memory["low"] >= READINGS and seconds >= RUNTIME_AFTER:
             return done(view("start", reason=f"About {int(runtime // 60)} minutes of runtime left, below "

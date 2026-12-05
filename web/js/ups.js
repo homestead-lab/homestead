@@ -84,7 +84,7 @@ function upsRuleNotice(s, now) {
 function upsRuleWarnings(r) {
   if (!r?.on) return "";
   return (r.runtime_held ? '<p class="dim small">The UPS runtime limit is above what the UPS reports on mains. The runtime trigger is off until the limit is saved again.</p>' : "") +
-    (r.lb_on_mains ? '<p class="dim small">The UPS reports low battery while on mains. With the UPS shutdown rule on, any power cut longer than about 20 seconds starts the cluster shutdown.</p>' : "");
+    (r.lb_on_mains ? '<p class="dim small">The UPS reports low battery while on mains. The battery may need replacing.</p>' : "");
 }
 
 function upsNotice(s, now) {
@@ -184,8 +184,8 @@ async function upsSettingsPaint() {
 
 /* The shutdown rule's row under the UPS: "" until a UPS is set up. */
 const upsRuleWords = r => r.runtime_below_minutes
-  ? `After ${r.after_minutes} minutes on battery, below ${r.runtime_below_minutes} minutes of runtime, on low battery, or a forced shutdown (FSD).`
-  : `After ${r.after_minutes} minutes on battery, on low battery, or a forced shutdown (FSD).`;
+  ? `After ${r.after_minutes} minutes on battery, or below ${r.runtime_below_minutes} minutes of runtime.`
+  : `After ${r.after_minutes} minutes on battery.`;
 /* What a person consents to that the turn-on dialog has no room for: always
    shown on the row, whether the rule is on or off. */
 const UPS_RULE_LIMITS = " Power coming back does not stop a started shutdown. It works only while Homestead runs and reaches the cluster and the NUT server. A UPS self-test counts as on battery.";
@@ -245,7 +245,7 @@ window.upsRuleOpen = async () => {
         { tipHtml: ` ${tip("0 turns this limit off. Set it below the runtime the UPS reports now.")}` })) +
     (runtime === null ? `<p class="dim small">${kept === null ? "The UPS reports no runtime, so a runtime limit cannot work."
       : "The UPS reports no runtime now, so the limit stays as saved."}</p>` : "") +
-    '<p class="dim small">A shutdown can take up to 30 minutes, all on battery. Set the time so the battery lasts through it. Low battery on two readings, or a forced shutdown (FSD), starts it at once as a last resort.</p>' +
+    '<p class="dim small">A shutdown can take up to 30 minutes, all on battery. Set the time so the battery lasts through it. Low battery (LB) and a forced shutdown (FSD) never start it: a UPS reports them too late.</p>' +
     // What a shutdown cut short leaves (docs/wiki/Cluster-shutdown.md, Starting again).
     '<p class="dim small">An empty battery during a shutdown leaves the hosts cordoned until someone recovers them. Once power returns, uncordon a host from a control-plane console so Homestead can start, then open Shut down cluster and recover scheduling.</p>' +
     // A turn-on mid-cut counts from zero (homestead_ups_rule.save_rule): said when it applies.
@@ -270,7 +270,7 @@ window.upsRuleOff = async () => {
   catch (e) { toast(e.message, "bad"); }
 };
 window.upsCancel = async () => {
-  if (!(await ask("The cluster does not shut down by itself for the rest of this power cut, low battery included. The power cut ends with a fresh mains reading.",
+  if (!(await ask("The cluster does not shut down by itself for the rest of this power cut. The power cut ends with a fresh mains reading.",
     { title: "Cancel UPS shutdown", ok: "Cancel UPS shutdown", cancel: "Keep countdown", danger: true }))) return;
   try { await api("/api/ups/cancel", upsInit({})); toast("UPS shutdown cancelled for this power cut", "ok"); upsRepaint(); }
   catch (e) { toast(e.message, "bad"); }
@@ -281,8 +281,7 @@ window.upsSettingsPaint = upsSettingsPaint;
    against a made-up power cut, stopping where the shutdown would start. The
    triggers offered are the ones set; the result is for the admin who ran it. */
 const upsPractiseOptions = r => [["time", `On battery for ${r.after_minutes ?? 5} minutes`],
-  r.runtime_below_minutes ? ["runtime", `Runtime below ${r.runtime_below_minutes} minutes`] : null,
-  ["low-battery", "Low battery"], ["fsd", "Forced shutdown (FSD)"]].filter(Boolean);
+  r.runtime_below_minutes ? ["runtime", `Runtime below ${r.runtime_below_minutes} minutes`] : null].filter(Boolean);
 window.upsPractiseOpen = () => {
   const options = upsPractiseOptions(STATE.data.upsRule || {})
     .map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join("");

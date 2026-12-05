@@ -750,18 +750,18 @@ shutdown, with no person present:
   have a limit of 15. When the UPS later reports less on mains than the
   limit, the runtime trigger is held, with a warning, until the limit is
   saved again. A UPS that reports no runtime (or 0) never meets it; editing
-  the rule then keeps the saved limit;
-- on low battery (`OB LB`) seen on two readings in a row, or at once when the
-  UPS reports a forced shutdown (`FSD`) on battery.
+  the rule then keeps the saved limit.
+
+Low battery (`LB`) and a forced shutdown (`FSD`) never start it: a UPS
+usually reports them with a minute or two of battery left.
 
 A shutdown can take up to 30 minutes, all on battery, so the time limit must
-leave the battery enough for it; low battery is a last resort. The Cluster
-page card shows the countdown, and the on-battery alert says when the
-cluster shutdown starts ("in about 4 minutes"). **Cancel UPS shutdown**
-(admins) holds it for the rest of this power cut, low battery included,
-until a fresh mains reading; **Remove UPS** forgets a cancel. Turning the
-rule on during a power cut counts from then, unless this power cut's
-shutdown was already cancelled or started.
+leave the battery enough for it. The Cluster page card shows the countdown,
+and the on-battery alert says when the cluster shutdown starts ("in about 4
+minutes"). **Cancel UPS shutdown** (admins) holds it for the rest of this
+power cut, until a fresh mains reading; **Remove UPS** forgets a cancel.
+Turning the rule on during a power cut counts from then, unless this power
+cut's shutdown was already cancelled or started.
 **Practise UPS shutdown** (admins) runs the rule against a made-up power cut
 and stops before anything changes. What the rule does, what it never does
 and how to practise it are in
