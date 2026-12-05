@@ -754,7 +754,10 @@ class Stepped(unittest.TestCase):
             UPS.step(1_000_000, read=lambda cfg: UPS.reading({"ups.status": AT_LIMIT}),
                      beat=lambda *a, **k: None, clock=lambda: 0.0)
         self.assertEqual(self.starts(), 0)
-        self.assertNotIn("started", self.stored(kube))
+        stored = self.stored(kube)
+        self.assertNotIn("started", stored)
+        # The round did reach the limit: only the lost lead kept it from starting.
+        self.assertGreaterEqual(stored["seconds"], 300)
 
     def test_a_shutdown_already_running_is_left_alone(self):
         self.kube()

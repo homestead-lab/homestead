@@ -160,7 +160,7 @@ Limits to know:
   battery: keep the time limit longer than a self-test.
 - An old battery may report low battery (`LB`) even on mains. It may not
   last until the limit in a power cut. The card and an alert say when the UPS
-  reports low battery on mains: the battery may need replacing.
+  reports low battery on mains. The battery may need replacing.
 - A UPS that reports no runtime never meets the runtime limit; only the time
   on battery starts the shutdown. When the
   UPS reports less runtime on mains than the limit (an ageing battery), the

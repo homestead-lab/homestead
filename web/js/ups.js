@@ -245,7 +245,7 @@ window.upsRuleOpen = async () => {
         { tipHtml: ` ${tip("0 turns this limit off. Set it below the runtime the UPS reports now.")}` })) +
     (runtime === null ? `<p class="dim small">${kept === null ? "The UPS reports no runtime, so a runtime limit cannot work."
       : "The UPS reports no runtime now, so the limit stays as saved."}</p>` : "") +
-    '<p class="dim small">A shutdown can take up to 30 minutes, all on battery. Set the time so the battery lasts through it. Low battery (LB) and a forced shutdown (FSD) never start it: a UPS reports them too late.</p>' +
+    '<p class="dim small">A shutdown can take up to 30 minutes, all on battery. Set the time so the battery lasts through it. Low battery (LB) and a forced shutdown (FSD) never start it. A UPS reports them too late.</p>' +
     // What a shutdown cut short leaves (docs/wiki/Cluster-shutdown.md, Starting again).
     '<p class="dim small">An empty battery during a shutdown leaves the hosts cordoned until someone recovers them. Once power returns, uncordon a host from a control-plane console so Homestead can start, then open Shut down cluster and recover scheduling.</p>' +
     // A turn-on mid-cut counts from zero (homestead_ups_rule.save_rule): said when it applies.
@@ -296,6 +296,8 @@ const upsAfter = s => s < 60 ? `${Math.round(s)} seconds` : `${Math.round(s / 60
 window.upsPractiseRun = async () => {
   const what = $("#ups_practise")?.value || "time";
   let got;
+  const before = $("#ups_practise_note");
+  if (before) before.innerHTML = "";
   try { got = await api("/api/ups/practice", upsInit({ trigger: what })); }
   catch (e) {
     // A copy that does not lead (homestead_ups_practice.NOT_LEADING): said in
