@@ -95,6 +95,9 @@ export async function checkMobileRefresh(page, context, installed) {
   for (const theme of ["dark", "light"]) {
     await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
     if (client) {
+      // Real input lands on whatever is on top: the drawer from the "drawer"
+      // guard above may still be sliding shut (0.32 s) on a fast machine.
+      await page.waitForFunction(p => document.elementFromPoint(p.x, p.y)?.closest("#views"), point);
       await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
       for (const distance of [15, 45, 90, 110]) {
         await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: point.x, y: point.y + distance }] });
