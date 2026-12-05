@@ -193,6 +193,9 @@ and the alert webhook do not get it. A practice never starts the
 shutdown, and never touches the real countdown or its alerts. It runs on the
 leading copy of Homestead, one at a time and at most 4 an hour, and refuses
 while the UPS is on battery, a countdown runs or a shutdown record exists.
+With more than one copy of Homestead, a press may reach a copy that does not
+lead: the dialog then says the practice run did not start, and pressing
+again in a moment may reach the leading copy.
 
 **Who turns the hosts on again.** The hosts power off and stay off. If the
 battery then runs out and mains returns later, hosts set to always power on

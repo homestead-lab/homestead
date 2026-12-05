@@ -225,12 +225,23 @@ class Practice(unittest.TestCase):
         self.assertEqual(reply.code, 429)
         self.assertEqual(self.stub.reviews, PRACTICE.LIMIT)
 
-    def test_only_the_leading_copy_runs_it(self):
+    def test_a_copy_that_does_not_lead_says_to_try_again_and_touches_nothing(self):
+        # With two or more copies, about half the presses reach one that does
+        # not lead: a short answer the dialog shows as such, to press again.
         self.kube()
         with mock.patch.object(UPS, "_is_leader", return_value=False):
-            with self.assertRaisesRegex(ValueError, "Only the leading copy"):
-                self.practise()
-        self.assertEqual(self.stub.reviews, 0)
+            reply = self.practise()
+        self.assertEqual(reply.code, 503)
+        self.assertEqual(reply.body, {"error": "This copy of Homestead does not lead the cluster, so it cannot run a "
+                                               "practice. Try again in a moment.", "retry": True})
+        self.assertIn(("Retry-After", "2"), reply.headers)
+        import homestead_routes as ROUTER
+        for header in reply.headers:
+            ROUTER.check_header(*header)
+        self.assertEqual((self.stub.reviews, self.read.call_count), (0, 0))
+        self.assertEqual(self.withdrawn, [], "a run going on the leading copy keeps its alerts")
+        self.assertEqual((PRACTICE._runs["at"], PRACTICE._runs["running"]), ([], False), "not counted")
+        self.assertEqual(self.practise()["outcome"], "start", "the leading copy runs it")
 
     def test_it_needs_a_ups_and_a_trigger_it_knows(self):
         self.kube(host="")

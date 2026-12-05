@@ -345,8 +345,12 @@
       return rule;
     },
     "/api/ups/cancel": () => ({ok:true}),
-    // Practise UPS shutdown: would start, or (window.__demoShutdownBlocked) would be blocked.
+    // Practise UPS shutdown: would start, or (window.__demoShutdownBlocked) would be blocked, or
+    // (window.__demoUpsNotLeading) reached a copy that does not lead.
     "/api/ups/practice": () => {
+      if (window.__demoUpsNotLeading) return new Response(JSON.stringify({retry:true,
+        error:'This copy of Homestead does not lead the cluster, so it cannot run a practice. Try again in a moment.'}),
+        {status:503, headers:{'Content-Type':'application/json', 'Retry-After':'2'}});
       const reading = {state:'mains', runtime:2400, charge:100, flags:['CHRG', 'OL'], driver:'usbhid-ups'};
       return window.__demoShutdownBlocked
         ? {ok:true, trigger:'time', outcome:'blocked', words:'The shutdown would be blocked by 2 checks.',

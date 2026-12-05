@@ -348,6 +348,33 @@ test("the practice dialog offers the triggers that are set, and says nothing pow
   assert.match(t.shown[0][1], /<option value="runtime">Runtime below 15 minutes<\/option>/);
 });
 
+test("a press that reaches a copy that does not lead is said in the dialog, to press again", async () => {
+  const t = load(), shown = [], toasts = [], note = { innerHTML: "" };
+  let answer = Object.assign(new Error("This copy of Homestead does not lead the cluster, so it cannot run a practice. Try again in a moment."),
+    { status: 503, body: { retry: true } });
+  Object.assign(t.ctx, { modal: (title, html) => shown.push([title, html]), toast: (...a) => toasts.push(a),
+    $: sel => sel === "#ups_practise_note" ? note : { value: "time" },
+    api: async () => { if (answer instanceof Error) throw answer; return answer; } });
+  t.ctx.STATE.data.ups = { ...SET, status: { state: "mains" } };
+  t.ctx.STATE.data.upsRule = { on: false, after_minutes: 5, runtime_below_minutes: 0 };
+  t.ctx.upsPractiseOpen();
+  assert.match(shown[0][1], /<div id="ups_practise_note"><\/div>/);
+  await t.ctx.upsPractiseRun();
+  assert.equal(shown.length, 1, "the dialog stays, with its button, for the next press");
+  assert.deepEqual(toasts, []);
+  assert.deepEqual(t.callouts.at(-1), ["warn", "The practice run did not start"]);
+  assert.match(note.innerHTML, /does not lead the cluster, so it cannot run a practice\. Try again in a moment\./);
+  // The next press reaches the leading copy.
+  answer = { ok: true, outcome: "start", words: "The shutdown would start now.", reason: "On battery for 5 minutes", after: 300,
+    plan: { hosts: 1, apps: 1, volumes: 1, vms: 0 }, blockers: [], reading: { state: "mains", flags: ["OL"] } };
+  await t.ctx.upsPractiseRun();
+  assert.match(shown.at(-1)[1], /The practice run is over/);
+  // Any other refusal is a toast, as before.
+  answer = Object.assign(new Error("Set up the UPS before a practice run."), { status: 400, body: {} });
+  await t.ctx.upsPractiseRun();
+  assert.deepEqual(toasts, [["Set up the UPS before a practice run.", "bad"]]);
+});
+
 test("a practice run that would start shows the plan and what the rule sees now", async () => {
   const t = practise({ on: false, after_minutes: 5, runtime_below_minutes: 0 },
     { ok: true, outcome: "start", words: "The shutdown would start now.", reason: "On battery for 5 minutes", after: 300,

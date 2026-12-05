@@ -288,6 +288,7 @@ window.upsPractiseOpen = () => {
   modal("Practise UPS shutdown",
     UI.lead("Runs the UPS rule against a made-up power cut and stops where the shutdown would start. Nothing powers off.") +
     UI.fields(UI.field("What to practise", `<select id="ups_practise">${options}</select>`)) +
+    '<div id="ups_practise_note"></div>' +
     '<p class="dim small">Admins get the alert a power cut raises, in the bell and as a push, starting "Practice: ". Quiet hours hold its push. It ends with the run. The alert webhook does not get it.</p>' +
     UI.actions(UI.cancel() + UI.button("Practise UPS shutdown", "upsPractiseRun()", { kind: "pri" })));
 };
@@ -295,7 +296,15 @@ const upsAfter = s => s < 60 ? `${Math.round(s)} seconds` : `${Math.round(s / 60
 window.upsPractiseRun = async () => {
   const what = $("#ups_practise")?.value || "time";
   let got;
-  try { got = await api("/api/ups/practice", upsInit({ trigger: what })); } catch (e) { toast(e.message, "bad"); return; }
+  try { got = await api("/api/ups/practice", upsInit({ trigger: what })); }
+  catch (e) {
+    // A copy that does not lead (homestead_ups_practice.NOT_LEADING): said in
+    // the dialog, which stays open so the next press can reach the leader.
+    const note = e.status === 503 && e.body?.retry ? $("#ups_practise_note") : null;
+    if (note) note.innerHTML = UI.callout("warn", "The practice run did not start", esc(e.message));
+    else toast(e.message, "bad");
+    return;
+  }
   const blockers = got.blockers || [], seen = got.reading || {}, runtime = upsRuntimeNow(seen);
   const heading = String(got.words || "").replace(/\.$/, "");
   const notice = got.outcome === "start"

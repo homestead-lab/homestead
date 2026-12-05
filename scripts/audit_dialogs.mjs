@@ -237,6 +237,7 @@ const DIALOGS = [
   ["ups-practice-shutdown", "settings", "settingsTab('connections')", "upsPractiseOpen()"],
   ["ups-practice-shutdown-result", "settings", "window.__demoShutdownBlocked=false;settingsTab('connections')", "upsPractiseOpen()", "text:Practise UPS shutdown"],
   ["ups-practice-shutdown-blocked", "settings", "window.__demoShutdownBlocked=true;settingsTab('connections')", "upsPractiseOpen()", "text:Practise UPS shutdown"],
+  ["ups-practice-shutdown-not-leading", "settings", "window.__demoUpsNotLeading=true;settingsTab('connections')", "upsPractiseOpen()", "text:Practise UPS shutdown"],
   ["cluster-storage", "settings", "settingsTab('fleet')", "clusterReady('staging')", "clusterStorage('staging')"],
   ["move-review", "settings", "settingsTab('fleet')", "moveReview('branch','container','frigate')"],
   ["vm-cluster-copy", "settings", "settingsTab('fleet')", "moveReview('branch','vm','home-assistant-os','copy','default')"],

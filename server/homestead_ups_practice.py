@@ -24,6 +24,13 @@ that fails, at the UPS loop's next round). The alert webhook does not get
 it: the rule's alerts reach the webhook through the alert loop, which a
 practice does not use. It refuses during a real power cut or shutdown, and
 stops if one begins meanwhile.
+
+Only the leading copy runs it. With several copies, a request that reaches
+one that does not lead gets NOT_LEADING: a 503 marked retry, with a
+Retry-After, that the dialog shows as a short notice to try again (the next
+press may reach the leader). It is not forwarded: Homestead has no way to
+pass a request to the leading copy. It is refused before anything else, so
+it neither counts toward LIMIT nor touches a run going on the leader.
 """
 import threading
 import time
@@ -44,6 +51,7 @@ ALERT_KEYS = (SOURCE + ":on-battery", SOURCE + ":shutdown-blocked")
 PRACTICE_WORDS = "Practice only: no power was cut and nothing shuts down. "
 ENDED = ("Practice: The UPS shutdown practice ended", "Nothing was shut down. It was a practice run.")
 STOPPED = "A real power cut began, so the practice stopped. The UPS rule takes over."
+NOT_LEADING = "This copy of Homestead does not lead the cluster, so it cannot run a practice. Try again in a moment."
 _lock = threading.Lock()
 _runs = {"running": False, "at": [], "unended": False}
 
@@ -171,6 +179,8 @@ def practise(body):
     what = body.get("trigger")
     if what not in TRIGGERS:
         raise ValueError("Pick what to practise: time on battery or runtime.")
+    if not UPS._is_leader():
+        return ROUTER.Reply(503, {"error": NOT_LEADING, "retry": True}, headers=(("Retry-After", "2"),))
     now = time.time()
     with _lock:
         if _runs["running"]:
@@ -192,8 +202,6 @@ def practise(body):
 
 
 def _run(what, now):
-    if not UPS._is_leader():
-        raise ValueError("Only the leading copy of Homestead runs a practice. Try again in a moment.")
     cfg = UPS.load()
     if not cfg["host"]:
         raise ValueError("Set up the UPS before a practice run.")
