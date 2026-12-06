@@ -117,27 +117,35 @@ configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings
 or refreshing its status installs nothing.
 
-An update of more than one host starts with one of them, the canary: the host
-with the fewest apps that is not running Homestead's leader. Once it is updated
-and restarted, the run waits a day, checking that the host is Ready, that
-Longhorn's manager, KubeVirt's handler and the node probe on it are Ready, and
-that nothing on it keeps crashing. If those checks keep passing and no new
-degraded or critical alert is raised in that day, the other hosts follow, one at
-a time. If a check fails, the run stops and the other hosts keep what they run.
+An update of more than one host starts with one of them, the canary. By
+default it is the host with the fewest apps that is not running Homestead's
+leader. **First host** in the settings names another host, and the review of an
+update can choose one for that update only. The host running Homestead's leader
+is never offered. A saved first host that is not part of the update, is not
+Ready or now runs Homestead's leader is not used: the host with the fewest apps
+goes first, and the review says why. Once the first host is updated and
+restarted, the run waits, checking that the host is Ready, that Longhorn's
+manager, KubeVirt's handler and the node probe on it are Ready, and that
+nothing on it keeps crashing. **Wait before the other hosts** sets how long: 1,
+6, 12, 24 or 48 hours, 24 by default. A run keeps the wait it started with. If
+those checks keep passing and no new degraded or critical alert is raised in
+that time, the other hosts follow, one at a time. If a check fails, the run
+stops and the other hosts keep what they run.
 
 A volume that is degraded, with a copy missing or rebuilding, is something a
 restart causes and Longhorn repairs. It stops the run only if it is still
 degraded six hours after its alert was raised, or is degraded again after
-Longhorn repaired it. At the end of the day, the run waits for a repair still
+Longhorn repaired it. At the end of the wait, the run waits for a repair still
 in progress. A faulted volume stops the run at once.
 If the canary needs a restart that could not be done, the run stops straight
-away rather than wait a day on what the host ran before, and says what held it.
+away rather than wait on what the host ran before, and says what held it.
 
 A run that stopped after its first host raises an alert that links to OS
 updates, where **Continue the update…** finishes it. Its review reads each host
 again: what would hold each restart now, and how long the first host has
 already run its updates. Continuing restarts the first host if it still needs
-that, counts the time it has already run towards its day, and then updates the
+that, keeps the stopped run's first host and wait, counts the time the first
+host has already run towards that wait, and then updates the
 hosts the run left alone. When only a person can accept what holds the first
 host's restart, the review says so and offers **Restart host…** for it instead.
 
