@@ -328,7 +328,8 @@ window.osUpdatesCheckAll = async () => {
 window.osUpdates = async (child = false) => {
   (child ? childModal : modal)("OS updates", '<div class="empty"><span class="spin2"></span> reading every host</div>', true);
   let r;
-  try { r = await api("/api/os-updates"); }
+  // With the hosts the first-host setting may name: read here only, not by the polls (#1652).
+  try { r = await api("/api/os-updates?choices=1"); }
   catch (e) { $("#mbody").innerHTML = UI.callout("bad", "The OS update settings could not be read.", esc(e.message)); return; }
   if (!r.applies) {
     $("#mbody").innerHTML = osUpdatesUnavailableHtml();
