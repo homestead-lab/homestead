@@ -11,7 +11,7 @@ function setup({ report = {}, previews = {}, role = "admin", start = null, inven
     "#settingsHostUpdates": { innerHTML: "" }, "#osu_picked": { hidden: true, textContent: "" } };
   const picks = [];
   const c = { console, URLSearchParams, Map, Intl, Date, Math,
-    document: { addEventListener() {}, getElementById: id => fields["#" + id] || null },
+    document: { addEventListener() {}, getElementById: id => fields["#" + id] || null, querySelectorAll: () => [] },
     $: s => fields[s] || null, $$: s => s === "input[data-osu-pick]" ? picks : (fields[s] ? [fields[s]] : []),
     esc: s => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"),
     can: need => need !== "admin" || role === "admin",
@@ -39,6 +39,7 @@ function setup({ report = {}, previews = {}, role = "admin", start = null, inven
         if (reply instanceof Error) throw reply;
         return reply || { ok: true, detail: "Updating", operation: { id: "job-1" } };
       }
+      if (path === "/api/os-updates/settings") { sent.push(JSON.parse(options.body)); return { ok: true }; }
       if (path === "/api/os-updates") return typeof report === "function" ? report() : report;
       throw new Error("unexpected " + path);
     } };
@@ -663,4 +664,87 @@ test("one host while the run can't start: the verdict is plain lines under the c
   assert.match(closedText(verdict), /With this choice the updates install, but Homestead will not restart node-a by itself\./);
   assert.match(verdict, /<summary>The 3 reasons, and what to do<\/summary>/);
   assert.match(button(html, "osu_review_go"), /\bdisabled\b/);
+});
+
+/* The first host of a run of several and how long the others wait for it (#1652). */
+const SETTINGS = { schedule: { enabled: false, days: ["sun"], hour: 3 }, reboot: "when-needed", single_copy: false, manage: "ubuntu" };
+const select = (html, id) => (html.match(new RegExp(`<select[^>]*id="${id}"[^>]*>([\\s\\S]*?)</select>`)) || ["", ""])[1];
+const options = html => [...html.matchAll(/<option value="([^"]*)"([^>]*)>([^<]*)</g)].map(([, value, attrs, text]) => [value, /selected/.test(attrs), text]);
+
+test("the settings offer a first host, never the leader's, and the wait before the other hosts", async () => {
+  const t = await opened({ state: { canary_choices: ["node-b", "node-c"], settings: { ...SETTINGS, canary: "node-c", soak_h: 6 } } });
+  assert.deepEqual(options(select(t.html(), "osu_canary")),
+    [["", false, "Automatic (fewest apps)"], ["node-b", false, "node-b"], ["node-c", true, "node-c"]]);
+  assert.deepEqual(options(select(t.html(), "osu_soak")),
+    [["1", false, "1 h"], ["6", true, "6 h"], ["12", false, "12 h"], ["24", false, "24 h"], ["48", false, "48 h"]]);
+  assert.match(t.html(), /<label for="osu_canary">First host/);
+  assert.match(t.html(), /<label for="osu_soak">Wait before the other hosts/);
+});
+
+test("by default the settings say automatic and a day", async () => {
+  const t = await opened({ state: { canary_choices: ["node-b"], settings: SETTINGS } });
+  assert.deepEqual(options(select(t.html(), "osu_canary"))[0], ["", true, "Automatic (fewest apps)"]);
+  assert.deepEqual(options(select(t.html(), "osu_soak")).find(o => o[1]), ["24", true, "24 h"]);
+});
+
+test("a saved first host that cannot go first now is still shown, and said", async () => {
+  const t = await opened({ state: { canary_choices: ["node-b"], settings: { ...SETTINGS, canary: "node-a", soak_h: 24 } } });
+  assert.deepEqual(options(select(t.html(), "osu_canary")).find(o => o[1]), ["node-a", true, "node-a (cannot go first now)"]);
+});
+
+test("saving sends the first host and the wait", async () => {
+  const t = await opened({ state: { canary_choices: ["node-b", "node-c"], settings: SETTINGS } });
+  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_single": { checked: false },
+    "#osu_on": { checked: false }, "#osu_hour": { value: "3" }, "#osu_canary": { value: "node-b" }, "#osu_soak": { value: "12" } });
+  await t.c.window.osUpdatesSave();
+  assert.deepEqual([t.sent[0].canary, t.sent[0].soak_h], ["node-b", 12]);
+});
+
+const firstHost = (extra = {}) => ({ name: "node-b", chosen: "node-b", auto: "node-c", fallback: "", choices: ["node-b", "node-c"], ...extra });
+const three = () => [previewHost("node-b"), previewHost("node-c"), previewHost("node-a", { homestead_here: true })];
+
+test("the review of several hosts offers this run's first host, starting from the setting", async () => {
+  const t = await reviewed(preview(three(), { first_host: firstHost(), soak_s: 6 * 3600 }));
+  assert.deepEqual(options(select(t.html(), "osu_review_first")),
+    [["", false, "Automatic (fewest apps): node-c"], ["node-b", true, "node-b"], ["node-c", false, "node-c"]]);
+  assert.doesNotMatch(select(t.html(), "osu_review_first"), /node-a/, "the leader's host is never offered");
+  t.fields["#osu_review_first"] = { value: "node-c" };
+  await reviewGo(t);
+  assert.equal(t.sent[0].canary, "node-c", "this run's own choice");
+});
+
+test("choosing another first host reorders the run as it would go", async () => {
+  const t = await reviewed(preview(three(), { first_host: firstHost(), soak_s: 86400 }));
+  assert.match(t.html(), /<b>node-b<\/b>, then <b>node-c<\/b>, then <b>node-a<\/b>/);
+  t.fields["#osu_review_first"] = { value: "node-c" };
+  t.fields["#osu_review_order"] = { innerHTML: "" };
+  t.c.window.osUpdatesReviewFirst();
+  assert.equal(t.fields["#osu_review_order"].innerHTML, "<b>node-c</b>, then <b>node-b</b>, then <b>node-a</b>");
+  t.fields["#osu_review_first"] = { value: "" };
+  t.c.window.osUpdatesReviewFirst();
+  assert.equal(t.fields["#osu_review_order"].innerHTML, "<b>node-c</b>, then <b>node-b</b>, then <b>node-a</b>", "automatic: its host");
+});
+
+test("a saved first host that is not used: automatic is chosen, and the review says why", async () => {
+  const fallback = "node-d, the first host in the settings, is not part of this update. node-c goes first instead.";
+  const t = await reviewed(preview(three(), { first_host: firstHost({ name: "node-c", chosen: "node-d", fallback }), soak_s: 86400 }));
+  assert.deepEqual(options(select(t.html(), "osu_review_first")).find(o => o[1]), ["", true, "Automatic (fewest apps): node-c"]);
+  assert.ok(t.html().includes(fallback));
+});
+
+test("one host has no first host to choose, and sends none", async () => {
+  const t = await reviewed(preview([previewHost("node-b")], { first_host: firstHost({ name: "", choices: [] }) }));
+  assert.doesNotMatch(t.html(), /osu_review_first/);
+  await reviewGo(t);
+  assert.equal("canary" in t.sent[0], false);
+});
+
+test("continuing counts the stopped run's own wait", async () => {
+  const t = await reviewed(preview(three()));
+  const html = t.c.osUpdatesContinueHtml({ ...preview(three()), canary: "node-b", credit_s: 3600, soak_s: 6 * 3600, stopped: "" });
+  assert.match(html, /watches it for 5 h more, as it has already run its updates for 1 h/);
+  const day = t.c.osUpdatesContinueHtml({ ...preview(three()), canary: "node-b", credit_s: 0, stopped: "" });
+  assert.match(day, /watches it for a day/, "a run saved before the wait could be chosen");
+  const six = t.c.osUpdatesContinueHtml({ ...preview(three()), canary: "node-b", credit_s: 0, soak_s: 6 * 3600, stopped: "" });
+  assert.match(six, /watches it for 6 h,/);
 });

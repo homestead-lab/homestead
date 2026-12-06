@@ -4,7 +4,8 @@ On a cluster of more than one host, an OS update (homestead_os_rollout) goes
 first to one host, the canary: the least loaded one that is not running
 Homestead's leader, so a bad update hurts the fewest apps and never Homestead
 first. Once it is updated and restarted the run waits, checking it at each
-step, and goes on to the other hosts only after SOAK seconds (a day) in which
+step, and goes on to the other hosts only after the run's wait (its "wait",
+chosen in the settings, #1652; SOAK, a day, for a soak saved before) in which
 the checks kept passing and no degraded or critical alert was raised or got
 worse. A check that fails stops the run, so the other hosts stay on what they
 run.
@@ -12,7 +13,7 @@ run.
 "Raised" is what the bell, push and the alert webhook were told: the alert
 log (#1526). A condition still inside its hold was told to nobody, and one
 Homestead puts right within it (a Service address it records again) is not
-news; at the end of the day the run waits for such a condition to clear or
+news; at the end of the wait the run waits for such a condition to clear or
 be raised, for at most SETTLE.
 
 A volume that is degraded, not faulted, is one whose copy is missing or
@@ -20,7 +21,7 @@ rebuilding while it stays readable and writable. A restart or an update
 causes that, and Longhorn repairs it, so such an alert stops the run only if
 the volume is still degraded VOLUME_SETTLE after it was raised, or is
 degraded again after Longhorn repaired it. One that is repaired is not
-counted, and the run waits for one still repairing at the end of the day. A
+counted, and the run waits for one still repairing at the end of the wait. A
 faulted volume, or one that gets worse, still stops it at once.
 
 The checks need nothing from CI, as the spec says: the host is Ready, the
@@ -33,7 +34,9 @@ kget = None
 alerts = None          # () -> the alert log's entries, oldest first (homestead_alerts.log)
 held = None            # () -> the alert store's rows (homestead_alerts.active)
 SOAK = 24 * 3600
-# How long after the day the run waits for a held condition: twice the
+# The waits a person may choose (homestead_os_rollout settings "soak_h"), in hours.
+WAITS = (1, 6, 12, 24, 48)
+# How long after the wait the run waits for a held condition: twice the
 # longest hold a condition asks for (homestead_alerts.JOB_STALLED, 30 min).
 # One that has neither cleared nor been raised by then never settles: its
 # source could not be read, or it keeps coming back within the store's grace.
@@ -70,6 +73,23 @@ def pick(names, own):
     except Exception:
         return candidates[0]
     return min(candidates, key=lambda name: (load[name], name))
+
+
+def span(seconds):
+    """A wait in words: "an hour", "6 hours", "a day", "2 days"."""
+    hours = int(seconds) // 3600
+    if hours and hours % 24 == 0:
+        return "a day" if hours == 24 else f"{hours // 24} days"
+    return "an hour" if hours == 1 else f"{hours} hours"
+
+
+def wait_of(canary):
+    """The soak's wait in seconds: the run's own, or a day for one saved before #1652."""
+    try:
+        wait = float(canary.get("wait") or SOAK)
+    except (TypeError, ValueError):
+        wait = SOAK
+    return wait if wait > 0 else SOAK
 
 
 def checks(node):
@@ -215,6 +235,10 @@ def watch(canary, now=None):
     ("stop", why)."""
     now = time.time() if now is None else now
     node, since = canary["name"], float(canary["since"])
+    wait = wait_of(canary)
+    words = span(wait)
+    # "the canary's day" for a day, as before; any other length is its wait.
+    period = "day" if wait == SOAK else "wait"
     try:
         wrong = checks(node)
     except Exception as error:
@@ -246,17 +270,17 @@ def watch(canary, now=None):
         return "stop", (f"{what} while the canary soaked: {title} (see the Timeline). "
                         "The other hosts were left as they are")
     if not _complete(canary, entries, read):
-        return "stop", ("the alert log no longer goes back to when the canary's day began, so Homestead "
+        return "stop", (f"the alert log no longer goes back to when the canary's {period} began, so Homestead "
                         "cannot tell whether an alert was raised in it. The other hosts were left as they are")
     _remember(canary, entries, read)
     # A continued run credits the time the host already ran its updates.
-    left = SOAK - (now - since) - float(canary.get("credit") or 0)
+    left = wait - (now - since) - float(canary.get("credit") or 0)
     mending = ", ".join(_volume(e) for e in repairing[:3])
     if left > 0:
         return "wait", (f"{node} is the canary: checks pass; the other hosts follow in {int(left // 3600)} h "
                         f"{int(left % 3600 // 60)} min" + (f". Longhorn is repairing {mending}" if mending else ""))
     if repairing:
-        return "wait", (f"{node} is the canary: a day passed. Waiting for Longhorn to finish repairing {mending}, "
+        return "wait", (f"{node} is the canary: {words} passed. Waiting for Longhorn to finish repairing {mending}, "
                         f"for at most {VOLUME_SETTLE // 3600} h after its alert")
     waiting = pending(since, now)
     if waiting:
@@ -265,7 +289,7 @@ def watch(canary, now=None):
         if -left >= SETTLE:
             unread = " Homestead could not check it for over an hour." if row.get("stale") else ""
             return "stop", (f"{title} neither cleared nor was raised as an alert within {SETTLE // 3600} h "
-                            f"after the canary's day.{unread} The other hosts were left as they are")
-        return "wait", (f"{node} is the canary: a day passed. Waiting up to {SETTLE // 3600} h for "
+                            f"after the canary's {period}.{unread} The other hosts were left as they are")
+        return "wait", (f"{node} is the canary: {words} passed. Waiting up to {SETTLE // 3600} h for "
                         f"{title} to clear or to be raised as an alert")
-    return "go", f"{node} passed a day as the canary"
+    return "go", f"{node} passed {words} as the canary"

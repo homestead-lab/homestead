@@ -58,7 +58,12 @@ announce = lambda rollout: None   # rollout -> its job-tray entry
 DATA_DIR = "/data"
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DEFAULTS = {"schedule": {"enabled": False, "days": ["sun"], "hour": 3, "tz": "", "offset_min": 0},
-            "reboot": "when-needed", "single_copy": False, "manage": "ubuntu"}
+            "reboot": "when-needed", "single_copy": False, "manage": "ubuntu",
+            # The first host of a run of several (homestead_os_canary): a host's name, or "" for
+            # automatic, and how long the other hosts wait for it, in hours (#1652).
+            "canary": "", "soak_h": 24}
+# How a first host that is not used is named in the words saying so.
+SAVED_FIRST = "the first host in the settings"
 INSTALL_LIMIT = 2 * 3600
 RESTART_LIMIT = 45 * 60
 # A step that keeps raising (a host gone or NotReady, its OS read cut short)
@@ -148,10 +153,18 @@ def save_settings(cfg):
         raise ValueError("restart is when-needed or never")
     if cfg.get("manage", "ubuntu") not in ("homestead", "ubuntu"):
         raise ValueError("updates are managed by homestead or ubuntu")
+    canary = cfg.get("canary") or ""
+    if not isinstance(canary, str) or len(canary) > 253:
+        raise ValueError("the first host is a host's name, or empty for automatic")
+    if canary and canary == own_node():
+        raise ValueError(_LEADER_FIRST.format(canary))
+    soak = cfg.get("soak_h", DEFAULTS["soak_h"])
+    if isinstance(soak, bool) or not isinstance(soak, int) or soak not in CANARY.WAITS:
+        raise ValueError("the wait before the other hosts is 1, 6, 12, 24 or 48 hours")
     kept = {"schedule": {"enabled": bool(schedule.get("enabled")), "days": days or ["sun"], "hour": hour,
                          "tz": str(schedule.get("tz") or "")[:64], "offset_min": max(-900, min(900, offset))},
             "reboot": cfg.get("reboot", "when-needed"), "single_copy": bool(cfg.get("single_copy")),
-            "manage": cfg.get("manage", "ubuntu")}
+            "manage": cfg.get("manage", "ubuntu"), "canary": canary, "soak_h": soak}
     with _lock:
         state = _load()
         state["settings"] = kept
@@ -193,6 +206,33 @@ def _nodes():
 
 
 RUNNING = "An OS update is already running. It must end first."
+_LEADER_FIRST = "Homestead's leader runs on {}, so it cannot go first. Choose another host."
+
+
+def _first_host(names, own, wanted, nodes, source=SAVED_FIRST):
+    """The first host of a run over names: wanted when it may go first, else the
+    automatic one (homestead_os_canary.pick: the fewest apps, never the leader's
+    host). wanted is a host or "" for automatic. Returns name ("" when the run
+    has one host), chosen (wanted), auto, fallback (why wanted is not used, and
+    who goes first instead) and choices (the run's hosts that may go first)."""
+    ready = {name for name, item in nodes.items() if _ready(item)}
+    several = len(names) > 1
+    choices = [name for name in names if name != own and name in ready] if several else []
+    auto = (CANARY.pick(names, own) or "") if several else ""
+    name, fallback = auto, ""
+    if wanted and several:
+        if wanted in choices:
+            name = wanted
+        else:
+            why = ("runs Homestead's leader" if wanted == own
+                   else "is not part of this update" if wanted in ready or wanted not in nodes else "is not Ready")
+            fallback = f"{wanted}, {source}, {why}." + (f" {auto} goes first instead." if auto else "")
+    return {"name": name, "chosen": wanted or "", "auto": auto, "fallback": fallback, "choices": choices}
+
+
+def _soak_s(config):
+    """The settings' wait before the other hosts, in seconds."""
+    return int(config.get("soak_h") or DEFAULTS["soak_h"]) * 3600
 # Jobs across the cluster that a smaller run waits for, as they restart or stop hosts.
 CLUSTER_JOBS = ("cluster-shutdown", "platform-upgrade", "harvester-upgrade", "k3s-cluster")
 
@@ -252,14 +292,17 @@ def _busy_host(name):
     return ""
 
 
-def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues="", reviewed_kernels=None,
-          reviewed_policy=None):
+def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues="", soak=None,
+          reviewed_kernels=None, reviewed_policy=None):
     """Begin a rollout over every Ready host, or the hosts in only, all or
     none. restart ("when-needed" or "never") is this run's own answer, over the
     settings. Returns it. A run whose job can't be made does not start: what was
     saved goes back, and as the lock is held all the while nothing has moved.
-    canary and credit: a continued run's first host, and the seconds it has
-    already run its updates (continue_asked)."""
+    canary: this run's first host, "" for automatic, None for the settings'
+    (#1652); one that may not go first falls back to automatic, saying why.
+    soak: the seconds the other hosts wait for it, None for the settings'.
+    credit: the seconds a continued run's first host has already run its
+    updates (continue_asked)."""
     p = platform(True) or {}
     if p.get("harvester") or p.get("distribution") not in ("k3s", "rke2"):
         raise ValueError("Homestead updates the OS of k3s and RKE2 hosts. Harvester updates its own.")
@@ -270,8 +313,9 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
         current = state.get("rollout") or {}
         if current.get("status") == "running":
             raise ValueError(RUNNING)
-        own = own_node()
-        ready = sorted(name for name, item in _nodes().items() if _ready(item))
+        own, config = own_node(), settings(state)
+        nodes = _nodes()
+        ready = sorted(name for name, item in nodes.items() if _ready(item))
         names = ready
         if only is not None:
             names = [name for name in ready if name in only]
@@ -286,15 +330,18 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
         names.sort(key=lambda name: name == own)
         if not names:
             raise ValueError("no host is Ready")
-        # On more than one host the least loaded goes first, as the canary
-        # (homestead_os_canary): the others wait for a day of it passing.
-        canary = canary if canary in names and len(names) > 1 else CANARY.pick(names, own)
+        # On more than one host one goes first, as the canary (homestead_os_canary):
+        # the chosen one, else the least loaded. The others wait for it to pass.
+        asked = canary
+        first = _first_host(names, own, config["canary"] if asked is None else asked, nodes,
+                            SAVED_FIRST if asked is None else "the chosen first host")
+        canary = first["name"]
         if canary:
             names.remove(canary)
             names.insert(0, canary)
         now = now or time.time()
         rollout = {"id": f"os-{int(now)}", "reason": reason, "started": int(now), "nodes": names, "index": 0,
-                   "canary": canary or "",
+                   "canary": canary or "", "soak_s": int(_soak_s(config) if soak is None else soak),
                    "phase": "hold", "status": "running", "results": [], "message": "Holding automatic updates off",
                    "stop": False, "node": {},
                    # Not only the run's hosts: another host's own automatic update
@@ -304,8 +351,11 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
             rollout["restart"] = restart
         if reviewed_kernels is not None:
             rollout["reviewed_kernels"] = reviewed_kernels
-        if canary and credit > 0:
-            rollout["canary_credit"] = int(min(credit, CANARY.SOAK))
+        if first["fallback"]:
+            rollout["canary_fallback"] = first["fallback"]
+        # The time already run counts only for the host that ran it.
+        if canary and canary == asked and credit > 0:
+            rollout["canary_credit"] = int(min(credit, rollout["soak_s"]))
         if continues:
             rollout["continues"] = continues
         before = {key: state[key] for key in ("rollout", "last_scheduled", "window_skip") if key in state}
@@ -548,7 +598,8 @@ def step(state, now=None):
         config["reboot"] = rollout["restart"]
     phase, node = rollout["phase"], rollout.get("node") or {}
     if phase == "hold":
-        rollout["phase"], rollout["message"] = "next", "Starting with " + rollout["nodes"][0]
+        rollout["phase"] = "next"
+        rollout["message"] = rollout.get("canary_fallback") or "Starting with " + rollout["nodes"][0]
         return True
     if phase == "canary":
         if rollout.get("stop"):
@@ -575,11 +626,16 @@ def step(state, now=None):
                 rollout["stop"], rollout["canary_unrestarted"] = True, True
                 return True
             rollout["phase"], rollout["soak"] = "canary", {"name": rollout["canary"], "since": now}
+            # The run's own wait: a setting changed since does not change it. A run saved
+            # before #1652 has none, and its canary keeps a day (homestead_os_canary.wait_of).
+            if rollout.get("soak_s"):
+                rollout["soak"]["wait"] = int(rollout["soak_s"])
+            wait = CANARY.wait_of(rollout["soak"])
             if rollout.get("canary_credit") and not first.get("updates") and not first.get("restarted"):
                 # A continued run whose first host already runs its updates: the
                 # time it has run counts. Alerts still count from now.
                 rollout["soak"]["credit"] = rollout["canary_credit"]
-            rollout["message"] = f"{rollout['canary']} is the canary: the other hosts follow after a day of it passing"
+            rollout["message"] = f"{rollout['canary']} is the canary: the other hosts follow after {CANARY.span(wait)} of it passing"
             return True
         if rollout.get("stop") or rollout["index"] >= len(rollout["nodes"]):
             return _finish(state, rollout, now)
@@ -786,7 +842,8 @@ def _finish(state, rollout, now):
                  f"then its check stopped the update. {why[:1].upper()}{why[1:]}"]
     elif rollout.get("canary_unrestarted"):
         words = [f"{rollout['canary']} was updated first but not restarted, so the update stopped there and the other "
-                 f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates for a day"]
+                 f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates for "
+                 f"{CANARY.span(rollout.get('soak_s') or CANARY.SOAK)}"]
     if waiting:
         # Why the first was not restarted - the review's reason - so the job
         # says what to fix, not only who waits.
@@ -1001,7 +1058,7 @@ def alert_facts():
         return []    # its job was dismissed
     canary, left = rollout["canary"], [n for n in rollout["nodes"][rollout.get("index") or 0:] if n != rollout["canary"]]
     why = (f"{canary} was updated but not restarted" if rollout.get("canary_unrestarted")
-           else f"{canary}'s check found a problem during its day")
+           else f"{canary}'s check found a problem during its {'day' if (rollout.get('soak_s') or CANARY.SOAK) == CANARY.SOAK else 'wait'}")
     return [{"key": f"os-update-stopped:{rollout.get('id')}", "category": "degraded", "severity": "degraded",
              "title": "An OS update stopped after its first host",
              "resolved": "The stopped OS update no longer needs attention",
@@ -1025,10 +1082,14 @@ def job_status(item):
 def report():
     state = _load()
     p = platform(30) or {}
+    hosts = host_os.report()
+    own = own_node()
     return {"applies": not p.get("harvester") and p.get("distribution") in ("k3s", "rke2"),
             "settings": settings(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
             "window_skip": state.get("window_skip") if settings(state)["schedule"]["enabled"] else None,
-            **{k: v for k, v in host_os.report().items() if k in ("hosts", "every_s", "checking")}}
+            # The hosts the settings may name as the first host: never the leader's (#1652).
+            "canary_choices": sorted(name for name in hosts.get("hosts") or {} if name != own),
+            **{k: v for k, v in hosts.items() if k in ("hosts", "every_s", "checking")}}
 
 
 def title(rollout):
@@ -1057,14 +1118,16 @@ def _chosen(names):
     return list(dict.fromkeys(names))
 
 
-def preview(names):
+def preview(names, first=None, source=SAVED_FIRST, soak=None):
     """What an update of these hosts would do, for its review, and what the
     restart checks would say today. Read only. Hosts in the order they would
     run. blocked says why it can't start now; restart_refusal only means that
     host would install and then wait for a person, and restart_reasons says the
     same one reason at a time. The token follows what the person would be
     agreeing to, not the time anything was read; the reasons are not in it, as
-    the words already are."""
+    the words already are. first_host is the host that would go first (first,
+    else the settings', else automatic; _first_host), and soak_s how long the
+    others wait for it (soak, else the settings')."""
     names = _chosen(names)
     p = platform(30) or {}
     if p.get("harvester") or p.get("distribution") not in ("k3s", "rke2"):
@@ -1098,6 +1161,9 @@ def preview(names):
                       "homestead_here": name == own, "restart_refusal": refusal, "restart_may_clear": may_clear, "restart_unread": unread,
                       "restart_reasons": reasons,
                       "busy": _busy_host(name), "unclean_restart": LHCAP.unclean_restart_warning(lone, name)})
+    first_host = _first_host([h["node"] for h in hosts], own, config["canary"] if first is None else first, nodes, source)
+    hosts.sort(key=lambda h: h["node"] != first_host["name"])
+    soak_s = int(_soak_s(config) if soak is None else soak)
     missing = [h["node"] for h in hosts if not h["ready"]]
     blocked = (RUNNING if (state.get("rollout") or {}).get("status") == "running" else "") or _busy_cluster() \
         or ("Not Ready, so left alone: " + ", ".join(missing) if missing else "") \
@@ -1107,9 +1173,9 @@ def preview(names):
                h["restart_refusal"], h["restart_may_clear"], bool(h["restart_unread"]), h["busy"],
                KERNEL_COMBINATION.reviewed_ids(h["kernel_update"])] for h in sorted(hosts, key=lambda h: h["node"])]
     policy = VALIDATED.settings()["host"]
-    token = hashlib.sha256(json.dumps([agreed, policy, config["reboot"], config["single_copy"], blocked]).encode()).hexdigest()
+    token = hashlib.sha256(json.dumps([agreed, policy, config["reboot"], config["single_copy"], blocked, soak_s]).encode()).hexdigest()
     return {"hosts": hosts, "restart_policy": config["reboot"], "single_copy": config["single_copy"], "blocked": blocked,
-            "review_token": token, "kernel_policy": policy}
+            "review_token": token, "kernel_policy": policy, "first_host": first_host, "soak_s": soak_s}
 
 
 def start_asked(body=None):
@@ -1131,7 +1197,13 @@ def start_asked(body=None):
     if body.get("review_token") != review["review_token"]:
         return ROUTER.Reply(409, {"error": "Something changed since this was reviewed. Review it again.", "preview": review})
     reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
-    rollout = start("asked-hosts", only=names, restart=body.get("restart"), reviewed_kernels=reviewed,
+    # This run's first host: absent for the settings', "" for automatic (#1652).
+    canary = body.get("canary")
+    if canary is not None and len(review["hosts"]) > 1 and canary != "" and canary not in review["first_host"]["choices"]:
+        if canary == own_node():
+            raise ValueError(_LEADER_FIRST.format(canary))
+        raise ValueError("That first host is not one of the hosts in this update that can go first.")
+    rollout = start("asked-hosts", only=names, restart=body.get("restart"), canary=canary, reviewed_kernels=reviewed,
                     reviewed_policy=review["kernel_policy"])
     which = rollout["nodes"][0] if len(rollout["nodes"]) == 1 else f"{len(rollout['nodes'])} hosts"
     return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
@@ -1165,28 +1237,33 @@ def _ready_since(name):
     return None
 
 
-def _credit(name, now):
+def _credit(name, now, limit=CANARY.SOAK):
     """The seconds name has already run its updates, for a continued run: since
-    it was last Ready, when nothing waits on it (no update, no restart); else 0."""
+    it was last Ready, when nothing waits on it (no update, no restart); else 0.
+    At most limit, the run's wait."""
     facts = host_os.stored(name) or {}
     since = _ready_since(name)
     if facts.get("reboot") or facts.get("updates") or since is None:
         return 0
-    return int(min(CANARY.SOAK, max(0, now - since)))
+    return int(min(limit, max(0, now - since)))
 
 
 def continue_preview(now=None):
     """What continuing the stopped run would do, read now: its first host and the
     hosts it left alone, each with what its restart checks say today (preview),
-    and how long the first host has already run its updates (credit_s)."""
+    and how long the first host has already run its updates (credit_s). It keeps
+    the stopped run's wait (soak_s) and first host, unless that host now runs
+    Homestead's leader: then the automatic one goes first, with no time credited."""
     rollout = stopped_after_first()
     if not rollout:
         raise ValueError(NOTHING_TO_CONTINUE)
     canary = rollout["canary"]
     rest = [name for name in rollout["nodes"][rollout.get("index") or 0:] if name != canary]
-    review = preview([canary] + rest)
-    review.update(canary=canary, credit_s=_credit(canary, now or time.time()), stopped=rollout.get("message") or "",
-                  continues=rollout.get("id"))
+    soak = int(rollout.get("soak_s") or CANARY.SOAK)
+    review = preview([canary] + rest, first=canary, source="the stopped update's first host", soak=soak)
+    first = review["first_host"]["name"] or canary
+    review.update(canary=first, credit_s=_credit(canary, now or time.time(), soak) if first == canary else 0,
+                  stopped=rollout.get("message") or "", continues=rollout.get("id"))
     return review
 
 
@@ -1203,8 +1280,8 @@ def continue_asked(body=None):
     names = [h["node"] for h in review["hosts"]]
     reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
     rollout = start("asked-hosts", only=names, restart=body.get("restart"), canary=review["canary"],
-                    credit=review["credit_s"], continues=review["continues"], reviewed_kernels=reviewed,
-                    reviewed_policy=review["kernel_policy"])
+                    credit=review["credit_s"], continues=review["continues"], soak=review["soak_s"],
+                    reviewed_kernels=reviewed, reviewed_policy=review["kernel_policy"])
     return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
             "detail": f"Continuing the update with {review['canary']}. Follow it under Jobs."}
 
