@@ -156,8 +156,17 @@ def save_settings(cfg):
     canary = cfg.get("canary") or ""
     if not isinstance(canary, str) or len(canary) > 253:
         raise ValueError("the first host is a host's name, or empty for automatic")
-    if canary and canary == own_node():
-        raise ValueError(_LEADER_FIRST.format(canary))
+    # Checked only when newly chosen: a saved first host the leader has moved onto since
+    # (or one that left) must not block saving anything else. start() falls back for it.
+    if canary and canary != settings().get("canary"):
+        if canary == own_node():
+            raise ValueError(_LEADER_FIRST.format(canary))
+        try:
+            known = _nodes()
+        except Exception:
+            raise ValueError("The hosts could not be read, so the first host was not saved. Try again.") from None
+        if canary not in known:
+            raise ValueError(f"{canary} is not a host of this cluster. Choose another host.")
     soak = cfg.get("soak_h", DEFAULTS["soak_h"])
     if isinstance(soak, bool) or not isinstance(soak, int) or soak not in CANARY.WAITS:
         raise ValueError("the wait before the other hosts is 1, 6, 12, 24 or 48 hours")
@@ -209,12 +218,14 @@ RUNNING = "An OS update is already running. It must end first."
 _LEADER_FIRST = "Homestead's leader runs on {}, so it cannot go first. Choose another host."
 
 
-def _first_host(names, own, wanted, nodes, source=SAVED_FIRST):
+def _first_host(names, own, wanted, nodes, source=SAVED_FIRST, scope=None):
     """The first host of a run over names: wanted when it may go first, else the
     automatic one (homestead_os_canary.pick: the fewest apps, never the leader's
     host). wanted is a host or "" for automatic. Returns name ("" when the run
     has one host), chosen (wanted), auto, fallback (why wanted is not used, and
-    who goes first instead) and choices (the run's hosts that may go first)."""
+    who goes first instead) and choices (the run's hosts that may go first).
+    scope: the hosts the run was asked for (names, or every host for a run of
+    every host): a wanted host outside it is "not part of this update" first."""
     ready = {name for name, item in nodes.items() if _ready(item)}
     several = len(names) > 1
     choices = [name for name in names if name != own and name in ready] if several else []
@@ -225,7 +236,8 @@ def _first_host(names, own, wanted, nodes, source=SAVED_FIRST):
             name = wanted
         else:
             why = ("runs Homestead's leader" if wanted == own
-                   else "is not part of this update" if wanted in ready or wanted not in nodes else "is not Ready")
+                   else "is not part of this update" if wanted not in (names if scope is None else scope) or wanted not in nodes
+                   else "is not Ready")
             fallback = f"{wanted}, {source}, {why}." + (f" {auto} goes first instead." if auto else "")
     return {"name": name, "chosen": wanted or "", "auto": auto, "fallback": fallback, "choices": choices}
 
@@ -334,7 +346,7 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
         # the chosen one, else the least loaded. The others wait for it to pass.
         asked = canary
         first = _first_host(names, own, config["canary"] if asked is None else asked, nodes,
-                            SAVED_FIRST if asked is None else "the chosen first host")
+                            SAVED_FIRST if asked is None else "the chosen first host", list(nodes) if only is None else only)
         canary = first["name"]
         if canary:
             names.remove(canary)
@@ -1079,17 +1091,22 @@ def job_status(item):
     return found
 
 
-def report():
+def report(choices=False):
+    """The OS update state for the dialog and the Settings card. choices adds
+    canary_choices, the hosts the first-host setting may name (#1652): asked only
+    when the settings are opened, as it reads the leader's pod. With the leader's
+    host unknown no host is offered, as none is known to be safe."""
     state = _load()
     p = platform(30) or {}
     hosts = host_os.report()
-    own = own_node()
-    return {"applies": not p.get("harvester") and p.get("distribution") in ("k3s", "rke2"),
-            "settings": settings(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
-            "window_skip": state.get("window_skip") if settings(state)["schedule"]["enabled"] else None,
-            # The hosts the settings may name as the first host: never the leader's (#1652).
-            "canary_choices": sorted(name for name in hosts.get("hosts") or {} if name != own),
-            **{k: v for k, v in hosts.items() if k in ("hosts", "every_s", "checking")}}
+    found = {"applies": not p.get("harvester") and p.get("distribution") in ("k3s", "rke2"),
+             "settings": settings(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
+             "window_skip": state.get("window_skip") if settings(state)["schedule"]["enabled"] else None,
+             **{k: v for k, v in hosts.items() if k in ("hosts", "every_s", "checking")}}
+    if choices:
+        own = own_node()
+        found["canary_choices"] = sorted(name for name in hosts.get("hosts") or {} if name != own) if own else []
+    return found
 
 
 def title(rollout):
@@ -1290,7 +1307,7 @@ def continue_asked(body=None):
 ROUTES = {
     ("POST", "/api/os-updates/start"): ("admin", lambda request: start_asked(request.body)),
     ("GET", "/api/os-updates/preview"): ("admin", lambda request: preview(request.query.get("node"))),
-    ("GET", "/api/os-updates"): ("viewer", lambda request: report()),
+    ("GET", "/api/os-updates"): ("viewer", lambda request: report(bool(request.query.get("choices")))),
     ("POST", "/api/os-updates/settings"): ("admin", lambda request: {"ok": True, "settings": save_settings(request.body)}),
     ("POST", "/api/os-updates/stop"): ("admin", lambda request: stop_asked()),
     ("GET", "/api/os-updates/continue"): ("admin", lambda request: continue_preview()),

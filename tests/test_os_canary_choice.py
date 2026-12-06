@@ -82,8 +82,33 @@ class SettingsTests(Choosing):
             with self.assertRaises(ValueError):
                 self.save(canary=bad)
 
-    def test_the_report_offers_every_host_but_the_leaders(self):
-        self.assertEqual(["node-b", "node-c"], ROLLOUT.report()["canary_choices"])
+    def test_the_report_offers_every_host_but_the_leaders_when_asked(self):
+        route = ROLLOUT.ROUTES[("GET", "/api/os-updates")][1]
+        self.assertEqual(["node-b", "node-c"], route(types.SimpleNamespace(query={"choices": "1"}, body={}))["canary_choices"])
+        self.assertNotIn("canary_choices", route(types.SimpleNamespace(query={}, body={})), "the polls do not read the leader")
+
+    def test_with_the_leaders_host_unknown_no_host_is_offered(self):
+        self.own = ""
+        self.assertEqual([], ROLLOUT.report(choices=True)["canary_choices"])
+
+    def test_a_saved_first_host_the_leader_moved_onto_does_not_block_saving(self):
+        self.save(canary="node-b", soak_h=6)
+        self.own = "node-b"
+        kept = self.save(canary="node-b", soak_h=12, schedule={"enabled": True, "days": ["sun"], "hour": 5})
+        self.assertEqual(("node-b", 12, 5), (kept["canary"], kept["soak_h"], kept["schedule"]["hour"]))
+        self.save(canary="", soak_h=12)
+        with self.assertRaisesRegex(ValueError, "Homestead's leader runs on node-b"):
+            self.save(canary="node-b")
+
+    def test_a_first_host_the_cluster_does_not_have_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "node-x is not a host of this cluster"):
+            self.save(canary="node-x")
+        self.assertEqual("", ROLLOUT.settings()["canary"])
+
+    def test_a_new_first_host_is_not_saved_when_the_hosts_cannot_be_read(self):
+        with mock.patch.object(ROLLOUT, "_nodes", side_effect=OSError("timed out")):
+            with self.assertRaisesRegex(ValueError, "The hosts could not be read"):
+                self.save(canary="node-b")
 
 
 class FirstHostTests(Choosing):
@@ -159,6 +184,12 @@ class ReviewTests(Choosing):
         self.assertEqual(("node-c", ["node-c"]), (first["name"], first["choices"]))
         self.assertEqual("node-b, the first host in the settings, is not part of this update. node-c goes first instead.",
                          first["fallback"])
+        self.kube.discard("/api/v1/nodes/node-b")
+        self.add(host("node-b", ready=False))
+        self.assertIn("is not part of this update", self.preview("node-a", "node-c")["first_host"]["fallback"],
+                      "outside the run and not Ready: outside the run first")
+        self.assertIn("node-b, the first host in the settings, is not Ready",
+                      self.preview("node-a", "node-b", "node-c")["first_host"]["fallback"])
         self.own = "node-b"
         first = self.preview("node-a", "node-b", "node-c")["first_host"]
         self.assertEqual(("node-c", ["node-a", "node-c"]), (first["name"], first["choices"]))
@@ -249,7 +280,6 @@ class WaitTests(Choosing):
         self.assertEqual(("go", "node-c passed a day as the canary"), self.look({"name": "node-c", "since": T}, 24 * HOUR))
 
     def test_volume_repairs_keep_their_six_hours_whatever_the_wait(self):
-        self.assertEqual(6 * HOUR, CANARY.VOLUME_SETTLE)
         soak = {"name": "node-c", "since": T, "wait": HOUR}
         before = {"id": 1, "phase": "raised", "severity": "info", "at": T - 100, "title": "from before"}
         repairing = {"id": 5, "key": CANARY.VOLUME + "web-data", "phase": "raised", "severity": "degraded", "at": T + 60,

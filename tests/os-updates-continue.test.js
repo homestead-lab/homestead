@@ -27,7 +27,7 @@ function setup({ review, apply = null } = {}) {
         return reply || { ok: true, detail: "Continuing the update with node-b. Follow it under Jobs.", operation: { id: "job-2" } };
       }
       if (path === "/api/os-updates/continue") return review;
-      if (path === "/api/os-updates") return { applies: false };
+      if (path.split("?")[0] === "/api/os-updates") return { applies: false };
       throw new Error("unexpected " + path);
     } };
   c.window = c;

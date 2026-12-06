@@ -40,7 +40,7 @@ function setup({ report = {}, previews = {}, role = "admin", start = null, inven
         return reply || { ok: true, detail: "Updating", operation: { id: "job-1" } };
       }
       if (path === "/api/os-updates/settings") { sent.push(JSON.parse(options.body)); return { ok: true }; }
-      if (path === "/api/os-updates") return typeof report === "function" ? report() : report;
+      if (path.split("?")[0] === "/api/os-updates") return typeof report === "function" ? report() : report;
       throw new Error("unexpected " + path);
     } };
   c.window = c;
@@ -679,6 +679,7 @@ test("the settings offer a first host, never the leader's, and the wait before t
     [["1", false, "1 h"], ["6", true, "6 h"], ["12", false, "12 h"], ["24", false, "24 h"], ["48", false, "48 h"]]);
   assert.match(t.html(), /<label for="osu_canary">First host/);
   assert.match(t.html(), /<label for="osu_soak">Wait before the other hosts/);
+  assert.ok(t.reads.includes("/api/os-updates?choices=1"), "the settings ask for the hosts they may offer");
 });
 
 test("by default the settings say automatic and a day", async () => {
