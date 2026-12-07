@@ -95,6 +95,7 @@ def record(paths, now=None, expected=None, data=None):
     data = data or DATA
     document = json.loads(data.read_text(encoding="utf-8"))
     changed = []
+    recorded = False
     seen = []
     for path in paths:
         result = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
@@ -104,6 +105,9 @@ def record(paths, now=None, expected=None, data=None):
             raise ValueError("candidate results are missing check verdicts")
         seen.append(candidate)
         failed = [c for c in checks if not c["passed"]]
+        if failed and all(c.get("inconclusive") for c in failed):
+            changed.append(f"{candidate.get('title', candidate['version'])}: no verdict (validation infrastructure unavailable); retry")
+            continue
         if not failed and expected is not None:
             required = {"install", "homestead", "volumes", "vm", "console", "node-probe", "cdi-import",
                         "backup-restore", "unclean-restart", "disk-pressure-restart"}
@@ -123,9 +127,12 @@ def record(paths, now=None, expected=None, data=None):
             rows = document.setdefault("platform", {}).setdefault(candidate["part"], [])
             same = lambda e: e["version"] == entry["version"]
         rows[:] = [e for e in rows if not same(e)] + [entry]
+        recorded = True
         changed.append(f"{candidate.get('title', entry['version'])}: {entry['status']}")
     if expected is not None and (len(expected) != len(seen) or any(seen.count(c) != 1 for c in expected)):
         raise ValueError("candidate reports do not match the discovery matrix")
+    if not recorded:
+        return changed
     document["generated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     data.write_bytes((json.dumps(document, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     return changed

@@ -66,6 +66,10 @@ class RecordTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         CANDIDATES.record([result], expected=expected)
                     self.assertEqual("{}", data.read_text())
+                result.write_text(json.dumps({"candidate": candidate, "checks": [
+                    {"check": "install", "passed": False, "inconclusive": True}]}))
+                self.assertIn("no verdict", CANDIDATES.record([result], expected=[candidate])[0])
+                self.assertEqual("{}", data.read_text())
 
     def test_passed_is_validated_and_failed_is_bad_with_what_it_affects(self):
         folder = tempfile.TemporaryDirectory()

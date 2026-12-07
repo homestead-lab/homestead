@@ -105,6 +105,7 @@ jobs:
           summary=$(python3 scripts/validated_candidates.py record --data review/data/validated-versions.json --expected "$EXPECTED_RESULTS" $files)
           cd review
           echo "$summary"
+          echo "$summary" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
           git diff --quiet data/validated-versions.json && { echo "Nothing changed."; exit 0; }
           branch="validated/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git config user.name "github-actions[bot]"
@@ -116,8 +117,6 @@ jobs:
           compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1"
           {
             echo "[Open the results pull request against dev]($compare)"
-            echo
-            echo "$summary" | sed 's/^/- /'
             echo
             echo "Review the test evidence before merging. Merging publishes the signed list."
           } >> "$GITHUB_STEP_SUMMARY"

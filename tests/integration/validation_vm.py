@@ -36,6 +36,7 @@ import tempfile
 import textwrap
 import time
 import urllib.request
+import urllib.error
 import uuid
 
 import validation_checks as checks
@@ -65,7 +66,7 @@ class Guest:
                                "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
                                "ubuntu@127.0.0.1", command], capture_output=True, text=True, timeout=timeout)
         if check and done.returncode != 0:
-            raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {(done.stderr or done.stdout)[-600:]}")
+            raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {(done.stderr + done.stdout)[-1800:]}")
         return done.stdout
 
     rke2 = False
@@ -155,8 +156,25 @@ def install(guest, kernel, pin="", homestead="", host_package=""):
         env = env.replace("HS_DIST=k3s ", "") + " " + pin
     if homestead:
         env += f" HS_VERSION={homestead}"
-    guest.ssh(f"curl -sfL {INSTALLER} -o /tmp/install.sh && sudo {env} sh /tmp/install.sh > /tmp/install.log 2>&1 "
-              "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)
+    guest.ssh(f"curl --retry 3 -fsSL {INSTALLER} -o /tmp/install.sh")
+    def launch(options):
+        guest.ssh(f"sudo {options} sh /tmp/install.sh > /tmp/install.log 2>&1 "
+                  "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)
+    try:
+        launch(env)
+    except RuntimeError as error:
+        if "k3s's release could not be found" not in str(error) or "HS_K8S_VERSION=" in env:
+            raise
+        # The installer falls back to the latest public release when the
+        # channel is unavailable. Resolve that fallback from the outer runner.
+        request = urllib.request.Request("https://api.github.com/repos/k3s-io/k3s/releases/latest",
+                                         headers={"User-Agent": "homestead-validation"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            version = json.load(response)["tag_name"]
+        if not re.fullmatch(r"v\d+\.\d+\.\d+\+k3s\d+", version):
+            raise ValueError("k3s did not return a stable release")
+        log(f"guest could not resolve the k3s channel; retrying the installer with {version}")
+        launch(f"{env} HS_K8S_VERSION={version}")
 
 
 def install_host_package(guest, selection):
@@ -219,8 +237,13 @@ def check(results, name, fn):
         results.append({"check": name, "passed": True, "seconds": int(time.time() - started)})
         log(f"PASS {name}")
     except Exception as error:
-        results.append({"check": name, "passed": False, "seconds": int(time.time() - started),
-                        "detail": str(error)[-1500:], "affects": AFFECTS.get(name, [])})
+        entry = {"check": name, "passed": False, "seconds": int(time.time() - started),
+                 "detail": str(error)[-1500:], "affects": AFFECTS.get(name, [])}
+        if isinstance(error, urllib.error.URLError) or (name == "install" and any(
+                msg in str(error) for msg in ("release could not be found", "Could not resolve host", "Could not resolve '",
+                                              "API rate limit exceeded", "Temporary failure resolving"))):
+            entry["inconclusive"] = True
+        results.append(entry)
         log(f"FAIL {name}: {error}")
 
 
@@ -270,6 +293,8 @@ def run(args):
         return results, work
     except Exception as error:
         results.append({"check": "boot", "passed": False, "detail": str(error)[-1500:], "affects": ["homestead"]})
+        if isinstance(error, urllib.error.URLError):
+            results[-1]["inconclusive"] = True
         return results, work
     finally:
         if qemu:
