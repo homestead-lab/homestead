@@ -27,6 +27,7 @@ on:
   pull_request:
     paths:
       - tests/integration/validation_vm.py
+      - tests/integration/validation_checks.py
       - .github/workflows/validate.yml
 
 permissions:
@@ -41,10 +42,6 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    # On a pull request, the plain run is a record, not a gate, until the
-    # newest stable release applies the AppArmor fix by itself (#1419): before
-    # then its VM check fails on kernel 7.0.0-43, as it should.
-    continue-on-error: ${{ github.event_name == 'pull_request' && matrix.sysctl == '' }}
     strategy:
       fail-fast: false
       matrix:

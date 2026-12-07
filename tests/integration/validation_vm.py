@@ -9,10 +9,10 @@ smoke checks:
 
 - k3s and Homestead Ready;
 - a Longhorn ReadWriteOnce and a ReadWriteMany volume written and read back;
-- a KubeVirt VM started and still running a minute later, with no crash
-  event: what a kernel that breaks QEMU (#1348's AppArmor stacking) fails;
-- an unclean restart (sysrq, no drain), then Homestead and both volumes back
-  without help.
+- a KubeVirt VM and a live serial console, a CDI import and node-probe telemetry;
+- a Longhorn snapshot backed up over NFS, restored to a separate volume and read;
+- two unclean restarts, including one with Longhorn reporting disk pressure.
+  Read-only pods verify the original markers after each new boot.
 
 The KubeVirt VM is a third level of virtualisation on a CI runner, so it runs
 in KubeVirt's emulation mode: QEMU, its threads and the host's AppArmor
@@ -36,6 +36,9 @@ import tempfile
 import textwrap
 import time
 import urllib.request
+import uuid
+
+import validation_checks as checks
 
 # Ubuntu minimal, as Homestead recommends (Installing on k3s).
 IMAGE = "https://cloud-images.ubuntu.com/minimal/daily/{release}/current/{release}-minimal-cloudimg-amd64.img"
@@ -45,6 +48,8 @@ SSH_PORT = 2222
 PINS = {"k3s": "HS_DIST=k3s HS_K8S_VERSION", "rke2": "HS_DIST=rke2 HS_K8S_VERSION", "longhorn": "HS_LONGHORN_VERSION",
         "kubevirt": "HS_KUBEVIRT_VERSION", "cdi": "HS_CDI_VERSION"}
 AFFECTS = {"homestead": ["homestead"], "volumes": ["longhorn"], "vm": ["kubevirt"], "unclean-restart": ["homestead", "longhorn"]}
+AFFECTS.update({"disk-pressure-restart": ["homestead", "longhorn"], "backup-restore": ["longhorn"],
+                "console": ["kubevirt"], "cdi-import": ["cdi"], "node-probe": ["nodeprobe"]})
 
 
 def log(message):
@@ -133,12 +138,14 @@ def boot(work, release, kernel, sysctls=()):
     return qemu, Guest(work, key)
 
 
-def install(guest, kernel, pin="", homestead=""):
+def install(guest, kernel, pin="", homestead="", host_package=""):
     if kernel:
         package = kernel.split("=", 1)[0]
         guest.wait("the candidate kernel's boot",
                    lambda: package[len("linux-image-"):] in guest.ssh("test -f /var/lib/cloud/candidate-installed && uname -r", check=False) or "not yet",
                    1500, every=15)
+    if host_package:
+        install_host_package(guest, host_package)
     log("running the installer, as a person would")
     # The answers a person accepting the defaults gives; unattended, the
     # installer asks for each one it would otherwise show.
@@ -152,36 +159,29 @@ def install(guest, kernel, pin="", homestead=""):
               "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)
 
 
+def install_host_package(guest, selection):
+    if not re.fullmatch(r"(apparmor|linux-firmware)=[0-9][A-Za-z0-9.+:~\-]*", selection):
+        raise ValueError("unsupported host package or version")
+    guest.ssh("sudo cloud-init status --wait >/dev/null && sudo apt-get update -qq && "
+              f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {shlex.quote(selection)}")
+    old_boot = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
+    guest.ssh("sudo systemctl reboot", check=False)
+    guest.wait("candidate package reboot", lambda: new_boot(guest, old_boot), 600)
+    name, version = selection.split("=", 1)
+    actual = guest.ssh("dpkg-query -W -f='${Version}' " + name).strip()
+    if actual != version:
+        raise ValueError(f"{name} is {actual}, expected {version}")
+
+
+def new_boot(guest, previous):
+    value = guest.ssh("cat /proc/sys/kernel/random/boot_id", timeout=15, check=False).strip()
+    return bool(re.fullmatch(r"[0-9a-f-]{36}", value)) and value != previous
+
+
 def homestead_ready(guest):
     out = guest.kubectl("-n lab get deploy homestead -o jsonpath='{.status.readyReplicas}'", check=False).strip()
     return True if out == "1" else f"homestead ready replicas: {out or 'none'}"
 
-
-VOLUMES = """
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: smoke-rwo, namespace: default}
-spec: {accessModes: [ReadWriteOnce], storageClassName: longhorn, resources: {requests: {storage: 1Gi}}}
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: smoke-rwx, namespace: default}
-spec: {accessModes: [ReadWriteMany], storageClassName: longhorn, resources: {requests: {storage: 1Gi}}}
----
-apiVersion: v1
-kind: Pod
-metadata: {name: smoke-writer, namespace: default}
-spec:
-  restartPolicy: Never
-  containers:
-  - name: w
-    image: busybox:1.36
-    command: ["sh", "-c", "cat /rwo/mark /rwx/mark 2>/dev/null || (echo written > /rwo/mark && echo written > /rwx/mark && sync && cat /rwo/mark /rwx/mark)"]
-    volumeMounts: [{name: rwo, mountPath: /rwo}, {name: rwx, mountPath: /rwx}]
-  volumes:
-  - {name: rwo, persistentVolumeClaim: {claimName: smoke-rwo}}
-  - {name: rwx, persistentVolumeClaim: {claimName: smoke-rwx}}
-"""
 
 VM = """
 apiVersion: kubevirt.io/v1
@@ -199,14 +199,6 @@ spec:
 
 def apply(guest, manifest):
     guest.kubectl("apply -f - <<'EOF'\n" + textwrap.dedent(manifest) + "\nEOF")
-
-
-def volumes_written(guest):
-    phase = guest.kubectl("-n default get pod smoke-writer -o jsonpath='{.status.phase}'", check=False).strip()
-    if phase != "Succeeded":
-        return f"writer pod: {phase or 'not there'}"
-    out = guest.kubectl("-n default logs smoke-writer")
-    return True if out.split() == ["written", "written"] else f"read back: {out.strip()!r}"
 
 
 def vm_running(guest, since):
@@ -244,24 +236,32 @@ def run(args):
             part, version = args.platform.split("=", 1)
             pin = f"{PINS[part]}={version}"
             guest.rke2 = part == "rke2"
-        check(results, "install", lambda: install(guest, args.kernel, pin, args.homestead))
+        check(results, "install", lambda: install(guest, args.kernel, pin, args.homestead, args.host_package))
         if not results[-1]["passed"]:
             return results, work
         check(results, "homestead", lambda: guest.wait("Homestead Ready", lambda: homestead_ready(guest), 1800))
-        check(results, "volumes", lambda: (apply(guest, VOLUMES),
-                                           guest.wait("both volumes written", lambda: volumes_written(guest), 900)))
+        marker = uuid.uuid4().hex
+        check(results, "volumes", lambda: checks.seed(guest, marker))
+        check(results, "node-probe", lambda: checks.telemetry(guest))
+        check(results, "cdi-import", lambda: checks.import_disk(guest))
         since = time.time()
         check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
+        check(results, "console", lambda: checks.console(guest))
+        check(results, "backup-restore", lambda: checks.backup_restore(guest, marker))
 
-        def unclean():
-            guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
-            time.sleep(20)
-            guest.wait_ssh(900)
+        def unclean(reader, pressure=False):
+            if pressure:
+                checks.pressure(guest)
+            previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
+            try:
+                guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
+            except subprocess.TimeoutExpired:
+                pass  # A hard reset may leave SSH waiting. The boot ID below is authoritative.
+            guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
             guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
-            guest.kubectl("-n default delete pod smoke-writer --wait=true", timeout=300, check=False)
-            apply(guest, VOLUMES)
-            guest.wait("both volumes read back after the restart", lambda: volumes_written(guest), 1200)
-        check(results, "unclean-restart", unclean)
+            checks.read_markers(guest, reader, checks.CLAIMS, [marker + "-0", marker + "-1"])
+        check(results, "unclean-restart", lambda: unclean("smoke-reader"))
+        check(results, "disk-pressure-restart", lambda: unclean("smoke-pressure-reader", pressure=True))
         try:
             (work / "cluster.txt").write_text(guest.kubectl("get nodes,pods -A -o wide", check=False)
                                               + guest.ssh("uname -r", check=False))
@@ -279,6 +279,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--kernel", default="", help="a candidate kernel, as linux-image-<abi>=<version>")
+    parser.add_argument("--host-package", default="", help="Ubuntu apparmor or linux-firmware as package=version")
     parser.add_argument("--release", default="resolute", help="the Ubuntu cloud image release (26.04: resolute)")
     parser.add_argument("--platform", default="", help="a platform candidate, as part=version (k3s, rke2, longhorn, kubevirt, cdi)")
     parser.add_argument("--candidate", default="{}", help="the candidate as the daily workflow found it, kept in the results")

@@ -323,6 +323,12 @@ shows it beside a validated kernel.
 
 ## 8. Decisions
 
+The daily candidate job pushes its results to a review branch and places an
+**Open the results pull request against dev** link in the workflow summary.
+A maintainer follows the link, reviews the evidence and merges the results.
+The job needs branch-write access only. This preserves the organization's
+restriction on Actions creating or approving pull requests.
+
 Agreed on 2026-11-10.
 
 | # | Question | Decision |

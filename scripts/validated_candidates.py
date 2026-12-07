@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """New versions to validate, and their results recorded (issue #1348, 5.5).
 
-    python3 scripts/validated_candidates.py find [--limit 6]
+    python3 scripts/validated_candidates.py find [--limit 9]
         Reads data/validated-versions.json and what is published upstream:
-        Ubuntu 26.04's kernel images (the archive's Packages index for
+        Ubuntu 26.04's kernel images, AppArmor and linux-firmware (the Packages index for
         resolute, -updates and -security) and the stable GitHub releases of
         k3s, RKE2, Longhorn, KubeVirt and CDI. Prints, as JSON, the newest
         versions the list does not name yet, newest first, at most --limit:
@@ -19,6 +19,7 @@ import gzip
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -26,12 +27,13 @@ import urllib.request
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "validated-versions.json"
 HOST_KEY = "ubuntu-26.04-amd64"
-ARCHIVE = "http://archive.ubuntu.com/ubuntu/dists/{suite}/main/binary-amd64/Packages.gz"
+ARCHIVE = "https://archive.ubuntu.com/ubuntu/dists/{suite}/main/binary-amd64/Packages.gz"
 SUITES = ("resolute", "resolute-updates", "resolute-security")
 REPOS = {"k3s": "k3s-io/k3s", "rke2": "rancher/rke2", "longhorn": "longhorn/longhorn",
          "kubevirt": "kubevirt/kubevirt", "cdi": "kubevirt/containerized-data-importer"}
 STABLE = re.compile(r"v\d+\.\d+\.\d+(\+(k3s|rke2r)\d+)?")
 KERNEL = re.compile(r"linux-image-(\d+\.\d+\.\d+-\d+)-generic")
+HOST_PACKAGES = ("apparmor", "linux-firmware")
 
 
 def _get(url, headers=None):
@@ -44,17 +46,18 @@ def _numbers(version):
     return tuple(int(part) for part in re.findall(r"\d+", version))
 
 
-def kernels(fetch=_get):
-    """{package: version} of the generic kernel images Ubuntu 26.04 publishes."""
+def host_packages(fetch=_get):
+    """Newest version across the release, updates and security pockets."""
     found = {}
     for suite in SUITES:
         text = gzip.decompress(fetch(ARCHIVE.format(suite=suite))).decode("utf-8", "replace")
         for block in text.split("\n\n"):
             package = re.search(r"^Package: (\S+)$", block, re.M)
             version = re.search(r"^Version: (\S+)$", block, re.M)
-            if package and version and KERNEL.fullmatch(package.group(1)):
+            if package and version and (KERNEL.fullmatch(package.group(1)) or package.group(1) in HOST_PACKAGES):
                 old = found.get(package.group(1))
-                if not old or _numbers(version.group(1)) > _numbers(old):
+                if not old or (version.group(1) != old and subprocess.run(
+                        ["dpkg", "--compare-versions", version.group(1), "gt", old]).returncode == 0):
                     found[package.group(1)] = version.group(1)
     return found
 
@@ -66,14 +69,21 @@ def releases(part, fetch=_get, token=""):
             and STABLE.fullmatch(row.get("tag_name", ""))]
 
 
-def find(limit=6, fetch=_get, token="", document=None):
+def find(limit=9, fetch=_get, token="", document=None):
     document = document or json.loads(DATA.read_text(encoding="utf-8"))
     named = {(e.get("package"), e["version"]) for e in (document.get("host") or {}).get(HOST_KEY, [])}
     out = []
-    host = sorted(kernels(fetch).items(), key=lambda item: _numbers(item[1]), reverse=True)
+    packages = host_packages(fetch)
+    host = sorted(((p, v) for p, v in packages.items() if KERNEL.fullmatch(p)),
+                  key=lambda item: _numbers(item[0]), reverse=True)
     out += [{"kind": "host", "key": HOST_KEY, "package": package, "version": version, "kernel": f"{package}={version}",
              "title": f"kernel {version}"}
             for package, version in host[:2] if (package, version) not in named]
+    for package in HOST_PACKAGES:
+        version = packages.get(package)
+        if version and (package, version) not in named:
+            out.append({"kind": "host", "key": HOST_KEY, "package": package, "version": version,
+                        "host_package": f"{package}={version}", "title": f"{package} {version}"})
     for part in REPOS:
         listed = {e["version"] for e in (document.get("platform") or {}).get(part, [])}
         newest = sorted(releases(part, fetch, token), key=_numbers, reverse=True)[:1]
@@ -81,13 +91,23 @@ def find(limit=6, fetch=_get, token="", document=None):
     return out[:limit]
 
 
-def record(paths, now=None):
+def record(paths, now=None, expected=None):
     document = json.loads(DATA.read_text(encoding="utf-8"))
     changed = []
+    seen = []
     for path in paths:
         result = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
         candidate = result.get("candidate") or {}
-        failed = [c for c in result.get("checks", []) if not c.get("passed")]
+        checks = result.get("checks", [])
+        if not checks or any(not isinstance(c.get("passed"), bool) for c in checks):
+            raise ValueError("candidate results are missing check verdicts")
+        seen.append(candidate)
+        failed = [c for c in checks if not c["passed"]]
+        if not failed and expected is not None:
+            required = {"install", "homestead", "volumes", "vm", "console", "node-probe", "cdi-import",
+                        "backup-restore", "unclean-restart", "disk-pressure-restart"}
+            if not required.issubset(c.get("check") for c in checks):
+                raise ValueError("candidate has no passing verdict for every required check")
         entry = {"version": candidate["version"], "status": "bad" if failed else "validated",
                  "tested": time.strftime("%Y-%m-%d", time.gmtime(now)), "evidence": result.get("run", ""),
                  "not_covered": ["gpu-passthrough", "real-disks"]}
@@ -103,6 +123,8 @@ def record(paths, now=None):
             same = lambda e: e["version"] == entry["version"]
         rows[:] = [e for e in rows if not same(e)] + [entry]
         changed.append(f"{candidate.get('title', entry['version'])}: {entry['status']}")
+    if expected is not None and (len(expected) != len(seen) or any(seen.count(c) != 1 for c in expected)):
+        raise ValueError("candidate reports do not match the discovery matrix")
     document["generated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     DATA.write_bytes((json.dumps(document, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     return changed
@@ -112,15 +134,16 @@ def main(argv):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     found = sub.add_parser("find")
-    found.add_argument("--limit", type=int, default=6)
+    found.add_argument("--limit", type=int, default=9)
     found.add_argument("--token", default="")
     recorded = sub.add_parser("record")
+    recorded.add_argument("--expected", type=json.loads)
     recorded.add_argument("results", nargs="+")
     args = parser.parse_args(argv)
     if args.command == "find":
         print(json.dumps(find(args.limit, token=args.token)))
     else:
-        print("\n".join(record(args.results)))
+        print("\n".join(record(args.results, expected=args.expected)))
 
 
 if __name__ == "__main__":
