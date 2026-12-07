@@ -2,9 +2,9 @@ name: Validate new versions
 
 # Daily: the newest Ubuntu 26.04 kernels and k3s, RKE2, Longhorn, KubeVirt and
 # CDI releases that data/validated-versions.json does not name yet, each run
-# through the harness (tests/integration/validation_vm.py), and a pull request
+# through the harness (tests/integration/validation_vm.py), and a review branch
 # that records each as validated or bad (issue #1348, section 5.5). A
-# maintainer merges it; "Publish the validated-versions list" then signs and
+# maintainer opens its pull request from the run summary and merges it; "Publish the validated-versions list" then signs and
 # publishes the list.
 
 on:
@@ -74,11 +74,10 @@ jobs:
 
   record:
     needs: validate
-    if: always() && needs.validate.result != 'skipped'
+    if: ${{ !cancelled() && needs.validate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,26 +85,25 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: ${{ runner.temp }}/results
-      - name: Record and open a pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Record results for maintainer review
         run: |
           files=$(find "$RUNNER_TEMP/results" -name results.json)
           [ -n "$files" ] || { echo "No results to record."; exit 0; }
           summary=$(python3 scripts/validated_candidates.py record $files)
           echo "$summary"
           git diff --quiet data/validated-versions.json && { echo "Nothing changed."; exit 0; }
-          branch="validated/$(date -u +%Y-%m-%d-%H%M)"
+          branch="validated/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git add data/validated-versions.json
           git commit -q -s -m "Validated versions: $(echo "$summary" | tr '\n' ';' | sed 's/;$//')"
           git push -q origin "$branch"
-          gh pr create --base dev --head "$branch" \
-            --title "No change for people using Homestead until merged: validation results for $(date -u +%Y-%m-%d)" \
-            --body "The daily harness run ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) recorded:
-
-          $summary
-
-          Merging publishes the signed list (Publish the validated-versions list). A failed check marks the version bad; read the run's console log before merging a bad verdict."
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1"
+          {
+            echo "[Open the results pull request against dev]($compare)"
+            echo
+            echo "$summary" | sed 's/^/- /'
+            echo
+            echo "Review the test evidence before merging. Merging publishes the signed list."
+          } >> "$GITHUB_STEP_SUMMARY"
