@@ -45,6 +45,8 @@ test("removed recovery points cannot be rolled back from the timeline", () => {
   const html = context.snapshotTimeline([{name: "old", source: "user", ready: true, removed: true, deleting: true}], "vol", "Media");
   assert.match(html, /cleanup pending/);
   assert.match(html, /Track cleanup/);
+  assert.match(html, /lhSnaps\(/);
+  assert.doesNotMatch(html, /lhSnapDel\(/);
   assert.doesNotMatch(html, /lhRevert\(/);
 });
 

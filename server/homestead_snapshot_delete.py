@@ -43,6 +43,11 @@ def progress(volume):
     if not isinstance(listing.get("items"), list) or listing.get("metadata", {}).get("continue"):
         raise ValueError("engine inventory incomplete")
     engines = [e for e in listing["items"] if (e.get("spec") or {}).get("volumeName") == volume]
+    return engine_progress(volume, engines)
+
+
+def engine_progress(volume, engines):
+    """Summarize the same engine samples for the volumes table and the snapshot dialog."""
     replicas = []
     for engine in engines:
         for name, row in ((engine.get("status") or {}).get("purgeStatus") or {}).items():

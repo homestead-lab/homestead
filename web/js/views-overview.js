@@ -1298,6 +1298,7 @@ window.restartReadyNotice = r => {
   const named = list => esc(list.slice(0, 5).join(", ")) + (list.length > 5 ? ` and ${list.length - 5} more` : "");
   const waiting = r.not_running || [], short = r.short_of_copies || [];
   return UI.callout("warn", "Not ready for the next host restart.", `<ul>${[
+    ...(r.full_disks || []).map(d => `<li><strong>Storage disk full on ${esc(d.node)} · ${esc(d.path)}</strong> (0 GiB available). Free space on this disk to recover its affected volumes: ${named(d.volumes)}. <a href="/volumes">Review volumes</a></li>`),
     waiting.length ? `<li>${count(waiting.length, "app", "apps")} moved by the restart of ${esc(r.node)} ${waiting.length === 1 ? "is" : "are"} not running yet: ${named(waiting)}.</li>` : "",
     short.length ? `<li>${count(short.length, "volume is", "volumes are")} short of copies: ${named(short)}.</li>` : "",
   ].join("")}</ul>`);

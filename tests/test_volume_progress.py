@@ -22,6 +22,13 @@ class EngineProgressTests(unittest.TestCase):
     """How far a rebuild or restore has got lives on Longhorn's engine, not
     the volume, so Volumes showed "degraded" with no idea of when it ends."""
 
+    def test_existing_snapshots_do_not_look_like_pending_creation(self):
+        def snap(status, **meta):
+            return {"spec": {"volume": "db", "createSnapshot": True}, "status": status, "metadata": meta}
+        self.assertEqual({"db": {"create": 1, "cleanup": 1}}, STORAGE._pending_snapshots([
+            snap({}), snap({"readyToUse": True}), snap({"creationTime": "2026-12-06T00:00:00Z"}),
+            snap({"error": "failed"}), snap({"readyToUse": True}, deletionTimestamp="now")]))
+
     def test_a_rebuild_reports_its_slowest_replica(self):
         progress = STORAGE._engine_progress([engine("pvc-a", rebuild={
             "tcp://10.0.0.1:10000": {"isRebuilding": True, "progress": 72},
@@ -36,6 +43,18 @@ class EngineProgressTests(unittest.TestCase):
             "tcp://10.0.0.2:10000": {"isRestoring": True, "progress": 44}})])
 
         self.assertEqual({"pct": 41, "error": ""}, progress["pvc-b"]["restore"])
+
+    def test_external_merge_shares_the_volume_with_a_rebuild(self):
+        row = engine("pvc-a", rebuild={"r1": {"isRebuilding": True, "progress": 11}})
+        samples = {"r1": {"isPurging": True, "progress": 64},
+                   "r2": {"isPurging": True, "progress": 42}}
+        row["status"]["purgeStatus"] = samples
+        progress = STORAGE._engine_progress([row])["pvc-a"]
+        self.assertEqual(42, progress["snapshot_cleanup"]["percent"])
+        self.assertEqual(11, progress["rebuild"]["pct"])
+        for replica in samples.values():
+            replica["isPurging"] = False
+        self.assertNotIn("snapshot_cleanup", STORAGE._engine_progress([row])["pvc-a"])
 
     def test_a_failed_restore_says_why(self):
         progress = STORAGE._engine_progress([engine("pvc-c", restore={
