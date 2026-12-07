@@ -47,13 +47,13 @@ class EngineProgressTests(unittest.TestCase):
     def test_external_merge_shares_the_volume_with_a_rebuild(self):
         row = engine("pvc-a", rebuild={"r1": {"isRebuilding": True, "progress": 11}})
         samples = {"r1": {"isPurging": True, "progress": 64},
-                   "r2": {"isPurging": True, "progress": 42}}
+                   "r2": {"isPurging": True, "progress": 42}, "missing": None}
         row["status"]["purgeStatus"] = samples
         progress = STORAGE._engine_progress([row])["pvc-a"]
         self.assertEqual(42, progress["snapshot_cleanup"]["percent"])
         self.assertEqual(11, progress["rebuild"]["pct"])
-        for replica in samples.values():
-            replica["isPurging"] = False
+        for key in ("r1", "r2"):
+            samples[key]["isPurging"] = False
         self.assertNotIn("snapshot_cleanup", STORAGE._engine_progress([row])["pvc-a"])
 
     def test_a_failed_restore_says_why(self):

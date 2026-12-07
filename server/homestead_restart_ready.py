@@ -125,7 +125,7 @@ def not_running(apps, read, vmis=None):
 
 def _claim(volume):
     claim = (volume.get("status") or {}).get("kubernetesStatus") or {}
-    return "/".join(x for x in (claim.get("namespace"), claim.get("pvcName")) if x) or volume["metadata"]["name"]
+    return "/".join(x for x in (claim.get("namespace"), claim.get("pvcName")) if x) or (volume.get("metadata") or {}).get("name", "")
 
 
 def _full_disks(read, affected):
@@ -173,8 +173,8 @@ def state(read, jobs, now=None, volumes=None, vmis=None):
     short = short_of_copies(read, volumes)
     detail = {}
     if short:
-        affected = {v["metadata"]["name"]: _claim(v) for v in volumes
-                    if (v.get("status") or {}).get("robustness") in ("degraded", "faulted")}
+        affected = {v["metadata"]["name"]: _claim(v) for v in volumes if (v.get("metadata") or {}).get("name")
+                    and (v.get("status") or {}).get("robustness") in ("degraded", "faulted")}
         try:
             disks = _full_disks(read, affected)
         except Exception:  # Optional diagnosis must not hide the existing restart warning.

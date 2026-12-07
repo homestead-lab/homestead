@@ -51,6 +51,8 @@ def engine_progress(volume, engines):
     replicas = []
     for engine in engines:
         for name, row in ((engine.get("status") or {}).get("purgeStatus") or {}).items():
+            if not isinstance(row, dict):
+                continue
             try:
                 pct = max(0, min(100, int(row["progress"])))
             except (ValueError, TypeError, KeyError):
