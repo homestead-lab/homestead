@@ -10,7 +10,7 @@ smoke checks:
 - k3s and Homestead Ready;
 - a Longhorn ReadWriteOnce and a ReadWriteMany volume written and read back;
 - a KubeVirt VM and a live serial console, a CDI import and node-probe telemetry;
-- a Longhorn snapshot backed up over NFS, restored to a separate volume and read;
+- a Longhorn snapshot backed up to an external S3 store, restored to a separate volume and read;
 - two unclean restarts, including one with Longhorn reporting disk pressure.
   Read-only pods verify the original markers after each new boot.
 
@@ -66,7 +66,7 @@ class Guest:
                                "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
                                "ubuntu@127.0.0.1", command], capture_output=True, text=True, timeout=timeout)
         if check and done.returncode != 0:
-            raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {(done.stderr + done.stdout)[-1800:]}")
+            raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {done.stdout[-900:]}\n{done.stderr[-900:]}")
         return done.stdout
 
     rke2 = False
@@ -270,9 +270,12 @@ def run(args):
         since = time.time()
         check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
         check(results, "console", lambda: checks.console(guest))
-        check(results, "backup-restore", lambda: checks.backup_restore(guest, marker))
+        def backup():
+            with checks.backup_store(guest):
+                checks.backup_restore(guest, marker)
+        check(results, "backup-restore", backup)
 
-        def unclean(reader, pressure=False):
+        def unclean(pressure=False):
             if pressure:
                 checks.pressure(guest)
             previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
@@ -282,11 +285,13 @@ def run(args):
                 pass  # A hard reset may leave SSH waiting. The boot ID below is authoritative.
             guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
             guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
-            checks.read_markers(guest, reader, checks.CLAIMS, [marker + "-0", marker + "-1"])
-        check(results, "unclean-restart", lambda: unclean("smoke-reader"))
-        check(results, "disk-pressure-restart", lambda: unclean("smoke-pressure-reader", pressure=True))
+            checks.read_holder(guest, marker)
+        check(results, "unclean-restart", unclean)
+        check(results, "disk-pressure-restart", lambda: unclean(pressure=True))
         try:
             (work / "cluster.txt").write_text(guest.kubectl("get nodes,pods -A -o wide", check=False)
+                                              + guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-18000:]
+                                              + guest.kubectl("-n longhorn-system get volumes.longhorn.io", check=False)
                                               + guest.ssh("uname -r", check=False))
         except Exception:
             pass

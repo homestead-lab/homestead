@@ -16,7 +16,7 @@ class CandidateSmokeTests(unittest.TestCase):
         apply = guest.kubectl.call_args_list[0].args[0]
         spec = json.loads(apply.splitlines()[1])["spec"]
         self.assertEqual([v["persistentVolumeClaim"]["claimName"] for v in spec["volumes"]], checks.CLAIMS)
-        self.assertTrue(all(v["persistentVolumeClaim"]["readOnly"] for v in spec["volumes"]))
+        self.assertTrue(all(m["readOnly"] for m in spec["containers"][0]["volumeMounts"]))
         shell = spec["containers"][0]["command"][-1]
         self.assertIn('test "$(cat /mnt/0/mark)" = first', shell)
         self.assertIn('test "$(cat /mnt/1/mark)" = second', shell)

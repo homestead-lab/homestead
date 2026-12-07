@@ -1,8 +1,12 @@
 """Candidate checks inside validation_vm's disposable, single-host Ubuntu guest."""
 import ipaddress
 import json
+import os
 import re
+import secrets
 import shlex
+import subprocess
+from contextlib import contextmanager
 
 
 def resource(guest, obj):
@@ -15,14 +19,19 @@ def claim(name, mode="ReadWriteOnce"):
     return {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": name}, "spec": spec}
 
 
-def mount(guest, name, claims, command, readonly=True):
+def mount(guest, name, claims, command, readonly=True, deployment=False):
     mounts = [{"name": "disk-" + str(i), "mountPath": "/mnt/" + str(i), "readOnly": readonly}
               for i in range(len(claims))]
-    resource(guest, {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name},
-                     "spec": {"restartPolicy": "Never", "containers": [{"name": "check", "image": "busybox:1.36",
+    spec = {"restartPolicy": "Always" if deployment else "Never", "containers": [{"name": "check", "image": "busybox:1.36",
                               "command": ["sh", "-ec", command], "volumeMounts": mounts}],
-                              "volumes": [{"name": m["name"], "persistentVolumeClaim": {"claimName": pvc, "readOnly": readonly}}
-                                          for m, pvc in zip(mounts, claims)]}})
+            "volumes": [{"name": m["name"], "persistentVolumeClaim": {"claimName": pvc}}
+                        for m, pvc in zip(mounts, claims)]}
+    if deployment:
+        labels = {"app": name}
+        resource(guest, {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name}, "spec": {
+                 "replicas": 1, "selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels}, "spec": spec}}})
+    else:
+        resource(guest, {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name}, "spec": spec})
 
 
 CLAIMS = ["smoke-rwo", "smoke-rwx"]
@@ -35,8 +44,18 @@ def seed(guest, marker):
           f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)
     wait_for(guest, "pod/smoke-seed", "status.phase", "Succeeded")
     guest.kubectl("delete pod smoke-seed --wait=true")
-    mount(guest, "smoke-holder", CLAIMS, "sleep 86400")
-    wait_for(guest, "pod/smoke-holder", "status.phase", "Running")
+    mount(guest, "smoke-holder", CLAIMS, "sleep 86400", deployment=True)
+    guest.kubectl("rollout status deployment/smoke-holder --timeout=600s", timeout=620)
+    read_holder(guest, marker)
+
+
+def read_holder(guest, marker):
+    def read():
+        data = guest.kubectl("exec deployment/smoke-holder -- cat /mnt/0/mark /mnt/1/mark")
+        if data.splitlines() != [marker + "-0", marker + "-1"]:
+            raise RuntimeError("original volume markers are missing or changed")
+        return True
+    guest.wait("workload to read both original markers", read, 600)
 
 
 def wait_for(guest, obj, field, value, seconds=600):
@@ -49,16 +68,31 @@ def read_markers(guest, pod, claims, markers):
     wait_for(guest, "pod/" + pod, "status.phase", "Succeeded")
 
 
+@contextmanager
+def backup_store(guest):
+    """Outside the guest: QEMU's user network reaches the runner loopback at 10.0.2.2."""
+    key = secrets.token_hex(18)
+    env = dict(os.environ, RUSTFS_ACCESS_KEY="smoke", RUSTFS_SECRET_KEY=key,
+               AWS_ACCESS_KEY_ID="smoke", AWS_SECRET_ACCESS_KEY=key, AWS_DEFAULT_REGION="us-east-1")
+    name = "smoke-backup-" + secrets.token_hex(4)
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1:19000:9000",
+                    "-e", "RUSTFS_ACCESS_KEY", "-e", "RUSTFS_SECRET_KEY", "rustfs/rustfs:1.0.0"], env=env, check=True)
+    try:
+        def create_bucket():
+            result = subprocess.run(["aws", "--endpoint-url", "http://127.0.0.1:19000", "s3api", "create-bucket",
+                                     "--bucket", "validation"], env=env, capture_output=True, text=True, timeout=30)
+            return True if result.returncode == 0 else result.stderr[-200:]
+        guest.wait("runner backup bucket", create_bucket, 120)
+        resource(guest, {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "smoke-store", "namespace": "longhorn-system"},
+                         "stringData": {"AWS_ACCESS_KEY_ID": "smoke", "AWS_SECRET_ACCESS_KEY": key,
+                                        "AWS_ENDPOINTS": "http://10.0.2.2:19000", "VIRTUAL_HOSTED_STYLE": "false"}})
+        yield
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], check=False)
+
+
 def backup_restore(guest, marker):
-    # Serve the test-only backup directory from the VM to its own node.
-    node = json.loads(guest.kubectl("get nodes -o json"))["items"][0]
-    address = str(ipaddress.IPv4Address(next(a["address"] for a in node["status"]["addresses"] if a["type"] == "InternalIP")))
-    cidr = str(ipaddress.IPv4Network(node["spec"]["podCIDR"]))
-    guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-kernel-server "
-              "&& sudo install -d -o nobody -g nogroup /srv/smoke-backup "
-              f"&& echo '/srv/smoke-backup {address}(rw,sync,no_subtree_check,fsid=0) {cidr}(rw,sync,no_subtree_check,fsid=0)' "
-              "| sudo tee /etc/exports.d/smoke.exports >/dev/null && sudo systemctl start nfs-server && sudo exportfs -ra")
-    patch = json.dumps({"spec": {"backupTargetURL": f"nfs://{address}:/", "pollInterval": "10s"}})
+    patch = json.dumps({"spec": {"backupTargetURL": "s3://validation@us-east-1/", "credentialSecret": "smoke-store", "pollInterval": "10s"}})
     guest.kubectl("-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
     wait_for(guest, "-n longhorn-system backuptargets.longhorn.io/default", "status.available", "true")
     volume = guest.kubectl("get pvc smoke-rwo -o jsonpath='{.spec.volumeName}'").strip()
@@ -106,7 +140,7 @@ def console(guest):
               "-o /tmp/smoke-virtctl && chmod +x /tmp/smoke-virtctl")
     guest.ssh("expect <<'EXPECT'\nset timeout 240\n"
               f"spawn sudo /tmp/smoke-virtctl --kubeconfig {cfg} -n default console smoke-vm\n"
-              'expect {\n  -re "Escape sequence" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              'expect {\n  -re "(?i)escape sequence" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
               'expect {\n  -re "login:" {send "smoke-probe\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
               'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT', timeout=540)
 
