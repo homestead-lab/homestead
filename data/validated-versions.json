@@ -1,5 +1,5 @@
 {
- "generated": "2026-11-19T00:00:00Z",
+ "generated": "2026-12-07T15:07:29Z",
  "host": {
   "ubuntu-26.04-amd64": [
    {
@@ -18,15 +18,170 @@
       "kernel.apparmor_restrict_unprivileged_unconfined": "0"
      }
     }
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "linux-image-7.0.0-44-generic",
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "7.0.0-44.44"
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "apparmor",
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "5.0.2-0ubuntu1~26.04.1"
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "linux-firmware",
+    "reason": "vm failed; console failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "20260319.git217ca6e4.1ubuntu"
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "linux-image-7.0.0-48-generic",
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "7.0.0-48.48"
    }
   ]
  },
  "images": {},
  "platform": {
-  "cdi": [],
-  "k3s": [],
-  "kubevirt": [],
-  "longhorn": [],
-  "rke2": []
+  "cdi": [
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "v1.67.0"
+   }
+  ],
+  "k3s": [
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "v1.37.3+k3s1"
+   }
+  ],
+  "kubevirt": [
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "v1.10.0"
+   }
+  ],
+  "longhorn": [
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "vm failed; console failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "v1.13.0"
+   }
+  ],
+  "rke2": [
+   {
+    "affects": [
+     "cdi",
+     "homestead",
+     "kubevirt",
+     "longhorn",
+     "nodeprobe"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/47817893758",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "volumes failed; node-probe failed; cdi-import failed; vm failed; console failed; backup-restore failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-07",
+    "version": "v1.37.3+rke2r1"
+   }
+  ]
  }
 }
