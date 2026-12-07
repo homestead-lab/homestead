@@ -17,6 +17,8 @@ import urllib.parse
 import homestead_copy_holds as COPY_HOLDS
 import homestead_kube as KUBE
 import homestead_lhrebuild as LHREBUILD
+import homestead_rebuild_failures as REBUILD_FAILURES
+import homestead_shared as SHARED
 import homestead_operations as OPS
 import homestead_rebalance as REBALANCE
 import homestead_routes
@@ -528,11 +530,18 @@ def get_volumes(pods=None):
         refs = claim_references(pods)
     except Exception:
         refs = None
+    engines = []
     try:
-        progress = _engine_progress(
-            kget("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/engines").get("items", []))
+        engines = kget("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/engines").get("items", [])
+        progress = _engine_progress(engines)
     except Exception:
         progress = {}
+    degraded = {v["metadata"]["name"]: since for v in vols
+                if (since := _degraded_since(v.get("status") or {})) is not None}
+    try:
+        failures = REBUILD_FAILURES.by_volume(engines, degraded)
+    except SHARED.Unreadable:
+        failures = {}
     try:
         pending = _pending_snapshots(KUBE.items("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/snapshots", read=kget))
     except Exception:
@@ -582,6 +591,9 @@ def get_volumes(pods=None):
         mine = None if copies is None else copies.get(v["metadata"]["name"], [])
         whole = None if mine is None else len({c["node"] for c in mine if c.get("whole")})
         moving = _moving_copy(v, whole)
+        failure = None if moving else failures.get(v["metadata"]["name"])
+        if failure:
+            health_reason = f"Rebuild failed. {failure['advice']} {failure['reason']}"
         if moving:
             health_reason = (f"moving a copy to another host: the new one is built first, and the volume keeps its "
                              f"{moving} whole cop{'y' if moving == 1 else 'ies'} meanwhile")
@@ -626,6 +638,7 @@ def get_volumes(pods=None):
             "used_by": (_references_for(refs, ks.get("namespace", ""), ks.get("pvcName", ""))
                         if refs is not None and ks.get("pvcName") and pvc_obj and not unclaimed else None),
             "unclaimed": unclaimed,
+            "rebuild_failure": failure,
             "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
             "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
             "pending_snapshots": pending.get(v["metadata"]["name"]),

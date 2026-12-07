@@ -289,7 +289,12 @@ function dashboardIssueWords(x) {
   const copies = reason.match(/(\d+)\/(\d+) replicas ready/);
   if (kind === "node") return `${name} is not ready`;
   if (kind === "disk") return `${full.includes("/") ? `${name} on ${full.split("/")[0]}` : name} ${diskVerdict([x])}`;
-  if (kind === "volume") return /faulted/i.test(reason) ? `${name} is faulted` : /still rebuilding/i.test(reason) ? `${name} is still rebuilding a copy` : `${name} is missing a copy`;
+  if (kind === "volume") {
+    if (x.rebuild_failed || /^rebuild failed/i.test(reason)) return `${name} has a failed rebuild`;
+    if (/faulted/i.test(reason)) return `${name} is faulted`;
+    if (/still rebuilding|current rebuild/i.test(reason)) return `${name} is still rebuilding a copy`;
+    return `${name} is missing a copy`;
+  }
   if (kind === "workload" && copies) return Number(copies[1]) === 0 ? `${name} is down` : `${name} has ${copies[1]} of ${copies[2]} copies ready`;
   if (kind === "trim") return `${name}'s weekly trim failed`;
   if (kind === "backup") return full === "backup target" ? (/no backup target/i.test(reason) ? "Backups have no target" : "The backup target cannot be reached")

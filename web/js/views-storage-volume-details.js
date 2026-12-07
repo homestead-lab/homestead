@@ -16,6 +16,16 @@ const reasonSentence = text => { const s = String(text || "").trim(); return s ?
    A volume no app uses is not a fault: its Attached to cell says so. */
 function volumeProblem(x) {
   if (x.restore?.error) return { tone: "bad", chip: "Restore failed", word: "could not be restored", note: "The restore failed.", line: reasonSentence(x.restore.error) };
+  const failure = x.rebuild_failure;
+  if (failure) {
+    const attempts = `${failure.count} failed rebuild${failure.count === 1 ? "" : "s"}`;
+    const latest = x.rebuild?.error || failure.reason;
+    const complete = (x.copies || []).filter(c => c.whole);
+    const location = complete.length === 1 ? `Only one complete copy remains on ${complete[0].node} (${complete[0].disk}). ` : "";
+    return { tone: "bad", chip: failure.count > 1 ? "Repeated rebuild failures" : "Rebuild failed",
+      word: "has a failed rebuild", note: attempts,
+      line: `${location}${attempts}. ${failure.advice} Latest error: ${latest}` };
+  }
   if (x.rebuild?.error) return { tone: "bad", chip: "Rebuild failed", word: "could not rebuild a copy", note: "A rebuild failed.", line: reasonSentence(x.rebuild.error) };
   const short = x.copies_short, missing = n => `${n} cop${n === 1 ? "y is" : "ies are"} missing.`;
   if (short && !short.whole) return { tone: "bad", chip: "No whole copy", word: "has no whole copy", note: "No whole copy is left.", line: "No complete copy is left, so Longhorn cannot rebuild it." };
@@ -84,7 +94,10 @@ function volumeCopyDots(x) {
 function volumeCopiesCell(x) {
   const busy = volumeBusy(x), problem = volumeProblem(x);
   const doing = busy && !busy.error && `${x.restore ? "Restoring" : x.rebalancing ? "Moving a copy" : "Rebuilding"} ${+busy.pct || 0}%`;
-  const note = doing ? `${volumeProgressBar(busy.pct)}${esc(doing)}` : problem && !problem.usage ? esc(problem.note) : "";
+  let note = doing ? `${volumeProgressBar(busy.pct)}${esc(doing)}` : problem && !problem.usage ? esc(problem.note) : "";
+  if (x.rebuild_failure && doing && !x.restore) {
+    note = `${esc(problem.note)} · Current attempt ${+busy.pct || 0}%${volumeProgressBar(busy.pct)}`;
+  }
   return `${volumeCopyDots(x)}${note ? UI.reason(note, { under: true, card: `volume-health|${volumeKey(x)}` }) : ""}${volumeCleanupCell(x)}`;
 }
 

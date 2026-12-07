@@ -330,6 +330,10 @@ ACTIVITY_ORDER = ("maintenance", "repairing", "updating", "starting")
 
 def _span(seconds):
     seconds = max(0, int(seconds))
+    if seconds >= 86400:
+        return f"{seconds // 86400}d {seconds % 86400 // 3600}h"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h {seconds % 3600 // 60}m"
     return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m"
 
 
@@ -370,6 +374,22 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
         if robustness == "faulted":
             issues.append({"severity": "critical", "kind": "Volume", "name": label,
                            "reason": "Longhorn reports the volume faulted"})
+        elif robustness == "degraded" and volume.get("rebuild_failure"):
+            failure = volume["rebuild_failure"]
+            count = failure["count"]
+            reason = f"Rebuild failed {count} time{'s' if count != 1 else ''}. {failure['advice']}"
+            issue = {"severity": "degraded", "kind": "Volume", "name": label, "rebuild_failed": True,
+                     "reason": f"{reason} Latest error: {failure['reason']}"}
+            whole = [copy for copy in volume.get("copies") or [] if copy.get("whole")]
+            if len(whole) == 1 and count >= 2:
+                copy = whole[0]
+                location = f"{copy['node']} ({copy['disk']})"
+                warnings = [disk["reason"] for node in nodes if node.get("name") == copy["node"]
+                            for disk in node.get("disk_issues") or [] if disk.get("disk") == copy["disk"] and disk.get("reason")]
+                drive = f" Drive warning: {', '.join(warnings)}." if warnings else ""
+                issue.update(severity="critical", urgent=True,
+                             reason=f"Only one complete copy remains on {location}.{drive} {issue['reason']}")
+            issues.append(issue)
         elif robustness == "degraded" and volume.get("name") in short_of_hosts:
             copies = int(volume.get("replicas") or 0)
             issues.append({"severity": "degraded", "kind": "Volume", "name": label, "one_host": True,
@@ -385,12 +405,12 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
                                    "reason": f"rebuilding a copy, {int(rebuild.get('pct') or 0)}% done"})
             elif repairing:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
-                               "reason": f"still rebuilding a copy after {_span(now - since)} "
-                                         f"({int(rebuild.get('pct') or 0)}% done)",
+                               "reason": f"Degraded for {_span(now - since)}. Current rebuild {int(rebuild.get('pct') or 0)}%.",
                                "for_s": int(now - since - REPAIR_GRACE)})
             else:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
-                               "reason": "Longhorn is rebuilding or missing a replica"})
+                               "reason": f"Rebuild failed. {rebuild['error']}" if rebuild.get("error") else
+                                         "Longhorn is rebuilding or missing a replica"})
     for workload in workloads:
         desired = int(workload.get("desired", 0) or 0)
         ready = int(workload.get("ready", 0) or 0)
