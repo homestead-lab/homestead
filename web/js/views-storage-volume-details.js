@@ -91,10 +91,19 @@ function volumeCopiesCell(x) {
 function volumeCleanupCell(x) {
   const cleanup = x.snapshot_cleanup;
   const labels = [];
+  const queue = x.snapshot_queue;
+  if (queue?.items?.some(item => item.state !== "Complete")) {
+    const done = queue.items.filter(item => item.state === "Complete").length;
+    const removing = queue.items.filter(item => item.state === "Removing");
+    const position = removing.length === 1 ? queue.items.indexOf(removing[0]) + 1 : null;
+    if (queue.paused) labels.push("Queue paused");
+    labels.push(position ? `Snapshot ${position} of ${queue.items.length}` : `${done} of ${queue.items.length} complete`);
+  }
   if (x.pending_snapshots?.create) labels.push("Creating snapshot…");
   if (cleanup?.errors?.length) labels.push("Snapshot cleanup error");
-  else if (cleanup?.active) labels.push(`Merging snapshots${cleanup.percent == null ? "…" : ` ${cleanup.percent}%`}`);
-  else if (x.pending_snapshots?.cleanup) labels.push("Snapshot cleanup pending");
+  else if (cleanup?.active) labels.push(`Current merge${cleanup.percent == null ? "…" : ` ${cleanup.percent}%`}`);
+  if (!queue && x.pending_snapshots?.cleanup > 1) labels.push(`${x.pending_snapshots.cleanup} removals requested`);
+  else if (!cleanup?.active && x.pending_snapshots?.cleanup) labels.push("Snapshot cleanup pending");
   if (!labels.length) return "";
   const bar = cleanup?.active && !cleanup.errors?.length && cleanup.percent != null ? volumeProgressBar(cleanup.percent) : "";
   return `<div class="ui-reason under xs">${bar}<button type="button" class="vol-open" onclick="lhSnaps(${jsq(x.name)},${jsq(volumeTitle(x))})">${esc(labels.join(" · "))}</button></div>`;

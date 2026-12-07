@@ -628,15 +628,29 @@ function snapshotTimeline(snaps, vol, label) {
 }
 
 let SNAPSHOT_REFRESH = 0, SNAPSHOT_TIMER = null;
-function snapshotCleanupHtml(p) {
+function snapshotQueueHtml(queue, snaps) {
+  const items = queue?.items || snaps.filter(s => s.deleting || s.removed).map(s => ({...s, state: "Removal requested"}));
+  if (!items.length) return "";
+  const done = items.filter(item => item.state === "Complete").length;
+  const title = queue ? `${queue.paused ? "Queue paused" : "Cleanup queue"} · ${done} of ${items.length} complete` : `Removal requested for ${items.length} snapshot${items.length === 1 ? "" : "s"}`;
+  const rows = items.map(item => {
+    const state = queue?.paused && item.state === "Queued" ? "Paused" : item.state;
+    const date = new Date(item.created);
+    const name = item.created && Number.isFinite(date.getTime()) ? fmtAt(date) : item.name;
+    return `<li><span title="${esc(item.name)}">${esc(name)}</span><b>${esc(state)}</b></li>`;
+  }).join("");
+  return `<section class="snapshot-queue"><b>${esc(title)}</b><ol>${rows}</ol>${queue?.keep ? `<div>Keep · ${esc(queue.keep)}</div>` : ""}</section>`;
+}
+function snapshotCleanupHtml(p, snaps = []) {
   if (!p || p.error) return UI.callout("warn", "The cleanup progress is not available", `${p?.error ? `${esc(p.error)}. ` : ""}Homestead is trying again and does not assume the cleanup has finished.`);
-  if (p.errors?.length) return UI.callout("bad", "Longhorn reported a cleanup error", p.errors.map(esc).join(" "));
+  const queue = snapshotQueueHtml(p.queue, snaps) + (p.queue_unread ? UI.callout("warn", "The cleanup queue could not be read", "Homestead will check again.") : "");
+  if (p.errors?.length) return UI.callout("bad", "Longhorn reported a cleanup error", p.errors.map(esc).join(" ")) + queue;
   // Nothing is being cleaned up: nothing to say (#501).
-  if (!p.active) return "";
+  if (!p.active) return queue;
   const pct = p.percent;
-  return `<div class="note"><div class="between"><b>Longhorn cleanup ${pct == null ? "in progress" : `${+pct}%`}</b>${UI.chip("Merging / purging", "warn")}</div>
+  return `<div class="note snapshot-cleanup"><div class="between"><b>Current merge ${pct == null ? "in progress" : `${+pct}%`}</b>${UI.chip("Merging / purging", "warn")}</div>
     ${pct == null ? '<span class="spin2"></span>' : `<div class="meter" role="progressbar" aria-label="Longhorn volume cleanup" aria-valuenow="${+pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(0, Math.min(100, +pct))}%"></span></div>`}
-    <p class="small">Progress of the slowest copy. This covers cleanup of the whole volume, not each snapshot, including cleanup started in Longhorn or by schedules.</p></div>`;
+    <p class="small">Progress of the slowest copy in this Longhorn purge.</p></div>` + queue;
 }
 /* A poll (#983), every 4 s: none in a hidden tab, and closing the dialog cancels its reads. */
 async function refreshSnapshotDialog(token, vol, label) {
@@ -652,7 +666,7 @@ async function refreshSnapshotDialog(token, vol, label) {
         api("/api/lh/snapshot-progress?volume=" + encodeURIComponent(vol), { signal }).catch(e => ({error: e.message})),
       ]);
       if ($("#snapshot_live") !== host || token !== SNAPSHOT_REFRESH) return false;
-      host.innerHTML = snapshotCleanupHtml(progress) + `<div class="sec">Snapshots (${snaps.length})</div>` + snapshotTimeline(snaps, vol, label);
+      host.innerHTML = snapshotCleanupHtml(progress, snaps) + `<div class="sec">Snapshots (${snaps.length})</div>` + snapshotTimeline(snaps, vol, label);
       if (window.applyRole) applyRole();
     } catch (e) {
       if (UI.pollCancelled(signal)) return false;

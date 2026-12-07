@@ -13,6 +13,21 @@ from rebind import keep_bound
 
 
 class SnapshotDeleteTests(unittest.TestCase):
+    def test_published_queue_tracks_both_inventories_and_never_submits_a_delete(self):
+        self.volume["metadata"].update(name="vol", annotations={sd.QUEUE_ANNOTATION:
+            '{"remove":["gone","merging","expand-200"],"keep":"latest","paused":true}'})
+        self.engine["status"]["snapshots"]["merging"] = {}
+        self.objects[f"{sd.API}/snapshots"] = {"items": [self.snap]}
+        def states():
+            return [r["state"] for r in sd.progress("vol")["queue"]["items"]]
+        self.assertEqual(states(), ["Complete", "Removing", "Queued"])
+        self.assertTrue(sd.progress("vol")["queue"]["paused"])
+        del self.engine["status"]["snapshots"]
+        self.assertEqual(states(), ["Unknown", "Unknown", "Queued"])
+        self.objects[f"{sd.API}/snapshots"]["metadata"] = {"continue": "next"}
+        self.assertTrue(sd.progress("vol")["queue_unread"])
+        self.assertFalse(self.sent)
+
     def test_external_cleanup_progress_is_read_only_and_volume_scoped(self):
         self.engine["status"]["purgeStatus"] = {"a": {"isPurging": True, "progress": 81}, "b": {"isPurging": True, "progress": 51}}
         self.objects[f"{sd.API}/engines"]["items"].append({"spec": {"volumeName": "other"}, "status": {"purgeStatus": {"x": {"isPurging": True, "progress": 1}}}})
