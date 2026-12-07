@@ -140,11 +140,15 @@ def console(guest):
     guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq expect "
               f"&& curl -fsSL --retry 3 https://github.com/kubevirt/kubevirt/releases/download/{version}/virtctl-{version}-linux-amd64 "
               "-o /tmp/smoke-virtctl && chmod +x /tmp/smoke-virtctl")
-    guest.ssh("expect <<'EXPECT'\nset timeout 240\n"
+    script = ("expect <<'EXPECT'\nset timeout 60\n"
               f"spawn sudo /tmp/smoke-virtctl --kubeconfig {cfg} -n default console smoke-vm\n"
               'expect {\n  -re "Successfully connected to .* console" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
               'expect {\n  -re "login:" {send "smoke-probe\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
-              'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT', timeout=540)
+              'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT')
+    def answered():
+        guest.ssh(script, timeout=200)
+        return True
+    guest.wait("a response to input at the guest console", answered, 360)
 
 
 def telemetry(guest):

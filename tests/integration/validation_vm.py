@@ -38,6 +38,7 @@ import time
 import urllib.request
 import urllib.error
 import uuid
+from contextlib import ExitStack
 
 import validation_checks as checks
 
@@ -207,11 +208,19 @@ kind: VirtualMachineInstance
 metadata: {name: smoke-vm, namespace: default}
 spec:
   domain:
-    devices: {disks: [{name: root, disk: {bus: virtio}}]}
+    devices:
+      disks:
+      - {name: root, disk: {bus: virtio}}
+      - {name: cloudinit, disk: {bus: virtio}}
     resources: {requests: {memory: 128Mi}}
   volumes:
   - name: root
     containerDisk: {image: quay.io/kubevirt/cirros-container-disk-demo:latest}
+  - name: cloudinit
+    cloudInitNoCloud:
+      userData: |
+        #!/bin/sh
+        echo "console ready" > /dev/ttyS0
 """
 
 
@@ -255,6 +264,7 @@ def run(args):
     work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-"))
     work.mkdir(parents=True, exist_ok=True)
     results, qemu = [], None
+    stores = ExitStack()
     try:
         qemu, guest = boot(work, args.release, args.kernel, [s for s in args.sysctl if s])
         guest.wait_ssh(900)
@@ -278,8 +288,8 @@ def run(args):
         else:
             results.append({"check": "console", "passed": False, "blocked_by": "vm", "affects": ["kubevirt"]})
         def backup():
-            with checks.backup_store(guest):
-                checks.backup_restore(guest, marker)
+            stores.enter_context(checks.backup_store(guest))
+            checks.backup_restore(guest, marker)
         check(results, "backup-restore", backup)
 
         def unclean(pressure=False):
@@ -300,10 +310,15 @@ def run(args):
             try:
                 checks.read_holder(guest, expected, prefix)
             finally:
-                (work / f"{prefix}-recovery.txt").write_text(
-                    guest.kubectl("-n longhorn-system get volumes.longhorn.io,replicas.longhorn.io -o wide", check=False) +
-                    guest.kubectl(f"get pods -l app={prefix}-holder -o wide", check=False) +
-                    guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-30000:])
+                try:
+                    (work / f"{prefix}-recovery.txt").write_text(
+                        guest.kubectl("-n longhorn-system get volumes.longhorn.io,replicas.longhorn.io -o wide", check=False) +
+                        guest.kubectl("-n longhorn-system get nodes.longhorn.io -o json", check=False) +
+                        guest.kubectl("-n longhorn-system logs -l longhorn.io/component=share-manager --tail=80 --prefix", check=False) +
+                        guest.kubectl(f"get pods -l app={prefix}-holder -o wide", check=False) +
+                        guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-30000:])
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    log(f"recovery diagnostics unavailable: {error}")
         check(results, "unclean-restart", unclean)
         check(results, "disk-pressure-restart", lambda: unclean(pressure=True))
         try:
@@ -320,6 +335,7 @@ def run(args):
             results[-1]["inconclusive"] = True
         return results, work
     finally:
+        stores.close()
         if qemu:
             qemu.terminate()
 
