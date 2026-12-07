@@ -1,0 +1,82 @@
+"""Keep Longhorn rebuild warnings past Kubernetes' event retention and across retries."""
+import datetime
+import os
+import re
+import time
+
+import homestead_kube as KUBE
+import homestead_shared as SHARED
+
+EVENTS = "/api/v1/namespaces/longhorn-system/events?fieldSelector=involvedObject.kind%3DEngine,reason%3DFailedRebuilding"
+_lock = SHARED.SharedLock("rebuild-failures")
+KEEP = 30 * 86400
+
+
+def _path():
+    return os.path.join(SHARED.DIR, "rebuild-failures.json")
+
+
+def _timestamp(value):
+    try:
+        return datetime.datetime.fromisoformat(value).timestamp()
+    except (TypeError, ValueError):
+        return 0
+
+
+def collect(read, now=None):
+    """The leader samples one filtered list. An aggregated event's count is cumulative."""
+    now = time.time() if now is None else now
+    observed = {}
+    for event in KUBE.items(EVENTS, read=read):
+        ref = event.get("involvedObject") or {}
+        uid = (event.get("metadata") or {}).get("uid")
+        if not (uid and ref.get("uid") and ref.get("kind") == "Engine" and ref.get("namespace") == "longhorn-system"
+                and ref.get("apiVersion", "").startswith("longhorn.io/") and event.get("type") == "Warning"
+                and event.get("reason") == "FailedRebuilding"):
+            continue
+        series = event.get("series") or {}
+        first = _timestamp(event.get("firstTimestamp") or event.get("eventTime"))
+        last = _timestamp(series.get("lastObservedTime") or event.get("lastTimestamp")) or first
+        if last < now - KEEP:
+            continue
+        message = " ".join(str(event.get("message") or "Longhorn could not sync the replica").split())
+        observed[uid] = {"engine": ref["uid"], "first": first, "last": last,
+                         "count": max(1, int(series.get("count") or event.get("count") or 1)),
+                         "reason": message[-600:]}
+
+    def update(saved):
+        merged = dict(saved)
+        for uid, row in observed.items():
+            if uid not in merged or (row["last"], row["count"]) >= (merged[uid]["last"], merged[uid]["count"]):
+                merged[uid] = row
+        recent = sorted(((k, r) for k, r in merged.items() if r["last"] >= now - KEEP),
+                        key=lambda item: item[1]["last"], reverse=True)[:2048]
+        if dict(recent) == saved:
+            return SHARED.Unchanged()
+        saved.clear()
+        saved.update(recent)
+
+    SHARED.update_file(_path(), update, _lock, {})
+
+
+def by_volume(engines, degraded):
+    """Only an event for this engine UID during the current degradation is evidence."""
+    owners = {e["metadata"]["uid"]: e["spec"]["volumeName"] for e in engines
+              if (e.get("metadata") or {}).get("uid") and (e.get("spec") or {}).get("volumeName") in degraded}
+    if not owners:
+        return {}
+    out = {}
+    for row in SHARED.read_json(_path(), {}).values():
+        name = owners.get(row["engine"])
+        since = degraded.get(name)
+        if since is None or row["last"] < since:
+            continue
+        entry = out.setdefault(name, {"count": 0, "last": 0})
+        entry["count"] += row["count"] if row["first"] >= since else 1
+        if row["last"] >= entry["last"]:
+            reason = row["reason"]
+            read_error = re.search(r"read [^\n]{0,250}(?:input/output error|I/O error)", reason, re.I)
+            advice = ("Longhorn hit a read error. Preserve the snapshot chain and copy readable files to healthy storage."
+                      if read_error else "Check the engine and replica logs before restarting a copy.")
+            entry.update(last=row["last"], reason=reason, advice=advice)
+    return out

@@ -76,6 +76,15 @@ test("copies are dots: whole, not running, missing, or unknown when Longhorn cou
   assert.match(c.volumeCopyDots(volume("cloud", { state: "detached", copies: [], copies_short: { whole: 1, wanted: 2 } })), /copydot ok"><\/i><i class="copydot missing"/);
 });
 
+test("a retry shows previous failures next to its current progress", () => {
+  const c = page(), row = volume("archive", { rebuild: { pct: 7, replicas: 1 }, copies: [{ node: "host-a", disk: "data", whole: true }],
+    rebuild_failure: { count: 3, reason: "input/output error", advice: "Preserve the snapshot chain." } });
+  assert.match(c.volumeCopiesCell(row), /3 failed rebuilds · Current attempt 7%/);
+  assert.match(c.volumeProblem(row).line, /Only one complete copy remains on host-a.*input\/output error/);
+  row.rebuild = null;
+  assert.match(c.volumeCopiesCell(row), /3 failed rebuilds/);
+});
+
 test("the Copies cell says under the dots what is missing or how far a rebuild is", () => {
   const c = page();
   assert.doesNotMatch(c.volumeCopiesCell(volume("web")), /ui-reason/);

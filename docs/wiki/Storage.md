@@ -16,6 +16,14 @@ through the last 30. It lists what fills within 60 days, alerts at 14 days and
 calls it critical within 3. There is no estimate until it has a week of figures,
 nor when usage is flat, shrinking, or too irregular for a line to mean anything.
 
+## When a rebuild keeps starting over
+
+The **Copies** column shows failed rebuilds alongside the percentage of the current attempt. Open the volume for the latest Longhorn error. The degradation timer starts when the volume loses redundancy. A new attempt can start at zero while that timer keeps running. Homestead records Longhorn engine failure events while it is running, so the count covers the failures it observed.
+
+Repeated failures with only one complete copy raise a critical Cluster Health issue. Review the host and disk holding that copy. If a rebuild repeatedly fails reading a snapshot, preserve the source and its snapshot chain. Recover current files onto independent healthy storage or restore a verified external backup into a new volume. Verify the recovered files and any copy errors before switching workloads. A fresh file-level copy can avoid unreadable blocks belonging only to snapshot history.
+
+Longhorn controls retries while the volume is attached. Its setting to disable replica rebuilding applies across the cluster. Reducing the volume to one desired copy also removes its redundancy requirement. Recovering to healthy storage preserves the original copy for further recovery.
+
 ## Reading the table
 
 The **Usage** column separates three different measurements (GiB = 1,024³ bytes):

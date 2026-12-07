@@ -26,6 +26,7 @@ import homestead_image_cache as IMAGES
 import homestead_housekeeping as HOUSEKEEPING
 import homestead_leader as LEADER
 import homestead_lhrebuild as LHREBUILD
+import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_lifecycle as LC
 import homestead_move as MOVE
 import homestead_move_source as MOVE_SOURCE
@@ -232,6 +233,10 @@ def _detached_copies_loop():
         except Exception as error:
             print(f"leader or shutdown state unread; detached volume copies, image scans and import clean-up skipped: {str(error)[:160]}", flush=True)
             continue
+        try:
+            REBUILD_FAILURES.collect(kget)
+        except Exception as error:
+            print(f"replica rebuild warnings could not be recorded: {str(error)[:160]}", flush=True)
         try:
             LHREBUILD.tick()
             _cache.pop("lhrebuild", None)
