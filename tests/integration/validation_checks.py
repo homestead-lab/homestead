@@ -37,21 +37,23 @@ def mount(guest, name, claims, command, readonly=True, deployment=False):
 CLAIMS = ["smoke-rwo", "smoke-rwx"]
 
 
-def seed(guest, marker):
-    for name, mode in zip(CLAIMS, ["ReadWriteOnce", "ReadWriteMany"]):
+def seed(guest, marker, prefix="smoke"):
+    claims = [prefix + "-rwo", prefix + "-rwx"]
+    writer, holder = prefix + "-seed", prefix + "-holder"
+    for name, mode in zip(claims, ["ReadWriteOnce", "ReadWriteMany"]):
         resource(guest, claim(name, mode))
-    mount(guest, "smoke-seed", CLAIMS,
+    mount(guest, writer, claims,
           f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)
-    wait_for(guest, "pod/smoke-seed", "status.phase", "Succeeded")
-    guest.kubectl("delete pod smoke-seed --wait=true")
-    mount(guest, "smoke-holder", CLAIMS, "sleep 86400", deployment=True)
-    guest.kubectl("rollout status deployment/smoke-holder --timeout=600s", timeout=620)
-    read_holder(guest, marker)
+    wait_for(guest, "pod/" + writer, "status.phase", "Succeeded")
+    guest.kubectl(f"delete pod {writer} --wait=true")
+    mount(guest, holder, claims, "sleep 86400", deployment=True)
+    guest.kubectl(f"rollout status deployment/{holder} --timeout=600s", timeout=620)
+    read_holder(guest, marker, prefix)
 
 
-def read_holder(guest, marker):
+def read_holder(guest, marker, prefix):
     def read():
-        data = guest.kubectl("exec deployment/smoke-holder -- cat /mnt/0/mark /mnt/1/mark")
+        data = guest.kubectl(f"exec deployment/{prefix}-holder -- cat /mnt/0/mark /mnt/1/mark")
         if data.splitlines() != [marker + "-0", marker + "-1"]:
             raise RuntimeError("original volume markers are missing or changed")
         return True
@@ -140,7 +142,7 @@ def console(guest):
               "-o /tmp/smoke-virtctl && chmod +x /tmp/smoke-virtctl")
     guest.ssh("expect <<'EXPECT'\nset timeout 240\n"
               f"spawn sudo /tmp/smoke-virtctl --kubeconfig {cfg} -n default console smoke-vm\n"
-              'expect {\n  -re "(?i)escape sequence" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              'expect {\n  -re "Successfully connected to .* console" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
               'expect {\n  -re "login:" {send "smoke-probe\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
               'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT', timeout=540)
 

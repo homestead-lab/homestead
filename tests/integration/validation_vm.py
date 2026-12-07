@@ -219,12 +219,16 @@ def apply(guest, manifest):
     guest.kubectl("apply -f - <<'EOF'\n" + textwrap.dedent(manifest) + "\nEOF")
 
 
+class VMCrash(Exception):
+    """A terminal guest crash should not use the retry budget for API reads."""
+
+
 def vm_running(guest, since):
     phase = guest.kubectl("-n default get vmi smoke-vm -o jsonpath='{.status.phase}'", check=False).strip()
     crashed = guest.kubectl("-n default get events --field-selector involvedObject.name=smoke-vm "
                             "-o jsonpath='{range .items[*]}{.reason}: {.message}{\"\\n\"}{end}'", check=False)
     if "crashed" in crashed.lower() or phase == "Failed":
-        raise RuntimeError(f"the VM crashed: {crashed[-600:]}")
+        raise VMCrash(f"the VM crashed: {crashed[-1200:]}")
     if phase != "Running":
         return f"VM phase: {phase or 'not there'}"
     return True if time.time() - since >= 60 else "running, watching for a minute"
@@ -269,15 +273,23 @@ def run(args):
         check(results, "cdi-import", lambda: checks.import_disk(guest))
         since = time.time()
         check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
-        check(results, "console", lambda: checks.console(guest))
+        if results[-1]["passed"]:
+            check(results, "console", lambda: checks.console(guest))
+        else:
+            results.append({"check": "console", "passed": False, "blocked_by": "vm", "affects": ["kubevirt"]})
         def backup():
             with checks.backup_store(guest):
                 checks.backup_restore(guest, marker)
         check(results, "backup-restore", backup)
 
         def unclean(pressure=False):
+            prefix, expected = ("pressure", uuid.uuid4().hex) if pressure else ("smoke", marker)
             if pressure:
+                # A prior failure must not be mistaken for a pressure failure.
+                # Confirm new claims can serve their own markers before the cut.
+                checks.seed(guest, expected, prefix)
                 checks.pressure(guest)
+            checks.read_holder(guest, expected, prefix)
             previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
             try:
                 guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
@@ -285,7 +297,13 @@ def run(args):
                 pass  # A hard reset may leave SSH waiting. The boot ID below is authoritative.
             guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
             guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
-            checks.read_holder(guest, marker)
+            try:
+                checks.read_holder(guest, expected, prefix)
+            finally:
+                (work / f"{prefix}-recovery.txt").write_text(
+                    guest.kubectl("-n longhorn-system get volumes.longhorn.io,replicas.longhorn.io -o wide", check=False) +
+                    guest.kubectl(f"get pods -l app={prefix}-holder -o wide", check=False) +
+                    guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-30000:])
         check(results, "unclean-restart", unclean)
         check(results, "disk-pressure-restart", lambda: unclean(pressure=True))
         try:
@@ -306,10 +324,18 @@ def run(args):
             qemu.terminate()
 
 
+def known_control_crash(results):
+    failures = {r["check"]: r for r in results if not r["passed"]}
+    return (set(failures) == {"vm", "console"} and failures["console"].get("blocked_by") == "vm" and
+            "qemu:cpus_kick_thread: Permission denied" in failures["vm"].get("detail", ""))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--kernel", default="", help="a candidate kernel, as linux-image-<abi>=<version>")
     parser.add_argument("--host-package", default="", help="Ubuntu apparmor or linux-firmware as package=version")
+    parser.add_argument("--allow-known-crash-in-proof", action="store_true",
+                        help="for the PR control only: accept the recorded QEMU signal failure if all other checks passed")
     parser.add_argument("--release", default="resolute", help="the Ubuntu cloud image release (26.04: resolute)")
     parser.add_argument("--platform", default="", help="a platform candidate, as part=version (k3s, rke2, longhorn, kubevirt, cdi)")
     parser.add_argument("--candidate", default="{}", help="the candidate as the daily workflow found it, kept in the results")
@@ -331,7 +357,10 @@ def main():
               + "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", "")}
     (work / "results.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report, indent=1))
-    sys.exit(0 if report["passed"] else 1)
+    # Keep the bad verdict in the report. The control in the paired PR proof
+    # may reproduce this exact regression. The candidate matrix never uses it.
+    expected_control = args.allow_known_crash_in_proof and known_control_crash(results)
+    sys.exit(0 if report["passed"] or expected_control else 1)
 
 
 if __name__ == "__main__":

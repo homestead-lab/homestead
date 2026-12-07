@@ -7,9 +7,17 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).parent / "integration"))
 import validation_checks as checks
+import validation_vm
 
 
 class CandidateSmokeTests(unittest.TestCase):
+    def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
+        crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},
+                 {"check": "console", "passed": False, "blocked_by": "vm"}]
+        self.assertTrue(validation_vm.known_control_crash(crash))
+        self.assertFalse(validation_vm.known_control_crash(crash + [{"check": "backup-restore", "passed": False}]))
+        self.assertFalse(validation_vm.known_control_crash([{**crash[0], "detail": "failed to pull VM image"}, crash[1]]))
+
     def test_reader_mounts_original_claims_read_only_and_compares_each_marker(self):
         guest = Mock()
         checks.read_markers(guest, "one", checks.CLAIMS, ["first", "second"])

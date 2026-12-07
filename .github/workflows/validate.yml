@@ -65,7 +65,8 @@ jobs:
           RELEASE: ${{ inputs.release || 'resolute' }}
           SYSCTL: ${{ matrix.sysctl }}
           HOMESTEAD: ${{ inputs.homestead }}
-        run: python3 -u tests/integration/validation_vm.py --work "$RUNNER_TEMP/validation" --release "$RELEASE" ${KERNEL:+--kernel "$KERNEL"} ${SYSCTL:+--sysctl "$SYSCTL"} ${HOMESTEAD:+--homestead "$HOMESTEAD"}
+          CONTROL: ${{ github.event_name == 'pull_request' && matrix.sysctl == '' && '--allow-known-crash-in-proof' || '' }}
+        run: python3 -u tests/integration/validation_vm.py --work "$RUNNER_TEMP/validation" --release "$RELEASE" ${KERNEL:+--kernel "$KERNEL"} ${SYSCTL:+--sysctl "$SYSCTL"} ${HOMESTEAD:+--homestead "$HOMESTEAD"} $CONTROL
       - name: Keep the results and the console
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -75,4 +76,5 @@ jobs:
             ${{ runner.temp }}/validation/results.json
             ${{ runner.temp }}/validation/console.log
             ${{ runner.temp }}/validation/cluster.txt
+            ${{ runner.temp }}/validation/*-recovery.txt
           if-no-files-found: ignore
