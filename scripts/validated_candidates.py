@@ -91,8 +91,9 @@ def find(limit=9, fetch=_get, token="", document=None):
     return out[:limit]
 
 
-def record(paths, now=None, expected=None):
-    document = json.loads(DATA.read_text(encoding="utf-8"))
+def record(paths, now=None, expected=None, data=None):
+    data = data or DATA
+    document = json.loads(data.read_text(encoding="utf-8"))
     changed = []
     seen = []
     for path in paths:
@@ -126,7 +127,7 @@ def record(paths, now=None, expected=None):
     if expected is not None and (len(expected) != len(seen) or any(seen.count(c) != 1 for c in expected)):
         raise ValueError("candidate reports do not match the discovery matrix")
     document["generated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-    DATA.write_bytes((json.dumps(document, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+    data.write_bytes((json.dumps(document, indent=1, sort_keys=True) + "\n").encode("utf-8"))
     return changed
 
 
@@ -137,13 +138,14 @@ def main(argv):
     found.add_argument("--limit", type=int, default=9)
     found.add_argument("--token", default="")
     recorded = sub.add_parser("record")
+    recorded.add_argument("--data", type=pathlib.Path)
     recorded.add_argument("--expected", type=json.loads)
     recorded.add_argument("results", nargs="+")
     args = parser.parse_args(argv)
     if args.command == "find":
         print(json.dumps(find(args.limit, token=args.token)))
     else:
-        print("\n".join(record(args.results, expected=args.expected)))
+        print("\n".join(record(args.results, expected=args.expected, data=args.data)))
 
 
 if __name__ == "__main__":
