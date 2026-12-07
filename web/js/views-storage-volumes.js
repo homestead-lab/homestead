@@ -130,7 +130,7 @@ function volumeUsageCell(x) {
 let volumeProgressPoll = null;
 function volumeProgressWatch() {
   const live = volumeProgressPoll && !volumeProgressPoll.stopped && volumeProgressPoll.visit === window.NAV_TOKEN;
-  if (!(STATE.data.vols || []).some(volumeBusy)) { volumeProgressPoll?.stop(); volumeProgressPoll = null; return; }
+  if (!(STATE.data.vols || []).some(v => volumeBusy(v) || v.snapshot_cleanup?.active || v.pending_snapshots)) { volumeProgressPoll?.stop(); volumeProgressPoll = null; return; }
   if (live) return;
   volumeProgressPoll?.stop();
   volumeProgressPoll = UI.poll(async signal => {

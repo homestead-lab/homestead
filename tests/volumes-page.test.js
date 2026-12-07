@@ -86,6 +86,19 @@ test("the Copies cell says under the dots what is missing or how far a rebuild i
   assert.match(c.volumeUsageCell(volume("cam")), /forecast-tag[\s\S]*Full in about 9 days/);
 });
 
+test("an external snapshot merge appears beside a rebuild and opens the snapshot monitor", () => {
+  const c = page();
+  const db = volume("db", { rebuild: { pct: 63, replicas: 1 }, snapshot_cleanup: { active: true, percent: 42 } });
+  assert.match(c.volumeCopiesCell(db), /Rebuilding 63%[\s\S]*Merging snapshots 42%/);
+  assert.match(c.volumeCopiesCell(db), /onclick="lhSnaps\(&quot;pvc-db&quot;,&quot;db&quot;\)"/);
+  db.snapshot_cleanup.percent = null;
+  assert.match(c.volumeCopiesCell(db), /Merging snapshots…/);
+  db.snapshot_cleanup = null;
+  assert.doesNotMatch(c.volumeCopiesCell(db), /Merging snapshots/);
+  db.pending_snapshots = { create: 1, cleanup: 1 };
+  assert.match(c.volumeCopiesCell(db), /Creating snapshot… · Snapshot cleanup pending/);
+});
+
 test("a volume's sidebar and hover cards come from the list the page read, escaped", () => {
   const c = page();
   c.STATE.data.vols = [volume("<b>x</b>", { name: "pvc-x" }), volume("cloud", { state: "detached", attached: [], used_by: ["Deployment/nextcloud"], copies: [], copies_short: { whole: 1, wanted: 2 } })];

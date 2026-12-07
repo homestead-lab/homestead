@@ -20,6 +20,7 @@ import homestead_lhrebuild as LHREBUILD
 import homestead_operations as OPS
 import homestead_rebalance as REBALANCE
 import homestead_routes
+import homestead_snapshot_delete as SNAPSHOT_DELETE
 import homestead_cache as CACHE
 import homestead_storage_classes as STORAGE_CLASSES
 import homestead_storage_resize as STORAGE_RESIZE
@@ -112,12 +113,15 @@ def _engine_progress(engines):
     replica address. The slowest replica is the one the volume waits on.
     """
     out = {}
+    purging = {}
     for engine in engines:
         volume = (engine.get("spec", {}) or {}).get("volumeName") or \
             (engine.get("metadata", {}).get("labels", {}) or {}).get("longhornvolume", "")
         if not volume:
             continue
         status = engine.get("status", {}) or {}
+        if status.get("purgeStatus"):
+            purging.setdefault(volume, []).append(engine)
         entry = out.setdefault(volume, {})
         rebuilding = [row for row in (status.get("rebuildStatus") or {}).values()
                       if row and (row.get("isRebuilding") or row.get("error"))]
@@ -134,7 +138,29 @@ def _engine_progress(engines):
                 "pct": min(int(row.get("progress") or 0) for row in restoring),
                 "error": next((str(row["error"])[:300] for row in restoring if row.get("error")), ""),
             }
+    for volume, rows in purging.items():
+        cleanup = SNAPSHOT_DELETE.engine_progress(volume, rows)
+        if cleanup["active"] or cleanup["errors"]:
+            out[volume]["snapshot_cleanup"] = cleanup
     return {name: entry for name, entry in out.items() if entry}
+
+
+def _pending_snapshots(snapshots):
+    """Work requested through Longhorn, before an engine can report merge progress."""
+    pending = {}
+    for snap in snapshots:
+        spec, status = snap.get("spec") or {}, snap.get("status") or {}
+        if not spec.get("volume") or status.get("error"):
+            continue
+        if (snap.get("metadata") or {}).get("deletionTimestamp"):
+            operation = "cleanup"
+        elif spec.get("createSnapshot") and not status.get("creationTime") and not status.get("readyToUse"):
+            operation = "create"
+        else:
+            continue
+        counts = pending.setdefault(spec["volume"], {})
+        counts[operation] = counts.get(operation, 0) + 1
+    return pending
 
 
 def claim_references(pods=None):
@@ -508,6 +534,10 @@ def get_volumes(pods=None):
     except Exception:
         progress = {}
     try:
+        pending = _pending_snapshots(KUBE.items("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/snapshots", read=kget))
+    except Exception:
+        pending = {}
+    try:
         pvcs = {(p["metadata"]["namespace"], p["metadata"]["name"]): p
                 for p in kget("/api/v1/persistentvolumeclaims").get("items", [])}
     except Exception:
@@ -597,6 +627,8 @@ def get_volumes(pods=None):
                         if refs is not None and ks.get("pvcName") and pvc_obj and not unclaimed else None),
             "unclaimed": unclaimed,
             "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
+            "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
+            "pending_snapshots": pending.get(v["metadata"]["name"]),
             # A restored volume keeps restoreRequired until its data is all
             # in, even between engine updates that carry no restore rows. A
             # disaster-recovery standby keeps it for good, so is left out.

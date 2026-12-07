@@ -619,7 +619,8 @@ function snapshotTimeline(snaps, vol, label) {
       <div class="snapshot-actions">${actionBar([
         s.ready && !s.deleting && !s.removed && {label:'Browse files', need:'admin', run:`snapshotFiles(${jsq(vol)},${jsq(s.name)})`},
         source !== 'system' && source !== 'unknown' && s.ready && !s.deleting && !s.removed && {label:'Roll back', icon:'rollback', need:'admin', run:`lhRevert(${jsq(vol)},${jsq(s.name)},${jsq(label)})`},
-        {label:s.deleting ? 'Track cleanup' : source === 'system' ? 'Clean up' : 'Delete', icon:'trash', need:'admin', danger:true, disabled:source === 'unknown', run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`}
+        s.deleting ? {label:'Track cleanup', icon:'clock', run:`lhSnaps(${jsq(vol)},${jsq(label)})`}
+          : {label:source === 'system' ? 'Clean up' : 'Delete', icon:'trash', need:'admin', danger:true, disabled:source === 'unknown', run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`}
       ], {shown:1, label:'More snapshot actions'})}</div>
       </div></article>`;
   }).join("") || '<div class="empty small">No snapshots yet.</div>'}

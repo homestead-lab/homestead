@@ -85,7 +85,19 @@ function volumeCopiesCell(x) {
   const busy = volumeBusy(x), problem = volumeProblem(x);
   const doing = busy && !busy.error && `${x.restore ? "Restoring" : x.rebalancing ? "Moving a copy" : "Rebuilding"} ${+busy.pct || 0}%`;
   const note = doing ? `${volumeProgressBar(busy.pct)}${esc(doing)}` : problem && !problem.usage ? esc(problem.note) : "";
-  return `${volumeCopyDots(x)}${note ? UI.reason(note, { under: true, card: `volume-health|${volumeKey(x)}` }) : ""}`;
+  return `${volumeCopyDots(x)}${note ? UI.reason(note, { under: true, card: `volume-health|${volumeKey(x)}` }) : ""}${volumeCleanupCell(x)}`;
+}
+
+function volumeCleanupCell(x) {
+  const cleanup = x.snapshot_cleanup;
+  const labels = [];
+  if (x.pending_snapshots?.create) labels.push("Creating snapshot…");
+  if (cleanup?.errors?.length) labels.push("Snapshot cleanup error");
+  else if (cleanup?.active) labels.push(`Merging snapshots${cleanup.percent == null ? "…" : ` ${cleanup.percent}%`}`);
+  else if (x.pending_snapshots?.cleanup) labels.push("Snapshot cleanup pending");
+  if (!labels.length) return "";
+  const bar = cleanup?.active && !cleanup.errors?.length && cleanup.percent != null ? volumeProgressBar(cleanup.percent) : "";
+  return `<div class="ui-reason under xs">${bar}<button type="button" class="vol-open" onclick="lhSnaps(${jsq(x.name)},${jsq(volumeTitle(x))})">${esc(labels.join(" · "))}</button></div>`;
 }
 
 /* The details sidebar's reads (detailsData): the volume's snapshots and
@@ -314,6 +326,6 @@ if (typeof HOVER_CARDS === "object") {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   volumeKey, volumeByName, volumeTitle, accessWords, gibPerDay, reasonSentence, volumeProblem, GIB_FORMAT, gibText, volumeSummary, volumeCopyDots,
-  volumeCopiesCell, volumeProtectRead, newestFirst, dayText, volumeSpace, volumeCopyTiles, volumeProtection, volumeOverview, volumeSnapshotsTab,
+  volumeCopiesCell, volumeCleanupCell, volumeProtectRead, newestFirst, dayText, volumeSpace, volumeCopyTiles, volumeProtection, volumeOverview, volumeSnapshotsTab,
   volumeBackupList, volumeActivityTab, volumeSettingsTab,
 };

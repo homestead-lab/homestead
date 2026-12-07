@@ -21,6 +21,7 @@ import time
 import urllib.error
 
 import homestead_operations as OPS
+import homestead_kube as KUBE
 
 RECENT = 24 * 3600
 SHOW_READY = 15 * 60
@@ -122,6 +123,31 @@ def not_running(apps, read, vmis=None):
     return sorted(waiting)
 
 
+def _claim(volume):
+    claim = (volume.get("status") or {}).get("kubernetesStatus") or {}
+    return "/".join(x for x in (claim.get("namespace"), claim.get("pvcName")) if x) or (volume.get("metadata") or {}).get("name", "")
+
+
+def _full_disks(read, affected):
+    """Only disks with a measured zero, linked to replicas of the affected volumes."""
+    root = LONGHORN_VOLUMES.rsplit("/", 1)[0]
+    by_disk = {}
+    for replica in KUBE.items(f"{root}/replicas", read=read):
+        spec = replica.get("spec") or {}
+        claim = affected.get(spec.get("volumeName"))
+        if claim and spec.get("diskID"):
+            by_disk.setdefault((spec.get("nodeID"), spec["diskID"]), set()).add(claim)
+    rows = []
+    for node in KUBE.items(f"{root}/nodes", read=read) if by_disk else []:
+        host = node["metadata"]["name"]
+        for key, disk in ((node.get("status") or {}).get("diskStatus") or {}).items():
+            claims = by_disk.get((host, disk.get("diskUUID")))
+            if (claims and disk.get("storageAvailable") == 0 and (disk.get("storageMaximum") or 0) > 0
+                    and any(c.get("type") == "Ready" and c.get("status") == "True" for c in disk.get("conditions") or [])):
+                rows.append({"node": host, "path": disk.get("diskPath") or key, "volumes": sorted(claims)})
+    return sorted(rows, key=lambda row: (row["node"], row["path"]))
+
+
 def short_of_copies(read, volumes=None):
     """namespace/claim of each Longhorn volume with fewer whole copies than it asks for."""
     rows = volumes if volumes is not None else _list(read, LONGHORN_VOLUMES, optional=True)
@@ -129,9 +155,7 @@ def short_of_copies(read, volumes=None):
     for volume in rows:
         status = volume.get("status") or {}
         if status.get("robustness") in ("degraded", "faulted"):
-            claim = status.get("kubernetesStatus") or {}
-            out.append("/".join(x for x in (claim.get("namespace"), claim.get("pvcName")) if x)
-                       or (volume.get("metadata") or {}).get("name", ""))
+            out.append(_claim(volume))
     return sorted(out)
 
 
@@ -144,7 +168,19 @@ def state(read, jobs, now=None, volumes=None, vmis=None):
     if item is None:
         return {"node": None}
     waiting = not_running(moved(item), read, vmis)
+    if volumes is None:
+        volumes = _list(read, LONGHORN_VOLUMES, optional=True)
     short = short_of_copies(read, volumes)
+    detail = {}
+    if short:
+        affected = {v["metadata"]["name"]: _claim(v) for v in volumes if (v.get("metadata") or {}).get("name")
+                    and (v.get("status") or {}).get("robustness") in ("degraded", "faulted")}
+        try:
+            disks = _full_disks(read, affected)
+        except Exception:  # Optional diagnosis must not hide the existing restart warning.
+            disks = []
+        if disks:
+            detail["full_disks"] = disks
     if not waiting and not short:
         first = _first_ready.setdefault(item.get("id"), now)
         for old in [key for key in _first_ready if key != item.get("id")]:
@@ -152,7 +188,7 @@ def state(read, jobs, now=None, volumes=None, vmis=None):
         if now - first > SHOW_READY:
             return {"node": None}
     return {"node": (item.get("ref") or {}).get("node"), "finished_at": item.get("finished_at"),
-            "not_running": waiting, "short_of_copies": short, "ready": not waiting and not short}
+            "not_running": waiting, "short_of_copies": short, "ready": not waiting and not short, **detail}
 
 
 def _count(n, one, many):
@@ -169,6 +205,8 @@ def warning(answer):
     if not answer.get("node") or answer.get("ready"):
         return ""
     words = ["The cluster is not ready for the next host restart."]
+    for disk in answer.get("full_disks", []):
+        words.append(f"Storage disk full on {disk['node']} ({disk['path']}): 0 GiB available for volume copies.")
     waiting, short = answer["not_running"], answer["short_of_copies"]
     if waiting:
         words.append(f"{_count(len(waiting), 'app', 'apps')} moved by the restart of {answer['node']} "

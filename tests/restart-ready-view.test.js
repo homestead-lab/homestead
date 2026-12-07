@@ -34,6 +34,12 @@ test("once it has settled, Hosts says it is ready", () => {
   assert.doesNotMatch(notice, /Not ready/);
 });
 
+test("the restart warning leads with the full disk holding affected copies", () => {
+  const notice = setup().c.restartReadyNotice({ ...settling,
+    full_disks: [{ node: "node-a", path: "/mnt/data", volumes: ["lab/data"] }] });
+  assert.match(notice, /Storage disk full on node-a · \/mnt\/data[\s\S]*0 GiB available[\s\S]*Review volumes[\s\S]*short of copies/);
+});
+
 test("with no recent restart, or an answer that could not be read, nothing is shown", () => {
   const t = setup();
   assert.equal("", t.c.restartReadyNotice({ node: null }));
