@@ -108,6 +108,17 @@ try {
   assert.deepEqual(errors, []);
   console.log("Settings reads only the open section's data, and every section finishes loading");
   await context.close();
+
+  const phone = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  await phone.route("**/js/pwa.js*", route => route.abort());
+  await phone.goto(`${base}/?demo=1`);
+  await phone.waitForSelector(".dashboard-widget");
+  await phone.evaluate(() => go("settings"));
+  await phone.locator('.settings-layout button[onclick*="settingsGo"][onclick*="updates"]').first().click();
+  await phone.getByText("Homestead updates", {exact: true}).first().waitFor();
+  await phone.evaluate(() => settingsGo("you"));
+  await phone.getByText("Device notification controls could not load.", {exact: true}).waitFor();
+  await phone.close();
 } finally {
   await browser.close();
 }

@@ -294,7 +294,12 @@ async function viewSettings() {
       ${can("admin") ? UI.settingsCard('<div class="empty small"><span class="spin2"></span>reading keys</div>', {tab:"access",id:"apiKeysCard",wide:false}) : ""}
       ${can("admin") ? UI.settingsCard('<div class="empty small"><span class="spin2"></span>reading agent settings</div>', {tab:"access",id:"mcpCard",wide:false}) : ""}
 
-      ${pwaCard()}
+      ${UI.settingsCard(`
+        ${UI.moduleHeader("Notifications on this device", "Choose what this device receives when Homestead is closed.", '<span id="pwaInstallSlot"></span>')}
+        <div class="pwa-body">${window.pwaPaint ? '<div class="empty small"><span class="spin2"></span></div>'
+          : UI.callout("warn", "Device notification controls could not load.", "Reload this page to try again.")}</div>
+        <div id="pwaAlerts"></div>
+      `, {tab:`device`, id:`pwaCard`})}
       ${Timeline.summaryCard()}
       ${QuietHours.card()}
 
@@ -383,7 +388,7 @@ const SETTINGS_LOADERS = {
     () => unifiCardLoad()],
   access: [() => window.apiKeysPaint?.(), () => window.mcpCardPaint?.()],
   troubleshooting: [() => window.troubleshootingPaint?.()],
-  you: [() => pwaPaint(), () => Timeline.summaryPaint(), () => QuietHours.paint()],
+  you: [() => window.pwaPaint?.(), () => Timeline.summaryPaint(), () => QuietHours.paint()],
 };
 /* Read the section's cards once per painted page: a section shown again
    without a repaint keeps what it read. */
