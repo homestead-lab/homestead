@@ -43,6 +43,14 @@ def run(failed, nodes, pods, impact):
 
 
 class ForecastTests(unittest.TestCase):
+    def setUp(self):
+        # These pods name the cluster's two priority classes. Supply that cluster
+        # explicitly, including when a preceding test cached a different one.
+        classes = [{"metadata": {"name": "homestead-critical"}, "value": 1000},
+                   {"metadata": {"name": "homestead-low"}, "value": -1000, "preemptionPolicy": "Never"}]
+        ladder = capacity.PRIORITY.ladder(classes)
+        self.enterContext(mock.patch.object(capacity.PRIORITY, "ladder", return_value=ladder))
+
     def test_an_app_goes_to_the_host_with_most_room_and_the_sentence_says_how_full(self):
         nodes = [node("a"), node("b"), node("c")]
         pods = [pod("web", "a", mem="4Gi"), pod("db", "b", mem="6Gi")]
