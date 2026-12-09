@@ -353,6 +353,6 @@ if (typeof HOVER_CARDS === "object") {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   volumeKey, volumeByName, volumeTitle, accessWords, gibPerDay, reasonSentence, volumeProblem, GIB_FORMAT, gibText, volumeSummary, volumeCopyDots,
-  volumeCopiesCell, volumeCleanupCell, volumeProtectRead, newestFirst, dayText, volumeSpace, volumeCopyTiles, volumeProtection, volumeOverview, volumeSnapshotsTab,
+  volumeCopiesCell, volumeCleanupCell, volumeProtectRead, newestFirst, dayText, volumeSpace, volumeCopyTiles, volumeProtection, volumeProblemNotice, volumeOverview, volumeSnapshotsTab,
   volumeBackupList, volumeActivityTab, volumeSettingsTab,
 };
