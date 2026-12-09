@@ -49,6 +49,7 @@ function volumeHealthCell(x) {
   const restore = x.restore, rebuild = x.rebuild, problem = volumeProblem(x);
   if (restore && !restore.error) return `${UI.chip(`restoring ${restore.pct}%`, "info", { tip: "Longhorn is restoring this volume from a backup. It can be used when the restore finishes." })}
     ${volumeProgressBar(restore.pct)}`;
+  if (problem?.headline) return volumeProblemNotice(x, problem);
   if (x.rebuild_failure && problem) return `${UI.chip(problem.chip, problem.tone, { size: "slim" })}${UI.reason(esc(problem.line), { under: true })}`;
   // Rebalancing builds the new copy before the old one goes: nothing is short.
   if (rebuild && !rebuild.error && x.rebalancing) return `${UI.chip(`moving a copy ${rebuild.pct}%`, "ok", { tip: x.health_reason || "A new copy is being built on another host before the old one is removed. All existing copies stay complete." })}

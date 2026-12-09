@@ -40,6 +40,14 @@ class RebuildFailures(unittest.TestCase):
         other = dict(ENGINE, metadata={"uid": "replacement"})
         self.assertEqual({}, FAILURES.by_volume([other], {"example": NOW - 600}))
 
+    def test_disk_diagnosis_requires_one_known_whole_copy_and_its_own_warning(self):
+        copy = {"whole": True, "node": "host", "disk": "sdb"}
+        other = {("host", "sdc"): ["1 pending sector"], ("another", "sdb"): ["2 pending sectors"]}
+        title = "archive rebuild failed 1 time."
+        for copies in (None, [], [copy, {**copy, "node": "another"}]):
+            self.assertEqual(title, FAILURES.headline("archive", 1, copies, other))
+        self.assertEqual(title + " Its only complete copy is on host/sdb.", FAILURES.headline("archive", 1, [copy], other))
+
     def test_only_verified_longhorn_engine_events_count(self):
         unrelated = event("c", 20)
         unrelated["involvedObject"]["kind"] = "Pod"

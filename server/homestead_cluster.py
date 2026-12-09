@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import homestead_alerts as ALERTS
 import homestead_host_rows as HOST_ROWS
 import homestead_roles as ROLES
+import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_routes
 
 
@@ -377,18 +378,23 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
         elif robustness == "degraded" and volume.get("rebuild_failure"):
             failure = volume["rebuild_failure"]
             count = failure["count"]
-            reason = f"Rebuild failed {count} time{'s' if count != 1 else ''}. {failure['advice']}"
+            title = failure.get("headline")
+            if not title:  # A snapshot from before volume rows carried their diagnosis.
+                warnings = {}
+                for node in nodes:
+                    for disk in node.get("disk_issues") or []:
+                        if disk.get("reason"):
+                            warnings.setdefault((node.get("name"), disk.get("disk")), []).append(disk["reason"])
+                title = REBUILD_FAILURES.headline(label, count, volume.get("copies"), warnings)
+            detail = f"{failure['advice']} Latest error: {failure['reason']}"
+            retry = volume.get("rebuild") or {}
+            pct = retry.get("pct") if not retry.get("error") else None
+            if pct is not None:
+                detail = f"Current attempt {int(pct)}%. {detail}"
             issue = {"severity": "degraded", "kind": "Volume", "name": label, "rebuild_failed": True,
-                     "reason": f"{reason} Latest error: {failure['reason']}"}
-            whole = [copy for copy in volume.get("copies") or [] if copy.get("whole")]
-            if len(whole) == 1 and count >= 2:
-                copy = whole[0]
-                location = f"{copy['node']} ({copy['disk']})"
-                warnings = [disk["reason"] for node in nodes if node.get("name") == copy["node"]
-                            for disk in node.get("disk_issues") or [] if disk.get("disk") == copy["disk"] and disk.get("reason")]
-                drive = f" Drive warning: {', '.join(warnings)}." if warnings else ""
-                issue.update(severity="critical", urgent=True,
-                             reason=f"Only one complete copy remains on {location}.{drive} {issue['reason']}")
+                     "headline": title, "detail": detail, "reason": f"{title} {detail}", "retry_pct": pct}
+            if count >= 2 and sum(bool(copy.get("whole")) for copy in volume.get("copies") or []) == 1:
+                issue.update(severity="critical", urgent=True)
             issues.append(issue)
         elif robustness == "degraded" and volume.get("name") in short_of_hosts:
             copies = int(volume.get("replicas") or 0)

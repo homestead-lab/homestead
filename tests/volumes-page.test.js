@@ -79,10 +79,25 @@ test("copies are dots: whole, not running, missing, or unknown when Longhorn cou
 test("a retry shows previous failures next to its current progress", () => {
   const c = page(), row = volume("archive", { rebuild: { pct: 7, replicas: 1 }, copies: [{ node: "host-a", disk: "data", whole: true }],
     rebuild_failure: { count: 3, reason: "input/output error", advice: "Preserve the snapshot chain." } });
-  assert.match(c.volumeCopiesCell(row), /3 failed rebuilds · Current attempt 7%/);
+  assert.match(c.volumeCopiesCell(row), /3 failed rebuilds[\s\S]*Current attempt 7%/);
   assert.match(c.volumeProblem(row).line, /Only one complete copy remains on host-a.*input\/output error/);
   row.rebuild = null;
   assert.match(c.volumeCopiesCell(row), /3 failed rebuilds/);
+});
+
+test("the volume summary, copies row and overview carry the diagnosis ahead of retry progress", () => {
+  const c = page(), headline = "archive rebuild failed 33 times. Its only complete copy is on host-a/data, which reports 1 pending sector.";
+  const row = volume("archive", { rebuild_failure: { headline, count: 33, reason: "read error", advice: "Preserve the snapshot chain." },
+    rebuild: { pct: 51, replicas: 1 } });
+  c.STATE.data.vols = [row];
+  for (const rendered of [c.volumeSummary([row], null), c.volumeCopiesCell(row), c.volumeOverview(row.name)]) {
+    assert.ok(rendered.includes(headline));
+    if (rendered.includes("Current attempt")) assert.ok(rendered.indexOf(headline) < rendered.indexOf("Current attempt"));
+  }
+  assert.match(c.volumeCopiesCell(row), /Current attempt 51%/);
+  row.rebuild = null;
+  assert.ok(c.volumeCopiesCell(row).includes(headline));
+  assert.doesNotMatch(c.volumeCopiesCell(row), /Current attempt/);
 });
 
 test("the Copies cell says under the dots what is missing or how far a rebuild is", () => {
