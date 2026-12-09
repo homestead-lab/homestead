@@ -17,6 +17,7 @@ import urllib.parse
 import homestead_copy_holds as COPY_HOLDS
 import homestead_kube as KUBE
 import homestead_lhrebuild as LHREBUILD
+import homestead_nodes as NODES
 import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_shared as SHARED
 import homestead_operations as OPS
@@ -543,6 +544,10 @@ def get_volumes(pods=None):
     except SHARED.Unreadable:
         failures = {}
     try:
+        warnings = NODES.current_disk_warnings() if failures else {}
+    except Exception:
+        warnings = {}   # The rebuild history still stands when SMART is unavailable.
+    try:
         pending = _pending_snapshots(KUBE.items("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/snapshots", read=kget))
     except Exception:
         pending = {}
@@ -593,7 +598,10 @@ def get_volumes(pods=None):
         moving = _moving_copy(v, whole)
         failure = None if moving else failures.get(v["metadata"]["name"])
         if failure:
-            health_reason = f"Rebuild failed. {failure['advice']} {failure['reason']}"
+            label = ks.get("pvcName") or v["metadata"]["name"]
+            title = REBUILD_FAILURES.headline(label, failure["count"], mine, warnings)
+            failure = {**failure, "headline": title}
+            health_reason = f"{title} {failure['advice']} {failure['reason']}"
         if moving:
             health_reason = (f"moving a copy to another host: the new one is built first, and the volume keeps its "
                              f"{moving} whole cop{'y' if moving == 1 else 'ies'} meanwhile")

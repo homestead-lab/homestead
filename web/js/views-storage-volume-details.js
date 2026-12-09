@@ -18,6 +18,12 @@ function volumeProblem(x) {
   if (x.restore?.error) return { tone: "bad", chip: "Restore failed", word: "could not be restored", note: "The restore failed.", line: reasonSentence(x.restore.error) };
   const failure = x.rebuild_failure;
   if (failure) {
+    if (failure.headline) {
+      const latest = x.rebuild?.error || failure.reason;
+      const retry = x.rebuild && !x.rebuild.error ? `Current attempt ${+x.rebuild.pct || 0}%. ` : "";
+      return { tone: "bad", chip: "Rebuild failed", headline: failure.headline, note: failure.headline,
+        line: `${retry}${failure.advice} Latest error: ${latest}` };
+    }
     const attempts = `${failure.count} failed rebuild${failure.count === 1 ? "" : "s"}`;
     const latest = x.rebuild?.error || failure.reason;
     const complete = (x.copies || []).filter(c => c.whole);
@@ -61,7 +67,7 @@ function volumeSummary(v, st, { q = "", reading = false } = {}) {
   const stores = (f?.rows || []).filter(r => r.kind !== "volume" && r.days_left !== null && r.days_left <= warn);
   const free = st ? `<span data-card="storage|pool"><b>${gibText(st.avail_gb)} GiB of ${gibText(st.cap_gb)} GiB is free.</b></span>`
     : reading ? '<span class="dim">Reading the free space…</span>' : `<b>${v.length === 1 ? "1 volume" : `${v.length} volumes`}.</b>`;
-  const parts = [...troubled.slice(0, 3).map(([x, p]) => ({ text: `${volumeTitle(x)} ${p.word}`, tone: p.tone, run: `openDetails('volume',${jsq(volumeKey(x))})` })),
+  const parts = [...troubled.slice(0, 3).map(([x, p]) => ({ text: p.headline || `${volumeTitle(x)} ${p.word}`, tone: p.tone, run: `openDetails('volume',${jsq(volumeKey(x))})` })),
     troubled.length > 3 && { text: `${troubled.length - 3} more`, note: true },
     ...stores.map(r => ({ text: `${r.kind === "pool" ? "All Longhorn storage" : `The disk ${r.label}`} is full ${forecastWhen(r.days_left)}`,
       tone: forecastTone(r.days_left, warn), run: r.kind === "disk" ? `nodeDetail(${jsq(r.node)})` : "" })),
@@ -96,7 +102,7 @@ function volumeCopiesCell(x) {
   const doing = busy && !busy.error && `${x.restore ? "Restoring" : x.rebalancing ? "Moving a copy" : "Rebuilding"} ${+busy.pct || 0}%`;
   let note = doing ? `${volumeProgressBar(busy.pct)}${esc(doing)}` : problem && !problem.usage ? esc(problem.note) : "";
   if (x.rebuild_failure && doing && !x.restore) {
-    note = `${esc(problem.note)} · Current attempt ${+busy.pct || 0}%${volumeProgressBar(busy.pct)}`;
+    note = `${esc(problem.note)}<div>Current attempt ${+busy.pct || 0}%</div>${volumeProgressBar(busy.pct)}`;
   }
   return `${volumeCopyDots(x)}${note ? UI.reason(note, { under: true, card: `volume-health|${volumeKey(x)}` }) : ""}${volumeCleanupCell(x)}`;
 }
@@ -159,11 +165,19 @@ function volumeProtection(x) {
 }
 
 /* Overview (the mockup): what is wrong first, then Space, Copies and Protection. */
+function volumeProblemNotice(x, problem) {
+  if (!problem.headline) return UI.callout(problem.tone, problem.chip, esc(problem.line));
+  const failure = x.rebuild_failure, retry = x.rebuild;
+  const progress = retry && !retry.error ? `<div>Current attempt ${+retry.pct || 0}%</div>` : "";
+  return UI.callout(problem.tone, problem.headline, progress + esc(failure.advice)
+    + UI.more("Latest error", esc(retry?.error || failure.reason)));
+}
+
 function volumeOverview(name) {
   const x = volumeByName(name);
   if (!x) return "";
   const problem = volumeProblem(x), use = volumeUse(x);
-  const notice = [problem && UI.callout(problem.tone, problem.chip, esc(problem.line)),
+  const notice = [problem && volumeProblemNotice(x, problem),
     volumeBusy(x) && !problem ? volumeHealthCell(x) : "",
     ["orphaned", "unclaimed"].includes(use.kind) && UI.callout("info", "No app uses this volume", "Delete it if the data is not needed, or attach it to an app from the app's editor.")].filter(Boolean).join("");
   return notice + UI.section("Space", volumeSpace(x)) + UI.section("Copies", volumeCopyTiles(x)) + UI.section("Protection", volumeProtection(x));
@@ -292,7 +306,7 @@ if (typeof HOVER_CARDS === "object") {
     const x = volumeByName(name);
     if (!x) return "";
     const problem = volumeProblem(x), busy = volumeBusy(x);
-    return UI.card({ title: problem ? `${volumeTitle(x)} ${problem.word}` : x.state === "attached" ? `${volumeTitle(x)} is healthy` : `${volumeTitle(x)} is detached`,
+    return UI.card({ title: problem ? problem.headline || `${volumeTitle(x)} ${problem.word}` : x.state === "attached" ? `${volumeTitle(x)} is healthy` : `${volumeTitle(x)} is detached`,
       chipHtml: problem ? UI.chip(problem.chip, problem.tone, { size: "slim" }) : "", rows: [
         problem && ["Why", esc(problem.line), "alert"],
         busy && !busy.error && [x.restore ? "Restore" : "Rebuild", `${esc(busy.pct)}%`, "refresh"],

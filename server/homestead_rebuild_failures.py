@@ -59,6 +59,20 @@ def collect(read, now=None):
     SHARED.update_file(_path(), update, _lock, {})
 
 
+def headline(label, count, copies, warnings):
+    """Describe only what this volume's complete copies and their own drives show."""
+    title = f"{label} rebuild failed {count} time{'s' if count != 1 else ''}."
+    whole = [copy for copy in copies or [] if copy.get("whole")]
+    if len(whole) != 1:
+        return title
+    node, disk = whole[0].get("node"), whole[0].get("disk")
+    if not (node and disk):
+        return f"{title} Only one complete copy remains."
+    findings = ", ".join(dict.fromkeys(warnings.get((node, disk), [])))
+    suffix = f", which reports {findings}" if findings else ""
+    return f"{title} Its only complete copy is on {node}/{disk}{suffix}."
+
+
 def by_volume(engines, degraded):
     """Only an event for this engine UID during the current degradation is evidence."""
     owners = {e["metadata"]["uid"]: e["spec"]["volumeName"] for e in engines

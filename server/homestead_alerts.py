@@ -380,7 +380,7 @@ def _plain_reason(issue):
     trim's "Longhorn said: ...", a workload's problem line) or name the backup
     target. A workload's leading pod name and waiting reason stay as they are.
     Only the first _HEAD characters are read; nothing more is cut."""
-    reason = str(issue.get("reason") or "")
+    reason = str((issue.get("detail") if issue.get("rebuild_failed") else "") or issue.get("reason") or "")
     lead = _POD_LEAD.match(reason) if issue.get("kind") == "Workload" else None
     rest = plain_error(reason[lead.end():] if lead else reason, limit=_HEAD + len(" …"))
     return " ".join(part for part in (lead and lead.group(0), rest) if part)
@@ -426,6 +426,8 @@ def health_facts(overview):
                  "Workload": f"{name.split('/')[-1]} is not ready",
                  "Backup": f"Backup protection needs attention: {name}",
                  "Trim": f"Weekly trim failed: {name}"}.get(kind, f"{kind} {name}")
+        if kind == "Volume":
+            title = next((i["headline"] for i in issues if i.get("rebuild_failed") and i.get("headline")), title)
         resolved = {"Node": f"Host readiness warning cleared: {name}", "Volume": f"Volume warning cleared: {name}",
                     "Workload": f"Workload readiness warning cleared: {name.split('/')[-1]}",
                     "Disk": f"Drive warnings cleared: {name}", "Backup": f"Backup warning cleared: {name}",

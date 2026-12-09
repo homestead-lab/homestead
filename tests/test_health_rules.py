@@ -123,7 +123,12 @@ class RebuildTests(unittest.TestCase):
         result = classify([host], [], [volume], now=self.NOW)
         issue = next(i for i in result["health_issues"] if i["kind"] == "Volume")
         self.assertEqual("critical", issue["severity"])
-        self.assertIn("1 pending sector", issue["reason"])
+        title = "data rebuild failed 2 times. Its only complete copy is on host-a/sdb, which reports 1 pending sector."
+        self.assertEqual(title, issue["headline"])
+        alert = next(f for f in ALERTS.health_facts(result) if f.get("key") == "health:Volume:data")
+        self.assertEqual(title, alert["title"])
+        self.assertIn("Current attempt 40%", alert["body"])
+        self.assertEqual("critical", alert["severity"])
         self.assertIn("sync failed", issue["reason"])
         self.assertFalse(result["activities"])
 

@@ -61,6 +61,14 @@ function dashboardAlert(items) {
   const lines = [...(lead.lines?.length ? lead.lines : lead.text ? [lead.text] : []),
     ...rest.map(item => `${item.title}. ${item.text || ""}`.trim())];
   const actions = list.map(item => item.action || "").join("");
+  if (lead.diagnosis) {
+    const issue = lead.diagnosis;
+    const progress = issue.retry_pct == null ? "" : `<div>Current attempt ${esc(issue.retry_pct)}%</div>`;
+    const others = lines.filter(line => line !== issue.headline);
+    const details = esc(issue.detail) + (others.length ? UI.list(others.map(title => ({title}))) : "");
+    return `<div class="dash-alert" data-health>${UI.callout(tone, issue.headline,
+      progress + UI.more("Details", details), { actions })}</div>`;
+  }
   // The health item leads when there is one; insights.js marks it
   // acknowledged once every issue in it has been.
   return `<div class="dash-alert"${lead.health ? " data-health" : ""}>${UI.callout(tone, lead.title,
@@ -209,7 +217,8 @@ async function viewDash() {
   ${dashboardAlert([
     (o.health_issues || []).length && { health: true, tone: o.health === "critical" ? "bad" : "warn",
       title: o.health === "critical" ? "Cluster needs attention" : "Cluster is degraded", text: o.health_summary,
-      lines: (o.health_issues || []).slice(0, 4).map(x => `${x.kind} ${x.name}: ${x.reason}`),
+      diagnosis: o.health_issues.find(x => x.rebuild_failed && x.headline && x.severity === "critical"),
+      lines: (o.health_issues || []).slice(0, 4).map(x => x.headline || `${x.kind} ${x.name}: ${x.reason}`),
       action: `<button class="btn sm" onclick="HealthInsights.open('health')">Review</button>` },
     hist === null ? { title: "Chart history could not be loaded", text: "Current values are shown. The history is loaded again at the next refresh." }
       : sampledAt && sampleAge > Math.max(120, (H.step || 30) * 2) ? { title: `Charts last sampled ${fmtAgo(sampleAge)}`, text: "Check Live charts in Settings → About." } : null,
@@ -290,6 +299,7 @@ function dashboardIssueWords(x) {
   if (kind === "node") return `${name} is not ready`;
   if (kind === "disk") return `${full.includes("/") ? `${name} on ${full.split("/")[0]}` : name} ${diskVerdict([x])}`;
   if (kind === "volume") {
+    if (x.rebuild_failed && x.headline) return x.headline;
     if (x.rebuild_failed || /^rebuild failed/i.test(reason)) return `${name} has a failed rebuild`;
     if (/faulted/i.test(reason)) return `${name} is faulted`;
     if (/still rebuilding|current rebuild/i.test(reason)) return `${name} is still rebuilding a copy`;
