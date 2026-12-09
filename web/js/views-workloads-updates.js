@@ -548,6 +548,20 @@ function pullDetail(s) {
 
 function pullSize(b) { return bytesText(b); }
 
+function rolloutReadiness(s) {
+  if (s.phase === "failed") return "Kubernetes reported a problem with the rollout.";
+  if (s.phase === "ready") return s.desired === 0 ? "Update complete. The app is scaled to zero copies." : "The updated version is ready.";
+  if (s.observed_generation < s.generation) return "Waiting for Kubernetes to start the rollout.";
+  if (s.desired === 0) return "Waiting for all copies to stop.";
+  if (s.updated < s.desired || s.pull?.state === "pulling") return "Waiting for the new copies to start.";
+  // Deployment readyReplicas includes old copies until they stop.
+  if (s.replicas > s.updated) return s.ready === s.replicas
+    ? "The updated version is ready. Waiting for the old copies to stop."
+    : "Waiting for the new version to become ready and replace the old copies.";
+  if (s.ready < s.desired) return `${s.ready} of ${s.desired} updated copies ready.`;
+  return "Waiting for Kubernetes to confirm the new version is available.";
+}
+
 /* One rollout as a track of its three stages; a download of known size fills
    the stage it is on. One measure, never a second bar beside it. */
 function rolloutStages(s) {
@@ -556,13 +570,12 @@ function rolloutStages(s) {
   const pulling = pull.state === "pulling";
   const pulled = s.updated >= s.desired && !pulling && pull.state !== "failed";
   const current = ready ? 3 : !accepted ? 0 : !pulled ? 1 : 2;
-  const desired = s.desired ?? 0;
   const list = [
     { title: "Change accepted" },
     { title: pulling ? "Downloading image" : "Image and new copies",
-      detailHtml: esc(pull.state === "failed" ? pull.detail || "Image download failed" : pulling ? pullDetail(s) : `${s.updated || 0} of ${desired || "?"} new copies created`),
+      detailHtml: esc(pull.state === "failed" ? pull.detail || "Image download failed" : pulling ? pullDetail(s) : `${s.updated || 0} of ${s.desired ?? "?"} new copies created`),
       state: pull.state === "failed" ? "failed" : undefined },
-    { title: "Readiness checks", detailHtml: esc(`${s.ready || 0}/${desired || "?"} pods ready; completion waits for the accepted update.`),
+    { title: "Readiness checks", detailHtml: esc(rolloutReadiness(s)),
       state: failed && current === 2 ? "failed" : undefined },
   ];
   // A failed rollout stopped at the stage it was on.
@@ -635,5 +648,5 @@ if (typeof module === "object" && module.exports) module.exports = {
   shortImage, imageVersion, imageChangeWords, imagePlacementBlocker, UNCHANGED_BY_UPDATE, updateConcerns,
   groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, restartsHomestead, rolloutChanged,
   IMAGE_REVIEW_OPEN, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
-  asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutStages, rolloutProgress, rolloutMarkup
+  asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutProgress, rolloutMarkup
 };
