@@ -228,7 +228,7 @@ def _copy_progress(item, job_uid, copy_pods):
         "Waiting for the copy pod and its volumes. Progress is not available yet.")
 
 
-def copy_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journal):
+def copy_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journal, online=False):
     """Make and observe the copy; never stop, roll back or restart on failure.
 
     Called only after journaled_stop. The caller owns the operations lock and
@@ -237,12 +237,15 @@ def copy_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journal):
     ref = item["ref"]
     writer = journal_factory(item, RC.kget, RC.ksend, checkpoint)
     writer.check()
-    if not quiescent(item, writer):
+    if not online and not quiescent(item, writer):
         return _wait(item, "quiesce", 8, "Waiting for workload controllers to finish stopping before copying")
     claim(item, ref["claim"], writer, source=True)
-    known_job = _receipt(item, "copy-job")
+    job_step = "seed-job" if online else "copy-job"
+    known_job = _receipt(item, job_step)
     job_uid = known_job.get("after", {}).get("uid") if known_job else None
     using = pods(item)
+    if online:
+        using = [pod for pod in using if ref["temp"] in RC._claims_in(pod.get("spec"))]
     foreign = [p for p in using if p.get("status", {}).get("phase") not in RC.FINISHED and not (job_uid and _owned(p, job_uid))]
     if foreign:
         if known_job:
@@ -257,8 +260,10 @@ def copy_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journal):
         writer.write("copy-volume", "POST", f"/api/v1/namespaces/{ref['namespace']}/persistentvolumeclaims", body)
         return "running", 12, "New copy volume created. The original is kept."
     claim(item, ref["temp"], writer)
+    if "recovery_disks" in ref and not RC.RECOVER.check_destination(RC.kget, ref):
+        return _wait(item, "copy-start", 12, "Waiting for independent replacement replicas to be scheduled")
     if not known_job:
-        name, body = RC.job_body(ref["namespace"], ref)
+        name, body = RC.job_body(ref["namespace"], ref, **({"online": True} if online else {}))
         body["metadata"].setdefault("annotations", {})["homestead.io/storage-copy-job"] = item["id"]
         # Keep evidence until explicit cleanup. TTL deletion would remove the
         # only verified copy Job before an interrupted handoff is inspected.
@@ -269,18 +274,22 @@ def copy_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journal):
             raise JOURNAL.Held("The copy helper cannot fit current placement or storage constraints")
         # Admission can take time. Recheck the stopped workloads and both claims
         # afterwards, immediately before the durable create intent.
-        if not quiescent(item, writer):
+        if not online and not quiescent(item, writer):
             return _wait(item, "quiesce", 8, "Waiting for workload controllers to finish stopping before copying")
         claim(item, ref["claim"], writer, source=True)
         claim(item, ref["temp"], writer)
-        if any(p.get("status", {}).get("phase") not in RC.FINISHED for p in pods(item)):
+        if any(p.get("status", {}).get("phase") not in RC.FINISHED and
+               (not online or ref["temp"] in RC._claims_in(p.get("spec"))) for p in pods(item)):
             raise JOURNAL.Held("A workload began using the copy data during admission")
-        writer.write("copy-job", "POST", f"/apis/batch/v1/namespaces/{ref['namespace']}/jobs", body)
+        writer.write(job_step, "POST", f"/apis/batch/v1/namespaces/{ref['namespace']}/jobs", body)
         return "running", 20, "Copy Job created. Waiting for the copy and the checksum check."
     job = writer.observe(known_job)
     state = job.get("status", {})
     failed = any(c.get("type") == "Failed" and c.get("status") == "True" for c in state.get("conditions", []))
     complete = any(c.get("type") == "Complete" and c.get("status") == "True" for c in state.get("conditions", []))
+    if failed and "recovery_disks" in ref:
+        stage = "Online copy failed. Workloads remain on the original." if online else "Final sync or checksum verification failed. The switch is paused."
+        raise JOURNAL.Held(f"{stage} See the {job['metadata']['name']} Job log for file or disk errors. Both volumes are kept.")
     if failed:
         raise JOURNAL.Held("The copy Job failed. Both volumes and the holds on the apps are kept.")
     copy_pods = [p for p in using if _owned(p, job_uid)]
@@ -300,11 +309,13 @@ def copy_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journal):
         after = RC.kget(path)
         if JOURNAL.identity(after)["uid"] != before["uid"] or not _owned(after, job_uid):
             raise JOURNAL.Held("The copy log's pod identity changed during verification")
-        if "==> verified" in log.splitlines():
+        if ("==> seeded" if online else "==> verified") in log.splitlines():
             verified = True
     if not verified:
         raise JOURNAL.Held("The copy Job completed without a verified checksum result")
-    ref["copy_verified"] = {"job_uid": job_uid, "claims": copy.deepcopy(ref["copy_claims"])}
+    if "recovery_disks" in ref and not RC.RECOVER.check_destination(RC.kget, ref, complete=True):
+        return _wait(item, "copy-start", 72, "Waiting for all replacement replicas to be healthy")
+    ref["online_seed" if online else "copy_verified"] = {"job_uid": job_uid, "claims": copy.deepcopy(ref["copy_claims"])}
     checkpoint(item)
     return "running", 75, "Copy checked. Both volumes are kept for the switch-over."
 
@@ -390,6 +401,22 @@ def _claim_for_cutover(item, writer, name, original_uid, delete_step, create_ste
     return obj
 
 
+def _release_seed_job(item, writer):
+    job = _receipt(item, "seed-job")
+    if not job:
+        return False
+    removed = _receipt(item, "delete-seed-job")
+    if removed or writer._get(job["target"]["path"]) is None:
+        if removed and writer.observe(removed) is not None:
+            return True
+        return any(_owned(p, job["after"]["uid"]) and p.get("status", {}).get("phase") not in RC.FINISHED
+                   for p in pods(item))
+    current = writer.observe(job)
+    writer.write("delete-seed-job", "DELETE", job["target"]["path"], {"propagationPolicy": "Foreground"},
+                 expected=JOURNAL.identity(current), own=True)
+    return True
+
+
 def cutover_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journal):
     """One fenced cutover write per poll. Retain both PVs before removing claims.
 
@@ -407,6 +434,8 @@ def cutover_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journa
     proof = ref.get("copy_verified")
     if not proof or proof.get("claims") != ref.get("copy_claims"):
         raise JOURNAL.Held("Cutover needs verified copy and volume-identity evidence")
+    if "recovery_disks" in ref and not RC.RECOVER.check_destination(RC.kget, ref, complete=True):
+        raise JOURNAL.Held("The replacement no longer has all verified copies. Review its disks before switching.")
     state = ref.get("cutover")
     if not state:
         result = copy_stage(item, checkpoint, lambda _: {"blocked": True})
@@ -427,6 +456,9 @@ def cutover_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journa
             raise JOURNAL.Held("The destination storage class changed after review")
         old_pv = RC.kget(f"/api/v1/persistentvolumes/{ref['old_pv']}")
         new_pv = RC.kget(f"/api/v1/persistentvolumes/{copied['spec']['volumeName']}")
+        if "recovery_disks" in ref:
+            # Use the metadata of the same source whose shape fences the release below.
+            ref.update(RC.portable_metadata(source))
         state = {"source_uid": JOURNAL.identity(source)["uid"], "temp_uid": JOURNAL.identity(copied)["uid"],
                  "old_pv": ref["old_pv"], "new_pv": copied["spec"]["volumeName"],
                  "old_uid": JOURNAL.identity(old_pv)["uid"], "new_uid": JOURNAL.identity(new_pv)["uid"],
@@ -492,7 +524,7 @@ def cutover_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journa
         job = writer.observe(job_entry)
         writer.write("delete-copy-job", "DELETE", job_entry["target"]["path"], {"propagationPolicy": "Foreground"}, expected=JOURNAL.identity(job), own=True)
         return "running", 80, "Removing the copy helper. Waiting for its pods to stop."
-    if writer.observe(_receipt(item, "delete-copy-job")) is not None or using:
+    if _release_seed_job(item, writer) or writer.observe(_receipt(item, "delete-copy-job")) is not None or using:
         return _wait(item, "helper-removal", 81, "Waiting for the copy helper and all pods naming these claims to be removed")
     if not _receipt(item, "delete-temporary"):
         # This journal created the temporary claim (copy-volume); pv-controller
@@ -560,6 +592,8 @@ def bound_destination(item, writer):
             old["metadata"].get("annotations", {}).get(RC.OLD_COPY) != f"{ref['namespace']}/{ref['claim']}" or
             new["spec"].get("persistentVolumeReclaimPolicy") != state["reclaim"]):
         raise JOURNAL.Held("Storage protection changed before restart")
+    if "recovery_disks" in ref and not RC.RECOVER.check_destination(RC.kget, ref, complete=True):
+        raise JOURNAL.Held("The replacement needs all of its verified copies before restarting workloads.")
 
 
 def _started_owner(pod, item):
@@ -663,7 +697,7 @@ RELEASED = ("mark-original", "delete-temporary", "delete-source", "reserve-new",
 def can_roll_back(item):
     """By the journal, the original claim is still the app's, untouched."""
     ref = item["ref"]
-    return (ref.get("handoff_phase") in ("stop", "copy", "cutover") and not ref.get("cutover_complete")
+    return (ref.get("handoff_phase") in ("seed", "stop", "copy", "cutover") and not ref.get("cutover_complete")
             and not any(_receipt(item, step) for step in RELEASED))
 
 
@@ -682,6 +716,8 @@ def rollback_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journ
     writer.check()
     if any(_receipt(item, step) for step in RELEASED):
         raise JOURNAL.Held("The original volume claim was already released, so the move can only finish on the copy")
+    if _release_seed_job(item, writer):
+        return _wait(item, "helper-removal", 10, "Waiting for the online copy helper to stop")
     job = _receipt(item, "copy-job")
     using = pods(item)
     if job:

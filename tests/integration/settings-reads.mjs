@@ -108,6 +108,35 @@ try {
   assert.deepEqual(errors, []);
   console.log("Settings reads only the open section's data, and every section finishes loading");
   await context.close();
+
+  // An optional feature script can fail independently on a phone. Every section
+  // in the live navigation must still open, including sections added later.
+  for (const script of ["pwa.js", "troubleshooting.js", "config-backup.js", "host-os.js"]) {
+    const phone = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+    const pageErrors = [];
+    phone.on("pageerror", error => pageErrors.push(error.message));
+    let blocked = false;
+    await phone.route(`**/js/${script}*`, route => { blocked = true; return route.abort(); });
+    await phone.goto(`${base}/?demo=1`);
+    await phone.waitForSelector(".dashboard-widget");
+    assert.ok(blocked, `the test blocked ${script}`);
+    await phone.evaluate(() => go("settings"));
+    const tabs = phone.getByRole("tablist", {name: "Settings sections"}).getByRole("tab");
+    await tabs.first().waitFor();
+    const sections = await tabs.locator("b").allTextContents();
+    assert.ok(sections.includes("Updates") && sections.includes("Personal"), "the expected Settings navigation rendered");
+    for (const label of sections) {
+      await tabs.filter({has: phone.getByText(label, {exact: true})}).click();
+      await phone.locator(".workspace-current").filter({hasText: label}).waitFor();
+      if (label === "Updates") await phone.getByText("Homestead updates", {exact: true}).first().waitFor();
+      if (script === "pwa.js" && label === "Personal") {
+        await phone.getByText("Device notification controls could not load.", {exact: true}).waitFor();
+      }
+      await phone.getByRole("button", {name: "All settings"}).click();
+    }
+    assert.deepEqual(pageErrors, [], `all Settings sections open without ${script}`);
+    await phone.close();
+  }
 } finally {
   await browser.close();
 }

@@ -242,6 +242,7 @@ class ReclassTests(unittest.TestCase):
     def test_progress_is_read_from_the_copys_own_output(self):
         self.assertEqual({"percent": 57, "speed": "11.83MB/s", "verifying": False, "verified": False},
                          RC.copy_progress("==> copying\n  1,234,567  57%  11.83MB/s  0:00:04\n", 0))
+        self.assertEqual(99, RC.copy_progress("8,388,615B  99%  559MB/s  0:00:00", 0)["percent"])
         dd = "10737418240 bytes (11 GB, 10 GiB) copied, 60 s, 179 MB/s"
         self.assertEqual(50, RC.copy_progress(dd, 20 * 1024 ** 3)["percent"])
 

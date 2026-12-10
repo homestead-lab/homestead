@@ -17,6 +17,10 @@ import urllib.parse
 import homestead_copy_holds as COPY_HOLDS
 import homestead_kube as KUBE
 import homestead_lhrebuild as LHREBUILD
+import homestead_nodes as NODES
+import homestead_rebuild_failures as REBUILD_FAILURES
+import homestead_rebuild_pause as REBUILD_PAUSE
+import homestead_shared as SHARED
 import homestead_operations as OPS
 import homestead_rebalance as REBALANCE
 import homestead_routes
@@ -528,11 +532,22 @@ def get_volumes(pods=None):
         refs = claim_references(pods)
     except Exception:
         refs = None
+    engines = []
     try:
         engines = KUBE.items(f"{SNAPSHOT_DELETE.API}/engines", read=kget)
         progress = _engine_progress(engines)
     except Exception:
-        engines, progress = None, {}
+        progress = {}
+    degraded = {v["metadata"]["name"]: since for v in vols
+                if (since := _degraded_since(v.get("status") or {})) is not None}
+    try:
+        failures = REBUILD_FAILURES.by_volume(engines, degraded)
+    except SHARED.Unreadable:
+        failures = {}
+    try:
+        warnings = NODES.current_disk_warnings() if failures else {}
+    except Exception:
+        warnings = {}   # The rebuild history still stands when SMART is unavailable.
     try:
         snapshots = KUBE.items(f"{SNAPSHOT_DELETE.API}/snapshots", read=kget)
         pending = _pending_snapshots(snapshots)
@@ -583,6 +598,12 @@ def get_volumes(pods=None):
         mine = None if copies is None else copies.get(v["metadata"]["name"], [])
         whole = None if mine is None else len({c["node"] for c in mine if c.get("whole")})
         moving = _moving_copy(v, whole)
+        failure = None if moving else failures.get(v["metadata"]["name"])
+        if failure:
+            label = ks.get("pvcName") or v["metadata"]["name"]
+            title = REBUILD_FAILURES.headline(label, failure["count"], mine, warnings)
+            failure = {**failure, "headline": title}
+            health_reason = f"{title} {failure['advice']} {failure['reason']}"
         if moving:
             health_reason = (f"moving a copy to another host: the new one is built first, and the volume keeps its "
                              f"{moving} whole cop{'y' if moving == 1 else 'ies'} meanwhile")
@@ -618,6 +639,7 @@ def get_volumes(pods=None):
             "filesystem": filesystem,
             "used_pct": (filesystem or {}).get("used_pct"),
             "access_modes": pvc_spec.get("accessModes", []) or [],
+            "volume_mode": pvc_spec.get("volumeMode", "Filesystem"),
             "storage_class": pvc_spec.get("storageClassName", ""),
             "health_reason": health_reason,
             "conditions": [row for row in conditions if row["status"] == "False"],
@@ -627,6 +649,8 @@ def get_volumes(pods=None):
             "used_by": (_references_for(refs, ks.get("namespace", ""), ks.get("pvcName", ""))
                         if refs is not None and ks.get("pvcName") and pvc_obj and not unclaimed else None),
             "unclaimed": unclaimed,
+            "rebuild_failure": failure,
+            "rebuild_pause": REBUILD_PAUSE.summary(v),
             "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
             "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
             "snapshot_queue": SNAPSHOT_DELETE.cleanup_queue(v, snapshots, engines),

@@ -327,6 +327,10 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/longhorn/rebalance` | operator |  | homestead_rebalance |
 | GET | `/api/longhorn/rebalance/plan` | viewer |  | homestead_rebalance |
 | POST | `/api/longhorn/rebuild` | operator |  | homestead_lhrebuild |
+| POST | `/api/longhorn/repair-apply` | admin |  | homestead_lhrebuild |
+| POST | `/api/longhorn/repair-plan` | admin |  | homestead_lhrebuild |
+| POST | `/api/longhorn/retry-control` | admin |  | homestead_lhrebuild |
+| POST | `/api/longhorn/retry-plan` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/settings` | admin |  | homestead_lhcapacity |
 | GET | `/api/longhorn/v2/cleanup` | admin |  | homestead_lhv2_cleanup |
 | POST | `/api/longhorn/v2/cleanup` | admin |  | homestead_lhv2_cleanup |
@@ -659,6 +663,10 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/updates/validated/settings` | admin |  | homestead_validated |
 | GET | `/api/ups` | viewer |  | homestead_ups |
 | POST | `/api/ups` | admin |  | homestead_ups |
+| POST | `/api/ups/cancel` | admin |  | homestead_ups_rule |
+| POST | `/api/ups/practice` | admin |  | homestead_ups_practice |
+| GET | `/api/ups/rule` | viewer |  | homestead_ups_rule |
+| POST | `/api/ups/rule` | admin |  | homestead_ups_rule |
 | POST | `/api/ups/test` | admin |  | homestead_ups |
 | GET | `/api/uptime` | viewer |  | homestead_uptime |
 | POST | `/api/uptime/setting` | operator |  | homestead_uptime |

@@ -245,14 +245,30 @@ def send(wants, urgency="normal", poster=None):
     return {"sent": sent, "removed": gone, "statuses": statuses}
 
 
-def pending(user, endpoint, confirm_delivery=False):
-    """What a device has not been shown yet, for its service worker after a push."""
+def wake(fresh, users):
+    """Wakes the devices of these people that want one of these alerts, as the
+    alert loop does: each person's acknowledgements, then their quiet hours,
+    which hold what is not critical. For alerts raised outside the alert loop
+    for some people only (a UPS shutdown practice, for admins)."""
+    import homestead_quiet_hours as QUIET
+    users = set(users)
+    visible = QUIET.hold({user: ALERTS.for_user(fresh, user) for user in users}, QUIET.kinds, time.time())
+    urgent = any(e["severity"] == "critical" and e["phase"] in ("raised", "worsened") for e in fresh)
+    return send(lambda row: row["user"] in users and any(
+                    e["category"] in row["categories"] for e in visible.get(row["user"]) or []),
+                urgency="high" if urgent else "normal")
+
+
+def pending(user, endpoint, confirm_delivery=False, admins=False):
+    """What a device has not been shown yet, for its service worker after a push.
+    admins: its person is an admin, so lines for admins only are handed too."""
     row = mine(user, endpoint) if endpoint else None
     wanted = set(row["categories"]) if row else set()
-    active = len([a for a in ALERTS.active(user=user) if a.get("announced", 0) > 0 and not a["acknowledged"]])
+    active = len([a for a in ALERTS.active(user=user, admins=admins)
+                  if a.get("announced", 0) > 0 and not a["acknowledged"]])
     if not row:
         return {"alerts": [], "active": active, "known": False}
-    got = ALERTS.log(after=row.get("cursor", 0), categories=wanted | set(ALERTS.PRIVATE), limit=300)
+    got = ALERTS.log(after=row.get("cursor", 0), categories=wanted | set(ALERTS.PRIVATE), limit=300, admins=admins)
     own = tag(endpoint)
     # What quiet hours held for this person is never handed out one by one:
     # it is in the one push that ends them.
@@ -265,7 +281,7 @@ def pending(user, endpoint, confirm_delivery=False):
               and (not a.get("kinds") or bool(wanted & set(a["kinds"]))))]
     # Replace old raises with their latest outcome before displaying a backlog.
     latest = {a["key"]: a for a in alerts}
-    current = {a["key"]: a for a in ALERTS.active()}
+    current = {a["key"]: a for a in ALERTS.active(admins=admins)}
     alerts = ALERTS.for_user([a for a in latest.values() if a.get("event") or a["category"] == "test"
                              or a["phase"] == "resolved" or a["id"] == current.get(a["key"], {}).get("announced")], user)
     if not confirm_delivery:  # Compatibility with already installed workers.
@@ -290,7 +306,8 @@ ALERTS.DEVICES[0] = devices
 HIDE = [lambda user, latest=None: (lambda entry: False)]
 ROUTES = {
     ("POST", "/api/alerts/pending"): ("viewer", lambda request: pending(
-        request.user, str(request.body.get("endpoint") or ""), request.body.get("confirm_delivery") is True)),
+        request.user, str(request.body.get("endpoint") or ""), request.body.get("confirm_delivery") is True,
+        admins=ALERTS.is_admin(request))),
     # A new device starts from the latest alert: it is not sent the backlog.
     ("POST", "/api/push/subscribe"): ("viewer", lambda request: subscribe(
         request.user, request.body.get("subscription"), request.body.get("categories"), request.body.get("device", ""),

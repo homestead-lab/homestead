@@ -25,6 +25,9 @@ test("each kind of health issue the server reports reads in a few words", () => 
   assert.equal(words("Volume", "nextcloud-data", "Longhorn is rebuilding or missing a replica"), "nextcloud-data is missing a copy");
   assert.equal(words("Volume", "nextcloud-data", "Longhorn reports the volume faulted"), "nextcloud-data is faulted");
   assert.equal(words("Volume", "nextcloud-data", "still rebuilding a copy after 2h (40% done)"), "nextcloud-data is still rebuilding a copy");
+  assert.equal(c.dashboardIssueWords({ kind: "Volume", name: "archive", rebuild_failed: true, reason: "Only one complete copy remains." }), "archive has a failed rebuild");
+  const headline = "archive rebuild failed 33 times. Its only complete copy is on host/disk, which reports 1 pending sector.";
+  assert.equal(c.dashboardIssueWords({ kind: "Volume", name: "archive", rebuild_failed: true, headline }), headline);
   assert.equal(words("Workload", "lab/paperless", "only 0/1 replicas ready, not ready for 12m"), "paperless is down");
   assert.equal(words("Workload", "lab/edge-tunnel", "only 2/3 replicas ready, not ready for 12m"), "edge-tunnel has 2 of 3 copies ready");
   assert.equal(words("Trim", "frigate-config", "Weekly trim failed: engine is not running."), "frigate-config's weekly trim failed");
