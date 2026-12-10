@@ -1380,7 +1380,8 @@ def old_copies():
         was = (meta.get("annotations") or {}).get(OLD_COPY)
         if not was or (pv.get("status") or {}).get("phase") != "Released":
             continue
-        out.append({"pv": meta["name"], "was": was, "storage_class": (pv.get("spec") or {}).get("storageClassName", ""),
+        csi = pv.get("spec", {}).get("csi") or {}
+        out.append({"pv": meta["name"], "was": was, **({"volume":csi["volumeHandle"]} if csi.get("driver") == "driver.longhorn.io" and csi.get("volumeHandle") else {}), "storage_class": (pv.get("spec") or {}).get("storageClassName", ""),
                     "size": ((pv.get("spec") or {}).get("capacity") or {}).get("storage", ""),
                     "since": meta.get("creationTimestamp", "")})
     return out
