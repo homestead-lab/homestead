@@ -151,7 +151,8 @@ class FilesystemProof(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "requires Linux file leases, FIEMAP and direct I/O")
     def test_inspect_then_zero_one_sector_and_compare_full_window(self):
         import fcntl
-        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        # /tmp can be tmpfs, which has no physical extent map for this rehearsal.
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp, contextlib.ExitStack() as stack:
             root=Path(tmp)
             size=64*2**20
             base="volume-snap-fixture.img"
