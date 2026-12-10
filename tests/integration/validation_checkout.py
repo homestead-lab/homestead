@@ -8,13 +8,18 @@ ASSETS = "/opt/homestead-validation"
 RAW = "https://raw.githubusercontent.com/homestead-lab/homestead"
 
 
-def build(directory):
+def build(directory, version=None):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("could not identify the checkout")
     image = "docker.io/library/homestead-validation:" + revision
     archive = directory / "homestead-checkout.tar"
-    subprocess.run(["docker", "build", "--build-arg", f"REVISION={revision}", "-t", image, str(ROOT)], check=True)
+    build_args = ["--build-arg", f"REVISION={revision}"]
+    if version is not None:
+        if not re.fullmatch(r"\d+\.\d+\.\d+(?:-dev\.\d+)?", version):
+            raise ValueError("invalid Homestead version for a rehearsal build")
+        build_args += ["--build-arg", f"VERSION={version}"]
+    subprocess.run(["docker", "build", *build_args, "-t", image, str(ROOT)], check=True)
     subprocess.run(["docker", "save", "-o", str(archive), image], check=True)
     return image, archive
 

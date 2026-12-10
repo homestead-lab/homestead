@@ -158,12 +158,24 @@ class TestedCombinationTests(unittest.TestCase):
         with patch.object(runner, "api", side_effect=replies), self.assertRaisesRegex(ValueError, "failed"):
             runner.apply_upgrade(guest, self.source, self.target)
 
+    def test_release_guest_requires_the_official_image_before_collecting_proof(self):
+        guest = Mock()
+        guest.kubectl.return_value = "local/homestead:" + self.target["homestead"]
+        with patch.object(runner.vm, "install"), self.assertRaisesRegex(ValueError, "requested Homestead image"):
+            runner.run_guest(guest, self.pair, "fresh", "smoke", {}, "candidate-kernel")
+        guest.wait.assert_not_called()
+
     def test_verify_runtime_identity_and_real_release_installer(self):
         svc = Mock(rke2=False)
         svc.ssh.side_effect = ["ubuntu\n26.04\n", "amd64\n", "7.0.0-44-generic\n", "0\n"]
-        svc.kubectl.side_effect = [json.dumps({"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}), self.target["homestead"]]
+        svc.kubectl.side_effect = [json.dumps({"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}), " ".join([self.target["homestead"]] * 2)]
         with patch.object(runner.platform, "inventory", return_value=self.target["parts"]):
             self.assertEqual(self.target, runner.observed(svc, self.target))
+        svc.ssh.side_effect = ["ubuntu\n26.04\n", "amd64", "7.0.0-44-generic", "0"]
+        svc.kubectl.side_effect = [json.dumps({"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}),
+                                   self.target["homestead"] + " dev"]
+        with self.assertRaisesRegex(ValueError, "release differ"):
+            runner.observed(svc, self.target)
         guest = Mock()
         runner.vm.install(guest, "", installer_ref="v" + self.source["homestead"])
         self.assertIn("/v" + self.source["homestead"] + "/scripts/install.sh", guest.ssh.call_args_list[0].args[0])

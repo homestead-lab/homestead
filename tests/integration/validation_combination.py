@@ -43,8 +43,12 @@ def observed(guest, desired):
     host = {"os": os_name, "release": release, "arch": guest.ssh("dpkg --print-architecture").strip(),
             "kernel": guest.ssh("uname -r").strip(),
             "sysctls": {key: guest.ssh("sysctl -n " + shlex.quote(key)).strip() for key in desired["host"]["sysctls"]}}
-    release = guest.kubectl("-n lab exec deployment/homestead -c homestead -- python3 -c "
-                            + shlex.quote("import sys;sys.path.insert(0,'/srv');import homestead_version as v;print(v.VERSION)")).strip()
+    versions = guest.kubectl("-n lab exec deployment/homestead -c homestead -- python3 -c "
+                             + shlex.quote("import os,sys;sys.path.insert(0,'/srv');import homestead_version as v;"
+                                           "print(v.VERSION, os.environ.get('HOMESTEAD_VERSION', ''))")).split()
+    if len(versions) != 2 or versions[0] != versions[1]:
+        raise ValueError("the running Homestead image and its source release differ")
+    release = versions[0]
     return {"parts": platform.inventory(guest), "host": host, "homestead": release, "topology": "single-node"}
 
 
@@ -121,10 +125,11 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None):
     guest.rke2 = "rke2" in initial["parts"]
     vm.install(guest, kernel, pins(initial), initial["homestead"], checkout=checkout,
                installer_ref=None if checkout else "v" + initial["homestead"])
-    if checkout:
-        deployed = guest.kubectl('-n lab get deployment homestead -o jsonpath=\'{.spec.template.spec.containers[?(@.name=="homestead")].image}\'')
-        if deployed.strip() != checkout[0]:
-            raise ValueError("the guest deployment does not use the pull request build")
+    image = checkout[0] if checkout else "ghcr.io/homestead-lab/homestead:" + initial["homestead"]
+    deployed = guest.kubectl("-n lab get deployment homestead "
+                             "-o jsonpath='{.spec.template.spec.containers[?(@.name==\"homestead\")].image}'")
+    if deployed.strip() != image:
+        raise ValueError("the guest deployment does not use the requested Homestead image")
     guest.wait("Homestead Ready", lambda: vm.homestead_ready(guest), 1800)
     receipt["before"] = verify_stack(guest, initial)
     marker = uuid.uuid4().hex
@@ -167,7 +172,7 @@ def run(trial, phase, work, *, checkout=False):
               "run": os.environ["RUN_URL"], "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "revision": os.environ["TEST_REVISION"], "guests": {}}
     work.mkdir(parents=True, exist_ok=True)
-    image = validation_checkout.build(work) if checkout else None
+    image = validation_checkout.build(work, target["homestead"]) if checkout else None
     for prefix in combos.RESTARTS:
         row = result["guests"][prefix] = {}
         try:
