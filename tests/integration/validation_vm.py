@@ -41,14 +41,12 @@ import uuid
 from contextlib import contextmanager, ExitStack
 
 import validation_checks as checks
+import validation_platform as platform_checks
 
 # Ubuntu minimal, as Homestead recommends (Installing on k3s).
 IMAGE = "https://cloud-images.ubuntu.com/minimal/daily/{release}/current/{release}-minimal-cloudimg-amd64.img"
 INSTALLER = "https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/install.sh"
 SSH_PORT = 2222
-# A platform candidate is installed through the installer's own version options.
-PINS = {"k3s": "HS_DIST=k3s HS_K8S_VERSION", "rke2": "HS_DIST=rke2 HS_K8S_VERSION", "longhorn": "HS_LONGHORN_VERSION",
-        "kubevirt": "HS_KUBEVIRT_VERSION", "cdi": "HS_CDI_VERSION"}
 AFFECTS = {"homestead": ["homestead"], "volumes": ["longhorn"], "vm": ["kubevirt"], "unclean-restart": ["homestead", "longhorn"]}
 AFFECTS.update({"disk-pressure-restart": ["homestead", "longhorn"], "backup-restore": ["longhorn"], "pressure-install": ["homestead"],
                 "pressure-homestead": ["homestead"],
@@ -154,7 +152,9 @@ def install(guest, kernel, pin="", homestead="", host_package=""):
     env = ("HS_ROLE=new HS_DIST=k3s HS_LONGHORN=yes HS_KUBEVIRT=yes HS_NODEPROBE=yes HS_CONSOLE=yes "
            "HS_LONGHORN_VOLUME=0 HS_NODE_IP=$(hostname -I | cut -d' ' -f1) HS_YES=1")
     if pin:
-        env = env.replace("HS_DIST=k3s ", "") + " " + pin
+        if pin.startswith("HS_DIST="):
+            env = env.replace("HS_DIST=k3s ", "")
+        env += " " + pin
     if homestead:
         env += f" HS_VERSION={homestead}"
     guest.ssh(f"curl --retry 3 -fsSL {INSTALLER} -o /tmp/install.sh")
@@ -260,6 +260,12 @@ def check(results, name, fn):
         log(f"FAIL {name}: {error}")
 
 
+def version_check(results, guest, candidate, name="platform-version"):
+    proof = {}
+    check(results, name, lambda: proof.update(platform_checks.identify(guest, candidate)))
+    results[-1].update(proof)
+
+
 @contextmanager
 def fresh_guest(work, args, prefix):
     # The read-only Ubuntu cloud image is shared. Each install gets its own
@@ -283,8 +289,8 @@ def fresh_guest(work, args, prefix):
 def configure_install(args, guest):
     pin = ""
     if args.platform:
-        part, version = args.platform.split("=", 1)
-        pin = f"{PINS[part]}={version}"
+        part, _ = platform_checks.selection(args.platform)
+        pin = platform_checks.pin(args.platform)
         guest.rke2 = part == "rke2"
     install(guest, args.kernel, pin, args.homestead, args.host_package)
 
@@ -337,9 +343,22 @@ def run(args):
                 check(results, ready, lambda: guest.wait("Homestead Ready", lambda: homestead_ready(guest), 1800))
                 if not results[-1]["passed"]:
                     continue
+                if args.platform:
+                    part, version = platform_checks.selection(args.platform)
+                    version_check(results, guest, args.platform,
+                                  "platform-version" if prefix == "smoke" else "platform-version-pressure")
+                    if not results[-1]["passed"]:
+                        continue
                 marker = uuid.uuid4().hex
                 if prefix == "smoke":
+                    if args.platform and part in platform_checks.PARTS.ADDONS:
+                        check(results, "platform-network", lambda: platform_checks.network_check(guest, part))
+                        results[-1]["part"] = part
                     smoke(guest, marker, results, stores)
+                    if args.platform:
+                        versions = platform_checks.inventory(guest)
+                        results.append({"check": "platform-inventory", "passed": versions.get(part) == version,
+                                        "installed_with": versions, "affects": [part]})
                 before, evidence = {}, {}
                 check(results, trial, lambda: restart(guest, marker, prefix, evidence, before))
                 results[-1].update(before_restart=before, volumes=evidence)
@@ -371,7 +390,7 @@ def main():
     parser.add_argument("--allow-known-crash-in-proof", action="store_true",
                         help="for the PR control only: accept the recorded QEMU signal failure if all other checks passed")
     parser.add_argument("--release", default="resolute", help="the Ubuntu cloud image release (26.04: resolute)")
-    parser.add_argument("--platform", default="", help="a platform candidate, as part=version (k3s, rke2, longhorn, kubevirt, cdi)")
+    parser.add_argument("--platform", default="", help="a platform candidate, as part=version (k3s, rke2, longhorn, kubevirt, cdi, multus, kube-vip, macvtap)")
     parser.add_argument("--candidate", default="{}", help="the candidate as the daily workflow found it, kept in the results")
     parser.add_argument("--sysctl", action="append", default=[], help="a kernel setting to apply first, as key=value")
     parser.add_argument("--homestead", default="", help="the Homestead release to install, as 2.8.335 (empty: the newest stable)")
@@ -381,8 +400,11 @@ def main():
         sys.exit("--kernel is linux-image-<abi>=<version>")
     if args.homestead and not re.fullmatch(r"\d+\.\d+\.\d+(-dev\.\d+)?", args.homestead):
         sys.exit("--homestead is a release, as 2.8.335 or 2.8.335-dev.14")
-    if args.platform and args.platform.split("=", 1)[0] not in PINS:
-        sys.exit(f"--platform is one of {', '.join(PINS)}, as part=version")
+    if args.platform:
+        try:
+            platform_checks.selection(args.platform)
+        except ValueError as error:
+            parser.error(str(error))
     results, work = run(args)
     report = {"release": args.release, "kernel": args.kernel, "platform": args.platform, "sysctl": args.sysctl,
               "homestead": args.homestead,

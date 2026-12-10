@@ -109,6 +109,22 @@ class FetchTests(Store):
         self.assertEqual("built-in", VALIDATED.current()[1], "older than the built-in list")
         self.assertEqual("", VALIDATED.summary()["error"])
 
+    def test_new_addon_catalog_preserves_old_component_keys_and_signed_lookups(self):
+        entries = [{"version": "4.3.214", "status": "validated"}]
+        document = newer(platform={"cdi": [{"version": "v1.64.0", "status": "validated"}]},
+                         platform_addons={"multus": entries})
+        self.assertEqual({"cdi"}, set(document["platform"]))
+        self.answer = signed(document)
+        VALIDATED.tick(now=T)
+        self.assertEqual("validated", VALIDATED.status("platform", "multus", "4.3.214")["status"])
+        self.assertEqual("validated", VALIDATED.status("platform", "cdi", "v1.64.0")["status"])
+        self.assertTrue(VALIDATED.covered("multus"))
+        self.assertEqual(entries, VALIDATED.summary()["platform_results"]["Multus"])
+        self.answer["platform_addons"]["multus"][0]["version"] = "4.3.215"
+        self.assertFalse(VALIDATED.verify(self.answer))
+        with self.assertRaises(ValueError):
+            VALIDATED.check(newer(platform={"multus": entries}))
+
     def test_a_cached_copy_that_no_longer_verifies_is_dropped(self):
         self.answer = signed(newer())
         VALIDATED.tick(now=T)

@@ -34,6 +34,11 @@ Version: 20261101-1
 def fetch(url, headers=None):
     if "archive.ubuntu.com" in url:
         return PACKAGES
+    if url.endswith("index.yaml"):
+        name = "rke2-multus" if "rke2-charts" in url else "kube-vip"
+        return (f"entries:\n  {name}:\n    - appVersion: 4.2.0\n      dependencies:\n"
+                "        - name: whereabouts\n          version: 0.9.4\n      version: v4.3.102\n"
+                "    - version: v4.4.0-rc1\n  other-chart:\n  - version: 9.9.9\n").encode()
     if "k3s-io/k3s" in url:
         return json.dumps([{"tag_name": "v1.37.1+k3s1"}, {"tag_name": "v1.38.0-rc1+k3s1", "prerelease": True}]).encode()
     return json.dumps([{"tag_name": "v1.9.3"}, {"tag_name": "v1.9.2"}]).encode()
@@ -48,6 +53,10 @@ class FindTests(unittest.TestCase):
         platform = {c["part"]: c["version"] for c in found if c["kind"] == "platform"}
         self.assertEqual("v1.37.1+k3s1", platform["k3s"], "no release candidates")
         self.assertEqual("v1.9.3", platform["kubevirt"])
+        self.assertEqual("v4.3.102", platform["multus"], "the offered chart version, not its appVersion")
+        all_new = CANDIDATES.find(fetch=fetch, document={"host": {}, "platform": {}})
+        self.assertEqual(set(CANDIDATES.PARTS.NAMES), {c["part"] for c in all_new if "part" in c})
+        self.assertEqual(12, len(all_new), "a retrying host candidate must never exclude Multus or another part")
         self.assertEqual(3, len(CANDIDATES.find(limit=3, fetch=fetch, document=document)))
         self.assertEqual({c["host_package"] for c in found if "host_package" in c},
                          {"apparmor=5.0.1-1ubuntu1", "linux-firmware=20261101-1"})
@@ -71,6 +80,34 @@ class RecordTests(unittest.TestCase):
                 self.assertIn("no verdict", CANDIDATES.record([result], expected=[candidate])[0])
                 self.assertEqual("{}", data.read_text())
 
+    def test_multus_requires_the_deployed_chart_both_times_and_a_working_network(self):
+        candidate = {"kind": "platform", "part": "multus", "version": "4.3.214"}
+        rows = [{"check": name, "passed": True} for name in (
+            "install", "homestead", "volumes", "vm", "console", "node-probe", "cdi-import", "backup-restore")]
+        for name in ("unclean-restart", "disk-pressure-restart"):
+            rows.append({"check": name, "passed": True, "volumes": {mode: {"verified": True} for mode in ("rwo", "rwx")}})
+        proof = {"part": "multus", "observed_version": "4.3.214", "passed": True}
+        rows += [dict(proof, check=name) for name in ("platform-version", "platform-version-pressure")]
+        rows.append({"check": "platform-inventory", "passed": True, "installed_with": {"k3s": "v1.37.1+k3s1", "multus": "4.3.214"}})
+        rows.append({"check": "platform-network", "passed": True, "part": "multus"})
+        with tempfile.TemporaryDirectory() as directory:
+            data, result = Path(directory, "versions.json"), Path(directory, "result.json")
+            data.write_text("{}")
+            def record(checks):
+                result.write_text(json.dumps({"candidate": candidate, "checks": checks, "run": "https://example.test/run"}))
+                return CANDIDATES.record([result], expected=[candidate], data=data)
+            with self.assertRaisesRegex(ValueError, "installed candidate"):
+                record([dict(r, observed_version="4.3.2") if r["check"] == "platform-version" else r for r in rows])
+            with self.assertRaisesRegex(ValueError, "functional network test"):
+                record(rows[:-1])
+            with self.assertRaisesRegex(ValueError, "original markers"):
+                record([dict(r, volumes={}) if r["check"] == "unclean-restart" else r for r in rows])
+            self.assertEqual("{}", data.read_text())
+            record(rows)
+            entry = json.loads(data.read_text())["platform_addons"]["multus"][0]
+            self.assertEqual("validated", entry["status"])
+            self.assertEqual("v1.37.1+k3s1", entry["installed_with"]["k3s"])
+
     def test_passed_is_validated_and_failed_is_bad_with_what_it_affects(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -82,7 +119,9 @@ class RecordTests(unittest.TestCase):
                                                   "package": "linux-image-7.0.0-44-generic", "version": "7.0.0-44.44"}}))
         bad = Path(folder.name, "bad.json")
         bad.write_text(json.dumps({"run": "https://example.com/run/2",
-                                   "checks": [{"check": "vm", "passed": False, "affects": ["kubevirt"]}],
+                                   "checks": [{"check": name, "part": "kubevirt", "observed_version": "v1.9.3", "passed": True}
+                                              for name in ("platform-version", "platform-version-pressure")] +
+                                              [{"check": "vm", "passed": False, "affects": ["kubevirt"]}],
                                    "candidate": {"kind": "platform", "part": "kubevirt", "version": "v1.9.3", "title": "kubevirt v1.9.3"}}))
         with mock.patch.object(CANDIDATES, "DATA", data):
             summary = CANDIDATES.record([good, bad], now=1_900_000_000)

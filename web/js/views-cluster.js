@@ -229,6 +229,19 @@ function componentReason(c) {
 /* Settings > Updates: one choice, validated versions only or the newest, for
    the platform parts and the host kernels together; split on request
    (homestead_validated keeps the two apart). */
+function platformTestResults(results) {
+  if (!results) return "";
+  const rows = Object.entries(results).flatMap(([part, entries]) => entries.length
+    ? entries.slice().reverse().map(e => {
+        const run = /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+\/?$/.test(e.evidence)
+          ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(e.evidence)}">Test run</a>` : "";
+        const verdict = {validated:"Passed", bad:"Failed", untested:"Untested"}[e.status] || "Untested";
+        const stack = Object.entries(e.installed_with || {}).map(([name, version]) => esc(name + " " + version)).join(", ");
+        return [esc(part), esc(e.version), esc(verdict), esc(e.tested || "—"), stack || "—", run || "—"];
+      })
+    : [[esc(part), "—", "No test result yet", "—", "—", "—"]]);
+  return UI.more("Platform test results", UI.table(["Component", "Version", "Result", "Tested", "Installed together", "Evidence"].map(label => ({label})), rows));
+}
 async function validatedVersionsPaint() {
   const host = $("#validatedVersionsCard");
   if (!host) return;
@@ -244,10 +257,11 @@ async function validatedVersionsPaint() {
       <span><b>${label}${value === "validated" ? ` ${UI.chip("recommended", "ok", { size: "slim" })}` : ""}</b><span class="dim small">${help}</span></span></label>`).join("")}</div>`;
   const from = r.source === "downloaded" ? "downloaded" : "built into this release";
   host.innerHTML = `${UI.moduleHeader("Which versions to install",
-      split ? "" : "For k3s, RKE2, Longhorn, KubeVirt and CDI, and for host kernels.",
+      split ? "" : "For cluster software, networking add-ons and host kernels.",
       r.stale ? UI.chip("list out of date", "warn") : "")}
-    ${split ? `<div class="cluster-kicker">K3S, RKE2, LONGHORN, KUBEVIRT AND CDI</div>${choose("platform")}
+    ${split ? `<div class="cluster-kicker">PLATFORM COMPONENTS</div>${choose("platform")}
       <div class="cluster-kicker" style="margin-top:12px">HOST KERNELS</div>${choose("host")}` : choose("platform")}
+    ${platformTestResults(r.platform_results)}
     <div class="dim xs" style="margin-top:10px">Tested list from ${esc(r.generated.slice(0, 10))}, ${esc(from)}. Host kernels are tested on Ubuntu 26.04; on other systems, kernel updates work as before.
       ${r.error ? `The last download failed: ${esc(r.error)}` : ""}
       <button class="linkish" data-need="admin" onclick="validatedVersionsSplit(${split ? "false" : "true"})">${split ? "Use one choice for both" : "Choose separately for host kernels"}</button></div>`;

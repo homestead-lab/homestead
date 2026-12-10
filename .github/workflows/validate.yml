@@ -8,6 +8,10 @@ name: Validate versions
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: "Platform candidate, e.g. kubevirt=v1.8.0, cdi=v1.64.0 or multus=v4.3.102"
+        required: false
+        default: ""
       kernel:
         description: "A candidate kernel, as linux-image-<abi>=<version> (empty: the image's own)"
         required: false
@@ -28,6 +32,8 @@ on:
     paths:
       - tests/integration/validation_vm.py
       - tests/integration/validation_checks.py
+      - tests/integration/validation_platform.py
+      - server/homestead_validation_parts.py
       - .github/workflows/validate.yml
 
 permissions:
@@ -35,7 +41,7 @@ permissions:
 
 concurrency:
   # Its own group: a long validation never holds up CI or a publish.
-  group: validate-${{ github.ref }}-${{ inputs.kernel || 'image' }}-${{ inputs.sysctl || 'plain' }}-${{ inputs.homestead || 'stable' }}
+  group: validate-${{ github.ref }}-${{ inputs.platform || 'default' }}-${{ inputs.kernel || 'image' }}-${{ inputs.sysctl || 'plain' }}-${{ inputs.homestead || 'stable' }}
   cancel-in-progress: true
 
 jobs:
@@ -61,12 +67,13 @@ jobs:
           ls -l /dev/kvm
       - name: Install and smoke checks
         env:
+          PLATFORM: ${{ inputs.platform }}
           KERNEL: ${{ inputs.kernel }}
           RELEASE: ${{ inputs.release || 'resolute' }}
           SYSCTL: ${{ matrix.sysctl }}
           HOMESTEAD: ${{ inputs.homestead }}
           CONTROL: ${{ github.event_name == 'pull_request' && matrix.sysctl == '' && '--allow-known-crash-in-proof' || '' }}
-        run: python3 -u tests/integration/validation_vm.py --work "$RUNNER_TEMP/validation" --release "$RELEASE" ${KERNEL:+--kernel "$KERNEL"} ${SYSCTL:+--sysctl "$SYSCTL"} ${HOMESTEAD:+--homestead "$HOMESTEAD"} $CONTROL
+        run: python3 -u tests/integration/validation_vm.py --work "$RUNNER_TEMP/validation" --release "$RELEASE" ${PLATFORM:+--platform "$PLATFORM"} ${KERNEL:+--kernel "$KERNEL"} ${SYSCTL:+--sysctl "$SYSCTL"} ${HOMESTEAD:+--homestead "$HOMESTEAD"} $CONTROL
       - name: Keep the results and the console
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

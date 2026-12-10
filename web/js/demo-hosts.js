@@ -518,6 +518,7 @@
     // shows a newer k3s cluster whose next step KubeVirt does not test.
     "/api/updates/validated": () => ({ generated: "2026-11-18T00:00:00Z", source: "built-in", stale: false, age_days: 0, signed: false,
       fetched: null, error: "", first_tier: ["ubuntu-26.04-amd64", "ubuntu-26.04-arm64"],
+      platform_results: {"k3s": [], "RKE2": [], "Longhorn": [], "KubeVirt": [], "CDI": [], "Multus": [], "kube-vip": [], "macvtap": []},
       settings: { platform: "validated", host: "validated", ...(window.__demoValidated || {}) } }),
     "/api/updates/validated/settings": (url, init) => ({ settings: (window.__demoValidated = JSON.parse(init.body)) }),
     "/api/node/kernel/boot-validated": (url, init) => ({ ok: true, node: JSON.parse(init.body).node, kernel: "7.0.0-38-generic",

@@ -1,7 +1,7 @@
 name: Validate new versions
 
-# Daily: the newest Ubuntu 26.04 kernels and k3s, RKE2, Longhorn, KubeVirt and
-# CDI releases that data/validated-versions.json does not name yet, each run
+# Daily: the newest Ubuntu kernels, host packages and supported platform releases
+# (including Multus, kube-vip and macvtap) that data/validated-versions.json does not name yet, each run
 # through the harness (tests/integration/validation_vm.py), and a pull request
 # link to review the branch recording each as validated or bad (#1348, 5.5).
 # A maintainer opens and merges the PR; "Publish the validated-versions list" then signs and

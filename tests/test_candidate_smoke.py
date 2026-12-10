@@ -1,4 +1,6 @@
 """The post-restart probe must be unable to recreate data it is verifying."""
+import base64
+import gzip
 import json
 import sys
 import unittest
@@ -8,9 +10,30 @@ from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).parent / "integration"))
 import validation_checks as checks
 import validation_vm
+import validation_platform as platform
 
 
 class CandidateSmokeTests(unittest.TestCase):
+    def test_platform_input_pins_a_specific_stable_version(self):
+        self.assertEqual("HS_MULTUS_VERSION=4.3.214", platform.pin("multus=4.3.214"))
+        for value in ("unknown=v1.2.3", "cdi=latest", "kubevirt=v1.2.3;false",
+                      "k3s=v1.2.3+rke2r1", "multus=4.3.214 extra"):
+            with self.assertRaises(ValueError, msg=value):
+                platform.pin(value)
+
+    def test_observed_multus_version_comes_from_the_deployed_chart(self):
+        release = {"name": "multus", "info": {"status": "deployed"},
+                   "chart": {"metadata": {"name": "rke2-multus", "version": "4.3.214", "appVersion": "4.3.2"}}}
+        guest = Mock()
+        def secret():
+            packed = base64.b64encode(base64.b64encode(gzip.compress(json.dumps(release).encode()))).decode()
+            guest.kubectl.return_value = json.dumps({"items": [{"data": {"release": packed}}]})
+        secret()
+        self.assertEqual("4.3.214", platform.observed(guest, "multus"))
+        release["info"]["status"] = "failed"
+        secret()
+        self.assertEqual("", platform.observed(guest, "multus"))
+
     def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
         crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},
                  {"check": "console", "passed": False, "blocked_by": "vm"}]

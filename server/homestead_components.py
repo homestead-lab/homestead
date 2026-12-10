@@ -46,6 +46,7 @@ import homestead_routes
 import homestead_operator_manifests as OPERATOR_MANIFESTS
 import homestead_names as NAMES
 import homestead_validated as VALIDATED
+from homestead_validation_parts import CHART_INDEX, chart_index
 
 kget = ksend = None
 ktext = None            # path -> plain text: a pod's log
@@ -73,8 +74,6 @@ HELM_NS = "kube-system"
 CHARTS = {"longhorn": "longhorn", "kubevirt": "homestead-kubevirt", "cdi": "homestead-cdi",
           "kube-vip": "kube-vip", "multus": "multus", "macvtap": "homestead-macvtap"}
 # Charts whose releases are read from their repository's index: (index, chart).
-CHART_INDEX = {"kube-vip": ("https://kube-vip.github.io/helm-charts/index.yaml", "kube-vip"),
-               "multus": ("https://rke2-charts.rancher.io/index.yaml", "rke2-multus")}
 NOTES.update({"kube-vip": "https://github.com/kube-vip/helm-charts/releases/tag/kube-vip-{}",
               # rke2-charts keeps its sources on main-source; its main branch has no packages.
               "multus": "https://github.com/rancher/rke2-charts/tree/main-source/packages/rke2-multus"})
@@ -145,25 +144,6 @@ def next_step(current, available):
         return max(same, key=parse)
     following = [v for v in newer if parse(v)[:2] == (here[0], here[1] + 1)]
     return max(following, key=parse) if following else None
-
-
-def chart_index(text, chart):
-    """[(chart version, app version)] for one chart in a Helm repository's
-    index.yaml, as the index lists them. Read without a YAML library: an
-    index maps each chart's name, two spaces in, to a list of entries."""
-    start = text.find(f"\n  {chart}:\n")
-    if start < 0:
-        return []
-    block = text[start + len(chart) + 5:]
-    end = re.search(r"\n  [^\s-]", block)
-    block = block[:end.start()] if end else block
-    out = []
-    for entry in re.split(r"\n  - ", "\n" + block)[1:]:
-        version = re.search(r"(?m)^\s*version:\s*[\"']?([^\"'\s]+)", entry)
-        app = re.search(r"(?m)^\s*appVersion:\s*[\"']?([^\"'\s]+)", entry)
-        if version:
-            out.append((version.group(1), app.group(1) if app else ""))
-    return out
 
 
 def releases(kind, force=False):

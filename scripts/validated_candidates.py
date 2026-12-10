@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """New versions to validate, and their results recorded (issue #1348, 5.5).
 
-    python3 scripts/validated_candidates.py find [--limit 9]
+    python3 scripts/validated_candidates.py find [--limit 12]
         Reads data/validated-versions.json and what is published upstream:
         Ubuntu 26.04's kernel images, AppArmor and linux-firmware (the Packages index for
         resolute, -updates and -security) and the stable GitHub releases of
-        k3s, RKE2, Longhorn, KubeVirt and CDI. Prints, as JSON, the newest
+        k3s, RKE2, Longhorn, KubeVirt, CDI and macvtap, and the Multus and kube-vip charts. Prints, as JSON, the newest
         versions the list does not name yet, newest first, at most --limit:
         the matrix the daily workflow runs the harness on.
 
@@ -29,8 +29,10 @@ DATA = ROOT / "data" / "validated-versions.json"
 HOST_KEY = "ubuntu-26.04-amd64"
 ARCHIVE = "https://archive.ubuntu.com/ubuntu/dists/{suite}/main/binary-amd64/Packages.gz"
 SUITES = ("resolute", "resolute-updates", "resolute-security")
-REPOS = {"k3s": "k3s-io/k3s", "rke2": "rancher/rke2", "longhorn": "longhorn/longhorn",
-         "kubevirt": "kubevirt/kubevirt", "cdi": "kubevirt/containerized-data-importer"}
+sys.path.insert(0, str(ROOT / "server"))
+import homestead_validation_parts as PARTS
+
+REPOS = PARTS.RELEASE_REPOS
 STABLE = re.compile(r"v\d+\.\d+\.\d+(\+(k3s|rke2r)\d+)?")
 KERNEL = re.compile(r"linux-image-(\d+\.\d+\.\d+-\d+)-generic")
 HOST_PACKAGES = ("apparmor", "linux-firmware")
@@ -63,13 +65,17 @@ def host_packages(fetch=_get):
 
 
 def releases(part, fetch=_get, token=""):
+    if part in PARTS.CHART_INDEX:
+        url, chart = PARTS.CHART_INDEX[part]
+        return [version for version, _ in PARTS.chart_index(fetch(url).decode(), chart)
+                if re.fullmatch(r"v?\d+\.\d+\.\d+", version)]
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     rows = json.loads(fetch(f"https://api.github.com/repos/{REPOS[part]}/releases?per_page=30", headers))
     return [row["tag_name"] for row in rows if not row.get("prerelease") and not row.get("draft")
             and STABLE.fullmatch(row.get("tag_name", ""))]
 
 
-def find(limit=9, fetch=_get, token="", document=None):
+def find(limit=12, fetch=_get, token="", document=None):
     document = document or json.loads(DATA.read_text(encoding="utf-8"))
     named = {(e.get("package"), e["version"]) for e in (document.get("host") or {}).get(HOST_KEY, [])}
     out = []
@@ -84,8 +90,8 @@ def find(limit=9, fetch=_get, token="", document=None):
         if version and (package, version) not in named:
             out.append({"kind": "host", "key": HOST_KEY, "package": package, "version": version,
                         "host_package": f"{package}={version}", "title": f"{package} {version}"})
-    for part in REPOS:
-        listed = {e["version"] for e in (document.get("platform") or {}).get(part, [])}
+    for part in PARTS.NAMES:
+        listed = {e["version"] for e in (document.get(PARTS.section(part)) or {}).get(part, [])}
         newest = sorted(releases(part, fetch, token), key=_numbers, reverse=True)[:1]
         out += [{"kind": "platform", "part": part, "version": v, "title": f"{part} {v}"} for v in newest if v not in listed]
     return out[:limit]
@@ -108,9 +114,25 @@ def record(paths, now=None, expected=None, data=None):
         if failed and all(c.get("inconclusive") for c in failed):
             changed.append(f"{candidate.get('title', candidate['version'])}: no verdict (validation infrastructure unavailable); retry")
             continue
+        if candidate["kind"] == "platform":
+            part, version = candidate["part"], candidate["version"]
+            observed = {c["check"] for c in checks if c["passed"] and c.get("part") == part
+                        and c.get("observed_version") == version}
+            if not {"platform-version", "platform-version-pressure"} <= observed:
+                if not failed:
+                    raise ValueError("platform result does not verify the installed candidate version")
+                changed.append(f"{part} {version}: no verdict (candidate installation unconfirmed); retry")
+                continue
         if not failed and expected is not None:
             required = {"install", "homestead", "volumes", "vm", "console", "node-probe", "cdi-import",
                         "backup-restore", "unclean-restart", "disk-pressure-restart"}
+            for name in ("unclean-restart", "disk-pressure-restart"):
+                volumes = next((c.get("volumes", {}) for c in checks if c["check"] == name), {})
+                if not all(volumes.get(mode, {}).get("verified") is True for mode in ("rwo", "rwx")):
+                    raise ValueError("both original markers must be verified after each restart")
+            if candidate.get("part") in PARTS.ADDONS:
+                if not any(c.get("check") == "platform-network" and c.get("part") == candidate["part"] for c in checks):
+                    raise ValueError("network candidate has no functional network test")
             if not required.issubset(c.get("check") for c in checks):
                 raise ValueError("candidate has no passing verdict for every required check")
         entry = {"version": candidate["version"], "status": "bad" if failed else "validated",
@@ -119,12 +141,18 @@ def record(paths, now=None, expected=None, data=None):
         if failed:
             entry["affects"] = sorted({feature for check in failed for feature in check.get("affects", [])})
             entry["reason"] = "; ".join(f"{c['check']} failed" for c in failed)
+        if candidate["kind"] == "platform":
+            stack = next((c.get("installed_with", {}) for c in checks if c["check"] == "platform-inventory"), {})
+            if not failed and (not isinstance(stack, dict) or stack.get(part) != version):
+                raise ValueError("platform result lacks its observed installed versions")
+            if stack:
+                entry["installed_with"] = {p: v for p, v in stack.items() if p in PARTS.NAMES and isinstance(v, str)}
         if candidate["kind"] == "host":
             entry["package"] = candidate["package"]
             rows = document.setdefault("host", {}).setdefault(candidate["key"], [])
             same = lambda e: e.get("package") == entry["package"] and e["version"] == entry["version"]
         else:
-            rows = document.setdefault("platform", {}).setdefault(candidate["part"], [])
+            rows = document.setdefault(PARTS.section(candidate["part"]), {}).setdefault(candidate["part"], [])
             same = lambda e: e["version"] == entry["version"]
         rows[:] = [e for e in rows if not same(e)] + [entry]
         recorded = True
@@ -142,7 +170,7 @@ def main(argv):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     found = sub.add_parser("find")
-    found.add_argument("--limit", type=int, default=9)
+    found.add_argument("--limit", type=int, default=12)
     found.add_argument("--token", default="")
     recorded = sub.add_parser("record")
     recorded.add_argument("--data", type=pathlib.Path)

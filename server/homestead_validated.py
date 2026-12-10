@@ -29,6 +29,8 @@ The signature covers the document without its "signature" field, as compact
 JSON with sorted keys (canonical()). scripts/validated_versions.py signs.
 """
 import base64
+import homestead_validation_parts as PARTS
+
 import calendar
 import json
 import os
@@ -52,8 +54,8 @@ STALE_DAYS = 30
 MAX_BYTES = 1 << 20
 DEADLINE = 60
 STATUSES = ("validated", "bad", "untested")
-PLATFORM_PARTS = ("k3s", "rke2", "longhorn", "kubevirt", "cdi")
-PART_NAMES = {"k3s": "k3s", "rke2": "RKE2", "longhorn": "Longhorn", "kubevirt": "KubeVirt", "cdi": "CDI"}
+PLATFORM_PARTS = tuple(PARTS.NAMES)
+PART_NAMES = PARTS.NAMES
 HOST_KEY = re.compile(r"[a-z]+-[0-9][0-9.]*-(amd64|arm64)")
 DATA_DIR = None     # None: homestead_shared's
 fetch = None        # a test's fake for FETCH.get_text
@@ -82,17 +84,18 @@ def check(document):
     if not isinstance(document, dict):
         raise ValueError("The list is not a JSON object.")
     _when(document.get("generated"))
-    for section in ("host", "platform", "images"):
+    for section in ("host", "platform", "platform_addons", "images"):
         if not isinstance(document.get(section, {}), dict):
             raise ValueError(f"The list's {section} section is not an object.")
     for key, entries in (document.get("host") or {}).items():
         if not HOST_KEY.fullmatch(key):
             raise ValueError(f"{key} is not a distribution, release and architecture, like ubuntu-26.04-amd64.")
         _entries(entries, key, ("package", "version"))
-    for part, entries in (document.get("platform") or {}).items():
-        if part not in PLATFORM_PARTS:
-            raise ValueError(f"{part} is not a platform part Homestead validates.")
-        _entries(entries, part, ("version",))
+    for section in ("platform", "platform_addons"):
+        for part, entries in (document.get(section) or {}).items():
+            if part not in PLATFORM_PARTS or PARTS.section(part) != section:
+                raise ValueError(f"{part} is not a platform part Homestead validates in {section}.")
+            _entries(entries, part, ("version",))
     for image, entries in (document.get("images") or {}).items():
         _entries(entries, image, ("version",))
     return document
@@ -203,7 +206,9 @@ def summary(now=None):
     age = now - _when(document["generated"])
     return {"generated": document["generated"], "source": source, "stale": age > STALE_DAYS * 86400,
             "age_days": int(age // 86400), "signed": bool(PUBLIC_KEY), "fetched": state.get("fetched"),
-            "error": state.get("error", ""), "first_tier": BUNDLED.FIRST_TIER}
+            "error": state.get("error", ""), "first_tier": BUNDLED.FIRST_TIER,
+            "platform_results": {label: (document.get(PARTS.section(part)) or {}).get(part, [])
+                                 for part, label in PART_NAMES.items()}}
 
 
 RELEASE = re.compile(r"\d+\.\d+\.\d+(?:-dev\.\d+)?")
@@ -260,7 +265,7 @@ def status(kind, key, version, package=None, facts=None):
     one that breaks only what this host does not use (unused, with its
     facts), is validated, with "was" saying it is bad elsewhere."""
     document, _ = current()
-    entries = (document.get(kind) or {}).get(key) or []
+    entries = (document.get(PARTS.section(key) if kind == "platform" else kind) or {}).get(key) or []
     for entry in entries:
         if entry.get("version") == version and (package is None or entry.get("package") == package):
             if fixed(entry, facts):
@@ -320,7 +325,7 @@ def covered(part):
     """Whether the list has validated any version of this part yet. Until it
     has, "validated only" cannot apply to it and Homestead says so."""
     document, _ = current()
-    return any(e.get("status") == "validated" for e in (document.get("platform") or {}).get(part) or [])
+    return any(e.get("status") == "validated" for e in (document.get(PARTS.section(part)) or {}).get(part) or [])
 
 
 def platform_offer(part, installed, available, next_step, parse):
