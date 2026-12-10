@@ -159,6 +159,9 @@ against its signed test catalogue. An offered upgrade has a passing in-place tes
 from the matching combination to the new one. **Passed upgrade test** opens that run.
 If a host's details are unreadable or no matching upgrade has passed yet, the update waits.
 
+The **Helm** page links to this review for platform chart versions. The chart
+editor still accepts supported scheduling, resource and component settings.
+
 An administrator can choose **Custom versions** to offer releases without that
 upgrade evidence. Known-bad versions remain held and the normal component
 upgrade checks still apply. Clusters from earlier releases start on **Tested

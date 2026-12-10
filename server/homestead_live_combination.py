@@ -1,10 +1,12 @@
 """Observed cluster identity for a signed platform upgrade, separate from discovery's best-effort display."""
 import urllib.parse
 import re
+import os
 
 import homestead_helm as HELM
 import homestead_host_os as HOST_OS
 import homestead_kube as KUBE
+import homestead_macvtap as MACVTAP
 import homestead_validation_parts as PARTS
 import homestead_version as VERSION
 
@@ -65,6 +67,16 @@ def _ready_ds(ds):
             and not ds["metadata"].get("deletionTimestamp"))
 
 
+def _image_override(values, defaults, image_setting=False):
+    if isinstance(values, dict):
+        defaults = defaults if isinstance(defaults, dict) else {}
+        return any(_image_override(value, defaults.get(key),
+                    image_setting or (key not in {"imagePullPolicy", "imagePullSecrets"}
+                                      and re.search(r"image|registry|repository|tag$|digest$", key, re.I)))
+                   for key, value in values.items())
+    return bool(image_setting and values not in (None, "") and values != defaults)
+
+
 def _helm(read, part, agents, chart):
     registered = PARTS.REGISTRY[part]
     name = registered.helm_release
@@ -73,6 +85,13 @@ def _helm(read, part, agents, chart):
             raise ValueError(f"Cannot verify the installed {registered.label} chart version.")
         return None
     spec = chart["spec"]
+    if part == "longhorn":
+        repository, chart_name = "https://charts.longhorn.io", "longhorn"
+    else:
+        index, chart_name = PARTS.CHART_INDEX[part]
+        repository = index.rsplit("/", 1)[0]
+    if spec.get("repo", "").rstrip("/") != repository or spec.get("chartContent"):
+        raise ValueError(f"Cannot verify the upstream repository for the installed {registered.label} chart.")
     namespace = spec.get("targetNamespace") or "kube-system"
     selector = urllib.parse.quote(f"owner=helm,name={name}", safe="")
     releases = KUBE.items(f"/api/v1/namespaces/{namespace}/secrets?labelSelector={selector}", read=read)
@@ -80,9 +99,14 @@ def _helm(read, part, agents, chart):
     if latest is not None:
         release = HELM.decode(latest)
         metadata = release["chart"]["metadata"]
+        if _image_override(release.get("config") or {}, release["chart"].get("values") or {}):
+            raise ValueError(f"The deployed {registered.label} chart overrides a software image or registry.")
         if (release["name"] == name and release["namespace"] == namespace and release["info"]["status"] == "deployed"
-                and spec.get("chart") == metadata["name"] == PARTS.CHART_INDEX[part][1]
-                and agents and all(_ready_ds(ds) for ds in agents)):
+                and spec.get("chart") == metadata["name"] == chart_name
+                and agents and all(_ready_ds(ds) and
+                    (ds["metadata"].get("annotations") or {}).get("meta.helm.sh/release-name") == name and
+                    (ds["metadata"].get("annotations") or {}).get("meta.helm.sh/release-namespace") == namespace
+                    for ds in agents)):
             version = metadata["version"]
             if not spec.get("version") or spec["version"].removeprefix("v") == version.removeprefix("v"):
                 return version
@@ -90,6 +114,8 @@ def _helm(read, part, agents, chart):
 
 
 def current(read, network_parts, host_facts):
+    if os.environ.get("HOMESTEAD_VERSION", VERSION.VERSION) != VERSION.VERSION:
+        raise ValueError("This Homestead build reports a different release than its source.")
     nodes = KUBE.items("/api/v1/nodes", read=read)
     components = {}
     host = None
@@ -99,10 +125,10 @@ def current(read, network_parts, host_facts):
         info = status["nodeInfo"]
         if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
             raise ValueError(f"{name} must be Ready to verify its running versions.")
-        os = host_facts(name, info)
+        observed_host = host_facts(name, info)
         if not host:
-            host = os
-        elif os != host:
+            host = observed_host
+        elif observed_host != host:
             raise ValueError("Hosts run different operating systems, kernels, architectures or kernel settings.")
     distribution_version = _one((node["status"]["nodeInfo"].get("kubeletVersion") for node in nodes), "Kubernetes distribution version")
     distribution = _one((p for p in PARTS.DISTRIBUTIONS if PARTS.REGISTRY[p].accepts(distribution_version)), "supported Kubernetes distribution")
@@ -134,7 +160,8 @@ def current(read, network_parts, host_facts):
                     raise ValueError("Waiting for the macvtap agents to start.")
                 continue
             image = _one((c["image"] for c in ds["spec"]["template"]["spec"]["containers"] if c["name"] == "macvtap-cni"), "macvtap image")
-            version = image.removeprefix("quay.io/kubevirt/macvtap-cni:") if _ready_ds(ds) else ""
+            prefix = MACVTAP.IMAGE + ":"
+            version = image[len(prefix):] if image.startswith(prefix) and _ready_ds(ds) else ""
         elif observer in ("cdi", "kubevirt"):
             group, path, field = (("cdi.kubevirt.io", "v1beta1/cdis", "observedVersion") if part == "cdi"
                                   else ("kubevirt.io", "v1/kubevirts", "observedKubeVirtVersion"))
@@ -150,6 +177,15 @@ def current(read, network_parts, host_facts):
                     raise ValueError("Waiting for the installed Longhorn managers to report their version.")
                 continue
             version = read("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/settings/current-longhorn-version")["value"]
+            managers = ds_by_path.get("/apis/apps/v1/namespaces/longhorn-system/daemonsets/longhorn-manager")
+            if not managers or not _ready_ds(managers):
+                raise ValueError("Waiting for the Longhorn manager rollout to finish.")
+            image = _one((c["image"] for c in managers["spec"]["template"]["spec"]["containers"]
+                          if c["name"] == "longhorn-manager"), "Longhorn manager image")
+            if image not in {f"longhornio/longhorn-manager:{version}", f"docker.io/longhornio/longhorn-manager:{version}"}:
+                raise ValueError("The running Longhorn managers do not match their reported release.")
+            if chart is not None and _helm(read, part, [managers], chart).removeprefix("v") != version.removeprefix("v"):
+                raise ValueError("Waiting for the Longhorn managers to reach their deployed chart version.")
         else:
             raise ValueError(f"Cannot verify the installed version of {registration.label}.")
         if version is None:

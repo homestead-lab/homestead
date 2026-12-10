@@ -1217,6 +1217,34 @@ class HelmTests(unittest.TestCase):
         HELM.uninstall("monitoring", "grafana")
         self.assertEqual("DELETE", self.sent[-1][0])
 
+    def test_managed_platform_chart_requires_review_for_version_or_image_but_allows_resources(self):
+        chart = {"metadata":{"name":"multus","namespace":"kube-system"},
+                 "spec":{"chart":"rke2-multus","targetNamespace":"kube-system","version":"v4.3.118"}}
+        self.charts.append(chart)
+        cfg = {"namespace":"kube-system","name":"multus"}
+        with self.assertRaisesRegex(ValueError, "Settings → Updates"):
+            HELM.upgrade({**cfg, "version":"v4.3.119", "reviewed_platform":True})
+        with self.assertRaisesRegex(ValueError, "platform settings"):
+            HELM.upgrade({**cfg, "values":"image:\n  tag: next"})
+        self.assertEqual([], self.sent)
+        HELM.upgrade({**cfg, "values":"resources:\n  requests:\n    cpu: 25m"})
+        self.assertEqual("PUT", self.sent[-1][0])
+        HELM.upgrade({**cfg, "version":"v4.3.119"}, reviewed_platform=True)
+        self.assertEqual("v4.3.119", self.sent[-1][2]["spec"]["version"])
+        with self.assertRaisesRegex(ValueError, "Settings → Updates"):
+            HELM.restore_previous(chart)
+        self.assertEqual(2, len(self.sent))
+
+    def test_managed_platform_link_applies_to_its_release_only(self):
+        self.assertEqual("longhorn", HELM.platform_part({"metadata":{"name":"longhorn","namespace":"kube-system"},
+                                                        "spec":{"targetNamespace":"longhorn-system"}}))
+        self.assertIsNone(HELM.platform_part({"metadata":{"name":"longhorn","namespace":"apps"}}))
+        self.assertIsNone(HELM.platform_part({"metadata":{"name":"longhorn","namespace":"kube-system"},
+                                              "spec":{"targetNamespace":"my-lab"}}))
+        with self.assertRaisesRegex(ValueError, "Add-ons"):
+            HELM.install({"namespace":"kube-system","name":"multus","repo":"https://example.test","chart":"rke2-multus"})
+        self.assertEqual([], self.sent)
+
     def test_search_reads_artifact_hub(self):
         HELM.bind(HELM.kget, HELM.ksend, lambda url, raw=False: {"packages": [
             {"name": "grafana", "version": "8.0.0", "app_version": "11", "description": "d", "package_id": "p1",

@@ -227,9 +227,7 @@ function componentReason(c) {
   return parts.join(" · ");
 }
 
-/* Settings > Updates: one choice, validated versions only or the newest, for
-   the platform parts and the host kernels together; split on request
-   (homestead_validated keeps the two apart). */
+/* Only Homestead's own test runs may appear as evidence links. */
 function platformRunLink(evidence, label = "Test run") {
   return /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+\/?$/.test(evidence)
     ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(evidence)}">${esc(label)}</a>` : "";
@@ -354,10 +352,12 @@ function componentsCard(r, settings = false) {
   // Counted: what can be upgraded here. Parts that are behind but move with
   // Harvester, or were installed outside Homestead, say who upgrades them.
   const behind = rows.filter(c => c.next).length;
-  const elsewhere = rows.filter(c => c.behind && !c.next);
+  const waiting = rows.filter(c => c.behind && !c.next && (c.versions_note || c.held?.length));
+  const elsewhere = rows.filter(c => c.behind && !c.next && !waiting.includes(c));
   const by = elsewhere.every(c => c.how === "harvester") ? "upgraded with Harvester"
     : elsewhere.every(c => c.how === "manual") ? "upgraded outside Homestead" : "upgraded elsewhere";
   const pill = behind ? clusterPill("attention", `${behind} update${behind === 1 ? "" : "s"}`)
+    : waiting.length ? clusterPill("unknown", `${waiting.length} update${waiting.length === 1 ? "" : "s"} held`)
     : elsewhere.length ? clusterPill("unknown", `${elsewhere.length} newer, ${by}`) : clusterPill("healthy", "up to date");
   const body = `
     ${UI.moduleHeader(`Platform versions`, `The software the apps run on, and whether newer versions are available. ${r.harvester

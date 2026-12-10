@@ -1364,8 +1364,7 @@ def _forced_report():
 
 def _upgrade_route(request):
     with VALIDATED.POLICY_LOCK:
-        if any(job.get("kind") == "platform-upgrade" and job.get("status") not in OPS.TERMINAL for job in OPS.stored()):
-            raise ValueError("Wait for the current platform upgrade to finish before starting another.")
+        VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
         b = request.body
         try:
             return upgrade(str(b.get("component") or ""), str(b.get("to") or ""), b, reserve=_reserve_upgrade)

@@ -191,13 +191,21 @@ shows the same as rows, one VM a line.
 **＋ k3s cluster** makes a small k3s cluster from VMs here - for trying k3s,
 an app, or Homestead itself on a cluster of its own. Choose how many servers
 (one, or three to survive one failing) and workers, their size, the image
-(Ubuntu 24.04 by default), the VM network and one address each. **Review**
+(Ubuntu 26.04.1 minimal by default), the VM network and one address each. **Review**
 says what goes where and names anything already at an address; **Create
 cluster** makes the VMs with a join token made for them, and the job tray
 follows the cluster coming up - VMs running, k3s answering, then its own
 Homestead at `http://<first address>:8088`. It can run k3s with Longhorn and
 Homestead (what a new install gets), k3s and Homestead on local-path storage,
 or k3s alone. The nodes' login is `ubuntu` with the password you chose.
+
+For a new Homestead cluster, **Tested combinations** is the default. The review
+shows the exact component versions, expected guest kernel and signed installation
+test for that topology. If no combination fits, the wizard stops before creating
+VMs. Every VM also verifies its actual host settings after boot, before installing
+the cluster software or joining. **Custom versions** permits an untested setup.
+Enter one exact k3s version for a custom cluster with multiple VMs. Choosing
+**k3s alone** uses the distribution's installer.
 
 **Include KubeVirt** installs KubeVirt and CDI on the new cluster too, so its
 Homestead can run VMs of its own. The nodes then get this host's CPU as it

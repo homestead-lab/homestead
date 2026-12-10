@@ -10,6 +10,7 @@ import test_vm_resources as resource_fixtures
 import server
 import homestead_vm_create as VM_CREATE
 import homestead_capacity_review as review
+from test_combinations import entry
 
 
 class VMClusterAdmissionTests(unittest.TestCase):
@@ -18,6 +19,7 @@ class VMClusterAdmissionTests(unittest.TestCase):
     def setUp(self):
         fixtures.VMCapacityTests.setUp(self)
         self.body = {"name": "cluster", "namespace": "lab", "servers": 1, "agents": 1,
+                     "version_policy": "custom", "k3s_version": "v1.34.1+k3s1",
                      "network": "default/lan", "addresses": ["192.0.2.20", "192.0.2.21"],
                      "password": "private-test-password", "memory": "4Gi", "disk_gb": 20}
         self.platform = {"harvester": False, "cdi": True}
@@ -94,6 +96,44 @@ class VMClusterAdmissionTests(unittest.TestCase):
     def test_unreviewed_batch_is_zero_write_and_zero_job(self):
         result = self.call("/api/vm/k3s-cluster", self.body)
         self.assertEqual(400, result[0], result)
+        self.assertEqual([], self.sent)
+        self.assertEqual([], server.OPS.stored())
+
+    def test_default_policy_refuses_missing_signed_profile_before_allocating_vms(self):
+        cfg = {k: v for k, v in self.body.items() if k not in ("version_policy", "k3s_version")}
+        with mock.patch.object(server.K3SC.VALIDATED, "combination_catalog", return_value={}):
+            result = self.call("/api/vm/k3s-cluster/plan", cfg)
+        self.assertEqual(400, result[0])
+        self.assertIn("No signed tested combination", str(result[1]))
+        self.assertEqual([], self.sent)
+        self.assertEqual([], server.OPS.stored())
+
+    def test_each_guest_uses_reviewed_proof_and_catalogue_change_invalidates_approval(self):
+        cfg = {k: v for k, v in self.body.items() if k not in ("version_policy", "k3s_version")}
+        parts = {"k3s":"v1.34.1+k3s1","multus":"v4.3.118","kube-vip":"0.11.1","longhorn":"v1.13.1"}
+        source = entry(parts, topology="multi-node")
+        newer = entry({**parts, "longhorn":"v1.13.2"}, parents=[source], topology="multi-node")
+        document = {"combinations":[source]}
+        with mock.patch.object(server.K3SC, "VERSION", source["homestead"]), mock.patch.object(
+                server.K3SC.VALIDATED, "combination_catalog", return_value=document):
+            response = self.call("/api/vm/k3s-cluster/plan", cfg)
+            self.assertEqual(200, response[0], response)
+            plan = response[1]
+            self.assertEqual(source["id"], plan["combination"]["id"])
+            batch = server.K3SC.prepare(plan["config"], token="private-test-token", guest_checks=True)
+            server_vm, agent = [vm["cloud_init"].split("runcmd:")[1] for vm in batch["configs"]]
+            for script in (server_vm, agent):
+                self.assertIn(f"HS_COMBINATION_ID={source['id']}", script)
+                self.assertIn("HS_TOPOLOGY=multi-node", script)
+                self.assertIn("HS_VERSION_POLICY=tested", script)
+                self.assertIn("HS_K8S_VERSION=v1.34.1+k3s1", script)
+                self.assertNotIn("private-test-token", script)
+            self.assertIn("HS_HIDE_SETUP_CODE=yes", server_vm)
+            self.assertLess(agent.index("--check-combination"), agent.index("homestead-join.sh"))
+            document["combinations"].append(newer)
+            body = {**plan["config"], "capacity_token":plan["capacity_token"], "confirm_capacity":True}
+            result = self.call("/api/vm/k3s-cluster", body)
+            self.assertEqual(409, result[0], result)
         self.assertEqual([], self.sent)
         self.assertEqual([], server.OPS.stored())
 
