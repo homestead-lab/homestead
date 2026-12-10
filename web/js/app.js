@@ -107,6 +107,19 @@ async function applyDeepLink(v, params) {
     renderBreadcrumb(v, params.node);
     $("#title").textContent = params.node;
     pageTitle(params.node);
+    if (params.section === "hostos" && ["package-updates", "restart", "update-policy"].includes(params.panel)) {
+      // Consume the review link once. Closing it or reloading keeps the host's OS page.
+      const url = new URL(window.location.href);
+      url.searchParams.delete("panel");
+      window.history.replaceState({ view: v }, "", url.pathname + url.search);
+      if (!can("admin")) {
+        toast("An administrator can manage host updates and restarts.", "info");
+        return;
+      }
+      if (params.panel === "package-updates") return osUpdatesReview([params.node]);
+      if (params.panel === "restart") return nodePowerReview(params.node, "reboot");
+      return osUpdates();
+    }
     // A drive named too opens in the node's Storage section.
     if (params.disk) window.smartDisk?.(params.node, params.disk);
     return;
@@ -266,7 +279,7 @@ function go(v, options = {}) {
   // STATE.busy: views read STATE.busy as "a quiet refresh is running".
   const page = window.NAV_TOKEN;
   STATE.loadingFor = page; STATE.loadingSince = Date.now();
-  Promise.resolve(fn()).then(() => applyDeepLink(v, locationParams || options.params || {}))
+  Promise.resolve(fn()).then(() => { if (page === window.NAV_TOKEN) return applyDeepLink(v, locationParams || options.params || {}); })
     .then(() => { if (anchor && STATE.view === v) window.focusInPage?.(anchor, mark); })
     .catch(e => { resetPaint(); V().innerHTML = UI.error(e, { retry: `go(${jsArg(v)})` }); })
     .finally(() => {
