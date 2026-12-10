@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import homestead_app_links as LINKS
 import homestead_kube as K
+import homestead_priority as PRIORITY
 import homestead_routes as ROUTER
 import homestead_start_order as START
 import homestead_workloads as WORKLOADS
@@ -418,6 +419,9 @@ class ValuesStayOnTheServerTests(SystemNamespaces):
                                       cm("lab", "locked", {"X": PLANT}), cm("lab", "broken", {"Y": PLANT})))
         kube.fail("/api/v1/namespaces/lab/configmaps/locked", 403)
         kube.fail("/api/v1/namespaces/lab/configmaps/broken", OSError(f"read failed near {PLANT}"))
+        # The rows read the tiers' PriorityClasses from this fake (none) and keep them for
+        # LADDER_TTL seconds: put the cache back when the test ends, so the next file reads its own.
+        self.enterContext(mock.patch.dict(PRIORITY._LADDER, at=0.0, value=None))
         return kube
 
     def test_no_planted_value_reaches_the_reading_or_a_log(self):

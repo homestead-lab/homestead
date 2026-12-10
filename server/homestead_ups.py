@@ -342,11 +342,17 @@ def _record(cm):
         raise Unreadable(f"The UPS settings could not be read. {said}") from None
 
 
-def load():
+def load(into=None):
     """The connection settings as stored, defaults filled in and checked as
     a save checks them. A missing ConfigMap is no UPS. Unreadable for a
-    record that is not settings; a failed read raises as it failed."""
-    return _record(KUBE.get_optional(_store()))
+    record that is not settings; a failed read raises as it failed.
+    into: step()'s own dict, given the whole ConfigMap read ({"cm", "ok"}),
+    so the shutdown rule's part of the round (homestead_ups_rule.rule_round)
+    reads its records from this round's read at no extra cost."""
+    cm = KUBE.get_optional(_store())
+    if into is not None:
+        into.update(cm=cm, ok=True)
+    return _record(cm)
 
 
 def save(body):
@@ -364,6 +370,11 @@ def save(body):
         refused = isinstance(error, (ValueError, AddressRefused))
         raise (SettingsError if refused else NotDone)(_said(error, SAVE_FAILED)) from None
     if not cfg["host"]:
+        try:
+            import homestead_ups_rule as RULE
+            RULE.turn_off_for_removal()
+        except Exception as error:      # with no UPS the rule cannot act; Settings still shows it on
+            print(f"ups: the shutdown rule was not turned off ({type(error).__name__})", flush=True)
         _withdraw_alerts()
     _wake.set()
     return {"ok": True, "config": public()}
@@ -410,7 +421,8 @@ def _withdraw_alerts():
     leader's last status, read before this, is then not taken as news
     (each fact carries its round's time as "collected")."""
     import homestead_alerts as ALERTS
-    for key in ("ups:on-battery", "ups:not-reachable"):
+    import homestead_ups_rule as RULE
+    for key in ("ups:on-battery", "ups:not-reachable") + RULE.ALERT_KEYS:
         ALERTS.withdraw(key, "The UPS was removed", "Homestead no longer reads a UPS, so its UPS alerts end.")
 
 
@@ -486,9 +498,12 @@ NO_POWER_STATE = "The UPS reports no power state."
 # leader), starting (no reading yet), mains, battery, no-status (readings with
 # neither OL nor OB) or unreachable (no answer). A failed read keeps the last
 # state until FAILS_UNREACHABLE in a row; the alerts hold meanwhile.
+# The shutdown rule's view (homestead_ups_rule.decide): idle until its round says more.
+RULE_IDLE = {"phase": "idle", "reason": "", "hold": "", "left": None, "seconds": 0.0, "countdown": False,
+             "blocker_count": 0, "on": False}
 _FRESH = {"state": "starting", "charge": None, "runtime": None, "load": None, "model": "", "driver": "", "flags": [],
           "read_at": 0, "battery_since": 0, "fails": 0, "error": "", "round_at": 0,
-          "battery_gap": False, "battery_for": None, "battery_partial": False}
+          "battery_gap": False, "battery_for": None, "battery_partial": False, "rule": RULE_IDLE}
 STATUS = dict(_FRESH)
 _lock = threading.Lock()
 _last = {"cfg": None}
@@ -504,9 +519,15 @@ def reset(state="starting"):
     settings and the tests."""
     with _lock:
         STATUS.clear()
-        STATUS.update(_FRESH, flags=[], state=state)
+        STATUS.update(_FRESH, flags=[], state=state, rule=dict(RULE_IDLE))
     _last["cfg"] = None
     _spell["began"] = None
+    _term[0] += 1       # the shutdown rule forgets its readings in a row with it
+
+
+_term = [0]
+ROUND_HOOKS = []        # called after each leader round, quick and without arguments
+_rule_fails = [0]       # the shutdown rule's rounds failed in a row; a round that works ends it
 
 
 def _set(**values):
@@ -532,7 +553,9 @@ def _share(now=None):
     with _lock:
         status = dict(STATUS)
     stale = _stale(status, time.time() if now is None else now)
-    LEADER_STATE.put("ups", {**status, "stale": stale}, every=SHARE_EVERY, key=f"{status['state']}:{stale}", now=now)
+    rule = status.get("rule") or {}     # a countdown that starts, holds or ends is shared at once
+    LEADER_STATE.put("ups", {**status, "stale": stale}, every=SHARE_EVERY,
+                     key=f"{status['state']}:{stale}:{rule.get('phase')}:{rule.get('hold')}", now=now)
 
 
 def _failed(error, state):
@@ -553,23 +576,49 @@ def _failed(error, state):
             _spell["began"] = None
 
 
+def _rule_round(now, mono, fresh, still_leading, store):
+    """The shutdown rule's part of the round (homestead_ups_rule). A fault
+    there never stops the UPS loop, and starts nothing: it is said to
+    Homestead's health in fixed words with the error's type (returned for
+    the round's beat), and counted for the rule's own warning."""
+    import homestead_ups_rule as RULE
+    try:
+        RULE.rule_round(now, mono, fresh=fresh, still_leading=still_leading, store=store)
+    except Exception as error:
+        _rule_fails[0] += 1
+        with _lock:
+            before = STATUS["rule"]
+            STATUS["rule"] = {**before, "phase": "held", "hold": "error", "reason": RULE.HOLD_WORDS["error"],
+                              "fails": _rule_fails[0], "on": RULE.rule_on(store, before),
+                              "read_at": STATUS.get("read_at")}
+        print(f"ups rule: this round failed ({_kind(error)})", flush=True)
+        return f"{RULE.HOLD_WORDS['error']} ({_kind(error)})."
+    _rule_fails[0] = 0
+    return None
+
+
 def step(now=None, *, leading=None, read=None, beat=None, clock=time.monotonic):
     """One round: on the leader, one read of the UPS; elsewhere, nothing.
     round_at is when the round began (the "collected" time of its facts);
     read_at is when its read finished. Returns a copy of STATUS."""
     now = time.time() if now is None else now
+    # The shutdown rule asks again right before a start: leadership can move meanwhile.
+    still_leading = _is_leader if leading is None else (lambda: bool(leading))
     leading = _is_leader() if leading is None else leading
     read, beat = read or read_ups, beat or _beat
     if not leading:
         reset("standby")
         return dict(STATUS)
+    store = {"cm": None, "ok": False}      # this round's read of the ConfigMap, for the rule
+    fresh, mono = False, None       # a power state read this round, and when (monotonic)
     try:
         try:
-            cfg = load()
+            cfg = load(into=store)
         except Unreadable as error:     # stored, but not settings a read could use
             said = _said(error, UNREADABLE)
             reset("unread")
             _set(error=said)
+            _rule_round(now, clock(), False, still_leading, store)
             _set(round_at=now)
             _share(now)
             beat("ups", EVERY, said, leader_only=True)
@@ -578,6 +627,7 @@ def step(now=None, *, leading=None, read=None, beat=None, clock=time.monotonic):
             said = _said(error, SETTINGS_UNREAD)
             if _last["cfg"] is None:    # nothing read yet: nothing to watch with
                 _failed(said, "unread")
+                _rule_round(now, clock(), False, still_leading, store)
                 _set(round_at=now)
                 _share(now)
                 beat("ups", EVERY, said, leader_only=True)
@@ -595,14 +645,15 @@ def step(now=None, *, leading=None, read=None, beat=None, clock=time.monotonic):
             if cfg != _last["cfg"]:     # new settings: nothing read from them yet
                 reset()
                 _last["cfg"] = cfg
-            began = clock()
+            began = mono = clock()
             try:
                 got = read(cfg)
-                ended = clock()
+                ended = mono = clock()
                 finished = now + max(0.0, ended - began)
             except Exception as error:      # silence, a cut answer, ERR, a refused address
                 _failed(_said(error, READ_FAILED), "unreachable")
             else:
+                fresh = got["power"] is not None
                 if got["power"] is None:
                     _set(flags=got["flags"])        # what it said instead ("WAIT", say)
                     _failed(NO_POWER_STATE, "no-status")
@@ -620,9 +671,15 @@ def step(now=None, *, leading=None, read=None, beat=None, clock=time.monotonic):
                             STATUS["battery_for"] = int(max(0.0, ended - _spell["began"]))
                         STATUS.update(state=got["power"], fails=0, error="", read_at=int(finished), battery_since=since,
                                       **{k: got[k] for k in ("charge", "runtime", "load", "model", "driver", "flags")})
+        rule_error = _rule_round(now, clock() if mono is None else mono, fresh, still_leading, store)
         _set(round_at=now)
         _share(now)
-        beat("ups", EVERY, settings_error, leader_only=True)
+        beat("ups", EVERY, settings_error or rule_error, leader_only=True)
+        for hook in list(ROUND_HOOKS):      # work left from a request (a practice run's end)
+            try:
+                hook()
+            except Exception as error:
+                print(f"ups: a round's follow-up failed ({_kind(error)})", flush=True)
     except Exception as error:      # a bug here must not stop the loop
         beat("ups", EVERY, f"A UPS round failed ({_kind(error)}).", leader_only=True)
         print(f"ups: a round failed ({_kind(error)})", flush=True)
@@ -731,15 +788,25 @@ def alert_facts(now=None):
     now = time.time() if now is None else now
     with _lock:
         status = dict(STATUS)
-    facts = _facts(status, now)
+    rule = status.get("rule") or {}
+    if status.get("state") == "battery" and rule.get("on") and rule.get("read_at") != status.get("read_at") \
+            and 0 <= now - (status.get("read_at") or 0) < EVERY:
+        # A round between its read and the shutdown rule's part: the alert's
+        # countdown is not known yet. Held as it is, for one round at most.
+        return [{"unknown_prefix": "ups:"}]
+    import homestead_ups_rule as RULE
+    facts = _facts(status, now) + RULE.facts(status, now)
     # When it was read: a removal after this wins over it (homestead_alerts.observe).
     return [{**f, "collected": status["round_at"]} if "key" in f else f for f in facts]
 
 
 def _battery_fact(status, now, late=""):
+    import homestead_ups_rule as RULE
     return {"key": "ups:on-battery", "category": "outage", "severity": "critical", "urgent": True,
             "title": "The UPS is on battery", "resolved": "The UPS is back on mains power",
-            "body": (_battery_body(status, now) + late)[:240], "href": "/system/cluster#clusterUps",
+            # The reading's age before the rule's sentence: a cut at the cap never drops it.
+            "body": (_battery_body(status, now) + late + RULE.battery_sentence(status))[:240],
+            "href": "/system/cluster#clusterUps",
             "signals": {"low_battery": 1 if "LB" in status["flags"] else 0}}
 
 
