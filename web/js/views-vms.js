@@ -817,7 +817,7 @@ window.k3sCluster = async () => {
       <div class="f"><label>Install ${tip("What each VM installs. k3s, Longhorn and Homestead matches a new installation. The local-path option leaves out Longhorn and keeps each volume on one VM. k3s alone installs nothing else.")}</label><select id="k_setup" onchange="k3sSetupChanged()">${Object.entries(K3S_SETUPS).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select></div></div>
     <div class="f" id="k_policy_field"><label for="k_policy">Component versions</label>
       <select id="k_policy" onchange="k3sSetupChanged()"><option value="tested">Tested combinations</option><option value="custom">Custom versions</option></select>
-      <div class="dim xs">Homestead checks whether this software passed an installation test on the kind of cluster you selected (one host or several).</div></div>
+      <div class="dim xs">Homestead checks whether this software passed an installation test on the selected cluster type (one host or several).</div></div>
     <div class="f" id="k_version_field" hidden><label for="k_version">k3s version</label><input id="k_version" placeholder="v1.34.1+k3s1">
       <div class="dim xs">For custom Homestead installations with multiple VMs, enter the k3s release to install on every VM.</div></div>
     <label class="switch" style="margin:0 0 14px"><input type="checkbox" id="k_kubevirt" onchange="k3sCountChanged()">
