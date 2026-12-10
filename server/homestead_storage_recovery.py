@@ -88,7 +88,17 @@ def _snapshot(item, read, actor, helper_admission, restart_admission, runtime_ch
     if any(row["relationship"] == "unavailable" for row in rows):
         common.append("Some kept resources could not be read. Restore access before continuing.")
     blockers += common
-    held = item.get("status") == "failed" and bool(ref.get("storage_hold"))
+    stop_review = None
+    if ref.get("awaiting_cutover"):
+        try:
+            stop_review = WORKFLOW.recovery_cutover_review(ref)
+            blockers.extend(stop_review["blockers"])
+        except Exception as error:
+            blockers.append(str(error) if isinstance(error, (JOURNAL.Held, ValueError)) else
+                            "The current writers or recovery disks could not be checked. Refresh before switching.")
+        warnings.append("Continuing pauses the listed workloads, syncs live changes, verifies file checksums and switches the claim. The original data is retained.")
+    held = (item.get("status") == "failed" and bool(ref.get("storage_hold"))) or (
+        item.get("status") == "running" and bool(ref.get("awaiting_cutover")))
     can_continue = held and phase not in ("done", "rolled-back") and not blockers
     verified = bool(ref.get("copy_verified")) and phase in ("copy", "cutover", "restart")
     can_pause = item.get("status") in ("queued", "running") and phase not in ("done", "rolled-back")
@@ -109,18 +119,19 @@ def _snapshot(item, read, actor, helper_admission, restart_admission, runtime_ch
     if can_rollback:
         warnings.append("Rolling back restarts what this move stopped on the original volume. The copy is then kept as an old "
                         "copy under Volumes, with the Retain reclaim policy, to be removed later. Nothing is deleted.")
-    allowed = {"continue": can_continue, "retry": can_continue and not verified, "finish": can_continue and verified,
+    allowed = {"continue": can_continue, "retry": can_continue and not verified and not ref.get("awaiting_cutover"), "finish": can_continue and verified,
                "rollback": can_rollback, "pause": can_pause}
     plan = {"id": item["id"], "claim": ref["claim"], "namespace": ref["namespace"],
             "from_class": ref.get("from_class"), "to_class": ref["target"],
-            "phase": phase, "status": item.get("status"), "message": ref.get("storage_hold") or inspection.get("message", ""),
+            "phase": phase, "awaiting_cutover": bool(ref.get("awaiting_cutover")), "status": item.get("status"), "message": ref.get("storage_hold") or inspection.get("message", ""),
             **{"can_" + action: value for action, value in allowed.items()},
             "blockers": sorted(set(blockers)), "warnings": warnings, "resources": rows, "requires_confirmation": True,
             "next_write": inspection["next_write"],
             "rollback": {key: rollback[key] for key in ("next_write", "blockers", "message")},
-            "workloads": [{"kind": c["kind"], "name": c["name"]} for c in ref["consumers"]]}
+            "workloads": [{"kind": c["kind"], "name": c["name"]} for c in (stop_review["consumers"] if stop_review else ref["consumers"])]}
     context = {"action": "storage-recovery", "actor": actor, "job": inspection["job_digest"],
                "resources": rows, "next_write": inspection["next_write"], "decisions": inspection["decisions"],
+               "stop_review": WORKFLOW.RC._binding(stop_review) if stop_review else None,
                "blockers": plan["blockers"], "rollback": rollback, "allowed": allowed}
     return plan, context, {"continue": inspection["decisions"], "rollback": rollback["decisions"]}
 
@@ -158,8 +169,13 @@ def act(body, ops, read, actor, helper_admission, restart_admission, *, runtime_
             ops._finish(item, "failed", item.get("progress", 0), ref["storage_hold"])
         else:
             _set_aside(item)
+            if ref.get("awaiting_cutover") and action != "rollback":
+                reviewed = context["stop_review"]
+                ref.update(review_fences=reviewed["_fences"], consumers=reviewed["consumers"])
+                ref.pop("awaiting_cutover")
             chosen = decisions["continue"]
             if action == "rollback":
+                ref.pop("awaiting_cutover", None)
                 ref.update(rollback_from=ref["handoff_phase"], handoff_phase="rollback")
                 chosen = decisions["rollback"]
             grants = ref.setdefault("storage_approvals", {})

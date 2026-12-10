@@ -55,6 +55,8 @@ def _matches(item, namespace="", claim="", pv="", handle="", job=""):
         if pinned.get("csi_driver") == "driver.longhorn.io" and pinned.get("csi_handle"):
             handles.add(pinned["csi_handle"])
     jobs = {n for n in (ref.get("job"), ref.get("job_name")) if n}
+    if ref.get("recovery_disks") and ref.get("job_name"):
+        jobs.add(ref["job_name"] + "-seed")
     return ((namespace == ref.get("namespace") and (claim in claims or job in jobs)) or pv in pvs or handle in handles)
 
 

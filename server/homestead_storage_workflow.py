@@ -13,14 +13,14 @@ import homestead_storage_journal as JOURNAL
 import homestead_storage_guard as GUARD
 
 PROTOCOL = 1
-PHASES = ("stop", "copy", "cutover", "restart", "done", "rollback", "rolled-back")
+PHASES = ("seed", "stop", "copy", "cutover", "restart", "done", "rollback", "rolled-back")
 
 
 def _initial_review(body, actor, ops):
     cfg, result, context = RC._review(body, actor, ops)
     # Initial approvals are specific to this engine. A legacy review must not
     # authorize the new hold/recovery semantics merely because its inputs match.
-    context = {**context, "storage_protocol": PROTOCOL}
+    context = {**context, "storage_protocol": 2 if cfg.get("recovery") else PROTOCOL}
     return cfg, result, context
 
 
@@ -50,10 +50,20 @@ def start_reviewed(body, actor, ops, *, runtime_check=None):
 
 def check(item):
     ref = item.get("ref", {})
-    if item.get("kind") != "reclass" or ref.get("storage_protocol") != PROTOCOL:
+    if item.get("kind") != "reclass" or ref.get("storage_protocol") != (2 if "recovery_disks" in ref else PROTOCOL):
         raise JOURNAL.Held("This older storage job needs its own recovery steps, so it cannot use the new handover")
-    if ref.get("handoff_phase") not in PHASES:
+    if ref.get("handoff_phase") not in PHASES or (ref["handoff_phase"] == "seed" and ref["storage_protocol"] != 2):
         raise JOURNAL.Held("The storage move step is invalid. Check the job history.")
+
+
+def recovery_cutover_review(ref):
+    plan = RC.plan(ref["namespace"], ref["claim"], ref["target"], capture=True, recovery=True, seeded=True)
+    if (plan["_source_binding"] != ref["online_seed"]["claims"].get(ref["claim"]) or
+            plan["source_disks"] != ref["recovery_disks"] or plan["space"]["replicas"] != ref["recovery_copies"] or
+            not RC.RECOVER.check_destination(RC.kget, ref, complete=True)):
+        plan["blockers"].append("The source binding or replacement replica placement changed since the online copy")
+        plan["ok"] = False
+    return plan
 
 
 def _decision(role, objects, result):
@@ -112,8 +122,24 @@ def _stage(item, checkpoint, helper_admission, restart_admission, *, inspecting=
         return result
     helper = lambda obj: admit("helper", [obj], helper_admission, obj)
     restart = lambda proposals: admit("restart", [p["object"] for p in proposals], restart_admission, proposals)
+    if phase == "seed":
+        result = HANDOFF.copy_stage(item, checkpoint, helper, journal_factory=journal_factory, online=True)
+        if ref.get("online_seed"):
+            ref["handoff_phase"] = "stop"
+            ref["awaiting_cutover"] = True
+            checkpoint(item)
+            return "running", 40, "Online copy ready. Review the write pause for final sync and cutover."
+        return result
     if phase == "stop":
-        if not ref.get("storage_writes"):
+        if ref.get("awaiting_cutover"):
+            return "running", 40, "Online copy ready. Review the write pause for final sync and cutover."
+        if "online_seed" in ref and not any(w["step"].startswith("stop:") for w in ref.get("storage_writes", [])):
+            reviewed = recovery_cutover_review(ref)
+            if not reviewed["ok"] or reviewed["_fences"] != ref["review_fences"]:
+                ref["awaiting_cutover"] = True
+                checkpoint(item)
+                return "running", 40, "The volume or its writers changed. Review the write pause again."
+        elif not ref.get("storage_writes"):
             review = RC.plan(ref["namespace"], ref["claim"], ref["target"], capture=True)
             if not review["ok"] or review["_fences"] != ref.get("review_fences"):
                 raise JOURNAL.Held("The volume or what uses it changed before stopping. Review the move again.")
@@ -148,7 +174,7 @@ def resolve(item, checkpoint, helper_admission, restart_admission, *, runtime_ch
         with GUARD.dispatching(item):
             result = step(item, checkpoint, helper_admission, restart_admission, runtime_check=runtime_check)
         phase = item["ref"]["handoff_phase"]
-        ui_phase = {"stop": "stop", "copy": "stop" if result[1] <= 8 else "verify" if item.get("copy", {}).get("verifying") else
+        ui_phase = {"seed": "seed", "stop": "review" if item["ref"].get("awaiting_cutover") else "stop", "copy": "stop" if result[1] <= 8 else "verify" if item.get("copy", {}).get("verifying") else
                     "create" if not HANDOFF._receipt(item, "copy-job") else "copy",
                     "cutover": "swap", "restart": "start", "done": "done",
                     "rollback": "start", "rolled-back": "done"}[phase]

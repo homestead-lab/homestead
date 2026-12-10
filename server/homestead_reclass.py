@@ -38,6 +38,7 @@ import homestead_routes
 import homestead_capacity_review as REVIEW
 import homestead_storage_journal as JOURNAL
 import homestead_storage_conflicts as CONFLICTS
+import homestead_volume_recovery as RECOVER
 
 kget = ksend = ktext = None
 storage_classes = lambda: []
@@ -59,7 +60,7 @@ _clock = time.time   # a seam for the tests
 GiB = 1024 ** 3
 STEPS = [("stop", "Stop what uses it"), ("create", "Make the new volume"), ("copy", "Copy the data"),
          ("verify", "Check the copy"), ("swap", "Swap the new volume in"), ("start", "Start everything again")]
-RSYNC = re.compile(r"([\d,]+)\s+(\d+)%\s+(\S+/s)")
+RSYNC = re.compile(r"([\d,]+)B?\s+(\d+)%\s+(\S+/s)")
 DD = re.compile(r"(\d+) bytes .*? copied, [\d.]+ s, ([\d.,]+ \S+/s)")
 
 
@@ -273,7 +274,7 @@ def live_move(source, target):
     return {"disk_tags": disk_tags, "node_tags": node_tags}
 
 
-def plan(ns, claim, target, *, capture=False):
+def plan(ns, claim, target, *, capture=False, recovery=False, seeded=False):
     """Everything that would stop the move or surprise someone, and the room it takes."""
     pvc = KUBE.get_optional(f"/api/v1/namespaces/{ns}/persistentvolumeclaims/{claim}", read=kget)
     if not pvc:
@@ -287,7 +288,7 @@ def plan(ns, claim, target, *, capture=False):
     row = classes.get(target)
     if not row:
         raise ValueError(f"storage class {target} does not exist")
-    if target == current:
+    if target == current and not recovery:
         raise ValueError(f"{claim} is already on {target}")
     if capture:
         target_obj = kget(f"/apis/storage.k8s.io/v1/storageclasses/{target}")
@@ -371,7 +372,7 @@ def plan(ns, claim, target, *, capture=False):
             cap = capacity()
             room = (cap.get("largest") or {}).get(str(min(replicas, 3)))
             space["room_gb"] = room
-            if room is not None and room < space["size_gb"]:
+            if not seeded and room is not None and room < space["size_gb"]:
                 blockers.append(f"{target} has room for a {room} GiB volume, and this one is {space['size_gb']} GiB. "
                                 f"That is with {replicas} cop{'y' if replicas == 1 else 'ies'}. Free some space or add a disk first.")
         except Exception:
@@ -382,8 +383,19 @@ def plan(ns, claim, target, *, capture=False):
         warnings.append("The destination storage capacity is unavailable, so the free space is unknown")
     elif not space["longhorn"]:
         warnings.append(f"{target} is not Longhorn, so Homestead cannot check it has room for {space['size_gb']} GiB")
+    recovery_plan = {}
+    if recovery:
+        if not capture or mode != "Filesystem" or "ReadWriteMany" not in modes:
+            blockers.append("Online file recovery requires a shared filesystem volume")
+        if not capture or target_obj.get("volumeBindingMode", "Immediate") != "Immediate":
+            blockers.append("Choose an immediate-binding class so replica placement can be checked before copying")
+        if not seeded and space["room_gb"] is None:
+            blockers.append("Destination capacity is unknown. Check the destination disks before starting recovery.")
+        disks, targets = RECOVER.review(kget, source_binding, row, blockers,
+                                     size=size, required_bytes=0 if seeded else min(size, actual or size))
+        recovery_plan = {"recovery": True, "source_disks": disks, "eligible_disks": targets}
     moving = space["used_gb"] if space["used_gb"] is not None else space["size_gb"]
-    return {**({"_fences": fences, "_source_binding": source_binding} if capture else {}), "ok": not blockers, "blockers": blockers, "warnings": warnings, "namespace": ns, "claim": claim,
+    return {**recovery_plan, **({"_fences": fences, "_source_binding": source_binding} if capture else {}), "ok": not blockers, "blockers": blockers, "warnings": warnings, "namespace": ns, "claim": claim,
             "from_class": current, "to_class": target, "volume_mode": mode, "access_modes": modes,
             "consumers": used, "space": space, "live": live_move(classes.get(current), row),
             # Roughly: a LAN-speed disk copy, and as long again to check it.
@@ -401,7 +413,8 @@ def stopped_attempt(ns, claim, ops):
 
 
 def start(ns, claim, target, ops, *, expected=None, handoff_review=None):
-    review = plan(ns, claim, target, capture=expected is not None)
+    recovery = bool((expected or {}).get("recovery"))
+    review = plan(ns, claim, target, capture=expected is not None, **({"recovery": True} if recovery else {}))
     if not review["ok"]:
         raise ValueError("; ".join(review["blockers"]))
     if expected is not None and _binding(review) != _binding(expected):
@@ -442,10 +455,16 @@ def start(ns, claim, target, ops, *, expected=None, handoff_review=None):
         ref.update(storage_protocol=1, storage_approval_protocol=1, handoff_phase="stop", phase="handoff",
                    retain_resources=True, review_digest=handoff_review["digest"],
                    review_expires=handoff_review["expires"])
-    return ops.start("reclass", f"Move {claim} to {target}",
+    if recovery:
+        if not handoff_review:
+            raise ValueError("File recovery requires a reviewed durable operation")
+        ref.update(storage_protocol=2, recovery_disks=review["source_disks"],
+                   recovery_copies=review["space"]["replicas"], recovery_targets=review["eligible_disks"], handoff_phase="seed")
+    title = f"Recover {claim}" if recovery else f"Move {claim} to {target}"
+    return ops.start("reclass", title,
                      {"kind": "PersistentVolumeClaim", "name": claim, "namespace": ns},
                      "/volumes?" + urllib.parse.urlencode({"find": claim}), ref,
-                     f"Stopping what uses {claim}")
+                     f"Making an online recovery copy of {claim}" if recovery else f"Stopping what uses {claim}")
 
 
 def _config(body):
@@ -455,12 +474,14 @@ def _config(body):
         pattern = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?" if key == "namespace" else r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?"
         if len(value) > maximum or not re.fullmatch(pattern, value):
             raise ValueError(f"Choose a valid {key}")
+    if body.get("recovery") is True:
+        config["recovery"] = True
     return config
 
 
 def _review(body, actor, ops):
     cfg = _config(body)
-    result = plan(cfg["namespace"], cfg["claim"], cfg["target"], capture=True)
+    result = plan(cfg["namespace"], cfg["claim"], cfg["target"], capture=True, **({"recovery": True} if cfg.get("recovery") else {}))
     with ops.transaction():
         conflicts = CONFLICTS.conflicts(ops.stored(), "reclass", {
             "namespace": cfg["namespace"], "claim": cfg["claim"],
@@ -503,10 +524,16 @@ def start_reviewed(body, actor, ops):
 # ---- the steps -------------------------------------------------------------------
 
 def _steps(item, phase, copy=None):
-    order = [s for s, _ in STEPS]
+    steps = STEPS
+    if "recovery_disks" in item.get("ref", {}):
+        steps = [("seed", "Copy readable files online"), ("review", "Review the write pause"), ("stop", "Pause writers"),
+                 ("copy", "Sync final changes"), ("verify", "Verify file checksums"), ("swap", "Switch the volume"), ("start", "Restart apps")]
+        if phase == "create":
+            phase = "copy"
+    order = [s for s, _ in steps]
     at = order.index(phase) if phase in order else len(order)
     item["steps"] = [{"id": s, "label": label, "state": "done" if i < at else "active" if i == at else "todo"}
-                     for i, (s, label) in enumerate(STEPS)]
+                     for i, (s, label) in enumerate(steps)]
     if copy is not None:
         item["copy"] = copy
 
@@ -649,7 +676,7 @@ def _started(ns, ref):
     return waiting
 
 
-def job_body(ns, ref):
+def job_body(ns, ref, *, online=False):
     """The copy, then the check. Both claims are mounted with nothing else
     using them: the originals were stopped first."""
     block = ref["mode"] == "Block"
@@ -674,11 +701,15 @@ def job_body(ns, ref):
             "diff=$(rsync -aHAXn --checksum --numeric-ids --delete --out-format='%n' /src/ /dst/ | head -20)",
             'if [ -n "$diff" ]; then echo "==> differs: $diff"; exit 3; fi',
             "sync; echo '==> verified'"])
+        if "recovery_disks" in ref:
+            script = RECOVER.file_script(online)
         mounts = {"volumeMounts": [{"name": "src", "mountPath": "/src", "readOnly": True},
                                    {"name": "dst", "mountPath": "/dst"}]}
     # Each attempt its own: an earlier attempt's finished job lingers for a
     # day, and sharing its name read that job's result as this one's.
     name = ref.get("job_name") or f"{ref['claim'][:40].rstrip('-')}-reclass-copy"
+    if online:
+        name += "-seed"
     return name, {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"name": name, "namespace": ns, "labels": NAMES.labels("reclass", ref["claim"])},
