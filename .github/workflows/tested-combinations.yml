@@ -51,6 +51,8 @@ jobs:
           if [[ "$trial" == null ]]; then
             echo 'No eligible successor. A new profile needs an explicit seed spec.' >> "$GITHUB_STEP_SUMMARY"
             echo 'phases=[]' >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo 'phases=["fresh","upgrade","upgrade-kube-vip"]' >> "$GITHUB_OUTPUT"
           elif jq -e '.source != null' <<< "$trial" >/dev/null; then
             echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
           else
@@ -102,7 +104,16 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           optional=()
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then optional+=(--checkout); fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            optional+=(--checkout)
+            if [[ "$PHASE" == upgrade-kube-vip ]]; then
+              # Exercise a second in-place transition on the identical starting stack.
+              fixture="$RUNNER_TEMP/kube-vip-upgrade.json"
+              jq '.update = {"kube-vip":"0.11.2"}' tests/integration/combination-proof.json > "$fixture"
+              TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture "$fixture")
+              PHASE=upgrade
+            fi
+          fi
           python3 -u tests/integration/validation_combination.py "$PHASE" "$RUNNER_TEMP/rehearsal" "${optional[@]}"
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
