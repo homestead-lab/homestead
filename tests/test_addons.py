@@ -225,12 +225,15 @@ class PreemptionTests(Kept):
 
 class ClusterCreatorTests(Kept):
     CFG = {"name": "lab", "servers": 1, "agents": 1, "network": "lan", "addresses": ["192.0.2.50", "192.0.2.51"],
+           "version_policy": "custom", "k3s_version": "v1.34.1+k3s1",
            "password": "long enough pass", "setup": "homestead"}
 
     def test_kubevirt_is_asked_of_the_first_server_only(self):
         built = K3S.plan(dict(self.CFG, kubevirt=True))
-        first = K3S.user_data(built["nodes"][0], built["first"], "tok", "pw", built["setup"], "", built["kubevirt"])
-        agent = K3S.user_data(built["nodes"][1], built["first"], "tok", "pw", built["setup"], "", built["kubevirt"])
+        first = K3S.user_data(built["nodes"][0], built["first"], "tok", "pw", built["setup"], built["k3s_version"],
+                              built["kubevirt"], version_policy="custom")
+        agent = K3S.user_data(built["nodes"][1], built["first"], "tok", "pw", built["setup"], built["k3s_version"],
+                              built["kubevirt"], version_policy="custom")
         self.assertIn("server --kubevirt", first)
         self.assertNotIn("--kubevirt", agent)
 

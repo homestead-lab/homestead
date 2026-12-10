@@ -3,21 +3,21 @@
 # or join another machine to one.
 #
 #   New cluster, on the first machine:
-#     curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - server
+#     curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo HS_VERSION_POLICY=custom sh -s - server
 #
 #   Another machine, as a worker (the token is in /var/lib/rancher/k3s/server/node-token on the first):
-#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - agent https://<first-machine>:6443 <token> --longhorn-data-path /mnt/longhorn-os
+#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - agent https://<first-machine>:6443 <token> --k3s-version "$EXISTING_RELEASE" --longhorn-data-path /mnt/longhorn-os
 #
 #   Another machine, as a second or third server (control plane and etcd):
-#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - join https://<first-machine>:6443 <token> --longhorn-data-path /mnt/longhorn-os
+#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - join https://<first-machine>:6443 <token> --k3s-version "$EXISTING_RELEASE" --longhorn-data-path /mnt/longhorn-os
 #
 #   A k3s (or RKE2) server that is already running, to add Longhorn and Homestead to it:
-#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - addons
+#     curl -sfL .../bootstrap-k3s.sh | sudo HS_VERSION_POLICY=custom sh -s - addons
 #
 #   RKE2 instead of k3s - full upstream Kubernetes, hardened, what Harvester
 #   runs on - add --rke2 to any of these. RKE2's servers are joined on 9345:
-#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - server --rke2
-#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - agent https://<first-machine>:9345 <token> --rke2 --longhorn-data-path /mnt/longhorn-os
+#     curl -sfL .../bootstrap-k3s.sh | sudo HS_VERSION_POLICY=custom sh -s - server --rke2
+#     curl -sfL .../bootstrap-k3s.sh | sudo sh -s - agent https://<first-machine>:9345 <token> --rke2 --rke2-version "$EXISTING_RELEASE" --longhorn-data-path /mnt/longhorn-os
 #   (the token is in /var/lib/rancher/rke2/server/node-token on the first).
 #
 # For a guided install that asks these questions and checks the machine
@@ -42,6 +42,7 @@
 #   --kube-vip-version 0.11.1    pin kube-vip's chart (default: the one
 #                                Homestead has tested)
 #   --multus-version v4.3.102    pin RKE2's Multus chart (default: likewise)
+#   --macvtap-version v0.13.2    pin the macvtap CNI installed with Multus and KubeVirt
 #   --vip 192.0.2.200  an unused LAN address for Homestead and apps: once
 #                        kube-vip is up, Homestead reserves it, makes it the
 #                        apps' default, and puts itself, its backup storage
@@ -101,6 +102,7 @@ KUBE_VIP=1
 MULTUS=1
 KUBE_VIP_VERSION=""
 MULTUS_VERSION=""
+MACVTAP_VERSION=""
 NODE_PROBE=""
 VIP=""
 LONGHORN_VOLUME=auto
@@ -114,6 +116,10 @@ RAW=https://raw.githubusercontent.com/homestead-lab/homestead
 say() { printf '\n==> %s\n' "$*"; }
 fail() { printf '\nerror: %s\n' "$*" >&2; exit 1; }
 
+case "$MODE" in
+  server|addons)
+    [ "${HS_VERSION_POLICY:-}" = custom ] || fail "Use scripts/install.sh for the signed tested version policy. Direct bootstrap is a custom install and requires HS_VERSION_POLICY=custom." ;;
+esac
 [ "$(id -u)" = 0 ] || fail "run as root (sudo)"
 command -v curl >/dev/null 2>&1 || fail "curl is needed"
 
@@ -482,6 +488,10 @@ case "$MODE" in
       [ "$used" = 0 ] && fail "Unknown option: $1"
       shift "$used"
     done
+    if [ "$DIST" = rke2 ]; then version="$RKE2_VERSION"; suffix=rke2r
+    else version="$K3S_VERSION"; suffix=k3s; fi
+    printf '%s\n' "$version" | grep -Eq "^v[0-9]+\.[0-9]+\.[0-9]+\+${suffix}[0-9]+$" ||
+      fail "Use install.sh to discover the existing server version, or pass its exact --$DIST-version when joining."
     host_limits
     host_packages
     # Ready minutes before Longhorn is running on it: until Homestead sees
@@ -518,6 +528,9 @@ while [ $# -gt 0 ]; do
     --no-multus) MULTUS=0; shift; continue ;;
     --kube-vip-version) KUBE_VIP_VERSION="$2"; shift 2; continue ;;
     --multus-version) MULTUS_VERSION="$2"; shift 2; continue ;;
+    --macvtap-version)
+      printf '%s\n' "$2" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Invalid macvtap version"
+      MACVTAP_VERSION="$2"; shift 2; continue ;;
     --no-node-probe) NODE_PROBE=0; shift; continue ;;
     --node-probe) NODE_PROBE=1; shift; continue ;;
     --vip)
@@ -529,6 +542,9 @@ while [ $# -gt 0 ]; do
   shift "$used"
 done
 
+if [ -n "$MACVTAP_VERSION" ] && { [ "$MULTUS" = 0 ] || { [ "$MODE" = server ] && [ "$KUBEVIRT" = 0 ]; }; }; then
+  fail "--macvtap-version requires Multus and KubeVirt."
+fi
 if [ "$DIST" = rke2 ]; then
   [ "$LONGHORN" = 1 ] || fail "RKE2 has no built-in storage, so --no-longhorn is not supported. Longhorn stores Homestead's data."
   AUTODEPLOY=/var/lib/rancher/rke2/server/manifests
@@ -691,6 +707,9 @@ data:
   node-probe: "$PROBE_WORD"
   vip: "$VIP"
 EOF
+if [ -n "$MACVTAP_VERSION" ]; then
+  printf '  macvtap: "yes"\n  macvtap-version: "%s"\n' "$MACVTAP_VERSION" >> "$MANIFESTS/homestead.yaml"
+fi
 [ "$KUBE_VIP" = 1 ] && echo "  kube-vip will be installed by Homestead after it starts."
 [ "$MULTUS" = 1 ] && echo "  Multus will be installed by Homestead after it starts."
 if [ "$PROBE_WORD" = yes ]; then echo "  The node probe will be installed by Homestead after it starts."

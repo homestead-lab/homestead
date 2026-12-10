@@ -74,7 +74,7 @@ changes nothing. An install can be unattended with its answers given ahead
 and `HS_VERSION`; `--help` lists them.
 Underneath, k3s and RKE2 installs come from
 [`scripts/bootstrap-k3s.sh`](../scripts/bootstrap-k3s.sh) (`--rke2` for RKE2),
-which can also be run directly. The
+whose direct server and add-ons modes require `HS_VERSION_POLICY=custom`. Direct joins require the exact running distribution release. The
 [k3s guide](https://github.com/homestead-lab/homestead/wiki/Installing-on-k3s) and the
 [RKE2 guide](https://github.com/homestead-lab/homestead/wiki/Installing-on-RKE2) walk
 through all of it.
