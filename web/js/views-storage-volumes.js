@@ -80,6 +80,8 @@ function volumeActionItems(x) {
     item("Move copies…", `volumeCopyMove(${vol})`, "move", { need: "operator", group: "Change",
       tip: "Move this volume's copies to disks with different tags, for example NVMe disks. The volume stays in use." }),
     x.engine === "v1" && x.volume_mode !== "Block" && x.access_modes?.includes("ReadWriteMany") && item("Recover volume…", `volumeReclass(${vol},true)`, "shield", { need: "admin", group: "Change", tip: "Copy readable files to independent disks, verify them and review the switch." }),
+    x.engine === "v1" && x.state === "detached" && x.replicas === 1 && x.pvc_name && item("Repair offline volume…", `volumeOfflineRepair(${jsq(x.name)},${jsq(title)})`, "shield", { need: "admin", group: "Change",
+      tip: "Check space for a second replica or inspect a reported disk read error." }),
     item("Change storage class…", `volumeReclass(${vol})`, "move", { need: "admin", group: "Change", tip: "Copy this volume to another storage class, keeping its name." }),
     item("Fix ownership…", `volumeChown(${ns},${pvc})`, "shield", { need: "admin", group: "Change", tip: "Give ownership of this volume's files to the user the app runs as." }),
     item("Delete volume…", `volumeDelete(${vol})`, "trash", { need: "admin", danger: true, group: "Remove", tip: "Review what uses this volume and what would be lost before deleting it." }),
@@ -297,7 +299,7 @@ function storagePaint(v, parts, missed) {
   ${oldCopies.length ? `<div class="sec" id="volOldCopies">Old copies ${tip("The original of a volume that was moved to another storage class, kept in case the new copy has a problem. Remove each one once its app works with the new copy.")}</div>
     <div class="card flat pad0"><div class="tblwrap"><table class="tbl stack dense"><thead><tr><th>Was</th><th>Class</th><th>Size</th><th></th></tr></thead><tbody>
     ${oldCopies.map(o => `<tr><td><b>${esc(o.was)}</b><div class="dim xs mono">${esc(o.pv)}</div></td><td>${esc(o.storage_class)}</td><td class="mono">${esc(o.size)}</td>
-      <td data-actions>${actionBar([{ label: "Remove old copy", run: `reclassRemoveOld(${jsq(o.pv)})`, need: "admin", danger: true }])}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+      <td data-actions>${actionBar([...(o.volume ? [{label:"Review offline repair",run:`volumeOfflineRepair(${jsq(o.volume)},${jsq(o.was)},${jsq(o.pv)})`,need:"admin"}] : []), { label: "Remove old copy", run: `reclassRemoveOld(${jsq(o.pv)})`, need: "admin", danger: true }])}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
   ${otherVolumesHtml(others)}`);
   volumeProgressWatch();
 }

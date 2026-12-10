@@ -558,6 +558,21 @@
         targets, moves, blockers, warnings: [], ok: !blockers.length, review_token: "demo-copies-" + tags.join(".") };
     },
     "/api/longhorn/copies/move": { operation: { id: "demo-copy-move", kind: "volume-copy-move", title: "Move lab/frigate-recordings to disks tagged nvme", status: "running", progress: 0, message: "Moving 1 copy, one at a time", cancellable: true } },
+    "/api/longhorn/repair-plan": (_url, init) => {
+      const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
+      if (!row || row.state !== "detached" || row.replicas !== 1) throw new Error("Choose a detached single-copy original.");
+      const plan = {action:b.action, volume:row.name, claim:row.namespace+"/"+row.pvc_name, host:"harvester-node1"};
+      if (b.action === "block") throw new Error("The demo has no host disk read error to inspect.");
+      return {...plan, actual:row.actual_gb * 2**30, floor:20, allowed:true, capacity_token:"demo-offline-"+row.name,
+        disks:[{host:"harvester-node3",disk:"data",usable:80*2**30,short:0,logical_short:0,fits:true}]};
+    },
+    "/api/longhorn/repair-apply": (_url, init) => {
+      const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
+      if (b.action !== "rebuild" || row?.state !== "detached" || row.replicas !== 1 || b.capacity_token !== "demo-offline-"+row.name ||
+          b.confirm !== row.namespace+"/"+row.pvc_name || b.acknowledge !== true) throw new Error("Review this original again.");
+      row.replicas = 2; row.copies_short = {whole:1,wanted:2};
+      return {ok:true,detail:"Requested a second replica for the demo original."};
+    },
     "/api/longhorn/retry-plan": (_url, init) => {
       const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
       if (!row) throw new Error("Volume not found");

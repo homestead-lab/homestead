@@ -135,10 +135,31 @@ class DefaultTests(RebuildCase):
         R.tick()
         self.assertIn(("PATCH", f"{LH}/volumes/v1", {"spec": {"offlineRebuilding": "ignored"}}), cluster.sent)
 
+    def test_bootstrap_preserves_a_reviewed_original(self):
+        cluster = Cluster(self, "true")
+        original = volume("v1")
+        original["spec"]["offlineRebuilding"] = "enabled"
+        original["metadata"].update(uid="uid-old", annotations={R.REPAIR.NATIVE_REPAIR:"uid-old"})
+        cluster.volumes(original)
+        self.bind(enabled=False)
+        R.tick()
+        self.assertFalse(any(path.endswith("/volumes/v1") for _, path, _ in cluster.sent))
+
     def test_once_marked_the_setting_is_left_alone(self):
         cluster = Cluster(self, "true", {R.OWN: "1"})
         self.bind(enabled=False)
         R.tick()
+        self.assertEqual([], cluster.sent)
+
+    def test_explicit_native_rebuild_has_only_one_attachment_owner(self):
+        cluster = Cluster(self, "false", {R.OWN: "1"})
+        original = volume("v1")
+        original["spec"]["offlineRebuilding"] = "enabled"
+        cluster.volumes(original)
+        cluster.replicas(replica("v1", "k1"))
+        self.bind()
+        R.tick()
+        R.rebuild_now("v1")
         self.assertEqual([], cluster.sent)
 
     def test_rebuild_now_holds_the_volume_where_longhorn_has_its_own_too(self):

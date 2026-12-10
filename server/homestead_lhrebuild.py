@@ -18,6 +18,7 @@ import homestead_kube as KUBE
 import homestead_rebuild_pause as PAUSE
 import homestead_routes
 import homestead_operations as OPS
+import homestead_offline_repair as REPAIR
 import homestead_storage_guard as GUARD
 
 LH = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
@@ -152,6 +153,10 @@ def _use_own(found):
     if ((item.get("metadata") or {}).get("annotations") or {}).get(OWN):
         return
     for each in _items(f"{LH}/volumes"):
+        meta = each["metadata"]
+        reviewed = (meta.get("annotations") or {}).get(REPAIR.NATIVE_REPAIR)
+        if reviewed and reviewed == meta.get("uid"):
+            continue
         if (each.get("spec") or {}).get("offlineRebuilding") == "enabled":
             ksend("PATCH", f"{LH}/volumes/{each['metadata']['name']}", {"spec": {"offlineRebuilding": "ignored"}},
                   ctype="application/merge-patch+json")
@@ -168,6 +173,8 @@ def rebuild_now(volume):
         raise ValueError("This volume is not a detached volume that is short of copies. Refresh.")
     if not row["whole"]:
         raise ValueError("This volume has no whole copy to rebuild from. Restore it from a backup instead.")
+    if row["offline"] == "enabled":
+        return {"ok": True, "detail": f"Longhorn is handling offline rebuilding for {row['claim']}."}
     _hold(volume, row["hosts"][0])
     return {"ok": True, "detail": f"Homestead is holding {row['claim']} attached, with nothing able to mount it, "
                                   "until its copies are rebuilt"}
@@ -224,7 +231,7 @@ def tick():
     for row in short(list(volumes.values()), _items(f"{LH}/replicas"), _hosts()):
         if time.time() - _gave_up.get(row["name"], 0) < 86400:
             continue
-        if row["whole"]:
+        if row["whole"] and row["offline"] != "enabled":
             try:
                 _hold(row["name"], row["hosts"][0])
             except (ValueError, urllib.error.HTTPError, KeyError):
@@ -283,6 +290,8 @@ def _rebuild(volume):
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
+    ("POST", "/api/longhorn/repair-plan"): ("admin", lambda request: REPAIR.handle(request.body, request.user, kget, ksend)),
+    ("POST", "/api/longhorn/repair-apply"): ("admin", lambda request: REPAIR.handle(request.body, request.user, kget, ksend, apply=True)),
     ("POST", "/api/longhorn/retry-plan"): ("admin", lambda request: PAUSE.preview(request.body, request.user, kget)),
     ("POST", "/api/longhorn/retry-control"): ("admin", _retry_control),
     ("GET", "/api/longhorn/offline-rebuilding"): ("viewer", lambda request: homestead_routes.cached("lhrebuild", 30, status)),
