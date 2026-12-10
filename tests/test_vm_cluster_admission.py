@@ -104,7 +104,7 @@ class VMClusterAdmissionTests(unittest.TestCase):
         with mock.patch.object(server.K3SC.VALIDATED, "combination_catalog", return_value={}):
             result = self.call("/api/vm/k3s-cluster/plan", cfg)
         self.assertEqual(400, result[0])
-        self.assertIn("No signed tested combination", str(result[1]))
+        self.assertIn("No tested combination matches", str(result[1]))
         self.assertEqual([], self.sent)
         self.assertEqual([], server.OPS.stored())
 

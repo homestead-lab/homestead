@@ -97,8 +97,9 @@ def _installation(cfg, setup, kubevirt, count, version):
         return {"version_policy": mode, "k3s_version": row["parts"]["k3s"], "combination": {
             "id": row["id"], "install_run": row["install_run"], "parts": row["parts"], "host": host,
             "topology": topology, "tested": row["tested"]}}
-    raise ValueError(f"No signed tested combination is available for this {topology} Homestead {VERSION} "
-                     "installation and its selected components. Choose another setup or explicitly select Custom versions.")
+    hosts = "one host" if count == 1 else "multiple hosts"
+    raise ValueError(f"No tested combination matches this setup. Homestead {VERSION} needs a signed test for "
+                     f"these components on {hosts}. Choose another setup or select Custom versions.")
 
 
 def _answers(ip, port, timeout=2.0):
