@@ -46,6 +46,7 @@ import homestead_routes
 import homestead_operator_manifests as OPERATOR_MANIFESTS
 import homestead_names as NAMES
 import homestead_validated as VALIDATED
+import homestead_validation_parts as PARTS
 from homestead_validation_parts import CHART_INDEX, chart_index
 
 kget = ksend = None
@@ -58,22 +59,12 @@ fetch_json = None      # url -> parsed JSON
 RELEASES_TTL = 12 * 3600
 _releases = {}
 GITHUB = "https://api.github.com/repos/{}/releases?per_page=60"
-REPOS = {"longhorn": "longhorn/longhorn", "kubevirt": "kubevirt/kubevirt",
-         "cdi": "kubevirt/containerized-data-importer", "harvester": "harvester/harvester",
-         "macvtap": "kubevirt/macvtap-cni"}
+REPOS = {**PARTS.RELEASE_REPOS, "harvester": "harvester/harvester"}
 CHANNELS = {"k3s": "https://update.k3s.io/v1-release/channels", "rke2": "https://update.rke2.io/v1-release/channels"}
-# Where a distribution's releases are when its channel server does not answer.
-CHANNEL_REPOS = {"k3s": "k3s-io/k3s", "rke2": "rancher/rke2"}
-NOTES = {"longhorn": "https://github.com/longhorn/longhorn/releases/tag/{}",
-         "kubevirt": "https://github.com/kubevirt/kubevirt/releases/tag/{}",
-         "cdi": "https://github.com/kubevirt/containerized-data-importer/releases/tag/{}",
-         "k3s": "https://github.com/k3s-io/k3s/releases/tag/{}",
-         "rke2": "https://github.com/rancher/rke2/releases/tag/{}",
-         "macvtap": "https://github.com/kubevirt/macvtap-cni/releases/tag/{}"}
+CHANNEL_REPOS = PARTS.DISTRIBUTIONS
+NOTES = {key: f"https://github.com/{repo}/releases/tag/{{}}" for key, repo in PARTS.RELEASE_REPOS.items()}
 HELM_NS = "kube-system"
-CHARTS = {"longhorn": "longhorn", "kubevirt": "homestead-kubevirt", "cdi": "homestead-cdi",
-          "kube-vip": "kube-vip", "multus": "multus", "macvtap": "homestead-macvtap"}
-# Charts whose releases are read from their repository's index: (index, chart).
+CHARTS = {key: spec.helm_release for key, spec in PARTS.REGISTRY.items() if spec.helm_release}
 NOTES.update({"kube-vip": "https://github.com/kube-vip/helm-charts/releases/tag/kube-vip-{}",
               # rke2-charts keeps its sources on main-source; its main branch has no packages.
               "multus": "https://github.com/rancher/rke2-charts/tree/main-source/packages/rke2-multus"})
@@ -320,10 +311,12 @@ def network_rows(p):
 
 # ------------------------------------------------------------------ the report
 def _row(component, name, installed, kind, how, note="", extra=None):
+    if PARTS.is_managed(how, (extra or {}).get("can_manage")):
+        name = PARTS.require_managed(component, kind).label
     available, error = releases(kind) if kind else ([], "")
-    target = next_step(installed, available) if how in ("helmchart", "suc", "manifests") else None
+    target = next_step(installed, available) if how in PARTS.MANAGED else None
     held, versions_note = [], ""
-    if target is not None and kind in VALIDATED.PLATFORM_PARTS:
+    if target is not None:
         # Validated versions only, as Settings > Updates says (homestead_validated).
         target, held, versions_note = VALIDATED.platform_offer(kind, installed, available, next_step, parse)
     newest = available[0] if available else ""
@@ -347,7 +340,7 @@ def report(force=False):
     if p.get("harvester"):
         rows.append({"id": "cluster", "name": "Harvester", "how": "harvester", "installed": "",
                      "note": "Harvester's own releases and upgrades are below."})
-    elif distribution in ("k3s", "rke2"):
+    elif distribution in PARTS.DISTRIBUTIONS:
         versions = node_versions()
         oldest = min((v for v in versions.values() if parse(v)), key=parse, default=p.get("version", ""))
         installed = oldest if str(oldest).startswith("v") else f"v{oldest}" if oldest else ""
@@ -390,6 +383,17 @@ def report(force=False):
     # Every host's Kubernetes minor (the API server's where hosts aren't read):
     # what each upgrade, and the pairs running now, are checked against.
     kube = {parse(v)[:2] for v in (list(versions.values()) or [p.get("version", "")]) if parse(v)}
+    catalog = None
+    for row in rows:
+        if PARTS.is_managed(row["how"], row.get("can_manage")):
+            key = distribution if row["id"] == "cluster" else row["id"]
+            PARTS.require_managed(row["id"], key)
+            row["validation_part"] = key
+            if row.get("installed"):
+                if catalog is None:
+                    catalog, _ = VALIDATED.current()
+                entry = VALIDATED.platform_entry(catalog, key, row["installed"])
+                row["installed_validation"] = {**entry, "workaround_available": VALIDATED.fixed(entry)}
     pairs = UPGRADE_CHECK.annotate(rows, kube)
     return {"distribution": distribution, "harvester": bool(p.get("harvester")), "components": rows, "pairs": pairs,
             "checked": max((entry["at"] for entry in _releases.values()), default=0)}
@@ -402,7 +406,7 @@ def _component(component):
         raise ValueError(f"this cluster has no {component} to upgrade")
     if found["how"] == "harvester":
         raise ValueError(f"{found['name']} comes with Harvester and is upgraded with it")
-    if found["how"] not in ("helmchart", "suc", "manifests"):
+    if found["how"] not in PARTS.MANAGED:
         raise ValueError(f"{found['name']} was installed outside Homestead. Upgrade it the way it was installed.")
     if not found["next"]:
         raise ValueError(f"{found['name']} {found['installed']} is the newest there is")

@@ -45,6 +45,17 @@ def fetch(url, headers=None):
 
 
 class FindTests(unittest.TestCase):
+    def test_a_future_registered_component_enters_the_daily_matrix_by_default(self):
+        parts = CANDIDATES.PARTS
+        future = parts.REGISTRY["cdi"]._replace(label="Future CSI", row="future-csi", release="example/future-csi")
+        with mock.patch.dict(parts.REGISTRY, {"future-csi": future}):
+            self.assertIs(future, parts.require_managed("future-csi", "future-csi"))
+            found = CANDIDATES.find(fetch=fetch, document={"platform": {}, "host": {}})
+            self.assertEqual(set(parts.REGISTRY), {c["part"] for c in found if c["kind"] == "platform"})
+            self.assertIn({"kind": "platform", "part": "future-csi", "version": "v1.9.3",
+                           "title": "future-csi v1.9.3"}, found)
+            self.assertEqual("platform_addons", parts.section("future-csi"))
+
     def test_the_newest_versions_the_list_does_not_name(self):
         document = json.loads((ROOT / "data" / "validated-versions.json").read_text())
         found = CANDIDATES.find(limit=20, fetch=fetch, document=document)
@@ -56,7 +67,7 @@ class FindTests(unittest.TestCase):
         self.assertEqual("v4.3.102", platform["multus"], "the offered chart version, not its appVersion")
         all_new = CANDIDATES.find(fetch=fetch, document={"host": {}, "platform": {}})
         self.assertEqual(set(CANDIDATES.PARTS.NAMES), {c["part"] for c in all_new if "part" in c})
-        self.assertEqual(12, len(all_new), "a retrying host candidate must never exclude Multus or another part")
+        self.assertEqual(len(CANDIDATES.PARTS.REGISTRY) + len(CANDIDATES.HOST_PACKAGES) + 2, len(all_new))
         self.assertEqual(3, len(CANDIDATES.find(limit=3, fetch=fetch, document=document)))
         self.assertEqual({c["host_package"] for c in found if "host_package" in c},
                          {"apparmor=5.0.1-1ubuntu1", "linux-firmware=20261101-1"})

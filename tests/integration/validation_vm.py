@@ -351,7 +351,7 @@ def run(args):
                         continue
                 marker = uuid.uuid4().hex
                 if prefix == "smoke":
-                    if args.platform and part in platform_checks.PARTS.ADDONS:
+                    if args.platform and "platform-network" in platform_checks.PARTS.REGISTRY[part].checks:
                         check(results, "platform-network", lambda: platform_checks.network_check(guest, part))
                         results[-1]["part"] = part
                     smoke(guest, marker, results, stores)
@@ -390,7 +390,7 @@ def main():
     parser.add_argument("--allow-known-crash-in-proof", action="store_true",
                         help="for the PR control only: accept the recorded QEMU signal failure if all other checks passed")
     parser.add_argument("--release", default="resolute", help="the Ubuntu cloud image release (26.04: resolute)")
-    parser.add_argument("--platform", default="", help="a platform candidate, as part=version (k3s, rke2, longhorn, kubevirt, cdi, multus, kube-vip, macvtap)")
+    parser.add_argument("--platform", default="", help="a platform candidate, as part=version (" + ", ".join(platform_checks.PARTS.REGISTRY) + ")")
     parser.add_argument("--candidate", default="{}", help="the candidate as the daily workflow found it, kept in the results")
     parser.add_argument("--sysctl", action="append", default=[], help="a kernel setting to apply first, as key=value")
     parser.add_argument("--homestead", default="", help="the Homestead release to install, as 2.8.335 (empty: the newest stable)")

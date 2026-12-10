@@ -6,7 +6,7 @@
         Ubuntu 26.04's kernel images, AppArmor and linux-firmware (the Packages index for
         resolute, -updates and -security) and the stable GitHub releases of
         k3s, RKE2, Longhorn, KubeVirt, CDI and macvtap, and the Multus and kube-vip charts. Prints, as JSON, the newest
-        versions the list does not name yet, newest first, at most --limit:
+        versions the list does not name yet, with an optional limit:
         the matrix the daily workflow runs the harness on.
 
     python3 scripts/validated_candidates.py record RESULTS.json...
@@ -32,7 +32,6 @@ SUITES = ("resolute", "resolute-updates", "resolute-security")
 sys.path.insert(0, str(ROOT / "server"))
 import homestead_validation_parts as PARTS
 
-REPOS = PARTS.RELEASE_REPOS
 STABLE = re.compile(r"v\d+\.\d+\.\d+(\+(k3s|rke2r)\d+)?")
 KERNEL = re.compile(r"linux-image-(\d+\.\d+\.\d+-\d+)-generic")
 HOST_PACKAGES = ("apparmor", "linux-firmware")
@@ -65,17 +64,18 @@ def host_packages(fetch=_get):
 
 
 def releases(part, fetch=_get, token=""):
-    if part in PARTS.CHART_INDEX:
-        url, chart = PARTS.CHART_INDEX[part]
+    source = PARTS.REGISTRY[part].release
+    if isinstance(source, tuple):
+        url, chart = source
         return [version for version, _ in PARTS.chart_index(fetch(url).decode(), chart)
                 if re.fullmatch(r"v?\d+\.\d+\.\d+", version)]
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    rows = json.loads(fetch(f"https://api.github.com/repos/{REPOS[part]}/releases?per_page=30", headers))
+    rows = json.loads(fetch(f"https://api.github.com/repos/{source}/releases?per_page=30", headers))
     return [row["tag_name"] for row in rows if not row.get("prerelease") and not row.get("draft")
             and STABLE.fullmatch(row.get("tag_name", ""))]
 
 
-def find(limit=12, fetch=_get, token="", document=None):
+def find(limit=None, fetch=_get, token="", document=None):
     document = document or json.loads(DATA.read_text(encoding="utf-8"))
     named = {(e.get("package"), e["version"]) for e in (document.get("host") or {}).get(HOST_KEY, [])}
     out = []
@@ -90,11 +90,11 @@ def find(limit=12, fetch=_get, token="", document=None):
         if version and (package, version) not in named:
             out.append({"kind": "host", "key": HOST_KEY, "package": package, "version": version,
                         "host_package": f"{package}={version}", "title": f"{package} {version}"})
-    for part in PARTS.NAMES:
+    for part in PARTS.REGISTRY:
         listed = {e["version"] for e in (document.get(PARTS.section(part)) or {}).get(part, [])}
         newest = sorted(releases(part, fetch, token), key=_numbers, reverse=True)[:1]
         out += [{"kind": "platform", "part": part, "version": v, "title": f"{part} {v}"} for v in newest if v not in listed]
-    return out[:limit]
+    return out if limit is None else out[:limit]
 
 
 def record(paths, now=None, expected=None, data=None):
@@ -123,14 +123,16 @@ def record(paths, now=None, expected=None, data=None):
                     raise ValueError("platform result does not verify the installed candidate version")
                 changed.append(f"{part} {version}: no verdict (candidate installation unconfirmed); retry")
                 continue
-        if not failed and expected is not None:
+        if not failed and (expected is not None or candidate["kind"] == "platform"):
             required = {"install", "homestead", "volumes", "vm", "console", "node-probe", "cdi-import",
                         "backup-restore", "unclean-restart", "disk-pressure-restart"}
             for name in ("unclean-restart", "disk-pressure-restart"):
                 volumes = next((c.get("volumes", {}) for c in checks if c["check"] == name), {})
                 if not all(volumes.get(mode, {}).get("verified") is True for mode in ("rwo", "rwx")):
                     raise ValueError("both original markers must be verified after each restart")
-            if candidate.get("part") in PARTS.ADDONS:
+            if candidate["kind"] == "platform":
+                required.update(PARTS.REGISTRY[part].checks)
+            if "platform-network" in required:
                 if not any(c.get("check") == "platform-network" and c.get("part") == candidate["part"] for c in checks):
                     raise ValueError("network candidate has no functional network test")
             if not required.issubset(c.get("check") for c in checks):
@@ -170,7 +172,7 @@ def main(argv):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     found = sub.add_parser("find")
-    found.add_argument("--limit", type=int, default=12)
+    found.add_argument("--limit", type=int, default=None)
     found.add_argument("--token", default="")
     recorded = sub.add_parser("record")
     recorded.add_argument("--data", type=pathlib.Path)

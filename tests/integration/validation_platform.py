@@ -13,24 +13,52 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "server"))
 import homestead_macvtap as MACVTAP
 import homestead_validation_parts as PARTS
 
-PINS = {"k3s": "HS_DIST=k3s HS_K8S_VERSION", "rke2": "HS_DIST=rke2 HS_K8S_VERSION",
-        "kubevirt": "HS_KUBEVIRT_VERSION", "longhorn": "HS_LONGHORN_VERSION", "cdi": "HS_CDI_VERSION",
-        "kube-vip": "HS_KUBEVIP_VERSION", "multus": "HS_MULTUS_VERSION"}
+ENV_PIN = re.compile(r"(?:HS_DIST=(?:k3s|rke2) )?HS_[A-Z0-9_]+_VERSION")
+# Names of the workload checks actually run by the VM harness. A candidate
+# without one of these needs its own probe before it can be validated.
+# A passing VM or storage test is evidence for the component it exercises.
+# Merely reusing a generic readiness check cannot validate a new component.
+WORKLOAD_CHECKS = {"homestead": ("k3s", "rke2"), "vm": ("kubevirt",), "console": ("kubevirt",),
+                   "volumes": ("longhorn",), "backup-restore": ("longhorn",), "cdi-import": ("cdi",),
+                   "unclean-restart": ("k3s", "rke2", "longhorn"), "disk-pressure-restart": ("k3s", "rke2", "longhorn")}
+
+
+def check_registration(part, spec):
+    source = spec.release
+    if isinstance(source, tuple):
+        if len(source) != 2 or not re.fullmatch(r"https://[^ ]+/index\.yaml", source[0]) or not source[1]:
+            raise ValueError(f"{part}: supply the upstream Helm index and chart name")
+    elif not isinstance(source, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", source):
+        raise ValueError(f"{part}: supply the upstream release repository")
+    if not ENV_PIN.fullmatch(spec.pin) and not callable(INSTALLERS.get(spec.pin)):
+        raise ValueError(f"{part}: implement an installer that pins the candidate version")
+    if not callable(OBSERVERS.get(spec.observe)):
+        raise ValueError(f"{part}: implement a running-version observer")
+    if not spec.checks:
+        raise ValueError(f"{part}: register a functional workload check")
+    for check in spec.checks:
+        if check == "platform-network":
+            if not callable(NETWORK_PROBES.get(part)):
+                raise ValueError(f"{part}: implement its functional network probe")
+        elif part not in WORKLOAD_CHECKS.get(check, ()):
+            raise ValueError(f"{part}: no functional rehearsal exercises this component for {check!r}")
 
 
 def selection(value):
     part, sep, version = value.partition("=")
     pattern = {"k3s": r"v\d+\.\d+\.\d+\+k3s\d+", "rke2": r"v\d+\.\d+\.\d+\+rke2r\d+"}.get(
         part, r"v?\d+\.\d+\.\d+" if part in PARTS.CHART_INDEX else r"v\d+\.\d+\.\d+")
-    if not sep or part not in PARTS.NAMES or not re.fullmatch(pattern, version):
+    if not sep or part not in PARTS.REGISTRY or not re.fullmatch(pattern, version):
         raise ValueError("expected a supported platform component and stable release as part=version")
+    check_registration(part, PARTS.REGISTRY[part])
     return part, version
 
 
 def pin(value):
     part, version = selection(value)
     # macvtap is an optional Add-on installed after KubeVirt and Multus.
-    return f"{PINS[part]}={version}" if part in PINS else ""
+    option = PARTS.REGISTRY[part].pin
+    return "" if option in INSTALLERS else f"{option}={version}"
 
 
 def _helm_version(guest, part):
@@ -45,24 +73,36 @@ def _helm_version(guest, part):
     return ""
 
 
-def observed(guest, part):
-    if part in PARTS.CHART_INDEX:
-        return _helm_version(guest, part)
-    if part in PARTS.DISTRIBUTIONS:
-        node, = json.loads(guest.kubectl("get nodes -o json"))["items"]
-        return node["status"]["nodeInfo"]["kubeletVersion"]
-    if part == "macvtap":
-        ds = json.loads(guest.kubectl("-n kube-system get ds macvtap-cni -o json"))
-        if ds["status"].get("numberReady") != 1:
-            return ""
-        image = next(c["image"] for c in ds["spec"]["template"]["spec"]["containers"] if c["name"] == "macvtap-cni")
-        return image.removeprefix(MACVTAP.IMAGE + ":")
-    if part == "longhorn":
-        return json.loads(guest.kubectl("-n longhorn-system get settings.longhorn.io current-longhorn-version -o json"))["value"]
+def _kubelet_version(guest, part):
+    node, = json.loads(guest.kubectl("get nodes -o json"))["items"]
+    return node["status"]["nodeInfo"]["kubeletVersion"]
+
+
+def _macvtap_version(guest, part):
+    ds = json.loads(guest.kubectl("-n kube-system get ds macvtap-cni -o json"))
+    if ds["status"].get("numberReady") != 1:
+        return ""
+    image = next(c["image"] for c in ds["spec"]["template"]["spec"]["containers"] if c["name"] == "macvtap-cni")
+    return image.removeprefix(MACVTAP.IMAGE + ":")
+
+
+def _longhorn_version(guest, part):
+    return json.loads(guest.kubectl("-n longhorn-system get settings.longhorn.io current-longhorn-version -o json"))["value"]
+
+
+def _operator_version(guest, part):
     kind, field = {"kubevirt": ("kubevirts.kubevirt.io", "observedKubeVirtVersion"),
                    "cdi": ("cdis.cdi.kubevirt.io", "observedVersion")}[part]
     cr, = json.loads(guest.kubectl(f"get {kind} -A -o json"))["items"]
     return cr.get("status", {}).get(field, "") if cr.get("status", {}).get("phase") == "Deployed" else ""
+
+
+OBSERVERS = {"helm": _helm_version, "kubelet": _kubelet_version, "longhorn": _longhorn_version,
+             "macvtap": _macvtap_version, "kubevirt": _operator_version, "cdi": _operator_version}
+
+
+def observed(guest, part):
+    return OBSERVERS[PARTS.REGISTRY[part].observe](guest, part)
 
 
 def inventory(guest):
@@ -81,11 +121,19 @@ def inventory(guest):
     return result
 
 
+def _install_macvtap(guest, version):
+    guest.ssh("sudo modprobe macvtap")
+    guest.kubectl("apply -f - <<'MANIFEST'\n" + MACVTAP.manifests("k3s", version) + "\nMANIFEST")
+
+
+INSTALLERS = {"macvtap-manifest": _install_macvtap}
+
+
 def identify(guest, selection_value):
     part, wanted = selection(selection_value)
-    if part == "macvtap":
-        guest.ssh("sudo modprobe macvtap")
-        guest.kubectl("apply -f - <<'MANIFEST'\n" + MACVTAP.manifests("k3s", wanted) + "\nMANIFEST")
+    installer = INSTALLERS.get(PARTS.REGISTRY[part].pin)
+    if installer:
+        installer(guest, wanted)
     def current():
         try:
             got = observed(guest, part)
@@ -115,37 +163,45 @@ def _network(guest, name, config, resource=None):
                             "metadata": metadata, "spec": {"config": json.dumps(config)}})
 
 
+def _multus(guest):
+    name = "smoke-secondary"
+    _network(guest, name, {"cniVersion": "0.3.1", "type": "bridge", "bridge": "br-validation",
+                           "ipam": {"type": "host-local", "subnet": "198.18.0.0/24"}})
+    _pod(guest, "smoke-net-one", "sleep 1800", name)
+    guest.kubectl("wait pod/smoke-net-one --for=condition=Ready --timeout=300s")
+    target = guest.kubectl("exec smoke-net-one -- ip -4 -o addr show dev net1").strip()
+    address = re.search(r"\binet (198\.18\.0\.\d+)/24\b", target)
+    if not address:
+        raise ValueError("secondary interface did not get a validation subnet address")
+    _pod(guest, "smoke-net-two", "ping -I net1 -c 3 -W 5 " + address[1], name)
+    checks.wait_for(guest, "pod/smoke-net-two", "status.phase", "Succeeded")
+
+
+def _kube_vip(guest):
+    # A spare address in QEMU user networking's private 10.0.2.0/24 subnet.
+    vip = "10.0.2.240"
+    _pod(guest, "vip-echo", "echo candidate-vip > /tmp/index.html; httpd -f -p 8080 -h /tmp")
+    checks.resource(guest, {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "candidate-vip",
+                    "annotations": {"kube-vip.io/loadbalancerIPs": vip}},
+                    "spec": {"type": "LoadBalancer", "loadBalancerClass": "kube-vip.io/kube-vip-class",
+                             "selector": {"app": "vip-echo"}, "ports": [{"port": 8080, "targetPort": 8080}]}})
+    def reachable():
+        output = guest.ssh("ip -4 -o addr show | grep -F ' 10.0.2.240/' >/dev/null && "
+                           "curl --max-time 5 -fsS http://10.0.2.240:8080", check=False)
+        return output.strip() == "candidate-vip"
+    guest.wait("kube-vip advertising and serving the guest's test address", reachable, 300)
+
+
+def _macvtap(guest):
+    nic = guest.ssh("ip -j route show default").strip()
+    resource = MACVTAP.resource(json.loads(nic)[0]["dev"])
+    _network(guest, "smoke-macvtap", MACVTAP.nad_config("smoke-macvtap"), resource)
+    _pod(guest, "macvtap-client", "test -c /dev/tap$(cat /sys/class/net/net1/ifindex)", "smoke-macvtap", resource)
+    checks.wait_for(guest, "pod/macvtap-client", "status.phase", "Succeeded")
+
+
+NETWORK_PROBES = {"multus": _multus, "kube-vip": _kube_vip, "macvtap": _macvtap}
+
+
 def network_check(guest, part):
-    if part == "multus":
-        name = "smoke-secondary"
-        _network(guest, name, {"cniVersion": "0.3.1", "type": "bridge", "bridge": "br-validation",
-                               "ipam": {"type": "host-local", "subnet": "198.18.0.0/24"}})
-        _pod(guest, "smoke-net-one", "sleep 1800", name)
-        guest.kubectl("wait pod/smoke-net-one --for=condition=Ready --timeout=300s")
-        target = guest.kubectl("exec smoke-net-one -- ip -4 -o addr show dev net1").strip()
-        address = re.search(r"\binet (198\.18\.0\.\d+)/24\b", target)
-        if not address:
-            raise ValueError("secondary interface did not get a validation subnet address")
-        _pod(guest, "smoke-net-two", "ping -I net1 -c 3 -W 5 " + address[1], name)
-        checks.wait_for(guest, "pod/smoke-net-two", "status.phase", "Succeeded")
-    elif part == "kube-vip":
-        # A spare address in QEMU user networking's private 10.0.2.0/24 subnet.
-        vip = "10.0.2.240"
-        _pod(guest, "vip-echo", "echo candidate-vip > /tmp/index.html; httpd -f -p 8080 -h /tmp")
-        checks.resource(guest, {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "candidate-vip",
-                        "annotations": {"kube-vip.io/loadbalancerIPs": vip}},
-                        "spec": {"type": "LoadBalancer", "loadBalancerClass": "kube-vip.io/kube-vip-class",
-                                 "selector": {"app": "vip-echo"}, "ports": [{"port": 8080, "targetPort": 8080}]}})
-        def reachable():
-            output = guest.ssh("ip -4 -o addr show | grep -F ' 10.0.2.240/' >/dev/null && "
-                               "curl --max-time 5 -fsS http://10.0.2.240:8080", check=False)
-            return output.strip() == "candidate-vip"
-        guest.wait("kube-vip advertising and serving the guest's test address", reachable, 300)
-    elif part == "macvtap":
-        nic = guest.ssh("ip -j route show default").strip()
-        resource = MACVTAP.resource(json.loads(nic)[0]["dev"])
-        _network(guest, "smoke-macvtap", MACVTAP.nad_config("smoke-macvtap"), resource)
-        _pod(guest, "macvtap-client", "test -c /dev/tap$(cat /sys/class/net/net1/ifindex)", "smoke-macvtap", resource)
-        checks.wait_for(guest, "pod/macvtap-client", "status.phase", "Succeeded")
-    else:
-        raise ValueError(f"no networking probe for {part}")
+    NETWORK_PROBES[part](guest)

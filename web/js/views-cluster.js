@@ -200,7 +200,7 @@ function componentRow(c) {
       <span class="cluster-kicker" title="${esc(c.note || COMPONENT_HOW[c.how] || "")}">${esc(c.name.toUpperCase())}</span>
       <div>${version}${c.phase && c.phase !== "Deployed" ? ` ${UI.chip(c.phase, "warn", { size: "slim" })}` : ""}${reason ? ` <span class="dim xs">· ${reason}</span>` : ""}</div>
       ${c.error ? `<div class="dim xs">Could not check for releases: ${esc(c.error)}</div>` : ""}
-      ${nodes}${running ? "" : componentCheckLine(c)}</div>
+      ${installedPlatformResult(c.installed_validation)}${nodes}${running ? "" : componentCheckLine(c)}</div>
     <div class="row">${c.id === "longhorn" ? actionBar([
       !running && c.next && {label:`Upgrade to ${c.next}`,run:`componentUpgrade(${jsq(c.id)})`,need:'admin'},
       {label:'V2 upgrade status',run:'lhV2Upgrade()'},
@@ -229,12 +229,26 @@ function componentReason(c) {
 /* Settings > Updates: one choice, validated versions only or the newest, for
    the platform parts and the host kernels together; split on request
    (homestead_validated keeps the two apart). */
+function platformRunLink(evidence) {
+  return /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+\/?$/.test(evidence)
+    ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(evidence)}">Test run</a>` : "";
+}
+
+function installedPlatformResult(entry) {
+  if (!entry) return "";
+  const verdict = entry.status === "validated" ? "Passed Homestead tests"
+    : entry.status === "bad" ? (entry.workaround_available ? "Known issue · workaround available" : "Known issue")
+    : "No test result yet";
+  const reason = entry.status === "bad" && entry.reason ? ` · ${esc(entry.reason)}` : "";
+  const run = platformRunLink(entry.evidence);
+  return `<div class="dim xs">Installed version · ${verdict}${reason}${run ? ` · ${run}` : ""}</div>`;
+}
+
 function platformTestResults(results) {
   if (!results) return "";
   const rows = Object.entries(results).flatMap(([part, entries]) => entries.length
     ? entries.slice().reverse().map(e => {
-        const run = /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+\/?$/.test(e.evidence)
-          ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(e.evidence)}">Test run</a>` : "";
+        const run = platformRunLink(e.evidence);
         const verdict = {validated:"Passed", bad:"Failed", untested:"Untested"}[e.status] || "Untested";
         const stack = Object.entries(e.installed_with || {}).map(([name, version]) => esc(name + " " + version)).join(", ");
         return [esc(part), esc(e.version), esc(verdict), esc(e.tested || "—"), stack || "—", run || "—"];

@@ -125,6 +125,15 @@ class FetchTests(Store):
         with self.assertRaises(ValueError):
             VALIDATED.check(newer(platform={"multus": entries}))
 
+    def test_an_older_client_keeps_known_entries_when_a_new_publisher_adds_a_component(self):
+        entries = [{"version": "v1.2.3", "status": "validated"}]
+        self.answer = signed(newer(platform={"cdi": entries}, platform_addons={"future-component": entries}))
+        self.assertIn("downloaded", VALIDATED.tick(now=T))
+        self.assertEqual("validated", VALIDATED.status("platform", "cdi", "1.2.3")["status"])
+        self.assertNotIn("future-component", VALIDATED.summary()["platform_results"])
+        with self.assertRaisesRegex(ValueError, "future-component"):
+            VALIDATED.check(self.answer, signing=True)
+
     def test_a_cached_copy_that_no_longer_verifies_is_dropped(self):
         self.answer = signed(newer())
         VALIDATED.tick(now=T)

@@ -14,6 +14,29 @@ import validation_platform as platform
 
 
 class CandidateSmokeTests(unittest.TestCase):
+    def test_every_managed_component_has_concrete_install_observation_and_workload_proofs(self):
+        registry = platform.PARTS.REGISTRY
+        installer = (Path(__file__).resolve().parents[1] / "scripts/install.sh").read_text(encoding="utf-8")
+        for part, spec in registry.items():
+            with self.subTest(part=part):
+                platform.check_registration(part, spec)
+                if platform.ENV_PIN.fullmatch(spec.pin):
+                    self.assertIn("given " + spec.pin.split()[-1], installer, f"{part}: installer must read its pin")
+                else:
+                    self.assertTrue(callable(platform.INSTALLERS[spec.pin]))
+                self.assertTrue(callable(platform.OBSERVERS[spec.observe]))
+        future = registry["multus"]._replace(row="future-network")
+        for spec, reason in (
+            (future._replace(release=""), "release repository"),
+            (future._replace(pin=""), "installer"),
+            (future._replace(observe="guess"), "observer"),
+            (future._replace(checks=()), "workload check"),
+            (future._replace(checks=("homestead",)), "no functional rehearsal"),
+            (future, "functional network probe"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                platform.check_registration("future-network", spec)
+
     def test_platform_input_pins_a_specific_stable_version(self):
         self.assertEqual("HS_MULTUS_VERSION=4.3.214", platform.pin("multus=4.3.214"))
         for value in ("unknown=v1.2.3", "cdi=latest", "kubevirt=v1.2.3;false",

@@ -79,7 +79,7 @@ def canonical(document):
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def check(document):
+def check(document, *, signing=False):
     """The list's shape, raising ValueError for what is wrong. Returns it."""
     if not isinstance(document, dict):
         raise ValueError("The list is not a JSON object.")
@@ -93,7 +93,9 @@ def check(document):
         _entries(entries, key, ("package", "version"))
     for section in ("platform", "platform_addons"):
         for part, entries in (document.get(section) or {}).items():
-            if part not in PLATFORM_PARTS or PARTS.section(part) != section:
+            # Older readers can consume known results after a newer publisher adds an add-on.
+            # Publishers must know every component they sign.
+            if PARTS.section(part) != section or (signing and part not in PLATFORM_PARTS):
                 raise ValueError(f"{part} is not a platform part Homestead validates in {section}.")
             _entries(entries, part, ("version",))
     for image, entries in (document.get("images") or {}).items():
@@ -257,6 +259,14 @@ def unused(entry, facts=None):
     return all(feature in FEATURE_USED and (facts or {}).get(FEATURE_USED[feature]) is False for feature in affects)
 
 
+def platform_entry(document, part, version):
+    """Prefer an exact catalog version. Permit an optional leading v only for a unique match."""
+    entries = (document.get(PARTS.section(part)) or {}).get(part) or []
+    exact = [entry for entry in entries if entry["version"] == version]
+    candidates = exact or [entry for entry in entries if entry["version"].removeprefix("v") == version.removeprefix("v")]
+    return candidates[0] if len(candidates) == 1 else {"version": version, "status": "untested"}
+
+
 def status(kind, key, version, package=None, facts=None):
     """A version's status and its entry: kind "host" (key: ubuntu-26.04-amd64,
     with package) or "platform" (key: k3s, longhorn...), or "images". Untested
@@ -265,9 +275,9 @@ def status(kind, key, version, package=None, facts=None):
     one that breaks only what this host does not use (unused, with its
     facts), is validated, with "was" saying it is bad elsewhere."""
     document, _ = current()
-    entries = (document.get(PARTS.section(key) if kind == "platform" else kind) or {}).get(key) or []
+    entries = [platform_entry(document, key, version)] if kind == "platform" else (document.get(kind) or {}).get(key) or []
     for entry in entries:
-        if entry.get("version") == version and (package is None or entry.get("package") == package):
+        if (kind == "platform" or entry.get("version") == version) and (package is None or entry.get("package") == package):
             if fixed(entry, facts):
                 return {**entry, "status": "validated", "was": "bad"}
             if unused(entry, facts):
