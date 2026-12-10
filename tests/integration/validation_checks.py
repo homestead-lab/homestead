@@ -216,6 +216,10 @@ def telemetry(guest):
 def pressure(guest):
     # Raise the free-space threshold inside this disposable cluster. Its data
     # filesystem retains room to write while Longhorn really refuses placement.
+    original = guest.kubectl("-n longhorn-system get settings.longhorn.io storage-minimal-available-percentage "
+                             "-o jsonpath='{.value}'").strip()
+    if not original.isdecimal() or not 0 <= int(original) < 99:
+        raise ValueError("expected the fresh guest to have a free-space floor below 99%")
     guest.kubectl("""-n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage --type=merge -p '{"value":"99"}'""")
     def under_pressure():
         nodes = json.loads(guest.kubectl("-n longhorn-system get nodes.longhorn.io -o json"))["items"]
@@ -223,3 +227,18 @@ def pressure(guest):
         return bool(disks) and all(any(c["type"] == "Schedulable" and c["status"] == "False" and c.get("reason") == "DiskPressure"
                                        for c in disk.get("conditions", [])) for disk in disks)
     guest.wait("Longhorn disks under pressure", under_pressure, 300)
+    return original
+
+
+def after_pressure(guest, original, marker):
+    """Observe the same files after the fixture releases pressure. Keep the original verdict."""
+    outcome = {"volumes": {}, "restored_free_space_floor": original}
+    patch = [{"op": "test", "path": "/value", "value": "99"},
+             {"op": "replace", "path": "/value", "value": original}]
+    try:
+        guest.kubectl("-n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage "
+                      "--type=json -p " + shlex.quote(json.dumps(patch)))
+        read_holders(guest, marker, "pressure", outcome["volumes"])
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        outcome["detail"] = str(error)[-1000:]
+    return outcome

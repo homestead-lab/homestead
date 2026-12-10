@@ -197,6 +197,15 @@ class CandidateSmokeTests(unittest.TestCase):
     def test_reboot_requires_longhorn_to_report_disk_pressure(self):
         guest = Mock()
         guest.wait.side_effect = lambda what, check, timeout: self.assertTrue(check())
-        guest.kubectl.side_effect = ["", json.dumps({"items": [{"status": {"diskStatus": {
+        guest.kubectl.side_effect = ["25", "", json.dumps({"items": [{"status": {"diskStatus": {
             "one": {"conditions": [{"type": "Schedulable", "status": "False", "reason": "DiskPressure"}]}}}}]})]
-        checks.pressure(guest)
+        self.assertEqual("25", checks.pressure(guest))
+
+    def test_pressure_relief_observes_the_existing_files_after_a_guarded_setting_restore(self):
+        guest = Mock()
+        with patch.object(checks, "read_holders") as read:
+            result = checks.after_pressure(guest, "25", "original")
+        args = guest.kubectl.call_args.args[0]
+        self.assertIn('"op": "test", "path": "/value", "value": "99"', args)
+        self.assertIn('"op": "replace", "path": "/value", "value": "25"', args)
+        read.assert_called_once_with(guest, "original", "pressure", result["volumes"])

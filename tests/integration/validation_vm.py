@@ -323,10 +323,10 @@ def smoke(guest, marker, results, stores):
     check(results, "backup-restore", backup)
 
 
-def restart(guest, marker, prefix, evidence, before):
+def restart(guest, marker, prefix, evidence, before, fixture):
     if prefix == "pressure":
         checks.seed(guest, marker, prefix)
-        checks.pressure(guest)
+        fixture["original_floor"] = checks.pressure(guest)
     checks.read_holders(guest, marker, prefix, before)
     previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
     if not re.fullmatch(r"[0-9a-f-]{36}", previous):
@@ -399,8 +399,8 @@ def run(args):
                         if first.get("installed_with") != versions or first.get("test_environment") != environment:
                             results[-1].update(passed=False, inconclusive=True,
                                                detail="The two guests did not report the same platform and host versions.")
-                before, evidence = {}, {}
-                check(results, trial, lambda: restart(guest, marker, prefix, evidence, before))
+                before, evidence, fixture = {}, {}, {}
+                check(results, trial, lambda: restart(guest, marker, prefix, evidence, before, fixture))
                 results[-1].update(before_restart=before, volumes=evidence)
                 try:
                     (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, evidence))
@@ -409,6 +409,9 @@ def run(args):
                         + guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-18000:])
                 except (RuntimeError, subprocess.TimeoutExpired) as error:
                     log(f"{prefix} recovery diagnostics incomplete: {error}")
+                if checkout and fixture.get("original_floor") and evidence and not results[-1]["passed"]:
+                    # This separate PR diagnostic runs only after preserving the unattended verdict and logs.
+                    results[-1]["after_pressure_released"] = checks.after_pressure(guest, fixture["original_floor"], marker)
         except Exception as error:
             entry = {"check": f"{prefix}-guest", "passed": False, "detail": str(error)[-1500:], "affects": ["homestead"]}
             if isinstance(error, urllib.error.URLError):
