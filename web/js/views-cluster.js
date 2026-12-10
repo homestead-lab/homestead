@@ -286,8 +286,13 @@ window.platformTestDetails = async (part, version) => {
     <div id="platformTestComparison" class="small">Reading installed versions…</div>
     ${UI.actions('<button class="btn" data-dialog-dismiss="true" onclick="closeModal()">Close</button>')}`, true);
   const target = $("#platformTestComparison");
-  const [components, hosts] = await Promise.all([api("/api/cluster/components").catch(() => null), api("/api/nodes").catch(() => [])]);
-  if (target.isConnected) target.innerHTML = platformTestComparison(entry, components, hosts);
+  const [components, hosts] = await Promise.allSettled([api("/api/cluster/components"), api("/api/nodes")]);
+  if (!target.isConnected) return;
+  const missing = [];
+  if (components.status === "rejected") missing.push("installed platform versions");
+  if (hosts.status === "rejected") missing.push("host details");
+  const note = missing.length ? `<p class="note">Could not read ${missing.join(" or ")} from this cluster.</p>` : "";
+  target.innerHTML = note + platformTestComparison(entry, components.value, hosts.value || []);
 };
 
 function platformTestResults(results) {
