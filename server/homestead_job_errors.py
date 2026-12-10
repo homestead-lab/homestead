@@ -122,6 +122,7 @@ KEEPS_GUARDS = {
     "volume-rebalance": "volume replicas are being moved",
     "volume-restore": "a volume is being restored",
     "workload-copy": "volume data is being copied",
+    "volume-rename": "a claim name and its workload mounts are being switched",
     "workload-rename": "an app is being renamed with its volumes",
 }
 
@@ -207,6 +208,7 @@ NO_DEADLINE = {
     "volume-delete": "no limit: it waits for workloads to let go of the claim, and for the volume to go",
     "volume-restore": "no limit once started: _restore_then_tidy gives a restore 15 min to start, then it "
                       "follows Longhorn's restore",
+    "volume-rename": "reconciles reviewed claims and apps, retaining the disk while another client or controller holds it",
     "weekly-trim": "one volume a round from a fixed list, then it ends",
     "workload-rename": "the rename runs in its request; the job waits for a person's Check outcome, by design",
 }

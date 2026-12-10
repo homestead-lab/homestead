@@ -5,7 +5,7 @@ from PV names: they are not interchangeable, even when provisioners make them
 look alike. The creating workflow must capture both from its reviewed binding.
 """
 
-KINDS = {"reclass", "snapshot-delete", "snapshot-revert", "volume-delete", "volume-restore", "disk-v2-convert", "disk-allocation", "longhorn-runtime", "longhorn-v2-cleanup", "vm-disk-remove"}
+KINDS = {"volume-rename", "reclass", "snapshot-delete", "snapshot-revert", "volume-delete", "volume-restore", "disk-v2-convert", "disk-allocation", "longhorn-runtime", "longhorn-v2-cleanup", "vm-disk-remove"}
 TERMINAL = {"succeeded", "failed", "cancelled"}
 # A disk job whose host was removed, ended by a person after a review
 # (homestead_host_gone): settled, like a finished one. The kinds it applies to,
@@ -34,7 +34,11 @@ def targets(kind, ref, resource=None):
     if kind == "disk-v2-convert":
         for row in ref.get("volumes", []):
             handle(row.get("volume"))
+    elif kind == "volume-rename":
+        claim(ref.get("claim")); claim(ref.get("temp")); pv(ref.get("old_pv")); handle(ref.get("volume"))
+        result.update(("deployment",ns,n) for n in ref.get("apps", {}))
     elif kind == "reclass":
+        result.update(("deployment",ns,c["name"]) for c in ref.get("consumers", []) if c.get("kind") == "Deployment")
         claim(ref.get("claim") or resource.get("name")); claim(ref.get("temp"))
         for name in (ref.get("old_pv"), ref.get("new_pv")):
             pv(name)
@@ -94,7 +98,7 @@ def unresolved(item):
 
 def conflicts(items, kind, ref, resource=None):
     wanted = targets(kind, ref, resource)
-    gated = ("reclass", "disk-v2-convert", "restore-swap")
+    gated = ("volume-rename", "reclass", "disk-v2-convert", "restore-swap")
     return [item for item in items if (kind in gated or item.get("kind") in gated)
             and unresolved(item) and wanted & targets(item.get("kind"), item.get("ref", {}), item.get("resource"))]
 

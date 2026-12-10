@@ -645,6 +645,7 @@ VIEWS = {
     "host-console": _view_not_cancellable,
     "cluster-shutdown": _view_not_cancellable,
     "longhorn-v2-prepare": _view_not_cancellable,
+    "volume-rename": _view_not_cancellable,
     "workload-rename": _view_rename,
     "workload-copy": _view_copy,
     "restructure": _view_copy,
@@ -1724,6 +1725,7 @@ def _block_snapshot_delete(item):
 # must not raise. These were branches of _plan_for; they move to the modules
 # that own each kind later (#622).
 CANCEL_BLOCKS = {
+    "volume-rename": lambda item: "This claim handover owns the retained disk and workload restarts until it finishes.",
     "self-data-handoff": _block_self_data_handoff,
     "reclass": _block_reclass,
     "longhorn-v2-prepare": _block_longhorn_v2_prepare,

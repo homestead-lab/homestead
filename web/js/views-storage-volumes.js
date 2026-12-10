@@ -82,6 +82,7 @@ function volumeActionItems(x) {
     x.engine === "v1" && x.volume_mode !== "Block" && x.access_modes?.includes("ReadWriteMany") && item("Recover volume…", `volumeReclass(${vol},true)`, "shield", { need: "admin", group: "Change", tip: "Copy readable files to independent disks, verify them and review the switch." }),
     x.engine === "v1" && x.state === "detached" && x.replicas === 1 && x.pvc_name && item("Repair offline volume…", `volumeOfflineRepair(${jsq(x.name)},${jsq(title)})`, "shield", { need: "admin", group: "Change",
       tip: "Check space for a second replica or inspect a reported disk read error." }),
+    x.pvc_name && x.engine && item("Rename volume…", `volumeRename(${ns},${pvc})`, "edit", {need:"admin",group:"Change",tip:"Review affected apps and rename this claim on the same disk."}),
     item("Change storage class…", `volumeReclass(${vol})`, "move", { need: "admin", group: "Change", tip: "Copy this volume to another storage class, keeping its name." }),
     item("Fix ownership…", `volumeChown(${ns},${pvc})`, "shield", { need: "admin", group: "Change", tip: "Give ownership of this volume's files to the user the app runs as." }),
     item("Delete volume…", `volumeDelete(${vol})`, "trash", { need: "admin", danger: true, group: "Remove", tip: "Review what uses this volume and what would be lost before deleting it." }),

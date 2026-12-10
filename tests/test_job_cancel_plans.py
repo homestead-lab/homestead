@@ -45,6 +45,9 @@ def reference_plan(item):
     if item.get("kind") == "snapshot-delete":
         plan.update(can=False, why_not="Longhorn snapshot removal cannot be undone or safely cancelled")
         return plan
+    if item.get("kind") == "volume-rename":
+        plan.update(can=False, why_not="This claim handover owns the retained disk and workload restarts until it finishes.")
+        return plan
     if item.get("kind") == "disk-allocation":
         plan.update(can=False, why_not="Storage growth cannot be interrupted safely. Let the helper finish, then recheck its saved outcome.")
         return plan
@@ -60,7 +63,7 @@ def reference_plan(item):
     return plan
 
 
-BLOCKED = ["self-data-handoff", "reclass", "longhorn-v2-prepare", "longhorn-v2-cleanup", "snapshot-delete", "disk-allocation", "longhorn-runtime"]
+BLOCKED = ["volume-rename", "self-data-handoff", "reclass", "longhorn-v2-prepare", "longhorn-v2-cleanup", "snapshot-delete", "disk-allocation", "longhorn-runtime"]
 # Every blocked kind, a kind cancellable while its CDI receipt is held, kinds
 # with and without a canceller of their own, and one no registry knows.
 KIND_NAMES = BLOCKED + ["vm-disk-import", "workload-copy", "vm-power", "no-such-kind"]

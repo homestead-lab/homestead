@@ -24,7 +24,7 @@ PROTECTED = "This storage is protected by a running or interrupted move. Review 
 
 @contextlib.contextmanager
 def dispatching(item):
-    if item.get("kind") != "reclass" or not item.get("id"):
+    if item.get("kind") not in ("reclass","volume-rename") or not item.get("id"):
         raise ValueError("Storage dispatcher identity is invalid")
     previous = getattr(_local, "job", None)
     _local.job = item["id"]
@@ -35,7 +35,7 @@ def dispatching(item):
 
 
 def _active(items):
-    return [item for item in items if item.get("kind") == "reclass" and CONFLICTS.unresolved(item)]
+    return [item for item in items if item.get("kind") in ("reclass","volume-rename") and CONFLICTS.unresolved(item)]
 
 
 def active_moves(items):
@@ -49,7 +49,7 @@ def _matches(item, namespace="", claim="", pv="", handle="", job=""):
     ref = item["ref"]
     claims = {n for n in (ref.get("claim"), ref.get("temp")) if n}
     pvs = {n for n in (ref.get("old_pv"), ref.get("new_pv"), ref.get("cutover", {}).get("old_pv"), ref.get("cutover", {}).get("new_pv")) if n}
-    handles = set()
+    handles = {ref["volume"]} if item.get("kind") == "volume-rename" else set()
     for pinned in ref.get("copy_claims", {}).values():
         if pinned.get("pv"): pvs.add(pinned["pv"])
         if pinned.get("csi_driver") == "driver.longhorn.io" and pinned.get("csi_handle"):
