@@ -1,0 +1,42 @@
+"""Install the local PR build in a disposable guest before it sets cluster defaults."""
+import pathlib
+import re
+import subprocess
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+ASSETS = "/opt/homestead-validation"
+RAW = "https://raw.githubusercontent.com/homestead-lab/homestead"
+
+
+def build(directory):
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("could not identify the checkout")
+    image = "docker.io/library/homestead-validation:" + revision
+    archive = directory / "homestead-checkout.tar"
+    subprocess.run(["docker", "build", "--build-arg", f"REVISION={revision}", "-t", image, str(ROOT)], check=True)
+    subprocess.run(["docker", "save", "-o", str(archive), image], check=True)
+    return image, archive
+
+
+def prepare(guest, image, archive):
+    # The distribution imports this image before starting its workload controllers.
+    # Keep the original installer stages, manifest settings and image pull policy.
+    distro = "rke2" if guest.rke2 else "k3s"
+    images = f"/var/lib/rancher/{distro}/agent/images"
+    guest.ssh(f"sudo mkdir -p {images} {ASSETS}/main/scripts {ASSETS}/main/deploy")
+    with archive.open("rb") as stream:
+        guest.ssh(f"sudo tee {images}/homestead-checkout.tar >/dev/null", stdin=stream)
+    for file in ("scripts/install.sh", "scripts/bootstrap-k3s.sh", "scripts/install-console.sh",
+                 "scripts/host-console.py", "deploy/deploy.yaml"):
+        content = (ROOT / file).read_text(encoding="utf-8")
+        if file in ("scripts/install.sh", "scripts/bootstrap-k3s.sh"):
+            content = content.replace(RAW, "file://" + ASSETS)
+        if file == "deploy/deploy.yaml":
+            content, count = re.subn(r"(?m)^(\s*image: )ghcr\.io/homestead-lab/homestead:\S+$",
+                                     lambda m: m[1] + image, content)
+            if not count:
+                raise ValueError("could not identify Homestead's images in the install manifest")
+        guest.ssh(f"sudo tee {ASSETS}/main/{file} >/dev/null", input_text=content)
+
+    return f"{ASSETS}/main/scripts/install.sh"

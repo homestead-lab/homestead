@@ -73,6 +73,28 @@ class SalvageBlockedTests(unittest.TestCase):
             self.assertEqual("/volumes", fact["href"])
             self.assertTrue(fact["body"].endswith("."))
 
+    def test_faulted_original_copy_reports_pressure_until_the_disk_can_schedule(self):
+        item = volume("pvc-app", "apps", "app")
+        item["status"].update(state="detached", robustness="faulted")
+        self.nodes[0]["status"]["conditions"] = [{"type": "Ready", "status": "True"}]
+        self.nodes[0]["status"]["diskStatus"]["sata"]["conditions"].append({"type": "Ready", "status": "True"})
+        rep = replica("pvc-app", "node1", "u-sata", failed=True)
+        def check(replicas):
+            return LHCAP.pressure_recovery([item], replicas, self.nodes, 25)
+        blocked = check([rep])["pvc-app"]
+        self.assertIn("20.0 GiB free of 100.0 GiB", blocked["detail"])
+        self.assertIn("/mnt/sata", blocked["detail"])
+        self.assertIn("25%", blocked["detail"])
+        self.assertIn("5.1 GiB more", blocked["detail"])
+        row = {"volume": "pvc-app", "claim": "apps/app", "own": False, "pressure_recovery": blocked}
+        fact, = LHCAP.salvage_alert_facts({"rows": [row]})
+        self.assertEqual(("critical", "/volumes?find=app"), (fact["severity"], fact["href"]))
+        self.assertEqual({}, check([rep, replica("pvc-app", "node1", "u-nvme", failed=True)]))
+        self.assertEqual({}, check([rep, replica("pvc-app", "node1", "unread", failed=True)]))
+        self.assertEqual({}, check([replica("pvc-app", "node1", "u-sata", healthy=False, failed=True)]))
+        self.nodes[0]["status"]["diskStatus"]["sata"]["conditions"][0].update(status="True", reason="")
+        self.assertEqual({}, check([rep]))
+
     def test_room_again_clears_it(self):
         self.nodes[0]["status"]["diskStatus"]["sata"]["conditions"][0].update(status="True", reason="")
         self.nodes[1]["spec"]["allowScheduling"] = True

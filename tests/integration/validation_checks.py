@@ -1,0 +1,244 @@
+"""Candidate checks inside validation_vm's disposable, single-host Ubuntu guest."""
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+from contextlib import contextmanager
+
+
+def resource(guest, obj):
+    guest.kubectl("apply -f - <<'MANIFEST'\n" + json.dumps(obj) + "\nMANIFEST")
+
+
+def claim(name, mode="ReadWriteOnce"):
+    spec = {"storageClassName": "longhorn", "accessModes": [mode],
+            "resources": {"requests": {"storage": "1Gi"}}}
+    return {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": name}, "spec": spec}
+
+
+def mount(guest, name, claims, command, readonly=True, deployment=False):
+    mounts = [{"name": "disk-" + str(i), "mountPath": "/mnt/" + str(i), "readOnly": readonly}
+              for i in range(len(claims))]
+    spec = {"restartPolicy": "Always" if deployment else "Never", "containers": [{"name": "check", "image": "busybox:1.36",
+                              "command": ["sh", "-ec", command], "volumeMounts": mounts}],
+            "volumes": [{"name": m["name"], "persistentVolumeClaim": {"claimName": pvc}}
+                        for m, pvc in zip(mounts, claims)]}
+    if deployment:
+        labels = {"app": name}
+        resource(guest, {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name}, "spec": {
+                 "replicas": 1, "selector": {"matchLabels": labels}, "template": {"metadata": {"labels": labels}, "spec": spec}}})
+    else:
+        resource(guest, {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name}, "spec": spec})
+
+
+CLAIMS = ["smoke-rwo", "smoke-rwx"]
+
+
+def seed(guest, marker, prefix="smoke"):
+    claims = [prefix + "-rwo", prefix + "-rwx"]
+    for name, mode in zip(claims, ["ReadWriteOnce", "ReadWriteMany"]):
+        resource(guest, claim(name, mode))
+    writer = prefix + "-seed"
+    mount(guest, writer, claims,
+          f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)
+    wait_for(guest, "pod/" + writer, "status.phase", "Succeeded")
+    guest.kubectl(f"delete pod {writer} --wait=true")
+    for name in claims:
+        mount(guest, name + "-reader", [name], "sleep 86400", deployment=True)
+    read_holders(guest, marker, prefix)
+
+
+def read_holders(guest, marker, prefix, evidence=None):
+    """A blocked RWX mount cannot keep the RWO reader from reporting its own result."""
+    seen = {} if evidence is None else evidence
+
+    def read():
+        for i, mode in enumerate(("rwo", "rwx")):
+            if seen.get(mode, {}).get("verified"):
+                continue
+            reader = f"{prefix}-{mode}-reader"
+            try:
+                value = guest.kubectl(f"exec deployment/{reader} -- cat /mnt/0/mark", timeout=20)
+                verified = value.splitlines() == [f"{marker}-{i}"]
+                seen[mode] = {"reader": reader, "verified": verified,
+                              "detail": "original marker matched" if verified else "marker contents differ"}
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                seen[mode] = {"reader": reader, "verified": False, "detail": str(error)[-200:]}
+        return all(row["verified"] for row in seen.values()) or "; ".join(
+            f"{mode}: {row['detail']}" for mode, row in seen.items())
+
+    guest.wait("readers to verify their original volume markers", read, 600)
+
+
+def recovery_diagnostics(guest, prefix, evidence):
+    """Keep controller and workload evidence for each reader, including a reader that succeeded."""
+    sections = [json.dumps(evidence, indent=2)]
+    ns = "-n longhorn-system"
+    for mode in ("rwo", "rwx"):
+        pvc = f"{prefix}-{mode}"
+        pv = guest.kubectl(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'", check=False).strip()
+        commands = [f"get pvc {pvc} -o wide", f"describe pods -l app={pvc}-reader"]
+        if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
+            commands.extend([
+                f"{ns} get volumes.longhorn.io {pv} -o yaml",
+                f"{ns} get engines.longhorn.io,replicas.longhorn.io -l longhornvolume={pv} -o yaml",
+                f"{ns} get volumeattachments.longhorn.io {pv} -o yaml",
+                f"{ns} get events --field-selector involvedObject.name={pv} --sort-by=.lastTimestamp",
+            ])
+            if mode == "rwx":
+                commands.extend([f"{ns} get sharemanagers.longhorn.io {pv} -o yaml",
+                                 f"{ns} get settings.longhorn.io rwx-volume-fast-failover -o yaml",
+                                 f"{ns} get leases.coordination.k8s.io {pv} -o yaml",
+                                 f"{ns} describe pod share-manager-{pv}",
+                                 f"{ns} logs share-manager-{pv} --all-containers --tail=100"])
+        for cmd in commands:
+            sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])
+    if prefix == "pressure":
+        for cmd in (f"{ns} get nodes.longhorn.io -o yaml",
+                    f"{ns} get settings.longhorn.io storage-minimal-available-percentage auto-salvage -o yaml",
+                    f"{ns} get instancemanagers.longhorn.io -o yaml"):
+            sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])
+        # Capture the transient post-boot decision, which final CR state cannot identify.
+        for mode in ("rwo", "rwx"):
+            pvc = f"{prefix}-{mode}"
+            pv = guest.kubectl(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'", check=False).strip()
+            if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
+                cmd = (f"{ns} logs -l app=longhorn-manager -c longhorn-manager --since=40m --tail=12000 --prefix "
+                       f"| grep -F -- {pv} | tail -150")
+                sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=45)])
+    return "\n".join(sections)
+
+
+def wait_for(guest, obj, field, value, seconds=600):
+    guest.kubectl(f"wait {obj} --for=jsonpath='{{.{field}}}'={value} --timeout={seconds}s", timeout=seconds + 20)
+
+
+def read_markers(guest, pod, claims, markers):
+    command = " && ".join(f'test "$(cat /mnt/{i}/mark)" = {shlex.quote(marker)}' for i, marker in enumerate(markers))
+    mount(guest, pod, claims, command)
+    wait_for(guest, "pod/" + pod, "status.phase", "Succeeded")
+
+
+@contextmanager
+def backup_store(guest):
+    """Outside the guest: QEMU's user network reaches the runner loopback at 10.0.2.2."""
+    key = secrets.token_hex(18)
+    env = dict(os.environ, RUSTFS_ACCESS_KEY="smoke", RUSTFS_SECRET_KEY=key,
+               AWS_ACCESS_KEY_ID="smoke", AWS_SECRET_ACCESS_KEY=key, AWS_DEFAULT_REGION="us-east-1")
+    name = "smoke-backup-" + secrets.token_hex(4)
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1:19000:9000",
+                    "-e", "RUSTFS_ACCESS_KEY", "-e", "RUSTFS_SECRET_KEY", "rustfs/rustfs:1.0.0"], env=env, check=True)
+    try:
+        def create_bucket():
+            result = subprocess.run(["aws", "--endpoint-url", "http://127.0.0.1:19000", "s3api", "create-bucket",
+                                     "--bucket", "validation"], env=env, capture_output=True, text=True, timeout=30)
+            return True if result.returncode == 0 else result.stderr[-200:]
+        guest.wait("runner backup bucket", create_bucket, 120)
+        resource(guest, {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "smoke-store", "namespace": "longhorn-system"},
+                         "stringData": {"AWS_ACCESS_KEY_ID": "smoke", "AWS_SECRET_ACCESS_KEY": key,
+                                        "AWS_ENDPOINTS": "http://10.0.2.2:19000", "VIRTUAL_HOSTED_STYLE": "false"}})
+        yield
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], check=False)
+
+
+def backup_restore(guest, marker):
+    patch = json.dumps({"spec": {"backupTargetURL": "s3://validation@us-east-1/", "credentialSecret": "smoke-store", "pollInterval": "10s"}})
+    guest.kubectl("-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
+    wait_for(guest, "-n longhorn-system backuptargets.longhorn.io/default", "status.available", "true")
+    volume = guest.kubectl("get pvc smoke-rwo -o jsonpath='{.spec.volumeName}'").strip()
+    ns = "-n longhorn-system"
+    api = "longhorn.io/v1beta2"
+    meta = {"name": "smoke-backup", "namespace": "longhorn-system"}
+    resource(guest, {"apiVersion": api, "kind": "Snapshot", "metadata": meta,
+                     "spec": {"volume": volume, "createSnapshot": True}})
+    wait_for(guest, ns + " snapshots.longhorn.io/smoke-backup", "status.readyToUse", "true")
+    resource(guest, {"apiVersion": api, "kind": "Backup", "metadata": {**meta, "labels": {"backup-volume": volume}},
+                     "spec": {"snapshotName": "smoke-backup", "backupMode": "full"}})
+    wait_for(guest, ns + " backups.longhorn.io/smoke-backup", "status.state", "Completed", 900)
+    backup = json.loads(guest.kubectl(ns + " get backups.longhorn.io smoke-backup -o json"))["status"]
+    resource(guest, {"apiVersion": api, "kind": "Volume", "metadata": {**meta, "name": "smoke-restored"},
+                     "spec": {"fromBackup": backup["url"], "size": backup["volumeSize"], "numberOfReplicas": 1,
+                              "frontend": "blockdev", "dataEngine": "v1"}})
+    wait_for(guest, ns + " volumes.longhorn.io/smoke-restored", "status.state", "detached", 900)
+    wait_for(guest, ns + " volumes.longhorn.io/smoke-restored", "status.restoreRequired", "false", 900)
+    restored = claim("smoke-restored")
+    restored["spec"]["volumeName"] = "smoke-restored"
+    resource(guest, {"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "smoke-restored"},
+                     "spec": {"storageClassName": "longhorn", "capacity": {"storage": backup["volumeSize"]},
+                              "accessModes": ["ReadWriteOnce"], "claimRef": {"namespace": "default", "name": "smoke-restored"},
+                              "csi": {"driver": "driver.longhorn.io", "volumeHandle": "smoke-restored", "fsType": "ext4"}}})
+    resource(guest, restored)
+    read_markers(guest, "smoke-restore-reader", ["smoke-restored"], [marker + "-0"])
+
+
+def import_disk(guest):
+    resource(guest, {"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+                     "metadata": {"name": "smoke-import", "annotations": {"cdi.kubevirt.io/storage.bind.immediate.requested": "true"}},
+                     "spec": {"source": {"registry": {"url": "docker://quay.io/kubevirt/cirros-container-disk-demo:latest",
+                                                      "pullMethod": "node"}},
+                              "pvc": claim("smoke-import")["spec"]}})
+    wait_for(guest, "datavolume/smoke-import", "status.phase", "Succeeded", 900)
+
+
+def console(guest):
+    version = guest.kubectl("-n kubevirt get kubevirt -o jsonpath='{.items[0].status.observedKubeVirtVersion}'").strip()
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("could not identify the installed KubeVirt release")
+    cfg = "/etc/rancher/rke2/rke2.yaml" if guest.rke2 else "/etc/rancher/k3s/k3s.yaml"
+    guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq expect "
+              f"&& curl -fsSL --retry 3 https://github.com/kubevirt/kubevirt/releases/download/{version}/virtctl-{version}-linux-amd64 "
+              "-o /tmp/smoke-virtctl && chmod +x /tmp/smoke-virtctl")
+    script = ("expect <<'EXPECT'\nset timeout 60\n"
+              f"spawn sudo /tmp/smoke-virtctl --kubeconfig {cfg} -n default console smoke-vm\n"
+              'expect {\n  -re "Successfully connected to .* console" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              'expect {\n  -re "login:" {send "smoke-probe\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT')
+    def answered():
+        guest.ssh(script, timeout=200)
+        return True
+    guest.wait("a response to input at the guest console", answered, 360)
+
+
+def telemetry(guest):
+    addr = guest.kubectl("-n lab get pod -l app=homestead-nodeprobe -o jsonpath='{.items[0].status.podIP}'").strip()
+    data = json.loads(guest.ssh(f"curl -fsS --max-time 10 http://{ipaddress.IPv4Address(addr)}:9099/"))
+    if not data.get("disks") or not all(isinstance(data.get(k), list) for k in ("thermal", "hwmon")):
+        raise ValueError("node probe did not report drives and thermal inventory")
+    # A guest with no emulated sensors legitimately has no temperatures.
+    if data.get("sensors") != len(data["thermal"]) + len(data["hwmon"]):
+        raise ValueError("node probe sensor count disagrees with its readings")
+
+
+def pressure(guest):
+    # Raise the free-space threshold inside this disposable cluster. Its data
+    # filesystem retains room to write while Longhorn really refuses placement.
+    original = guest.kubectl("-n longhorn-system get settings.longhorn.io storage-minimal-available-percentage "
+                             "-o jsonpath='{.value}'").strip()
+    if not original.isdecimal() or not 0 <= int(original) < 99:
+        raise ValueError("expected the fresh guest to have a free-space floor below 99%")
+    guest.kubectl("""-n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage --type=merge -p '{"value":"99"}'""")
+    def under_pressure():
+        nodes = json.loads(guest.kubectl("-n longhorn-system get nodes.longhorn.io -o json"))["items"]
+        disks = [d for n in nodes for d in n["status"]["diskStatus"].values()]
+        return bool(disks) and all(any(c["type"] == "Schedulable" and c["status"] == "False" and c.get("reason") == "DiskPressure"
+                                       for c in disk.get("conditions", [])) for disk in disks)
+    guest.wait("Longhorn disks under pressure", under_pressure, 300)
+    return original
+
+
+def after_pressure(guest, original, marker):
+    """Observe the same files after the fixture releases pressure. Keep the original verdict."""
+    outcome = {"volumes": {}, "restored_free_space_floor": original}
+    patch = [{"op": "test", "path": "/value", "value": "99"},
+             {"op": "replace", "path": "/value", "value": original}]
+    try:
+        guest.kubectl("-n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage "
+                      "--type=json -p " + shlex.quote(json.dumps(patch)))
+        read_holders(guest, marker, "pressure", outcome["volumes"])
+    except (ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        outcome["detail"] = str(error)[-1000:]
+    return outcome

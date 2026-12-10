@@ -1,0 +1,211 @@
+"""The post-restart probe must be unable to recreate data it is verifying."""
+import base64
+import gzip
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).parent / "integration"))
+import validation_checks as checks
+import validation_checkout
+import validation_vm
+import validation_platform as platform
+
+
+class CandidateSmokeTests(unittest.TestCase):
+    def test_checkout_image_is_preloaded_before_install_and_used_by_the_manifest(self):
+        guest = Mock(rke2=False)
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "image.tar"
+            archive.touch()
+            image = "docker.io/library/homestead-validation:" + "a" * 40
+            script = validation_checkout.prepare(guest, image, archive)
+        calls = guest.ssh.call_args_list
+        self.assertIn("/var/lib/rancher/k3s/agent/images/", calls[1].args[0])
+        self.assertIn("stdin", calls[1].kwargs)
+        manifest = calls[-1].kwargs["input_text"]
+        self.assertGreaterEqual(manifest.count("image: " + image), 2)
+        self.assertNotIn("image: ghcr.io/homestead-lab/homestead:", manifest)
+        self.assertTrue(script.endswith("/main/scripts/install.sh"))
+
+    def test_environment_uses_running_kernel_and_verifies_applied_workaround(self):
+        guest = Mock()
+        guest.ssh.side_effect = ["7.0.0-test\nx86_64\nUbuntu 26.04.1 LTS\n", "0\n"]
+        env = platform.environment(guest, ["kernel.example=0"])
+        self.assertEqual(env, {"kernel": "7.0.0-test", "architecture": "x86_64", "os": "Ubuntu 26.04.1 LTS",
+                               "sysctls": {"kernel.example": "0"}})
+        guest.ssh.side_effect = ["7.0.0-test\nx86_64\nUbuntu\n", "1\n"]
+        with self.assertRaisesRegex(ValueError, "differs"):
+            platform.environment(guest, ["kernel.example=0"])
+
+    def test_every_managed_component_has_concrete_install_observation_and_workload_proofs(self):
+        registry = platform.PARTS.REGISTRY
+        installer = (Path(__file__).resolve().parents[1] / "scripts/install.sh").read_text(encoding="utf-8")
+        for part, spec in registry.items():
+            with self.subTest(part=part):
+                platform.check_registration(part, spec)
+                if platform.ENV_PIN.fullmatch(spec.pin):
+                    self.assertIn("given " + spec.pin.split()[-1], installer, f"{part}: installer must read its pin")
+                else:
+                    self.assertTrue(callable(platform.INSTALLERS[spec.pin]))
+                self.assertTrue(callable(platform.OBSERVERS[spec.observe]))
+        future = registry["multus"]._replace(row="future-network")
+        for spec, reason in (
+            (future._replace(release=""), "release repository"),
+            (future._replace(pin=""), "installer"),
+            (future._replace(observe="guess"), "observer"),
+            (future._replace(checks=()), "workload check"),
+            (future._replace(checks=("homestead",)), "no functional rehearsal"),
+            (future, "functional network probe"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                platform.check_registration("future-network", spec)
+
+    def test_platform_input_pins_a_specific_stable_version(self):
+        self.assertEqual("HS_MULTUS_VERSION=4.3.214", platform.pin("multus=4.3.214"))
+        for value in ("unknown=v1.2.3", "cdi=latest", "kubevirt=v1.2.3;false",
+                      "k3s=v1.2.3+rke2r1", "multus=4.3.214 extra", "macvtap=0.13.2", "cdi=1.67.0", "kubevirt=1.10.0",
+                      "longhorn=1.13.0"):
+            with self.assertRaises(ValueError, msg=value):
+                platform.pin(value)
+
+    def test_observed_multus_version_comes_from_the_deployed_chart(self):
+        release = {"name": "multus", "info": {"status": "deployed"},
+                   "chart": {"metadata": {"name": "rke2-multus", "version": "4.3.214", "appVersion": "4.3.2"}}}
+        guest = Mock()
+        def secret():
+            packed = base64.b64encode(base64.b64encode(gzip.compress(json.dumps(release).encode()))).decode()
+            guest.kubectl.return_value = json.dumps({"items": [{"data": {"release": packed}}]})
+        secret()
+        self.assertEqual("4.3.214", platform.observed(guest, "multus"))
+        release["info"]["status"] = "failed"
+        secret()
+        self.assertEqual("", platform.observed(guest, "multus"))
+
+    def test_multus_waits_for_a_new_sandbox_processed_by_the_cni(self):
+        guest = Mock()
+        annotation = "k8s.v1.cni.cncf.io/network-status"
+        observations = iter([{}, {annotation: json.dumps([{"default": True, "ips": ["10.42.0.9"]}])}])
+        def kubectl(command, **kwargs):
+            if command.startswith("get pod/multus-startup-probe"):
+                return json.dumps({"metadata": {"annotations": next(observations)}})
+        guest.kubectl.side_effect = kubectl
+        def wait(what, probe, seconds):
+            self.assertNotEqual(True, probe(), "the pre-Multus pod must not pass")
+            self.assertTrue(probe())
+        guest.wait.side_effect = wait
+        platform._wait_multus(guest)
+        commands = [call.args[0] for call in guest.kubectl.call_args_list]
+        self.assertIn("--for=create ds/multus", commands[0])
+        self.assertIn("rollout status ds/multus", commands[1])
+        self.assertEqual(2, sum(command.startswith("delete pod/multus-startup-probe") for command in commands))
+        self.assertEqual(2, sum(command.startswith("apply -f") for command in commands))
+
+    def test_multus_traffic_probe_requires_secondary_attachment_and_peer_reachability(self):
+        guest = Mock()
+        with patch.object(platform, "_wait_multus"), patch.object(platform, "_networks") as networks:
+            networks.return_value = [{"name": "cbr0", "interface": "eth0", "default": True}]
+            with self.assertRaisesRegex(ValueError, "did not report the requested secondary attachment"):
+                platform._multus(guest)
+            networks.return_value.append({"name": "default/smoke-secondary", "interface": "net1"})
+            guest.kubectl.return_value = "5: net1    inet 198.18.0.4/24"
+            platform._multus(guest)
+        commands = [call.args[0] for call in guest.kubectl.call_args_list]
+        self.assertTrue(any("ping -I net1 -c 3 -W 5 198.18.0.4" in cmd for cmd in commands))
+        self.assertIn("pod/smoke-net-two", commands[-1])
+        self.assertIn("Succeeded", commands[-1])
+
+    def test_macvtap_needs_the_pinned_multus_chart_and_its_secondary_traffic(self):
+        self.assertEqual("HS_MULTUS_VERSION=v4.3.118", platform.pin("macvtap=v0.13.2"))
+        for success in (False, True):
+            checked = []
+            def network(guest, part):
+                checked.append(part)
+                if part == "multus" and not success:
+                    raise RuntimeError("secondary peer unreachable")
+            with patch.object(platform, "identify", return_value={"observed_version": "v4.3.118"}) as version, \
+                 patch.object(platform, "network_check", side_effect=network):
+                rows, guest = [], Mock()
+                validation_vm.network_trial(rows, guest, "macvtap")
+                version.assert_called_once_with(guest, "multus=v4.3.118")
+            self.assertEqual("v4.3.118", rows[0]["observed_version"])
+            self.assertEqual(success, rows[-1]["passed"])
+            if success:
+                self.assertEqual(["multus", "macvtap"], checked)
+            else:
+                self.assertEqual(["multus"], checked)
+                self.assertTrue(rows[-1]["inconclusive"])
+                self.assertEqual("multus", rows[-1]["blocked_by"])
+
+    def test_pressure_diagnostics_keep_the_manager_decision_for_the_original_volume(self):
+        guest = Mock()
+        guest.kubectl.side_effect = lambda cmd, **kwargs: "pvc-first" if "jsonpath=" in cmd else "controller state"
+        data = checks.recovery_diagnostics(guest, "pressure", {})
+        for text in ("nodes.longhorn.io -o yaml", "instancemanagers.longhorn.io -o yaml", "auto-salvage",
+                     "logs -l app=longhorn-manager", "grep -F -- pvc-first"):
+            self.assertIn(text, data)
+
+    def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
+        crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},
+                 {"check": "console", "passed": False, "blocked_by": "vm"}]
+        self.assertTrue(validation_vm.known_control_crash(crash))
+        self.assertFalse(validation_vm.known_control_crash(crash + [{"check": "backup-restore", "passed": False}]))
+        self.assertFalse(validation_vm.known_control_crash([{**crash[0], "detail": "failed to pull VM image"}, crash[1]]))
+
+    def test_reader_mounts_original_claims_read_only_and_compares_each_marker(self):
+        guest = Mock()
+        checks.read_markers(guest, "one", checks.CLAIMS, ["first", "second"])
+        apply = guest.kubectl.call_args_list[0].args[0]
+        spec = json.loads(apply.splitlines()[1])["spec"]
+        self.assertEqual([v["persistentVolumeClaim"]["claimName"] for v in spec["volumes"]], checks.CLAIMS)
+        self.assertTrue(all(m["readOnly"] for m in spec["containers"][0]["volumeMounts"]))
+        shell = spec["containers"][0]["command"][-1]
+        self.assertIn('test "$(cat /mnt/0/mark)" = first', shell)
+        self.assertIn('test "$(cat /mnt/1/mark)" = second', shell)
+
+    def test_independent_readers_keep_the_other_volumes_result_on_a_mount_failure(self):
+        guest = Mock()
+        evidence = {}
+
+        def once(what, probe, timeout):
+            self.assertIsNot(probe(), True)
+            self.assertTrue(evidence["rwx"]["verified"])
+            self.assertFalse(evidence["rwo"]["verified"])
+            self.assertIs(probe(), True)
+
+        guest.wait.side_effect = once
+        guest.kubectl.side_effect = [RuntimeError("RWO attach pending"), "original-1\n", "original-0\n"]
+        checks.read_holders(guest, "original", "pressure", evidence)
+        self.assertEqual([c.args[0] for c in guest.kubectl.call_args_list], [
+            "exec deployment/pressure-rwo-reader -- cat /mnt/0/mark",
+            "exec deployment/pressure-rwx-reader -- cat /mnt/0/mark",
+            "exec deployment/pressure-rwo-reader -- cat /mnt/0/mark",
+        ])
+
+    def test_a_different_marker_cannot_pass(self):
+        guest = Mock()
+        evidence = {}
+        guest.wait.side_effect = lambda _, probe, timeout: self.assertIsNot(probe(), True)
+        guest.kubectl.side_effect = ["another-0", "original-1"]
+        checks.read_holders(guest, "original", "smoke", evidence)
+        self.assertFalse(evidence["rwo"]["verified"])
+        self.assertTrue(evidence["rwx"]["verified"])
+
+    def test_reboot_requires_longhorn_to_report_disk_pressure(self):
+        guest = Mock()
+        guest.wait.side_effect = lambda what, check, timeout: self.assertTrue(check())
+        guest.kubectl.side_effect = ["25", "", json.dumps({"items": [{"status": {"diskStatus": {
+            "one": {"conditions": [{"type": "Schedulable", "status": "False", "reason": "DiskPressure"}]}}}}]})]
+        self.assertEqual("25", checks.pressure(guest))
+
+    def test_pressure_relief_observes_the_existing_files_after_a_guarded_setting_restore(self):
+        guest = Mock()
+        with patch.object(checks, "read_holders") as read:
+            result = checks.after_pressure(guest, "25", "original")
+        args = guest.kubectl.call_args.args[0]
+        self.assertIn('"op": "test", "path": "/value", "value": "99"', args)
+        self.assertIn('"op": "replace", "path": "/value", "value": "25"', args)
+        read.assert_called_once_with(guest, "original", "pressure", result["volumes"])

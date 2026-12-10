@@ -37,7 +37,7 @@ def sign(path):
     key = os.environ.get("VALIDATED_VERSIONS_KEY", "").strip()
     if not key:
         sys.exit("VALIDATED_VERSIONS_KEY is not set.")
-    document = VALIDATED.check(json.loads(pathlib.Path(path).read_text(encoding="utf-8")))
+    document = VALIDATED.check(json.loads(pathlib.Path(path).read_text(encoding="utf-8")), signing=True)
     secret = bytes.fromhex(key)
     document["signature"] = base64.b64encode(ED25519.sign(secret, VALIDATED.canonical(document))).decode()
     if not VALIDATED.verify(document, ED25519.public_key(secret).hex()):

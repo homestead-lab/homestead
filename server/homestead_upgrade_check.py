@@ -61,13 +61,13 @@ def kubevirt_pair(kubevirt, kube_minors):
                 "fault": [_text(m) for m in fault], "newer": newer, "source": source, "checked": KNOWN.CHECKED}
 
     if not here or not kube:
-        return pair("unchecked", "Homestead could not read both versions, so it has not checked whether they work together.")
+        return pair("unchecked", "Both installed versions are needed to look up upstream support.")
     name = f"KubeVirt {_text(here)}"
     read = f"KubeVirt's compatibility table, as Homestead last read it on {_day(KNOWN.CHECKED)}"
     row = table["rows"].get(_text(here))
     if not row:
-        return pair("unchecked", f"{name} is not in {read}, so Homestead has not checked it against Kubernetes "
-                                 f"{_listing(kube)}.")
+        return pair("unchecked", f"KubeVirt's support table reviewed on {_day(KNOWN.CHECKED)} has no entry for "
+                                 f"{name} on Kubernetes {_listing(kube)}.")
     supported = {_key(v) for v in row["supported"]}
     eol = {_key(v) for v in row["eol"]}
     low, high = (_key(v) for v in table["columns"])
@@ -88,8 +88,7 @@ def kubevirt_pair(kubevirt, kube_minors):
                                f"still work, but the KubeVirt project does not test {name} on {_listing(outside)}.{hint}",
                     outside, _text(newer[0]) if newer else "")
     if any(m < low for m in kube):
-        return pair("unchecked", f"{read}, starts at Kubernetes {_text(low)}, so Homestead has not checked "
-                                 f"Kubernetes {_listing(kube)}.")
+        return pair("unchecked", f"The oldest Kubernetes version in {read} is {_text(low)}.")
     ended = [m for m in kube if m in eol]
     if ended:
         now = (f" {name} is also supported on Kubernetes {_listing(supported)}, which still "
@@ -124,7 +123,7 @@ def _kubevirt_findings(kubevirt, kube_minors, add, before):
     elif pair["status"] == "supported":
         add("info", f"{name} supports Kubernetes {every}", pair["detail"], pair["source"])
     else:
-        add("unknown", f"{name} on Kubernetes {every}: not checked", pair["detail"], pair["source"])
+        add("unknown", f"Upstream support unknown for {name} on Kubernetes {every}", pair["detail"], pair["source"])
 
 
 # ------------------------------------------------------------------ Longhorn

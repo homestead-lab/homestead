@@ -9,10 +9,10 @@ smoke checks:
 
 - k3s and Homestead Ready;
 - a Longhorn ReadWriteOnce and a ReadWriteMany volume written and read back;
-- a KubeVirt VM started and still running a minute later, with no crash
-  event: what a kernel that breaks QEMU (#1348's AppArmor stacking) fails;
-- an unclean restart (sysrq, no drain), then Homestead and both volumes back
-  without help.
+- a KubeVirt VM and a live serial console, a CDI import and node-probe telemetry;
+- a Longhorn snapshot backed up to an external S3 store, restored to a separate volume and read;
+- two unclean restarts, including one with Longhorn reporting disk pressure.
+  Read-only pods verify the original markers after each new boot.
 
 The KubeVirt VM is a third level of virtualisation on a CI runner, so it runs
 in KubeVirt's emulation mode: QEMU, its threads and the host's AppArmor
@@ -36,15 +36,22 @@ import tempfile
 import textwrap
 import time
 import urllib.request
+import urllib.error
+import uuid
+from contextlib import contextmanager, ExitStack
+
+import validation_checks as checks
+import validation_platform as platform_checks
+import validation_checkout
 
 # Ubuntu minimal, as Homestead recommends (Installing on k3s).
 IMAGE = "https://cloud-images.ubuntu.com/minimal/daily/{release}/current/{release}-minimal-cloudimg-amd64.img"
 INSTALLER = "https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/install.sh"
 SSH_PORT = 2222
-# A platform candidate is installed through the installer's own version options.
-PINS = {"k3s": "HS_DIST=k3s HS_K8S_VERSION", "rke2": "HS_DIST=rke2 HS_K8S_VERSION", "longhorn": "HS_LONGHORN_VERSION",
-        "kubevirt": "HS_KUBEVIRT_VERSION", "cdi": "HS_CDI_VERSION"}
 AFFECTS = {"homestead": ["homestead"], "volumes": ["longhorn"], "vm": ["kubevirt"], "unclean-restart": ["homestead", "longhorn"]}
+AFFECTS.update({"disk-pressure-restart": ["homestead", "longhorn"], "backup-restore": ["longhorn"], "pressure-install": ["homestead"],
+                "pressure-homestead": ["homestead"],
+                "console": ["kubevirt"], "cdi-import": ["cdi"], "node-probe": ["nodeprobe"]})
 
 
 def log(message):
@@ -55,12 +62,13 @@ class Guest:
     def __init__(self, work, key):
         self.work, self.key = work, key
 
-    def ssh(self, command, timeout=600, check=True):
+    def ssh(self, command, timeout=600, check=True, stdin=None, input_text=None):
         done = subprocess.run(["ssh", "-i", str(self.key), "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
                                "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
-                               "ubuntu@127.0.0.1", command], capture_output=True, text=True, timeout=timeout)
+                               "ubuntu@127.0.0.1", command], capture_output=True, text=True, timeout=timeout,
+                              stdin=stdin, input=input_text)
         if check and done.returncode != 0:
-            raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {(done.stderr or done.stdout)[-600:]}")
+            raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {done.stdout[-900:]}\n{done.stderr[-900:]}")
         return done.stdout
 
     rke2 = False
@@ -94,9 +102,8 @@ class Guest:
         raise RuntimeError(f"{what} did not happen within {seconds // 60} minutes; last seen: {last}")
 
 
-def boot(work, release, kernel, sysctls=()):
+def boot(work, release, kernel, sysctls, base, console):
     """The cloud image, a cloud-init seed, and QEMU started with KVM."""
-    base = work / f"{release}.img"
     if not base.exists():
         log(f"downloading the {release} cloud image")
         urllib.request.urlretrieve(IMAGE.format(release=release), base)
@@ -129,27 +136,72 @@ def boot(work, release, kernel, sysctls=()):
     qemu = subprocess.Popen(["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(cpus), "-m", str(memory),
                              "-drive", f"file={disk},if=virtio", "-drive", f"file={seed},if=virtio,format=raw",
                              "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22", "-device", "virtio-net-pci,netdev=n0",
-                             "-display", "none", "-serial", f"file:{work / 'console.log'}"])
+                             "-display", "none", "-serial", f"file:{console}"])
     return qemu, Guest(work, key)
 
 
-def install(guest, kernel, pin="", homestead=""):
+def install(guest, kernel, pin="", homestead="", host_package="", checkout=None):
     if kernel:
         package = kernel.split("=", 1)[0]
         guest.wait("the candidate kernel's boot",
                    lambda: package[len("linux-image-"):] in guest.ssh("test -f /var/lib/cloud/candidate-installed && uname -r", check=False) or "not yet",
                    1500, every=15)
+    if host_package:
+        install_host_package(guest, host_package)
     log("running the installer, as a person would")
     # The answers a person accepting the defaults gives; unattended, the
     # installer asks for each one it would otherwise show.
     env = ("HS_ROLE=new HS_DIST=k3s HS_LONGHORN=yes HS_KUBEVIRT=yes HS_NODEPROBE=yes HS_CONSOLE=yes "
            "HS_LONGHORN_VOLUME=0 HS_NODE_IP=$(hostname -I | cut -d' ' -f1) HS_YES=1")
     if pin:
-        env = env.replace("HS_DIST=k3s ", "") + " " + pin
+        if pin.startswith("HS_DIST="):
+            env = env.replace("HS_DIST=k3s ", "")
+        env += " " + pin
     if homestead:
         env += f" HS_VERSION={homestead}"
-    guest.ssh(f"curl -sfL {INSTALLER} -o /tmp/install.sh && sudo {env} sh /tmp/install.sh > /tmp/install.log 2>&1 "
-              "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)
+    if checkout:
+        installer = validation_checkout.prepare(guest, *checkout)
+        env += " HOMESTEAD_REF=main"
+    else:
+        installer = "/tmp/install.sh"
+        guest.ssh(f"curl --retry 3 -fsSL {INSTALLER} -o {installer}")
+    def launch(options):
+        guest.ssh(f"sudo {options} sh {installer} > /tmp/install.log 2>&1 "
+                  "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)
+    try:
+        launch(env)
+    except RuntimeError as error:
+        if "k3s's release could not be found" not in str(error) or "HS_K8S_VERSION=" in env:
+            raise
+        # The installer falls back to the latest public release when the
+        # channel is unavailable. Resolve that fallback from the outer runner.
+        request = urllib.request.Request("https://api.github.com/repos/k3s-io/k3s/releases/latest",
+                                         headers={"User-Agent": "homestead-validation"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            version = json.load(response)["tag_name"]
+        if not re.fullmatch(r"v\d+\.\d+\.\d+\+k3s\d+", version):
+            raise ValueError("k3s did not return a stable release")
+        log(f"guest could not resolve the k3s channel; retrying the installer with {version}")
+        launch(f"{env} HS_K8S_VERSION={version}")
+
+
+def install_host_package(guest, selection):
+    if not re.fullmatch(r"(apparmor|linux-firmware)=[0-9][A-Za-z0-9.+:~\-]*", selection):
+        raise ValueError("unsupported host package or version")
+    guest.ssh("sudo cloud-init status --wait >/dev/null && sudo apt-get update -qq && "
+              f"sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {shlex.quote(selection)}")
+    old_boot = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
+    guest.ssh("sudo systemctl reboot", check=False)
+    guest.wait("candidate package reboot", lambda: new_boot(guest, old_boot), 600)
+    name, version = selection.split("=", 1)
+    actual = guest.ssh("dpkg-query -W -f='${Version}' " + name).strip()
+    if actual != version:
+        raise ValueError(f"{name} is {actual}, expected {version}")
+
+
+def new_boot(guest, previous):
+    value = guest.ssh("cat /proc/sys/kernel/random/boot_id", timeout=15, check=False).strip()
+    return bool(re.fullmatch(r"[0-9a-f-]{36}", value)) and value != previous
 
 
 def homestead_ready(guest):
@@ -157,43 +209,25 @@ def homestead_ready(guest):
     return True if out == "1" else f"homestead ready replicas: {out or 'none'}"
 
 
-VOLUMES = """
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: smoke-rwo, namespace: default}
-spec: {accessModes: [ReadWriteOnce], storageClassName: longhorn, resources: {requests: {storage: 1Gi}}}
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: smoke-rwx, namespace: default}
-spec: {accessModes: [ReadWriteMany], storageClassName: longhorn, resources: {requests: {storage: 1Gi}}}
----
-apiVersion: v1
-kind: Pod
-metadata: {name: smoke-writer, namespace: default}
-spec:
-  restartPolicy: Never
-  containers:
-  - name: w
-    image: busybox:1.36
-    command: ["sh", "-c", "cat /rwo/mark /rwx/mark 2>/dev/null || (echo written > /rwo/mark && echo written > /rwx/mark && sync && cat /rwo/mark /rwx/mark)"]
-    volumeMounts: [{name: rwo, mountPath: /rwo}, {name: rwx, mountPath: /rwx}]
-  volumes:
-  - {name: rwo, persistentVolumeClaim: {claimName: smoke-rwo}}
-  - {name: rwx, persistentVolumeClaim: {claimName: smoke-rwx}}
-"""
-
 VM = """
 apiVersion: kubevirt.io/v1
 kind: VirtualMachineInstance
 metadata: {name: smoke-vm, namespace: default}
 spec:
   domain:
-    devices: {disks: [{name: root, disk: {bus: virtio}}]}
+    devices:
+      disks:
+      - {name: root, disk: {bus: virtio}}
+      - {name: cloudinit, disk: {bus: virtio}}
     resources: {requests: {memory: 128Mi}}
   volumes:
   - name: root
     containerDisk: {image: quay.io/kubevirt/cirros-container-disk-demo:latest}
+  - name: cloudinit
+    cloudInitNoCloud:
+      userData: |
+        #!/bin/sh
+        echo "console ready" > /dev/ttyS0
 """
 
 
@@ -201,12 +235,8 @@ def apply(guest, manifest):
     guest.kubectl("apply -f - <<'EOF'\n" + textwrap.dedent(manifest) + "\nEOF")
 
 
-def volumes_written(guest):
-    phase = guest.kubectl("-n default get pod smoke-writer -o jsonpath='{.status.phase}'", check=False).strip()
-    if phase != "Succeeded":
-        return f"writer pod: {phase or 'not there'}"
-    out = guest.kubectl("-n default logs smoke-writer")
-    return True if out.split() == ["written", "written"] else f"read back: {out.strip()!r}"
+class VMCrash(Exception):
+    """A terminal guest crash should not use the retry budget for API reads."""
 
 
 def vm_running(guest, since):
@@ -214,7 +244,7 @@ def vm_running(guest, since):
     crashed = guest.kubectl("-n default get events --field-selector involvedObject.name=smoke-vm "
                             "-o jsonpath='{range .items[*]}{.reason}: {.message}{\"\\n\"}{end}'", check=False)
     if "crashed" in crashed.lower() or phase == "Failed":
-        raise RuntimeError(f"the VM crashed: {crashed[-600:]}")
+        raise VMCrash(f"the VM crashed: {crashed[-1200:]}")
     if phase != "Running":
         return f"VM phase: {phase or 'not there'}"
     return True if time.time() - since >= 60 else "running, watching for a minute"
@@ -227,71 +257,200 @@ def check(results, name, fn):
         results.append({"check": name, "passed": True, "seconds": int(time.time() - started)})
         log(f"PASS {name}")
     except Exception as error:
-        results.append({"check": name, "passed": False, "seconds": int(time.time() - started),
-                        "detail": str(error)[-1500:], "affects": AFFECTS.get(name, [])})
+        entry = {"check": name, "passed": False, "seconds": int(time.time() - started),
+                 "detail": str(error)[-1500:], "affects": AFFECTS.get(name, [])}
+        if isinstance(error, urllib.error.URLError) or (name in ("install", "pressure-install") and any(
+                msg in str(error) for msg in ("release could not be found", "Could not resolve host", "Could not resolve '",
+                                              "API rate limit exceeded", "Temporary failure resolving"))):
+            entry["inconclusive"] = True
+        results.append(entry)
         log(f"FAIL {name}: {error}")
 
 
-def run(args):
-    work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-"))
-    work.mkdir(parents=True, exist_ok=True)
-    results, qemu = [], None
-    try:
-        qemu, guest = boot(work, args.release, args.kernel, [s for s in args.sysctl if s])
-        guest.wait_ssh(900)
-        pin = ""
-        if args.platform:
-            part, version = args.platform.split("=", 1)
-            pin = f"{PINS[part]}={version}"
-            guest.rke2 = part == "rke2"
-        check(results, "install", lambda: install(guest, args.kernel, pin, args.homestead))
-        if not results[-1]["passed"]:
-            return results, work
-        check(results, "homestead", lambda: guest.wait("Homestead Ready", lambda: homestead_ready(guest), 1800))
-        check(results, "volumes", lambda: (apply(guest, VOLUMES),
-                                           guest.wait("both volumes written", lambda: volumes_written(guest), 900)))
-        since = time.time()
-        check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
+def version_check(results, guest, candidate, name="platform-version"):
+    proof = {}
+    check(results, name, lambda: proof.update(platform_checks.identify(guest, candidate)))
+    results[-1].update(proof)
 
-        def unclean():
-            guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
-            time.sleep(20)
-            guest.wait_ssh(900)
-            guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
-            guest.kubectl("-n default delete pod smoke-writer --wait=true", timeout=300, check=False)
-            apply(guest, VOLUMES)
-            guest.wait("both volumes read back after the restart", lambda: volumes_written(guest), 1200)
-        check(results, "unclean-restart", unclean)
+
+@contextmanager
+def fresh_guest(work, args, prefix):
+    # The read-only Ubuntu cloud image is shared. Each install gets its own
+    # disk, cloud-init seed and SSH key, and releases its disk before the next.
+    console = work / ("console.log" if prefix == "smoke" else "pressure-console.log")
+    with tempfile.TemporaryDirectory(prefix=prefix + "-", dir=work) as tmp:
+        qemu, guest = boot(pathlib.Path(tmp), args.release, args.kernel, args.sysctl,
+                           work / f"{args.release}.img", console)
         try:
-            (work / "cluster.txt").write_text(guest.kubectl("get nodes,pods -A -o wide", check=False)
-                                              + guest.ssh("uname -r", check=False))
-        except Exception:
-            pass
-        return results, work
-    except Exception as error:
-        results.append({"check": "boot", "passed": False, "detail": str(error)[-1500:], "affects": ["homestead"]})
-        return results, work
-    finally:
-        if qemu:
+            guest.wait_ssh(900)
+            yield guest
+        finally:
             qemu.terminate()
+            try:
+                qemu.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                qemu.kill()
+                qemu.wait()
+
+
+def configure_install(args, guest, checkout):
+    pin = ""
+    if args.platform:
+        part, _ = platform_checks.selection(args.platform)
+        pin = platform_checks.pin(args.platform)
+        guest.rke2 = part == "rke2"
+    install(guest, args.kernel, pin, args.homestead, args.host_package, checkout)
+    if checkout:
+        deployed = guest.kubectl("-n lab get deployment homestead "
+                                 "-o jsonpath='{.spec.template.spec.containers[?(@.name==\"homestead\")].image}'")
+        if deployed.strip() != checkout[0]:
+            raise RuntimeError("The installed Homestead deployment does not use the checkout image")
+
+
+def smoke(guest, marker, results, stores):
+    check(results, "volumes", lambda: checks.seed(guest, marker))
+    check(results, "node-probe", lambda: checks.telemetry(guest))
+    check(results, "cdi-import", lambda: checks.import_disk(guest))
+    since = time.time()
+    check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
+    if results[-1]["passed"]:
+        check(results, "console", lambda: checks.console(guest))
+    else:
+        results.append({"check": "console", "passed": False, "blocked_by": "vm", "affects": ["kubevirt"]})
+    def backup():
+        stores.enter_context(checks.backup_store(guest))
+        checks.backup_restore(guest, marker)
+    check(results, "backup-restore", backup)
+
+
+def restart(guest, marker, prefix, evidence, before, fixture):
+    if prefix == "pressure":
+        checks.seed(guest, marker, prefix)
+        fixture["original_floor"] = checks.pressure(guest)
+    checks.read_holders(guest, marker, prefix, before)
+    previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
+    if not re.fullmatch(r"[0-9a-f-]{36}", previous):
+        raise ValueError("No valid boot ID before the power cut")
+    try:
+        guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
+    except subprocess.TimeoutExpired:
+        pass  # A hard reset can leave SSH waiting. The new boot ID proves it ran.
+    guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
+    guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
+    checks.read_holders(guest, marker, prefix, evidence)
+
+
+def network_trial(results, guest, part):
+    prerequisite = platform_checks.PARTS.NETWORK_PREREQUISITES.get(part)
+    if prerequisite:
+        provider, version = prerequisite
+        proof = {}
+        def exercise_provider():
+            proof.update(platform_checks.identify(guest, f"{provider}={version}"))
+            platform_checks.network_check(guest, provider)
+        check(results, "platform-network-prerequisite", exercise_provider)
+        results[-1].update(proof, part=provider, required_by=part)
+        if not results[-1]["passed"]:
+            results[-1]["inconclusive"] = True
+            results.append({"check": "platform-network", "part": part, "passed": False, "inconclusive": True,
+                            "blocked_by": provider, "detail": f"{provider} {version} did not pass its network test"})
+            return
+    check(results, "platform-network", lambda: platform_checks.network_check(guest, part))
+    results[-1].update(part=part, affects=[part])
+
+
+def run(args):
+    work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-")).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    results = []
+    checkout = validation_checkout.build(work) if args.checkout else None
+    for prefix, trial in (("smoke", "unclean-restart"), ("pressure", "disk-pressure-restart")):
+        try:
+            with fresh_guest(work, args, prefix) as guest, ExitStack() as stores:
+                check(results, "install" if prefix == "smoke" else "pressure-install",
+                      lambda: configure_install(args, guest, checkout))
+                if checkout:
+                    results[-1]["checkout_image"] = checkout[0]
+                if not results[-1]["passed"]:
+                    break
+                ready = "homestead" if prefix == "smoke" else "pressure-homestead"
+                check(results, ready, lambda: guest.wait("Homestead Ready", lambda: homestead_ready(guest), 1800))
+                if not results[-1]["passed"]:
+                    continue
+                if args.platform:
+                    part, version = platform_checks.selection(args.platform)
+                    version_check(results, guest, args.platform,
+                                  "platform-version" if prefix == "smoke" else "platform-version-pressure")
+                    if not results[-1]["passed"]:
+                        continue
+                marker = uuid.uuid4().hex
+                if prefix == "smoke":
+                    if args.platform and "platform-network" in platform_checks.PARTS.REGISTRY[part].checks:
+                        network_trial(results, guest, part)
+                    smoke(guest, marker, results, stores)
+                if args.platform:
+                    versions = platform_checks.inventory(guest)
+                    environment = platform_checks.environment(guest, args.sysctl)
+                    name = "platform-inventory" if prefix == "smoke" else "platform-inventory-pressure"
+                    results.append({"check": name, "passed": versions.get(part) == version,
+                                    "installed_with": versions, "test_environment": environment})
+                    if prefix == "pressure":
+                        first = next((row for row in results if row["check"] == "platform-inventory"), {})
+                        if first.get("installed_with") != versions or first.get("test_environment") != environment:
+                            results[-1].update(passed=False, inconclusive=True,
+                                               detail="The two guests did not report the same platform and host versions.")
+                before, evidence, fixture = {}, {}, {}
+                check(results, trial, lambda: restart(guest, marker, prefix, evidence, before, fixture))
+                results[-1].update(before_restart=before, volumes=evidence)
+                try:
+                    (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, evidence))
+                    (work / ("cluster.txt" if prefix == "smoke" else "pressure-cluster.txt")).write_text(
+                        guest.kubectl("get nodes,pods -A -o wide", check=False)
+                        + guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-18000:])
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    log(f"{prefix} recovery diagnostics incomplete: {error}")
+                if checkout and fixture.get("original_floor") and evidence and not results[-1]["passed"]:
+                    # This separate PR diagnostic runs only after preserving the unattended verdict and logs.
+                    results[-1]["after_pressure_released"] = checks.after_pressure(guest, fixture["original_floor"], marker)
+        except Exception as error:
+            entry = {"check": f"{prefix}-guest", "passed": False, "detail": str(error)[-1500:], "affects": ["homestead"]}
+            if isinstance(error, urllib.error.URLError):
+                entry["inconclusive"] = True
+            results.append(entry)
+    return results, work
+
+
+def known_control_crash(results):
+    failures = {r["check"]: r for r in results if not r["passed"]}
+    return (set(failures) == {"vm", "console"} and failures["console"].get("blocked_by") == "vm" and
+            "qemu:cpus_kick_thread: Permission denied" in failures["vm"].get("detail", ""))
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--kernel", default="", help="a candidate kernel, as linux-image-<abi>=<version>")
+    parser.add_argument("--host-package", default="", help="Ubuntu apparmor or linux-firmware as package=version")
+    parser.add_argument("--allow-known-crash-in-proof", action="store_true",
+                        help="for the PR control only: accept the recorded QEMU signal failure if all other checks passed")
     parser.add_argument("--release", default="resolute", help="the Ubuntu cloud image release (26.04: resolute)")
-    parser.add_argument("--platform", default="", help="a platform candidate, as part=version (k3s, rke2, longhorn, kubevirt, cdi)")
+    parser.add_argument("--platform", default="", help="a platform candidate, as part=version (" + ", ".join(platform_checks.PARTS.REGISTRY) + ")")
     parser.add_argument("--candidate", default="{}", help="the candidate as the daily workflow found it, kept in the results")
     parser.add_argument("--sysctl", action="append", default=[], help="a kernel setting to apply first, as key=value")
     parser.add_argument("--homestead", default="", help="the Homestead release to install, as 2.8.335 (empty: the newest stable)")
     parser.add_argument("--work", default="")
+    parser.add_argument("--checkout", action="store_true", help="install this checkout in both disposable guests")
     args = parser.parse_args()
+    if args.checkout and args.homestead:
+        parser.error("choose either the checkout or a published Homestead version")
     if args.kernel and not args.kernel.startswith("linux-image-"):
         sys.exit("--kernel is linux-image-<abi>=<version>")
     if args.homestead and not re.fullmatch(r"\d+\.\d+\.\d+(-dev\.\d+)?", args.homestead):
         sys.exit("--homestead is a release, as 2.8.335 or 2.8.335-dev.14")
-    if args.platform and args.platform.split("=", 1)[0] not in PINS:
-        sys.exit(f"--platform is one of {', '.join(PINS)}, as part=version")
+    if args.platform:
+        try:
+            platform_checks.selection(args.platform)
+        except ValueError as error:
+            parser.error(str(error))
     results, work = run(args)
     report = {"release": args.release, "kernel": args.kernel, "platform": args.platform, "sysctl": args.sysctl,
               "homestead": args.homestead,
@@ -300,7 +459,10 @@ def main():
               + "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", "")}
     (work / "results.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report, indent=1))
-    sys.exit(0 if report["passed"] else 1)
+    # Keep the bad verdict in the report. The control in the paired PR proof
+    # may reproduce this exact regression. The candidate matrix never uses it.
+    expected_control = args.allow_known_crash_in_proof and known_control_crash(results)
+    sys.exit(0 if report["passed"] or expected_control else 1)
 
 
 if __name__ == "__main__":

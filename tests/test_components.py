@@ -18,7 +18,7 @@ LONGHORN = [{"tag_name": "v1.10.0-rc1", "prerelease": True}, {"tag_name": "v1.9.
 
 K3S_GITHUB = [{"tag_name": "v1.34.2-rc1+k3s1", "prerelease": True}, {"tag_name": "v1.34.1+k3s1"},
               {"tag_name": "v1.33.5+k3s1"}, {"tag_name": "v1.33.4+k3s2"}, {"tag_name": "v1.33.5+k3s2"},
-              {"tag_name": "v1.32.9+k3s1"}, {"tag_name": "v1.32.9"}]
+              {"tag_name": "v1.32.9+k3s1"}, {"tag_name": "v1.32.9"}, {"tag_name": "v1.32.10+rke2r1"}]
 
 
 class ChannelFallbackTests(unittest.TestCase):

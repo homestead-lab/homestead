@@ -46,3 +46,19 @@ test("every release-notes link has the same label", () => {
   assert.doesNotMatch(html, />Notes</);
   assert.equal((html.match(/Release notes/g) || []).length, 2);
 });
+
+
+test("up to date is independent of the test verdict for the installed version", () => {
+  const render = result => card({components: [part("cdi", {how: "helmchart", installed_validation: result})]}).html;
+  assert.match(render({status: "untested"}), /up to date[\s\S]*Installed version · No test result yet/);
+  const run = "https://github.com/homestead-lab/homestead/actions/runs/1234";
+  const inconclusive = render({status: "untested", inconclusive: true, reason: "Node checks failed", evidence: run});
+  assert.match(inconclusive, /Installed version · Test inconclusive · Node checks failed/);
+  assert.ok(inconclusive.includes(`href="${run}"`));
+  const passed = render({status: "validated", evidence: run});
+  assert.match(passed, /Installed version · Passed Homestead tests/);
+  assert.ok(passed.includes(`href="${run}"`));
+  const fixed = render({status: "bad", reason: "Disk import failed", workaround_available: true});
+  assert.match(fixed, /Known issue · workaround available · Disk import failed/);
+  assert.doesNotMatch(fixed, /Passed Homestead tests/);
+});

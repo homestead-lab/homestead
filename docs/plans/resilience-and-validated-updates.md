@@ -101,14 +101,10 @@ under DiskPressure too.
   running through the outage.
 - **Trigger, and nothing else:** Homestead's pod waiting on its data volume, that
   volume faulted, and Longhorn's auto-salvage refusing it.
-- **Action:** salvage that one volume with Longhorn's own salvage action, which
-  does not apply the free-space rule. No cluster-wide setting is changed, and no
-  other volume is touched.
-- **Record:** a line in the node probe's log, a Kubernetes event, and an alert
-  once Homestead is back ("Homestead's data volume was salvaged after a restart:
-  disk *path* is below Longhorn's free space threshold").
-- **Limits:** at most once per boot of the host, and never while a self-data move
-  or restore holds the volume.
+- **Action:** identify the replica disk, its free space and the configured threshold.
+  Longhorn checks that the disk is schedulable for both automatic and manual
+  salvage. Free space on the affected disk, then allow Longhorn to retry.
+  The watchdog keeps checking while the management app is offline.
 - **Second case (added 18 November 2026, k3s):** the volume is attached, but none
   of its engines runs, because the instance manager that came back with the host
   runs none and Longhorn never noticed. If no Homestead pod is Ready for five
@@ -125,9 +121,8 @@ under DiskPressure too.
 
 - **Node doctor** (`scripts/install.sh`, the `doctor_*` checks) finds Homestead's
   pod waiting on its volume and reads why:
-  - volume faulted, and auto-salvage blocked by a disk under pressure: offer to
-    salvage it, or to lower the threshold until the salvage finishes and then
-    restore it;
+  - volume faulted, and auto-salvage blocked by a disk under pressure: identify the affected disk and free space, or explicitly review a temporary
+    threshold change;
   - engine or copy stuck in `unknown` after a restart: offer to scale Homestead
     to zero, wait for the detach, and scale it back.
 
@@ -243,7 +238,11 @@ A test harness, run in CI on a schedule and on demand:
    - k3s or RKE2 Ready, Homestead Ready;
    - Longhorn RWO and RWX volumes attach, write and read back;
    - an **unclean restart** (power off without a drain), then Homestead and every
-     volume back without help, including with a disk under DiskPressure;
+     volume back without help, including with a disk under DiskPressure. Each
+     trial starts with a fresh installation. Separate read-only workloads for
+     RWO and RWX check the original files before and after the power cut.
+     `results.json` records each reader’s verdict; `*-recovery.txt` records
+     the corresponding Longhorn volume, engine, replica and attachment state;
    - a KubeVirt VM boots and answers on its console, which catches the QEMU,
      AppArmor and SELinux class of failure;
    - a CDI disk import;
@@ -323,6 +322,16 @@ shows it beside a validated kernel.
 
 ## 8. Decisions
 
+The daily candidate job pushes its results to a review branch and places an
+**Open the results pull request against dev** link in the workflow summary.
+A maintainer follows the link, reviews the evidence and merges the results.
+A confirmed platform version gets a failed verdict when one of its own
+registered checks fails. A failure elsewhere in the suite leaves its result
+inconclusive, links the run and keeps the candidate eligible for a retry.
+Every required check must pass to publish a validated result.
+The job needs branch-write access only. This preserves the organization's
+restriction on Actions creating or approving pull requests.
+
 Agreed on 2026-11-10.
 
 | # | Question | Decision |
@@ -335,3 +344,10 @@ Agreed on 2026-11-10.
 | 6 | Watchdog | **Allowed** to salvage Homestead's data volume without a person, within the limits in 3.3; since 18 November 2026 also to stop and start Homestead when that volume is stuck attached with no running engine (3.3), with the probe's own Role |
 | 7 | Single host | **`local-path` by default**, moved to Longhorn **automatically** once the cluster grows past one host (3.1) |
 | 8 | Security fixes | **24-hour turnaround accepted**, and clusters that do not use the affected feature may take a version that failed only for that feature |
+
+
+Platform discovery follows stable k3s, RKE2, Longhorn, KubeVirt, CDI and macvtap releases and the Multus and kube-vip Helm chart indexes. The chart version identifies a networking candidate. Each daily candidate runs in its own disposable Ubuntu VM rehearsal. A passing platform entry requires the installed version from both reboot cases, the feature checks and independent reads of the original volume contents after each reboot. Multus passes traffic between two pods on a secondary network; kube-vip serves a guest-local test address; macvtap allocates the secondary tap device. Before grading macvtap, the guest installs the pinned Multus prerequisite, reads its deployed chart version and requires two pods to exchange packets on a secondary network. If that fails the macvtap result is inconclusive. Hardware passthrough and physical disks are outside this rehearsal. Harvester's bundled components follow Harvester's own upgrade process.
+
+Settings → Updates → Which versions to install → Platform test results lists each tested version and its run. New networking results use the signed `platform_addons` section, so older clients continue to verify and read their existing platform and kernel results. The daily workflow lives on the default branch. For a read-only rehearsal of a specific branch, dispatch **Validate versions** on that ref and set **platform**, for example `multus=4.3.214`. A dispatch produces run evidence; only the daily recording workflow proposes changes to the signed list.
+
+Every component Homestead can upgrade through Settings has a registration in `server/homestead_validation_parts.py`. That registration supplies its upstream release source, exact installer pin, a way to read the running version and the workload checks that exercise it. Daily discovery includes all registered components. When adding a managed component, extend the VM installer and its observers or functional probes as needed. The report and rehearsal tests in `test_platform_baseline.py` and `test_candidate_smoke.py` check this contract. The Updates row shows the installed version’s catalog verdict even when no upgrade is available.

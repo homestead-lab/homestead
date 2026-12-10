@@ -112,6 +112,53 @@ class NetworkRowTests(unittest.TestCase):
         self.assertEqual(("0.11.1", "0.12.0", "helmchart", "v1.2.3"), (vip["installed"], vip["next"], vip["how"], vip["app"]))
         self.assertEqual(("v4.3.102", "v4.3.103", "helmchart"), (multus["installed"], multus["next"], multus["how"]))
 
+    def test_every_managed_updates_row_requires_its_distribution_or_addon_rehearsal(self):
+        # Exercise the actual host Updates report, with all managed chart types
+        # installed. The cluster row must require the distribution really in use.
+        import homestead_macvtap as MACVTAP
+        self.enterContext(patch.object(MACVTAP, "inspect", return_value={"installed": True, "version": "v0.13.2"}))
+        charts = [helmchart(chart, {"chart": "rke2-multus" if part == "multus" else part, "version": "1.0.0"})
+                  for part, chart in C.CHARTS.items()]
+        for chart in charts:
+            chart["metadata"]["labels"] = {C.NAMES.key("managed"): "true"}
+        cluster = Cluster(self, dict(K3S, longhorn=True, kubevirt=True, cdi=True), *charts)
+        named = set()
+        for distro in ("k3s", "rke2"):
+            cluster.platform["distribution"] = distro
+            rows = C.report()["components"]
+            for row in rows:
+                self.assertIn(row["how"], C.PARTS.MANAGED, row)
+                part = row["validation_part"]
+                self.assertEqual(row["id"], C.PARTS.REGISTRY[part].row)
+                named.add(part)
+            self.assertEqual(distro, next(r for r in rows if r["id"] == "cluster")["validation_part"])
+        self.assertEqual(set(C.PARTS.REGISTRY), named)
+        with self.assertRaisesRegex(ValueError, "Register its release source"):
+            C._row("future-csi", "Future CSI", "v1.0.0", "future-csi", "helmchart")
+        with self.assertRaisesRegex(ValueError, "managed or external"):
+            C._row("future-csi", "Future CSI", "v1.0.0", "future-csi", "new-controller")
+        # A new producer must not bypass the contract by adding a raw row.
+        with patch.object(C, "network_rows", return_value=[{"id": "future-csi", "how": "helmchart"}]):
+            with self.assertRaisesRegex(ValueError, "Register its release source"):
+                C.report()
+
+    def test_current_installed_chart_has_its_own_catalog_result(self):
+        Cluster(self, K3S, helmchart("multus", {"chart": "rke2-multus", "version": "v4.3.103"}))
+        entry = {"version": "4.3.103", "status": "validated", "evidence": "https://example.test/run"}
+        catalog = {"platform_addons": {"multus": []}}
+        with patch.object(C.VALIDATED, "current", return_value=(catalog, "downloaded")):
+            row = self.row("multus")
+            self.assertFalse(row["behind"])
+            self.assertEqual("untested", row["installed_validation"]["status"])
+            catalog["platform_addons"]["multus"].append(entry)
+            row = self.row("multus")
+            self.assertFalse(row["behind"])
+            self.assertEqual({**entry, "workaround_available": False}, row["installed_validation"])
+            entry.update(status="bad", fixed_in="0.0.1")
+            self.assertEqual({**entry, "workaround_available": True}, self.row("multus")["installed_validation"])
+            catalog["platform_addons"]["multus"].append(dict(entry, status="validated"))
+            self.assertEqual("untested", self.row("multus")["installed_validation"]["status"])
+
     def test_an_unpinned_chart_is_read_from_the_image_it_runs(self):
         Cluster(self, K3S, helmchart("kube-vip", {"chart": "kube-vip"}), daemonset("ghcr.io/kube-vip/kube-vip:v1.2.2"))
         self.assertEqual(("0.11.0", "0.11.1"), (self.row("kube-vip")["installed"], self.row("kube-vip")["next"]))

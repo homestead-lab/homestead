@@ -200,7 +200,7 @@ function componentRow(c) {
       <span class="cluster-kicker" title="${esc(c.note || COMPONENT_HOW[c.how] || "")}">${esc(c.name.toUpperCase())}</span>
       <div>${version}${c.phase && c.phase !== "Deployed" ? ` ${UI.chip(c.phase, "warn", { size: "slim" })}` : ""}${reason ? ` <span class="dim xs">· ${reason}</span>` : ""}</div>
       ${c.error ? `<div class="dim xs">Could not check for releases: ${esc(c.error)}</div>` : ""}
-      ${nodes}${running ? "" : componentCheckLine(c)}</div>
+      ${installedPlatformResult(c.installed_validation)}${nodes}${running ? "" : componentCheckLine(c)}</div>
     <div class="row">${c.id === "longhorn" ? actionBar([
       !running && c.next && {label:`Upgrade to ${c.next}`,run:`componentUpgrade(${jsq(c.id)})`,need:'admin'},
       {label:'V2 upgrade status',run:'lhV2Upgrade()'},
@@ -229,6 +229,82 @@ function componentReason(c) {
 /* Settings > Updates: one choice, validated versions only or the newest, for
    the platform parts and the host kernels together; split on request
    (homestead_validated keeps the two apart). */
+function platformRunLink(evidence) {
+  return /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+\/?$/.test(evidence)
+    ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(evidence)}">Test run</a>` : "";
+}
+
+function installedPlatformResult(entry) {
+  if (!entry) return "";
+  const verdict = entry.status === "validated" ? "Passed Homestead tests"
+    : entry.status === "bad" ? (entry.workaround_available ? "Known issue · workaround available" : "Known issue")
+    : entry.inconclusive ? "Test inconclusive" : "No test result yet";
+  const reason = (entry.status === "bad" || entry.inconclusive) && entry.reason ? ` · ${esc(entry.reason)}` : "";
+  const run = platformRunLink(entry.evidence);
+  return `<div class="dim xs">Installed version · ${verdict}${reason}${run ? ` · ${run}` : ""}</div>`;
+}
+
+function platformTestVerdict(e) {
+  const [label, tone] = e.inconclusive ? ["Inconclusive", "warn"]
+    : ({validated:["Passed", "ok"], bad:["Failed", "bad"]}[e.status] || ["Untested", "neutral"]);
+  return UI.chip(label, tone, {size:"slim"});
+}
+
+function platformTestComparison(entry, report, hosts) {
+  const current = new Map((report?.components || []).map(c => [c.validation_part || (c.id === "cluster" ? report.distribution || c.name : c.id), c]));
+  const stack = entry.installed_with || {}, rows = [];
+  const add = (name, tested, installed, normalize = value => value) => {
+    const values = [...new Set(installed.map(v => v || "Not reported"))];
+    const differs = tested && installed.some(value => value && normalize(value) !== normalize(tested));
+    rows.push([esc(name), esc(tested || "Not recorded"), esc(values.join(", ") || "Not reported")
+      + (differs ? ` ${UI.chip("Different", "warn", {size:"slim"})}` : "")]);
+  };
+  for (const part of new Set([...Object.keys(stack), ...current.keys()])) {
+    const c = current.get(part);
+    const versions = c?.nodes && Object.keys(c.nodes).length ? Object.values(c.nodes) : [c?.installed];
+    add(c?.name || part, stack[part], versions, value => value.replace(/^v(?=\d)/, ""));
+  }
+  const columns = ["Component", "In the test", "On this cluster"].map(label => ({label}));
+  let html = Object.keys(stack).length ? UI.table(columns, rows) : '<p class="dim small">This result has no recorded platform inventory.</p>';
+  const env = entry.test_environment || {};
+  rows.length = 0;
+  add("Host kernel", env.kernel, hosts.map(h => h.kernel));
+  add("Operating system", env.os, hosts.map(h => h.os));
+  add("Architecture", env.architecture, hosts.map(h => h.info?.architecture), value => ({x86_64:"amd64", aarch64:"arm64"}[value] || value));
+  for (const [name, value] of Object.entries(env.sysctls || {})) add(name, String(value), []);
+  html += UI.section("Test environment", UI.table([ {label:"Setting"}, ...columns.slice(1)], rows));
+  return html;
+}
+
+window.platformTestDetails = async (part, version) => {
+  const entry = STATE.data.validated?.platform_results?.[part]?.find(e => e.version === version);
+  if (!entry) return;
+  const evidence = platformRunLink(entry.evidence);
+  const summary = [platformTestVerdict(entry), esc(entry.tested || ""), evidence].filter(Boolean).join(" · ");
+  modal(`Test details · ${part} ${version}`, `<div class="row">${summary}</div>
+    ${entry.reason ? `<p class="small">${esc(entry.reason)}</p>` : ""}
+    <div id="platformTestComparison" class="small">Reading installed versions…</div>
+    ${UI.actions('<button class="btn" data-dialog-dismiss="true" onclick="closeModal()">Close</button>')}`, true);
+  const target = $("#platformTestComparison");
+  const [components, hosts] = await Promise.allSettled([api("/api/cluster/components"), api("/api/nodes")]);
+  if (!target.isConnected) return;
+  const missing = [];
+  if (components.status === "rejected") missing.push("installed platform versions");
+  if (hosts.status === "rejected") missing.push("host details");
+  const note = missing.length ? `<p class="note">Could not read ${missing.join(" or ")} from this cluster.</p>` : "";
+  target.innerHTML = note + platformTestComparison(entry, components.value, hosts.value || []);
+};
+
+function platformTestResults(results) {
+  if (!results) return "";
+  const rows = Object.entries(results).flatMap(([part, entries]) => entries.length
+    ? entries.slice().reverse().map(e => {
+        const details = `<button class="btn sm" onclick="platformTestDetails(${jsq(part)},${jsq(e.version)})">Compare versions</button>`;
+        return [esc(part), esc(e.version), platformTestVerdict(e), esc(e.tested || "—"), details];
+      })
+    : [[esc(part), "—", "No test result yet", "—", "—"]]);
+  return UI.more("Platform test results", UI.table(["Component", "Version", "Result", "Tested", "Test details"].map(label => ({label})), rows));
+}
 async function validatedVersionsPaint() {
   const host = $("#validatedVersionsCard");
   if (!host) return;
@@ -244,10 +320,11 @@ async function validatedVersionsPaint() {
       <span><b>${label}${value === "validated" ? ` ${UI.chip("recommended", "ok", { size: "slim" })}` : ""}</b><span class="dim small">${help}</span></span></label>`).join("")}</div>`;
   const from = r.source === "downloaded" ? "downloaded" : "built into this release";
   host.innerHTML = `${UI.moduleHeader("Which versions to install",
-      split ? "" : "For k3s, RKE2, Longhorn, KubeVirt and CDI, and for host kernels.",
+      split ? "" : "For cluster software, networking add-ons and host kernels.",
       r.stale ? UI.chip("list out of date", "warn") : "")}
-    ${split ? `<div class="cluster-kicker">K3S, RKE2, LONGHORN, KUBEVIRT AND CDI</div>${choose("platform")}
+    ${split ? `<div class="cluster-kicker">PLATFORM COMPONENTS</div>${choose("platform")}
       <div class="cluster-kicker" style="margin-top:12px">HOST KERNELS</div>${choose("host")}` : choose("platform")}
+    ${platformTestResults(r.platform_results)}
     <div class="dim xs" style="margin-top:10px">Tested list from ${esc(r.generated.slice(0, 10))}, ${esc(from)}. Host kernels are tested on Ubuntu 26.04; on other systems, kernel updates work as before.
       ${r.error ? `The last download failed: ${esc(r.error)}` : ""}
       <button class="linkish" data-need="admin" onclick="validatedVersionsSplit(${split ? "false" : "true"})">${split ? "Use one choice for both" : "Choose separately for host kernels"}</button></div>`;
@@ -513,8 +590,8 @@ function componentCheckList(r) {
   const rows = (r.findings || []).map(f => { const [label, tone] = CHECK_LEVEL[f.level] || CHECK_LEVEL.unknown;
     return { tone, label, title: f.title, detail: f.detail, actionsHtml: checkSource(f.source) }; });
   return `${rows.length ? UI.insightList(rows) : `<p class="dim small">Homestead's table says nothing about ${esc(r.to)}.</p>`}
-    <p class="dim xs">From Homestead's table of known version pairs, checked ${esc(r.checked)}. It covers only a few facts.
-      "No known breaks" is not a guarantee, so read the release notes too.</p>`;
+    <p class="dim xs">These compatibility notes come from upstream sources reviewed on ${esc(r.checked)}.
+      ${UI.button("Homestead test results", "openOperation('/settings?tab=updates#validatedVersionsCard')", {size:"sm"})}</p>`;
 }
 
 /* The verdict and its top finding, in one line. */

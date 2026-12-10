@@ -16,6 +16,7 @@ import urllib.parse
 
 import homestead_copy_holds as COPY_HOLDS
 import homestead_kube as KUBE
+import homestead_lhcapacity as LHCAP
 import homestead_lhrebuild as LHREBUILD
 import homestead_nodes as NODES
 import homestead_rebuild_failures as REBUILD_FAILURES
@@ -443,14 +444,21 @@ def other_volumes():
     return sorted(out, key=lambda row: (row["phase"] == "Bound", row["namespace"], row["name"]))
 
 
-def volume_copies():
+def volume_copies(faulted=(), recovery=None):
     """Longhorn volume -> where each copy of it is: host, disk folder, and the
     disk's name as Homestead set it up (/mnt/<device>), the OS disk said so."""
     base = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
     replicas = kget(f"{base}/replicas").get("items", [])
     tags = {}
     try:
-        for node in kget(f"{base}/nodes").get("items", []):
+        nodes = kget(f"{base}/nodes").get("items", [])
+        if faulted and recovery is not None:
+            try:
+                minimum = int(kget(f"{base}/settings/{LHCAP.MINIMAL}")["value"])
+            except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+                minimum = None
+            recovery.update(LHCAP.pressure_recovery(faulted, replicas, nodes, minimum))
+        for node in nodes:
             for name, disk in ((node.get("spec") or {}).get("disks") or {}).items():
                 uuid = (((node.get("status") or {}).get("diskStatus") or {}).get(name) or {}).get("diskUUID")
                 if uuid:
@@ -524,8 +532,10 @@ def get_volumes(pods=None):
         vols = KUBE.items("/apis/longhorn.io/v1beta2/volumes", optional_group="longhorn.io", read=kget)
     except Exception as error:
         raise RuntimeError(f"Longhorn's volumes could not be read: {str(error)[:160] or type(error).__name__}") from error
+    recovery = {}
+    faulted = [v for v in vols if (v.get("status") or {}).get("robustness") == "faulted"]
     try:
-        copies = volume_copies()
+        copies = volume_copies(faulted, recovery) if faulted else volume_copies()
     except Exception:
         copies = None
     try:
@@ -649,6 +659,7 @@ def get_volumes(pods=None):
             "used_by": (_references_for(refs, ks.get("namespace", ""), ks.get("pvcName", ""))
                         if refs is not None and ks.get("pvcName") and pvc_obj and not unclaimed else None),
             "unclaimed": unclaimed,
+            "recovery_block": recovery.get(v["metadata"]["name"]),
             "rebuild_failure": failure,
             "rebuild_pause": REBUILD_PAUSE.summary(v),
             "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
