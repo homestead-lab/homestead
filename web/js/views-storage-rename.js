@@ -5,7 +5,7 @@ window.volumeRename = (namespace, claim) => {
   modal("Rename volume · " + claim, '<div id="renameVolumeBody"></div>', false, "operation-review");
   const host = $("#renameVolumeBody");
   renameVolumeSession = {namespace, claim, host, busy:false};
-  host.innerHTML = UI.field("New claim name", '<input id="renameVolumeName" autocomplete="off" spellcheck="false">') +
+  host.innerHTML = UI.field("New volume name", '<input id="renameVolumeName" autocomplete="off" spellcheck="false">') +
     UI.actions(UI.cancel() + UI.button("Review rename", "volumeRenamePlan()", {kind:"pri"}));
 };
 
@@ -17,7 +17,7 @@ window.volumeRenamePlan = async () => {
   const s = renameVolumeSession;
   if (!currentRename(s) || s.busy) return;
   const dest = $("#renameVolumeName").value.trim();
-  if (!dest || dest === s.claim) return toast("Enter a different claim name.", "warn");
+  if (!dest || dest === s.claim) return toast("Enter a different volume name.", "warn");
   s.busy = true;
   const input = $("#renameVolumeName");
   input.disabled = true;
@@ -25,16 +25,22 @@ window.volumeRenamePlan = async () => {
   try {
     const p = await api("/api/volumes/rename-plan", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(cfg)});
     if (!currentRename(s)) return;
-    if (!p.token || p.new_name !== dest || p.claim !== s.claim || p.namespace !== s.namespace) throw Error("Incomplete rename review.");
+    if (!p.token || !Array.isArray(p.interrupted_shares) || p.new_name !== dest || p.claim !== s.claim || p.namespace !== s.namespace) throw Error("Incomplete rename review.");
     s.plan = p;
     s.cfg = cfg;
     const target = s.namespace + "/" + dest;
-    s.host.innerHTML = UI.facts([["Current claim",esc(s.namespace+"/"+s.claim)],["New claim",esc(target)],["Backing volume",esc(p.pv)]]) +
-      UI.lead("Homestead reserves the new name, pauses the listed apps and binds the same disk to the new claim. External manifests that use the old name need updating.") +
-      UI.facts([["Affected apps",esc(p.apps.map(a=>a.name+" ("+a.replicas+")").join(", ") || "None")],
-                ["Shares using this claim",esc(p.shares.join(", ") || "None")]]) +
-      (p.shares.length ? UI.callout("warn","File shares will pause","Restarting the file server briefly interrupts every share it serves.") : "") +
-      UI.ack("volumeRenameAck",p.apps.some(a=>a.replicas>0) ? "Pause the listed apps and rename this claim." : "Bind the existing disk to the new claim name.",{onchange:"volumeRenameGate()"}) +
+    const running = p.apps.filter(a => a.replicas > 0).map(a => a.name);
+    const stopped = p.apps.filter(a => a.replicas === 0).map(a => a.name);
+    const shares = p.interrupted_shares;
+    const facts = [["Current name", esc(s.namespace + "/" + s.claim)], ["New name", esc(target)]];
+    if (stopped.length) facts.push(["Apps that stay stopped", esc(stopped.join(", "))]);
+    s.host.innerHTML = UI.facts(facts) +
+      UI.lead("Your files stay on the same disk. Homestead updates the apps and file shares it manages to use the new volume name.") +
+      (running.length ? UI.callout("warn", "Apps will go offline", esc(running.join(", ")) + ". Homestead restarts these apps after the rename. You can use each one again when it is ready.")
+        : UI.lead("No running apps need to stop.")) +
+      (shares.length ? UI.callout("warn", "File shares will go offline", esc(shares.join(", ")) + ". Finish any file transfers first. These shares will be available at their usual addresses when the file server is ready.") : "") +
+      UI.lead("If you use the old name in scripts or configuration files you manage yourself, update those too.") +
+      UI.ack("volumeRenameAck", running.length ? "Pause these apps and rename the volume." : "Rename this volume and keep its files.", {onchange:"volumeRenameGate()"}) +
       UI.typedConfirm({id:"volumeRenameConfirm",expect:target,oninput:"volumeRenameGate()"}) +
       UI.actions(UI.cancel() + UI.button("Rename volume","volumeRenameApply()",{kind:"pri",id:"volumeRenameGo",disabled:true}));
   } catch(e) { if (currentRename(s)) {input.disabled=false; toast(e.message,"bad");} }
@@ -56,7 +62,7 @@ window.volumeRenameApply = async () => {
     const op=await api("/api/volumes/rename",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(request)});
     if (!op?.id) throw Error("The job receipt was unavailable.");
     noteOperation(op);
-    if (currentRename(s)) s.host.innerHTML=UI.lead("Rename started. Follow the claim switch and app restarts in Recent jobs.")+UI.actions(UI.cancel("Close"));
+    if (currentRename(s)) s.host.innerHTML=UI.lead("Rename started. Follow the rename in Recent jobs.")+UI.actions(UI.cancel("Close"));
   } catch(e) {
     if (currentRename(s)) s.host.innerHTML=UI.callout("warn","Check Recent jobs before trying again",esc(e.message))+UI.actions(UI.cancel("Close"));
   } finally {s.busy=false;}

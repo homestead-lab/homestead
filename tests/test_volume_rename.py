@@ -141,6 +141,7 @@ class Rename(unittest.TestCase):
         self.enterContext(patch.object(R.RECLASS, "consumers", side_effect=lambda *args: self.k.consumers(*args)))
         self.enterContext(patch.object(R.SHARES, "CONFIGMAP", return_value="homestead-shares"))
         self.enterContext(patch.object(R.SHARES, "NAMESPACE", "lab"))
+        self.enterContext(patch.object(R.SHARES, "SAMBA_NAME", "smb"))
         self.enterContext(patch.object(R.KUBE, "kget", side_effect=lambda path: self.k.read(path)))
         self.enterContext(patch.object(R.KUBE, "ksend", side_effect=lambda *a, **kw: self.k.send(*a, **kw)))
         self.enterContext(patch("homestead_deploy_server.copy_admission", return_value={"blocked": False}))
@@ -253,6 +254,7 @@ class Rename(unittest.TestCase):
 
             p = call(self.body, "operator", False)
             self.assertEqual(p["shares"], ["archive"])
+            self.assertEqual(p["interrupted_shares"], ["archive", "music"])
             b = {**self.body, "token": p["token"], "acknowledge": True, "confirm": "lab/new"}
             self.assertEqual(call(b, "operator", True)["id"], "ok")
             with self.assertRaises(ValueError):

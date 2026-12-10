@@ -28,7 +28,7 @@ For a shared Longhorn V1 filesystem, choose **Recover volume** and select a stor
 
 ### Rename a volume claim
 
-From **Volumes**, choose **Rename volume** and enter an unused claim name in the same namespace. The review lists affected Deployments, their replica counts, the backing PV and any Homestead shares using the claim. Type the full destination name to start. A shared file server pauses its other exports too.
+From **Volumes**, choose **Rename volume** and enter an unused claim name in the same namespace. The review names the apps that will go offline, the apps that will stay stopped, and every file share that will be interrupted. Finish file transfers first. Type the full new name to start. Your files stay on the same disk, and shares return at their usual addresses when the file server is ready.
 
 Homestead protects the existing disk with Retain, reserves the destination name, pauses its writers and binds the same PV directly to the destination claim. The job updates the mounts and managed share definitions, restores the reviewed replica counts, and waits for the apps to become Ready. **Recent jobs** shows the current step and explains a pause. If a controller or the binding changes unexpectedly, the job pauses. A step that waits for 15 minutes times out and keeps its recovery record. Check the named resource, then use **Resume** in Recent jobs to continue from that step. The original reclaim policy is restored after verification.
 

@@ -561,7 +561,8 @@
     "/api/volumes/rename-plan": (_url, init) => {
       const b=JSON.parse(init.body), v=volumes.find(row=>row.namespace===b.namespace && row.pvc_name===b.claim);
       if (!v || !b.new_name || volumes.some(row=>row.namespace===b.namespace && row.pvc_name===b.new_name)) throw Error("Choose an unused claim name.");
-      return {...b,pv:v.name,apps:(v.used_by || []).filter(s=>s.startsWith("Deployment/")).map(s=>({name:s.slice(11),replicas:1})),
+      return {...b,pv:v.name,apps:(v.attached || []).map(name=>({name,replicas:1})),
+        interrupted_shares:(v.attached || []).includes("homestead-smb") ? shares.map(s=>s.name) : [],
         shares:shares.filter(s=>s.pvc===b.claim).map(s=>s.name),token:"demo-rename-"+v.name+"-"+b.new_name};
     },
     "/api/volumes/rename": (_url, init) => {

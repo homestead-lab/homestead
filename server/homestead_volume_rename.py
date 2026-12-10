@@ -235,6 +235,12 @@ def review(body, read, is_self):
     )
     cm, rows, shares = share_state(ns, old, new, read)
     check(not any(r.get("pvc") == new for r in rows), "A share already refers to the proposed name.")
+    file_server_running = ns == SHARES.NAMESPACE and any(
+        app_name in (SHARES.SAMBA_NAME, SHARES.LEGACY_NAME) and app["spec"].get("replicas", 1)
+        for app_name, app in apps.items()
+    )
+    check(not file_server_running or (cm and rows), "Save the file share settings before renaming this volume so Homestead can list every share that will go offline.")
+    interrupted_shares = sorted(row["name"] for row in rows) if file_server_running else []
     tickets = read(f"{LH}/volumeattachments/{volume}")["spec"]["attachmentTickets"]
     check(
         not tickets
@@ -259,6 +265,7 @@ def review(body, read, is_self):
         "policy": policy,
         "src_shape": JOURNAL.settled(src),
         "shares": shares,
+        "interrupted_shares": interrupted_shares,
         "share_uid": uid(cm) if shares else None,
         "new_shape": JOURNAL.digest([spec, labels, annotations]),
         "apps": {
@@ -283,6 +290,7 @@ def start(body, actor, read, ops, is_self, apply=False):
                     "pv": ref["old_pv"],
                     "apps": [{"name": n, "replicas": r["replicas"]} for n, r in sorted(ref["apps"].items())],
                     "shares": ref["shares"],
+                    "interrupted_shares": ref["interrupted_shares"],
                     "token": REVIEW.issue(config, context),
                 }
             check(
@@ -298,7 +306,7 @@ def start(body, actor, read, ops, is_self, apply=False):
                 {"kind": "volume", "namespace": ref["namespace"], "name": ref["claim"]},
                 "/volumes",
                 ref,
-                message="Preparing the new claim name",
+                message="Preparing the new volume name",
             )
 
 
@@ -362,7 +370,7 @@ def progress(item, read, send, checkpoint, is_self):
         if pv["spec"]["persistentVolumeReclaimPolicy"] != "Retain":
             check(pv["spec"]["persistentVolumeReclaimPolicy"] == ref["policy"], "The reclaim policy changed.")
             patch(pv_path, pv, {"spec": {"persistentVolumeReclaimPolicy": "Retain"}})
-            return "running", 5, "Protecting the backing volume with Retain"
+            return "running", 5, "Protecting the disk so your files stay in place during the rename"
         if not dst:
             labels, annotations = claim_metadata(src)
             check(
@@ -384,7 +392,7 @@ def progress(item, read, send, checkpoint, is_self):
                     "spec": src["spec"],
                 },
             )
-            return "running", 10, "Reserving the destination name on the same PV"
+            return "running", 10, "Reserving the new volume name"
         ref["dst_uid"] = uid(dst)
         return advance("stop", 15, "Destination name reserved")
     apps, pods = inventory(ns, old, new, read, is_self)
@@ -403,6 +411,8 @@ def progress(item, read, send, checkpoint, is_self):
             "A client requested the destination too early.",
         )
     if phase == "stop":
+        if ref["interrupted_shares"]:
+            check(sorted(row["name"] for row in rows) == ref["interrupted_shares"], "The list of file shares that would go offline changed.")
         check(uid(protection(ref["volume"], read)) == ref["lh_uid"], "The reviewed Longhorn volume changed.")
         for n, o in apps.items():
             pin = ref["apps"][n]
@@ -412,7 +422,7 @@ def progress(item, read, send, checkpoint, is_self):
                 pin["hold"] = record._asdict()
                 checkpoint(item)
             APP_HOLD.stop(record, KIND, item["id"])
-        return advance("release", 30, "Waiting for writers to stop and the original mount to detach")
+        return advance("release", 30, "Waiting for apps to finish using the volume")
     if phase in ("release", "bind", "mount"):
         for n, obj in apps.items():
             if ref["apps"][n]["replicas"]:
@@ -425,11 +435,11 @@ def progress(item, read, send, checkpoint, is_self):
             "An app restarted before the binding was ready.",
         )
         if pods:
-            return "running", 32, "Waiting for released pod mounts"
+            return "running", 32, "Waiting for apps to release their files"
         v = read(f"{LH}/volumes/{ref['volume']}")
         check(uid(v) == ref["lh_uid"], "The Longhorn volume was replaced.")
         if v["status"]["state"] != "detached":
-            return "running", 35, "Waiting for Longhorn to detach"
+            return "running", 35, "Waiting for the storage system to release the volume"
         check(uid(protection(ref["volume"], read)) == ref["lh_uid"], "The backing storage changed.")
         va = read(f"{LH}/volumeattachments/{ref['volume']}")
         check(not va["spec"]["attachmentTickets"], "Another client requested the backing volume.")
@@ -448,12 +458,12 @@ def progress(item, read, send, checkpoint, is_self):
                     old_path,
                     {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": JOURNAL.identity(src)},
                 )
-            return "running", 45, "Releasing the previous claim while retaining its disk"
-        return advance("bind", 52, "Previous claim released")
+            return "running", 45, "Removing the old volume name. Your files stay on the disk."
+        return advance("bind", 52, "Old volume name removed")
     if phase == "bind":
         if claimref["uid"] == ref["src_uid"]:
             if pv["status"]["phase"] != "Released":
-                return "running", 55, "Waiting for Kubernetes to release the previous binding"
+                return "running", 55, "Waiting for the old name to be released"
             patch(
                 pv_path,
                 pv,
@@ -470,10 +480,10 @@ def progress(item, read, send, checkpoint, is_self):
                     }
                 },
             )
-            return "running", 60, "Binding the disk directly to the new claim"
+            return "running", 60, "Making the existing files available under the new name"
         if dst["status"]["phase"] != "Bound" or pv["status"]["phase"] != "Bound":
-            return "running", 61, "Waiting for Kubernetes to confirm the new binding"
-        return advance("mount", 65, "New claim is bound to the original disk")
+            return "running", 61, "Checking that the new name opens the original volume"
+        return advance("mount", 65, "The new name now points to your files")
     check(
         not src and dst["status"]["phase"] == pv["status"]["phase"] == "Bound",
         "The renamed claim is not securely bound.",
@@ -499,7 +509,7 @@ def progress(item, read, send, checkpoint, is_self):
                     o,
                     {"spec": {"template": {"spec": {"volumes": spec["volumes"]}}}},
                 )
-        return advance("restart", 78, "App mounts and share definitions updated")
+        return advance("restart", 78, "Apps and file shares now use the new volume name")
     check(
         all(old not in mount_names(o["spec"]["template"]["spec"]) for o in apps.values())
         and all(r.get("pvc") != old for r in rows),
@@ -511,7 +521,7 @@ def progress(item, read, send, checkpoint, is_self):
             result = APP_HOLD.restart(record, KIND, item["id"], wait_seconds=0)
             if not isinstance(result, APP_HOLD.Started):
                 return "running", 80, result.reason
-        return advance("finish", 90, "Waiting for reviewed workloads to become Ready")
+        return advance("finish", 90, "Waiting for the apps to come back online")
     check(phase == "finish", "Unknown rename phase.")
     for n, o in apps.items():
         wanted = ref["apps"][n]["replicas"]
@@ -530,7 +540,7 @@ def progress(item, read, send, checkpoint, is_self):
         patch(pv_path, pv, {"spec": {"persistentVolumeReclaimPolicy": ref["policy"]}})
     ref["phase"] = "done"
     ref["retain_resources"] = False
-    return "succeeded", 100, f"{ns}/{new} uses the same disk. All reviewed workloads are ready."
+    return "succeeded", 100, f"{ns}/{new} uses the same disk. All apps that were running are ready."
 
 
 def resolve(item, read, send, ops, is_self):
