@@ -146,6 +146,32 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(("bad", "cdi-import failed", ["cdi"]), (entry["status"], entry["reason"], entry["affects"]))
             self.assertEqual(entry, record(True)["platform"]["cdi"][0])
 
+    def test_macvtap_without_a_working_multus_provider_is_inconclusive(self):
+        version = "v0.13.2"
+        candidate = {"kind": "platform", "part": "macvtap", "version": version}
+        identity = [{"check": name, "part": "macvtap", "passed": True, "observed_version": version}
+                    for name in ("platform-version", "platform-version-pressure")]
+        with tempfile.TemporaryDirectory() as directory:
+            data, result = Path(directory, "versions.json"), Path(directory, "result.json")
+            data.write_text("{}")
+            def record(rows):
+                result.write_text(json.dumps({"candidate": candidate, "checks": identity + rows, "run": "https://example.test/1"}))
+                CANDIDATES.record([result], data=data, expected=[candidate])
+            blocked = {"check": "platform-network", "part": "macvtap", "passed": False, "inconclusive": True, "blocked_by": "multus"}
+            record([blocked, {"check": "platform-network-prerequisite", "part": "multus", "passed": False, "inconclusive": True}])
+            entry, = json.loads(data.read_text())["platform_addons"]["macvtap"]
+            self.assertEqual("untested", entry["status"])
+            self.assertTrue(entry["inconclusive"])
+            self.assertIn("blocked by multus", entry["reason"])
+            with self.assertRaisesRegex(ValueError, "working multus"):
+                record([{"check": "platform-network", "part": "macvtap", "passed": True}])
+            # A genuine device failure after the provider passed is attributed to macvtap.
+            record([{"check": "platform-network-prerequisite", "part": "multus", "required_by": "macvtap",
+                     "observed_version": "v4.3.118", "passed": True},
+                    {"check": "platform-network", "part": "macvtap", "passed": False}])
+            entry, = json.loads(data.read_text())["platform_addons"]["macvtap"]
+            self.assertEqual("bad", entry["status"])
+
     def test_passed_is_validated_and_failed_is_bad_with_what_it_affects(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

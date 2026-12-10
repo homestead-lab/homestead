@@ -112,7 +112,7 @@ def record(paths, now=None, expected=None, data=None):
             raise ValueError("candidate results are missing check verdicts")
         seen.append(candidate)
         failed = [c for c in checks if not c["passed"]]
-        if failed and all(c.get("inconclusive") for c in failed):
+        if failed and all(c.get("inconclusive") for c in failed) and not any(c.get("blocked_by") for c in failed):
             changed.append(f"{candidate.get('title', candidate['version'])}: no verdict (validation infrastructure unavailable); retry")
             continue
         relevant = failed
@@ -125,11 +125,19 @@ def record(paths, now=None, expected=None, data=None):
                     raise ValueError("platform result does not verify the installed candidate version")
                 changed.append(f"{part} {version}: no verdict (candidate installation unconfirmed); retry")
                 continue
+            if part in PARTS.NETWORK_PREREQUISITES:
+                provider, release = PARTS.NETWORK_PREREQUISITES[part]
+                ready = any(c["check"] == "platform-network-prerequisite" and c["passed"] and c.get("part") == provider
+                            and c.get("observed_version") == release and c.get("required_by") == part for c in checks)
+                if not ready and not failed:
+                    raise ValueError(f"{part} requires a working {provider} {release} before its network test")
+            else:
+                ready = True
             # A failure elsewhere can block a verdict on this component without
             # demonstrating a failure in its own functional check.
             relevant = [row for row in failed if row["check"] in PARTS.REGISTRY[part].checks
                         and not row.get("inconclusive") and not row.get("blocked_by")
-                        and (row["check"] != "platform-network" or row.get("part") == part)]
+                        and (row["check"] != "platform-network" or (ready and row.get("part") == part))]
         if not failed and (expected is not None or candidate["kind"] == "platform"):
             required = {"install", "homestead", "volumes", "vm", "console", "node-probe", "cdi-import",
                         "backup-restore", "unclean-restart", "disk-pressure-restart"}
@@ -155,7 +163,9 @@ def record(paths, now=None, expected=None, data=None):
             if not entry["evidence"]:
                 raise ValueError("inconclusive platform results need a link to the test run")
             entry.update(status="untested", inconclusive=True,
-                         reason="Other checks prevented a verdict (" + ", ".join(c["check"] for c in failed) + ").")
+                         reason="Other checks prevented a verdict (" + ", ".join(
+                             f"{c['check']} blocked by {c['blocked_by']}" if c.get("blocked_by") else c["check"]
+                             for c in failed) + ").")
         if candidate["kind"] == "platform":
             stack = next((c.get("installed_with", {}) for c in checks if c["check"] == "platform-inventory"), {})
             if not failed and (not isinstance(stack, dict) or stack.get(part) != version):

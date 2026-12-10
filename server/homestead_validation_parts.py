@@ -31,6 +31,10 @@ REGISTRY = {
     "macvtap": Part("macvtap", "macvtap", "kubevirt/macvtap-cni", "macvtap-manifest", "macvtap",
                     ("platform-network",), "homestead-macvtap"),
 }
+# Test fixture for macvtap's actual attachment provider. Its deployed version
+# and secondary-network traffic must both be proven before testing the device.
+NETWORK_PREREQUISITES = {"macvtap": ("multus", "v4.3.118")}
+
 NAMES = {key: spec.label for key, spec in REGISTRY.items()}
 DISTRIBUTIONS = {key: spec.release for key, spec in REGISTRY.items() if spec.row == "cluster"}
 RELEASE_REPOS = {key: spec.release for key, spec in REGISTRY.items() if isinstance(spec.release, str)}

@@ -328,6 +328,25 @@ def restart(guest, marker, prefix, evidence, before):
     checks.read_holders(guest, marker, prefix, evidence)
 
 
+def network_trial(results, guest, part):
+    prerequisite = platform_checks.PARTS.NETWORK_PREREQUISITES.get(part)
+    if prerequisite:
+        provider, version = prerequisite
+        proof = {}
+        def exercise_provider():
+            proof.update(platform_checks.identify(guest, f"{provider}={version}"))
+            platform_checks.network_check(guest, provider)
+        check(results, "platform-network-prerequisite", exercise_provider)
+        results[-1].update(proof, part=provider, required_by=part)
+        if not results[-1]["passed"]:
+            results[-1]["inconclusive"] = True
+            results.append({"check": "platform-network", "part": part, "passed": False, "inconclusive": True,
+                            "blocked_by": provider, "detail": f"{provider} {version} did not pass its network test"})
+            return
+    check(results, "platform-network", lambda: platform_checks.network_check(guest, part))
+    results[-1].update(part=part, affects=[part])
+
+
 def run(args):
     work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -352,8 +371,7 @@ def run(args):
                 marker = uuid.uuid4().hex
                 if prefix == "smoke":
                     if args.platform and "platform-network" in platform_checks.PARTS.REGISTRY[part].checks:
-                        check(results, "platform-network", lambda: platform_checks.network_check(guest, part))
-                        results[-1].update(part=part, affects=[part])
+                        network_trial(results, guest, part)
                     smoke(guest, marker, results, stores)
                     if args.platform:
                         versions = platform_checks.inventory(guest)

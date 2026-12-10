@@ -90,6 +90,28 @@ class CandidateSmokeTests(unittest.TestCase):
         self.assertIn("pod/smoke-net-two", commands[-1])
         self.assertIn("Succeeded", commands[-1])
 
+    def test_macvtap_needs_the_pinned_multus_chart_and_its_secondary_traffic(self):
+        self.assertEqual("HS_MULTUS_VERSION=v4.3.118", platform.pin("macvtap=v0.13.2"))
+        for success in (False, True):
+            checked = []
+            def network(guest, part):
+                checked.append(part)
+                if part == "multus" and not success:
+                    raise RuntimeError("secondary peer unreachable")
+            with patch.object(platform, "identify", return_value={"observed_version": "v4.3.118"}) as version, \
+                 patch.object(platform, "network_check", side_effect=network):
+                rows, guest = [], Mock()
+                validation_vm.network_trial(rows, guest, "macvtap")
+                version.assert_called_once_with(guest, "multus=v4.3.118")
+            self.assertEqual("v4.3.118", rows[0]["observed_version"])
+            self.assertEqual(success, rows[-1]["passed"])
+            if success:
+                self.assertEqual(["multus", "macvtap"], checked)
+            else:
+                self.assertEqual(["multus"], checked)
+                self.assertTrue(rows[-1]["inconclusive"])
+                self.assertEqual("multus", rows[-1]["blocked_by"])
+
     def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
         crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},
                  {"check": "console", "passed": False, "blocked_by": "vm"}]

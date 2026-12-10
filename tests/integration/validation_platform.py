@@ -58,7 +58,11 @@ def pin(value):
     part, version = selection(value)
     # macvtap is an optional Add-on installed after KubeVirt and Multus.
     option = PARTS.REGISTRY[part].pin
-    return "" if option in INSTALLERS else f"{option}={version}"
+    pins = [] if option in INSTALLERS else [f"{option}={version}"]
+    if part in PARTS.NETWORK_PREREQUISITES:
+        provider, release = PARTS.NETWORK_PREREQUISITES[part]
+        pins.append(f"{PARTS.REGISTRY[provider].pin}={release}")
+    return " ".join(pins)
 
 
 def _helm_version(guest, part):
@@ -222,7 +226,6 @@ def _kube_vip(guest):
 
 
 def _macvtap(guest):
-    _wait_multus(guest)
     nic = guest.ssh("ip -j route show default").strip()
     resource = MACVTAP.resource(json.loads(nic)[0]["dev"])
     _network(guest, "smoke-macvtap", MACVTAP.nad_config("smoke-macvtap"), resource)
