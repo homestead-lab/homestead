@@ -9,7 +9,7 @@
   window.HOMESTEAD_DEMO_SCENARIO = scenario;
   // The running release (scripts/bump_version.py rewrites this line). The samples that
   // show it must equal it: one left at an older value was offered as an update to itself.
-  const DEMO_RELEASE = "2.9.1-dev.21";
+  const DEMO_RELEASE = "2.9.1-dev.22";
 
   /* What the counters add up to, the way the server computes it. */
   const diskHealth = smart => {
