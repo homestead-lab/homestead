@@ -80,7 +80,7 @@ function volumeActionItems(x) {
     item("Expand volume", `volumeEdit(${vol})`, "edit", { need: "operator", group: "Change", tip: "Resize the volume or change its number of copies." }),
     item("Move copies…", `volumeCopyMove(${vol})`, "move", { need: "operator", group: "Change",
       tip: "Move this volume's copies to disks with different tags, for example NVMe disks. The volume stays in use." }),
-    x.engine === "v1" && x.access_modes?.includes("ReadWriteMany") && item("Recover volume…", `volumeReclass(${vol},true)`, "shield", { need: "admin", group: "Change", tip: "Copy readable files to independent disks, verify them and review the switch." }),
+    x.engine === "v1" && x.volume_mode !== "Block" && x.access_modes?.includes("ReadWriteMany") && item("Recover volume…", `volumeReclass(${vol},true)`, "shield", { need: "admin", group: "Change", tip: "Copy readable files to independent disks, verify them and review the switch." }),
     item("Change storage class…", `volumeReclass(${vol})`, "move", { need: "admin", group: "Change", tip: "Copy this volume to another storage class, keeping its name." }),
     item("Fix ownership…", `volumeChown(${ns},${pvc})`, "shield", { need: "admin", group: "Change", tip: "Give ownership of this volume's files to the user the app runs as." }),
     item("Delete volume…", `volumeDelete(${vol})`, "trash", { need: "admin", danger: true, group: "Remove", tip: "Review what uses this volume and what would be lost before deleting it." }),

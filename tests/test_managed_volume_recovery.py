@@ -5,7 +5,6 @@ from unittest import mock
 from test_storage_recovery import RecoveryFixture
 from test_reclass_handoff import CopyCluster
 import homestead_reclass as rc
-import homestead_storage_workflow as workflow
 import homestead_volume_recovery as volume
 
 LH = volume.LH

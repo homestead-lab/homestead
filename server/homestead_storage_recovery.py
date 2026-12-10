@@ -96,7 +96,7 @@ def _snapshot(item, read, actor, helper_admission, restart_admission, runtime_ch
         except Exception as error:
             blockers.append(str(error) if isinstance(error, (JOURNAL.Held, ValueError)) else
                             "The current writers or recovery disks could not be checked. Refresh before switching.")
-        warnings.append("Continuing pauses the listed workloads, syncs live changes, verifies file checksums and switches the claim. The original data is retained.")
+        warnings.append("Continuing pauses the listed workloads. Final sync and checksum verification run before the switch. The original data is retained.")
     held = (item.get("status") == "failed" and bool(ref.get("storage_hold"))) or (
         item.get("status") == "running" and bool(ref.get("awaiting_cutover")))
     can_continue = held and phase not in ("done", "rolled-back") and not blockers

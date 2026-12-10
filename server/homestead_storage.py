@@ -638,6 +638,7 @@ def get_volumes(pods=None):
             "filesystem": filesystem,
             "used_pct": (filesystem or {}).get("used_pct"),
             "access_modes": pvc_spec.get("accessModes", []) or [],
+            "volume_mode": pvc_spec.get("volumeMode", "Filesystem"),
             "storage_class": pvc_spec.get("storageClassName", ""),
             "health_reason": health_reason,
             "conditions": [row for row in conditions if row["status"] == "False"],
