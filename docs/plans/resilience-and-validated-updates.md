@@ -212,10 +212,34 @@ A signed JSON document, `validated-versions.json`:
     the normal drain;
   - a listed workaround is offered on the Host OS card, and applied by the leader
     once a person accepts it.
-- **Platform components** (`server/homestead_upgrades.py`,
-  `server/homestead_upgrade_check.py`): with **Validated versions only**, the
-  next-version offer skips anything not `validated`, and names the newer versions
-  that exist but are untested or bad.
+- **Managed platform components.** A validated update needs a signed record of
+  the exact starting combination, the result after changing the requested
+  component, and a successful in-place upgrade between them. Read the deployed
+  versions again before starting. A mixed-version rollout or a missing host
+  observation cannot establish a match. Custom mode is an explicit choice.
+- **New installations.** Select the most recently promoted complete combination
+  for the requested components, Homestead release, host OS, architecture,
+  running kernel, relevant kernel settings and cluster topology. Apply its
+  exact pins. If no signed combination fits, explain why before making
+  changes and offer Custom. A new host joining an existing cluster follows
+  that cluster's distribution version.
+
+For example, a CDI release may pass with the current k3s version. An
+independent k3s candidate may also pass with the previous CDI. After promoting
+CDI, rehearse k3s again from that new starting point. A person can then install
+the complete result or take the proven upgrade steps from an older
+combination. Discovery follows a small set of promoted profiles. It does not
+enumerate every combination of upstream releases.
+
+The fresh-install and upgrade runs serve different purposes. In-place rehearsal
+starts with existing workloads and files, uses Homestead's normal upgrade
+operation, and checks the original files again after the upgrade and after a
+power cut. A failed or inconclusive run publishes no combination. The separate
+per-component results remain available for investigation. A kernel match on an
+install profile identifies the environment in which the platform ran. A host
+kernel rollout follows the existing host security policy and canary. After a
+kernel change, Updates checks the observed combination again and shows any
+missing proof for the new kernel.
 - **Security fixes:** with **Validated versions only**, a security update waits
   for the harness. Target: a verdict within 24 hours of the package being
   published. A version that failed only for a feature the cluster does not use

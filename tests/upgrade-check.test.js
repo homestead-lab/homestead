@@ -21,6 +21,25 @@ const check = (verdict, findings) => ({ to: "v1.37.1+k3s1", verdict, findings, c
 const row = c => ({ id: "cluster", name: "k3s", installed: "v1.36.4+k3s1", newest: "v1.37.1+k3s1", next: "v1.37.1+k3s1",
   behind: true, how: "suc", ...c });
 
+test("the Updates settings require an explicit custom platform choice independent of host kernels", async () => {
+  const run = page();
+  run("globalThis.card = {}; $ = () => card; globalThis.api = async () => ({settings:{platform:'validated',host:'any'},generated:'2026-12-10',source:'built-in'})");
+  await run("validatedVersionsPaint()");
+  const html = run("card.innerHTML");
+  assert.match(html, /name="vv_platform" value="validated" checked/);
+  assert.match(html, /name="vv_host" value="any" checked/);
+  assert.match(html, /Custom versions/);
+  assert.doesNotMatch(html, /name="vv_platform" value="custom" checked/);
+});
+
+test("a component row links to the upgrade run or explains why the route is held", () => {
+  const reason = page()("componentReason");
+  assert.match(reason(row({tested_upgrade:{run:"https://github.com/homestead-lab/homestead/actions/runs/1234"}})), /Passed upgrade test/);
+  const held = reason(row({next:"",versions_note:"No tested upgrade path matches this cluster.",held:[{version:"v1.37.1",status:"untested"}]}));
+  assert.match(held, /No tested upgrade path/);
+  assert.doesNotMatch(held, /not tested yet/);
+});
+
 test("test details distinguish recorded, mixed and missing versions", () => {
   const compare = page()("platformTestComparison");
   const entry = {installed_with:{k3s:"v1.37.1+k3s1", multus:"v4.3.118"}, test_environment:{kernel:"7.0.0-44-generic"}};

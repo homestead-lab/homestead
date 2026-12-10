@@ -28,7 +28,7 @@ image. A list older than STALE_DAYS says so.
 The signature covers the document without its "signature" field, as compact
 JSON with sorted keys (canonical()). scripts/validated_versions.py signs.
 """
-import base64
+import homestead_catalog_signature as SIGNATURE
 import homestead_validation_parts as PARTS
 
 import calendar
@@ -37,10 +37,10 @@ import os
 import re
 import time
 
-import homestead_ed25519 as ED25519
 import homestead_fetch as FETCH
 import homestead_shared as SHARED
 import homestead_validated_bundled as BUNDLED
+import homestead_combinations as COMBINATIONS
 import homestead_version as RELEASE_VERSION
 
 URL = "https://github.com/homestead-lab/homestead/releases/download/validated-versions/validated-versions.json"
@@ -48,7 +48,7 @@ URL = "https://github.com/homestead-lab/homestead/releases/download/validated-ve
 # VALIDATED_VERSIONS_KEY Actions secret). Empty, Homestead would use the
 # built-in list only and fetch nothing: a list it cannot check is no better
 # than none.
-PUBLIC_KEY = "3d6f171a7da481ea6e31191dfeb788df65a113df21990646eb3872ea767a7906"
+PUBLIC_KEY = SIGNATURE.PUBLIC_KEY
 EVERY = 12 * 3600
 STALE_DAYS = 30
 MAX_BYTES = 1 << 20
@@ -75,8 +75,7 @@ def _state_path():
 
 def canonical(document):
     """The bytes the signature covers."""
-    body = {key: value for key, value in document.items() if key != "signature"}
-    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return SIGNATURE.canonical(document)
 
 
 def check(document, *, signing=False):
@@ -100,6 +99,7 @@ def check(document, *, signing=False):
             _entries(entries, part, ("version",))
     for image, entries in (document.get("images") or {}).items():
         _entries(entries, image, ("version",))
+    COMBINATIONS.check(document, signing=signing)
     return document
 
 
@@ -129,13 +129,7 @@ def _when(stamp):
 def verify(document, public_key=None):
     """Whether the list's signature is the key's (hex)."""
     key = PUBLIC_KEY if public_key is None else public_key
-    if not key:
-        return False
-    try:
-        signature = base64.b64decode(str(document.get("signature") or ""), validate=True)
-        return ED25519.verify(bytes.fromhex(key), canonical(document), signature)
-    except (ValueError, TypeError):
-        return False
+    return SIGNATURE.verify(document, key)
 
 
 def _load_state():
@@ -198,6 +192,12 @@ def tick(now=None):
         state["error"] = str(error)[:300] or type(error).__name__
         SHARED.write_json(_state_path(), state, indent=1, sort_keys=True)
         return f"validated versions: the list could not be downloaded: {state['error']}"
+
+
+def combination_catalog():
+    """Only a signed list can authorize a combined install or upgrade, including offline."""
+    document, _ = current()
+    return document if document.get("combinations") and verify(document) else {}
 
 
 def summary(now=None):
@@ -302,66 +302,69 @@ def _settings_path():
     return os.path.join(_dir(), "validated-versions-settings.json")
 
 
+POLICY_LOCK = SHARED.SharedLock("platform-update-policy", strict=True, directory=_dir)
+
+
 def settings():
-    """{"platform": mode, "host": mode}. A new install starts on validated
-    versions only (#1348, decision 3); one that ran before this release keeps
-    any version. The first read records which, so it holds."""
+    """Legacy 'any' for platform releases could be automatic. Custom is an explicit new choice."""
     try:
         saved = SHARED.read_json(_settings_path(), {})
     except SHARED.Unreadable:
-        return {"platform": "any", "host": "any"}
-    if all(saved.get(kind) in MODES for kind in ("platform", "host")):
-        return {"platform": saved["platform"], "host": saved["host"]}
-    earlier = any(os.path.exists(os.path.join(_dir(), name)) for name in EARLIER)
-    chosen = {"platform": "any" if earlier else "validated", "host": "any" if earlier else "validated"}
-    try:
-        SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
-    except Exception:
-        pass
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    platform = "custom" if saved.get("platform") == "custom" else "validated"
+    host = saved.get("host")
+    if host not in MODES:
+        host = "any" if any(os.path.exists(os.path.join(_dir(), n)) for n in EARLIER) else "validated"
+    chosen = {"platform": platform, "host": host}
+    if not os.path.exists(_settings_path()):
+        try:
+            with POLICY_LOCK:
+                if os.path.exists(_settings_path()):
+                    return settings()
+                SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
+        except OSError:
+            pass
     return chosen
 
 
 def save_settings(body):
     chosen = {kind: (body or {}).get(kind) for kind in ("platform", "host")}
-    for kind, mode in chosen.items():
-        if mode not in MODES:
-            raise ValueError(f"Choose validated or any for {kind} updates.")
-    SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
+    if chosen["platform"] not in ("validated", "custom") or chosen["host"] not in MODES:
+        raise ValueError("Choose tested combinations or custom platform updates, and validated or any host updates.")
+    with POLICY_LOCK:
+        SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
     return {**summary(), "settings": chosen}
 
 
 # ------------------------------------------------------------------ platform
-def covered(part):
-    """Whether the list has validated any version of this part yet. Until it
-    has, "validated only" cannot apply to it and Homestead says so."""
-    document, _ = current()
-    return any(e.get("status") == "validated" for e in (document.get(PARTS.section(part)) or {}).get(part) or [])
-
-
-def platform_offer(part, installed, available, next_step, parse):
-    """The next version to offer for a platform part, as settings say.
-    Returns (target or None, held, note): held lists the newer versions not
-    offered, each with its status and reason."""
-    target = next_step(installed, available)
-    mode, here = settings()["platform"], parse(installed)
-    newer = [v for v in available if parse(v) and here and parse(v) > here]
-    looked = {v: status("platform", part, v) for v in newer}
-    if mode == "validated" and covered(part):
-        allowed = [v for v in available if v not in looked or looked[v]["status"] == "validated"]
-        target = next_step(installed, allowed)
-        held = [{"version": v, "status": e["status"], "reason": e.get("reason", "")}
-                for v, e in looked.items() if e["status"] != "validated"]
-        note = f"{len(held)} newer version{'s' if len(held) != 1 else ''} not yet validated" if held else ""
-        return target, held, note
-    held = [{"version": v, "status": "bad", "reason": e.get("reason", "")} for v, e in looked.items() if e["status"] == "bad"]
+def platform_offer(part, installed, available, next_step, parse, *, document=None, combinations=None, spec=None,
+                   mode=None, unavailable=""):
+    """Only signed from/to evidence opens a tested route. Both modes hold known-bad targets."""
+    if document is None:
+        document, _ = current()
+    mode = mode or settings()["platform"]
+    here = parse(installed)
+    newer = [v for v in available if here and parse(v) and parse(v) > here]
+    allowed, held = [], []
+    known_bad = {e["version"].removeprefix("v"): e for e in document.get(PARTS.section(part), {}).get(part, [])
+                 if e["status"] == "bad"}
+    for version in newer:
+        entry = known_bad.get(version.removeprefix("v"))
+        if entry:
+            held.append({"version": version, "status": "bad", "reason": entry.get("reason") or "A known issue affects this release."})
+        elif mode == "custom" or (spec and combinations and COMBINATIONS.transition(combinations, spec, part, version)):
+            allowed.append(version)
+        else:
+            held.append({"version": version, "status": "untested", "reason": "No signed upgrade test matches this cluster."})
+    target = next_step(installed, allowed)
     note = ""
-    if mode == "validated":
-        # Settings > Updates asks for validated versions only, but the list
-        # has none of this part's yet, so nothing can be held back for it.
-        note = (f"Not tested by Homestead yet. The Validated only setting cannot hold it back until Homestead has "
-                f"tested a {PART_NAMES.get(part, part)} release.")
-    if target and looked.get(target, {}).get("status") == "bad":
-        note = f"{target} is known to break something: {looked[target].get('reason') or 'see the validated-versions list'}"
+    if not target and newer:
+        if mode != "custom" and any(row["status"] == "untested" for row in held):
+            note = unavailable or "No tested upgrade path matches this cluster. Updates will wait for a matching signed test."
+        elif held:
+            note = next((row["reason"] for row in held if row["status"] == "bad"), "")
     return target, held, note
 
 
