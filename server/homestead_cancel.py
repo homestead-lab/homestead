@@ -897,6 +897,10 @@ def helm_plan(item):
                 "reviewed_target": _reviewed_target(item),
                 "lead": f"{name}'s earlier settings are already restored, because a restore finished before it could report it. "
                         "Closing this changes nothing on the chart, and the job stays in the list as failed."}
+    if action == "upgrade" and chart:
+        blocked = HELM.platform_restore_block(chart)
+        if blocked:
+            return {"can": False, "needs": "admin", "why_not": blocked}
     # A failed job offers one thing: an upgrade's earlier settings, on the chart it wrote.
     if item.get("status") == "failed":
         why = _no_put_back(item, action, name, chart)

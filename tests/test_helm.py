@@ -1231,6 +1231,7 @@ class HelmTests(unittest.TestCase):
         self.assertEqual("PUT", self.sent[-1][0])
         HELM.upgrade({**cfg, "version":"v4.3.119"}, reviewed_platform=True)
         self.assertEqual("v4.3.119", self.sent[-1][2]["spec"]["version"])
+        self.assertIn("Settings → Updates", HELM.platform_restore_block(chart))
         with self.assertRaisesRegex(ValueError, "Settings → Updates"):
             HELM.restore_previous(chart)
         self.assertEqual(2, len(self.sent))

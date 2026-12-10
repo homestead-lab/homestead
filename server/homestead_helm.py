@@ -464,15 +464,27 @@ def previous_spec(item):
     return previous if isinstance(previous, dict) else None
 
 
+def platform_restore_block(item):
+    part = platform_part(item)
+    if part:
+        previous = previous_spec(item)
+        if previous is not None:
+            try:
+                _platform_settings(part, settings(item), previous)
+            except ValueError as error:
+                return str(error)
+    return ""
+
+
 def restore_previous(item):
     """Put a chart's version and values back as they were before its last
     upgrade; False when none were kept."""
     previous = previous_spec(item)
     if previous is None:
         return False
-    part = platform_part(item)
-    if part:
-        _platform_settings(part, settings(item), previous)
+    blocked = platform_restore_block(item)
+    if blocked:
+        raise ValueError(blocked)
     annotations = item["metadata"]["annotations"]
     spec = item.setdefault("spec", {})
     for key in ("version", "valuesContent"):
