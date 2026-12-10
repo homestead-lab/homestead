@@ -2,17 +2,13 @@
 """New versions to validate, and their results recorded (issue #1348, 5.5).
 
     python3 scripts/validated_candidates.py find [--limit 12]
-        Reads data/validated-versions.json and what is published upstream:
-        Ubuntu 26.04's kernel images, AppArmor and linux-firmware (the Packages index for
-        resolute, -updates and -security) and the stable GitHub releases of
-        k3s, RKE2, Longhorn, KubeVirt, CDI and macvtap, and the Multus and kube-vip charts. Prints, as JSON, the newest
-        versions the list does not name yet, with an optional limit:
-        the matrix the daily workflow runs the harness on.
+        Finds new Ubuntu 26.04 kernel, AppArmor and linux-firmware packages
+        and stable releases from every registered platform component's feed.
 
     python3 scripts/validated_candidates.py record RESULTS.json...
-        Writes each harness result into data/validated-versions.json:
-        validated when every check passed, else bad, with what failed, the
-        features it affects and the run as evidence.
+        Records versions that passed all required checks or failed a check
+        that exercises the candidate. Inconclusive candidates remain eligible
+        for another run.
 """
 import argparse
 import gzip
@@ -32,7 +28,6 @@ SUITES = ("resolute", "resolute-updates", "resolute-security")
 sys.path.insert(0, str(ROOT / "server"))
 import homestead_validation_parts as PARTS
 
-STABLE = re.compile(r"v\d+\.\d+\.\d+(\+(k3s|rke2r)\d+)?")
 KERNEL = re.compile(r"linux-image-(\d+\.\d+\.\d+-\d+)-generic")
 HOST_PACKAGES = ("apparmor", "linux-firmware")
 
@@ -64,15 +59,16 @@ def host_packages(fetch=_get):
 
 
 def releases(part, fetch=_get, token=""):
-    source = PARTS.REGISTRY[part].release
+    spec = PARTS.REGISTRY[part]
+    source = spec.release
     if isinstance(source, tuple):
         url, chart = source
         return [version for version, _ in PARTS.chart_index(fetch(url).decode(), chart)
-                if re.fullmatch(r"v?\d+\.\d+\.\d+", version)]
+                if spec.accepts(version)]
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     rows = json.loads(fetch(f"https://api.github.com/repos/{source}/releases?per_page=30", headers))
     return [row["tag_name"] for row in rows if not row.get("prerelease") and not row.get("draft")
-            and STABLE.fullmatch(row.get("tag_name", ""))]
+            and spec.accepts(row.get("tag_name"))]
 
 
 def find(limit=None, fetch=_get, token="", document=None):

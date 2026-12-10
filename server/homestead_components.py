@@ -154,7 +154,9 @@ def releases(kind, force=False):
         else:
             value = [row.get("tag_name", "") for row in fetch_json(GITHUB.format(REPOS[kind]))
                      if not row.get("prerelease") and not row.get("draft")]
-        value = sorted({v for v in value if parse(v)}, key=parse, reverse=True)
+        spec = PARTS.REGISTRY.get(kind)
+        accepts = spec.accepts if spec else parse
+        value = sorted({v for v in value if accepts(v)}, key=parse, reverse=True)
     except Exception as err:
         error = str(err)[:160]
         value = (cached or {}).get("value") or []
@@ -179,7 +181,7 @@ def channel_releases(kind):
     for row in fetch_json(GITHUB.format(CHANNEL_REPOS[kind])):
         tag, version = row.get("tag_name", ""), parse(row.get("tag_name", ""))
         # A release of the distribution itself (v1.33.5+k3s1), never a test build.
-        if row.get("prerelease") or row.get("draft") or not version or "+" not in tag:
+        if row.get("prerelease") or row.get("draft") or not PARTS.REGISTRY[kind].accepts(tag):
             continue
         if version > (parse(newest.get(version[:2], "")) or ()):
             newest[version[:2]] = tag

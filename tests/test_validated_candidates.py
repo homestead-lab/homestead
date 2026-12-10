@@ -10,6 +10,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import validated_candidates as CANDIDATES
+sys.path.insert(0, str(ROOT / "tests" / "integration"))
+import validation_platform as runner
 
 PACKAGES = gzip.compress(b"""Package: linux-image-7.0.0-43-generic
 Version: 7.0.0-43.43
@@ -39,6 +41,10 @@ def fetch(url, headers=None):
         return (f"entries:\n  {name}:\n    - appVersion: 4.2.0\n      dependencies:\n"
                 "        - name: whereabouts\n          version: 0.9.4\n      version: v4.3.102\n"
                 "    - version: v4.4.0-rc1\n  other-chart:\n  - version: 9.9.9\n").encode()
+    if "example/future-csi" in url:
+        return json.dumps([{"tag_name": "2.0.0-rc1"}, {"tag_name": "2.0.0", "draft": True}, {"tag_name": "1.9.3"}]).encode()
+    if "rancher/rke2" in url:
+        return json.dumps([{"tag_name": "v1.37.1+rke2r1"}, {"tag_name": "v1.40.0+k3s1"}]).encode()
     if "k3s-io/k3s" in url:
         return json.dumps([{"tag_name": "v1.37.1+k3s1"}, {"tag_name": "v1.38.0-rc1+k3s1", "prerelease": True}]).encode()
     return json.dumps([{"tag_name": "v1.9.3"}, {"tag_name": "v1.9.2"}]).encode()
@@ -47,13 +53,17 @@ def fetch(url, headers=None):
 class FindTests(unittest.TestCase):
     def test_a_future_registered_component_enters_the_daily_matrix_by_default(self):
         parts = CANDIDATES.PARTS
-        future = parts.REGISTRY["cdi"]._replace(label="Future CSI", row="future-csi", release="example/future-csi")
+        future = parts.Part("Future CSI", "future-csi", "example/future-csi", "HS_FUTURE_VERSION", "future",
+                            ("volumes",))
         with mock.patch.dict(parts.REGISTRY, {"future-csi": future}):
             self.assertIs(future, parts.require_managed("future-csi", "future-csi"))
             found = CANDIDATES.find(fetch=fetch, document={"platform": {}, "host": {}})
             self.assertEqual(set(parts.REGISTRY), {c["part"] for c in found if c["kind"] == "platform"})
-            self.assertIn({"kind": "platform", "part": "future-csi", "version": "v1.9.3",
-                           "title": "future-csi v1.9.3"}, found)
+            row, = [c for c in found if c.get("part") == "future-csi"]
+            self.assertEqual("1.9.3", row["version"])
+            with mock.patch.dict(runner.OBSERVERS, {"future": mock.Mock()}), \
+                 mock.patch.dict(runner.WORKLOAD_CHECKS, {"volumes": ("longhorn", "future-csi")}):
+                self.assertEqual("HS_FUTURE_VERSION=1.9.3", runner.pin("future-csi=" + row["version"]))
             self.assertEqual("platform_addons", parts.section("future-csi"))
 
     def test_the_newest_versions_the_list_does_not_name(self):
@@ -64,6 +74,7 @@ class FindTests(unittest.TestCase):
         platform = {c["part"]: c["version"] for c in found if c["kind"] == "platform"}
         self.assertEqual("v1.37.1+k3s1", platform["k3s"], "no release candidates")
         self.assertEqual("v1.9.3", platform["kubevirt"])
+        self.assertEqual("v1.37.1+rke2r1", platform["rke2"])
         self.assertEqual("v4.3.102", platform["multus"], "the offered chart version, not its appVersion")
         all_new = CANDIDATES.find(fetch=fetch, document={"host": {}, "platform": {}})
         self.assertEqual(set(CANDIDATES.PARTS.NAMES), {c["part"] for c in all_new if "part" in c})

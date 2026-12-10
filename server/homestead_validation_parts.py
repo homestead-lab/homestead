@@ -1,5 +1,8 @@
 """Version identifiers used by the daily VM rehearsals and the signed catalog."""
+import re
 from typing import NamedTuple
+
+VERSION_TRIPLE = r"[0-9]+\.[0-9]+\.[0-9]+"
 
 
 class Part(NamedTuple):
@@ -11,25 +14,29 @@ class Part(NamedTuple):
     observe: str                # Running-version observer in validation_platform.py
     checks: tuple               # Functional evidence required from the workload
     helm_release: str = ""
+    tag_pattern: str = "v?" + VERSION_TRIPLE
+
+    def accepts(self, version):
+        return isinstance(version, str) and re.fullmatch(self.tag_pattern, version) is not None
 
 
 REGISTRY = {
     "k3s": Part("k3s", "cluster", "k3s-io/k3s", "HS_DIST=k3s HS_K8S_VERSION", "kubelet",
-                ("homestead", "unclean-restart", "disk-pressure-restart")),
+                ("homestead", "unclean-restart", "disk-pressure-restart"), tag_pattern="v" + VERSION_TRIPLE + r"\+k3s[0-9]+"),
     "rke2": Part("RKE2", "cluster", "rancher/rke2", "HS_DIST=rke2 HS_K8S_VERSION", "kubelet",
-                 ("homestead", "unclean-restart", "disk-pressure-restart")),
+                 ("homestead", "unclean-restart", "disk-pressure-restart"), tag_pattern="v" + VERSION_TRIPLE + r"\+rke2r[0-9]+"),
     "longhorn": Part("Longhorn", "longhorn", "longhorn/longhorn", "HS_LONGHORN_VERSION", "longhorn",
-                     ("volumes", "backup-restore", "unclean-restart", "disk-pressure-restart"), "longhorn"),
+                     ("volumes", "backup-restore", "unclean-restart", "disk-pressure-restart"), "longhorn", tag_pattern="v" + VERSION_TRIPLE),
     "kubevirt": Part("KubeVirt", "kubevirt", "kubevirt/kubevirt", "HS_KUBEVIRT_VERSION", "kubevirt",
-                     ("vm", "console"), "homestead-kubevirt"),
+                     ("vm", "console"), "homestead-kubevirt", tag_pattern="v" + VERSION_TRIPLE),
     "cdi": Part("CDI", "cdi", "kubevirt/containerized-data-importer", "HS_CDI_VERSION", "cdi",
-                ("cdi-import",), "homestead-cdi"),
+                ("cdi-import",), "homestead-cdi", tag_pattern="v" + VERSION_TRIPLE),
     "multus": Part("Multus", "multus", ("https://rke2-charts.rancher.io/index.yaml", "rke2-multus"),
                    "HS_MULTUS_VERSION", "helm", ("platform-network",), "multus"),
     "kube-vip": Part("kube-vip", "kube-vip", ("https://kube-vip.github.io/helm-charts/index.yaml", "kube-vip"),
                      "HS_KUBEVIP_VERSION", "helm", ("platform-network",), "kube-vip"),
     "macvtap": Part("macvtap", "macvtap", "kubevirt/macvtap-cni", "macvtap-manifest", "macvtap",
-                    ("platform-network",), "homestead-macvtap"),
+                    ("platform-network",), "homestead-macvtap", tag_pattern="v" + VERSION_TRIPLE),
 }
 # Test fixture for macvtap's actual attachment provider. Its deployed version
 # and secondary-network traffic must both be proven before testing the device.

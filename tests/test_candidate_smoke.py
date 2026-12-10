@@ -40,7 +40,8 @@ class CandidateSmokeTests(unittest.TestCase):
     def test_platform_input_pins_a_specific_stable_version(self):
         self.assertEqual("HS_MULTUS_VERSION=4.3.214", platform.pin("multus=4.3.214"))
         for value in ("unknown=v1.2.3", "cdi=latest", "kubevirt=v1.2.3;false",
-                      "k3s=v1.2.3+rke2r1", "multus=4.3.214 extra"):
+                      "k3s=v1.2.3+rke2r1", "multus=4.3.214 extra", "macvtap=0.13.2", "cdi=1.67.0", "kubevirt=1.10.0",
+                      "longhorn=1.13.0"):
             with self.assertRaises(ValueError, msg=value):
                 platform.pin(value)
 

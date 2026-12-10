@@ -46,9 +46,7 @@ def check_registration(part, spec):
 
 def selection(value):
     part, sep, version = value.partition("=")
-    pattern = {"k3s": r"v\d+\.\d+\.\d+\+k3s\d+", "rke2": r"v\d+\.\d+\.\d+\+rke2r\d+"}.get(
-        part, r"v?\d+\.\d+\.\d+" if part in PARTS.CHART_INDEX else r"v\d+\.\d+\.\d+")
-    if not sep or part not in PARTS.REGISTRY or not re.fullmatch(pattern, version):
+    if not sep or part not in PARTS.REGISTRY or not PARTS.REGISTRY[part].accepts(version):
         raise ValueError("expected a supported platform component and stable release as part=version")
     check_registration(part, PARTS.REGISTRY[part])
     return part, version
