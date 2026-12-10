@@ -93,6 +93,7 @@ def _snapshot(item, read, actor, helper_admission, restart_admission, runtime_ch
         try:
             stop_review = WORKFLOW.recovery_cutover_review(ref)
             blockers.extend(stop_review["blockers"])
+            warnings.extend(w for w in stop_review["warnings"] if w not in warnings)
         except Exception as error:
             blockers.append(str(error) if isinstance(error, (JOURNAL.Held, ValueError)) else
                             "The current writers or recovery disks could not be checked. Refresh before switching.")

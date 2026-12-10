@@ -11,7 +11,7 @@ KEY = "homestead.io/rebuild-pause"
 
 
 def saved(volume):
-    raw = volume.get("metadata", {}).get("annotations", {}).get(KEY)
+    raw = (volume.get("metadata", {}).get("annotations") or {}).get(KEY)
     if raw is None:
         return None
     hold = json.loads(raw)
