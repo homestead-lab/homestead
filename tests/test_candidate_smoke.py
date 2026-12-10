@@ -5,7 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent / "integration"))
 import validation_checks as checks
@@ -56,6 +56,39 @@ class CandidateSmokeTests(unittest.TestCase):
         release["info"]["status"] = "failed"
         secret()
         self.assertEqual("", platform.observed(guest, "multus"))
+
+    def test_multus_waits_for_a_new_sandbox_processed_by_the_cni(self):
+        guest = Mock()
+        annotation = "k8s.v1.cni.cncf.io/network-status"
+        observations = iter([{}, {annotation: json.dumps([{"default": True, "ips": ["10.42.0.9"]}])}])
+        def kubectl(command, **kwargs):
+            if command.startswith("get pod/multus-startup-probe"):
+                return json.dumps({"metadata": {"annotations": next(observations)}})
+        guest.kubectl.side_effect = kubectl
+        def wait(what, probe, seconds):
+            self.assertNotEqual(True, probe(), "the pre-Multus pod must not pass")
+            self.assertTrue(probe())
+        guest.wait.side_effect = wait
+        platform._wait_multus(guest)
+        commands = [call.args[0] for call in guest.kubectl.call_args_list]
+        self.assertIn("--for=create ds/multus", commands[0])
+        self.assertIn("rollout status ds/multus", commands[1])
+        self.assertEqual(2, sum(command.startswith("delete pod/multus-startup-probe") for command in commands))
+        self.assertEqual(2, sum(command.startswith("apply -f") for command in commands))
+
+    def test_multus_traffic_probe_requires_secondary_attachment_and_peer_reachability(self):
+        guest = Mock()
+        with patch.object(platform, "_wait_multus"), patch.object(platform, "_networks") as networks:
+            networks.return_value = [{"name": "cbr0", "interface": "eth0", "default": True}]
+            with self.assertRaisesRegex(ValueError, "did not report the requested secondary attachment"):
+                platform._multus(guest)
+            networks.return_value.append({"name": "default/smoke-secondary", "interface": "net1"})
+            guest.kubectl.return_value = "5: net1    inet 198.18.0.4/24"
+            platform._multus(guest)
+        commands = [call.args[0] for call in guest.kubectl.call_args_list]
+        self.assertTrue(any("ping -I net1 -c 3 -W 5 198.18.0.4" in cmd for cmd in commands))
+        self.assertIn("pod/smoke-net-two", commands[-1])
+        self.assertIn("Succeeded", commands[-1])
 
     def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
         crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},

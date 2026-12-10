@@ -148,7 +148,7 @@ def _pod(guest, name, command, network=None, resource=None):
     container = {"name": "check", "image": "busybox:1.36", "command": ["sh", "-ec", command]}
     if resource:
         container["resources"] = {"limits": {resource: "1"}}
-    metadata = {"name": name, "labels": {"app": name}}
+    metadata = {"name": name, "labels": {"app": name, "homestead.io/validation": "platform-network"}}
     if network:
         metadata["annotations"] = {"k8s.v1.cni.cncf.io/networks": network}
     checks.resource(guest, {"apiVersion": "v1", "kind": "Pod", "metadata": metadata,
@@ -163,17 +163,46 @@ def _network(guest, name, config, resource=None):
                             "metadata": metadata, "spec": {"config": json.dumps(config)}})
 
 
+def _networks(guest, pod):
+    data = json.loads(guest.kubectl(f"get pod/{pod} -o json"))
+    raw = data["metadata"].get("annotations", {}).get("k8s.v1.cni.cncf.io/network-status", "[]")
+    return json.loads(raw)
+
+
+def _wait_multus(guest):
+    # A deployed chart can precede the node agent and containerd reloading
+    # the CNI configuration. Existing sandboxes never gain an attachment.
+    guest.kubectl("-n kube-system wait --for=create ds/multus --timeout=300s", timeout=315)
+    guest.kubectl("-n kube-system rollout status ds/multus --timeout=300s", timeout=315)
+    pod = "multus-startup-probe"
+
+    def new_sandbox():
+        _pod(guest, pod, "sleep 600")
+        guest.kubectl(f"wait pod/{pod} --for=condition=Ready --timeout=60s", timeout=75)
+        networks = _networks(guest, pod)
+        guest.kubectl(f"delete pod/{pod} --grace-period=0 --wait=true --timeout=45s", timeout=60)
+        if any(net.get("default") is True and net.get("ips") for net in networks):
+            return True
+        return "no Multus default network on the new pod"
+
+    guest.wait("Multus handling a new pod sandbox", new_sandbox, 300)
+
+
 def _multus(guest):
+    _wait_multus(guest)
     name = "smoke-secondary"
     _network(guest, name, {"cniVersion": "0.3.1", "type": "bridge", "bridge": "br-validation",
                            "ipam": {"type": "host-local", "subnet": "198.18.0.0/24"}})
-    _pod(guest, "smoke-net-one", "sleep 1800", name)
+    _pod(guest, "smoke-net-one", "sleep 1800", name + "@net1")
     guest.kubectl("wait pod/smoke-net-one --for=condition=Ready --timeout=300s")
+    networks = _networks(guest, "smoke-net-one")
+    if not any(net.get("name") in (name, "default/" + name) and net.get("interface") == "net1" for net in networks):
+        raise ValueError(f"Multus did not report the requested secondary attachment on smoke-net-one: {networks}")
     target = guest.kubectl("exec smoke-net-one -- ip -4 -o addr show dev net1").strip()
     address = re.search(r"\binet (198\.18\.0\.\d+)/24\b", target)
     if not address:
         raise ValueError("secondary interface did not get a validation subnet address")
-    _pod(guest, "smoke-net-two", "ping -I net1 -c 3 -W 5 " + address[1], name)
+    _pod(guest, "smoke-net-two", "ping -I net1 -c 3 -W 5 " + address[1], name + "@net1")
     checks.wait_for(guest, "pod/smoke-net-two", "status.phase", "Succeeded")
 
 
@@ -193,10 +222,11 @@ def _kube_vip(guest):
 
 
 def _macvtap(guest):
+    _wait_multus(guest)
     nic = guest.ssh("ip -j route show default").strip()
     resource = MACVTAP.resource(json.loads(nic)[0]["dev"])
     _network(guest, "smoke-macvtap", MACVTAP.nad_config("smoke-macvtap"), resource)
-    _pod(guest, "macvtap-client", "test -c /dev/tap$(cat /sys/class/net/net1/ifindex)", "smoke-macvtap", resource)
+    _pod(guest, "macvtap-client", "test -c /dev/tap$(cat /sys/class/net/net1/ifindex)", "smoke-macvtap@net1", resource)
     checks.wait_for(guest, "pod/macvtap-client", "status.phase", "Succeeded")
 
 
@@ -204,4 +234,20 @@ NETWORK_PROBES = {"multus": _multus, "kube-vip": _kube_vip, "macvtap": _macvtap}
 
 
 def network_check(guest, part):
-    NETWORK_PROBES[part](guest)
+    try:
+        NETWORK_PROBES[part](guest)
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        # The recovery phase reboots this guest. Capture attachment failures
+        # before kubelet replaces the sandbox or its original events expire.
+        report = []
+        try:
+            pods = json.loads(guest.kubectl("get pods -l homestead.io/validation=platform-network -o json", timeout=30))
+            for pod in pods["items"]:
+                name = pod["metadata"]["name"]
+                status = pod["metadata"].get("annotations", {}).get("k8s.v1.cni.cncf.io/network-status", "absent")
+                events = guest.kubectl(f"get events --field-selector involvedObject.name={name},type=Warning "
+                                       "-o jsonpath='{.items[-1:].message}'", check=False, timeout=20)
+                report.append(f"{name} {pod['status']['phase']}, network-status {status}, {events}"[:500])
+        except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as diagnostic_error:
+            report.append(f"pod diagnostics unavailable: {diagnostic_error}")
+        raise RuntimeError(f"{error}; " + "; ".join(report)) from error

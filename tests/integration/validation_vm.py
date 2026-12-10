@@ -353,7 +353,7 @@ def run(args):
                 if prefix == "smoke":
                     if args.platform and "platform-network" in platform_checks.PARTS.REGISTRY[part].checks:
                         check(results, "platform-network", lambda: platform_checks.network_check(guest, part))
-                        results[-1]["part"] = part
+                        results[-1].update(part=part, affects=[part])
                     smoke(guest, marker, results, stores)
                     if args.platform:
                         versions = platform_checks.inventory(guest)
