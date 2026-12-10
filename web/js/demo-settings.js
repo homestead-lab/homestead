@@ -35,8 +35,9 @@
       { topic: "harvester/cluster/state", payload: { nodes_ready: 3, nodes_total: 3, nodes_notready: 0, vol_total: 8, vol_degraded: 1, vol_faulted: 0,
         pods_system: 96, pods_workload: 12, pods_sys_bad: 0, pods_wl_bad: 0, vms_running: 1, health: "degraded", wl_summary: "lab:12", cpu_pct: 18.2, mem_pct: 41.7 } },
       { topic: "harvester/node/harvester_node1/state", payload: { cpu_pct: 21.3, mem_pct: 44.1, mem_gb: 27.6, rx_mbps: 12.4, tx_mbps: 3.1, pods: 41, vms: 1, wl: "home-assistant", status: "Ready" } }] },
-    "/api/addons": demoPlatform === "harvester" ? { harvester: true }
+    "/api/addons": () => demoPlatform === "harvester" ? { harvester: true }
       : { distribution: "k3s", harvester: false, helm_controller: true,
+          install_blocked: window.__demoValidated?.platform === "custom" ? "" : "Homestead has no signed test for adding these components to an existing cluster. To proceed with an untested combination, choose Custom versions in Settings > Updates.",
           longhorn: { installed: false, installing: false },
           kubevirt: { installed: demoPlatform === "kubevirt", installing: false, cdi: false },
           multus: { installed: false, installing: false },

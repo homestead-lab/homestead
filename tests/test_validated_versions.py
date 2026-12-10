@@ -187,6 +187,10 @@ class SettingsTests(Store):
         with self.assertRaisesRegex(ValueError, "validated or any"):
             VALIDATED.save_settings({"platform": "newest", "host": "any"})
 
+    def test_saved_legacy_any_is_not_an_explicit_custom_opt_out(self):
+        Path(VALIDATED.DATA_DIR, "validated-versions-settings.json").write_text('{"platform":"any","host":"any"}')
+        self.assertEqual({"platform":"validated","host":"any"}, VALIDATED.settings())
+
 
 def _parse(version):
     import homestead_components as COMPONENTS

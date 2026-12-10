@@ -32,6 +32,7 @@ import homestead_catalog_signature as SIGNATURE
 import homestead_validation_parts as PARTS
 
 import calendar
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -303,6 +304,31 @@ def _settings_path():
 
 
 POLICY_LOCK = SHARED.SharedLock("platform-update-policy", strict=True, directory=_dir)
+
+
+def require_idle_platform(jobs, terminal):
+    if any((j.get("kind") == "platform-upgrade" or (j.get("ref") or {}).get("platform_part")
+            or (j.get("ref") or {}).get("platform_addon")) and
+           j.get("status") not in terminal for j in jobs):
+        raise ValueError("Wait for the current platform upgrade or chart change to finish before starting another.")
+
+
+def addon_install_blocked():
+    if settings()["platform"] == "custom":
+        return ""
+    return ("Homestead has no signed test for adding these components to an existing cluster. "
+            "To proceed with an untested combination, choose Custom versions in Settings > Updates.")
+
+
+@contextmanager
+def addon_change(operations, *, repair=False):
+    with POLICY_LOCK:
+        if not repair:
+            reason = addon_install_blocked()
+            if reason:
+                raise ValueError(reason)
+        require_idle_platform(operations.stored(), operations.TERMINAL)
+        yield
 
 
 def settings():
