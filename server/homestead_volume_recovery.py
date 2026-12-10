@@ -1,5 +1,6 @@
 """Placement and file-copy checks for recovery onto independent Longhorn disks."""
 import homestead_copy_move as COPY_MOVE
+from homestead_rebuild_failures import safe_complete_replica
 import homestead_kube as KUBE
 import homestead_storage_journal as JOURNAL
 
@@ -92,15 +93,18 @@ def check_destination(read, ref, *, complete=False):
     if len({r["spec"]["diskID"] for r in active}) != wanted or len({r["spec"]["nodeID"] for r in active}) != wanted:
         raise JOURNAL.Held("The replacement replicas must be on separate hosts")
     if complete:
-        if any(not r["spec"].get("healthyAt") for r in active):
+        if any(not safe_complete_replica(r["spec"]) for r in active):
             return False
         status = volume["status"]
+        if status.get("robustness") not in ("healthy", "unknown") or status.get("restoreRequired"):
+            return False
         if status["state"] == "attached":
             engines = KUBE.items(f"{LH}/engines?labelSelector=longhornvolume%3D{name}", read=read)
             expected = {r["metadata"]["name"]: "RW" for r in active}
             if (len(engines) != 1 or engines[0]["spec"].get("volumeName") != name or
                     engines[0]["status"].get("currentState") != "running" or
-                    engines[0]["status"].get("replicaModeMap") != expected or status.get("robustness") != "healthy"):
+                    engines[0]["status"].get("replicaModeMap") != expected or status.get("robustness") != "healthy" or
+                    any(r["status"].get("currentState") != "running" for r in active)):
                 return False
         elif status["state"] != "detached" or any(r["status"].get("currentState") != "stopped" for r in active):
             return False

@@ -72,7 +72,7 @@
         const pending = op?.status === "running";
         return {tokens:pending ? {continue:"demo-cutover"} : {}, plan:{id,claim:op?.resource.name,phase:"stop",status:op?.status,
           awaiting_cutover:pending,can_continue:pending,can_pause:false,can_retry:false,can_rollback:false,can_finish:false,
-          warnings:["Continuing pauses writers for the final checksum and switch."],blockers:[],resources:[],workloads:[{kind:"Deployment",name:"homestead-smb"}],
+          warnings:["Continuing pauses writers for the final checksum and switch."],blockers:[],resources:[],workloads:[{kind:"Deployment",name:"frigate"},{kind:"Deployment",name:"homestead-smb"}],
           message:op?.message,from_class:"longhorn-r2",to_class:"longhorn-ssd"}};
       }
       const held=state==="ready", uncertain=state==="uncertain", running=state==="running";

@@ -62,6 +62,9 @@ test("repeat failures and a saved per-volume pause offer the matching recovery c
   assert.ok(labels(row).includes("Recover volume…"));
   assert.ok(labels(row).includes("Pause rebuild retries…"));
   const paused = {...row, replicas:1, rebuild_pause:{kept:1,desired:2}, rebuild_failure:null};
+  const pending = {...row, rebuild_pause:{kept:1,desired:2,pending:true}};
+  assert.match(c.volumeHealthCell(pending), /Pause pending/);
+  assert.ok(labels(pending).some(label => label.startsWith("Cancel pending pause")));
   assert.match(c.volumeHealthCell(paused), /Retries paused/);
   assert.match(c.volumeHealthCell(paused), /target is 2 copies/);
   assert.ok(labels(paused).includes("Resume rebuild retries…"));

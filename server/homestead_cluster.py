@@ -379,6 +379,8 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
             pause = volume["rebuild_pause"]
             reason = ("The saved rebuild pause needs inspection." if pause.get("invalid") else
                       f"Rebuild retries are paused. Longhorn is set to {volume.get('replicas')} of the {pause['desired']} requested copies.")
+            if pause.get("pending"):
+                reason = "A rebuild pause is pending. Homestead will check the complete copies between retries."
             issues.append({"severity": "degraded", "kind": "Volume", "name": label,
                            "reason": reason + " Review this volume to resume retries or recover its files."})
         elif robustness == "degraded" and volume.get("rebuild_failure"):

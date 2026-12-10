@@ -412,6 +412,14 @@ def stopped_attempt(ns, claim, ops):
     return None
 
 
+def portable_metadata(pvc):
+    metadata = pvc.get("metadata") or {}
+    annotations = {k: v for k, v in (metadata.get("annotations") or {}).items()
+                   if not k.startswith(("pv.kubernetes.io/", "volume.beta.kubernetes.io/",
+                                        "volume.kubernetes.io/", "kubectl.kubernetes.io/"))}
+    return {"labels": metadata.get("labels") or {}, "annotations": annotations}
+
+
 def start(ns, claim, target, ops, *, expected=None, handoff_review=None):
     recovery = bool((expected or {}).get("recovery"))
     review = plan(ns, claim, target, capture=expected is not None, **({"recovery": True} if recovery else {}))
@@ -439,10 +447,7 @@ def start(ns, claim, target, ops, *, expected=None, handoff_review=None):
            "job_name": f"{claim[:34].rstrip('-')}-reclass-{secrets.token_hex(3)}",
            "claim_spec": {"accessModes": pvc["spec"].get("accessModes") or ["ReadWriteOnce"],
                           "volumeMode": review["volume_mode"]},
-           "labels": (pvc.get("metadata") or {}).get("labels") or {},
-           "annotations": {k: v for k, v in ((pvc.get("metadata") or {}).get("annotations") or {}).items()
-                           if not k.startswith(("pv.kubernetes.io/", "volume.beta.kubernetes.io/",
-                                                "volume.kubernetes.io/", "kubectl.kubernetes.io/"))},
+           **portable_metadata(pvc),
            "started": time.time()}
     if expected is not None:
         ref["review_fences"] = expected["_fences"]

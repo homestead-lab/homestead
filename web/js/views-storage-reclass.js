@@ -56,13 +56,14 @@ const RECLASS = UI.reviewFlow({
   const sp = p.space || {};
   const verb = c => c.kind === "VirtualMachine" ? (c.running ? "shut down, then started again" : "already stopped, and stays stopped")
     : c.kind === "CronJob" ? "paused, then resumed" : c.running ? "stopped, then started again" : "already stopped, and stays stopped";
+  const effect = c => p.recovery && c.running ? "Stays online during the copy. " + (c.kind === "CronJob" ? "Paused for the final sync." : "Stopped for the final sync, then restarted.") : verb(c);
   const messages = [...p.blockers, ...p.warnings];
   // Only which disks hold the copies differs: they can move with it in use.
   const live = !p.recovery && p.live && window.__reclassVolume ? UI.callout("info", "This can move with nothing stopped",
     `<p>${esc(p.to_class)} differs from ${esc(p.from_class)} only in which disks hold the copies (${esc([...p.live.disk_tags, ...p.live.node_tags].join(", "))}). Its copies can move there while it stays in use, and the volume keeps the class name ${esc(p.from_class)}.</p>
      <div class="row">${UI.button("Move copies instead", `volumeCopyMove(window.__reclassVolume,${JSON.stringify(p.live)})`, { kind: "pri", attrs: 'data-need="operator"' })}</div>`) : "";
   host.innerHTML = live + (messages.length ? UI.callout(p.blockers.length ? "bad" : "warn", p.blockers.length ? "This move cannot start" : "Before moving", `<ul>${messages.map(m=>`<li>${esc(m)}</li>`).join("")}</ul>`) : "") +
-    UI.section("Affected apps and VMs", UI.table([{label:"App or VM"},{label:"Effect"}], p.consumers.map(c=>[`${esc(c.name)} · ${esc(c.kind)}`,esc(verb(c))]), {empty:"No apps and VMs currently reference this volume."})) +
+    UI.section("Affected apps and VMs", UI.table([{label:"App or VM"},{label:"Effect"}], p.consumers.map(c=>[`${esc(c.name)} · ${esc(c.kind)}`,esc(effect(c))]), {empty:"No apps and VMs currently reference this volume."})) +
     UI.section("Storage needed", UI.facts([["New volume",esc(sizeText(sp.size_gb))],...(p.recovery ? [["Eligible disks", esc((p.eligible_disks || []).map(d => d.host + "/" + d.disk).join(", ") || "None")]] : []),["Replica allocation",`${esc(sizeText(sp.allocated_gb))} · ${esc(sp.replicas)} copies`],["Estimated destination room",sp.room_gb == null ? "Unknown" : esc(sizeText(sp.room_gb))]])) +
     UI.more("What is checked", "The volume, its disk, the destination class and the affected apps and VMs are checked again before starting. Missing information stops the move. This does not reserve storage or capacity, and recovery and host failure checks are separate. Both copies use space until the original is removed.");
     RECLASS.ready();

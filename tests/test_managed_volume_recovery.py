@@ -36,6 +36,7 @@ class ManagedVolumeRecovery(RecoveryFixture):
         self.nodes = [self.node("a", False), self.node("b", True), self.node("c", True)]
         self.dest = [self.replica(n, "pv-copy") for n in ("b", "c")]
         self.modes = {"b": "RW", "c": "RW"}
+        self.volume_status = {"state":"attached","robustness":"healthy"}
         self.patch(rc, "kget", side_effect=self.read)
         result = rc.plan("lab", "data", "new", capture=True, recovery=True)
         self.assertTrue(result["ok"], result["blockers"])
@@ -77,7 +78,7 @@ class ManagedVolumeRecovery(RecoveryFixture):
             return {"items":[{"spec":{"volumeName":"pv-copy"}, "status":{"currentState":"running","replicaModeMap":self.modes}}]}
         if path.startswith(LH + "/volumes/"):
             return {"metadata":{"name":path.rsplit("/", 1)[1]}, "spec":{"numberOfReplicas":2},
-                    "status":{"state":"attached","robustness":"healthy"}}
+                    "status":self.volume_status}
         if path == LH + "/volumes":
             return {"items":[]}
         return self.cluster.read(path)
@@ -102,6 +103,9 @@ class ManagedVolumeRecovery(RecoveryFixture):
 
     def test_full_recovery_requires_second_review_and_keeps_original_volume(self):
         self.seed()
+        meta = self.cluster.objects[self.original]["metadata"]
+        meta.update(labels={"backup": "daily"}, annotations={"example.org/team":"media", "pv.kubernetes.io/bind-completed":"yes"})
+        meta["resourceVersion"] = "2"
         before = len(self.cluster.sent)
         self.poll()
         self.assertEqual(before, len(self.cluster.sent))
@@ -118,16 +122,37 @@ class ManagedVolumeRecovery(RecoveryFixture):
             self.assertNotEqual("failed", outcome[0], outcome)
             if self.load()["ref"]["handoff_phase"] == "restart":
                 break
-        self.assertEqual("pv-copy", self.cluster.objects[self.original]["spec"]["volumeName"])
+        replacement = self.cluster.objects[self.original]
+        self.assertEqual("pv-copy", replacement["spec"]["volumeName"])
+        self.assertEqual({"backup": "daily"}, replacement["metadata"]["labels"])
+        self.assertEqual({"example.org/team":"media"}, replacement["metadata"]["annotations"])
         self.assertEqual("Retain", self.cluster.objects["/api/v1/persistentvolumes/pv-data"]["spec"]["persistentVolumeReclaimPolicy"])
+        self.modes["b"] = "WO"
+        self.assertEqual("failed", self.poll()[0])
+        self.assertEqual(0, self.cluster.objects[self.app]["spec"]["replicas"])
+        self.modes["b"] = "RW"
+        self.act("finish")
         self.assertEqual(93, self.poll()[1])
         app = self.cluster.objects[self.app]
         app["status"] = {"observedGeneration":app["metadata"]["generation"], "replicas":1,
                          "updatedReplicas":1, "readyReplicas":1, "availableReplicas":1}
         self.assertEqual("succeeded", self.poll()[0])
 
+    def test_detached_replacement_must_have_two_safe_copies(self):
+        self.seed()
+        self.volume_status.update(state="detached", robustness="unknown")
+        for replica in self.dest:
+            replica["status"]["currentState"] = "stopped"
+        self.assertTrue(self.preview()["plan"]["can_continue"])
+        for changes in ({"active":False}, {"evictionRequested":True}, {"lastFailedAt":"2026-12-10T01:00:00Z"}):
+            with self.subTest(changes=changes), mock.patch.dict(self.dest[0]["spec"], changes):
+                self.assertFalse(self.preview()["plan"]["can_continue"])
+        self.volume_status["robustness"] = "faulted"
+        self.assertFalse(self.preview()["plan"]["can_continue"])
+
     def test_rollback_while_waiting_for_cutover_keeps_source_online(self):
         self.seed()
+        del self.cluster.objects["/apis/batch/v1/namespaces/lab/jobs/data-copy-job-seed"]
         self.dest[0]["spec"]["diskID"] = "unexpected"
         preview = self.preview()
         self.assertFalse(preview["plan"]["can_continue"])

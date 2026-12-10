@@ -203,6 +203,13 @@ def tick():
         _use_own(found)
     held = _tickets()
     volumes = {(v.get("metadata") or {}).get("name"): v for v in _items(f"{LH}/volumes")}
+    for name, volume in volumes.items():
+        if (PAUSE.summary(volume) or {}).get("pending"):
+            try:
+                with GUARD.volume(OPS, kget, name):
+                    PAUSE.settle(name, kget, ksend)
+            except (ValueError, urllib.error.HTTPError):
+                continue  # Recheck a changing engine or another storage job on the next tick.
     for name, info in held.items():
         volume = volumes.get(name) or {}
         others = [t for t in info["tickets"] if t != TICKET]

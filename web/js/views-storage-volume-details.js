@@ -18,6 +18,8 @@ function volumeProblem(x) {
   if (x.restore?.error) return { tone: "bad", chip: "Restore failed", word: "could not be restored", note: "The restore failed.", line: reasonSentence(x.restore.error) };
   const pause = x.rebuild_pause;
   if (pause && x.robustness !== 'faulted' && !(x.copies_short && !x.copies_short.whole)) {
+    if (pause.pending) return {tone:"warn", chip:"Pause pending", note:"Waiting for a safe pause between retries.",
+      word:"has a pending rebuild pause", line:"The current attempt can finish. If redundancy is restored, Longhorn keeps all complete copies."};
     const line = pause.invalid ? "The saved pause could not be read. Check the volume settings." :
       `The protection target is ${pause.desired} copies. Longhorn is currently configured for ${x.replicas}.`;
     return { tone: "warn", chip: "Retries paused", note: "Replica rebuild retries paused.", word: "has rebuild retries paused", line };

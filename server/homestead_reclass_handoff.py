@@ -406,8 +406,11 @@ def _release_seed_job(item, writer):
     if not job:
         return False
     removed = _receipt(item, "delete-seed-job")
-    if removed:
-        return writer.observe(removed) is not None
+    if removed or writer._get(job["target"]["path"]) is None:
+        if removed and writer.observe(removed) is not None:
+            return True
+        return any(_owned(p, job["after"]["uid"]) and p.get("status", {}).get("phase") not in RC.FINISHED
+                   for p in pods(item))
     current = writer.observe(job)
     writer.write("delete-seed-job", "DELETE", job["target"]["path"], {"propagationPolicy": "Foreground"},
                  expected=JOURNAL.identity(current), own=True)
@@ -453,6 +456,9 @@ def cutover_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journa
             raise JOURNAL.Held("The destination storage class changed after review")
         old_pv = RC.kget(f"/api/v1/persistentvolumes/{ref['old_pv']}")
         new_pv = RC.kget(f"/api/v1/persistentvolumes/{copied['spec']['volumeName']}")
+        if "recovery_disks" in ref:
+            # Use the metadata of the same source whose shape fences the release below.
+            ref.update(RC.portable_metadata(source))
         state = {"source_uid": JOURNAL.identity(source)["uid"], "temp_uid": JOURNAL.identity(copied)["uid"],
                  "old_pv": ref["old_pv"], "new_pv": copied["spec"]["volumeName"],
                  "old_uid": JOURNAL.identity(old_pv)["uid"], "new_uid": JOURNAL.identity(new_pv)["uid"],
@@ -586,6 +592,8 @@ def bound_destination(item, writer):
             old["metadata"].get("annotations", {}).get(RC.OLD_COPY) != f"{ref['namespace']}/{ref['claim']}" or
             new["spec"].get("persistentVolumeReclaimPolicy") != state["reclaim"]):
         raise JOURNAL.Held("Storage protection changed before restart")
+    if "recovery_disks" in ref and not RC.RECOVER.check_destination(RC.kget, ref, complete=True):
+        raise JOURNAL.Held("The replacement needs all of its verified copies before restarting workloads.")
 
 
 def _started_owner(pod, item):

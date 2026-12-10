@@ -18,6 +18,10 @@ def saved(volume):
     if not (isinstance(hold, dict) and type(hold.get("kept")) is int and type(hold.get("desired")) is int
             and 0 < hold["kept"] < hold["desired"] <= 20 and hold.get("uid") == volume["metadata"]["uid"]):
         raise ValueError("The saved rebuild pause does not match this volume")
+    if hold.get("pending") and (not hold.get("engine") or not hold.get("since") or
+            not isinstance(hold.get("sources"), dict) or len(hold["sources"]) != hold["kept"] or
+            not all(isinstance(uid, str) and uid for uid in hold["sources"].values())):
+        raise ValueError("The pending pause is missing its reviewed replicas")
     return hold
 
 
@@ -50,7 +54,7 @@ def _replicas(name, read):
         if (meta.get("deletionTimestamp") or not spec.get("active") or spec.get("failedAt") or
                 replica["status"].get("currentState") != "running" or
                 bool(spec.get("healthyAt")) != (modes[key] == "RW") or
-                (modes[key] == "WO" and spec.get("lastHealthyAt"))):
+                (modes[key] == "RW" and not FAILURES.safe_complete_replica(spec))):
             raise ValueError("Replica health changed. Refresh before pausing.")
         active[key] = replica
     if set(active) != set(modes) or "RW" not in modes.values():
@@ -69,67 +73,84 @@ def review(body, actor, read):
     if meta["name"] != name or meta.get("deletionTimestamp") or spec.get("dataEngine", "v1") != "v1":
         raise ValueError("Choose an existing Longhorn V1 volume")
     hold = saved(volume)
-    targets = {}
-    proof = {}
-    engine_uid = None
+    engine_uid, proof = None, {}
     if action == "resume":
-        if not hold or spec["numberOfReplicas"] != hold["kept"]:
+        if not hold or spec["numberOfReplicas"] != hold["desired" if hold.get("pending") else "kept"]:
             raise ValueError("Copy settings changed. Review the current replica count.")
     else:
-        if (status.get("state") != "attached" or spec.get("migrationNodeID") or status.get("restoreRequired")
-                or status.get("isStandby") or spec.get("standby")):
+        if hold:
+            raise ValueError("This volume already has a rebuild pause. Refresh its status.")
+        if not _attached(volume):
             raise ValueError("Pause is available on attached volumes outside restore and migration")
         engine, modes, replicas = _replicas(name, read)
         engine_uid = engine["metadata"]["uid"]
-        kept = sum(m == "RW" for m in modes.values())
-        if not hold:
-            since = FAILURES._timestamp(status.get("lastDegradedAt") or "")
-            history = FAILURES.by_volume([engine], {name: since}) if since and status.get("robustness") == "degraded" else {}
-            if history.get(name, {}).get("count", 0) < 2 or kept >= spec["numberOfReplicas"]:
-                raise ValueError("Pause requires repeated failures during the current loss of redundancy")
-            hold = {"uid": meta["uid"], "desired": spec["numberOfReplicas"], "kept": kept}
-        elif hold["kept"] != kept or spec["numberOfReplicas"] != kept:
-            raise ValueError("The complete copies changed. Review the volume before continuing.")
-        targets = {n: r for n, r in replicas.items() if modes[n] == "WO"}
         proof = {n: [r["metadata"]["uid"], modes[n]] for n, r in replicas.items()}
-    plan = {"volume": name, "action": action, **hold, "incomplete": sorted(targets)}
-    context = {"actor": actor, "operation": "volume-rebuild", "plan": plan, "replicas": proof,
+        kept = sum(m == "RW" for m in modes.values())
+        since = FAILURES._timestamp(status.get("lastDegradedAt") or "")
+        history = FAILURES.by_volume([engine], {name: since}) if since and status.get("robustness") == "degraded" else {}
+        if history.get(name, {}).get("count", 0) < 2 or kept >= spec["numberOfReplicas"]:
+            raise ValueError("Pause requires repeated failures during the current loss of redundancy")
+        hold = {"uid": meta["uid"], "desired": spec["numberOfReplicas"], "kept": kept}
+    plan = {"volume": name, "action": action, **{k: hold[k] for k in ("uid", "desired", "kept")},
+            "pending": bool(hold.get("pending")), "incomplete": sorted(n for n, (_, mode) in proof.items() if mode == "WO")}
+    context = {"actor": actor, "operation": "volume-rebuild", "plan": plan, "replicas": proof, "saved": hold,
                "engine_uid": engine_uid, "generation": meta.get("generation", meta["resourceVersion"])}
-    return plan, context, volume, targets
+    return plan, context, volume
+
+
+def _attached(volume):
+    spec, status = volume["spec"], volume["status"]
+    return (status.get("state") == "attached" and not spec.get("migrationNodeID") and
+            not status.get("restoreRequired") and not status.get("isStandby") and not spec.get("standby"))
 
 
 def preview(body, actor, read):
-    plan, context, _, _ = review(body, actor, read)
+    plan, context, _ = review(body, actor, read)
     return {**plan, "capacity_token": REVIEW.issue({"volume": plan["volume"], "action": plan["action"]}, context)}
 
 
+def _patch(volume, hold, send, count=None):
+    meta = volume["metadata"]
+    payload = {"metadata": {"resourceVersion": meta["resourceVersion"],
+                            "annotations": {KEY: json.dumps(hold) if hold else None}}}
+    if count is not None:
+        payload["spec"] = {"numberOfReplicas": count}
+    send("PATCH", f"{LH}/volumes/{meta['name']}", payload, ctype="application/merge-patch+json")
+
+
+def settle(name, read, send):
+    """Only lower the target between attempts, with the original complete sources still present."""
+    volume = read(f"{LH}/volumes/{name}")
+    hold = saved(volume)
+    if not hold or not hold.get("pending") or volume["spec"]["numberOfReplicas"] != hold["desired"]:
+        return
+    if volume["metadata"].get("deletionTimestamp") or not _attached(volume):
+        return
+    engine, modes, replicas = _replicas(name, read)
+    if "WO" in modes.values():
+        return
+    if len(replicas) >= hold["desired"] and volume["status"].get("robustness") == "healthy":
+        _patch(volume, None, send)
+        return
+    if (engine["metadata"]["uid"] != hold["engine"] or volume["status"].get("robustness") != "degraded" or
+            volume["status"].get("lastDegradedAt") != hold["since"] or
+            {n:r["metadata"]["uid"] for n, r in replicas.items()} != hold["sources"]):
+        return
+    _patch(volume, {k:hold[k] for k in ("uid", "kept", "desired")}, send, hold["kept"])
+
+
 def change(body, actor, read, send):
-    plan, context, volume, targets = review(body, actor, read)
+    plan, context, volume = review(body, actor, read)
     if not REVIEW.valid({k: body.get(k) for k in ("volume", "action", "capacity_token")}, context):
         raise ValueError("Review this volume and its current replicas again")
-    name, action = plan["volume"], plan["action"]
-    hold = {k: plan[k] for k in ("uid", "desired", "kept")}
-    path = f"{LH}/volumes/{name}"
-    if action == "resume" or saved(volume) is None:
-        send("PATCH", path, {"metadata": {"resourceVersion": volume["metadata"]["resourceVersion"],
-             "annotations": {KEY: json.dumps(hold) if action == "pause" else None}},
-             "spec": {"numberOfReplicas": hold["kept" if action == "pause" else "desired"]}},
-             ctype="application/merge-patch+json")
-    for target, before in targets.items():
-        current = read(path)
-        if saved(current) != hold or current["spec"]["numberOfReplicas"] != hold["kept"]:
-            raise ValueError("Replica settings changed during the pause")
-        engine, modes, replicas = _replicas(name, read)
-        if engine["metadata"]["uid"] != context["engine_uid"]:
-            raise ValueError("The engine changed during the pause. Review the volume again.")
-        if target not in modes:
-            continue
-        if (modes[target] != "WO" or replicas[target]["metadata"]["uid"] != before["metadata"]["uid"] or
-                {n: r["metadata"]["uid"] for n, r in replicas.items() if modes[n] == "RW"} !=
-                {n: uid for n, (uid, mode) in context["replicas"].items() if mode == "RW"}):
-            raise ValueError("The rebuild target changed. Review the paused volume.")
-        m = replicas[target]["metadata"]
-        send("DELETE", f"{LH}/replicas/{target}", {"kind": "DeleteOptions", "apiVersion": "v1",
-             "preconditions": {"uid": m["uid"], "resourceVersion": m["resourceVersion"]}})
-    return {"ok": True, "detail": "Rebuild retries paused for this volume." if action == "pause" else
-            f"Rebuild retries resumed. Longhorn will maintain {hold['desired']} copies."}
+    if plan["action"] == "resume":
+        _patch(volume, None, send, None if plan["pending"] else plan["desired"])
+        return {"ok": True, "detail": f"Longhorn will maintain {plan['desired']} copies."}
+    hold = dict(context["saved"])
+    if plan["incomplete"]:
+        hold.update(pending=True, engine=context["engine_uid"], since=volume["status"]["lastDegradedAt"],
+                    sources={n:uid for n, (uid, mode) in context["replicas"].items() if mode == "RW"})
+        _patch(volume, hold, send)
+        return {"ok": True, "detail": "Pause requested. The current rebuild can finish. Homestead checks between retries."}
+    _patch(volume, hold, send, plan["kept"])
+    return {"ok": True, "detail": "Rebuild retries paused for this volume."}

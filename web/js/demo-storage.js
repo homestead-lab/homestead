@@ -345,7 +345,7 @@
       warnings: ["If a step cannot be verified, the move pauses for review. Data is kept; there is no automatic retry or rollback."], from_class: "longhorn-r2", to_class: b.target || "longhorn-r3", volume_mode: "Filesystem", access_modes: [recovery ? "ReadWriteMany" : "ReadWriteOnce"],
       recovery, eligible_disks: recovery && allowed ? [{host:"harvester-node2",disk:"ssd"},{host:"harvester-node3",disk:"ssd"}] : [],
       consumers: [{ kind: "Deployment", name: "frigate", replicas: 1, running: true }, { kind: "Deployment", name: "homestead-smb", replicas: 1, running: true }],
-      space: { size_gb: 20, used_gb: 6.4, replicas: 3, allocated_gb: 60, written_gb: 19.2, longhorn: true, room_gb: 36.8 },
+      space: { size_gb: 20, used_gb: 6.4, replicas: recovery ? 2 : 3, allocated_gb: recovery ? 40 : 60, written_gb: recovery ? 12.8 : 19.2, longhorn: true, room_gb: 36.8 },
       minutes: 3, downtime: true };
     },
     "/api/volumes/reclass/start": (_url, init) => {
@@ -558,12 +558,20 @@
         targets, moves, blockers, warnings: [], ok: !blockers.length, review_token: "demo-copies-" + tags.join(".") };
     },
     "/api/longhorn/copies/move": { operation: { id: "demo-copy-move", kind: "volume-copy-move", title: "Move lab/frigate-recordings to disks tagged nvme", status: "running", progress: 0, message: "Moving 1 copy, one at a time", cancellable: true } },
-    "/api/longhorn/retry-plan": {kept: 1, desired: 2, incomplete: ["demo-rebuilding"], capacity_token: "demo-retry"},
+    "/api/longhorn/retry-plan": (_url, init) => {
+      const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
+      if (!row) throw new Error("Volume not found");
+      return {kept: row.rebuild_pause?.kept || row.copies.filter(c => c.whole || c.healthy).length,
+        desired: row.rebuild_pause?.desired || row.replicas, pending: !!row.rebuild_pause?.pending,
+        incomplete: row.rebuild ? ["demo-rebuilding"] : [], capacity_token: "demo-retry"};
+    },
     "/api/longhorn/retry-control": (_url, init) => {
       const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
       if (!row || b.capacity_token !== "demo-retry") throw new Error("Review this volume first");
       if (b.action === "pause") {
-        row.rebuild_pause = {kept:1,desired:row.replicas}; row.replicas = 1;
+        const kept = row.copies.filter(c => c.whole || c.healthy).length;
+        row.rebuild_pause = {kept, desired:row.replicas, pending:!!row.rebuild};
+        if (!row.rebuild_pause.pending) row.replicas = kept;
       } else if (b.action === "resume" && row.rebuild_pause) {
         row.replicas = row.rebuild_pause.desired; delete row.rebuild_pause;
       }
