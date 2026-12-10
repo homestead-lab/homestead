@@ -305,11 +305,11 @@ def smoke(guest, marker, results, stores):
     check(results, "backup-restore", backup)
 
 
-def restart(guest, marker, prefix, evidence):
+def restart(guest, marker, prefix, evidence, before):
     if prefix == "pressure":
         checks.seed(guest, marker, prefix)
         checks.pressure(guest)
-    checks.read_holders(guest, marker, prefix)
+    checks.read_holders(guest, marker, prefix, before)
     previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
     if not re.fullmatch(r"[0-9a-f-]{36}", previous):
         raise ValueError("No valid boot ID before the power cut")
@@ -340,9 +340,9 @@ def run(args):
                 marker = uuid.uuid4().hex
                 if prefix == "smoke":
                     smoke(guest, marker, results, stores)
-                evidence = {}
-                check(results, trial, lambda: restart(guest, marker, prefix, evidence))
-                results[-1]["volumes"] = evidence
+                before, evidence = {}, {}
+                check(results, trial, lambda: restart(guest, marker, prefix, evidence, before))
+                results[-1].update(before_restart=before, volumes=evidence)
                 try:
                     (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, evidence))
                     (work / ("cluster.txt" if prefix == "smoke" else "pressure-cluster.txt")).write_text(

@@ -243,7 +243,11 @@ A test harness, run in CI on a schedule and on demand:
    - k3s or RKE2 Ready, Homestead Ready;
    - Longhorn RWO and RWX volumes attach, write and read back;
    - an **unclean restart** (power off without a drain), then Homestead and every
-     volume back without help, including with a disk under DiskPressure;
+     volume back without help, including with a disk under DiskPressure. Each
+     trial starts with a fresh installation. Separate read-only workloads for
+     RWO and RWX check the original files before and after the power cut.
+     `results.json` records each reader’s verdict; `*-recovery.txt` records
+     the corresponding Longhorn volume, engine, replica and attachment state;
    - a KubeVirt VM boots and answers on its console, which catches the QEMU,
      AppArmor and SELinux class of failure;
    - a CDI disk import;
