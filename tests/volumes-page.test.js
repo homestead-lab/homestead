@@ -164,3 +164,15 @@ test("a volume's sidebar and hover cards come from the list the page read, escap
   assert.match(c.HOVER_CARDS["volume-health"]("pvc-cloud"), /Why/);
   assert.equal(c.DETAIL_KINDS.volume.head("pvc-gone"), null, "a volume that is gone has nothing to show");
 });
+
+
+test("a faulted volume names the disk blocking recovery before reporting missing copies", () => {
+  const c = page();
+  const detail = "/mnt/data on host-a has 20 GiB free. Free space on the affected disk.";
+  const row = volume("app", {state:"detached", robustness:"faulted", copies_short:{whole:0, wanted:1},
+    recovery_block:{detail}});
+  assert.equal(c.volumeProblem(row).chip, "Recovery blocked by disk space");
+  assert.equal(c.volumeProblem(row).line, detail);
+  assert.match(c.volumeHealthCell(row), /Recovery blocked by disk space/);
+  assert.ok(c.volumeHealthCell(row).includes(detail));
+});

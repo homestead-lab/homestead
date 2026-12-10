@@ -15,6 +15,8 @@ const reasonSentence = text => { const s = String(text || "").trim(); return s ?
    the hover card. Filling up is shown under the usage instead (usage: true).
    A volume no app uses is not a fault: its Attached to cell says so. */
 function volumeProblem(x) {
+  if (x.recovery_block) return { tone: "bad", chip: "Recovery blocked by disk space",
+    word: "is waiting for disk space", note: "The volume is offline.", line: x.recovery_block.detail };
   if (x.restore?.error) return { tone: "bad", chip: "Restore failed", word: "could not be restored", note: "The restore failed.", line: reasonSentence(x.restore.error) };
   const pause = x.rebuild_pause;
   if (pause && x.robustness !== 'faulted' && !(x.copies_short && !x.copies_short.whole)) {

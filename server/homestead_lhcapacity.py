@@ -285,6 +285,63 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
     return sorted(out, key=lambda row: (not row["own"], row["claim"]))
 
 
+def pressure_recovery(volumes, replicas, nodes, minimal=None):
+    """Report an existing fault only when all recorded data copies are on identified pressure-blocked disks."""
+    disks = {}
+    for node in nodes:
+        host = node["metadata"]["name"]
+        status = node.get("status") or {}
+        if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or []):
+            continue
+        for key, disk in (status.get("diskStatus") or {}).items():
+            conditions = {c.get("type"): c for c in disk.get("conditions") or []}
+            cond = conditions.get("Schedulable") or {}
+            if (disk.get("diskUUID") and conditions.get("Ready", {}).get("status") == "True"
+                    and cond.get("status") == "False" and cond.get("reason") == "DiskPressure"):
+                path = (((node.get("spec") or {}).get("disks") or {}).get(key) or {}).get("path") or key
+                disks[host, disk["diskUUID"]] = {"host": host, "path": path, "free": disk.get("storageAvailable"),
+                                                  "size": disk.get("storageMaximum")}
+    by_volume = {}
+    for replica in replicas:
+        spec = replica.get("spec") or {}
+        by_volume.setdefault(spec.get("volumeName"), []).append(replica)
+    blocked = {}
+    for volume in volumes:
+        status, spec = volume.get("status") or {}, volume.get("spec") or {}
+        if (status.get("state") != "detached" or status.get("robustness") != "faulted" or status.get("restoreRequired")
+                or status.get("isStandby") or (spec.get("dataEngine") or "v1") != "v1"):
+            continue
+        found = {}
+        for replica in by_volume.get(volume["metadata"]["name"], []):
+            r = replica.get("spec") or {}
+            disk = disks.get((r.get("nodeID"), r.get("diskID")))
+            if (not disk or not r.get("failedAt") or not r.get("healthyAt") or r.get("active") is False
+                    or replica.get("metadata", {}).get("deletionTimestamp")):
+                break
+            found[disk["host"], disk["path"]] = disk
+        else:
+            if found:
+                locations = []
+                for key in sorted(found):
+                    disk = found[key]
+                    text = f"{disk['path']} on {disk['host']}"
+                    if isinstance(disk["free"], int) and isinstance(disk["size"], int) and disk["size"] > 0:
+                        text += f" ({disk['free'] / 2**30:.1f} GiB free of {disk['size'] / 2**30:.1f} GiB"
+                        if minimal is not None and disk["free"] * 100 <= disk["size"] * minimal:
+                            # Longhorn requires strictly more than the minimum. Round up to tenths of a GiB.
+                            needed = (disk["size"] * minimal - disk["free"] * 100) // (10 * 2**30) + 1
+                            text += f", free at least {needed / 10:.1f} GiB more"
+                        text += ")"
+                    locations.append(text)
+                threshold = f" The configured free-space minimum is {minimal}%." if minimal is not None else ""
+                blocked[volume["metadata"]["name"]] = {
+                    "disks": list(found.values()),
+                    "detail": "Longhorn cannot recover this volume while its replica storage is under disk pressure: "
+                              + ", ".join(locations) + "." + threshold + " Free space on the affected storage. "
+                              "Longhorn can retry recovery when its storage can accept copies."}
+    return blocked
+
+
 def _own_claims():
     """The claims Homestead's own pod mounts: its data."""
     if not SELF.POD:
@@ -301,15 +358,24 @@ def salvage_status():
         own = _own_claims()
     except Exception:
         own = []   # unread: every volume still gets its warning
-    rows = salvage_blocked(KUBE.items(f"{LH}/volumes", read=kget), KUBE.items(f"{LH}/replicas", read=kget),
-                           KUBE.items(f"{LH}/nodes", read=kget), own)
-    return {"rows": rows, "minimal": _int(_setting(MINIMAL, 25), 25) if rows else 25}
+    volumes, replicas, nodes = [KUBE.items(f"{LH}/{kind}", read=kget) for kind in ("volumes", "replicas", "nodes")]
+    rows = salvage_blocked(volumes, replicas, nodes, own)
+    faulted = [v for v in volumes if (v.get("status") or {}).get("robustness") == "faulted"]
+    minimal = _int(_setting(MINIMAL, None), None) if rows or faulted else None
+    faults = pressure_recovery(faulted, replicas, nodes, minimal) if faulted else {}
+    for volume in volumes:
+        name = volume["metadata"]["name"]
+        if name in faults:
+            claim = (volume.get("status") or {}).get("kubernetesStatus") or {}
+            label = "/".join(filter(None, [claim.get("namespace"), claim.get("pvcName")])) or name
+            rows.append({"volume": name, "claim": label, "own": label in own, "pressure_recovery": faults[name]})
+    return {"rows": rows, "minimal": minimal}
 
 
 def unclean_restart_warning(rows, node):
     """For a review that restarts node: the volumes there that would not
     come back on their own if it stopped without a drain, or ""."""
-    names = [("Homestead's own data" if row["own"] else row["claim"]) for row in rows or [] if row["node"] == node]
+    names = [("Homestead's own data" if row["own"] else row["claim"]) for row in rows or [] if row.get("node") == node]
     if not names:
         return ""
     shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
@@ -325,6 +391,12 @@ def salvage_alert_facts(state):
     facts = []
     minimal = state.get("minimal", 25)
     for row in state.get("rows") or []:
+        if row.get("pressure_recovery"):
+            facts.append({"signals": {"blocked": 1}, "key": f"salvage-blocked:{row['volume']}", "category": "degraded",
+                          "severity": "critical", "title": f"Disk space is blocking recovery of {row['claim']}",
+                          "resolved": f"The disk-space recovery block for {row['claim']} has cleared",
+                          "body": row["pressure_recovery"]["detail"], "href": "/volumes?find=" + row["claim"].split("/")[-1]})
+            continue
         free = (f"{row['available'] / 1024 ** 3:.1f} GiB free of {row['maximum'] / 1024 ** 3:.1f} GiB "
                 f"({row['available'] * 100 // row['maximum']}%)") if row["maximum"] else "an unknown amount of free space"
         if row["reason"] == "host":
@@ -333,7 +405,7 @@ def salvage_alert_facts(state):
             why = f"Longhorn does not place copies on {row['path']} on {row['node']}, the disk that holds its only copy"
         else:
             why = (f"Its only copy is on {row['path']} on {row['node']}, which has {free}. Longhorn keeps "
-                   f"{minimal}% of a disk free and salvages a volume only from a disk above that")
+                   f"{str(minimal) + '%' if minimal is not None else 'a minimum amount'} of a disk free and salvages a volume only from a disk above that")
         fix = ("Free space on that disk, move the copy to another disk with Move copies on Volumes, "
                "or lower Minimal free space in Settings, Hardware and storage")
         what = "Homestead's own data" if row["own"] else row["claim"]

@@ -108,9 +108,8 @@ case below and offers its fix, which runs only after you agree. Run unattended
 **Its data volume is faulted.** Longhorn marked its copies failed, and brings
 such a volume back by itself (auto-salvage) only from a copy on a disk that
 takes new copies. A disk below Longhorn's minimal free space (25% by default)
-takes none, so the volume stays down. The node probe's watchdog salvages
-Homestead's data volume by itself in this case, once per boot, and Homestead
-raises an alert when it is back. By hand, free space on that disk, or lower the
+takes none, so the volume stays down. The node probe reports which disk blocks recovery while Homestead is offline.
+Longhorn requires a schedulable replica disk for automatic and manual salvage. By hand, free space on that disk, or lower the
 minimal free space until the volume is back and then set it back:
 
 ```bash

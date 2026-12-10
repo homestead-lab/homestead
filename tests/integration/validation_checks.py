@@ -96,6 +96,19 @@ def recovery_diagnostics(guest, prefix, evidence):
                                  f"{ns} logs share-manager-{pv} --all-containers --tail=100"])
         for cmd in commands:
             sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])
+    if prefix == "pressure":
+        for cmd in (f"{ns} get nodes.longhorn.io -o yaml",
+                    f"{ns} get settings.longhorn.io storage-minimal-available-percentage auto-salvage -o yaml",
+                    f"{ns} get instancemanagers.longhorn.io -o yaml"):
+            sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])
+        # Capture the transient post-boot decision, which final CR state cannot identify.
+        for mode in ("rwo", "rwx"):
+            pvc = f"{prefix}-{mode}"
+            pv = guest.kubectl(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'", check=False).strip()
+            if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
+                cmd = (f"{ns} logs -l app=longhorn-manager -c longhorn-manager --since=40m --tail=12000 --prefix "
+                       f"| grep -F -- {pv} | tail -150")
+                sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=45)])
     return "\n".join(sections)
 
 

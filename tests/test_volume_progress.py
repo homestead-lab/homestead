@@ -104,6 +104,22 @@ class VolumesListTests(unittest.TestCase):
         self.assertIsNone(rows["pvc-c"]["rebuild"])
         self.assertIsNone(rows["pvc-c"]["restore"])
 
+    def test_faulted_volume_reaches_normal_list_entry_with_disk_pressure_reason(self):
+        from test_salvage_blocked_alert import lhnode, replica
+        disk = lhnode("node-1", {"store": ("uuid-a", False, "DiskPressure", 20, 100)})
+        disk["status"]["conditions"] = [{"type": "Ready", "status": "True"}]
+        disk["status"]["diskStatus"]["store"]["conditions"].append({"type": "Ready", "status": "True"})
+        r = replica("pvc-data", "node-1", "uuid-a", failed=True)
+        r["metadata"] = {"name": "real-replica"}
+        data = {"replicas": {"items": [r]}, "volumes": {"items": [lh_volume("pvc-data", state="detached", robustness="faulted")]},
+                "nodes": {"items": [disk]}, "storage-minimal-available-percentage": {"value": "25"}}
+        server.KUBE_HELPERS.kget = lambda path: data.get(path.rsplit("/", 1)[-1], {"items": []})
+        row, = STORAGE.get_volumes()
+        self.assertIn("5.1 GiB more", row["recovery_block"]["detail"])
+        disk["status"]["diskStatus"]["store"]["conditions"][0]["status"] = "True"
+        row, = STORAGE.get_volumes()
+        self.assertIsNone(row["recovery_block"])
+
     def test_current_attempt_keeps_the_last_failure_until_recovery(self):
         from unittest.mock import patch
         from homestead_rebuild_failures import SHARED

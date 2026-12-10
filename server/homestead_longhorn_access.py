@@ -64,8 +64,8 @@ def fences(policy, labels):
 
 def policy(namespace, owners):
     """Homestead's policy: its pods, and its node probe's, may reach
-    longhorn-manager on 9500. The probe's watchdog salvages Homestead's data
-    volume through it while Homestead is down (homestead_watchdog.py). Owned
+    longhorn-manager on 9500. The probe's watchdog reads the volume and replica disks
+    through it while Homestead is down (homestead_watchdog.py). Owned
     by each of Longhorn's policies that fences the manager in."""
     return {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
             "metadata": {"name": POLICY, "namespace": LHNS, "labels": {NAMES.key("managed"): "true"},

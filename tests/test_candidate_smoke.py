@@ -140,6 +140,14 @@ class CandidateSmokeTests(unittest.TestCase):
                 self.assertTrue(rows[-1]["inconclusive"])
                 self.assertEqual("multus", rows[-1]["blocked_by"])
 
+    def test_pressure_diagnostics_keep_the_manager_decision_for_the_original_volume(self):
+        guest = Mock()
+        guest.kubectl.side_effect = lambda cmd, **kwargs: "pvc-first" if "jsonpath=" in cmd else "controller state"
+        data = checks.recovery_diagnostics(guest, "pressure", {})
+        for text in ("nodes.longhorn.io -o yaml", "instancemanagers.longhorn.io -o yaml", "auto-salvage",
+                     "logs -l app=longhorn-manager", "grep -F -- pvc-first"):
+            self.assertIn(text, data)
+
     def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
         crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},
                  {"check": "console", "passed": False, "blocked_by": "vm"}]

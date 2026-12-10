@@ -101,14 +101,10 @@ under DiskPressure too.
   running through the outage.
 - **Trigger, and nothing else:** Homestead's pod waiting on its data volume, that
   volume faulted, and Longhorn's auto-salvage refusing it.
-- **Action:** salvage that one volume with Longhorn's own salvage action, which
-  does not apply the free-space rule. No cluster-wide setting is changed, and no
-  other volume is touched.
-- **Record:** a line in the node probe's log, a Kubernetes event, and an alert
-  once Homestead is back ("Homestead's data volume was salvaged after a restart:
-  disk *path* is below Longhorn's free space threshold").
-- **Limits:** at most once per boot of the host, and never while a self-data move
-  or restore holds the volume.
+- **Action:** identify the replica disk, its free space and the configured threshold.
+  Longhorn checks that the disk is schedulable for both automatic and manual
+  salvage. Free space on the affected disk, then allow Longhorn to retry.
+  The watchdog keeps checking while the management app is offline.
 - **Second case (added 18 November 2026, k3s):** the volume is attached, but none
   of its engines runs, because the instance manager that came back with the host
   runs none and Longhorn never noticed. If no Homestead pod is Ready for five
@@ -125,9 +121,8 @@ under DiskPressure too.
 
 - **Node doctor** (`scripts/install.sh`, the `doctor_*` checks) finds Homestead's
   pod waiting on its volume and reads why:
-  - volume faulted, and auto-salvage blocked by a disk under pressure: offer to
-    salvage it, or to lower the threshold until the salvage finishes and then
-    restore it;
+  - volume faulted, and auto-salvage blocked by a disk under pressure: identify the affected disk and free space, or explicitly review a temporary
+    threshold change;
   - engine or copy stuck in `unknown` after a restart: offer to scale Homestead
     to zero, wait for the detach, and scale it back.
 
