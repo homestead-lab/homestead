@@ -81,7 +81,7 @@ def reference_view(item):
         out["batch_name"] = item["ref"]["name"]
     if item.get("kind") == "snapshot-delete":
         out["cancellable"] = False
-    if item.get("kind") in ("self-data-prepare", "host-console", "cluster-shutdown", "longhorn-v2-prepare"):
+    if item.get("kind") in ("self-data-prepare", "host-console", "cluster-shutdown", "longhorn-v2-prepare", "volume-rename"):
         out["cancellable"] = out["cleanable"] = False
     if item.get("kind") == "self-data-prepare":
         from homestead_self_data_prepare import can_archive
@@ -111,7 +111,7 @@ def reference_view(item):
 
 BRANCHED = ["disk-v2-convert", "disk-allocation", "longhorn-runtime", "k3s-cluster", "auto-update", "node-power", "set-restart", "vm-power",
             "vm-create", "vm-edit", "import-create", "self-data-prepare", "host-console",
-            "cluster-shutdown", "longhorn-v2-prepare", "workload-rename", "workload-copy", "restructure",
+            "cluster-shutdown", "longhorn-v2-prepare", "volume-rename", "workload-rename", "workload-copy", "restructure",
             "reclass", "helm"]
 # snapshot-delete's branch only said "not cancellable"; its refusal in CANCEL_BLOCKS
 # says that now, for the tray as for cancelling.
@@ -165,7 +165,7 @@ class SameViewTests(unittest.TestCase):
                                                           "workload-rename", "vm-create", "reclass",
                                                           "disk-v2-convert", "host-console",
                                                           # so longhorn-v2-prepare's "never cleanable" shows
-                                                          "longhorn-v2-prepare", "helm"}),
+                                                          "longhorn-v2-prepare", "volume-rename", "helm"}),
                       mock.patch.object(OPS, "CDI_CANCELLABLE", {"vm-disk-import"})):
             patch.start()
             self.addCleanup(patch.stop)

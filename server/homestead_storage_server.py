@@ -702,6 +702,8 @@ def register(ops):
     ops.RESOLVERS["snapshot-delete"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: SNAPSHOT_DELETE.resume_resolve(item))
     ops.RESUMABLE["snapshot-delete"] = SNAPSHOT_DELETE.resumable
     # Restore into this app (#743) registers here, so server.py gets no line.
+    ops.RESUMABLE[VOLUME_RENAME.KIND] = lambda item: ""
+    ops.RESUMING[VOLUME_RENAME.KIND] = lambda item: item["ref"].update(phase_started=time.time())
     ops.RESOLVERS[VOLUME_RENAME.KIND] = homestead_routes.drops_when_ended(
         lambda item: VOLUME_RENAME.resolve(item, kget, KUBE.ksend, ops, is_self), "volumes", "vol", "shares")
     RESTORE_SWAP.register(ops)

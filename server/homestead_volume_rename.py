@@ -2,6 +2,9 @@
 
 import copy
 import json
+import time
+
+import homestead_app_hold as APP_HOLD
 
 import homestead_capacity_review as REVIEW
 import homestead_kube as KUBE
@@ -12,6 +15,7 @@ import homestead_storage_guard as GUARD
 import homestead_storage_journal as JOURNAL
 from homestead_rebuild_failures import safe_complete_replica
 
+PHASE_TIMEOUT = 15 * 60
 KIND = "volume-rename"
 OWNER = NAMES.key("volume-rename")
 LH = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
@@ -287,7 +291,7 @@ def start(body, actor, read, ops, is_self, apply=False):
                 and REVIEW.valid({**config, "capacity_token": body.get("token")}, context),
                 "Review the current volume and type the full destination claim name.",
             )
-            ref.update(phase="reserve", retain_resources=True)
+            ref.update(phase="reserve", phase_started=time.time(), retain_resources=True)
             return ops.start(
                 KIND,
                 f"Rename {ref['claim']} to {ref['temp']}",
@@ -350,6 +354,7 @@ def progress(item, read, send, checkpoint, is_self):
 
     def advance(new_phase, percent, message):
         ref["phase"] = new_phase
+        ref["phase_started"] = time.time()
         checkpoint(item)
         return "running", percent, message
 
@@ -400,21 +405,21 @@ def progress(item, read, send, checkpoint, is_self):
     if phase == "stop":
         check(uid(protection(ref["volume"], read)) == ref["lh_uid"], "The reviewed Longhorn volume changed.")
         for n, o in apps.items():
-            before = ref["apps"][n]["replicas"]
-            count = o["spec"].get("replicas", 1)
-            if count == 0 and (before == 0 or o["metadata"].get("annotations", {}).get(OWNER) == item["id"]):
-                continue
-            check(
-                count == before and not o["metadata"].get("annotations", {}).get(OWNER),
-                f"{n} was scaled outside the rename.",
-            )
-            patch(
-                f"/apis/apps/v1/namespaces/{ns}/deployments/{n}",
-                o,
-                {"metadata": {"annotations": {OWNER: item["id"]}}, "spec": {"replicas": 0}},
-            )
+            pin = ref["apps"][n]
+            record = APP_HOLD.hold({**o, "kind": "Deployment"}, KIND, item["id"])
+            check(record.earlier["replicas"] == pin["replicas"], f"{n} changed its replica count outside this rename.")
+            if pin.get("hold") != record._asdict():
+                pin["hold"] = record._asdict()
+                checkpoint(item)
+            APP_HOLD.stop(record, KIND, item["id"])
         return advance("release", 30, "Waiting for writers to stop and the original mount to detach")
     if phase in ("release", "bind", "mount"):
+        for n, obj in apps.items():
+            if ref["apps"][n]["replicas"]:
+                check(
+                    obj["metadata"].get("annotations", {}).get(APP_HOLD.HELD_BY) == f"{KIND}:{item['id']}",
+                    f"The rename no longer holds {n} stopped.",
+                )
         check(
             all(o["spec"].get("replicas", 1) == 0 for o in apps.values()),
             "An app restarted before the binding was ready.",
@@ -501,18 +506,11 @@ def progress(item, read, send, checkpoint, is_self):
         "An old claim reference has returned.",
     )
     if phase == "restart":
-        for n, o in apps.items():
-            wanted = ref["apps"][n]["replicas"]
-            count = o["spec"].get("replicas", 1)
-            mark = o["metadata"].get("annotations", {}).get(OWNER)
-            if count == wanted and not mark:
-                continue
-            check(count == 0 and mark == item["id"], f"{n} was changed outside this rename.")
-            patch(
-                f"/apis/apps/v1/namespaces/{ns}/deployments/{n}",
-                o,
-                {"metadata": {"annotations": {OWNER: None}}, "spec": {"replicas": wanted}},
-            )
+        for n, pin in ref["apps"].items():
+            record = APP_HOLD.Record(**pin["hold"])
+            result = APP_HOLD.restart(record, KIND, item["id"], wait_seconds=0)
+            if not isinstance(result, APP_HOLD.Started):
+                return "running", 80, result.reason
         return advance("finish", 90, "Waiting for reviewed workloads to become Ready")
     check(phase == "finish", "Unknown rename phase.")
     for n, o in apps.items():
@@ -536,6 +534,13 @@ def progress(item, read, send, checkpoint, is_self):
 
 
 def resolve(item, read, send, ops, is_self):
+    ref = item["ref"]
+    if time.time() - ref["phase_started"] >= PHASE_TIMEOUT:
+        return (
+            "failed",
+            item.get("progress", 0),
+            "Rename timed out during " + ref["phase"] + ". Check the last job message and resume after resolving it.",
+        )
     try:
         with GUARD.dispatching(item):
             return progress(item, read, send, ops.checkpoint, is_self)

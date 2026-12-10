@@ -130,6 +130,7 @@ KEEPS_GUARDS = {
 # (module, function, seconds) for a number written in that function. A
 # comment names a wait the number does not cover.
 DEADLINES = {
+    "volume-rename": ("homestead_volume_rename","PHASE_TIMEOUT"),
     "addon-remove": ("homestead_addon_removal", "WAIT_LIMIT"),  # each step's wait; counted while Homestead looks (GAP)
     "auto-update": ("homestead_autoupdate", "ROLLOUT_WAIT"),  # then ANSWER_WAIT
     "cluster-shutdown": ("homestead_cluster_shutdown", "LIFETIME"),
@@ -208,7 +209,6 @@ NO_DEADLINE = {
     "volume-delete": "no limit: it waits for workloads to let go of the claim, and for the volume to go",
     "volume-restore": "no limit once started: _restore_then_tidy gives a restore 15 min to start, then it "
                       "follows Longhorn's restore",
-    "volume-rename": "reconciles reviewed claims and apps, retaining the disk while another client or controller holds it",
     "weekly-trim": "one volume a round from a fixed list, then it ends",
     "workload-rename": "the rename runs in its request; the job waits for a person's Check outcome, by design",
 }
