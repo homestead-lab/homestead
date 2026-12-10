@@ -3,6 +3,7 @@
 Never remove volume-head or force finalizers. A removed head parent can remain
 until another snapshot exists; report that wait rather than promising space.
 """
+import json
 import re
 import time
 
@@ -13,6 +14,7 @@ import homestead_storage_guard as STORAGE_GUARD
 API = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
 kget = ksend = None
 TIMEOUT = 3600
+QUEUE_ANNOTATION = "homestead.io/snapshot-cleanup-queue"
 
 
 def bind(get, send):
@@ -43,7 +45,55 @@ def progress(volume):
     if not isinstance(listing.get("items"), list) or listing.get("metadata", {}).get("continue"):
         raise ValueError("engine inventory incomplete")
     engines = [e for e in listing["items"] if (e.get("spec") or {}).get("volumeName") == volume]
-    return engine_progress(volume, engines)
+    result = engine_progress(volume, engines)
+    # Queue metadata is optional. A failed read must not hide the engine meter.
+    try:
+        vol = kget(f"{API}/volumes/{volume}")
+        if QUEUE_ANNOTATION in (vol["metadata"].get("annotations") or {}):
+            result["queue"] = cleanup_queue(vol, KUBE.items(f"{API}/snapshots", read=kget), engines)
+    except Exception:
+        result["queue_unread"] = True
+    return result
+
+
+def cleanup_queue(volume, snapshots, engines):
+    """Display a runner's ordered intent. Reading this never schedules a deletion."""
+    meta = volume["metadata"]
+    raw = (meta.get("annotations") or {}).get(QUEUE_ANNOTATION)
+    if not raw:
+        return None
+    try:
+        plan = json.loads(raw)
+        names = plan["remove"]
+        if not isinstance(names, list) or not 0 < len(names) <= 250:
+            return None
+        names = [identity(name) for name in names if isinstance(name, str)]
+        keep = identity(plan["keep"]) if plan.get("keep") else None
+        if len(set(names)) != len(plan["remove"]) or keep in names or "volume-head" in names:
+            return None
+    except (ValueError, TypeError, KeyError):
+        return None
+    rows = {s["metadata"]["name"]: s for s in snapshots or [] if s.get("spec", {}).get("volume") == meta["name"]}
+    trees = [e.get("status", {}).get("snapshots") for e in engines or []
+             if e.get("spec", {}).get("volumeName") == meta["name"]]
+    complete_trees = bool(trees) and all(isinstance(tree, dict) for tree in trees)
+    def state(name):
+        snap = rows.get(name)
+        if snapshots is None:
+            return "Unknown"
+        if snap:
+            if snap.get("status", {}).get("error"):
+                return "Error"
+            if snap["metadata"].get("deletionTimestamp") or snap.get("status", {}).get("markRemoved"):
+                return "Removing"
+            return "Queued"
+        if not complete_trees:
+            return "Unknown"
+        return "Removing" if any(name in tree for tree in trees) else "Complete"
+    return {"paused": plan.get("paused") is True,
+            "items": [{"name": name, "state": state(name),
+                       "created": rows.get(name, {}).get("status", {}).get("creationTime", "")} for name in names],
+            "keep": keep}
 
 
 def engine_progress(volume, engines):

@@ -12,12 +12,22 @@ vm.runInContext(fs.readFileSync("web/js/views-protect.js", "utf8"), context);
 
 test("cleanup shows live volume-wide percentage and never invents completion", () => {
   const html = context.snapshotCleanupHtml({known: true, active: true, percent: 51, errors: []});
-  assert.match(html, /cleanup 51%/);
+  assert.match(html, /Current merge 51%/);
   assert.match(html, /aria-valuenow="51"/);
-  assert.match(html, /cleanup of the whole volume/);
+  assert.match(html, /slowest copy in this Longhorn purge/);
   assert.match(context.snapshotCleanupHtml({error: "<offline>"}), /&lt;offline>/);
   assert.doesNotMatch(context.snapshotCleanupHtml({known: false, active: false}), /100%|complete/);
   assert.match(context.snapshotCleanupHtml({known: true, active: true, percent: null}), /in progress/);
+});
+
+test("the queue survives a pause and an external purge only lists requested snapshots", () => {
+  const queue = {paused: true, items: [{name: "first", state: "Complete"}, {name: "second", state: "Queued"}], keep: "latest"};
+  const html = context.snapshotCleanupHtml({active: false, queue});
+  assert.match(html, /Queue paused · 1 of 2 complete/);
+  assert.match(html, /second[\s\S]*Paused[\s\S]*Keep · latest/);
+  const external = context.snapshotCleanupHtml({active: true, percent: 46}, [{name: "old", deleting: true}, {name: "other"}]);
+  assert.match(external, /Current merge 46%[\s\S]*Removal requested for 1 snapshot/);
+  assert.doesNotMatch(external, /other|of 2/);
 });
 
 test("timeline distinguishes system and user points and protects live head", () => {

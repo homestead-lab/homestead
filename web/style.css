@@ -1181,6 +1181,11 @@ html[data-theme="light"] .modalbox[data-context="snapshot-files"] .ui-steps .cur
 .snapshot-content .between{gap:8px;flex-wrap:wrap}.snapshot-content b{overflow-wrap:anywhere;min-width:0}
 .snapshot-date{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:7px 0;font-size:12px}
 .snapshot-actions{margin-top:10px;gap:6px;flex-wrap:wrap}
+.snapshot-cleanup>.between{flex-wrap:wrap;margin-bottom:10px}
+.snapshot-queue{margin:12px 0;font-size:12px;overflow-wrap:anywhere}
+.snapshot-queue ol{margin:6px 0;padding-inline-start:24px}
+.snapshot-queue li{padding:3px 0}
+.snapshot-queue li b{display:inline-block;margin-inline-start:8px}
 .snapshot-point.system .snapshot-marker{color:var(--dim)}
 .snapshot-point.head .snapshot-marker{color:var(--green)}
 .snapshot-point.head .snapshot-content{display:flex;gap:6px;flex-direction:column;border-color:rgba(45,210,150,.3)}

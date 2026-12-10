@@ -129,12 +129,15 @@ test("the Copies cell says under the dots what is missing or how far a rebuild i
 test("an external snapshot merge appears beside a rebuild and opens the snapshot monitor", () => {
   const c = page();
   const db = volume("db", { rebuild: { pct: 63, replicas: 1 }, snapshot_cleanup: { active: true, percent: 42 } });
-  assert.match(c.volumeCopiesCell(db), /Rebuilding 63%[\s\S]*Merging snapshots 42%/);
+  assert.match(c.volumeCopiesCell(db), /Rebuilding 63%[\s\S]*Current merge 42%/);
+  db.snapshot_queue = {items: [{state: "Complete"}, {state: "Removing"}, {state: "Queued"}]};
+  assert.match(c.volumeCopiesCell(db), /Snapshot 2 of 3 · Current merge 42%/);
+  db.snapshot_queue = null;
   assert.match(c.volumeCopiesCell(db), /onclick="lhSnaps\(&quot;pvc-db&quot;,&quot;db&quot;\)"/);
   db.snapshot_cleanup.percent = null;
-  assert.match(c.volumeCopiesCell(db), /Merging snapshots…/);
+  assert.match(c.volumeCopiesCell(db), /Current merge…/);
   db.snapshot_cleanup = null;
-  assert.doesNotMatch(c.volumeCopiesCell(db), /Merging snapshots/);
+  assert.doesNotMatch(c.volumeCopiesCell(db), /Current merge/);
   db.pending_snapshots = { create: 1, cleanup: 1 };
   assert.match(c.volumeCopiesCell(db), /Creating snapshot… · Snapshot cleanup pending/);
 });

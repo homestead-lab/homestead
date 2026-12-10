@@ -844,4 +844,17 @@
       return { ok: true, keep_days: days, detail: days ? `Previous volumes are kept ${days} days` : "Previous volumes are kept until deleted" };
     },
   });
+  if (scenario === "incidents") {
+    const volume = volumes.find(row => row.name === "pvc-demo-frigate");
+    const snaps = responses["/api/lh/snapshots"];
+    const current = snaps[1], keep = snaps[0];
+    volume.snapshot_queue = {items: [{name: "previous-week", state: "Complete"},
+      {name: current.name, created: current.created, state: "Removing"}], keep: keep.name};
+    volume.snapshot_cleanup = {known: true, active: true, percent: 47, errors: []};
+    const idle = responses["/api/lh/snapshot-progress"];
+    responses["/api/lh/snapshot-progress"] = url => url.searchParams.get("volume") === volume.name
+      ? {...volume.snapshot_cleanup, queue: volume.snapshot_queue} : idle;
+    responses["/api/lh/snapshots"] = url => url.searchParams.get("volume") === volume.name
+      ? [{...keep, volume: volume.name}, {...current, volume: volume.name, deleting: true}] : snaps;
+  }
 })(window.__homesteadDemo);

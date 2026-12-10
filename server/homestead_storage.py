@@ -534,7 +534,7 @@ def get_volumes(pods=None):
         refs = None
     engines = []
     try:
-        engines = kget("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/engines").get("items", [])
+        engines = KUBE.items(f"{SNAPSHOT_DELETE.API}/engines", read=kget)
         progress = _engine_progress(engines)
     except Exception:
         progress = {}
@@ -549,9 +549,10 @@ def get_volumes(pods=None):
     except Exception:
         warnings = {}   # The rebuild history still stands when SMART is unavailable.
     try:
-        pending = _pending_snapshots(KUBE.items("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/snapshots", read=kget))
+        snapshots = KUBE.items(f"{SNAPSHOT_DELETE.API}/snapshots", read=kget)
+        pending = _pending_snapshots(snapshots)
     except Exception:
-        pending = {}
+        snapshots, pending = None, {}
     try:
         pvcs = {(p["metadata"]["namespace"], p["metadata"]["name"]): p
                 for p in kget("/api/v1/persistentvolumeclaims").get("items", [])}
@@ -652,6 +653,7 @@ def get_volumes(pods=None):
             "rebuild_pause": REBUILD_PAUSE.summary(v),
             "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
             "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
+            "snapshot_queue": SNAPSHOT_DELETE.cleanup_queue(v, snapshots, engines),
             "pending_snapshots": pending.get(v["metadata"]["name"]),
             # A restored volume keeps restoreRequired until its data is all
             # in, even between engine updates that carry no restore rows. A
