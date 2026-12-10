@@ -34,7 +34,7 @@ window.volumeRenamePlan = async () => {
       UI.facts([["Affected apps",esc(p.apps.map(a=>a.name+" ("+a.replicas+")").join(", ") || "None")],
                 ["Shares using this claim",esc(p.shares.join(", ") || "None")]]) +
       (p.shares.length ? UI.callout("warn","File shares will pause","Restarting the file server briefly interrupts every share it serves.") : "") +
-      UI.ack("volumeRenameAck","Pause the listed apps and rename this claim.",{onchange:"volumeRenameGate()"}) +
+      UI.ack("volumeRenameAck",p.apps.some(a=>a.replicas>0) ? "Pause the listed apps and rename this claim." : "Bind the existing disk to the new claim name.",{onchange:"volumeRenameGate()"}) +
       UI.typedConfirm({id:"volumeRenameConfirm",expect:target,oninput:"volumeRenameGate()"}) +
       UI.actions(UI.cancel() + UI.button("Rename volume","volumeRenameApply()",{kind:"pri",id:"volumeRenameGo",disabled:true}));
   } catch(e) { if (currentRename(s)) {input.disabled=false; toast(e.message,"bad");} }
