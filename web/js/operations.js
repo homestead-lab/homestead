@@ -340,6 +340,7 @@ const STORAGE_RECOVERY = UI.reviewFlow({
     review.host = host;
     const {plan: p, tokens, action, forward} = review;
     const rollback = !!forward && p.can_rollback === true;
+    if (p.awaiting_cutover && $("#mtitle")) $("#mtitle").textContent = "Review the write pause";
     const phases = {seed:"Copying files online",stop:p.awaiting_cutover ? "Waiting for write-pause approval" : "Stopping apps and VMs",copy:"Copying and checking",cutover:"Switching storage",restart:"Restarting apps and VMs",done:"Complete"};
     const leads = {seed:"Continue the online copy while the original stays in use.", stop:p.awaiting_cutover ? "Pause the listed writers, sync the latest changes, and compare file checksums before switching to the replacement." : "Continue stopping the affected apps and VMs before copying their data.",
       copy:"Continue copying and checking the data. The apps and VMs stay stopped during the copy.",
@@ -360,8 +361,8 @@ const STORAGE_RECOVERY = UI.reviewFlow({
       UI.facts([["Volume",esc(p.claim)],["Stage",esc(phases[p.phase] || p.phase)],["Storage",`${esc(p.from_class || "—")} → ${esc(p.to_class || "—")}`],
         ...(p.status === "failed" && p.can_rollback === false && p.rollback?.blockers?.length ? [["Roll back",esc(p.rollback.blockers.join(" "))]] : [])]) +
       UI.section("Current position", `<p>${esc(p.message || "Waiting for the next step")}</p>`) +
-      UI.more("Apps, VMs and kept resources", UI.table(["App or VM","Type"], (p.workloads || []).map(c=>[esc(c.name),esc(c.kind)])) +
-        UI.table(["Resource","Last request","Now"], p.resources.map(r=>[esc(r.resource?.name || "—"),esc(writeNames[r.receipt] || r.receipt),esc(r.relationship)]))) +
+      UI.more("Apps, VMs and kept resources", UI.table([{label:"App or VM"},{label:"Type"}], (p.workloads || []).map(c=>[esc(c.name),esc(c.kind)])) +
+        UI.table([{label:"Resource"},{label:"Last request"},{label:"Now"}], p.resources.map(r=>[esc(r.resource?.name || "—"),esc(writeNames[r.receipt] || r.receipt),esc(r.relationship)]))) +
       (action ? UI.ack("storageRecoveryAck", action === "pause" ? "Pause the move. A copy that is already running still finishes." :
         action === "rollback" ? rollbackAck : p.awaiting_cutover ? "Pause the listed writers for final verification and cutover" : "Continue despite the warnings", {onchange:"storageRecoveryReady()"}) : "") +
       (rollback ? UI.ack("storageRecoveryRollbackAck", rollbackAck, {onchange:"storageRecoveryReady()"}) : "") +
