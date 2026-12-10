@@ -107,7 +107,10 @@ stops on anything that would make the install fail, saying what to put right.
 It asks which address the other machines reach this one on, when it has more
 than one, and whether to install KubeVirt. The installation summary then
 shows the host's signed tested combination, its exact versions and the
-fresh-install test that verified them together. Choose **Custom** to select
+fresh-install test that verified them together. The installer uses its Stable
+or Dev channel's latest compatible promotion, including the tested Homestead
+release. Set `HS_VERSION` or give a release tag with `--ref` to require an exact
+Homestead release. Choose **Custom** to select
 individual versions from RKE2's release channels and GitHub.
 
 ![The installation summary](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-tui-ready.png)

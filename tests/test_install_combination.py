@@ -73,8 +73,7 @@ class InstallerCombinationTests(unittest.TestCase):
         self.assertIn("HS_VERSION_POLICY=custom", output)
         self.assertNotIn("bootstrap-k3s.sh server", output)
 
-    @unittest.skipUnless(SH, "POSIX shell required")
-    def test_trusted_release_passes_all_seven_pins_to_bootstrap(self):
+    def installer_fixture(self):
         # A disposable release uses the test key and known host facts. The actual
         # shell, signature check, combination selector and bootstrap arguments run.
         with tempfile.TemporaryDirectory() as tmp:
@@ -87,7 +86,11 @@ class InstallerCombinationTests(unittest.TestCase):
             with mock.patch.object(bundle, "SOURCES", sources):
                 before, rest = SCRIPT.read_text(encoding="utf-8").split(bundle.START)
                 _, after = rest.split(bundle.END)
-                script = before + bundle.START + bundle.bundle() + bundle.END + after
+                return before + bundle.START + bundle.bundle() + bundle.END + after
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_trusted_release_passes_all_seven_pins_to_bootstrap(self):
+        script = self.installer_fixture()
         env = dict(ENV, HS_VALIDATED_CATALOG=str(self.path))
         code, output = run(["--dry-run", "--skip-checks"], env, tested=True, script_text=script)
         self.assertEqual(code, 0, output)
@@ -108,6 +111,42 @@ class InstallerCombinationTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertNotIn("bootstrap-k3s.sh server", output)
         self.assertIn("differs from the tested version", output)
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_unpinned_installer_uses_attested_homestead_from_its_channel(self):
+        rows = []
+        for version in ("2.8.7", "2.8.9", "2.9.0-dev.2"):
+            row = {**self.row, "homestead": version}
+            row["id"] = combinations.identity(row)
+            rows.append(row)
+        self.doc["combinations"] = rows
+        self.sign()
+        # This released installer is newer than every verified stable release.
+        script = self.installer_fixture().replace("HOMESTEAD_REF:-v" + DEFAULT_VERSION, "HOMESTEAD_REF:-v2.8.10")
+        env = dict(ENV, HOMESTEAD_REF="", HS_VERSION="", HS_VALIDATED_CATALOG=str(self.path))
+        code, output = run(["--dry-run", "--skip-checks"], env, tested=True, script_text=script)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Homestead 2.8.9", output)
+        self.assertIn("/v2.8.9/scripts/bootstrap-k3s.sh", output)
+        self.assertIn("--homestead-version 2.8.9", output)
+        for changes, args, expected in (({"HS_VERSION": "2.8.7"}, [], "2.8.7"),
+                                        ({}, ["--ref", "v2.8.7"], "2.8.7"),
+                                        ({"HOMESTEAD_REF": "v2.8.7"}, [], "2.8.7"),
+                                        ({}, ["--ref", "dev"], "2.9.0-dev.2")):
+            with self.subTest(changes=changes, args=args):
+                code, output = run(["--check-combination", *args], {**env, **changes}, tested=True, script_text=script)
+                self.assertEqual(code, 0, output)
+                self.assertIn("Homestead " + expected, output)
+        for changes, args in (({"HS_VERSION": "2.8.10"}, []), ({}, ["--ref", "v2.8.10"]),
+                              ({"HS_VERSION": "2.8.7"}, ["--ref", "v2.8.9"])):
+            code, output = run(["--check-combination", *args], {**env, **changes}, tested=True, script_text=script)
+            self.assertNotEqual(code, 0, output)
+            self.assertNotIn("Combination ", output)
+        self.doc["combinations"] = rows[-1:]
+        self.sign()
+        code, output = run(["--check-combination"], env, tested=True, script_text=script)
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("stable channel", output)
 
     @unittest.skipUnless(SH, "POSIX shell required")
     def test_join_requires_existing_cluster_release(self):

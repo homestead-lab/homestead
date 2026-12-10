@@ -573,8 +573,11 @@ whether another action is needed.
 
 For a new cluster, the installer looks up the most recently promoted signed
 combination that matches this host and the components you selected. The summary
-lists the exact versions it will install. A different kernel, architecture,
-set of add-ons or Homestead release can have a different recommendation.
+lists the exact versions it will install, including Homestead. A newer installer
+can install an older tested Homestead release from its channel. Stable and Dev
+have separate recommendations. Set `HS_VERSION` or pass `--ref vX.Y.Z` to require
+a specific release. A different kernel, architecture or set of add-ons can
+have a different recommendation.
 
 If there is no match, you can stop or choose **Custom** to select individual
 versions. For an unattended custom install, set `HS_VERSION_POLICY=custom`.

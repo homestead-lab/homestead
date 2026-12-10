@@ -218,8 +218,10 @@ A signed JSON document, `validated-versions.json`:
   versions again before starting. A mixed-version rollout or a missing host
   observation cannot establish a match. Custom mode is an explicit choice.
 - **New installations.** Select the most recently promoted complete combination
-  for the requested components, Homestead release, host OS, architecture,
-  running kernel, relevant kernel settings and cluster topology. Apply its
+  for the requested components, release channel, host OS, architecture,
+  running kernel, relevant kernel settings and cluster topology. Use its tested
+  Homestead release for both bootstrap and deployment. An explicitly requested
+  Homestead version or tagged installer ref requires an exact match. Apply its
   exact pins. If no signed combination fits, explain why before making
   changes and offer Custom. A new host joining an existing cluster follows
   that cluster's distribution version.

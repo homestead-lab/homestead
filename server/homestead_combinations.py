@@ -120,10 +120,15 @@ def _available(document, row):
     return True
 
 
-def latest_install(document, parts, host, topology, homestead):
+def latest_install(document, parts, host, topology, homestead, *, channel=None):
     """Pick the most recently promoted compatible install. Never mix versions from different rows."""
+    def release_matches(version):
+        if homestead is not None:
+            return version == homestead
+        return channel == ("dev" if "-dev." in version else "stable")
+
     return next((row for row in reversed(document.get("combinations", []))
-                 if set(row["parts"]) == set(parts) and row["topology"] == topology and row["homestead"] == homestead
+                 if set(row["parts"]) == set(parts) and row["topology"] == topology and release_matches(row["homestead"])
                  and host_matches(row["host"], host) and _available(document, row)), None)
 
 
