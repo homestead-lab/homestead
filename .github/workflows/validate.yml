@@ -74,7 +74,7 @@ jobs:
           name: validation${{ matrix.sysctl && '-workaround' || '' }}
           path: |
             ${{ runner.temp }}/validation/results.json
-            ${{ runner.temp }}/validation/console.log
-            ${{ runner.temp }}/validation/cluster.txt
+            ${{ runner.temp }}/validation/*console.log
+            ${{ runner.temp }}/validation/*cluster.txt
             ${{ runner.temp }}/validation/*-recovery.txt
           if-no-files-found: ignore

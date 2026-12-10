@@ -38,7 +38,7 @@ import time
 import urllib.request
 import urllib.error
 import uuid
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 
 import validation_checks as checks
 
@@ -50,7 +50,8 @@ SSH_PORT = 2222
 PINS = {"k3s": "HS_DIST=k3s HS_K8S_VERSION", "rke2": "HS_DIST=rke2 HS_K8S_VERSION", "longhorn": "HS_LONGHORN_VERSION",
         "kubevirt": "HS_KUBEVIRT_VERSION", "cdi": "HS_CDI_VERSION"}
 AFFECTS = {"homestead": ["homestead"], "volumes": ["longhorn"], "vm": ["kubevirt"], "unclean-restart": ["homestead", "longhorn"]}
-AFFECTS.update({"disk-pressure-restart": ["homestead", "longhorn"], "backup-restore": ["longhorn"],
+AFFECTS.update({"disk-pressure-restart": ["homestead", "longhorn"], "backup-restore": ["longhorn"], "pressure-install": ["homestead"],
+                "pressure-homestead": ["homestead"],
                 "console": ["kubevirt"], "cdi-import": ["cdi"], "node-probe": ["nodeprobe"]})
 
 
@@ -101,9 +102,8 @@ class Guest:
         raise RuntimeError(f"{what} did not happen within {seconds // 60} minutes; last seen: {last}")
 
 
-def boot(work, release, kernel, sysctls=()):
+def boot(work, release, kernel, sysctls, base, console):
     """The cloud image, a cloud-init seed, and QEMU started with KVM."""
-    base = work / f"{release}.img"
     if not base.exists():
         log(f"downloading the {release} cloud image")
         urllib.request.urlretrieve(IMAGE.format(release=release), base)
@@ -136,7 +136,7 @@ def boot(work, release, kernel, sysctls=()):
     qemu = subprocess.Popen(["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(cpus), "-m", str(memory),
                              "-drive", f"file={disk},if=virtio", "-drive", f"file={seed},if=virtio,format=raw",
                              "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22", "-device", "virtio-net-pci,netdev=n0",
-                             "-display", "none", "-serial", f"file:{work / 'console.log'}"])
+                             "-display", "none", "-serial", f"file:{console}"])
     return qemu, Guest(work, key)
 
 
@@ -252,7 +252,7 @@ def check(results, name, fn):
     except Exception as error:
         entry = {"check": name, "passed": False, "seconds": int(time.time() - started),
                  "detail": str(error)[-1500:], "affects": AFFECTS.get(name, [])}
-        if isinstance(error, urllib.error.URLError) or (name == "install" and any(
+        if isinstance(error, urllib.error.URLError) or (name in ("install", "pressure-install") and any(
                 msg in str(error) for msg in ("release could not be found", "Could not resolve host", "Could not resolve '",
                                               "API rate limit exceeded", "Temporary failure resolving"))):
             entry["inconclusive"] = True
@@ -260,84 +260,102 @@ def check(results, name, fn):
         log(f"FAIL {name}: {error}")
 
 
-def run(args):
-    work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-"))
-    work.mkdir(parents=True, exist_ok=True)
-    results, qemu = [], None
-    stores = ExitStack()
-    try:
-        qemu, guest = boot(work, args.release, args.kernel, [s for s in args.sysctl if s])
-        guest.wait_ssh(900)
-        pin = ""
-        if args.platform:
-            part, version = args.platform.split("=", 1)
-            pin = f"{PINS[part]}={version}"
-            guest.rke2 = part == "rke2"
-        check(results, "install", lambda: install(guest, args.kernel, pin, args.homestead, args.host_package))
-        if not results[-1]["passed"]:
-            return results, work
-        check(results, "homestead", lambda: guest.wait("Homestead Ready", lambda: homestead_ready(guest), 1800))
-        marker = uuid.uuid4().hex
-        check(results, "volumes", lambda: checks.seed(guest, marker))
-        check(results, "node-probe", lambda: checks.telemetry(guest))
-        check(results, "cdi-import", lambda: checks.import_disk(guest))
-        since = time.time()
-        check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
-        if results[-1]["passed"]:
-            check(results, "console", lambda: checks.console(guest))
-        else:
-            results.append({"check": "console", "passed": False, "blocked_by": "vm", "affects": ["kubevirt"]})
-        def backup():
-            stores.enter_context(checks.backup_store(guest))
-            checks.backup_restore(guest, marker)
-        check(results, "backup-restore", backup)
-
-        def unclean(pressure=False):
-            prefix, expected = ("pressure", uuid.uuid4().hex) if pressure else ("smoke", marker)
-            if pressure:
-                # A prior failure must not be mistaken for a pressure failure.
-                # Confirm new claims can serve their own markers before the cut.
-                checks.seed(guest, expected, prefix)
-                checks.pressure(guest)
-            checks.read_holder(guest, expected, prefix)
-            previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
-            try:
-                guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
-            except subprocess.TimeoutExpired:
-                pass  # A hard reset may leave SSH waiting. The boot ID below is authoritative.
-            guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
-            guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
-            try:
-                checks.read_holder(guest, expected, prefix)
-            finally:
-                try:
-                    (work / f"{prefix}-recovery.txt").write_text(
-                        guest.kubectl("-n longhorn-system get volumes.longhorn.io,replicas.longhorn.io -o wide", check=False) +
-                        guest.kubectl("-n longhorn-system get nodes.longhorn.io -o json", check=False) +
-                        guest.kubectl("-n longhorn-system logs -l longhorn.io/component=share-manager --tail=80 --prefix", check=False) +
-                        guest.kubectl(f"get pods -l app={prefix}-holder -o wide", check=False) +
-                        guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-30000:])
-                except (RuntimeError, subprocess.TimeoutExpired) as error:
-                    log(f"recovery diagnostics unavailable: {error}")
-        check(results, "unclean-restart", unclean)
-        check(results, "disk-pressure-restart", lambda: unclean(pressure=True))
+@contextmanager
+def fresh_guest(work, args, prefix):
+    # The read-only Ubuntu cloud image is shared. Each install gets its own
+    # disk, cloud-init seed and SSH key, and releases its disk before the next.
+    console = work / ("console.log" if prefix == "smoke" else "pressure-console.log")
+    with tempfile.TemporaryDirectory(prefix=prefix + "-", dir=work) as tmp:
+        qemu, guest = boot(pathlib.Path(tmp), args.release, args.kernel, args.sysctl,
+                           work / f"{args.release}.img", console)
         try:
-            (work / "cluster.txt").write_text(guest.kubectl("get nodes,pods -A -o wide", check=False)
-                                              + guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-18000:]
-                                              + guest.kubectl("-n longhorn-system get volumes.longhorn.io", check=False)
-                                              + guest.ssh("uname -r", check=False))
-        except Exception:
-            pass
-        return results, work
-    except Exception as error:
-        results.append({"check": "boot", "passed": False, "detail": str(error)[-1500:], "affects": ["homestead"]})
-        if isinstance(error, urllib.error.URLError):
-            results[-1]["inconclusive"] = True
-        return results, work
-    finally:
-        stores.close()
-        if qemu:
+            guest.wait_ssh(900)
+            yield guest
+        finally:
             qemu.terminate()
+            try:
+                qemu.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                qemu.kill()
+                qemu.wait()
+
+
+def configure_install(args, guest):
+    pin = ""
+    if args.platform:
+        part, version = args.platform.split("=", 1)
+        pin = f"{PINS[part]}={version}"
+        guest.rke2 = part == "rke2"
+    install(guest, args.kernel, pin, args.homestead, args.host_package)
+
+
+def smoke(guest, marker, results, stores):
+    check(results, "volumes", lambda: checks.seed(guest, marker))
+    check(results, "node-probe", lambda: checks.telemetry(guest))
+    check(results, "cdi-import", lambda: checks.import_disk(guest))
+    since = time.time()
+    check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
+    if results[-1]["passed"]:
+        check(results, "console", lambda: checks.console(guest))
+    else:
+        results.append({"check": "console", "passed": False, "blocked_by": "vm", "affects": ["kubevirt"]})
+    def backup():
+        stores.enter_context(checks.backup_store(guest))
+        checks.backup_restore(guest, marker)
+    check(results, "backup-restore", backup)
+
+
+def restart(guest, marker, prefix, evidence):
+    if prefix == "pressure":
+        checks.seed(guest, marker, prefix)
+        checks.pressure(guest)
+    checks.read_holders(guest, marker, prefix)
+    previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
+    if not re.fullmatch(r"[0-9a-f-]{36}", previous):
+        raise ValueError("No valid boot ID before the power cut")
+    try:
+        guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
+    except subprocess.TimeoutExpired:
+        pass  # A hard reset can leave SSH waiting. The new boot ID proves it ran.
+    guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
+    guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
+    checks.read_holders(guest, marker, prefix, evidence)
+
+
+def run(args):
+    work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-")).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    results = []
+    for prefix, trial in (("smoke", "unclean-restart"), ("pressure", "disk-pressure-restart")):
+        try:
+            with fresh_guest(work, args, prefix) as guest, ExitStack() as stores:
+                check(results, "install" if prefix == "smoke" else "pressure-install",
+                      lambda: configure_install(args, guest))
+                if not results[-1]["passed"]:
+                    break
+                ready = "homestead" if prefix == "smoke" else "pressure-homestead"
+                check(results, ready, lambda: guest.wait("Homestead Ready", lambda: homestead_ready(guest), 1800))
+                if not results[-1]["passed"]:
+                    continue
+                marker = uuid.uuid4().hex
+                if prefix == "smoke":
+                    smoke(guest, marker, results, stores)
+                evidence = {}
+                check(results, trial, lambda: restart(guest, marker, prefix, evidence))
+                results[-1]["volumes"] = evidence
+                try:
+                    (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, evidence))
+                    (work / ("cluster.txt" if prefix == "smoke" else "pressure-cluster.txt")).write_text(
+                        guest.kubectl("get nodes,pods -A -o wide", check=False)
+                        + guest.kubectl("get events -A --sort-by=.lastTimestamp", check=False)[-18000:])
+                except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    log(f"{prefix} recovery diagnostics incomplete: {error}")
+        except Exception as error:
+            entry = {"check": f"{prefix}-guest", "passed": False, "detail": str(error)[-1500:], "affects": ["homestead"]}
+            if isinstance(error, urllib.error.URLError):
+                entry["inconclusive"] = True
+            results.append(entry)
+    return results, work
 
 
 def known_control_crash(results):

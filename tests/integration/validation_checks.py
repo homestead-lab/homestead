@@ -39,25 +39,61 @@ CLAIMS = ["smoke-rwo", "smoke-rwx"]
 
 def seed(guest, marker, prefix="smoke"):
     claims = [prefix + "-rwo", prefix + "-rwx"]
-    writer, holder = prefix + "-seed", prefix + "-holder"
     for name, mode in zip(claims, ["ReadWriteOnce", "ReadWriteMany"]):
         resource(guest, claim(name, mode))
+    writer = prefix + "-seed"
     mount(guest, writer, claims,
           f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)
     wait_for(guest, "pod/" + writer, "status.phase", "Succeeded")
     guest.kubectl(f"delete pod {writer} --wait=true")
-    mount(guest, holder, claims, "sleep 86400", deployment=True)
-    guest.kubectl(f"rollout status deployment/{holder} --timeout=600s", timeout=620)
-    read_holder(guest, marker, prefix)
+    for name in claims:
+        mount(guest, name + "-reader", [name], "sleep 86400", deployment=True)
+    read_holders(guest, marker, prefix)
 
 
-def read_holder(guest, marker, prefix):
+def read_holders(guest, marker, prefix, evidence=None):
+    """A blocked RWX mount cannot keep the RWO reader from reporting its own result."""
+    seen = {} if evidence is None else evidence
+
     def read():
-        data = guest.kubectl(f"exec deployment/{prefix}-holder -- cat /mnt/0/mark /mnt/1/mark")
-        if data.splitlines() != [marker + "-0", marker + "-1"]:
-            raise RuntimeError("original volume markers are missing or changed")
-        return True
-    guest.wait("workload to read both original markers", read, 600)
+        for i, mode in enumerate(("rwo", "rwx")):
+            if seen.get(mode, {}).get("verified"):
+                continue
+            reader = f"{prefix}-{mode}-reader"
+            try:
+                value = guest.kubectl(f"exec deployment/{reader} -- cat /mnt/0/mark", timeout=20)
+                verified = value.splitlines() == [f"{marker}-{i}"]
+                seen[mode] = {"reader": reader, "verified": verified,
+                              "detail": "original marker matched" if verified else "marker contents differ"}
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                seen[mode] = {"reader": reader, "verified": False, "detail": str(error)[-200:]}
+        return all(row["verified"] for row in seen.values()) or "; ".join(
+            f"{mode}: {row['detail']}" for mode, row in seen.items())
+
+    guest.wait("readers to verify their original volume markers", read, 600)
+
+
+def recovery_diagnostics(guest, prefix, evidence):
+    """Keep controller and workload evidence for each reader, including a reader that succeeded."""
+    sections = [json.dumps(evidence, indent=2)]
+    ns = "-n longhorn-system"
+    for mode in ("rwo", "rwx"):
+        pvc = f"{prefix}-{mode}"
+        pv = guest.kubectl(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'", check=False).strip()
+        commands = [f"get pvc {pvc} -o wide", f"describe pods -l app={pvc}-reader"]
+        if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
+            commands.extend([
+                f"{ns} get volumes.longhorn.io {pv} -o yaml",
+                f"{ns} get engines.longhorn.io,replicas.longhorn.io -l longhornvolume={pv} -o yaml",
+                f"{ns} get volumeattachments.longhorn.io {pv} -o yaml",
+                f"{ns} get events --field-selector involvedObject.name={pv} --sort-by=.lastTimestamp",
+            ])
+            if mode == "rwx":
+                commands.extend([f"{ns} get sharemanagers.longhorn.io {pv} -o yaml",
+                                 f"{ns} logs share-manager-{pv} --all-containers --tail=100"])
+        for cmd in commands:
+            sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])
+    return "\n".join(sections)
 
 
 def wait_for(guest, obj, field, value, seconds=600):

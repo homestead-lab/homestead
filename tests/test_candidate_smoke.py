@@ -29,6 +29,34 @@ class CandidateSmokeTests(unittest.TestCase):
         self.assertIn('test "$(cat /mnt/0/mark)" = first', shell)
         self.assertIn('test "$(cat /mnt/1/mark)" = second', shell)
 
+    def test_independent_readers_keep_the_other_volumes_result_on_a_mount_failure(self):
+        guest = Mock()
+        evidence = {}
+
+        def once(what, probe, timeout):
+            self.assertIsNot(probe(), True)
+            self.assertTrue(evidence["rwx"]["verified"])
+            self.assertFalse(evidence["rwo"]["verified"])
+            self.assertIs(probe(), True)
+
+        guest.wait.side_effect = once
+        guest.kubectl.side_effect = [RuntimeError("RWO attach pending"), "original-1\n", "original-0\n"]
+        checks.read_holders(guest, "original", "pressure", evidence)
+        self.assertEqual([c.args[0] for c in guest.kubectl.call_args_list], [
+            "exec deployment/pressure-rwo-reader -- cat /mnt/0/mark",
+            "exec deployment/pressure-rwx-reader -- cat /mnt/0/mark",
+            "exec deployment/pressure-rwo-reader -- cat /mnt/0/mark",
+        ])
+
+    def test_a_different_marker_cannot_pass(self):
+        guest = Mock()
+        evidence = {}
+        guest.wait.side_effect = lambda _, probe, timeout: self.assertIsNot(probe(), True)
+        guest.kubectl.side_effect = ["another-0", "original-1"]
+        checks.read_holders(guest, "original", "smoke", evidence)
+        self.assertFalse(evidence["rwo"]["verified"])
+        self.assertTrue(evidence["rwx"]["verified"])
+
     def test_reboot_requires_longhorn_to_report_disk_pressure(self):
         guest = Mock()
         guest.wait.side_effect = lambda what, check, timeout: self.assertTrue(check())
