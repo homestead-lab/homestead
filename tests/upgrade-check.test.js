@@ -21,6 +21,28 @@ const check = (verdict, findings) => ({ to: "v1.37.1+k3s1", verdict, findings, c
 const row = c => ({ id: "cluster", name: "k3s", installed: "v1.36.4+k3s1", newest: "v1.37.1+k3s1", next: "v1.37.1+k3s1",
   behind: true, how: "suc", ...c });
 
+test("test details distinguish recorded, mixed and missing versions", () => {
+  const compare = page()("platformTestComparison");
+  const entry = {installed_with:{k3s:"v1.37.1+k3s1", multus:"v4.3.118"}, test_environment:{kernel:"7.0.0-44-generic"}};
+  const report = {distribution:"k3s", components:[row({nodes:{a:"v1.36.1+k3s1", b:"v1.37.1+k3s1"}}), {id:"cdi", name:"CDI", installed:"v1.67.0"}]};
+  const html = compare(entry, report, [{kernel:"7.0.0-43-generic"}]);
+  assert.match(html, /v1\.36\.1\+k3s1, v1\.37\.1\+k3s1/);
+  assert.match(html, /multus.*?v4\.3\.118.*?Not reported/);
+  assert.match(html, /CDI.*?Not recorded.*?v1\.67\.0/);
+  assert.match(html, /7\.0\.0-44-generic.*?7\.0\.0-43-generic/);
+  assert.equal((html.match(/>Different</g) || []).length, 2);
+  assert.match(compare({}, null, []), /no recorded platform inventory/);
+  assert.doesNotMatch(html, /Passed|Verified/);
+});
+
+test("an inconclusive test stays distinguishable from a passing or untested entry", () => {
+  const html = page()("platformTestResults")({Multus:[{version:"v4.3.118",status:"untested",inconclusive:true}], RKE2:[]});
+  assert.match(html, /Inconclusive/);
+  assert.match(html, /No test result yet/);
+  assert.match(html, /Compare versions/);
+  assert.doesNotMatch(html, />Passed</);
+});
+
 test("an upgradable row says the verdict and its top finding when it asks for attention", () => {
   const card = page()("componentsCard");
   const blocked = card({ components: [row({ check: check("blocked", [finding("info", "Fine"), finding("block", "KubeVirt 1.9 is not tested on Kubernetes 1.37")]) })] });

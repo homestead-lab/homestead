@@ -388,11 +388,17 @@ def run(args):
                     if args.platform and "platform-network" in platform_checks.PARTS.REGISTRY[part].checks:
                         network_trial(results, guest, part)
                     smoke(guest, marker, results, stores)
-                    if args.platform:
-                        versions = platform_checks.inventory(guest)
-                        results.append({"check": "platform-inventory", "passed": versions.get(part) == version,
-                                        "installed_with": versions, "test_environment": platform_checks.environment(guest, args.sysctl),
-                                        "affects": [part]})
+                if args.platform:
+                    versions = platform_checks.inventory(guest)
+                    environment = platform_checks.environment(guest, args.sysctl)
+                    name = "platform-inventory" if prefix == "smoke" else "platform-inventory-pressure"
+                    results.append({"check": name, "passed": versions.get(part) == version,
+                                    "installed_with": versions, "test_environment": environment})
+                    if prefix == "pressure":
+                        first = next((row for row in results if row["check"] == "platform-inventory"), {})
+                        if first.get("installed_with") != versions or first.get("test_environment") != environment:
+                            results[-1].update(passed=False, inconclusive=True,
+                                               detail="The two guests did not report the same platform and host versions.")
                 before, evidence = {}, {}
                 check(results, trial, lambda: restart(guest, marker, prefix, evidence, before))
                 results[-1].update(before_restart=before, volumes=evidence)

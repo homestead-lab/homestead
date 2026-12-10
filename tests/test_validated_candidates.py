@@ -113,6 +113,7 @@ class RecordTests(unittest.TestCase):
         environment = {"kernel": "7.0.0-44-generic", "architecture": "x86_64", "os": "Ubuntu 26.04", "sysctls": {}}
         rows.append({"check": "platform-inventory", "passed": True, "test_environment": environment,
                      "installed_with": {"k3s": "v1.37.1+k3s1", "multus": "4.3.214"}})
+        rows.append(dict(rows[-1], check="platform-inventory-pressure"))
         rows.append({"check": "platform-network", "passed": True, "part": "multus"})
         with tempfile.TemporaryDirectory() as directory:
             data, result = Path(directory, "versions.json"), Path(directory, "result.json")
@@ -122,6 +123,10 @@ class RecordTests(unittest.TestCase):
                 return CANDIDATES.record([result], expected=[candidate], data=data)
             with self.assertRaisesRegex(ValueError, "installed candidate"):
                 record([dict(r, observed_version="4.3.2") if r["check"] == "platform-version" else r for r in rows])
+            different_kernel = [dict(r, test_environment={**environment, "kernel": "other"})
+                                if r["check"] == "platform-inventory-pressure" else r for r in rows]
+            self.assertIn("no verdict", record(different_kernel)[0])
+            self.assertEqual({}, json.loads(data.read_text()))
             with self.assertRaisesRegex(ValueError, "functional network test"):
                 record(rows[:-1])
             with self.assertRaisesRegex(ValueError, "original markers"):

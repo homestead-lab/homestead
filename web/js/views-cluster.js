@@ -244,17 +244,61 @@ function installedPlatformResult(entry) {
   return `<div class="dim xs">Installed version · ${verdict}${reason}${run ? ` · ${run}` : ""}</div>`;
 }
 
+function platformTestVerdict(e) {
+  const [label, tone] = e.inconclusive ? ["Inconclusive", "warn"]
+    : ({validated:["Passed", "ok"], bad:["Failed", "bad"]}[e.status] || ["Untested", "neutral"]);
+  return UI.chip(label, tone, {size:"slim"});
+}
+
+function platformTestComparison(entry, report, hosts) {
+  const current = new Map((report?.components || []).map(c => [c.validation_part || (c.id === "cluster" ? report.distribution || c.name : c.id), c]));
+  const stack = entry.installed_with || {}, rows = [];
+  const add = (name, tested, installed, normalize = value => value) => {
+    const values = [...new Set(installed.map(v => v || "Not reported"))];
+    const differs = tested && installed.some(value => value && normalize(value) !== normalize(tested));
+    rows.push([esc(name), esc(tested || "Not recorded"), esc(values.join(", ") || "Not reported")
+      + (differs ? ` ${UI.chip("Different", "warn", {size:"slim"})}` : "")]);
+  };
+  for (const part of new Set([...Object.keys(stack), ...current.keys()])) {
+    const c = current.get(part);
+    const versions = c?.nodes && Object.keys(c.nodes).length ? Object.values(c.nodes) : [c?.installed];
+    add(c?.name || part, stack[part], versions, value => value.replace(/^v(?=\d)/, ""));
+  }
+  const columns = ["Component", "In the test", "On this cluster"].map(label => ({label}));
+  let html = Object.keys(stack).length ? UI.table(columns, rows) : '<p class="dim small">This result has no recorded platform inventory.</p>';
+  const env = entry.test_environment || {};
+  rows.length = 0;
+  add("Host kernel", env.kernel, hosts.map(h => h.kernel));
+  add("Operating system", env.os, hosts.map(h => h.os));
+  add("Architecture", env.architecture, hosts.map(h => h.info?.architecture), value => ({x86_64:"amd64", aarch64:"arm64"}[value] || value));
+  for (const [name, value] of Object.entries(env.sysctls || {})) add(name, String(value), []);
+  html += UI.section("Test environment", UI.table([ {label:"Setting"}, ...columns.slice(1)], rows));
+  return html;
+}
+
+window.platformTestDetails = async (part, version) => {
+  const entry = STATE.data.validated?.platform_results?.[part]?.find(e => e.version === version);
+  if (!entry) return;
+  const evidence = platformRunLink(entry.evidence);
+  const summary = [platformTestVerdict(entry), esc(entry.tested || ""), evidence].filter(Boolean).join(" · ");
+  modal(`Test details · ${part} ${version}`, `<div class="row">${summary}</div>
+    ${entry.reason ? `<p class="small">${esc(entry.reason)}</p>` : ""}
+    <div id="platformTestComparison" class="small">Reading installed versions…</div>
+    ${UI.actions('<button class="btn" data-dialog-dismiss="true" onclick="closeModal()">Close</button>')}`, true);
+  const target = $("#platformTestComparison");
+  const [components, hosts] = await Promise.all([api("/api/cluster/components").catch(() => null), api("/api/nodes").catch(() => [])]);
+  if (target.isConnected) target.innerHTML = platformTestComparison(entry, components, hosts);
+};
+
 function platformTestResults(results) {
   if (!results) return "";
   const rows = Object.entries(results).flatMap(([part, entries]) => entries.length
     ? entries.slice().reverse().map(e => {
-        const run = platformRunLink(e.evidence);
-        const verdict = e.inconclusive ? "Inconclusive" : {validated:"Passed", bad:"Failed", untested:"Untested"}[e.status] || "Untested";
-        const stack = Object.entries(e.installed_with || {}).map(([name, version]) => esc(name + " " + version)).join(", ");
-        return [esc(part), esc(e.version), esc(verdict), esc(e.tested || "—"), stack || "—", run || "—"];
+        const details = `<button class="btn sm" onclick="platformTestDetails(${jsq(part)},${jsq(e.version)})">Compare versions</button>`;
+        return [esc(part), esc(e.version), platformTestVerdict(e), esc(e.tested || "—"), details];
       })
-    : [[esc(part), "—", "No test result yet", "—", "—", "—"]]);
-  return UI.more("Platform test results", UI.table(["Component", "Version", "Result", "Tested", "Installed together", "Evidence"].map(label => ({label})), rows));
+    : [[esc(part), "—", "No test result yet", "—", "—"]]);
+  return UI.more("Platform test results", UI.table(["Component", "Version", "Result", "Tested", "Test details"].map(label => ({label})), rows));
 }
 async function validatedVersionsPaint() {
   const host = $("#validatedVersionsCard");

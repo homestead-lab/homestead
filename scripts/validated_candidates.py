@@ -129,6 +129,16 @@ def record(paths, now=None, expected=None, data=None):
                     raise ValueError(f"{part} requires a working {provider} {release} before its network test")
             else:
                 ready = True
+            inventories = {row["check"]: row for row in checks
+                           if row["check"] in ("platform-inventory", "platform-inventory-pressure")}
+            if not failed:
+                if set(inventories) != {"platform-inventory", "platform-inventory-pressure"}:
+                    raise ValueError("platform result needs the observed combination from both guests")
+                ordinary, pressure = inventories["platform-inventory"], inventories["platform-inventory-pressure"]
+                if any(not ordinary.get(key) or ordinary[key] != pressure.get(key)
+                       for key in ("installed_with", "test_environment")):
+                    changed.append(f"{part} {version}: no verdict (guests ran different or unrecorded combinations); retry")
+                    continue
             # A failure elsewhere can block a verdict on this component without
             # demonstrating a failure in its own functional check.
             relevant = [row for row in failed if row["check"] in PARTS.REGISTRY[part].checks
