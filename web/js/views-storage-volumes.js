@@ -50,7 +50,7 @@ function volumeHealthCell(x) {
   if (restore && !restore.error) return `${UI.chip(`restoring ${restore.pct}%`, "info", { tip: "Longhorn is restoring this volume from a backup. It can be used when the restore finishes." })}
     ${volumeProgressBar(restore.pct)}`;
   if (problem?.headline) return volumeProblemNotice(x, problem);
-  if (x.rebuild_failure && problem) return `${UI.chip(problem.chip, problem.tone, { size: "slim" })}${UI.reason(esc(problem.line), { under: true })}`;
+  if ((x.rebuild_pause || x.rebuild_failure) && problem) return `${UI.chip(problem.chip, problem.tone, { size: "slim" })}${UI.reason(esc(problem.line), { under: true })}`;
   // Rebalancing builds the new copy before the old one goes: nothing is short.
   if (rebuild && !rebuild.error && x.rebalancing) return `${UI.chip(`moving a copy ${rebuild.pct}%`, "ok", { tip: x.health_reason || "A new copy is being built on another host before the old one is removed. All existing copies stay complete." })}
     ${volumeProgressBar(rebuild.pct)}`;
@@ -70,13 +70,16 @@ function volumeActionItems(x) {
   const vol = esc(JSON.stringify(x)), ns = jsq(x.namespace || "lab"), pvc = jsq(x.pvc_name || x.name), title = volumeTitle(x);
   const item = (label, run, iconName, options = {}) => ({ label, run, icon: iconName, ariaLabel: `${label} ${title}`, ...options });
   return [
-    x.copies_short?.whole && item("Rebuild copy", `volumeRebuild(${jsq(x.name)})`, "refresh", { need: "operator", group: "Use", tip: "Rebuild the missing copies now." }),
+    !x.rebuild_pause && x.copies_short?.whole && item("Rebuild copy", `volumeRebuild(${jsq(x.name)})`, "refresh", { need: "operator", group: "Use", tip: "Rebuild the missing copies now." }),
     item("Take snapshot", `volumeProtectNow('snapshot',${jsq(x.name)})`, "snapshot", { need: "operator", group: "Use", tip: "Take a snapshot of this volume now." }),
     item("Open snapshots", `lhSnaps(${jsq(x.name)},${pvc})`, "snapshot", { group: "Use", tip: "Take, view or restore snapshots and backups of this volume." }),
     item("Browse files", `fileManager(${ns},${pvc},${x.state === "attached"},${esc(JSON.stringify(x.access_modes || []))})`, "list", { need: "admin", group: "Use", tip: "Browse and edit the files on this volume" }),
+    !x.rebuild_pause && x.engine === "v1" && x.rebuild_failure?.count >= 2 && item("Pause rebuild retries…", `volumeRetryControl(${jsq(x.name)},'pause',${jsq(title)})`, "pause", { need: "admin", group: "Change" }),
+    x.rebuild_pause && !x.rebuild_pause.invalid && item(x.rebuild_pause.pending ? "Cancel pending pause…" : "Resume rebuild retries…", `volumeRetryControl(${jsq(x.name)},'resume',${jsq(title)})`, "refresh", { need: "admin", group: "Change" }),
     item("Expand volume", `volumeEdit(${vol})`, "edit", { need: "operator", group: "Change", tip: "Resize the volume or change its number of copies." }),
     item("Move copies…", `volumeCopyMove(${vol})`, "move", { need: "operator", group: "Change",
       tip: "Move this volume's copies to disks with different tags, for example NVMe disks. The volume stays in use." }),
+    x.engine === "v1" && x.volume_mode !== "Block" && x.access_modes?.includes("ReadWriteMany") && item("Recover volume…", `volumeReclass(${vol},true)`, "shield", { need: "admin", group: "Change", tip: "Copy readable files to independent disks, verify them and review the switch." }),
     item("Change storage class…", `volumeReclass(${vol})`, "move", { need: "admin", group: "Change", tip: "Copy this volume to another storage class, keeping its name." }),
     item("Fix ownership…", `volumeChown(${ns},${pvc})`, "shield", { need: "admin", group: "Change", tip: "Give ownership of this volume's files to the user the app runs as." }),
     item("Delete volume…", `volumeDelete(${vol})`, "trash", { need: "admin", danger: true, group: "Remove", tip: "Review what uses this volume and what would be lost before deleting it." }),
@@ -93,6 +96,20 @@ function volumeActions(x) {
   // The row's button shows its label alone (style.css .btn[data-plain]).
   return main ? actionBar([{ ...main, plain: true }, ...items.filter(i => i !== main)], { shown: 1, label }) : actionBar(items, { shown: 0, label });
 }
+window.volumeRetryControl = async (volume, action, name = volume) => {
+  const jsonBody = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    const plan = await api("/api/longhorn/retry-plan", {method:"POST", ...jsonBody({volume, action})});
+    const pause = action === "pause";
+    const title = pause ? "Pause rebuild retries" : plan.pending ? "Cancel pending pause" : "Resume rebuild retries";
+    const message = pause ? `Keep ${plan.kept} complete ${plan.kept === 1 ? "copy" : "copies"} for ${name}? ${plan.incomplete.length ? "The current rebuild can finish. If it fails, Homestead checks between retries before pausing. " : ""}Resuming restores the target of ${plan.desired} copies.` :
+      plan.pending ? `Cancel the pause request for ${name} and keep the target of ${plan.desired} copies?` :
+      `Restore the target of ${plan.desired} copies and let Longhorn rebuild ${name}?`;
+    if (!await ask(message, {title: title, ok: title, danger: pause})) return;
+    const result = await api("/api/longhorn/retry-control", {method:"POST", ...jsonBody({volume, action, capacity_token: plan.capacity_token})});
+    toast(result.detail, "ok"); refresh(true);
+  } catch (e) { toast(e.message, "bad"); }
+};
 window.volumeRebuild = async name => {
   try {
     const r = await api("/api/longhorn/rebuild", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ volume: name }) });

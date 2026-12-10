@@ -67,6 +67,15 @@
     // What cancelling each running job above would do, as the server says it.
     "/api/operations/storage-recovery/preview": (url, init) => {
       const id=JSON.parse(init.body).id, state=window.__demoStorageState || "running";
+      if (id === "demo-file-recovery") {
+        const op = (window.__demoOps || []).find(o => o.id === id);
+        const pending = op?.status === "running";
+        return {tokens:pending ? {continue:"demo-cutover"} : {}, plan:{id,claim:op?.resource.name,phase:"stop",status:op?.status,
+          awaiting_cutover:pending,can_continue:pending,can_pause:false,can_retry:false,can_rollback:false,can_finish:false,
+          warnings:["Continuing pauses writers for the final checksum and switch."],blockers:[],
+          resources:[{resource:{name:op.resource.name+"-recovery",kind:"PersistentVolumeClaim"},receipt:"accepted",relationship:"same identity"}],workloads:[{kind:"Deployment",name:"frigate"},{kind:"Deployment",name:"homestead-smb"}],
+          message:op?.message,from_class:"longhorn-r2",to_class:"longhorn-ssd"}};
+      }
       const held=state==="ready", uncertain=state==="uncertain", running=state==="running";
       return {tokens:held?{continue:"demo-storage-ready",retry:"demo-storage-ready",rollback:"demo-storage-rollback"}:running?{pause:"demo-storage-running"}:{},plan:{
         id,claim:"paperless-data",namespace:"lab",phase:"copy",status:running?"running":"failed",from_class:"longhorn-r2",to_class:"longhorn-r3",
@@ -84,6 +93,13 @@
     },
     "/api/operations/storage-recovery/act": (url, init) => {
       const b=JSON.parse(init.body), state=window.__demoStorageState || "running";
+      if (b.id === "demo-file-recovery") {
+        const op = (window.__demoOps || []).find(o => o.id === b.id);
+        if (op?.status !== "running" || b.action !== "continue" || !b.confirm_capacity || b.capacity_token !== "demo-cutover") throw new Error("Review the write pause first");
+        Object.assign(op,{status:"succeeded",progress:100,storage_recovery:false,message:"Files verified. Apps are running on the replacement. The original is kept."});
+        op.steps.forEach(s => { s.state = "done"; });
+        return {ok:true,detail:op.message};
+      }
       const token={continue:"demo-storage-ready",retry:"demo-storage-ready",rollback:"demo-storage-rollback",pause:"demo-storage-running"}[b.action];
       if(!b.confirm_capacity || !token || b.capacity_token!==token || state!==(b.action==="pause"?"running":"ready")) throw new Error("Refresh the storage review first");
       window.__demoStorageState=b.action==="pause"?"ready":"running";

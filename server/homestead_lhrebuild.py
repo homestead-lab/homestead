@@ -15,7 +15,10 @@ once (OWN marks the setting), and uses its own on every version.
 import time
 import urllib.error
 import homestead_kube as KUBE
+import homestead_rebuild_pause as PAUSE
 import homestead_routes
+import homestead_operations as OPS
+import homestead_storage_guard as GUARD
 
 LH = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
 SETTING = "offline-replica-rebuilding"
@@ -200,6 +203,13 @@ def tick():
         _use_own(found)
     held = _tickets()
     volumes = {(v.get("metadata") or {}).get("name"): v for v in _items(f"{LH}/volumes")}
+    for name, volume in volumes.items():
+        if (PAUSE.summary(volume) or {}).get("pending"):
+            try:
+                with GUARD.volume(OPS, kget, name):
+                    PAUSE.settle(name, kget, ksend)
+            except (ValueError, urllib.error.HTTPError):
+                continue  # Recheck a changing engine or another storage job on the next tick.
     for name, info in held.items():
         volume = volumes.get(name) or {}
         others = [t for t in info["tickets"] if t != TICKET]
@@ -258,6 +268,14 @@ def save_preference(enabled):
     return save(enabled)
 
 
+def _retry_control(request):
+    with GUARD.volume(OPS, kget, request.body.get("volume")):
+        try:
+            return PAUSE.change(request.body, request.user, kget, ksend)
+        finally:
+            homestead_routes.forget("vol", "lhrebuild", "volumes")
+
+
 def _rebuild(volume):
     homestead_routes.forget("lhrebuild", "volumes")
     return rebuild_now(volume)
@@ -265,6 +283,8 @@ def _rebuild(volume):
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
+    ("POST", "/api/longhorn/retry-plan"): ("admin", lambda request: PAUSE.preview(request.body, request.user, kget)),
+    ("POST", "/api/longhorn/retry-control"): ("admin", _retry_control),
     ("GET", "/api/longhorn/offline-rebuilding"): ("viewer", lambda request: homestead_routes.cached("lhrebuild", 30, status)),
     ("POST", "/api/longhorn/offline-rebuilding"): ("admin", lambda request: save_preference(request.body.get("enabled"))),
     ("POST", "/api/longhorn/rebuild"): ("operator", lambda request: _rebuild(str(request.body.get("volume") or ""))),

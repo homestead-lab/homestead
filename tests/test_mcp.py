@@ -820,6 +820,8 @@ class CatalogueTests(unittest.TestCase):
         # the combined suite stays green whichever merges first.
         **dict.fromkeys(("/api/alerts/webhook", "/api/alerts/webhook/test"),
                         "where alerts go, and the webhook's secret, is a person's call"),
+        **dict.fromkeys(("/api/longhorn/retry-plan", "/api/longhorn/retry-control"),
+                        "the volume owner reviews its remaining complete copies in the administrator dialog"),
         "/api/longhorn/one-host-copies": "the cluster's own footing (storage setup) is set up by a person",
         **dict.fromkeys(("/api/shares", "/api/shares/delete", "/api/shares/edit", "/api/shares/nfs",
                          "/api/shares/repair", "/api/shares/users", "/api/shares/users/delete"),

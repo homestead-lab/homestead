@@ -23,6 +23,15 @@ def _timestamp(value):
         return 0
 
 
+def safe_complete_replica(spec):
+    """Match Longhorn's active/healthy check and its safeguard after autosalvage."""
+    if not spec.get("active") or not spec.get("healthyAt") or spec.get("failedAt") or spec.get("evictionRequested"):
+        return False
+    if not spec.get("lastFailedAt"):
+        return True
+    return 0 < _timestamp(spec["lastFailedAt"]) < _timestamp(spec.get("lastHealthyAt"))
+
+
 def collect(read, now=None):
     """The leader samples one filtered list. An aggregated event's count is cumulative."""
     now = time.time() if now is None else now

@@ -337,12 +337,29 @@
     "/api/shares/recycle/empty": { ok: true, detail: "emptied the recycle bin of media: 4.5 GiB in 12 files" },
     "/api/shares/edit": { ok: true, shares, deployment_updated: true,
       message: "Share secure updated. Samba is restarting." },
-    "/api/volumes/reclass/plan": { ok: true, blockers: [], capacity_token:"demo-reclass-review", namespace: "lab", claim: "frigate-config",
-      warnings: ["If a step cannot be verified, the move pauses for review. Data is kept; there is no automatic retry or rollback."], from_class: "longhorn-r2", to_class: "longhorn-r3", volume_mode: "Filesystem", access_modes: ["ReadWriteOnce"],
+    "/api/volumes/reclass/plan": (_url, init) => {
+      const b = JSON.parse(init?.body || "{}"), recovery = b.recovery === true;
+      const allowed = !recovery || b.target === "longhorn-ssd";
+      return { ok: allowed, blockers: allowed ? [] : ["Choose longhorn-ssd for the independent destination disks."],
+      capacity_token:"demo-reclass-review", namespace: b.namespace || "lab", claim: b.claim || "frigate-config",
+      warnings: ["If a step cannot be verified, the move pauses for review. Data is kept; there is no automatic retry or rollback."], from_class: "longhorn-r2", to_class: b.target || "longhorn-r3", volume_mode: "Filesystem", access_modes: [recovery ? "ReadWriteMany" : "ReadWriteOnce"],
+      recovery, eligible_disks: recovery && allowed ? [{host:"harvester-node2",disk:"ssd"},{host:"harvester-node3",disk:"ssd"}] : [],
       consumers: [{ kind: "Deployment", name: "frigate", replicas: 1, running: true }, { kind: "Deployment", name: "homestead-smb", replicas: 1, running: true }],
-      space: { size_gb: 20, used_gb: 6.4, replicas: 3, allocated_gb: 60, written_gb: 19.2, longhorn: true, room_gb: 36.8 },
-      minutes: 3, downtime: true },
-    "/api/volumes/reclass/start": { ok: true, operation: { id: "op4" } },
+      space: { size_gb: 20, used_gb: 6.4, replicas: recovery ? 2 : 3, allocated_gb: recovery ? 40 : 60, written_gb: recovery ? 12.8 : 19.2, longhorn: true, room_gb: 36.8 },
+      minutes: 3, downtime: true };
+    },
+    "/api/volumes/reclass/start": (_url, init) => {
+      const b = JSON.parse(init?.body || "{}");
+      if (!b.recovery) return {ok:true, operation:{id:"op4"}};
+      if (b.target !== "longhorn-ssd" || !b.confirm_capacity || b.capacity_token !== "demo-reclass-review") throw new Error("Review the recovery destination first");
+      const op = {id:"demo-file-recovery", kind:"reclass", title:"Recover " + b.claim, resource:{kind:"PersistentVolumeClaim", namespace:b.namespace, name:b.claim},
+        status:"running", progress:40, storage_recovery:true, message:"Online copy ready. Review the write pause for final sync and cutover.",
+        steps:[{id:"seed",label:"Copy readable files online",state:"done"},{id:"review",label:"Review the write pause",state:"active"}]};
+      const history = window.__demoOps ??= responses["/api/operations"]();
+      const existing = history.find(o => o.id === op.id);
+      if (existing) Object.assign(existing, op); else history.unshift(op);
+      return {ok:true, operation:op};
+    },
     "/api/self/health": () => {
       const now = Date.now() / 1000;
       return { version: DEMO_RELEASE, leader: true, identity: "homestead-6d9f-abcde",
@@ -541,6 +558,25 @@
         targets, moves, blockers, warnings: [], ok: !blockers.length, review_token: "demo-copies-" + tags.join(".") };
     },
     "/api/longhorn/copies/move": { operation: { id: "demo-copy-move", kind: "volume-copy-move", title: "Move lab/frigate-recordings to disks tagged nvme", status: "running", progress: 0, message: "Moving 1 copy, one at a time", cancellable: true } },
+    "/api/longhorn/retry-plan": (_url, init) => {
+      const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
+      if (!row) throw new Error("Volume not found");
+      return {kept: row.rebuild_pause?.kept || row.copies.filter(c => c.whole || c.healthy).length,
+        desired: row.rebuild_pause?.desired || row.replicas, pending: !!row.rebuild_pause?.pending,
+        incomplete: row.rebuild ? ["demo-rebuilding"] : [], capacity_token: "demo-retry"};
+    },
+    "/api/longhorn/retry-control": (_url, init) => {
+      const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
+      if (!row || b.capacity_token !== "demo-retry") throw new Error("Review this volume first");
+      if (b.action === "pause") {
+        const kept = row.copies.filter(c => c.whole || c.healthy).length;
+        row.rebuild_pause = {kept, desired:row.replicas, pending:!!row.rebuild};
+        if (!row.rebuild_pause.pending) row.replicas = kept;
+      } else if (b.action === "resume" && row.rebuild_pause) {
+        row.replicas = row.rebuild_pause.desired; delete row.rebuild_pause;
+      }
+      return {ok:true, detail:"Rebuild retry settings updated."};
+    },
     "/api/longhorn/rebuild": { ok: true, detail: "Longhorn is rebuilding lab/nextcloud-data while it is detached" },
     "/api/disks": { harvester: true, nodes: demoDisks, disk_tags: ["hdd", "nvme", "ssd"], all_node_tags: ["rack-a"],
       node_tags: { "harvester-node1": ["rack-a"], "harvester-node2": [], "harvester-node3": ["rack-a"] } },

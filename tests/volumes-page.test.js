@@ -56,6 +56,22 @@ test("the summary leads with the free space, then links each volume that needs a
   assert.match(c.volumeSummary([volume("web")], { avail_gb: 10, cap_gb: 20 }), /<b>10 GiB of 20 GiB is free\.<\/b><\/span><\/span>/);
 });
 
+test("repeat failures and a saved per-volume pause offer the matching recovery controls", () => {
+  const c = page(), row = volume("nas", {engine:"v1", access_modes:["ReadWriteMany"], rebuild_failure:{count:3}});
+  const labels = v => c.volumeActionItems(v).filter(Boolean).map(i => i.label);
+  assert.ok(labels(row).includes("Recover volume…"));
+  assert.ok(labels(row).includes("Pause rebuild retries…"));
+  const paused = {...row, replicas:1, rebuild_pause:{kept:1,desired:2}, rebuild_failure:null};
+  const pending = {...row, rebuild_pause:{kept:1,desired:2,pending:true}};
+  assert.match(c.volumeHealthCell(pending), /Pause pending/);
+  assert.ok(labels(pending).some(label => label.startsWith("Cancel pending pause")));
+  assert.match(c.volumeHealthCell(paused), /Retries paused/);
+  assert.match(c.volumeHealthCell(paused), /target is 2 copies/);
+  assert.ok(labels(paused).includes("Resume rebuild retries…"));
+  assert.ok(!labels(paused).includes("Pause rebuild retries…"));
+  assert.ok(!labels({...row, access_modes:["ReadWriteOnce"]}).includes("Recover volume…"));
+});
+
 test("a row has a labelled action only when something needs doing, and its ⋯ menu is grouped", () => {
   const c = page();
   const first = x => (c.volumeActions(x).match(/<div class="actionbar"><button[^>]*>(?:<svg[^>]*><\/svg>)?([^<]+)<\/button>/) || [])[1];

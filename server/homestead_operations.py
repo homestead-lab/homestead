@@ -622,8 +622,10 @@ def _view_copy(item, out):
 
 def _view_reclass(item, out):
     if "storage_protocol" in item.get("ref", {}):
+        ref = item["ref"]
+        supported = ref["storage_protocol"] == 1 or (ref["storage_protocol"] == 2 and bool(ref.get("recovery_targets")))
         out.update(cancellable=False, cleanable=False, resumable=False,
-                   storage_recovery=item["ref"]["storage_protocol"] == 1 and item["ref"].get("handoff_phase") not in ("done", "rolled-back"))
+                   storage_recovery=supported and ref.get("handoff_phase") not in ("done", "rolled-back"))
 
 
 # What each kind adds to the shared part of the tray's view: kind ->

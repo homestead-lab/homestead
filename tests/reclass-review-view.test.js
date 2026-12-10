@@ -26,6 +26,13 @@ test('blocked, missing and edited reviews cannot submit',async()=>{
     await t.ctx.volumeReclassStart('lab','data');assert.equal(t.calls.length,1);
   }
 });
+test('managed recovery sends the same recovery mode in the plan and confirmed start',async()=>{
+  const t=setup();t.ctx.__reclassRecovery=true;
+  await t.ctx.volumeReclassPlan('lab','data');t.fields['#rc_ack'].checked=true;
+  await t.ctx.volumeReclassStart('lab','data');
+  assert.deepEqual(t.calls.map(call=>call.body.recovery),[true,true]);
+  assert.equal(t.calls[1].body.capacity_token,'signed');
+});
 test('uncertain start is never replayed and refreshes job history',async()=>{
   const t=setup({fail:true});let refreshes=0;t.ctx.refreshOperations=()=>refreshes++;
   await t.ctx.volumeReclassPlan('lab','data');t.fields['#rc_ack'].checked=true;
