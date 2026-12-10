@@ -90,6 +90,9 @@ def recovery_diagnostics(guest, prefix, evidence):
             ])
             if mode == "rwx":
                 commands.extend([f"{ns} get sharemanagers.longhorn.io {pv} -o yaml",
+                                 f"{ns} get settings.longhorn.io rwx-volume-fast-failover -o yaml",
+                                 f"{ns} get leases.coordination.k8s.io {pv} -o yaml",
+                                 f"{ns} describe pod share-manager-{pv}",
                                  f"{ns} logs share-manager-{pv} --all-containers --tail=100"])
         for cmd in commands:
             sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])

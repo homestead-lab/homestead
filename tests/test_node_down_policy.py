@@ -109,9 +109,14 @@ class Settings:
     there answers 404, as an older Longhorn without that setting does."""
     def __init__(self, **values):
         self.items, self.sent = {name: {"value": value} for name, value in values.items()}, []
+        self.nodes = [node(name, True) for name in ("one", "two")]
+        for host in self.nodes:
+            host["status"]["conditions"].append({"type": "Schedulable", "status": "True"})
 
     def read(self, path):
         import urllib.error
+        if path == f"{LHCAP.LH}/nodes":
+            return {"items": self.nodes}
         name = path.rsplit("/", 1)[1]
         if name not in self.items:
             raise urllib.error.HTTPError(path, 404, "not found", {}, None)
@@ -122,6 +127,27 @@ class Settings:
 
 
 class RecoveryDefaultsTests(unittest.TestCase):
+    def test_share_failover_waits_for_a_second_eligible_host(self):
+        s = Settings(**{LHCAP.RWX_FAST: "false"})
+        first, second = s.nodes
+        removing = dict(second, metadata={"name": "two", "deletionTimestamp": "now"})
+        for unavailable in ([], [first], [node("two", False)], [node("two", True)], [removing]):
+            with self.subTest(unavailable=unavailable):
+                s.nodes = [first, *unavailable]
+                self.assertIsNone(LHCAP.ensure_recovery_defaults(s.read, s.send)[LHCAP.RWX_FAST])
+                self.assertEqual([], s.sent)
+        s.nodes = [first, second]
+        self.assertTrue(LHCAP.ensure_recovery_defaults(s.read, s.send)[LHCAP.RWX_FAST])
+        self.assertEqual("true", dict(s.sent)[LHCAP.RWX_FAST]["value"])
+
+    def test_share_failover_keeps_previously_marked_settings(self):
+        for value in ("true", "false"):
+            s = Settings(**{LHCAP.RWX_FAST: value})
+            s.nodes = s.nodes[:1]
+            s.items[LHCAP.RWX_FAST]["metadata"] = {"annotations": {LHCAP.RWX_FAST_MARK: "1"}}
+            self.assertFalse(LHCAP.ensure_recovery_defaults(s.read, s.send)[LHCAP.RWX_FAST])
+            self.assertEqual([], s.sent)
+
     def test_longhorns_defaults_become_homesteads_once_each(self):
         s = Settings(**{LHCAP.NODE_DOWN: "do-nothing", LHCAP.RWX_FAST: "false", LHCAP.REPLENISH: "600"})
         self.assertEqual({LHCAP.NODE_DOWN: True, LHCAP.RWX_FAST: True, LHCAP.REPLENISH: True},

@@ -111,6 +111,18 @@ def node_down(read=None):
     return str(value) if value not in (None, "") else "do-nothing"
 
 
+def _share_hosts_ready(read):
+    """Longhorn needs another Ready, schedulable host for fast share failover."""
+    hosts = set()
+    for node in read(f"{LH}/nodes")["items"]:
+        meta = node["metadata"]
+        conditions = node.get("status", {}).get("conditions") or []
+        ready = {c["type"] for c in conditions if c.get("status") == "True"}
+        if meta.get("name") and not meta.get("deletionTimestamp") and {"Ready", "Schedulable"} <= ready:
+            hosts.add(meta["name"])
+    return len(hosts) >= 2
+
+
 def _settle_default(name, longhorns, ours, mark, read, send):
     """Once per cluster: a Longhorn setting still at Longhorn's default becomes
     Homestead's, and the setting is marked so any later choice is kept. True
@@ -127,6 +139,15 @@ def _settle_default(name, longhorns, ours, mark, read, send):
         return False
     value = item.get("value") if item.get("value") not in (None, "") else item.get("default")
     change = value in (None, "", *longhorns)
+    if name == RWX_FAST and change:
+        # Fast failover fences an expired share lease's host. A single host
+        # can fence itself across a reboot with nowhere else to run the share.
+        # Leave Longhorn's default alone until two hosts can serve shares.
+        try:
+            if not _share_hosts_ready(read):
+                return None
+        except Exception:
+            return None
     body = {"metadata": {"annotations": {mark: "1"}}, **({"value": ours} if change else {})}
     send("PATCH", f"{LH}/settings/{name}", body, ctype="application/merge-patch+json")
     return change

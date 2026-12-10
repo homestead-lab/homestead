@@ -147,8 +147,11 @@ their own modified date, not the date they were deleted.
 
 Each shared volume is served from one host by Longhorn's share manager. With
 **Restart network shares quickly after a host failure** on (under
-**Settings → Hardware and storage**, and on by default), Longhorn moves it to
-another host within about a minute. When it is off, Longhorn starts moving the
+**Settings → Hardware and storage**), Longhorn moves it to another host within
+about a minute. Homestead enables this by default once two storage hosts are ready
+and can take a share. On a single-host cluster, leave this off so a share can
+restart on the same host after a power cut. If an earlier installation has it
+enabled, turn it off in Settings. When it is off on a multi-host cluster, Longhorn starts moving the
 share once Kubernetes marks the host as not ready, about a minute after the host
 stops answering. The share is usually back two or three minutes after the host
 stops answering. An app's choice for when its host fails does not keep the share

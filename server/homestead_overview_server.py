@@ -407,6 +407,7 @@ def push_alerts(fresh):
 
 # Whether Longhorn's recovery defaults have been settled (LHCAP.ensure_recovery_defaults).
 _node_down_settled = [False]
+_next_share_hosts_check = 0
 RECOVERY_WORDS = {LHCAP.NODE_DOWN: "apps with storage now move off a failed host",
                   LHCAP.RWX_FAST: "network shares now restart quickly after a host failure",
                   LHCAP.REPLENISH: "Longhorn now waits an hour for a failed host before copying its data again"}
@@ -416,13 +417,17 @@ def _settle_node_down():
     """Once: Longhorn's defaults that keep a failed host's apps and shares
     down, or copy all its data again after a short outage, become Homestead's
     (LHCAP.RECOVERY_DEFAULTS). Harvester keeps Longhorn's settings itself."""
-    if _node_down_settled[0]:
+    global _next_share_hosts_check
+    if _node_down_settled[0] or time.monotonic() < _next_share_hosts_check:
         return
     if cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version):
         _node_down_settled[0] = True
         return
     results = LHCAP.ensure_recovery_defaults()
     _node_down_settled[0] = all(result is not None for result in results.values())
+    if {name for name, result in results.items() if result is None} == {LHCAP.RWX_FAST}:
+        # A one-host cluster may gain a second share host later.
+        _next_share_hosts_check = time.monotonic() + 300
     for name, changed in results.items():
         if changed:
             print(f"longhorn: {RECOVERY_WORDS.get(name, name)}", flush=True)
