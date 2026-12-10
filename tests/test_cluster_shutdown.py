@@ -298,6 +298,44 @@ class ShutdownTests(unittest.TestCase):
         later = [s for s in seen if s["phase"] not in ("draining", "stopping-homestead")]
         self.assertTrue(all("drain" not in s for s in later), "gone once the drain is over")
 
+    def test_a_shutdown_the_ups_rule_starts_says_so_in_its_job_and_record(self):
+        plan = self.f.s.review()
+        ops = Mock()
+        ops.start.return_value = {"id": "job"}
+        self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, ops,
+                       origin={"by": "ups", "outage": "cut-1"})
+        args = ops.start.call_args[0]
+        self.assertEqual(args[1], "Shut down cluster · started by the UPS rule")
+        self.assertEqual(args[4]["started_by"], "ups")
+        self.assertEqual(self.f.s.state()["origin"], {"by": "ups", "outage": "cut-1"})
+
+    def test_a_shutdown_a_person_starts_is_as_before(self):
+        plan = self.f.s.review()
+        ops = Mock()
+        ops.start.return_value = {"id": "job"}
+        self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, ops)
+        self.assertNotIn("origin", self.f.s.state())
+        self.assertEqual(ops.start.call_args[0][1], "Shut down cluster")
+        self.assertEqual(set(ops.start.call_args[0][4]), {"run", "namespace"})
+
+    def test_an_unknown_origin_is_refused_before_any_write(self):
+        plan = self.f.s.review()
+        for origin in ({"by": "cron"}, "ups", {}):
+            with self.assertRaisesRegex(ValueError, "does not know"):
+                self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, Mock(), origin=origin)
+        self.assertIsNone(self.f.journal)
+        self.assertFalse(self.f.calls)
+
+    def test_an_origin_never_passes_a_blocked_review_or_a_stale_token(self):
+        self.f.nodes[0]["status"]["conditions"][0]["status"] = "False"
+        plan = self.f.s.review()
+        with self.assertRaises(ValueError):
+            self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, Mock(), origin={"by": "ups"})
+        self.f.nodes[0]["status"]["conditions"][0]["status"] = "True"
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.f.s.start({"confirm": S.CONFIRM, "review_token": "old"}, Mock(), origin={"by": "ups"})
+        self.assertFalse(self.f.calls)
+
     def test_typed_confirmation_and_changed_review_have_no_effect(self):
         for body in ({"confirm": "yes"}, {"confirm": S.CONFIRM, "review_token": "old"}):
             with self.assertRaises(ValueError): self.f.s.start(body, Mock())

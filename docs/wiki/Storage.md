@@ -16,6 +16,34 @@ through the last 30. It lists what fills within 60 days, alerts at 14 days and
 calls it critical within 3. There is no estimate until it has a week of figures,
 nor when usage is flat, shrinking, or too irregular for a line to mean anything.
 
+## When a rebuild keeps starting over
+
+The **Copies** column shows failed rebuilds alongside the percentage of the current attempt. Open the volume for the latest Longhorn error. The degradation timer starts when the volume loses redundancy. A new attempt can start at zero while that timer keeps running. Homestead records Longhorn engine failure events while it is running, so the count covers the failures it observed.
+
+Repeated failures with only one complete copy raise a critical Cluster Health issue. Review the host and disk holding that copy. If a rebuild repeatedly fails reading a snapshot, preserve the source and its snapshot chain. Recover current files onto independent healthy storage or restore a verified external backup into a new volume. Verify the recovered files and any copy errors before switching workloads. A fresh file-level copy can avoid unreadable blocks belonging only to snapshot history.
+
+After two recorded rebuild failures during the current loss of redundancy, an administrator can open the volume menu and choose **Pause rebuild retries**. Review how many complete copies will remain. If a rebuild is running, **Pause pending** lets it finish. Homestead lowers the target between attempts only while the reviewed complete copies remain. If the rebuild succeeds, Homestead clears the pending request and keeps all copies. Homestead saves the original copy target on that volume. **Retries paused** stays visible even when Longhorn reports the reduced target as healthy. Choose **Resume rebuild retries** to restore the saved target. A pause with one complete copy leaves the data dependent on that disk.
+
+For a shared Longhorn V1 filesystem, choose **Recover volume** and select a storage class restricted to independent disks on at least two hosts. The review lists eligible hosts and affected workloads. Homestead copies files with the original mounted read-only while apps keep running. Under **Recent jobs**, choose **Review write pause** when the online copy finishes. Confirm when the listed workloads can stop. Homestead then syncs changes, compares file contents by checksum and checks ownership, permissions, ACLs and extended attributes. A file read error or a difference holds the job for inspection. After verification, the replacement takes the original claim name and the workloads restart. The original volume and its snapshot history remain available under **Old copies**. The replacement contains the current filesystem.
+
+### Rename a volume claim
+
+From **Volumes**, choose **Rename volume** and enter an unused claim name in the same namespace. The review names the apps that will go offline, the apps that will stay stopped, and every file share that will be interrupted. Finish file transfers first. Type the full new name to start. Your files stay on the same disk, and shares return at their usual addresses when the file server is ready.
+
+Homestead protects the existing disk with Retain, reserves the destination name, pauses its writers and binds the same PV directly to the destination claim. The job updates the mounts and managed share definitions, restores the reviewed replica counts, and waits for the apps to become Ready. **Recent jobs** shows the current step and explains a pause. If a controller or the binding changes unexpectedly, the job pauses. A step that waits for 15 minutes times out and keeps its recovery record. Check the named resource, then use **Resume** in Recent jobs to continue from that step. The original reclaim policy is restored after verification.
+
+The workflow supports standalone Longhorn claims used by Deployments. Controller-owned claims, VMs, active Jobs, autoscaled apps and unsupported consumers need their owner to coordinate the change. Update external manifests and clients that refer to the old claim name. The backing volume ID and the share names stay the same.
+
+### Offline repair of a retained original
+
+An administrator can open **Repair offline volume** on a detached, single-copy V1 claim, or **Review offline repair** under **Old copies**. The review identifies the backing volume. A retained PV uses its own name for confirmation, even if the production replacement has inherited the old claim name.
+
+**Check rebuild space** compares the complete snapshot-chain footprint with each eligible disk's free space above Longhorn's reserve. It checks the provisioned size separately against the disk's scheduling limit. Space must fit on one other host. The review shows the shortfall and rechecks it at confirmation. **Start offline rebuild** sets this original's target to two replicas on separate hosts and enables Longhorn's per-volume offline rebuild. Track progress under **Volumes**. Longhorn may retry or wait for placement. A rebuild reads the entire source chain and writes a new replica, which can increase I/O latency for other workloads on those disks.
+
+**Inspect a disk read error** is a separate, read-only diagnosis. Enter the host disk name and 512-byte sector from the kernel error, the base snapshot filename and its logical 4 KiB block. Sector mapping requires a whole, unstacked host disk formatted with ext4. The host checks its physical mapping and the guest's ext4 allocation in every snapshot view and directly reads the surrounding 2 MiB. A readable block returns its checksum. An unreadable free block offers a separate permanent repair only after all checks pass. Verify an independent recovery copy, acknowledge the risk, and type the exact original claim or PV shown. Homestead rechecks the evidence, writes zeros to one block, flushes it and compares the full range again. Each confirmation covers one 4 KiB block. An additional unreadable block in the 2 MiB range stops the repair before the write. The expected checksum comes from the 511 readable blocks in the original range plus zeros for the reviewed block. A matching readback verifies this write. Historical contents require separate backup evidence. Rebuild the full replica separately to exercise the remaining snapshot data.
+
+The block helper supports a linear, unencrypted V1 chain with 4 KiB, checksummed ext4 on a whole host disk. Partitioned or stacked host devices, allocated blocks, unclean or unsupported filesystem views and existing snapshot checksums require manual investigation. If a request loses its response, inspect the range again before deciding what to do.
+
 ## Reading the table
 
 The **Usage** column separates three different measurements (GiB = 1,024³ bytes):

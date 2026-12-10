@@ -64,7 +64,7 @@ const HealthInsights = (() => {
       const existing=rows.findIndex(row=>row.id===id), severity=issue.severity==="critical"?"critical":"medium";
       // A volume only short of hosts (#841) opens the offer to match its copies.
       const route=issue.one_host?"one-host-copies":["Disk","Node"].includes(issue.kind)?id:({Volume:"storage",Backup:"protect",Trim:"protect",Workload:"workloads"})[issue.kind] || "cluster";
-      const finding=item(id,severity,`${({Node:"Host",Workload:"App",Trim:"Weekly trim failed:"})[issue.kind] || issue.kind} ${issue.name}`,issue.reason || "Check this condition.",route);
+      const finding=item(id,severity,issue.headline || `${({Node:"Host",Workload:"App",Trim:"Weekly trim failed:"})[issue.kind] || issue.kind} ${issue.name}`,issue.detail || issue.reason || "Check this condition.",route);
       if(existing<0)rows.push(finding);
       else if(rank[severity]<rank[rows[existing].severity])rows[existing]=finding;
     }

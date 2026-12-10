@@ -104,6 +104,31 @@ class VolumesListTests(unittest.TestCase):
         self.assertIsNone(rows["pvc-c"]["rebuild"])
         self.assertIsNone(rows["pvc-c"]["restore"])
 
+    def test_current_attempt_keeps_the_last_failure_until_recovery(self):
+        from unittest.mock import patch
+        from homestead_rebuild_failures import SHARED
+        vol = lh_volume("pvc-a", lastDegradedAt="2026-10-28T03:00:00Z")
+        eng = engine("pvc-a", rebuild={"target": {"isRebuilding": True, "progress": 7}})
+        eng["metadata"]["uid"] = "engine-1"
+        record = {"engine": "engine-1", "count": 2, "first": 1793156410, "last": 1793156490,
+                  "reason": "read volume-snap-example.img: input/output error"}
+        copies = {"pvc-a": [{"node": "source", "disk": "sda", "whole": True},
+                            {"node": "target", "disk": "sda", "whole": False}]}
+        probes = {host: {"disks": [{"name": "sda", "smart": {"available": True, "pending": pending}}]}
+                  for host, pending in (("source", 1), ("target", 7))}
+        with (patch.object(SHARED, "read_json", return_value={"event-1": record}),
+              patch.object(STORAGE, "volume_copies", return_value=copies),
+              patch.object(STORAGE.NODES, "node_temps", return_value=probes),
+              patch.object(STORAGE.NODES, "get_app_settings", return_value={})):
+            row = self.serve([vol], [eng])["pvc-a"]
+            self.assertEqual(2, row["rebuild_failure"]["count"])
+            self.assertEqual("pvc-a rebuild failed 2 times. Its only complete copy is on source/sda, "
+                             "which reports 1 pending sector.", row["rebuild_failure"]["headline"])
+            self.assertEqual(7, row["rebuild"]["pct"])
+            self.assertIn("input/output error", row["health_reason"])
+            vol["status"]["robustness"] = "healthy"
+            self.assertIsNone(self.serve([vol], [eng])["pvc-a"]["rebuild_failure"])
+
     def test_a_restore_not_yet_on_the_engine_still_shows(self):
         rows = self.serve([lh_volume("pvc-b", restoreRequired=True)], [])
 

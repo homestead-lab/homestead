@@ -214,6 +214,13 @@ def smart_disk_issues(report, settings=None):
     return issues
 
 
+def current_disk_warnings():
+    """Current SMART reasons by host and disk, without building the Hosts page."""
+    settings = get_app_settings().get("smart") or DEFAULT_APP_SETTINGS["smart"]
+    return {(node, disk["name"]): [issue["reason"] for issue in smart_disk_health(disk.get("smart"), settings)["issues"]]
+            for node, probe in node_temps(wait=False).items() for disk in probe.get("disks") or [] if disk.get("name")}
+
+
 def smart_disk_health(report, settings=None):
     """What the findings add up to, in one word plus why.
 

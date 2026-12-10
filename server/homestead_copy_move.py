@@ -74,6 +74,11 @@ def _room(disk, size, actual):
     decides: within over-provisioning, and leaving its minimum free."""
     over = int(REBALANCE._setting(OVERPROVISION, "100") or 100)
     minimal = int(REBALANCE._setting(MINIMAL_FREE, "25") or 25)
+    return disk_room(disk, size, actual, over, minimal)
+
+
+def disk_room(disk, size, actual, over, minimal):
+    """Check one logical allocation and physical copy against the Longhorn limits."""
     schedulable = (disk["maximum"] - disk["reserved"]) * over / 100 - disk["scheduled"]
     left = disk["available"] - actual - disk["maximum"] * minimal / 100
     return schedulable >= size and left >= 0, round(min(schedulable, disk["available"]) / GIB, 1)

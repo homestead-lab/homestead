@@ -58,6 +58,7 @@ import homestead_storage_guard as STORAGE_GUARD
 import homestead_storage_pending as STORAGE_PENDING
 import homestead_storage_runtime as STORAGE_RUNTIME
 import homestead_storage_workflow as STORAGE_WORKFLOW
+import homestead_volume_rename as VOLUME_RENAME
 import homestead_weekly_trim as WEEKLY_TRIM
 import homestead_workloads as WORKLOADS
 
@@ -608,6 +609,8 @@ def _remove_nfs(request):
 
 
 ROUTES = {
+    ("POST", "/api/volumes/rename-plan"): ("admin", lambda request: VOLUME_RENAME.start(request.body, request.user, kget, OPS, is_self)),
+    ("POST", "/api/volumes/rename"): ("admin", lambda request: VOLUME_RENAME.start(request.body, request.user, kget, OPS, is_self, apply=True)),
     ("GET", "/api/snapshot-files/plan"): ("admin", _snapshot_files_plan),
     ("GET", "/api/snapshot-files/status"): ("admin", _snapshot_files_session),
     ("GET", "/api/snapshot-files/list"): ("admin", _snapshot_files_session),
@@ -699,4 +702,8 @@ def register(ops):
     ops.RESOLVERS["snapshot-delete"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: SNAPSHOT_DELETE.resume_resolve(item))
     ops.RESUMABLE["snapshot-delete"] = SNAPSHOT_DELETE.resumable
     # Restore into this app (#743) registers here, so server.py gets no line.
+    ops.RESUMABLE[VOLUME_RENAME.KIND] = lambda item: ""
+    ops.RESUMING[VOLUME_RENAME.KIND] = lambda item: item["ref"].update(phase_started=time.time())
+    ops.RESOLVERS[VOLUME_RENAME.KIND] = homestead_routes.drops_when_ended(
+        lambda item: VOLUME_RENAME.resolve(item, kget, KUBE.ksend, ops, is_self), "volumes", "vol", "shares")
     RESTORE_SWAP.register(ops)

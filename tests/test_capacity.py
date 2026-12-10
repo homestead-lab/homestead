@@ -44,10 +44,12 @@ def run(failed, nodes, pods, impact):
 
 class ForecastTests(unittest.TestCase):
     def setUp(self):
-        # These fixtures use Homestead's built-in priorities. Another test
-        # in the same CI shard may have cached a custom cluster ladder.
-        self.enterContext(mock.patch.object(capacity.PRIORITY, "ladder",
-                                           return_value=capacity.PRIORITY._fallback(forbidden=False)))
+        # These pods name the cluster's two priority classes. Supply that cluster
+        # explicitly, including when a preceding test cached a different one.
+        classes = [{"metadata": {"name": "homestead-critical"}, "value": 1000},
+                   {"metadata": {"name": "homestead-low"}, "value": -1000, "preemptionPolicy": "Never"}]
+        ladder = capacity.PRIORITY.ladder(classes)
+        self.enterContext(mock.patch.object(capacity.PRIORITY, "ladder", return_value=ladder))
 
     def test_an_app_goes_to_the_host_with_most_room_and_the_sentence_says_how_full(self):
         nodes = [node("a"), node("b"), node("c")]

@@ -24,6 +24,18 @@ engine inventories. It survives refresh/restart, reports errors and offers
 **Resume job** after a timeout; removal cannot be cancelled or undone. Reported
 purge percentages are Longhorn's, not estimates of bytes reclaimed.
 
+**Volumes** shows the percentage for the current merge. Select it to see which
+snapshots have removal requests. For a serial cleanup, its runner can publish
+the ordered plan in the Longhorn volume annotation
+`homestead.io/snapshot-cleanup-queue`. Its JSON value looks like
+`{"remove":["first","second"],"keep":"latest","paused":false}`.
+Use existing snapshot names, in the order the runner will process them. The
+runner sets `paused` when it stops and removes the annotation after the run.
+This annotation is read-only to Homestead. The runner owns the deletions.
+Homestead counts a snapshot as complete once it has disappeared from both the
+snapshot inventory and the volume's engines. Without a published plan, future
+requests held by external scripts become visible as each request reaches Longhorn.
+
 Longhorn can retain a removed snapshot while it is the direct parent of Volume
 Head. The job explains this wait: taking a fresh snapshot creates a boundary
 that can allow merging to finish. Homestead never creates one automatically,

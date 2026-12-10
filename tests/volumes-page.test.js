@@ -56,6 +56,22 @@ test("the summary leads with the free space, then links each volume that needs a
   assert.match(c.volumeSummary([volume("web")], { avail_gb: 10, cap_gb: 20 }), /<b>10 GiB of 20 GiB is free\.<\/b><\/span><\/span>/);
 });
 
+test("repeat failures and a saved per-volume pause offer the matching recovery controls", () => {
+  const c = page(), row = volume("nas", {engine:"v1", access_modes:["ReadWriteMany"], rebuild_failure:{count:3}});
+  const labels = v => c.volumeActionItems(v).filter(Boolean).map(i => i.label);
+  assert.ok(labels(row).includes("Recover volume…"));
+  assert.ok(labels(row).includes("Pause rebuild retries…"));
+  const paused = {...row, replicas:1, rebuild_pause:{kept:1,desired:2}, rebuild_failure:null};
+  const pending = {...row, rebuild_pause:{kept:1,desired:2,pending:true}};
+  assert.match(c.volumeHealthCell(pending), /Pause pending/);
+  assert.ok(labels(pending).some(label => label.startsWith("Cancel pending pause")));
+  assert.match(c.volumeHealthCell(paused), /Retries paused/);
+  assert.match(c.volumeHealthCell(paused), /target is 2 copies/);
+  assert.ok(labels(paused).includes("Resume rebuild retries…"));
+  assert.ok(!labels(paused).includes("Pause rebuild retries…"));
+  assert.ok(!labels({...row, access_modes:["ReadWriteOnce"]}).includes("Recover volume…"));
+});
+
 test("a row has a labelled action only when something needs doing, and its ⋯ menu is grouped", () => {
   const c = page();
   const first = x => (c.volumeActions(x).match(/<div class="actionbar"><button[^>]*>(?:<svg[^>]*><\/svg>)?([^<]+)<\/button>/) || [])[1];
@@ -76,6 +92,30 @@ test("copies are dots: whole, not running, missing, or unknown when Longhorn cou
   assert.match(c.volumeCopyDots(volume("cloud", { state: "detached", copies: [], copies_short: { whole: 1, wanted: 2 } })), /copydot ok"><\/i><i class="copydot missing"/);
 });
 
+test("a retry shows previous failures next to its current progress", () => {
+  const c = page(), row = volume("archive", { rebuild: { pct: 7, replicas: 1 }, copies: [{ node: "host-a", disk: "data", whole: true }],
+    rebuild_failure: { count: 3, reason: "input/output error", advice: "Preserve the snapshot chain." } });
+  assert.match(c.volumeCopiesCell(row), /3 failed rebuilds[\s\S]*Current attempt 7%/);
+  assert.match(c.volumeProblem(row).line, /Only one complete copy remains on host-a.*input\/output error/);
+  row.rebuild = null;
+  assert.match(c.volumeCopiesCell(row), /3 failed rebuilds/);
+});
+
+test("the volume summary, copies row and overview carry the diagnosis ahead of retry progress", () => {
+  const c = page(), headline = "archive rebuild failed 33 times. Its only complete copy is on host-a/data, which reports 1 pending sector.";
+  const row = volume("archive", { rebuild_failure: { headline, count: 33, reason: "read error", advice: "Preserve the snapshot chain." },
+    rebuild: { pct: 51, replicas: 1 } });
+  c.STATE.data.vols = [row];
+  for (const rendered of [c.volumeSummary([row], null), c.volumeCopiesCell(row), c.volumeOverview(row.name)]) {
+    assert.ok(rendered.includes(headline));
+    if (rendered.includes("Current attempt")) assert.ok(rendered.indexOf(headline) < rendered.indexOf("Current attempt"));
+  }
+  assert.match(c.volumeCopiesCell(row), /Current attempt 51%/);
+  row.rebuild = null;
+  assert.ok(c.volumeCopiesCell(row).includes(headline));
+  assert.doesNotMatch(c.volumeCopiesCell(row), /Current attempt/);
+});
+
 test("the Copies cell says under the dots what is missing or how far a rebuild is", () => {
   const c = page();
   assert.doesNotMatch(c.volumeCopiesCell(volume("web")), /ui-reason/);
@@ -89,12 +129,15 @@ test("the Copies cell says under the dots what is missing or how far a rebuild i
 test("an external snapshot merge appears beside a rebuild and opens the snapshot monitor", () => {
   const c = page();
   const db = volume("db", { rebuild: { pct: 63, replicas: 1 }, snapshot_cleanup: { active: true, percent: 42 } });
-  assert.match(c.volumeCopiesCell(db), /Rebuilding 63%[\s\S]*Merging snapshots 42%/);
+  assert.match(c.volumeCopiesCell(db), /Rebuilding 63%[\s\S]*Current merge 42%/);
+  db.snapshot_queue = {items: [{state: "Complete"}, {state: "Removing"}, {state: "Queued"}]};
+  assert.match(c.volumeCopiesCell(db), /Snapshot 2 of 3 · Current merge 42%/);
+  db.snapshot_queue = null;
   assert.match(c.volumeCopiesCell(db), /onclick="lhSnaps\(&quot;pvc-db&quot;,&quot;db&quot;\)"/);
   db.snapshot_cleanup.percent = null;
-  assert.match(c.volumeCopiesCell(db), /Merging snapshots…/);
+  assert.match(c.volumeCopiesCell(db), /Current merge…/);
   db.snapshot_cleanup = null;
-  assert.doesNotMatch(c.volumeCopiesCell(db), /Merging snapshots/);
+  assert.doesNotMatch(c.volumeCopiesCell(db), /Current merge/);
   db.pending_snapshots = { create: 1, cleanup: 1 };
   assert.match(c.volumeCopiesCell(db), /Creating snapshot… · Snapshot cleanup pending/);
 });

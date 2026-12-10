@@ -106,7 +106,7 @@ class RebuildTests(unittest.TestCase):
     def test_a_rebuild_past_the_grace_is_degraded(self):
         result = classify([node()], [], [self.volume(CLUSTER.REPAIR_GRACE + 1)], now=self.NOW)
         self.assertEqual("degraded", result["health_state"])
-        self.assertIn("after 30m", result["health_issues"][0]["reason"])
+        self.assertIn("Degraded for 30m. Current rebuild 40%", result["health_issues"][0]["reason"])
         self.assertEqual("repairing", classify([node()], [], [self.volume(CLUSTER.REPAIR_GRACE)],
                                                now=self.NOW)["health_state"])
 
@@ -114,6 +114,23 @@ class RebuildTests(unittest.TestCase):
         volume = self.volume(60, rebuild={"pct": 10, "replicas": 1, "error": "replica disk full"})
         result = classify([node()], [], [volume], now=self.NOW)
         self.assertEqual("degraded", result["health_state"])
+
+    def test_repeated_failure_on_the_last_copy_overrides_progress_and_names_its_disk_warning(self):
+        host = node("host-a")
+        host["disk_issues"] = [{"disk": "sdb", "reason": "1 pending sector"}]
+        volume = self.volume(20, rebuild_failure={"count": 2, "advice": "Check logs.", "reason": "sync failed"},
+                             copies=[{"whole": True, "node": "host-a", "disk": "sdb"}, {"whole": False}])
+        result = classify([host], [], [volume], now=self.NOW)
+        issue = next(i for i in result["health_issues"] if i["kind"] == "Volume")
+        self.assertEqual("critical", issue["severity"])
+        title = "data rebuild failed 2 times. Its only complete copy is on host-a/sdb, which reports 1 pending sector."
+        self.assertEqual(title, issue["headline"])
+        alert = next(f for f in ALERTS.health_facts(result) if f.get("key") == "health:Volume:data")
+        self.assertEqual(title, alert["title"])
+        self.assertIn("Current attempt 40%", alert["body"])
+        self.assertEqual("critical", alert["severity"])
+        self.assertIn("sync failed", issue["reason"])
+        self.assertFalse(result["activities"])
 
     def test_degraded_with_no_rebuild_or_no_clock_stays_degraded(self):
         for volume in (self.volume(60, rebuild=None), self.volume(60, degraded_since=None)):

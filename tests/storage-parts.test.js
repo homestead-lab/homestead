@@ -8,7 +8,7 @@ const STORAGE = require("./helpers/storage-source");
 
 const WEB = path.join(__dirname, "..", "web");
 // The order the sections had in views-storage.js.
-const PARTS = ["flow", "volumes", "volume-details", "shares", "shares-details", "events", "allocation", "disks", "copies", "reclass"].map(p => `views-storage-${p}.js`);
+const PARTS = ["flow", "volumes", "volume-details", "shares", "shares-details", "events", "allocation", "disks", "copies", "reclass", "repair", "rename"].map(p => `views-storage-${p}.js`);
 const tags = [...fs.readFileSync(path.join(WEB, "index.html"), "utf8").matchAll(/<script src="\/js\/([^"?]+)\?v=/g)].map(m => m[1]);
 const text = name => fs.readFileSync(path.join(WEB, "js", name), "utf8");
 
@@ -45,7 +45,7 @@ test("every tag up to the last part loads as its own script, as the browser runs
   for (const file of tags.filter((_, i) => i <= last)) {
     assert.doesNotThrow(() => vm.runInContext(text(file), ctx, { filename: file }), file);
   }
-  for (const name of ["viewFlow", "viewStorage", "viewShares", "eventText", "lhSettingsPaint", "diskTags", "volumeCopyMove", "volumeReclass"]) {
+  for (const name of ["viewFlow", "viewStorage", "viewShares", "eventText", "lhSettingsPaint", "diskTags", "volumeCopyMove", "volumeReclass", "volumeOfflineRepair", "volumeRename"]) {
     assert.equal(typeof vm.runInContext(`window.${name} || (typeof ${name} === "function" ? ${name} : undefined)`, ctx), "function", name);
   }
 });

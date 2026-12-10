@@ -22,6 +22,7 @@ class Handler(http.LimitedHandler):
     protocol_version = "HTTP/1.1"
     release = None      # a threading.Event; /slow waits on it
     console_release = None
+    console_refused = None      # targets whose console the quota refused (not the slot check)
 
     def log_message(self, *args):
         pass
@@ -34,6 +35,7 @@ class Handler(http.LimitedHandler):
         if self.path.startswith("/console/"):
             _, _, user, target = self.path.split("/", 3)
             if not self._take_console(user, ("fixture", target)):
+                self.console_refused.append(target)
                 return
             self.send_response(101, "Switching Protocols")
             self.send_header("Upgrade", "websocket")
@@ -68,6 +70,7 @@ class SlotTests(unittest.TestCase):
     def serve(self, **limits):
         Handler.release = threading.Event()
         Handler.console_release = threading.Event()
+        Handler.console_refused = []
         self.addCleanup(Handler.release.set)
         self.addCleanup(Handler.console_release.set)
         listener = http.BoundedHTTPServer(("127.0.0.1", 0), Handler, **limits)
@@ -130,9 +133,15 @@ class SlotTests(unittest.TestCase):
         self.assertIn(b" 101 ", accepted.split(b"\r\n", 1)[0])
         self.assertTrue(self.until(lambda: listener.console_active == 1 and listener.active == 0))
         self.assertEqual((200, None, b"ok"), self.get(self.client(listener)))
+        # That GET gives its slot back just after its answer; wait, or the console below can meet
+        # the slot's own 503 instead of the console quota's.
+        self.assertTrue(self.until(lambda: listener.active == 0), "the GET gives its request slot back")
 
         _, refused = self.console(listener, user="bea", target="pod-b")
         self.assertIn(b" 503 ", refused.split(b"\r\n", 1)[0])
+        # Both refusals look the same on the wire (Retry-After: 1, empty body); only the console
+        # quota's reaches the handler, which records it.
+        self.assertTrue(self.until(lambda: Handler.console_refused == ["pod-b"]), "the console quota refused it")
         # The refusal is sent while it still holds the only request slot, given back just after.
         self.assertTrue(self.until(lambda: listener.active == 0), "the refused console gives its request slot back")
         self.assertEqual((200, None, b"ok"), self.get(self.client(listener)))

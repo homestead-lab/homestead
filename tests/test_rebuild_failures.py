@@ -1,0 +1,61 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+import homestead_rebuild_failures as FAILURES
+import homestead_shared as SHARED
+
+STAMP = "2026-12-01T10:04:00Z"
+NOW = 1796119500
+ENGINE = {"metadata": {"uid": "engine-uid"}, "spec": {"volumeName": "example"}}
+
+
+def event(uid, count=1, stamp=STAMP):
+    return {"metadata": {"uid": uid}, "involvedObject": {"kind": "Engine", "namespace": "longhorn-system",
+            "apiVersion": "longhorn.io/v1beta2", "uid": "engine-uid"}, "type": "Warning",
+            "reason": "FailedRebuilding", "count": count, "firstTimestamp": stamp, "lastTimestamp": stamp,
+            "message": "failed to sync files: read volume-snap-example.img: input/output error"}
+
+
+class RebuildFailures(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(SHARED, "DIR", self.enterContext(tempfile.TemporaryDirectory())))
+
+    def record(self, *events):
+        FAILURES.collect(lambda _: {"items": list(events)}, now=NOW)
+
+    def test_retry_survives_event_expiry_and_repeated_polls(self):
+        self.record(event("a"))
+        self.record(event("a", 2), event("b"))
+        self.record()
+        report = FAILURES.by_volume([ENGINE], {"example": NOW - 600})["example"]
+        self.assertEqual(3, report["count"])
+        self.assertIn("input/output error", report["reason"])
+        self.assertIn("snapshot", report["advice"].lower())
+        self.assertEqual({}, FAILURES.by_volume([ENGINE], {"example": NOW}))
+        self.assertEqual({}, FAILURES.by_volume([ENGINE], {}))
+        other = dict(ENGINE, metadata={"uid": "replacement"})
+        self.assertEqual({}, FAILURES.by_volume([other], {"example": NOW - 600}))
+
+    def test_disk_diagnosis_requires_one_known_whole_copy_and_its_own_warning(self):
+        copy = {"whole": True, "node": "host", "disk": "sdb"}
+        other = {("host", "sdc"): ["1 pending sector"], ("another", "sdb"): ["2 pending sectors"]}
+        title = "archive rebuild failed 1 time."
+        for copies in (None, [], [copy, {**copy, "node": "another"}]):
+            self.assertEqual(title, FAILURES.headline("archive", 1, copies, other))
+        self.assertEqual(title + " Its only complete copy is on host/sdb.", FAILURES.headline("archive", 1, [copy], other))
+
+    def test_only_verified_longhorn_engine_events_count(self):
+        unrelated = event("c", 20)
+        unrelated["involvedObject"]["kind"] = "Pod"
+        self.record(unrelated)
+        self.assertFalse(FAILURES.by_volume([ENGINE], {"example": NOW - 600}))
+
+    def test_aggregated_event_spanning_healthy_interval_counts_only_proven_failure(self):
+        row = event("a", 9)
+        row["firstTimestamp"] = "2026-11-28T10:04:00Z"
+        self.record(row)
+        self.assertEqual(1, FAILURES.by_volume([ENGINE], {"example": NOW - 600})["example"]["count"])

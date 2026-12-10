@@ -232,6 +232,22 @@ test("download percentages represent known bytes; old ready pods cannot claim co
  const failed=ctx.rolloutProgress({...s,phase:"failed"});assert.match(failed,/Update needs attention/);assert.doesNotMatch(failed,/role="progressbar"/);
 });
 
+test("readiness describes what Kubernetes is waiting for throughout the rollout", () => {
+  const {ctx} = setup();
+  const base = {phase:"progressing", generation:4, observed_generation:4, desired:2, updated:2, replicas:2, ready:1};
+  const words = change => ctx.rolloutStages({...base, ...change}).list[2].detailHtml;
+  assert.match(words({observed_generation:3}), /start the rollout/);
+  assert.match(words({updated:0, ready:2}), /new copies to start/);
+  assert.match(words({replicas:3, ready:2}), /new version to become ready/);
+  assert.match(words({replicas:3, ready:3}), /old copies to stop/);
+  assert.equal(words({}), "1 of 2 updated copies ready.");
+  assert.match(words({ready:2}), /confirm the new version is available/);
+  assert.equal(words({phase:"ready", ready:2}), "The updated version is ready.");
+  assert.match(words({phase:"failed"}), /problem with the rollout/);
+  assert.match(words({desired:0}), /all copies to stop/);
+  assert.match(words({desired:0, phase:"ready"}), /scaled to zero/);
+});
+
 test("the review shows what is in the update beside it, and a rollback does not", async () => {
   const t = setup(), asked = [];
   t.ctx.updateNotesInto = (el, configs) => asked.push(configs.map(c => `${c.ns}/${c.name}`).join(" "));

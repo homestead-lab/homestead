@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import homestead_alerts as ALERTS
 import homestead_host_rows as HOST_ROWS
 import homestead_roles as ROLES
+import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_routes
 
 
@@ -330,6 +331,10 @@ ACTIVITY_ORDER = ("maintenance", "repairing", "updating", "starting")
 
 def _span(seconds):
     seconds = max(0, int(seconds))
+    if seconds >= 86400:
+        return f"{seconds // 86400}d {seconds % 86400 // 3600}h"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h {seconds % 3600 // 60}m"
     return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m"
 
 
@@ -370,6 +375,35 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
         if robustness == "faulted":
             issues.append({"severity": "critical", "kind": "Volume", "name": label,
                            "reason": "Longhorn reports the volume faulted"})
+        elif volume.get("rebuild_pause"):
+            pause = volume["rebuild_pause"]
+            reason = ("The saved rebuild pause needs inspection." if pause.get("invalid") else
+                      f"Rebuild retries are paused. Longhorn is set to {volume.get('replicas')} of the {pause['desired']} requested copies.")
+            if pause.get("pending"):
+                reason = "A rebuild pause is pending. Homestead will check the complete copies between retries."
+            issues.append({"severity": "degraded", "kind": "Volume", "name": label,
+                           "reason": reason + " Review this volume to resume retries or recover its files."})
+        elif robustness == "degraded" and volume.get("rebuild_failure"):
+            failure = volume["rebuild_failure"]
+            count = failure["count"]
+            title = failure.get("headline")
+            if not title:  # A snapshot from before volume rows carried their diagnosis.
+                warnings = {}
+                for node in nodes:
+                    for disk in node.get("disk_issues") or []:
+                        if disk.get("reason"):
+                            warnings.setdefault((node.get("name"), disk.get("disk")), []).append(disk["reason"])
+                title = REBUILD_FAILURES.headline(label, count, volume.get("copies"), warnings)
+            detail = f"{failure['advice']} Latest error: {failure['reason']}"
+            retry = volume.get("rebuild") or {}
+            pct = retry.get("pct") if not retry.get("error") else None
+            if pct is not None:
+                detail = f"Current attempt {int(pct)}%. {detail}"
+            issue = {"severity": "degraded", "kind": "Volume", "name": label, "rebuild_failed": True,
+                     "headline": title, "detail": detail, "reason": f"{title} {detail}", "retry_pct": pct}
+            if count >= 2 and sum(bool(copy.get("whole")) for copy in volume.get("copies") or []) == 1:
+                issue.update(severity="critical", urgent=True)
+            issues.append(issue)
         elif robustness == "degraded" and volume.get("name") in short_of_hosts:
             copies = int(volume.get("replicas") or 0)
             issues.append({"severity": "degraded", "kind": "Volume", "name": label, "one_host": True,
@@ -385,12 +419,12 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
                                    "reason": f"rebuilding a copy, {int(rebuild.get('pct') or 0)}% done"})
             elif repairing:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
-                               "reason": f"still rebuilding a copy after {_span(now - since)} "
-                                         f"({int(rebuild.get('pct') or 0)}% done)",
+                               "reason": f"Degraded for {_span(now - since)}. Current rebuild {int(rebuild.get('pct') or 0)}%.",
                                "for_s": int(now - since - REPAIR_GRACE)})
             else:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
-                               "reason": "Longhorn is rebuilding or missing a replica"})
+                               "reason": f"Rebuild failed. {rebuild['error']}" if rebuild.get("error") else
+                                         "Longhorn is rebuilding or missing a replica"})
     for workload in workloads:
         desired = int(workload.get("desired", 0) or 0)
         ready = int(workload.get("ready", 0) or 0)

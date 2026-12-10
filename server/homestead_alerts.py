@@ -44,6 +44,10 @@ PER_PERSON = ("summary", "quiet")
 # Log lines meant for one device (a test) or one person (PER_PERSON):
 # never in the shared list, the Timeline or the alert webhook.
 PRIVATE = ("test",) + PER_PERSON
+# A condition for admins only (a UPS shutdown practice): its fact and its log
+# lines carry "admins": True. log() and active() leave them out unless asked
+# (admins=True: the bell and a device's pending list, for an admin), so the
+# Timeline, the API, metrics and every other reader never see them.
 
 
 def bind(data_dir):
@@ -119,6 +123,8 @@ def _append(state, fact, phase, now):
              "signals": fact.get("signals") or {"condition": 1}, "event": bool(fact.get("event"))}
     if fact.get("more") and not resolved:
         entry["more"] = fact["more"]    # the full words a short body leaves out, for the Timeline
+    if fact.get("admins"):
+        entry["admins"] = True
     if phase == "worsened":
         entry["title"] = "Worsened: " + entry["title"]
     state["log"] = (state["log"] + [entry])[-LOG_SIZE:]
@@ -310,9 +316,10 @@ def note(fact, now=None):
 
 
 # The readers below take no lock: see _lock.
-def log(after=0, categories=None, limit=50, strict=False):
+def log(after=0, categories=None, limit=50, strict=False, admins=False):
     state = _load(strict)
-    rows = [e for e in state["log"] if e["id"] > after and (categories is None or e["category"] in categories)]
+    rows = [e for e in state["log"] if e["id"] > after and (categories is None or e["category"] in categories)
+            and (admins or not e.get("admins"))]
     return {"latest": state["seq"], "alerts": rows[-limit:] if limit else []}
 
 
@@ -322,12 +329,13 @@ def for_user(entries, user):
             or not _acknowledged(state, user, state["active"].get(e["key"], e))]
 
 
-def active(categories=None, user=None, now=None):
+def active(categories=None, user=None, now=None, admins=False):
     now = time.time() if now is None else now
     state = _load()
     rows = []
     for row in state["active"].values():
-        if row.get("event") or (categories is not None and row["category"] not in categories):
+        if row.get("event") or (categories is not None and row["category"] not in categories) \
+                or row.get("admins") and not admins:
             continue
         result = {k: v for k, v in row.items() if k not in ("missing", "notice", "worsening_since", "held_since")}
         result["stale"] = now - row.get("held_since", now) >= STALE
@@ -380,7 +388,7 @@ def _plain_reason(issue):
     trim's "Longhorn said: ...", a workload's problem line) or name the backup
     target. A workload's leading pod name and waiting reason stay as they are.
     Only the first _HEAD characters are read; nothing more is cut."""
-    reason = str(issue.get("reason") or "")
+    reason = str((issue.get("detail") if issue.get("rebuild_failed") else "") or issue.get("reason") or "")
     lead = _POD_LEAD.match(reason) if issue.get("kind") == "Workload" else None
     rest = plain_error(reason[lead.end():] if lead else reason, limit=_HEAD + len(" …"))
     return " ".join(part for part in (lead and lead.group(0), rest) if part)
@@ -426,6 +434,8 @@ def health_facts(overview):
                  "Workload": f"{name.split('/')[-1]} is not ready",
                  "Backup": f"Backup protection needs attention: {name}",
                  "Trim": f"Weekly trim failed: {name}"}.get(kind, f"{kind} {name}")
+        if kind == "Volume":
+            title = next((i["headline"] for i in issues if i.get("rebuild_failed") and i.get("headline")), title)
         resolved = {"Node": f"Host readiness warning cleared: {name}", "Volume": f"Volume warning cleared: {name}",
                     "Workload": f"Workload readiness warning cleared: {name.split('/')[-1]}",
                     "Disk": f"Drive warnings cleared: {name}", "Backup": f"Backup warning cleared: {name}",
@@ -956,10 +966,15 @@ def _health():
         return None
 
 
+def is_admin(request):
+    """Whether the signed-in person is an admin: they see alerts for admins only."""
+    return getattr(request, "role", None) == "admin"
+
+
 ROUTES = {
     ("GET", "/api/alerts"): ("viewer", lambda request: {
-        "active": [a for a in active(user=request.user) if a.get("announced", 0) > 0],
-        "log": [a for a in log(limit=30)["alerts"] if a["category"] not in PRIVATE],
+        "active": [a for a in active(user=request.user, admins=is_admin(request)) if a.get("announced", 0) > 0],
+        "log": [a for a in log(limit=30, admins=is_admin(request))["alerts"] if a["category"] not in PRIVATE],
         "devices": _unknown(DEVICES[0], request.user), "agents": _unknown(AGENTS[0]),
         "health": _health()}),
 }
