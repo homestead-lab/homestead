@@ -122,9 +122,9 @@ UPGRADE = {
 BLK = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 
-def updates_href(node):
-    """Settings > Updates, at the Host updates card, with this host marked."""
-    return f"/settings?tab=updates&find={node}#settingsHostUpdates"
+def updates_href(node, panel):
+    """Open the relevant review with the host's OS details behind it."""
+    return f"/nodes?node={node}&section=hostos&panel={panel}"
 
 
 def bind(_kget, _hostrun, _platform, data_dir="/data"):
@@ -640,7 +640,8 @@ def alert_facts(state=None):
             facts.append({"key": f"hostos:{node}:security", "category": "updates", "severity": "degraded",
                           "title": f"{node} has {host['security']} security update{'s' if host['security'] != 1 else ''}",
                           "resolved": f"No security updates reported on {node}",
-                          "body": "Review host updates in Settings › Updates.", "href": updates_href(node),
+                          "body": "Review pending packages and restart options for this host.",
+                          "href": updates_href(node, "package-updates"),
                           "signals": {"security_updates": host["security"]}})
         auto = host.get("auto") or {}
         if auto.get("on") and auto.get("reboots") and not auto.get("held"):
@@ -648,12 +649,13 @@ def alert_facts(state=None):
                           "title": f"{node} restarts itself for updates",
                           "resolved": f"{node} no longer restarts itself for updates",
                           "body": ("unattended-upgrades has Automatic-Reboot on, so it restarts without a drain. "
-                                   "Review host update and restart settings in Settings › Updates."),
-                          "href": updates_href(node)})
+                                   "Review how host updates and restarts are scheduled across the cluster."),
+                          "href": updates_href(node, "update-policy")})
         if host.get("reboot"):
             facts.append({"key": f"hostos:{node}:reboot", "category": "updates", "severity": "info",
                           "title": f"{node} needs a restart to finish an update", "resolved": f"Restart requirement cleared on {node}",
-                          "body": host.get("reboot_for") or "", "href": updates_href(node)})
+                          "body": host.get("reboot_for") or "Review the restart checks for this host.",
+                          "href": updates_href(node, "restart")})
         if host.get("failed_units"):
             facts.append({"key": f"hostos:{node}:failed", "category": "degraded", "severity": "degraded",
                           "title": f"{node}: {', '.join(host['failed_units'][:3])} failed",
