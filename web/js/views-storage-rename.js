@@ -39,7 +39,7 @@ window.volumeRenamePlan = async () => {
       (running.length ? UI.callout("warn", "Apps will go offline", esc(running.join(", ")) + ". Homestead restarts these apps after the rename. You can use each one again when it is ready.")
         : UI.lead("No running apps need to stop.")) +
       (shares.length ? UI.callout("warn", "File shares will go offline", esc(shares.join(", ")) + ". Finish any file transfers first. These shares will be available at their usual addresses when the file server is ready.") : "") +
-      UI.lead("If you use the old name in scripts or configuration files you manage yourself, update those too.") +
+      UI.lead("Update any scripts or configuration files outside Homestead that use the old volume name.") +
       UI.ack("volumeRenameAck", running.length ? "Pause these apps and rename the volume." : "Rename this volume and keep its files.", {onchange:"volumeRenameGate()"}) +
       UI.typedConfirm({id:"volumeRenameConfirm",expect:target,oninput:"volumeRenameGate()"}) +
       UI.actions(UI.cancel() + UI.button("Rename volume","volumeRenameApply()",{kind:"pri",id:"volumeRenameGo",disabled:true}));
