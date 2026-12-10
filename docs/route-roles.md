@@ -327,6 +327,8 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/longhorn/rebalance` | operator |  | homestead_rebalance |
 | GET | `/api/longhorn/rebalance/plan` | viewer |  | homestead_rebalance |
 | POST | `/api/longhorn/rebuild` | operator |  | homestead_lhrebuild |
+| POST | `/api/longhorn/repair-apply` | admin |  | homestead_lhrebuild |
+| POST | `/api/longhorn/repair-plan` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/retry-control` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/retry-plan` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/settings` | admin |  | homestead_lhcapacity |
