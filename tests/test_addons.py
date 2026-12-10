@@ -4,13 +4,18 @@ import io
 import json
 import sys
 import tarfile
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_addons as ADDONS
+import homestead_baseline as BASELINE
+import homestead_operations as OPS
+import homestead_validated as VALIDATED
 import homestead_k3scluster as K3S
 from rebind import keep_bound
 
@@ -35,6 +40,52 @@ metadata:
   annotations:
     note: "{{ not a template }}"
 """
+
+
+class AddonVersionPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(VALIDATED, "POLICY_LOCK", threading.RLock()))
+        self.mode = self.enterContext(mock.patch.object(VALIDATED, "settings", return_value={"platform": "validated"}))
+        self.jobs = self.enterContext(mock.patch.object(OPS, "stored", return_value=[]))
+        self.started = self.enterContext(mock.patch.object(OPS, "start", return_value={"id": "op"}))
+
+    def test_existing_cluster_requires_saved_custom_for_each_install_and_bulk_macvtap(self):
+        for key, name in (("longhorn", "install_longhorn"), ("kubevirt", "install_kubevirt"),
+                          ("multus", "install_multus"), ("kube-vip", "install_kube_vip")):
+            with self.subTest(key=key), mock.patch.object(ADDONS, name) as install:
+                route = ADDONS.ROUTES["POST", "/api/addons/" + key][1]
+                with self.assertRaisesRegex(ValueError, "Custom versions"):
+                    route(SimpleNamespace(body={"platform": "custom", "version_policy": "custom", "repair": True}))
+                install.assert_not_called()
+        with mock.patch.object(BASELINE, "install") as bulk, self.assertRaisesRegex(ValueError, "existing cluster"):
+            BASELINE._install_route(SimpleNamespace(body={"parts": ["macvtap"], "reason": "installer"}))
+        bulk.assert_not_called()
+        self.started.assert_not_called()
+
+    def test_custom_install_and_same_version_repair_are_tracked_and_refuse_concurrent_changes(self):
+        with mock.patch.object(ADDONS, "repair_multus", return_value={"name": "multus", "job": "install-multus"}) as repair:
+            route = ADDONS.ROUTES["POST", "/api/addons/multus/repair"][1]
+            route(SimpleNamespace(body={}))
+            self.assertEqual("multus", self.started.call_args.args[4]["platform_addon"])
+            self.jobs.return_value = [{"kind": "platform-upgrade", "status": "running"}]
+            with self.assertRaisesRegex(ValueError, "Wait for"):
+                route(SimpleNamespace(body={}))
+            self.assertEqual(1, repair.call_count)
+        self.mode.return_value = {"platform": "custom"}
+        with mock.patch.object(ADDONS, "install_longhorn", return_value={"name": "longhorn", "job": "install-longhorn"}) as install:
+            route = ADDONS.ROUTES["POST", "/api/addons/longhorn"][1]
+            with self.assertRaisesRegex(ValueError, "Wait for"):
+                route(SimpleNamespace(body={}))
+            install.assert_not_called()
+            self.jobs.return_value = []
+            route(SimpleNamespace(body={}))
+            self.assertEqual("longhorn", self.started.call_args.args[4]["platform_addon"])
+        with mock.patch.object(BASELINE, "install", return_value=[{"id": "macvtap", "ok": True, "job": "setup"}]), \
+                mock.patch.object(BASELINE, "macvtap", SimpleNamespace(CHART="homestead-macvtap")), \
+                mock.patch.object(BASELINE, "addons", ADDONS):
+            response = BASELINE._install_route(SimpleNamespace(body={"parts": ["macvtap"]}))
+            self.assertTrue(response["ok"])
+            self.assertEqual("macvtap", self.started.call_args.args[4]["platform_addon"])
 
 
 class Kept(unittest.TestCase):
@@ -225,12 +276,15 @@ class PreemptionTests(Kept):
 
 class ClusterCreatorTests(Kept):
     CFG = {"name": "lab", "servers": 1, "agents": 1, "network": "lan", "addresses": ["192.0.2.50", "192.0.2.51"],
+           "version_policy": "custom", "k3s_version": "v1.34.1+k3s1",
            "password": "long enough pass", "setup": "homestead"}
 
     def test_kubevirt_is_asked_of_the_first_server_only(self):
         built = K3S.plan(dict(self.CFG, kubevirt=True))
-        first = K3S.user_data(built["nodes"][0], built["first"], "tok", "pw", built["setup"], "", built["kubevirt"])
-        agent = K3S.user_data(built["nodes"][1], built["first"], "tok", "pw", built["setup"], "", built["kubevirt"])
+        first = K3S.user_data(built["nodes"][0], built["first"], "tok", "pw", built["setup"], built["k3s_version"],
+                              built["kubevirt"], version_policy="custom")
+        agent = K3S.user_data(built["nodes"][1], built["first"], "tok", "pw", built["setup"], built["k3s_version"],
+                              built["kubevirt"], version_policy="custom")
         self.assertIn("server --kubevirt", first)
         self.assertNotIn("--kubevirt", agent)
 

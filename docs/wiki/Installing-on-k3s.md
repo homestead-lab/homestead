@@ -89,11 +89,10 @@ The installation summary then shows the settings and the version of each compone
 
 ![The installation summary](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-tui-ready.png)
 
-Each defaults to its current recommended release - k3s's stable channel,
-Longhorn's and CDI's newest release, KubeVirt's stable release, Homestead's
-newest. To install another version, select the component: the list comes
-live from k3s's release channels and from GitHub, and **Enter a version
-manually** takes any other.
+The default uses the signed tested combination for the selected components and
+this host. The summary includes each exact version and the fresh-install test
+that verified them together. Choose **Custom** to select components individually
+from the release channels or enter their versions manually.
 
 ![Choosing the k3s version](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-tui-versions.png)
 
@@ -124,10 +123,10 @@ the login prompt - press Enter for the usual login. See
 ![The host console](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-tui-host-status.png)
 
 The installer runs [`bootstrap-k3s.sh`](https://github.com/homestead-lab/homestead/blob/main/scripts/bootstrap-k3s.sh)
-to do this. You can run it yourself instead, with no questions:
+for the installation. Direct use requires explicit Custom policy. Use `install.sh` for a signed tested combination.
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - server
+curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo HS_VERSION_POLICY=custom sh -s - server
 ```
 
 Options go after `server`:
@@ -160,8 +159,8 @@ Select **Install Homestead**, then **Join an existing cluster as a worker
 node** (runs apps) or **as a server node** (control plane and etcd as well).
 It asks for the first machine's address and the cluster's token, checks it
 can reach the cluster before changing anything, and joins. Install the same
-k3s version as the existing servers: the summary uses the cluster's version
-where the cluster reports it, and otherwise lets you select it.
+k3s version as the existing servers. If the installer cannot confirm it,
+copy the exact tag reported by `k3s --version` on the existing server.
 
 The storage folder must match the existing cluster. In Homestead, open
 **Cluster → Add a host → Storage setting for the installer** and copy the value
@@ -177,16 +176,18 @@ token. The token is on the first machine:
 sudo cat /var/lib/rancher/k3s/server/node-token
 ```
 
+For direct bootstrap commands, set `EXISTING_RELEASE` on the joining host to the exact tag shown by `k3s --version` on the existing server.
+
 As a **worker** (runs apps, not the control plane):
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - agent https://192.0.2.10:6443 <token> --longhorn-data-path /mnt/longhorn-os
+curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - agent https://192.0.2.10:6443 <token> --k3s-version "$EXISTING_RELEASE" --longhorn-data-path /mnt/longhorn-os
 ```
 
 As another **server** (control plane and etcd as well):
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - join https://192.0.2.10:6443 <token> --longhorn-data-path /mnt/longhorn-os
+curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - join https://192.0.2.10:6443 <token> --k3s-version "$EXISTING_RELEASE" --longhorn-data-path /mnt/longhorn-os
 ```
 
 Use `192.0.2.10` as the first machine's address, and your token. **Cluster →
@@ -567,6 +568,22 @@ DataVolume, and VM; deleting the disk is not part of this recovery. A failed
 Homestead cluster-build job will not turn successful retroactively: after the
 disks finish, inspect the retained VMs and bootstrap status before deciding
 whether another action is needed.
+
+## Choosing platform versions
+
+For a new cluster, the installer looks up the most recently promoted signed
+combination that matches this host and the components you selected. The summary
+lists the exact versions it will install, including Homestead. A newer installer
+can install an older tested Homestead release from its channel. Stable and Dev
+have separate recommendations. Set `HS_VERSION` or pass `--ref vX.Y.Z` to require
+a specific release. A different kernel, architecture or set of add-ons can
+have a different recommendation.
+
+If there is no match, you can stop or choose **Custom** to select individual
+versions. For an unattended custom install, set `HS_VERSION_POLICY=custom`.
+For an offline tested install, supply the signed catalogue file with
+`HS_VALIDATED_CATALOG=/path/to/validated-versions.json`. Adding a node to an
+existing cluster uses the cluster's distribution version.
 
 ## If the installer stops before showing a menu
 

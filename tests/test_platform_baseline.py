@@ -76,6 +76,7 @@ class Cluster:
     (tests/fakes/kube.py)."""
 
     def __init__(self, test, platform, *objects, groups=(), absent_groups=()):
+        test.enterContext(patch.object(C.VALIDATED, "settings", return_value={"platform": "custom", "host": "validated"}))
         self.platform, self.helm_calls = platform, []
         self.kube = test.enterContext(Kube(*objects, groups=groups, absent_groups=absent_groups))
         # The components read the cluster through the shared client here, whatever another test bound.

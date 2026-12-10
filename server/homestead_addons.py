@@ -30,6 +30,7 @@ import homestead_routes
 import homestead_multus as MULTUS
 import homestead_pod_resources as RESOURCES
 import homestead_roles as ROLES
+import homestead_validated as VALIDATED
 
 kget = ksend = None
 platform = None          # what the cluster has, from homestead_platform
@@ -648,16 +649,17 @@ def _install(what, repair=False):
     """Install an add-on (or repair Multus) and follow it in the job tray."""
     def route(request):
         import homestead_operations as OPS
-        result = {"longhorn": install_longhorn, "kubevirt": install_kubevirt,
-                  "multus": repair_multus if repair else install_multus,
-                  "kube-vip": install_kube_vip}[what](request.body)
-        homestead_routes.forget("helm", "platform")
-        title = {"longhorn": "Longhorn", "kubevirt": "KubeVirt", "kube-vip": "kube-vip"}.get(what, "Multus")
-        result["operation"] = OPS.start("multus" if what == "multus" else "helm", f"{'Repair' if repair else 'Install'} {title}",
-                                        {"kind": "HelmChart", "name": result["name"], "namespace": CONTROLLER_NS},
-                                        "/settings", {"namespace": CONTROLLER_NS, "name": result["job"],
-                                                      "action": "install"},
-                                        "Waiting for the Helm controller")
+        with VALIDATED.addon_change(OPS, repair=repair):
+            result = {"longhorn": install_longhorn, "kubevirt": install_kubevirt,
+                      "multus": repair_multus if repair else install_multus,
+                      "kube-vip": install_kube_vip}[what](request.body)
+            homestead_routes.forget("helm", "platform")
+            title = {"longhorn": "Longhorn", "kubevirt": "KubeVirt", "kube-vip": "kube-vip"}.get(what, "Multus")
+            result["operation"] = OPS.start("multus" if what == "multus" else "helm", f"{'Repair' if repair else 'Install'} {title}",
+                                            {"kind": "HelmChart", "name": result["name"], "namespace": CONTROLLER_NS},
+                                            "/settings", {"namespace": CONTROLLER_NS, "name": result["job"],
+                                                          "action": "install", "platform_addon": what},
+                                            "Waiting for the Helm controller")
         return result
     return route
 
@@ -675,7 +677,7 @@ ROUTES = {
     ("POST", "/api/addons/multus/repair"): ("admin", _install("multus", repair=True)),
     ("POST", "/api/addons/kube-vip"): ("admin", _install("kube-vip")),
     ("POST", "/api/addons/kubevirt/emulation"): ("admin", _emulation),
-    ("GET", "/api/addons"): ("viewer", lambda request: status()),
+    ("GET", "/api/addons"): ("viewer", lambda request: {**status(), "install_blocked": VALIDATED.addon_install_blocked()}),
     # Removing virtual machines (#1336): its review and its job.
     **REMOVAL.REMOVAL_ROUTES,
 }

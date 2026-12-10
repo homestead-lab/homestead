@@ -217,8 +217,9 @@ function componentReason(c) {
   const parts = [];
   if (c.steps_left && c.next && !held.some(h => h.version === c.newest)) parts.push(`then on to ${esc(c.newest)}, one minor version at a time`);
   if (bad) parts.push(`<span title="${esc(bad.reason || "")}">${esc(bad.version)} held back: ${esc(bad.reason && bad.reason.length <= 60 ? bad.reason : "known to break something")}</span>`);
-  if (untested.length) parts.push(`${esc(untested[0].version)}${untested.length > 1 ? ` and ${untested.length - 1} more` : ""} not tested yet`);
-  if (!held.length && c.versions_note) parts.push(esc(c.versions_note));
+  if (c.versions_note) parts.push(esc(c.versions_note));
+  else if (untested.length) parts.push(`${esc(untested[0].version)}${untested.length > 1 ? ` and ${untested.length - 1} more` : ""} held until this upgrade path passes`);
+  if (c.tested_upgrade?.run) parts.push(platformRunLink(c.tested_upgrade.run, "Passed upgrade test"));
   if (!parts.length && c.behind && !c.next) {
     const how = c.note || COMPONENT_HOW[c.how] || "upgraded elsewhere";
     parts.push(`${esc(c.newest)} is out, ${esc(how.charAt(0).toLowerCase() + how.slice(1))}`);
@@ -226,12 +227,10 @@ function componentReason(c) {
   return parts.join(" · ");
 }
 
-/* Settings > Updates: one choice, validated versions only or the newest, for
-   the platform parts and the host kernels together; split on request
-   (homestead_validated keeps the two apart). */
-function platformRunLink(evidence) {
+/* Only Homestead's own test runs may appear as evidence links. */
+function platformRunLink(evidence, label = "Test run") {
   return /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+\/?$/.test(evidence)
-    ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(evidence)}">Test run</a>` : "";
+    ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(evidence)}">${esc(label)}</a>` : "";
 }
 
 function installedPlatformResult(entry) {
@@ -312,37 +311,33 @@ async function validatedVersionsPaint() {
   try { r = await api("/api/updates/validated"); }
   catch (e) { host.innerHTML = `${UI.moduleHeader("Which versions to install", "", "")}${UI.callout("bad", "Homestead could not read its list of tested versions.", esc(e.message))}`; return; }
   STATE.data.validated = r;
-  const s = r.settings, split = STATE.validatedSplit || s.platform !== s.host;
-  const choose = kind => `<div class="answer-modes boxed">${[
-      ["validated", "Validated only", "Waits until Homestead has tested a version, and never offers one known to break something."],
-      ["any", "Newest", "Offers each version as soon as it is published, one minor version at a time."],
-    ].map(([value, label, help]) => `<label class="answer-mode"><input type="radio" name="vv_${kind}" value="${value}" ${s[kind] === value ? "checked" : ""} data-need="admin" onchange="validatedVersionsSave()">
+  const s = r.settings;
+  const choose = (kind, choices) => `<div class="answer-modes boxed">${choices.map(([value, label, help]) => `<label class="answer-mode"><input type="radio" name="vv_${kind}" value="${value}" ${s[kind] === value ? "checked" : ""} data-need="admin" onchange="validatedVersionsSave()">
       <span><b>${label}${value === "validated" ? ` ${UI.chip("recommended", "ok", { size: "slim" })}` : ""}</b><span class="dim small">${help}</span></span></label>`).join("")}</div>`;
   const from = r.source === "downloaded" ? "downloaded" : "built into this release";
   host.innerHTML = `${UI.moduleHeader("Which versions to install",
-      split ? "" : "For cluster software, networking add-ons and host kernels.",
+      "",
       r.stale ? UI.chip("list out of date", "warn") : "")}
-    ${split ? `<div class="cluster-kicker">PLATFORM COMPONENTS</div>${choose("platform")}
-      <div class="cluster-kicker" style="margin-top:12px">HOST KERNELS</div>${choose("host")}` : choose("platform")}
+    <div class="cluster-kicker">PLATFORM UPDATES</div>${choose("platform", [
+      ["validated", "Tested combinations", "Offer an update when a signed test verifies that upgrade from the software, host environment and topology running here."],
+      ["custom", "Custom versions", "Offer releases without a matching combination test. Known-bad releases are held back."]
+    ])}
+    <div class="cluster-kicker" style="margin-top:12px">HOST KERNELS</div>${choose("host", [
+      ["validated", "Validated kernels", "Use per-kernel test results where Homestead has coverage for this host."],
+      ["any", "Newest kernels", "Use the versions offered by the host’s package manager."]
+    ])}
     ${platformTestResults(r.platform_results)}
     <div class="dim xs" style="margin-top:10px">Tested list from ${esc(r.generated.slice(0, 10))}, ${esc(from)}. Host kernels are tested on Ubuntu 26.04; on other systems, kernel updates work as before.
       ${r.error ? `The last download failed: ${esc(r.error)}` : ""}
-      <button class="linkish" data-need="admin" onclick="validatedVersionsSplit(${split ? "false" : "true"})">${split ? "Use one choice for both" : "Choose separately for host kernels"}</button></div>`;
+      </div>`;
   if (window.applyRole) applyRole();
 }
 window.validatedVersionsPaint = validatedVersionsPaint;
 
-window.validatedVersionsSplit = on => {
-  STATE.validatedSplit = on;
-  const s = STATE.data.validated?.settings;
-  if (!on && s && s.platform !== s.host) return validatedVersionsSave();
-  validatedVersionsPaint();
-};
-
 window.validatedVersionsSave = async () => {
   const picked = kind => document.querySelector(`input[name="vv_${kind}"]:checked`)?.value;
   const platform = picked("platform");
-  const host = STATE.validatedSplit ? picked("host") || platform : platform;
+  const host = picked("host");
   try {
     await api("/api/updates/validated/settings", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ platform, host }) });
@@ -357,16 +352,21 @@ function componentsCard(r, settings = false) {
   // Counted: what can be upgraded here. Parts that are behind but move with
   // Harvester, or were installed outside Homestead, say who upgrades them.
   const behind = rows.filter(c => c.next).length;
-  const elsewhere = rows.filter(c => c.behind && !c.next);
+  const waiting = rows.filter(c => c.behind && !c.next && (c.versions_note || c.held?.length));
+  const elsewhere = rows.filter(c => c.behind && !c.next && !waiting.includes(c));
   const by = elsewhere.every(c => c.how === "harvester") ? "upgraded with Harvester"
     : elsewhere.every(c => c.how === "manual") ? "upgraded outside Homestead" : "upgraded elsewhere";
   const pill = behind ? clusterPill("attention", `${behind} update${behind === 1 ? "" : "s"}`)
+    : waiting.length ? clusterPill("unknown", `${waiting.length} update${waiting.length === 1 ? "" : "s"} held`)
     : elsewhere.length ? clusterPill("unknown", `${elsewhere.length} newer, ${by}`) : clusterPill("healthy", "up to date");
   const body = `
     ${UI.moduleHeader(`Platform versions`, `The software the apps run on, and whether newer versions are available. ${r.harvester
         ? "Harvester upgrades its own Longhorn and KubeVirt."
         : "Upgrades go one minor version at a time, as each project supports."}`, `${pill}
         <button class="btn sm" onclick="clusterComponentsPaint(true)">${icon("refresh")}Check now</button>`)}
+    ${!r.harvester && r.installed_combination ? `<p class="small">${r.installed_combination.run
+      ? `This cluster matches the combination that passed on ${esc(r.installed_combination.tested)}. ${platformRunLink(r.installed_combination.run, "View install test")}`
+      : esc(r.installed_combination.reason)}</p>` : ""}
     <div class="release-list">${rows.map(componentRow).join("") || '<div class="dim small">Nothing to report.</div>'}</div>
     ${componentPairsLine(r.pairs)}
   `;

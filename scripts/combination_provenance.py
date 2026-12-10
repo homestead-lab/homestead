@@ -1,0 +1,157 @@
+"""Check new catalogue evidence against trusted release rehearsals before issuing a signature."""
+import argparse
+import hashlib
+import io
+import json
+import pathlib
+import re
+import subprocess
+import zipfile
+
+import tested_combinations as trials
+import homestead_validated as validated
+
+REPO = "homestead-lab/homestead"
+WORKFLOW = ".github/workflows/tested-combinations.yml"
+MAX_BYTES = 1 << 20
+SHA = re.compile("[a-f0-9]{40}")
+
+
+def api(path):
+    # gh follows GitHub's signed artifact-download redirect without forwarding the token.
+    return subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}"])
+
+
+def archive_json(raw, name):
+    with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+        files = bundle.infolist()
+        if len(files) != 1 or files[0].filename != name or files[0].file_size > MAX_BYTES:
+            raise ValueError(f"Expected a single bounded {name} in the Actions artifact.")
+        return json.loads(bundle.read(files[0]))
+
+
+class Rehearsals:
+    def __init__(self, fetch=api):
+        self.fetch = fetch
+        self.workflow_id = None
+        self.verified = {}
+
+    def get(self, path):
+        return json.loads(self.fetch(path))
+
+    def load(self, url):
+        if url in self.verified:
+            return self.verified[url]
+        if not trials.combinations.RUN.fullmatch(url):
+            raise ValueError("The evidence must be a Homestead Actions run.")
+        run_id = int(url.rsplit("/", 1)[1])
+        if self.workflow_id is None:
+            workflow = self.get("actions/workflows/tested-combinations.yml")
+            if workflow["path"] != WORKFLOW:
+                raise ValueError("Cannot identify the tested-combinations workflow.")
+            self.workflow_id = workflow["id"]
+        run = self.get(f"actions/runs/{run_id}")
+        event = (run["event"], run["head_branch"])
+        if (run["id"] != run_id or run["workflow_id"] != self.workflow_id or run["path"] != WORKFLOW
+                or any(run[k]["full_name"] != REPO for k in ("repository", "head_repository"))
+                or event not in {("schedule", "main"), ("workflow_dispatch", "dev")}
+                or run["status"] != "completed" or run["conclusion"] != "success" or not SHA.fullmatch(run["head_sha"])):
+            raise ValueError(f"{url} is not a successful release rehearsal on a trusted branch.")
+        attempt = run["run_attempt"]
+        listing = self.get(f"actions/runs/{run_id}/artifacts?per_page=100")
+        artifacts = listing["artifacts"]
+        if listing["total_count"] != len(artifacts):
+            raise ValueError("Too many artifacts to identify the release evidence unambiguously.")
+
+        def artifact(name, entry):
+            matches = [a for a in artifacts if a["name"] == name]
+            if len(matches) != 1 or matches[0]["expired"] or not 0 < matches[0]["size_in_bytes"] <= MAX_BYTES:
+                raise ValueError(f"Missing, expired or ambiguous release artifact {name} in {url}.")
+            item = matches[0]
+            origin = item["workflow_run"]
+            if (origin["id"] != run_id or origin["repository_id"] != run["repository"]["id"]
+                    or origin["head_repository_id"] != run["head_repository"]["id"] or origin["head_sha"] != run["head_sha"]):
+                raise ValueError("Artifact belongs to a different run or repository.")
+            raw = self.fetch(f"actions/artifacts/{int(item['id'])}/zip")
+            if len(raw) > MAX_BYTES or item.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
+                raise ValueError("The downloaded evidence archive differs from the GitHub artifact digest.")
+            return archive_json(raw, entry)
+
+        plan = artifact(f"combination-plan-{attempt}", "plan.json")
+        revision = plan["revision"]
+        if plan["run"] != url or plan["attempt"] != attempt or not SHA.fullmatch(revision):
+            raise ValueError("The planning artifact names a different revision or run attempt.")
+        if event[0] == "workflow_dispatch":
+            if revision != run["head_sha"]:
+                raise ValueError("The dispatched dev revision differs from the planned checkout.")
+        else:
+            ancestry = self.get(f"compare/{revision}...dev")
+            if ancestry["status"] not in ("ahead", "identical") or ancestry["merge_base_commit"]["sha"] != revision:
+                raise ValueError("The scheduled rehearsal checkout is not part of dev.")
+        trial = plan["trial"]
+        trials.supported(trial["target"])
+        phases = ["fresh"]
+        if trial["source"] is not None:
+            trials.transition(trial["source"], trial["target"])
+            phases.append("upgrade")
+        for phase in phases:
+            proof = artifact(f"combination-receipt-{attempt}-{phase}", "combination-receipt.json")
+            if proof.get("build") != "release" or proof.get("attempt") != attempt:
+                raise ValueError("A checkout build or another run attempt cannot attest a release.")
+            trials.validate_receipt(proof, trial, phase, url, revision)
+        result = trial, run
+        self.verified[url] = result
+        return result
+
+
+def version_identities(document):
+    return {(section, group, entry.get("package"), entry["version"])
+            for section in ("host", "platform", "platform_addons", "images")
+            for group, entries in document.get(section, {}).items() for entry in entries}
+
+
+def check_publication(old, new, *, key=None, rehearsals=None):
+    if not validated.verify(old, key):
+        raise ValueError("The previously published catalogue must be available and signed by Homestead.")
+    validated.check(old)
+    validated.check(new, signing=True)
+    if validated.canonical(old) == validated.canonical(new):
+        return
+    if new["generated"] <= old["generated"]:
+        raise ValueError("Publishing would replace the signed catalogue with an older or conflicting revision.")
+    if version_identities(old) - version_identities(new):
+        raise ValueError("Publishing would drop signed per-version results. Reconcile this branch with the published list.")
+    before, after = old.get("combinations", []), new.get("combinations", [])
+    if [r["id"] for r in after[:len(before)]] != [r["id"] for r in before]:
+        raise ValueError("Publishing must retain the signed promotion history in order; withdraw an entry in place.")
+    rehearsals = rehearsals or Rehearsals()
+    for index, row in enumerate(after):
+        prev = before[index] if index < len(before) else {}
+        restored = prev.get("withdrawn") and not row.get("withdrawn")
+        if restored and prev["install_run"] == row["install_run"]:
+            raise ValueError("Restoring a withdrawn recommendation requires new install evidence.")
+        if any(row[k] != prev.get(k) for k in ("install_run", "tested")):
+            trial, run = rehearsals.load(row["install_run"])
+            if trial["target"] != trials.spec(row) or not run["created_at"][:10] <= row["tested"] <= run["updated_at"][:10]:
+                raise ValueError("The install run did not rehearse this dated, exact combination.")
+            if restored and run["created_at"] < old["generated"]:
+                raise ValueError("A withdrawn recommendation must be rehearsed after withdrawal.")
+        old_edges = {e["id"]: e["run"] for e in prev.get("upgrades_from", [])}
+        edges = {e["id"]: e["run"] for e in row.get("upgrades_from", [])}
+        if old_edges.keys() - edges.keys():
+            raise ValueError("Publishing would erase previously signed upgrade evidence.")
+        for parent, url in edges.items():
+            if old_edges.get(parent) == url:
+                continue
+            trial, _ = rehearsals.load(url)
+            if (trial["target"] != trials.spec(row) or not trial["source"]
+                    or trials.combinations.identity(trial["source"]) != parent):
+                raise ValueError("The upgrade run did not exercise the claimed source and destination.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("previous", type=pathlib.Path)
+    parser.add_argument("candidate", type=pathlib.Path)
+    args = parser.parse_args()
+    check_publication(json.loads(args.previous.read_bytes()), json.loads(args.candidate.read_bytes()))

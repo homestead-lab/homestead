@@ -86,7 +86,8 @@ def _macvtap_version(guest, part):
     if ds["status"].get("numberReady") != 1:
         return ""
     image = next(c["image"] for c in ds["spec"]["template"]["spec"]["containers"] if c["name"] == "macvtap-cni")
-    return image.removeprefix(MACVTAP.IMAGE + ":")
+    prefix = MACVTAP.IMAGE + ":"
+    return image[len(prefix):] if image.startswith(prefix) else ""
 
 
 def _longhorn_version(guest, part):

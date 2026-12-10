@@ -48,7 +48,8 @@ start() { # PATH-prefix [rows] [fixture environment]
   sleep 2
 }
 
-start "$BIN"
+# The version-picker screenshots exercise the explicit Custom install flow.
+start "$BIN" 32 "HS_VERSION_POLICY=custom"
 shot menu "Select an option"                    # what is on the machine, and the options
 key Enter; shot role "Select how to install"     # new cluster, or join one
 key Enter; shot kubernetes "Select the Kubernetes distribution"   # k3s or RKE2

@@ -7,6 +7,8 @@ function setup(images = [], harvester = false) {
   for (const [name, value] of Object.entries({image: "url", name: "demo", setup: "homestead", servers: "1",
     agents: "2", cores: "2", mem: "4Gi", disk: "40", pass: "long-password", net: "default/lan", sc: "longhorn", ip: "192.0.2.60,192.0.2.61,192.0.2.62"}))
     fields["#k_" + name] = {value};
+  fields["#k_policy"] = {value: "tested"};
+  fields["#k_version_field"] = {hidden: true};
   fields["#k_kubevirt"] = {checked: false};
   const ctx = {console, Map, document: {addEventListener() {}}, STATE: {data: {}},
     $: key => fields[key], $$: () => [], esc: String, tip: () => "", modal() {},

@@ -37,3 +37,14 @@ test("the Artifact Hub search still runs after the release list's filter is defi
   timers[0]();
   assert.deepEqual(calls, ["/api/helm/search?q=grafana"]);
 });
+
+test("a platform Helm release links to the reviewed updater and ordinary charts keep their editor", () => {
+  const ctx = {jsq:JSON.stringify,actionBar:actions => actions.filter(Boolean)};
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync("web/js/views-helm.js", "utf8"), ctx);
+  const row = {name:"multus",namespace:"kube-system",managed:"helmchart"};
+  assert.match(ctx.helmActions({...row,platform_part:"multus"}).find(b=>b.label==="Review updates").run,
+    /settings\?tab=updates#settingsComponents/);
+  assert.match(ctx.helmActions({...row,name:"grafana"}).find(b=>b.label==="Upgrade").run, /helmRelease/);
+});

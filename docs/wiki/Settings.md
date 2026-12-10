@@ -152,24 +152,22 @@ is upgraded with Harvester.
 
 ## Validated versions
 
-Homestead tests new kernels and platform versions (k3s, RKE2, Longhorn,
-KubeVirt and CDI) before offering them, and keeps the results in a signed
-list it downloads twice a day. **Settings → Updates → Which versions to
-install** is one choice, for the platform parts and the host kernels together:
+Under **Settings → Updates → Which versions to install**, **Tested combinations**
+is the default for platform updates. Homestead compares the versions running on
+the cluster, its add-ons, host kernels and settings, topology, and Homestead release
+against its signed test catalogue. An offered upgrade has a passing in-place test
+from the matching combination to the new one. **Passed upgrade test** opens that run.
+If a host's details are unreadable or no matching upgrade has passed yet, the update waits.
 
-- **Validated only** (recommended) offers a version once it has passed those
-  tests. Under **Platform versions**, each part names the newer versions it
-  holds back: not tested yet, or held back with the reason when one is known to
-  break something. A new installation starts here.
-- **Newest** offers each version as soon as it is published, one minor version
-  at a time, and says so when the list knows it breaks something. An
-  installation from before this setting keeps this until an administrator
-  changes it.
+The **Helm** page links to this review for platform chart versions. The chart
+editor still accepts supported scheduling, resource and component settings.
 
-**Choose separately for host kernels** gives the kernels a choice of their own.
+An administrator can choose **Custom versions** to offer releases without that
+upgrade evidence. Known-bad versions remain held and the normal component
+upgrade checks still apply. Clusters from earlier releases start on **Tested
+combinations** until an administrator explicitly selects custom updates.
 
-Until the list covers a part, every version of it is offered, and the card says
-so. Host kernels are validated on Ubuntu 26.04 only; on other systems kernel
+**Host kernels** has a separate choice. Host kernels are validated on Ubuntu 26.04 only; on other systems kernel
 updates work as before. The **Host OS** section of each host shows its running
 kernel's status, and a host running a kernel the list marks as broken raises an
 alert. Offline, Homestead uses the copy of the list built into its release, and
@@ -189,7 +187,7 @@ A host runs VMs when KubeVirt schedules VMs there. Such a host shows
 **validated: no VMs here**, raises no alert, and can install the version. A host
 whose VM status Homestead could not read counts as running VMs.
 
-On Ubuntu 26.04 with host kernels on **Validated only**, once the list
+On Ubuntu 26.04 with host kernels on **Validated kernels**, once the list
 has validated a kernel for that release:
 
 - Homestead holds the packages that bring in new kernels (`linux-generic` and

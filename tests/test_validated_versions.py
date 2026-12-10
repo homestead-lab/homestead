@@ -118,7 +118,7 @@ class FetchTests(Store):
         VALIDATED.tick(now=T)
         self.assertEqual("validated", VALIDATED.status("platform", "multus", "4.3.214")["status"])
         self.assertEqual("validated", VALIDATED.status("platform", "cdi", "v1.64.0")["status"])
-        self.assertTrue(VALIDATED.covered("multus"))
+        self.assertEqual("validated", VALIDATED.status("platform", "multus", "4.3.214")["status"])
         self.assertEqual(entries, VALIDATED.summary()["platform_results"]["Multus"])
         self.answer["platform_addons"]["multus"][0]["version"] = "4.3.215"
         self.assertFalse(VALIDATED.verify(self.answer))
@@ -171,21 +171,25 @@ class StatusTests(Store):
 
 
 class SettingsTests(Store):
-    def test_a_new_install_starts_on_validated_versions_and_an_earlier_one_keeps_any(self):
+    def test_default_platform_policy_holds_legacy_automatic_any_and_preserves_host_choice(self):
         self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         VALIDATED.DATA_DIR = folder.name
         Path(folder.name, "history.json").write_text("{}")
-        self.assertEqual({"platform": "any", "host": "any"}, VALIDATED.settings())
+        self.assertEqual({"platform": "validated", "host": "any"}, VALIDATED.settings())
         Path(folder.name, "history.json").unlink()
-        self.assertEqual({"platform": "any", "host": "any"}, VALIDATED.settings(), "recorded on first read, so it holds")
+        self.assertEqual({"platform": "validated", "host": "any"}, VALIDATED.settings(), "recorded on first read, so it holds")
 
     def test_saved_choices_are_checked(self):
-        VALIDATED.save_settings({"platform": "any", "host": "validated"})
-        self.assertEqual({"platform": "any", "host": "validated"}, VALIDATED.settings())
+        VALIDATED.save_settings({"platform": "custom", "host": "validated"})
+        self.assertEqual({"platform": "custom", "host": "validated"}, VALIDATED.settings())
         with self.assertRaisesRegex(ValueError, "validated or any"):
             VALIDATED.save_settings({"platform": "newest", "host": "any"})
+
+    def test_saved_legacy_any_is_not_an_explicit_custom_opt_out(self):
+        Path(VALIDATED.DATA_DIR, "validated-versions-settings.json").write_text('{"platform":"any","host":"any"}')
+        self.assertEqual({"platform":"validated","host":"any"}, VALIDATED.settings())
 
 
 def _parse(version):
@@ -205,36 +209,26 @@ class PlatformOfferTests(Store):
         self.answer = signed(newer(platform=platform))
         VALIDATED.tick(now=T)
 
-    def test_validated_only_offers_the_newest_validated_step_and_names_the_rest(self):
-        self.listing(kubevirt=[{"version": "v1.9.2", "status": "validated"},
-                               {"version": "v1.9.3", "status": "bad", "reason": "VMs do not start"}])
+    def test_individual_component_pass_without_a_signed_upgrade_is_held(self):
+        self.listing(kubevirt=[{"version": "v1.9.2", "status": "validated"}])
         target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
-        self.assertEqual("v1.9.2", target)
-        self.assertEqual({"v1.9.3": "bad", "v1.10.1": "untested", "v1.10.2": "untested"}, {h["version"]: h["status"] for h in held})
-        self.assertIn("3 newer versions not yet validated", note)
+        self.assertIsNone(target)
+        self.assertIn("v1.9.2", [e["version"] for e in held])
+        self.assertIn("No tested upgrade path", note)
 
-    def test_a_part_the_list_has_not_covered_is_offered_as_before_with_a_note(self):
+    def test_uncovered_part_is_held(self):
         self.listing(kubevirt=[])
         target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
-        self.assertEqual(("v1.9.3", []), (target, held))
-        self.assertEqual("Not tested by Homestead yet. The Validated only setting cannot hold it back until Homestead has "
-                         "tested a KubeVirt release.", note)
+        self.assertIsNone(target)
+        self.assertTrue(held)
+        self.assertIn("No tested upgrade path", note)
 
-    def test_any_version_offers_the_next_step_but_says_when_it_is_bad(self):
-        self.listing(kubevirt=[{"version": "v1.9.2", "status": "validated"},
-                               {"version": "v1.9.3", "status": "bad", "reason": "VMs do not start"}])
-        VALIDATED.save_settings({"platform": "any", "host": "any"})
-        target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
-        self.assertEqual("v1.9.3", target)
-        self.assertEqual(["v1.9.3"], [h["version"] for h in held])
-        self.assertIn("known to break something: VMs do not start", note)
-
-    def test_the_components_report_offers_only_what_the_list_allows(self):
-        import homestead_components as COMPONENTS
-        self.listing(longhorn=[{"version": "v1.12.1", "status": "validated"}])
-        with mock.patch.object(COMPONENTS, "releases", lambda kind, force=False: (["v1.12.2", "v1.12.1"], "")):
-            row = COMPONENTS._row("longhorn", "Longhorn", "v1.12.0", "longhorn", "helmchart")
-        self.assertEqual(("v1.12.1", ["v1.12.2"]), (row["next"], [h["version"] for h in row["held"]]))
+    def test_custom_skips_a_known_bad_release_but_retains_the_minor_step_rule(self):
+        self.listing(kubevirt=[{"version": "v1.9.3", "status": "bad", "reason": "VMs do not start"}])
+        VALIDATED.save_settings({"platform": "custom", "host": "any"})
+        target, held, _ = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
+        self.assertEqual("v1.9.2", target)
+        self.assertEqual([{"version":"v1.9.3", "status":"bad", "reason":"VMs do not start"}], held)
 
 
 class KernelTests(Store):

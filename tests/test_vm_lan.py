@@ -94,6 +94,7 @@ class StaticAddressTests(unittest.TestCase):
 
 class K3sClusterTests(unittest.TestCase):
     CFG = {"name": "k3s-demo", "servers": 1, "agents": 2, "network": "default/vlan1",
+           "version_policy": "custom", "k3s_version": "v1.34.1+k3s1",
            "addresses": ["192.0.2.60", "192.0.2.61", "192.0.2.62"], "password": "a-long-password",
            "prefix": 24, "gateway": "192.0.2.1"}
 
@@ -149,9 +150,13 @@ class K3sClusterTests(unittest.TestCase):
     def test_servers_start_the_cluster_and_workers_join_it_with_one_token(self):
         self.made = K3S.prepare(self.CFG)["configs"]
         server, agent = self.made[0]["cloud_init"], self.made[1]["cloud_init"]
-        token = server.split("K3S_TOKEN=")[1].split(" ")[0]
-        self.assertIn("bootstrap-k3s.sh | K3S_TOKEN=%s sh -s - server" % token, server)
-        self.assertIn("sh -s - agent https://192.0.2.60:6443 %s" % token, agent)
+        files = [json.loads(x.split("write_files: ")[1].splitlines()[0])[0] for x in (server, agent)]
+        self.assertEqual(files[0], files[1])
+        self.assertEqual("0600", files[0]["permissions"])
+        self.assertNotIn(files[0]["content"], server.split("runcmd:")[1])
+        self.assertNotIn(files[0]["content"], agent.split("runcmd:")[1])
+        self.assertIn("bootstrap-k3s.sh | HS_VERSION_POLICY=custom K3S_TOKEN=", server)
+        self.assertIn("sh -s - agent https://192.0.2.60:6443", agent)
         self.assertEqual({"address": "192.0.2.61", "prefix": 24, "gateway": "192.0.2.1", "dns": []},
                          self.made[1]["static_ip"])
         self.assertEqual({"homestead.io/k3s-cluster": "k3s-demo", "homestead.io/k3s-role": "agent"},
@@ -170,7 +175,8 @@ class K3sClusterTests(unittest.TestCase):
     def test_a_bare_cluster_uses_k3s_own_installer(self):
         node = {"name": "n", "role": "agent", "address": "192.0.2.61"}
         data = K3S.user_data(node, "192.0.2.60", "tok", "pw-long-enough", "k3s")
-        self.assertIn("get.k3s.io | K3S_TOKEN=tok K3S_URL=https://192.0.2.60:6443 sh -s - agent", data)
+        self.assertIn("get.k3s.io | K3S_TOKEN=", data)
+        self.assertIn("K3S_URL=https://192.0.2.60:6443 sh -s - agent", data)
 
     def test_the_job_follows_vms_then_k3s_then_homestead(self):
         item = {"ref": {"namespace": "lab", "nodes": [{"name": "k3s-demo-server-1"}], "first": "192.0.2.60",

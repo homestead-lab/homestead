@@ -815,6 +815,11 @@ window.k3sCluster = async () => {
     ${lan.length ? "" : vmNetworkNote(opts, true)}
     <div class="f2"><div class="f"><label>Name ${tip("The start of each VM's name, for example k3s-demo-server-1 and k3s-demo-agent-1.")}</label><input id="k_name" value="k3s-demo"></div>
       <div class="f"><label>Install ${tip("What each VM installs. k3s, Longhorn and Homestead matches a new installation. The local-path option leaves out Longhorn and keeps each volume on one VM. k3s alone installs nothing else.")}</label><select id="k_setup" onchange="k3sSetupChanged()">${Object.entries(K3S_SETUPS).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select></div></div>
+    <div class="f" id="k_policy_field"><label for="k_policy">Component versions</label>
+      <select id="k_policy" onchange="k3sSetupChanged()"><option value="tested">Tested combinations</option><option value="custom">Custom versions</option></select>
+      <div class="dim xs">Homestead checks whether this software passed an installation test on the selected cluster type (one host or several).</div></div>
+    <div class="f" id="k_version_field" hidden><label for="k_version">k3s version</label><input id="k_version" placeholder="v1.34.1+k3s1">
+      <div class="dim xs">For custom Homestead installations with multiple VMs, enter the k3s release to install on every VM.</div></div>
     <label class="switch" style="margin:0 0 14px"><input type="checkbox" id="k_kubevirt" onchange="k3sCountChanged()">
       <span>Include KubeVirt, for VMs inside the cluster
       ${tip("Installs KubeVirt and CDI on the new cluster, so that its Homestead can run VMs. VMs inside use hardware virtualisation if this host allows nested virtualisation. Otherwise they are emulated, which is slower but works. Give the VMs more memory for this.")}</span></label>
@@ -843,6 +848,8 @@ window.k3sCluster = async () => {
 window.k3sSetupChanged = () => {
   const bare = $("#k_setup").value === "k3s", box = $("#k_kubevirt");
   box.disabled = bare;
+  $("#k_policy_field").hidden = bare;
+  $("#k_version_field").hidden = !bare && $("#k_policy").value !== "custom";
   if (bare) box.checked = false;
   box.closest("label").title = bare ? "k3s alone installs nothing more; choose a setup with Homestead" : "";
   k3sCountChanged();
@@ -856,6 +863,7 @@ function k3sBody() {
   const image = $("#k_image").value;
   return Object.assign(vmReadAddress("k"), {
     name: $("#k_name").value.trim(), setup: $("#k_setup").value, kubevirt: !!$("#k_kubevirt")?.checked,
+    version_policy: $("#k_policy").value, k3s_version: $("#k_version_field").hidden ? "" : $("#k_version").value.trim(),
     servers: +$("#k_servers").value, agents: +$("#k_agents").value || 0,
     cores: +$("#k_cores").value, memory: $("#k_mem").value.trim(), disk_gb: +$("#k_disk").value,
     password: $("#k_pass").value, network: $("#k_net").value, storage_class: $("#k_sc")?.value || "",
@@ -890,6 +898,12 @@ const K3S = UI.reviewFlow({
         : `Creates ${plan.nodes.length} VMs for <b>${esc(name)}</b>, which install ${esc(String(K3S_SETUPS[plan.setup] || plan.setup).replace(/, as in a new installation$/, ""))}${plan.kubevirt ? " and KubeVirt" : ""} and join within 10 to 15 minutes.${plan.url ? ` Its own Homestead is then available at <span class="mono">${esc(plan.url)}</span>.` : ""}`),
       UI.notices([...blockers.map(b => ["bad", b]), ...(stopped && !blockers.length ? [["bad", "The cluster cannot be created with the current settings."]] : []),
         ...warnings.map(w => ["warn", w])], stopped ? "Can't create" : "Check first"),
+      plan.combination ? UI.section("Tested installation", UI.facts([
+        ["Components", Object.entries(plan.combination.parts).map(([key, v]) => `${esc(key)} ${esc(v)}`).join(" · ")],
+        ["Guest host", `${esc(plan.combination.host.os)} ${esc(plan.combination.host.release)} · ${esc(plan.combination.host.arch)} · kernel ${esc(plan.combination.host.kernel)}`],
+        ["Evidence", `<a href="${esc(plan.combination.install_run)}" target="_blank" rel="noopener">Installation test · ${esc(plan.combination.tested)}</a>`],
+      ]) + '<p class="ui-help">Each VM checks its host and kernel settings after boot. Installation stops if they differ from the tested combination.</p>') :
+        plan.version_policy === "custom" ? UI.callout("warn", "Custom versions", `This installation can use an untested combination. k3s: ${esc(plan.k3s_version || "installer default")}.`) : "",
       UI.table([{ label: "VM" }, { label: "Role" }, { label: "Address" }], plan.nodes.map(n => [
         `<b>${esc(n.name)}</b><div class="mono xs dim">${esc(plan.config.macs?.[n.name] || "")}</div>`,
         n.role === "server" ? UI.chip("server") : UI.chip("worker"), `<span class="mono">${esc(n.address)}</span>`])),

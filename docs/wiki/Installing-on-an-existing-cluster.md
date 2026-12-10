@@ -16,6 +16,10 @@ finds the cluster, adds Longhorn if it is missing, and installs Homestead:
 curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/install.sh | sudo sh
 ```
 
+Choose **Custom** to add components to an existing installation. For unattended
+setup, set `HS_VERSION_POLICY=custom`. The signed new-cluster profiles cover fresh
+installations. Adding components to an existing cluster requires a separate tested transition.
+
 For anything else - or to choose every value yourself - use Helm or the
 manifest below. Headlamp can stay: Homestead's
 **Resources** page covers the same ground (every kind, YAML, events, logs), and

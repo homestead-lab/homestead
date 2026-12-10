@@ -71,15 +71,20 @@ const ADDONS = {
    for a VM's or container's own LAN address - and one button for whatever is
    missing. A new installation gets them by itself; an older one is asked
    here, on Add-ons and on Networking. Empty when nothing is missing. */
+function addonPolicyHtml(reason) {
+  const action = can("admin") ? UI.button("Review version policy", "closeModal(); openOperation('/settings?tab=updates#validatedVersionsCard')", { size: "sm" }) : "";
+  return UI.callout("warn", "Adding a platform component needs Custom versions", esc(reason) + (action ? `<div class="row" style="margin-top:8px">${action}</div>` : ""));
+}
+
 function baselineHtml(r, where = "addons", harvester = STATE.platform?.harvester) {
   // Unread is said, not taken as "nothing missing"; Harvester needs none of them (#620).
   if (r?.unread) return harvester ? "" : `<div class="baseline-note" style="margin-bottom:12px">${UI.callout("warn", "The required components could not be checked", esc(r.unread))}</div>`;
   if (!r?.applies || !(r.missing || []).length) return "";
   const missing = r.parts.filter(p => p.missing);
   return `${UI.callout("warn", { html: `Required components are not installed` }, `<ul class="baseline-list">${missing.map(p => `<li><b>${esc(p.name)}</b> · ${esc(p.why)}</li>`).join("")}</ul>
-    <div class="dim xs">Installed with the ${esc(platformName({ distribution: r.distribution }))} Helm controller, at versions Homestead has tested. Upgrades are available under System → Cluster → Platform versions.
+    <div class="dim xs">The ${esc(platformName({ distribution: r.distribution }))} Helm controller installs these components.
       ${where === "network" ? "Until they are installed, apps are available on the hosts' own addresses only." : ""}</div>
-    ${can("admin") ? `<div class="row" style="margin-top:8px"><button class="btn sm pri" onclick="baselineInstall()">Install components</button></div>` : '<div class="dim xs">Installation requires the admin role.</div>'}`, { className: "baseline-note", attrs: 'style="margin-bottom:12px"' })}`;
+    ${r.install_blocked ? (where === "addons" ? "" : addonPolicyHtml(r.install_blocked)) : can("admin") ? `<div class="row" style="margin-top:8px"><button class="btn sm pri" onclick="baselineInstall()">Install components</button></div>` : '<div class="dim xs">Installation requires the admin role.</div>'}`, { className: "baseline-note", attrs: 'style="margin-bottom:12px"' })}`;
 }
 window.baselineHtml = baselineHtml;
 
@@ -101,9 +106,13 @@ window.baselineInstall = async () => {
       + UI.actions(UI.cancel("Close"));
     return;
   }
+  if (r.install_blocked) {
+    $("#mbody").innerHTML = addonPolicyHtml(r.install_blocked) + UI.actions(UI.cancel("Close"));
+    return;
+  }
   $("#mbody").innerHTML = `<div class="ui-stack">
     <ul class="ui-list">${missing.map(p => `<li><b>${esc(p.name)}</b> - ${esc(BASELINE_WORDS[p.id] || p.why)}</li>`).join("")}</ul>
-    <p class="dim xs">Installed through the Helm controller, at versions Homestead has tested. Progress is shown under Jobs.</p>
+    <p class="dim xs">Progress appears in Jobs as the Helm controller installs each component.</p>
     <div id="bl_result"></div>
     ${UI.actions(UI.cancel() + UI.button("Install", "baselineInstallGo()", { kind: "pri", id: "bl_go", attrs: 'data-need="admin"' }))}</div>`;
   window.__baselineMissing = missing.map(p => p.id);
@@ -166,7 +175,7 @@ window.addonsPaint = async () => {
     const pill = runtime ? UI.chip(state.state, state.ready ? "ok" : "warn") : state.installed ? UI.chip("installed", "ok")
       : state.installing ? UI.chip("installing", "neutral") : UI.chip("not installed", "neutral");
     const button = state.repairable ? '<button class="btn sm pri" data-need="admin" onclick="multusRepair()">Repair configuration</button>' : state.installed || state.installing ? ""
-      : s.helm_controller ? `<button class="btn sm pri" data-need="admin" onclick="addonInstall(${jsq(key)})">Install ${esc(a.name)}</button>`
+      : s.helm_controller && s.install_blocked ? "" : s.helm_controller ? `<button class="btn sm pri" data-need="admin" onclick="addonInstall(${jsq(key)})">Install ${esc(a.name)}</button>`
       : '<span class="dim xs">Needs the Helm controller that k3s and RKE2 provide</span>';
     const diagnostic = key === "multus" && !state.ready && state.diagnostic_command
       ? `${UI.callout("warn", { html: `${esc(state.detail || "Multus is not ready")}` }, `${esc((state.issues || []).join("; "))} To collect the Helm status, the agent status and the logs, run this on a server host over SSH:`, { className: "addon-diagnostic" })}
@@ -217,10 +226,12 @@ window.addonsPaint = async () => {
     <div class="row"><button class="btn sm" onclick="go('shares')">Exports</button>
       ${can("admin") && !nfs.error ? actionBar([{ label: nfs.enabled ? "Disable" : "Enable", run: `nfsSet(${!nfs.enabled})` },
         nfs.installed && { label: "Remove server", run: "nfsRemove()", danger: true }].filter(Boolean), { shown: 1, label: "NFS server" }) : ""}</div></div>`;
+  const missingManaged = (baseline?.missing || []).length || [s.longhorn, s.kubevirt, s.multus, s.kube_vip].some(part => part && !part.installed && !part.installing && !part.repairable);
+  const policyNote = !s.harvester && s.helm_controller && missingManaged && s.install_blocked ? addonPolicyHtml(s.install_blocked) : "";
   const clusterRows = s.harvester ? "" : `${hostConsoleRow(consoles)}${row("longhorn", s.longhorn)}${row("kubevirt", s.kubevirt)}${s.multus ? row("multus", s.multus) : ""}${s.kube_vip ? row("kube-vip", s.kube_vip) : ""}`;
   card.innerHTML = `${UI.moduleHeader(`Add-ons`, `${s.harvester ? "Optional Homestead services. Harvester already provides the storage, VM and network add-ons."
         : `What this ${esc(platformName(STATE.platform || { distribution: s.distribution }))} cluster can add`}`, ``)}
-    ${baselineHtml(baseline, "addons", s.harvester)}${health.unread ? UI.callout("warn", "The node probe and the SMB server could not be read", esc(health.unread)) : ""}${probeRow}${smbRow}${nfsRow}${clusterRows}`;
+    ${baselineHtml(baseline, "addons", s.harvester)}${policyNote}${health.unread ? UI.callout("warn", "The node probe and the SMB server could not be read", esc(health.unread)) : ""}${probeRow}${smbRow}${nfsRow}${clusterRows}`;
   if (window.applyRole) applyRole();
 };
 
@@ -322,15 +333,17 @@ window.multusRepair = async () => {
 
 window.addonInstall = async key => {
   const a = ADDONS[key];
-  let body = {};
+  const s = await api("/api/addons").catch(e => ({ unread: e.message }));
+  if (s.install_blocked) {
+    modal(`Install ${a.name}`, addonPolicyHtml(s.install_blocked) + UI.actions(UI.cancel("Close")));
+    return;
+  }
+  const body = {};
   if (key === "kubevirt") {
     // An unread host check is asked about, not taken as "every host has KVM" (#620).
-    const s = await api("/api/addons").catch(e => ({ unread: e.message }));
     if (s.unread && !(await ask(`Homestead could not check whether the hosts have hardware virtualisation (/dev/kvm). ${s.unread}. Without it, KubeVirt emulates the hardware. VMs work, but many times slower. Install anyway?`, { title: "Install KubeVirt", ok: "Install anyway" }))) return;
     if (s.kvm_nowhere && !(await ask("No host has hardware virtualisation (/dev/kvm), so KubeVirt emulates the hardware. VMs work, but many times slower. Install anyway?", { title: "Install KubeVirt without KVM", ok: "Install anyway" }))) return;
-    body = {};
   } else if (key === "kube-vip") {
-    const s = await api("/api/addons").catch(e => ({ unread: e.message }));
     const where = s.unread ? `Homestead could not read which network interface the hosts use (${s.unread}), so kube-vip detects it.`
       : s.kube_vip?.interface ? `It announces virtual IPs on ${s.kube_vip.interface}, the interface each host's default route uses.`
       : "The hosts do not all use the same network interface, or the node probe has not reported it, so kube-vip detects it.";

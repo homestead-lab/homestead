@@ -13,17 +13,17 @@
 #     running cluster;
 #   - on a Harvester node: install Homestead on the Harvester cluster.
 # System checks run before any change is made, and an installation summary
-# shows the settings and component versions for review. Versions are chosen
-# from the current releases of each component.
+# shows the settings and component versions for review. New clusters use a
+# complete tested combination from Homestead's signed version catalogue.
 #
 # On a node that is already part of a cluster, the node doctor checks the node
 # and the cluster, lists the results by severity, and offers a fix for each
 # issue, asking before every change. It can also clean up disk space and take
 # or restore etcd snapshots.
 #
-# Menus use whiptail or dialog. If neither is installed, whiptail is installed
-# from the distribution's repositories with a bounded, visible attempt. On
-# failure, or with --text, plain prompts are used instead.
+# Menus use whiptail or dialog when available. The tested installer uses text
+# prompts on hosts lacking both. Custom setup and the node doctor can install
+# whiptail from the distribution's repositories.
 #
 # Unattended installation: set the answers in the environment.
 #   HS_ROLE=new|server|agent|tiebreaker|addons|harvester   installation mode
@@ -41,15 +41,24 @@
 #   HS_LONGHORN_DATA_PATH=/mnt/longhorn-os       joining: match the cluster's Longhorn default-data-path
 #                                              older clusters commonly use /var/lib/longhorn
 #   HS_K8S_VERSION=v1.33.4+k3s1                 k3s or RKE2 version
+#   HS_VERSION_POLICY=tested|custom             new clusters default to tested
+#   HS_VALIDATED_CATALOG=/path/to/list.json     local copy of the signed catalogue
+#   HS_TOPOLOGY=single-node|multi-node         topology of the new installation (default single-node)
+#   HS_COMBINATION_ID=<reviewed id>            require the same tested recommendation
+#   HS_MACVTAP_VERSION=v0.13.2                 version for Multus with KubeVirt
 #   HS_LONGHORN_VERSION=v1.9.1  HS_KUBEVIRT_VERSION=v1.6.0  HS_CDI_VERSION=v1.62.0
-#   HS_VERSION=2.8.184                          Homestead version
+#   HS_VERSION=2.8.184                          require this exact Homestead release
 #   HS_VIP=192.0.2.242                        the VIP for Homestead and apps (k3s/RKE2: optional)
 #   HS_CLASS=harvester-longhorn                 Harvester: storage class
 #   HS_SETUP_CODE=ABCD-EFGH-JK                  the one-time code for the first admin (default: Homestead makes one)
+#   HS_HIDE_SETUP_CODE=yes                      show only the retrieval command in recorded sessions
 #   HS_YES=1                                    install without the summary
-# Versions not set are the current recommended releases.
+# Without a release pin, tested policy takes Homestead and the components together
+# from the latest matching promotion in this installer's stable or dev channel.
+# With custom policy, unset versions use the individual components' defaults.
 #
 # Options: --install / --doctor   open the installer or the node doctor directly
+#          --check-combination    print the signed match for this host and selected components
 #          --console / --no-console   enable/disable the local host status screen only
 #          --report      run the health checks, print the results and exit
 #                        (0 healthy, 1 warnings, 2 failures)
@@ -67,6 +76,7 @@ set -u
 
 RAW="https://raw.githubusercontent.com/homestead-lab/homestead"
 REF="${HOMESTEAD_REF:-v2.9.1-dev.22}"
+EXPLICIT_REF="${HOMESTEAD_REF:-}"
 DRY=0
 DIST=k3s
 ROLE=""
@@ -95,9 +105,10 @@ while [ $# -gt 0 ]; do
     --everything) EVERYTHING=1; shift ;;
     --skip-checks) SKIP_CHECKS=1; shift ;;
     --check) ACTION=check; UI=text; shift ;;
+    --check-combination) ACTION=check-combination; UI=text; shift ;;
     --text) UI=text; shift ;;
     --ref) [ $# -ge 2 ] || { printf 'Option --ref needs a release, for example --ref %s\n' "$REF" >&2; exit 2; }
-      REF="$2"; shift 2 ;;
+      REF="$2"; EXPLICIT_REF="$2"; shift 2 ;;
     -h|--help) sed -n '2,/^set -u/{ /^set -u/d; p; }' "$0" 2>/dev/null; exit 0 ;;
     *) printf 'Unknown option: %s (see --help)\n' "$1" >&2; exit 2 ;;
   esac
@@ -233,7 +244,7 @@ get_menus() {
 prepare_terminal() {
   [ -n "${SUDO_USER:-}" ] && [ ! -t 0 ] && interactive || return 0
   [ -z "${HS_ROLE:-}" ] || return 0
-  case "$ACTION" in report|fix-safe|uninstall) return 0 ;; esac
+  case "$ACTION" in report|fix-safe|uninstall|check-combination) return 0 ;; esac
   printf 'Press Enter to open Homestead setup (Ctrl+C to cancel): ' > "$TTY"
   read -r terminal_ready < "$TTY" || fail "Could not read the terminal. Download install.sh and run sudo sh install.sh."
 }
@@ -245,7 +256,8 @@ if [ -z "$UI" ]; then
   if ! interactive || [ "${TERM:-dumb}" = dumb ]; then UI=text
   elif have whiptail; then UI=whiptail
   elif have dialog; then UI=dialog
-  elif [ "$DRY" = 0 ] && [ "$(id -u)" = 0 ] && get_menus; then UI=whiptail
+  elif { [ "${HS_VERSION_POLICY:-tested}" = custom ] || [ "$ACTION" = doctor ]; } &&
+       [ "$DRY" = 0 ] && [ "$(id -u)" = 0 ] && get_menus; then UI=whiptail
   else UI=text; fi
 fi
 BOX="$UI"
@@ -681,6 +693,263 @@ version_args() { # components... -> the bootstrap options that pin them
   done
 }
 
+# Generated from the release's Python sources by scripts/bundle_install_selector.py.
+# The catalogue supplies data only. The verifier, public key and selector travel with this script.
+install_selector() {
+  base64 -d <<'HOMESTEAD_INSTALL_SELECTOR'
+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
+AAAAAAUABQBZAQAAJiEAAAAA
+HOMESTEAD_INSTALL_SELECTOR
+}
+
+network_enabled() {
+  case "$(given "$1")" in n*|N*|0|false) return 1 ;; *) return 0 ;; esac
+}
+
+tested_versions() {
+  have python3 && have base64 || { echo "Python 3 and base64 are required to verify a tested combination." >&2; return 1; }
+  install_selector > "$WORK_TMP/selector.pyz" || return 1
+  catalog=$(given HS_VALIDATED_CATALOG)
+  if [ -z "$catalog" ]; then
+    catalog="$WORK_TMP/validated-versions.json"
+    curl -fsSL --max-filesize 1048576 --max-time 20 \
+      https://github.com/homestead-lab/homestead/releases/download/validated-versions/validated-versions.json \
+      -o "$catalog" || { echo "The signed catalogue could not be downloaded. HS_VALIDATED_CATALOG accepts an offline copy." >&2; return 1; }
+  fi
+  set -- "$DIST"
+  [ "$longhorn" = yes ] && set -- "$@" longhorn
+  [ "$kubevirt" = yes ] && set -- "$@" kubevirt cdi
+  network_enabled HS_KUBEVIP && set -- "$@" kube-vip
+  if network_enabled HS_MULTUS; then
+    set -- "$@" multus
+    [ "$kubevirt" = yes ] && set -- "$@" macvtap
+  fi
+  # Managed VM sets know their complete planned topology before the first host starts.
+  python3 -I "$WORK_TMP/selector.pyz" "$catalog" "${HS_TOPOLOGY:-single-node}" "$REF" "$EXPLICIT_REF" \
+    "${HS_VERSION:-}" "$@" > "$WORK_TMP/combination" || return 1
+  # Examine all user pins before applying any, so Custom keeps the user's original choices.
+  while read -r part pin; do
+    case "$part" in
+      Combination)
+        [ -z "${HS_COMBINATION_ID:-}" ] || [ "$HS_COMBINATION_ID" = "$pin" ] ||
+          { echo "The signed recommendation differs from the reviewed combination." >&2; return 1; }
+        continue ;;
+      Homestead|Catalogue|Tested|Evidence) continue ;;
+      k3s|rke2) supplied="$K8S_VERSION" ;;
+      kube-vip) supplied=$(given HS_KUBEVIP_VERSION) ;;
+      multus) supplied=$(given HS_MULTUS_VERSION) ;;
+      macvtap) supplied=$(given HS_MACVTAP_VERSION) ;;
+      *) supplied=$(get_version "$part") ;;
+    esac
+    if [ -n "$supplied" ] && [ "$supplied" != "$pin" ]; then
+      echo "The requested $part version $supplied differs from the tested version $pin." >&2
+      return 1
+    fi
+  done < "$WORK_TMP/combination"
+}
+
+check_combination() {
+  DIST=${HS_DIST:-k3s}
+  case "$DIST" in k3s|rke2) ;; *) fail "Set HS_DIST to k3s or rke2." ;; esac
+  longhorn=yes
+  if [ "$DIST" = k3s ] && ! network_enabled HS_LONGHORN; then longhorn=no; fi
+  if [ -n "${HS_KUBEVIRT:-}" ]; then
+    if network_enabled HS_KUBEVIRT; then kubevirt=yes; else kubevirt=no; fi
+  elif kvm; then kubevirt=yes; else kubevirt=no; fi
+  tested_versions || return 1
+  cat "$WORK_TMP/combination"
+}
+
+new_version_policy() {
+  version_policy=${HS_VERSION_POLICY:-tested}
+  case "$version_policy" in custom) return ;; tested) ;; *) fail "Set HS_VERSION_POLICY to tested or custom." ;; esac
+  if tested_versions; then
+    selection=$(cat "$WORK_TMP/combination")
+    if [ -n "$(given HS_VALIDATED_CATALOG)" ]; then
+      selection_source="Latest match in the signed file $HS_VALIDATED_CATALOG"
+    else selection_source="Latest match in the downloaded signed catalogue"; fi
+    if interactive && [ -z "$(given HS_YES)" ]; then
+      version_policy=$(choose HS_VERSION_POLICY "Component versions" "$selection_source:
+$selection" tested "Use the complete tested combination" custom "Custom: choose individual component versions") || exit 1
+    fi
+    [ "$version_policy" = tested ] || return 0
+    while read -r part pin; do
+      case "$part" in
+        Combination|Catalogue|Tested|Evidence) continue ;;
+        Homestead) set_version homestead "$pin" tested ;;
+        k3s|rke2) set_version k8s "$pin" tested ;;
+        kube-vip) HS_KUBEVIP_VERSION="$pin" ;;
+        multus) HS_MULTUS_VERSION="$pin" ;;
+        macvtap) HS_MACVTAP_VERSION="$pin" ;;
+        *) set_version "$part" "$pin" tested ;;
+      esac
+    done < "$WORK_TMP/combination"
+    REF="v$HS_RELEASE"
+    printf '%s:\n%s\n' "$selection_source" "$selection"
+  else
+    if interactive && [ -z "$(given HS_YES)" ]; then
+      choice=$(choose HS_VERSION_POLICY "No matching tested combination" "The selected profile has no verified recommendation." \
+        stop "Stop installation" custom "Custom: continue with individual component versions") || exit 1
+      [ "$choice" != custom ] || { version_policy=custom; return 0; }
+    fi
+    fail "No matching verified combination is available. To install custom component versions, explicitly set HS_VERSION_POLICY=custom."
+  fi
+}
+
 # The final screen before any change: the settings and each component's
 # version. Selecting a component lists its releases. HS_YES skips it.
 summary() { # text components...
@@ -688,11 +957,13 @@ summary() { # text components...
   answer=$(given HS_YES)
   if [ -n "$answer" ]; then case "$answer" in y*|Y*|1|true) return 0 ;; *) cancelled ;; esac; fi
   need_tty HS_YES
-  resolve_versions "$@"
+  [ "${version_policy:-}" = tested ] || [ "${join_pinned:-}" = yes ] || resolve_versions "$@"
   comps="$*"
   while :; do
     set -- install "Install"
-    for c in $comps; do set -- "$@" "$c" "$(version_line "$c")"; done
+    if [ "${version_policy:-}" != tested ] && [ "${join_pinned:-}" != yes ]; then
+      for c in $comps; do set -- "$@" "$c" "$(version_line "$c")"; done
+    fi
     set -- "$@" cancel "Cancel installation"
     BACK=Cancel; MENU_DEFAULT=1
     pick=$(menu "Installation Summary" "$summary_text" "$@") || pick=cancel
@@ -750,6 +1021,7 @@ network_args() {
   case "${NODEPROBE:-$(given HS_NODEPROBE)}" in n*|N*|0|false) printf ' --no-node-probe' ;; ?*) printf ' --node-probe' ;; esac
   v=$(given HS_KUBEVIP_VERSION); [ -n "$v" ] && printf ' --kube-vip-version %s' "$v"
   v=$(given HS_MULTUS_VERSION); [ -n "$v" ] && printf ' --multus-version %s' "$v"
+  v=$(given HS_MACVTAP_VERSION); [ -n "$v" ] && printf ' --macvtap-version %s' "$v"
   true
 }
 
@@ -825,7 +1097,9 @@ bootstrap() { # stages, then args for bootstrap-k3s.sh
   stages="$1"; shift
   script="$WORK_TMP/bootstrap-k3s.sh"
   run curl -sfL --connect-timeout 10 --max-time 120 "$RAW/$REF/scripts/bootstrap-k3s.sh" -o "$script" || fail "Could not download bootstrap-k3s.sh."
-  progress "Installing" "$stages" sh "$script" "$@" || fail "Installation failed. See the output above."
+  # The low-level entry takes explicit arguments. The policy decision and any
+  # signed version pins have already been resolved by this installer.
+  HS_VERSION_POLICY=custom progress "Installing" "$stages" sh "$script" "$@" || fail "Installation failed. See the output above."
 }
 
 # ------------------------------------------------------------------ flows
@@ -925,10 +1199,35 @@ find_cluster() {
     https://*) url="$server" ;;
     *) if [ "$DIST" = rke2 ]; then url="https://$host:9345"; else url="https://$host:6443"; fi ;;
   esac
-  # The cluster's own version, where its API server reports it without credentials.
-  JOIN_VERSION=""
-  [ "$DRY" = 1 ] || JOIN_VERSION=$(curl -sk --max-time 5 "https://$host:6443/version" 2>/dev/null \
-    | sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p' | head -n 1)
+  join_api="https://$host:6443"
+}
+
+cluster_version() {
+  # Prefer the system trust store. Default K3s/RKE2 self-signed certificates
+  # can also be verified using the cluster CA hash from the secure join token.
+  if ! curl -fsS --max-time 5 "$join_api/version" -o "$WORK_TMP/join-version" 2>/dev/null; then
+    case "$token" in K10*::*) ca_hash=${token%%::*}; ca_hash=${ca_hash#K10} ;; *) return 1 ;; esac
+    curl -kfsS --max-time 5 "$url/cacerts" -o "$WORK_TMP/join-ca" 2>/dev/null || return 1
+    [ "$(sha256sum "$WORK_TMP/join-ca" | cut -d' ' -f1)" = "$ca_hash" ] || return 1
+    curl -fsS --cacert "$WORK_TMP/join-ca" --max-time 5 "$join_api/version" \
+      -o "$WORK_TMP/join-version" 2>/dev/null || return 1
+  fi
+  sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p' "$WORK_TMP/join-version" | head -n 1
+}
+
+pin_join_version() {
+  suffix=k3s; [ "$DIST" != rke2 ] || suffix=rke2r
+  pattern="^v[0-9]+\.[0-9]+\.[0-9]+\+${suffix}[0-9]+$"
+  reported=""
+  [ "$DRY" = 1 ] || reported=$(cluster_version)
+  if printf '%s\n' "$reported" | grep -Eq "$pattern"; then
+    [ -z "$K8S_VERSION" ] || [ "$K8S_VERSION" = "$reported" ] || fail "HS_K8S_VERSION differs from the existing server version $reported."
+    K8S_VERSION="$reported"
+  elif [ -z "$K8S_VERSION" ]; then
+    K8S_VERSION=$(ask HS_K8S_VERSION "Existing cluster version" "The server's exact $DIST release could not be confirmed. Copy its version from $DIST --version on the existing server." "") || exit 1
+  fi
+  printf '%s\n' "$K8S_VERSION" | grep -Eq "$pattern" || fail "Set HS_K8S_VERSION to the exact $DIST release running on the existing server."
+  join_pinned=yes
 }
 
 # Room for Longhorn in a volume of its own: "vg usable reserve" in GB, when
@@ -1017,8 +1316,17 @@ Longhorn replicates volumes across nodes and provides snapshots and backups. The
   [ "$longhorn" = yes ] && comps="$comps longhorn"
   [ "$kubevirt" = yes ] && comps="$comps kubevirt cdi"
   comps="$comps homestead"
+  if [ -n "$(given HS_MACVTAP_VERSION)" ] && { [ "$kubevirt" != yes ] || ! network_enabled HS_MULTUS; }; then
+    fail "HS_MACVTAP_VERSION requires KubeVirt and Multus."
+  fi
+  new_version_policy
+  if [ "$version_policy" = tested ]; then
+    version_message="$selection_source:
+$(cat "$WORK_TMP/combination")"
+  else version_message="Custom versions. Select a component to change its version."; fi
   # shellcheck disable=SC2086
-  summary "Review the settings below. Select a component to change its version, or select Install to begin.
+  summary "Review the settings below.
+$version_message
 
   Installation mode    New cluster (first server node)
   Distribution         $(dist_name)
@@ -1054,11 +1362,13 @@ join_cluster() { # server|agent|tiebreaker
   if [ "$1" = tiebreaker ]; then LH_VOLUME=""; LH_LINE=""; LH_DATA_PATH=""
   else pick_longhorn_path; pick_longhorn_volume; fi
   pick_console
-  summary "Review the settings below. Select a component to change its version, or select Install to begin.
+  pin_join_version
+  summary "Review the settings below.
 
   Installation mode    Join an existing cluster as a $(case "$1" in server) echo "server node" ;; tiebreaker) echo "tiebreaker (an etcd vote only)" ;; *) echo "worker node" ;; esac)
   Distribution         $(dist_name)
   Cluster              $url
+  Kubernetes version   $K8S_VERSION (existing cluster)
   Host console         $(console_line)
   Node name            $(hostname)
   Node IP address      $NODE_IP${LH_LINE:+
@@ -1078,6 +1388,17 @@ add_to_cluster() {
     msg "Homestead Already Installed" "Homestead is already running on this cluster at http://$(default_ip):8088. Update it from Settings > About > Homestead updates."
     exit 0
   fi
+  case "${HS_VERSION_POLICY:-tested}" in
+    custom) ;;
+    tested)
+      choice=stop
+      if interactive && [ -z "$(given HS_YES)" ]; then
+        choice=$(choose HS_VERSION_POLICY "Existing cluster" "This installer has no tested transition for adding components to the existing cluster." \
+          stop "Stop installation" custom "Custom: install the selected add-ons") || exit 1
+      fi
+      [ "$choice" = custom ] || fail "Adding components to this existing cluster requires explicit Custom selection or HS_VERSION_POLICY=custom." ;;
+    *) fail "Set HS_VERSION_POLICY to tested or custom." ;;
+  esac
   comps="homestead"; storage="Longhorn (already installed)"
   if ! $kcmd get crd volumes.longhorn.io >/dev/null 2>&1; then comps="longhorn homestead"; storage="Longhorn (to be installed)"; fi
   # shellcheck disable=SC2086
@@ -1821,7 +2142,7 @@ apply_setup_code() { # kubectl... : the code set ahead, from stdin, never on a c
 }
 setup_code_line() { # kubectl... -> where the first admin's setup code is, or the code itself
   code=""
-  if [ "$DRY" = 0 ]; then
+  if [ "$DRY" = 0 ] && [ "${HS_HIDE_SETUP_CODE:-no}" != yes ]; then
     i=0; while [ $i -lt 30 ]; do
       code=$("$@" -n lab get secret homestead-setup -o jsonpath='{.data.code}' 2>/dev/null | base64 -d 2>/dev/null)
       [ -n "$code" ] && break; i=$((i+1)); sleep 2
@@ -2372,12 +2693,13 @@ kind_name() {
 }
 
 # The checks alone only read, and say themselves when they are not run as root.
-[ "$(id -u)" = 0 ] || [ "$DRY" = 1 ] || [ "$ACTION" = check ] || {
+[ "$(id -u)" = 0 ] || [ "$DRY" = 1 ] || [ "$ACTION" = check ] || [ "$ACTION" = check-combination ] || {
   [ "$ACTION" != uninstall ] || fail "This must run as root: $UNINSTALL_AGAIN"
   fail "The installer must run as root: curl ... | sudo sh"
 }
 banner() { say "Homestead installer ($REF)$([ "$DRY" = 1 ] && printf ', dry run: no changes will be made')"; }
 case "$ACTION" in
+  check-combination) check_combination; exit $? ;;
   check) ROLE=$(given HS_ROLE); prechecks "${ROLE:-server}" ;;
   console) banner; configure_console; exit $? ;;
   install) banner; do_install; exit 0 ;;

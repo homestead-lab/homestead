@@ -17,7 +17,7 @@ import homestead_platform as PLATFORM
 # (an install, an upgrade, a host or disk change) from what the cluster has.
 ALLOWED = {
     ("homestead_addons", "_can_install"), ("homestead_addons", "set_kubevirt_emulation"),
-    ("homestead_baseline", "install"), ("homestead_components", "upgrade"),
+    ("homestead_baseline", "install"), ("homestead_components", "_submit_upgrade"),
     ("homestead_components", "_manage_operator_route"), ("homestead_csi_restore", "support"),
     ("homestead_disk_allocation", "_host"), ("homestead_disk_v2", "_inventory"),
     ("homestead_lhv2_upgrade", "plan"), ("homestead_lhv2_upgrade", "settings_review"),

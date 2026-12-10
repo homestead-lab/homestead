@@ -26,11 +26,14 @@ import time
 import homestead_vm_power_job as VM_POWER
 import homestead_vm_write as VM_WRITE
 import homestead_k3s_health as HEALTH
+import homestead_combinations as COMBINATIONS
+import homestead_validated as VALIDATED
 from homestead_version import VERSION
 import urllib.parse
 
 # Generated flags and installer behaviour must come from the same release.
 BOOTSTRAP = f"https://raw.githubusercontent.com/homestead-lab/homestead/v{VERSION}/scripts/bootstrap-k3s.sh"
+INSTALL = f"https://raw.githubusercontent.com/homestead-lab/homestead/v{VERSION}/scripts/install.sh"
 K3S = "https://get.k3s.io"
 # Pin the released 26.04.1 minimal build; later point releases must be chosen explicitly.
 UBUNTU = "https://cloud-images.ubuntu.com/minimal/releases/resolute/release-20260827/ubuntu-26.04-minimal-cloudimg-amd64.img"
@@ -61,6 +64,42 @@ def review(cfg):
         node["problem"] = check(node["address"]) if check else ""
     built["ok"] = not any(node["problem"] for node in built["nodes"])
     return built
+
+
+def _installation(cfg, setup, kubevirt, count, version):
+    if setup == "k3s":
+        return {"version_policy": "distribution", "k3s_version": version}
+    mode = cfg.get("version_policy", "tested")
+    if mode not in ("tested", "custom"):
+        raise ValueError("Choose Tested combinations or Custom versions for the new Homestead cluster.")
+    if mode == "custom":
+        if count > 1 and not version:
+            raise ValueError("Enter the exact k3s version so every VM in this custom cluster joins on the same release.")
+        return {"version_policy": mode, "k3s_version": version}
+    topology = "single-node" if count == 1 else "multi-node"
+    parts = {"k3s", "kube-vip", "multus"}
+    if setup == "homestead":
+        parts.add("longhorn")
+    if kubevirt:
+        parts.update(("kubevirt", "cdi", "macvtap"))
+    document = VALIDATED.combination_catalog()
+    default_image = not cfg.get("image_id") and (cfg.get("image_url") or UBUNTU) == UBUNTU
+    for row in reversed(document.get("combinations", [])):
+        host = row["host"]
+        if set(row["parts"]) != parts or row["topology"] != topology or row["homestead"] != VERSION:
+            continue
+        if default_image and (host["os"], host["release"], host["arch"]) != ("ubuntu", "26.04", "amd64"):
+            continue
+        if version and row["parts"]["k3s"] != version:
+            continue
+        if COMBINATIONS.latest_install(document, parts, host, topology, VERSION) != row:
+            continue
+        return {"version_policy": mode, "k3s_version": row["parts"]["k3s"], "combination": {
+            "id": row["id"], "install_run": row["install_run"], "parts": row["parts"], "host": host,
+            "topology": topology, "tested": row["tested"]}}
+    hosts = "one host" if count == 1 else "multiple hosts"
+    raise ValueError(f"No tested combination matches this setup. Homestead {VERSION} needs a signed test for "
+                     f"these components on {hosts}. Choose another setup or select Custom versions.")
 
 
 def _answers(ip, port, timeout=2.0):
@@ -119,29 +158,53 @@ def plan(cfg):
     nodes += [{"name": f"{prefix}-agent-{i + 1}", "role": "agent", "address": addresses[servers + i]}
               for i in range(agents)]
     return {"name": prefix, "nodes": nodes, "setup": setup, "first": nodes[0]["address"], "kubevirt": kubevirt,
+            **_installation(cfg, setup, kubevirt, count, version),
             "url": f"http://{nodes[0]['address']}:8088" if setup != "k3s" else ""}
 
 
-def user_data(node, first, token, password, setup, k3s_version="", kubevirt=False, health=None):
+def user_data(node, first, token, password, setup, k3s_version="", kubevirt=False, health=None, *,
+              version_policy="tested", combination=None):
     """cloud-init for one node: a login, the guest agent (so its address shows
     here), and the line that makes it a server or joins it to the first."""
     version = f" --k3s-version {k3s_version}" if k3s_version else ""
     if setup == "k3s":
-        env = f"K3S_TOKEN={token}" + (f" INSTALL_K3S_VERSION={k3s_version}" if k3s_version else "")
+        env = 'K3S_TOKEN="$join_token"' + (f" INSTALL_K3S_VERSION={k3s_version}" if k3s_version else "")
         if node["address"] == first:
             line = f"curl -sfL {K3S} | {env} sh -s - server --cluster-init"
         elif node["role"] == "server":
             line = f"curl -sfL {K3S} | {env} sh -s - server --server https://{first}:6443"
         else:
             line = f"curl -sfL {K3S} | {env} K3S_URL=https://{first}:6443 sh -s - agent"
-    elif node["address"] == first:
-        storage = " --no-longhorn" if setup == "local" else ""
-        vms = " --kubevirt" if kubevirt else ""
-        line = f"curl -sfL {BOOTSTRAP} | K3S_TOKEN={token} sh -s - server{storage}{vms}{version}"
-    elif node["role"] == "server":
-        line = f"curl -sfL {BOOTSTRAP} | sh -s - join https://{first}:6443 {token}{version} --longhorn-data-path /mnt/longhorn-os"
     else:
-        line = f"curl -sfL {BOOTSTRAP} | sh -s - agent https://{first}:6443 {token}{version} --longhorn-data-path /mnt/longhorn-os"
+        tested = version_policy == "tested"
+        if version_policy not in ("custom", "tested") or (tested and not combination):
+            raise ValueError("Review a tested combination or explicitly choose Custom versions before creating VMs.")
+        join_kind = "join" if node["role"] == "server" else "agent"
+        if tested:
+            env = (f"HS_DIST=k3s HS_VERSION={VERSION} HS_TOPOLOGY={combination['topology']} "
+                   f"HS_COMBINATION_ID={combination['id']} HS_K8S_VERSION={k3s_version} "
+                   f"HS_LONGHORN={'yes' if setup == 'homestead' else 'no'} HS_KUBEVIRT={'yes' if kubevirt else 'no'} "
+                   "HS_KUBEVIP=yes HS_MULTUS=yes HS_VERSION_POLICY=tested")
+            if node["address"] == first:
+                line = (f"curl -fsSL {INSTALL} -o /run/homestead-install.sh && "
+                        f"{env} HS_ROLE=new HS_NODE_IP={first} HS_YES=1 HS_CONSOLE=no HS_LONGHORN_VOLUME=0 HS_HIDE_SETUP_CODE=yes "
+                        'K3S_TOKEN="$join_token" sh /run/homestead-install.sh')
+            else:
+                line = (f"curl -fsSL {INSTALL} -o /run/homestead-install.sh && "
+                        f"{env} sh /run/homestead-install.sh --check-combination && "
+                        f"curl -fsSL {BOOTSTRAP} -o /run/homestead-join.sh && "
+                        f'sh /run/homestead-join.sh {join_kind} https://{first}:6443 "$join_token"{version} --longhorn-data-path /mnt/longhorn-os')
+        elif node["address"] == first:
+            storage = " --no-longhorn" if setup == "local" else ""
+            vms = " --kubevirt" if kubevirt else ""
+            line = f'curl -sfL {BOOTSTRAP} | HS_VERSION_POLICY=custom K3S_TOKEN="$join_token" sh -s - server{storage}{vms}{version}'
+        else:
+            line = (f'curl -sfL {BOOTSTRAP} | sh -s - {join_kind} https://{first}:6443 "$join_token"{version} '
+                    "--longhorn-data-path /mnt/longhorn-os")
+    token_path = "/run/homestead-cluster-token"
+    files = HEALTH.cloud_files(health) if health else []
+    files.append({"path": token_path, "owner": "root:root", "permissions": "0600", "content": token})
+    command = f'join_token=$(cat {token_path}) && {{ {line}; }} 2>&1 | tee {LOG}'
     return "\n".join([
         "#cloud-config",
         f"hostname: {node['name']}",
@@ -151,12 +214,12 @@ def user_data(node, first, token, password, setup, k3s_version="", kubevirt=Fals
         "chpasswd: {expire: false}",
         "package_update: true",
         "packages: [qemu-guest-agent, curl, python3]" if health else "packages: [qemu-guest-agent, curl]",
-        *(["write_files: " + json.dumps(HEALTH.cloud_files(health))] if health else []),
+        "write_files: " + json.dumps(files),
         "runcmd:",
         "  - [systemctl, enable, --now, qemu-guest-agent]",
         # Printed to the serial console as well as kept in LOG, so the job's
         # log in Homestead shows the install as it happens.
-        f"  - [sh, -c, {json.dumps(line + f' 2>&1 | tee {LOG}')}]",
+        f"  - [bash, -o, pipefail, -c, {json.dumps(command)}]",
         ""])
 
 
@@ -186,8 +249,9 @@ def prepare(cfg, token=None, guest_checks=False):
               "image_id": cfg.get("image_id") or "", "image_url": "" if cfg.get("image_id") else (cfg.get("image_url") or UBUNTU),
               "static_ip": dict(static, address=node["address"]),
               "cloud_init": user_data(node, built["first"], token, str(cfg["password"]), built["setup"],
-                                      str(cfg.get("k3s_version") or ""), built["kubevirt"],
-                                      next(row for row in health["nodes"] if row["name"] == node["name"]) if health else None),
+                                      built["k3s_version"], built["kubevirt"],
+                                      next(row for row in health["nodes"] if row["name"] == node["name"]) if health else None,
+                                      version_policy=built["version_policy"], combination=built.get("combination")),
               # VMs inside these VMs need the host's CPU as it is, virtualisation
               # included - where the host allows nesting. Without it KubeVirt in
               # the cluster emulates.

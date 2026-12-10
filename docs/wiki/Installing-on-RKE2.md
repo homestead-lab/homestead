@@ -106,10 +106,12 @@ stops on anything that would make the install fail, saying what to put right.
 
 It asks which address the other machines reach this one on, when it has more
 than one, and whether to install KubeVirt. The installation summary then
-shows the settings and the version of each component - RKE2 from its stable
-channel, Longhorn, KubeVirt, CDI and Homestead from their current releases.
-Select a component to install another version: the list comes live from
-RKE2's release channels and from GitHub.
+shows the host's signed tested combination, its exact versions and the
+fresh-install test that verified them together. The installer uses its Stable
+or Dev channel's latest compatible promotion, including the tested Homestead
+release. Set `HS_VERSION` or give a release tag with `--ref` to require an exact
+Homestead release. Choose **Custom** to select
+individual versions from RKE2's release channels and GitHub.
 
 ![The installation summary](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-tui-ready.png)
 
@@ -132,10 +134,10 @@ setup code, which the installer prints beside the address
 ([First sign-in](Installing-Homestead#first-sign-in) says where else to find it).
 
 The installer runs [`bootstrap-k3s.sh`](https://github.com/homestead-lab/homestead/blob/main/scripts/bootstrap-k3s.sh)
-with `--rke2` to do this. You can run it yourself instead, with no questions:
+for the installation. Direct use requires explicit Custom policy. Use `install.sh` for a signed tested combination.
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - server --rke2
+curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo HS_VERSION_POLICY=custom sh -s - server --rke2
 ```
 
 Options go after `server`:
@@ -167,7 +169,8 @@ curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts
 Select **Install Homestead**, then **Join an existing cluster as a worker
 node** (runs apps) or **as a server node** (control plane and etcd as well),
 and give the first machine's address. Install the same RKE2 version as the
-existing servers; select it on the summary if the cluster does not report it. The installer sees that the cluster runs RKE2 - its
+existing servers. If the installer cannot confirm it, copy the exact tag from
+`rke2 --version` on the existing server. The installer sees that the cluster runs RKE2 - its
 supervisor answers on port 9345 - and asks for the cluster's token, which is
 on the first machine:
 
@@ -175,16 +178,18 @@ on the first machine:
 sudo cat /var/lib/rancher/rke2/server/node-token
 ```
 
+For direct bootstrap commands, set `EXISTING_RELEASE` on the joining host to the exact tag shown by `rke2 --version` on the existing server.
+
 Or, with no questions, as a **worker**:
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - agent https://192.0.2.10:9345 <token> --rke2 --longhorn-data-path /mnt/longhorn-os
+curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - agent https://192.0.2.10:9345 <token> --rke2 --rke2-version "$EXISTING_RELEASE" --longhorn-data-path /mnt/longhorn-os
 ```
 
 As another **server**:
 
 ```bash
-curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - join https://192.0.2.10:9345 <token> --rke2 --longhorn-data-path /mnt/longhorn-os
+curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/bootstrap-k3s.sh | sudo sh -s - join https://192.0.2.10:9345 <token> --rke2 --rke2-version "$EXISTING_RELEASE" --longhorn-data-path /mnt/longhorn-os
 ```
 
 Use `192.0.2.10` as the first machine's address, and your token. **Cluster →

@@ -57,8 +57,6 @@ echo "OS ${PRETTY_NAME:-${ID:-Linux}}"
 echo "OSID ${ID:-} ${VERSION_ID:-}"
 echo "KERNEL $(uname -r)"
 echo "ARCH $(uname -m)"
-# A kernel setting a validated-versions workaround needs (homestead_validated.fixed).
-echo "SYSCTL kernel.apparmor_restrict_unprivileged_unconfined=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_unconfined 2>/dev/null)"
 echo "UP $(cut -d. -f1 /proc/uptime)"
 [ -f /var/run/reboot-required ] && echo "REBOOT $(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null | cut -c1-300)"
 if command -v apt-get >/dev/null 2>&1; then
@@ -269,7 +267,9 @@ def layout(blocks, starts):
 
 def read(node, refresh=False, now=None):
     """Look at node's OS now and keep what was seen."""
-    out, err = hostrun.run(node, f"REFRESH={1 if refresh else 0}\n" + SCRIPT, timeout=240 if refresh else 90)
+    import homestead_live_combination as COMBINATION
+    observed = COMBINATION.sysctl_script(VALIDATED.combination_catalog())
+    out, err = hostrun.run(node, f"REFRESH={1 if refresh else 0}\n" + observed + SCRIPT, timeout=240 if refresh else 90)
     facts = parse(out)
     if not facts["complete"]:
         # The facts are one per line, so the last one says how far it got.

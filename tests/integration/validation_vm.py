@@ -140,7 +140,7 @@ def boot(work, release, kernel, sysctls, base, console):
     return qemu, Guest(work, key)
 
 
-def install(guest, kernel, pin="", homestead="", host_package="", checkout=None):
+def install(guest, kernel, pin="", homestead="", host_package="", checkout=None, installer_ref=None):
     if kernel:
         package = kernel.split("=", 1)[0]
         guest.wait("the candidate kernel's boot",
@@ -151,7 +151,7 @@ def install(guest, kernel, pin="", homestead="", host_package="", checkout=None)
     log("running the installer, as a person would")
     # The answers a person accepting the defaults gives; unattended, the
     # installer asks for each one it would otherwise show.
-    env = ("HS_ROLE=new HS_DIST=k3s HS_LONGHORN=yes HS_KUBEVIRT=yes HS_NODEPROBE=yes HS_CONSOLE=yes "
+    env = ("HS_VERSION_POLICY=custom HS_ROLE=new HS_DIST=k3s HS_LONGHORN=yes HS_KUBEVIRT=yes HS_NODEPROBE=yes HS_CONSOLE=yes "
            "HS_LONGHORN_VOLUME=0 HS_NODE_IP=$(hostname -I | cut -d' ' -f1) HS_YES=1")
     if pin:
         if pin.startswith("HS_DIST="):
@@ -161,10 +161,19 @@ def install(guest, kernel, pin="", homestead="", host_package="", checkout=None)
         env += f" HS_VERSION={homestead}"
     if checkout:
         installer = validation_checkout.prepare(guest, *checkout)
+        if homestead:
+            if not re.fullmatch(r"\d+\.\d+\.\d+(?:-dev\.\d+)?", homestead):
+                raise ValueError("invalid Homestead version for the checkout manifest")
+            guest.ssh(f"sudo ln -s main {validation_checkout.ASSETS}/v{homestead}")
         env += " HOMESTEAD_REF=main"
     else:
         installer = "/tmp/install.sh"
-        guest.ssh(f"curl --retry 3 -fsSL {INSTALLER} -o {installer}")
+        source = INSTALLER
+        if installer_ref is not None:
+            if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-dev\.\d+)?", installer_ref):
+                raise ValueError("the combination installer must be a versioned Homestead release")
+            source = INSTALLER.replace("/main/", f"/{installer_ref}/")
+        guest.ssh(f"curl --retry 3 -fsSL {source} -o {installer}")
     def launch(options):
         guest.ssh(f"sudo {options} sh {installer} > /tmp/install.log 2>&1 "
                   "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)

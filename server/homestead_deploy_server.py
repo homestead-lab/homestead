@@ -25,6 +25,7 @@ import homestead_deploy_manifests as MANIFESTS
 import homestead_env_secrets as ENVSEC
 import homestead_hardware as HW
 import homestead_helm as HELM
+import homestead_validated as VALIDATED
 import homestead_host_access as HOSTACCESS
 import homestead_icons as ICONS
 import homestead_import_job as IMPORT_JOB
@@ -572,6 +573,16 @@ def _service_listeners(deployment, services):
 def _helm(request):
     b = request.body
     action = request.path.rsplit("/", 1)[1]
+    part = HELM.platform_part({"metadata":{"name":b.get("name"), "namespace":HELM.CONTROLLER_NS},
+                               "spec":{"targetNamespace":b.get("namespace")}})
+    if part:
+        with VALIDATED.POLICY_LOCK:
+            VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
+            return _helm_change(b, action, part)
+    return _helm_change(b, action)
+
+
+def _helm_change(b, action, part=None):
     result = (HELM.install(b) if action == "install" else HELM.upgrade(b) if action == "upgrade"
               else HELM.uninstall(b.get("namespace", ""), b.get("name", "")))
     _cache.pop("helm", None)
@@ -582,7 +593,8 @@ def _helm(request):
     home = chart.pop("namespace", HELM.CONTROLLER_NS)
     result["operation"] = OPS.start("helm", f"Helm {action} {name}",
                                     {"kind": "HelmChart", "name": name, "namespace": home},
-                                    "/helm", {"namespace": home, "name": job, "action": action, **chart},
+                                    "/helm", {"namespace": home, "name": job, "action": action, **chart,
+                                              **({"platform_part":part} if part else {})},
                                     "Waiting for the Helm controller")
     return result
 
