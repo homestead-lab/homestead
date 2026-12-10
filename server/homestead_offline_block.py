@@ -123,7 +123,7 @@ def run(config, approved=None):
         before = inventory()
         meta = json.loads((root / "volume.meta").read_bytes())
         size = meta.get("Size")
-        require(type(size) is int and size == config["size"] and meta.get("SectorSize") in (512, BLOCK)
+        require(type(size) is int and size == config["size"] and type(meta.get("SectorSize")) is int and meta["SectorSize"] in (512, BLOCK)
                 and isinstance(meta.get("Head"), str) and re.fullmatch(r"volume-head-\d+\.img", meta["Head"])
                 and meta.get("Dirty") is False and meta.get("Rebuilding") is False and meta.get("Error") == ""
                 and meta.get("Encrypted", False) is False and meta.get("BackingFilePath") == ""
@@ -138,7 +138,10 @@ def run(config, approved=None):
                     and st.st_size == size and st.st_dev == dev, "Replica image identity changed.")
             files[name] = fd
             ids[name] = [st.st_ino, st.st_ctime_ns]
-            parents[name] = json.loads((root / (name + ".meta")).read_bytes())["Parent"]
+            parent = json.loads((root / (name + ".meta")).read_bytes()).get("Parent")
+            require(isinstance(parent, str) and (parent == "" or re.fullmatch(r"volume-snap-[A-Za-z0-9_-]+\.img", parent)),
+                    "Invalid parent in snapshot metadata.")
+            parents[name] = parent
         require({n for n in before if n.endswith(".img.meta")} == {n + ".meta" for n in files},
                 "Snapshot metadata and images do not match.")
         require(meta["Head"] in parents and meta.get("Parent") == parents[meta["Head"]],

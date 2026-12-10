@@ -226,6 +226,11 @@ class FilesystemProof(unittest.TestCase):
                 meta_file.write_text(json.dumps({**meta,**change}))
                 with self.assertRaises(ValueError): BLOCK.run(config)
             meta_file.write_text(json.dumps(meta))
+            base_meta=root/(base+".meta")
+            for invalid_parent in (None, False, [], 0):
+                base_meta.write_text(json.dumps({"Parent":invalid_parent}))
+                with self.assertRaisesRegex(ValueError,"Invalid parent"): BLOCK.run(config)
+            base_meta.write_text(json.dumps({"Parent":""}))
             p=BLOCK.run(config)
             self.assertFalse(p["readable"])
             self.assertEqual(2,p["views"])
