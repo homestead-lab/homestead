@@ -1,0 +1,190 @@
+"""Rehearse a full fresh combination, or an in-place update from an approved combination."""
+import argparse
+import json
+import os
+import pathlib
+import shlex
+import sys
+import uuid
+from contextlib import ExitStack
+from types import SimpleNamespace
+
+import validation_checkout
+import validation_checks as checks
+import validation_platform as platform
+import validation_vm as vm
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import tested_combinations as combos
+import validated_candidates as candidates
+
+
+def pins(desired):
+    parts = desired["parts"]
+    distro, = parts.keys() & platform.PARTS.DISTRIBUTIONS.keys()
+    options = [f"HS_DIST={distro}", "HS_KUBEVIP=yes", "HS_MULTUS=yes",
+               f"HS_K8S_VERSION={parts[distro]}", f"HOMESTEAD_REF=v{desired['homestead']}"]
+    for name, version in sorted(parts.items()):
+        if name == distro:
+            continue
+        option = "HS_MACVTAP_VERSION" if name == "macvtap" else platform.PARTS.REGISTRY[name].pin
+        if not platform.ENV_PIN.fullmatch(option):
+            raise ValueError(f"the combination installer needs an exact option for {name}")
+        options.append(f"{option}={version}")
+    return " ".join(options)
+
+
+def observed(guest, desired):
+    nodes = json.loads(guest.kubectl("get nodes -o json"))["items"]
+    if len(nodes) != 1 or not any(c["type"] == "Ready" and c["status"] == "True" for c in nodes[0]["status"]["conditions"]):
+        raise ValueError("the cluster did not report one ready node")
+    os_name, release = guest.ssh('. /etc/os-release && printf "%s\\n%s\\n" "$ID" "$VERSION_ID"').strip().splitlines()
+    host = {"os": os_name, "release": release, "arch": guest.ssh("dpkg --print-architecture").strip(),
+            "kernel": guest.ssh("uname -r").strip(),
+            "sysctls": {key: guest.ssh("sysctl -n " + shlex.quote(key)).strip() for key in desired["host"]["sysctls"]}}
+    release = guest.kubectl("-n lab exec deployment/homestead -c homestead -- python3 -c "
+                            + shlex.quote("import sys;sys.path.insert(0,'/srv');import homestead_version as v;print(v.VERSION)")).strip()
+    return {"parts": platform.inventory(guest), "host": host, "homestead": release, "topology": "single-node"}
+
+
+def verify_stack(guest, desired):
+    seen = {}
+    def ready():
+        seen.clear()
+        seen.update(observed(guest, desired))
+        return True if seen == desired else f"observed {seen}"
+    guest.wait("exact requested host and running platform", ready, 1200)
+    return dict(seen)
+
+
+# The setup code, generated password and session cookie stay inside the disposable VM.
+# The caller sees only the HTTP result. Store the cookie in an owner-only guest file.
+CLIENT = '''
+import base64, http.cookiejar, json, os, secrets, subprocess, sys, urllib.request
+os.umask(0o077)
+args = json.loads(sys.argv[1])
+kubectl = args["kubectl"]
+def kget(*command):
+    return subprocess.check_output(kubectl + list(command), text=True).strip()
+ip = kget("-n","lab","get","svc","homestead","-o","jsonpath={.spec.clusterIP}")
+url = "http://" + ip + ":8088" + args["path"]
+jar = http.cookiejar.MozillaCookieJar(os.path.expanduser("~/.combination-session"))
+if os.path.isfile(jar.filename):
+    jar.load(ignore_discard=True)
+body = args.get("body")
+if args["path"] == "/api/auth/setup":
+    code = kget("-n","lab","get","secret","homestead-setup","-o","jsonpath={.data.code}")
+    body = {"username":"rehearsal","password":secrets.token_urlsafe(32),"setup_code":base64.b64decode(code).decode()}
+request = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type":"application/json","X-Homestead-Auth":"1"})
+try:
+    with urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)).open(request, timeout=30) as response:
+        result = json.load(response)
+except urllib.error.HTTPError as error:
+    raise SystemExit(f"{args['path']}: HTTP {error.code}: {error.read(400).decode(errors='replace')}")
+jar.save(ignore_discard=True)
+print(json.dumps({} if args["path"] == "/api/auth/setup" else result))
+'''
+
+
+def api(guest, path, body=None):
+    command = ["sudo", "/var/lib/rancher/rke2/bin/kubectl", "--kubeconfig", "/etc/rancher/rke2/rke2.yaml"] if guest.rke2 else ["sudo", "k3s", "kubectl"]
+    request = json.dumps({"kubectl": command, "path": path, "body": body})
+    return json.loads(guest.ssh("python3 - " + shlex.quote(request), input_text=CLIENT, timeout=60))
+
+
+def apply_upgrade(guest, source, target):
+    part = combos.transition(source, target)
+    row_id = platform.PARTS.REGISTRY[part].row
+    api(guest, "/api/auth/setup", {})
+    api(guest, "/api/updates/validated/settings", {"platform": "custom", "host": "validated"})
+    report = api(guest, "/api/cluster/components?force=1")
+    row, = [r for r in report["components"] if r["id"] == row_id]
+    wanted = target["parts"][part]
+    if row.get("next") != wanted or row.get("installed", "").removeprefix("v") != source["parts"][part].removeprefix("v"):
+        raise ValueError(f"the product offers {row.get('next')!r} from {row.get('installed')!r}, not this transition")
+    response = api(guest, "/api/cluster/components/upgrade", {"component": row_id, "to": wanted})
+    operation = response["operation"]["id"]
+    def finished():
+        op = next((job for job in api(guest, "/api/operations") if job["id"] == operation), {})
+        if op.get("status") in ("failed", "cancelled"):
+            raise ValueError(f"the product upgrade {operation} ended {op['status']}: {op.get('message', '')}")
+        return True if op.get("status") == "succeeded" else str(op.get("status") or "waiting for operation")
+    guest.wait("the Homestead upgrade operation to succeed", finished, 3600)
+    return {"id": operation, "status": "succeeded", "component": part, "from": source["parts"][part], "to": wanted}
+
+
+def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None):
+    target = trial["target"]
+    initial = trial["source"] if phase == "upgrade" else target
+    guest.rke2 = "rke2" in initial["parts"]
+    vm.install(guest, kernel, pins(initial), initial["homestead"], checkout=checkout,
+               installer_ref=None if checkout else "v" + initial["homestead"])
+    if checkout:
+        deployed = guest.kubectl('-n lab get deployment homestead -o jsonpath=\'{.spec.template.spec.containers[?(@.name=="homestead")].image}\'')
+        if deployed.strip() != checkout[0]:
+            raise ValueError("the guest deployment does not use the pull request build")
+    guest.wait("Homestead Ready", lambda: vm.homestead_ready(guest), 1800)
+    receipt["before"] = verify_stack(guest, initial)
+    marker = uuid.uuid4().hex
+    if phase == "upgrade":
+        checks.seed(guest, marker, "edge")
+        checks.read_holders(guest, marker, "edge", receipt.setdefault("before_upgrade", {}))
+        receipt["operation"] = apply_upgrade(guest, initial, target)
+        checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade", {}))
+    receipt["after"] = verify_stack(guest, target)
+    rows = receipt.setdefault("checks", [])
+    with ExitStack() as stores:
+        if prefix == "smoke":
+            vm.smoke(guest, marker, rows, stores)
+            for name in sorted(target["parts"], key=lambda p: p in platform.PARTS.NETWORK_PREREQUISITES):
+                if "platform-network" in platform.PARTS.REGISTRY[name].checks:
+                    vm.check(rows, "network-" + name, lambda n=name: platform.network_check(guest, n))
+        before, after = {}, {}
+        vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, {}))
+        rows[-1].update(before_restart=before, volumes=after)
+        if phase == "upgrade":
+            checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade_restart", {}))
+        receipt["after_restart"] = verify_stack(guest, target)
+
+
+def run(trial, phase, work, *, checkout=False):
+    target = trial["target"]
+    combos.supported(target)
+    if phase == "upgrade":
+        if not trial["source"]:
+            raise ValueError("a seed cannot have an upgrade rehearsal")
+        combos.transition(trial["source"], target)
+    host = target["host"]
+    package = "linux-image-" + host["kernel"]
+    version = candidates.host_packages().get(package)
+    if not version:
+        raise ValueError(f"{package} is unavailable from the tested Ubuntu archive")
+    args = SimpleNamespace(release="resolute", kernel=package + "=" + version,
+                           sysctl=[f"{k}={v}" for k, v in host["sysctls"].items()])
+    result = {"trial": trial, "phase": phase, "build": "checkout" if checkout else "release", "run": os.environ["RUN_URL"], "revision": os.environ["TEST_REVISION"], "guests": {}}
+    work.mkdir(parents=True, exist_ok=True)
+    image = validation_checkout.build(work) if checkout else None
+    for prefix in combos.RESTARTS:
+        row = result["guests"][prefix] = {}
+        try:
+            with vm.fresh_guest(work, args, prefix) as guest:
+                try:
+                    run_guest(guest, trial, phase, prefix, row, args.kernel, image)
+                finally:
+                    (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, {}))
+        except Exception as error:
+            row["error"] = str(error)[-1500:]
+            vm.log(f"{prefix} trial failed: {row['error']}")
+        (work / "combination-receipt.json").write_text(json.dumps(result, indent=2))
+    combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=["fresh", "upgrade"])
+    parser.add_argument("work", type=pathlib.Path)
+    parser.add_argument("--checkout", action="store_true", help="test the local PR build without attesting a release")
+    args = parser.parse_args()
+    run(json.loads(os.environ["TRIAL"]), args.phase, args.work, checkout=args.checkout)
