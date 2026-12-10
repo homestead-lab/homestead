@@ -740,6 +740,8 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/volumes/reclass/plan` | operator |  | homestead_storage |
 | GET | `/api/volumes/reclass/start` | admin |  | homestead_route_policy |
 | POST | `/api/volumes/reclass/start` | admin |  | homestead_storage |
+| POST | `/api/volumes/rename` | admin |  | homestead_storage_server |
+| POST | `/api/volumes/rename-plan` | admin |  | homestead_storage_server |
 | POST | `/api/volumes/repair-class` | admin |  | homestead_storage_classes |
 | GET | `/api/weekly-trim` | viewer |  | homestead_weekly_trim |
 | POST | `/api/weekly-trim/leave-out` | admin |  | homestead_weekly_trim |

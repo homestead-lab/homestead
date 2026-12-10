@@ -122,6 +122,7 @@ KEEPS_GUARDS = {
     "volume-rebalance": "volume replicas are being moved",
     "volume-restore": "a volume is being restored",
     "workload-copy": "volume data is being copied",
+    "volume-rename": "a claim name and its workload mounts are being switched",
     "workload-rename": "an app is being renamed with its volumes",
 }
 
@@ -129,6 +130,7 @@ KEEPS_GUARDS = {
 # (module, function, seconds) for a number written in that function. A
 # comment names a wait the number does not cover.
 DEADLINES = {
+    "volume-rename": ("homestead_volume_rename","PHASE_TIMEOUT"),
     "addon-remove": ("homestead_addon_removal", "WAIT_LIMIT"),  # each step's wait; counted while Homestead looks (GAP)
     "auto-update": ("homestead_autoupdate", "ROLLOUT_WAIT"),  # then ANSWER_WAIT
     "cluster-shutdown": ("homestead_cluster_shutdown", "LIFETIME"),

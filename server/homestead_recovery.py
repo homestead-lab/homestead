@@ -63,7 +63,7 @@ managed_by = lambda dep: {}
 # their modules give them, beside the ones server.py names by their module's
 # KIND: the run waits for every one of them.
 MOVES_OR_RESTARTS = ("host-os", "host-promote", "cluster-shutdown", "deployment", "move", "workload-copy", "workload-rename",
-                     "restructure", "reclass", "volume-restore", "snapshot-revert", "self-data-move",
+                     "restructure", "reclass", "volume-rename", "volume-restore", "snapshot-revert", "self-data-move",
                      "self-data-handoff", "self-data-prepare", "vm-migration", "vm-power", "image-update",
                      "image-rollback", "disk-retire", "disk-v2-convert", "disk-allocation", "longhorn-v2-prepare",
                      "platform-upgrade", "harvester-upgrade", "restore-test", "set-priority", "restore-swap",

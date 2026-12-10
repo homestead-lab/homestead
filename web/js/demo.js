@@ -277,7 +277,7 @@
     { id: "coral_usb", name: "Google Coral USB", host_path: "/dev/bus/usb", container_path: "/dev/bus/usb", builtin: false, usb_ids: ["18d1:9302"] },
   ];
   const volumes = [
-    { name: "pvc-demo-frigate", pvc_name: "frigate-config", namespace: "lab", attached_to: "frigate, homestead-smb",
+    { name: "pvc-demo-frigate", pvc_name: "frigate-config", namespace: "lab", engine: "v1", attached_to: "frigate, homestead-smb",
       attached: ["frigate", "homestead-smb"],
       pod_status: "Running", state: "attached", robustness: "healthy", node: "harvester-node2",
       size_gb: 20, actual_gb: 27.8, used_pct: 19, replicas: 2,
@@ -312,7 +312,7 @@
       size_gb: 20, actual_gb: 7.4, used_pct: 37, replicas: 2, access_modes: ["ReadWriteOnce"],
       storage_class: "longhorn-r2", last_used_secs: 0, pod_status: "",
       restore: { pct: 41, error: "" } },
-    { name: "pvc-demo-scratch", pvc_name: "scratch-test", namespace: "lab", attached_to: "",
+    { name: "pvc-demo-scratch", pvc_name: "scratch-test", namespace: "lab", engine: "v1", attached_to: "",
       pod_status: "", state: "detached", robustness: "unknown", node: "",
       // Longhorn reports this on a resting volume; it is not a fault.
       health_reason: "", size_gb: 5, actual_gb: 0.2, used_pct: 4, replicas: 2,

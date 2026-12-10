@@ -26,6 +26,14 @@ After two recorded rebuild failures during the current loss of redundancy, an ad
 
 For a shared Longhorn V1 filesystem, choose **Recover volume** and select a storage class restricted to independent disks on at least two hosts. The review lists eligible hosts and affected workloads. Homestead copies files with the original mounted read-only while apps keep running. Under **Recent jobs**, choose **Review write pause** when the online copy finishes. Confirm when the listed workloads can stop. Homestead then syncs changes, compares file contents by checksum and checks ownership, permissions, ACLs and extended attributes. A file read error or a difference holds the job for inspection. After verification, the replacement takes the original claim name and the workloads restart. The original volume and its snapshot history remain available under **Old copies**. The replacement contains the current filesystem.
 
+### Rename a volume claim
+
+From **Volumes**, choose **Rename volume** and enter an unused claim name in the same namespace. The review names the apps that will go offline, the apps that will stay stopped, and every file share that will be interrupted. Finish file transfers first. Type the full new name to start. Your files stay on the same disk, and shares return at their usual addresses when the file server is ready.
+
+Homestead protects the existing disk with Retain, reserves the destination name, pauses its writers and binds the same PV directly to the destination claim. The job updates the mounts and managed share definitions, restores the reviewed replica counts, and waits for the apps to become Ready. **Recent jobs** shows the current step and explains a pause. If a controller or the binding changes unexpectedly, the job pauses. A step that waits for 15 minutes times out and keeps its recovery record. Check the named resource, then use **Resume** in Recent jobs to continue from that step. The original reclaim policy is restored after verification.
+
+The workflow supports standalone Longhorn claims used by Deployments. Controller-owned claims, VMs, active Jobs, autoscaled apps and unsupported consumers need their owner to coordinate the change. Update external manifests and clients that refer to the old claim name. The backing volume ID and the share names stay the same.
+
 ### Offline repair of a retained original
 
 An administrator can open **Repair offline volume** on a detached, single-copy V1 claim, or **Review offline repair** under **Old copies**. The review identifies the backing volume. A retained PV uses its own name for confirmation, even if the production replacement has inherited the old claim name.

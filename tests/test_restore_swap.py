@@ -631,7 +631,7 @@ class CancelTests(Base):
 class RegisterTests(Base):
     def test_the_storage_module_registers_the_kind(self):
         import homestead_storage_server as STORAGE_SERVER
-        ops = types.SimpleNamespace(RESOLVERS={"volume-restore": lambda item: None}, RESUMABLE={}, CANCELLERS={},
+        ops = types.SimpleNamespace(RESOLVERS={"volume-restore": lambda item: None}, RESUMABLE={}, RESUMING={}, CANCELLERS={},
                                     CLEANUPS=set(), checkpoint=lambda item: None)
         STORAGE_SERVER.register(ops)
         self.assertIn("restore-swap", ops.RESOLVERS)

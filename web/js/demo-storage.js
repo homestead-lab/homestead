@@ -558,6 +558,21 @@
         targets, moves, blockers, warnings: [], ok: !blockers.length, review_token: "demo-copies-" + tags.join(".") };
     },
     "/api/longhorn/copies/move": { operation: { id: "demo-copy-move", kind: "volume-copy-move", title: "Move lab/frigate-recordings to disks tagged nvme", status: "running", progress: 0, message: "Moving 1 copy, one at a time", cancellable: true } },
+    "/api/volumes/rename-plan": (_url, init) => {
+      const b=JSON.parse(init.body), v=volumes.find(row=>row.namespace===b.namespace && row.pvc_name===b.claim);
+      if (!v || !b.new_name || volumes.some(row=>row.namespace===b.namespace && row.pvc_name===b.new_name)) throw Error("Choose an unused claim name.");
+      return {...b,pv:v.name,apps:(v.attached || []).map(name=>({name,replicas:1})),
+        interrupted_shares:(v.attached || []).includes("homestead-smb") ? shares.map(s=>s.name) : [],
+        shares:shares.filter(s=>s.pvc===b.claim).map(s=>s.name),token:"demo-rename-"+v.name+"-"+b.new_name};
+    },
+    "/api/volumes/rename": (_url, init) => {
+      const b=JSON.parse(init.body), v=volumes.find(row=>row.namespace===b.namespace && row.pvc_name===b.claim);
+      if (!v || b.acknowledge !== true || b.confirm!==b.namespace+"/"+b.new_name || b.token!=="demo-rename-"+v.name+"-"+b.new_name ||
+          volumes.some(row=>row.namespace===b.namespace && row.pvc_name===b.new_name)) throw Error("Review the current claim first.");
+      v.pvc_name=b.new_name;
+      for (const share of shares) if (share.pvc===b.claim) share.pvc=b.new_name;
+      return {id:"demo-rename-"+v.name,kind:"volume-rename",title:"Rename "+b.claim,status:"succeeded",progress:100,message:"Claim renamed",href:"/volumes"};
+    },
     "/api/longhorn/repair-plan": (_url, init) => {
       const b = JSON.parse(init.body), row = volumes.find(v => v.name === b.volume);
       if (!row || row.state !== "detached" || row.replicas !== 1) throw new Error("Choose a detached single-copy original.");
