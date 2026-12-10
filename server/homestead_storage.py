@@ -19,6 +19,7 @@ import homestead_kube as KUBE
 import homestead_lhrebuild as LHREBUILD
 import homestead_nodes as NODES
 import homestead_rebuild_failures as REBUILD_FAILURES
+import homestead_rebuild_pause as REBUILD_PAUSE
 import homestead_shared as SHARED
 import homestead_operations as OPS
 import homestead_rebalance as REBALANCE
@@ -647,6 +648,7 @@ def get_volumes(pods=None):
                         if refs is not None and ks.get("pvcName") and pvc_obj and not unclaimed else None),
             "unclaimed": unclaimed,
             "rebuild_failure": failure,
+            "rebuild_pause": REBUILD_PAUSE.summary(v),
             "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
             "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
             "pending_snapshots": pending.get(v["metadata"]["name"]),

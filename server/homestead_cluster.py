@@ -375,6 +375,12 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
         if robustness == "faulted":
             issues.append({"severity": "critical", "kind": "Volume", "name": label,
                            "reason": "Longhorn reports the volume faulted"})
+        elif volume.get("rebuild_pause"):
+            pause = volume["rebuild_pause"]
+            reason = ("The saved rebuild pause needs inspection." if pause.get("invalid") else
+                      f"Rebuild retries are paused. Longhorn is set to {volume.get('replicas')} of the {pause['desired']} requested copies.")
+            issues.append({"severity": "degraded", "kind": "Volume", "name": label,
+                           "reason": reason + " Review this volume to resume retries or recover its files."})
         elif robustness == "degraded" and volume.get("rebuild_failure"):
             failure = volume["rebuild_failure"]
             count = failure["count"]
