@@ -4,6 +4,7 @@ import gzip
 import json
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 
@@ -121,6 +122,20 @@ def inventory(guest):
         if version:
             result[part] = version
     return result
+
+
+def environment(guest, sysctls):
+    """Read the running guest, including any workaround the trial asked it to apply."""
+    kernel, architecture, os_name = guest.ssh(
+        'uname -r && uname -m && . /etc/os-release && printf "%s\\n" "$PRETTY_NAME"').strip().splitlines()
+    values = {}
+    for setting in sysctls:
+        key, _, wanted = setting.partition("=")
+        actual = guest.ssh("sysctl -n " + shlex.quote(key)).strip()
+        if actual != wanted:
+            raise ValueError(f"guest setting {key} differs from the requested workaround")
+        values[key] = actual
+    return {"kernel": kernel, "architecture": architecture, "os": os_name, "sysctls": values}
 
 
 def _install_macvtap(guest, version):

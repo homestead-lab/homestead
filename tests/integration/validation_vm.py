@@ -42,6 +42,7 @@ from contextlib import contextmanager, ExitStack
 
 import validation_checks as checks
 import validation_platform as platform_checks
+import validation_checkout
 
 # Ubuntu minimal, as Homestead recommends (Installing on k3s).
 IMAGE = "https://cloud-images.ubuntu.com/minimal/daily/{release}/current/{release}-minimal-cloudimg-amd64.img"
@@ -61,10 +62,11 @@ class Guest:
     def __init__(self, work, key):
         self.work, self.key = work, key
 
-    def ssh(self, command, timeout=600, check=True):
+    def ssh(self, command, timeout=600, check=True, stdin=None, input_text=None):
         done = subprocess.run(["ssh", "-i", str(self.key), "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
                                "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
-                               "ubuntu@127.0.0.1", command], capture_output=True, text=True, timeout=timeout)
+                               "ubuntu@127.0.0.1", command], capture_output=True, text=True, timeout=timeout,
+                              stdin=stdin, input=input_text)
         if check and done.returncode != 0:
             raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {done.stdout[-900:]}\n{done.stderr[-900:]}")
         return done.stdout
@@ -138,7 +140,7 @@ def boot(work, release, kernel, sysctls, base, console):
     return qemu, Guest(work, key)
 
 
-def install(guest, kernel, pin="", homestead="", host_package=""):
+def install(guest, kernel, pin="", homestead="", host_package="", checkout=None):
     if kernel:
         package = kernel.split("=", 1)[0]
         guest.wait("the candidate kernel's boot",
@@ -157,9 +159,14 @@ def install(guest, kernel, pin="", homestead="", host_package=""):
         env += " " + pin
     if homestead:
         env += f" HS_VERSION={homestead}"
-    guest.ssh(f"curl --retry 3 -fsSL {INSTALLER} -o /tmp/install.sh")
+    if checkout:
+        installer = validation_checkout.prepare(guest, *checkout)
+        env += " HOMESTEAD_REF=main"
+    else:
+        installer = "/tmp/install.sh"
+        guest.ssh(f"curl --retry 3 -fsSL {INSTALLER} -o {installer}")
     def launch(options):
-        guest.ssh(f"sudo {options} sh /tmp/install.sh > /tmp/install.log 2>&1 "
+        guest.ssh(f"sudo {options} sh {installer} > /tmp/install.log 2>&1 "
                   "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)
     try:
         launch(env)
@@ -286,13 +293,18 @@ def fresh_guest(work, args, prefix):
                 qemu.wait()
 
 
-def configure_install(args, guest):
+def configure_install(args, guest, checkout):
     pin = ""
     if args.platform:
         part, _ = platform_checks.selection(args.platform)
         pin = platform_checks.pin(args.platform)
         guest.rke2 = part == "rke2"
-    install(guest, args.kernel, pin, args.homestead, args.host_package)
+    install(guest, args.kernel, pin, args.homestead, args.host_package, checkout)
+    if checkout:
+        deployed = guest.kubectl("-n lab get deployment homestead "
+                                 "-o jsonpath='{.spec.template.spec.containers[?(@.name==\"homestead\")].image}'")
+        if deployed.strip() != checkout[0]:
+            raise RuntimeError("The installed Homestead deployment does not use the checkout image")
 
 
 def smoke(guest, marker, results, stores):
@@ -351,11 +363,14 @@ def run(args):
     work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
     results = []
+    checkout = validation_checkout.build(work) if args.checkout else None
     for prefix, trial in (("smoke", "unclean-restart"), ("pressure", "disk-pressure-restart")):
         try:
             with fresh_guest(work, args, prefix) as guest, ExitStack() as stores:
                 check(results, "install" if prefix == "smoke" else "pressure-install",
-                      lambda: configure_install(args, guest))
+                      lambda: configure_install(args, guest, checkout))
+                if checkout:
+                    results[-1]["checkout_image"] = checkout[0]
                 if not results[-1]["passed"]:
                     break
                 ready = "homestead" if prefix == "smoke" else "pressure-homestead"
@@ -376,7 +391,8 @@ def run(args):
                     if args.platform:
                         versions = platform_checks.inventory(guest)
                         results.append({"check": "platform-inventory", "passed": versions.get(part) == version,
-                                        "installed_with": versions, "affects": [part]})
+                                        "installed_with": versions, "test_environment": platform_checks.environment(guest, args.sysctl),
+                                        "affects": [part]})
                 before, evidence = {}, {}
                 check(results, trial, lambda: restart(guest, marker, prefix, evidence, before))
                 results[-1].update(before_restart=before, volumes=evidence)
@@ -413,7 +429,10 @@ def main():
     parser.add_argument("--sysctl", action="append", default=[], help="a kernel setting to apply first, as key=value")
     parser.add_argument("--homestead", default="", help="the Homestead release to install, as 2.8.335 (empty: the newest stable)")
     parser.add_argument("--work", default="")
+    parser.add_argument("--checkout", action="store_true", help="install this checkout in both disposable guests")
     args = parser.parse_args()
+    if args.checkout and args.homestead:
+        parser.error("choose either the checkout or a published Homestead version")
     if args.kernel and not args.kernel.startswith("linux-image-"):
         sys.exit("--kernel is linux-image-<abi>=<version>")
     if args.homestead and not re.fullmatch(r"\d+\.\d+\.\d+(-dev\.\d+)?", args.homestead):

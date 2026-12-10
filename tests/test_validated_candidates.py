@@ -110,7 +110,9 @@ class RecordTests(unittest.TestCase):
             rows.append({"check": name, "passed": True, "volumes": {mode: {"verified": True} for mode in ("rwo", "rwx")}})
         proof = {"part": "multus", "observed_version": "4.3.214", "passed": True}
         rows += [dict(proof, check=name) for name in ("platform-version", "platform-version-pressure")]
-        rows.append({"check": "platform-inventory", "passed": True, "installed_with": {"k3s": "v1.37.1+k3s1", "multus": "4.3.214"}})
+        environment = {"kernel": "7.0.0-44-generic", "architecture": "x86_64", "os": "Ubuntu 26.04", "sysctls": {}}
+        rows.append({"check": "platform-inventory", "passed": True, "test_environment": environment,
+                     "installed_with": {"k3s": "v1.37.1+k3s1", "multus": "4.3.214"}})
         rows.append({"check": "platform-network", "passed": True, "part": "multus"})
         with tempfile.TemporaryDirectory() as directory:
             data, result = Path(directory, "versions.json"), Path(directory, "result.json")
@@ -129,6 +131,7 @@ class RecordTests(unittest.TestCase):
             entry = json.loads(data.read_text())["platform_addons"]["multus"][0]
             self.assertEqual("validated", entry["status"])
             self.assertEqual("v1.37.1+k3s1", entry["installed_with"]["k3s"])
+            self.assertEqual(environment, entry["test_environment"])
 
     def test_platform_failures_are_attributed_only_to_the_candidates_own_checks(self):
         run = "https://github.com/homestead-lab/homestead/actions/runs/12345"

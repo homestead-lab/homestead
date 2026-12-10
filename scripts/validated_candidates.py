@@ -163,11 +163,14 @@ def record(paths, now=None, expected=None, data=None):
                              f"{c['check']} blocked by {c['blocked_by']}" if c.get("blocked_by") else c["check"]
                              for c in failed) + ").")
         if candidate["kind"] == "platform":
-            stack = next((c.get("installed_with", {}) for c in checks if c["check"] == "platform-inventory"), {})
+            inventory = next((c for c in checks if c["check"] == "platform-inventory"), {})
+            stack = inventory.get("installed_with", {})
             if not failed and (not isinstance(stack, dict) or stack.get(part) != version):
                 raise ValueError("platform result lacks its observed installed versions")
             if stack:
                 entry["installed_with"] = {p: v for p, v in stack.items() if p in PARTS.NAMES and isinstance(v, str)}
+                if inventory.get("test_environment"):
+                    entry["test_environment"] = inventory["test_environment"]
         if candidate["kind"] == "host":
             entry["package"] = candidate["package"]
             rows = document.setdefault("host", {}).setdefault(candidate["key"], [])

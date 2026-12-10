@@ -32,6 +32,7 @@ on:
     paths:
       - tests/integration/validation_vm.py
       - tests/integration/validation_checks.py
+      - tests/integration/validation_checkout.py
       - tests/integration/validation_platform.py
       - server/homestead_validation_parts.py
       - .github/workflows/validate.yml
@@ -72,8 +73,9 @@ jobs:
           RELEASE: ${{ inputs.release || 'resolute' }}
           SYSCTL: ${{ matrix.sysctl }}
           HOMESTEAD: ${{ inputs.homestead }}
+          CHECKOUT: ${{ github.event_name == 'pull_request' && '--checkout' || '' }}
           CONTROL: ${{ github.event_name == 'pull_request' && matrix.sysctl == '' && '--allow-known-crash-in-proof' || '' }}
-        run: python3 -u tests/integration/validation_vm.py --work "$RUNNER_TEMP/validation" --release "$RELEASE" ${PLATFORM:+--platform "$PLATFORM"} ${KERNEL:+--kernel "$KERNEL"} ${SYSCTL:+--sysctl "$SYSCTL"} ${HOMESTEAD:+--homestead "$HOMESTEAD"} $CONTROL
+        run: python3 -u tests/integration/validation_vm.py --work "$RUNNER_TEMP/validation" --release "$RELEASE" ${PLATFORM:+--platform "$PLATFORM"} ${KERNEL:+--kernel "$KERNEL"} ${SYSCTL:+--sysctl "$SYSCTL"} ${HOMESTEAD:+--homestead "$HOMESTEAD"} $CONTROL $CHECKOUT
       - name: Keep the results and the console
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

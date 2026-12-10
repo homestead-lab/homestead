@@ -3,17 +3,44 @@ import base64
 import gzip
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent / "integration"))
 import validation_checks as checks
+import validation_checkout
 import validation_vm
 import validation_platform as platform
 
 
 class CandidateSmokeTests(unittest.TestCase):
+    def test_checkout_image_is_preloaded_before_install_and_used_by_the_manifest(self):
+        guest = Mock(rke2=False)
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "image.tar"
+            archive.touch()
+            image = "docker.io/library/homestead-validation:" + "a" * 40
+            script = validation_checkout.prepare(guest, image, archive)
+        calls = guest.ssh.call_args_list
+        self.assertIn("/var/lib/rancher/k3s/agent/images/", calls[1].args[0])
+        self.assertIn("stdin", calls[1].kwargs)
+        manifest = calls[-1].kwargs["input_text"]
+        self.assertGreaterEqual(manifest.count("image: " + image), 2)
+        self.assertNotIn("image: ghcr.io/homestead-lab/homestead:", manifest)
+        self.assertTrue(script.endswith("/main/scripts/install.sh"))
+
+    def test_environment_uses_running_kernel_and_verifies_applied_workaround(self):
+        guest = Mock()
+        guest.ssh.side_effect = ["7.0.0-test\nx86_64\nUbuntu 26.04.1 LTS\n", "0\n"]
+        env = platform.environment(guest, ["kernel.example=0"])
+        self.assertEqual(env, {"kernel": "7.0.0-test", "architecture": "x86_64", "os": "Ubuntu 26.04.1 LTS",
+                               "sysctls": {"kernel.example": "0"}})
+        guest.ssh.side_effect = ["7.0.0-test\nx86_64\nUbuntu\n", "1\n"]
+        with self.assertRaisesRegex(ValueError, "differs"):
+            platform.environment(guest, ["kernel.example=0"])
+
     def test_every_managed_component_has_concrete_install_observation_and_workload_proofs(self):
         registry = platform.PARTS.REGISTRY
         installer = (Path(__file__).resolve().parents[1] / "scripts/install.sh").read_text(encoding="utf-8")
