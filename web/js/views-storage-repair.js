@@ -8,7 +8,7 @@ window.volumeOfflineRepair = (volume, title, retained = null) => {
   offlineRepair = session;
   host.innerHTML = UI.lead("Check whether a second copy of this original fits on another host. If a rebuild reported a disk read error, inspect the affected block.") +
     UI.actions(UI.cancel() + UI.button("Check rebuild space", "offlineRepairPreview('rebuild')", {kind:"pri"})) +
-    UI.more("Inspect a disk read error", UI.lead("Use the base snapshot and addresses from the storage diagnosis. Inspection reads the original and checks the filesystem in every snapshot.") +
+    UI.more("Inspect a disk read error", UI.lead("Use the base snapshot and addresses from the storage diagnosis. Inspection checks one 4 KiB block across every snapshot. Another unreadable block in the surrounding 2 MiB prevents repair.") +
       UI.fields(UI.field("Base snapshot filename", '<input id="repairSnapshot" placeholder="volume-snap-….img">'),
         UI.field("Host disk from the kernel error", '<input id="repairDevice" placeholder="sda">'),
         UI.field("Volume block (4 KiB)", '<input id="repairBlock" inputmode="numeric">'),
@@ -46,13 +46,14 @@ window.offlineRepairPreview = async action => {
       facts.push(["Snapshot chain",gib(p.actual)],["Free-space floor",esc(p.floor) + "%"]);
       details = UI.table([{label:"Candidate disk"},{label:"Above floor"},{label:"Capacity check"}], p.disks.map(d => [
         esc(d.host + " / " + d.disk), gib(d.usable), d.fits ? "Enough space" : [d.short ? gib(d.short) + " more free space needed" : "",
-          d.logical_short ? gib(d.logical_short) + " more schedulable capacity needed" : ""].filter(Boolean).join(" · ") || "Disk is unschedulable"
+          d.logical_short ? gib(d.logical_short) + " more schedulable capacity needed" : "",
+          d.same_zone ? "Longhorn requires another zone" : ""].filter(Boolean).join(" · ") || "Disk is unschedulable"
       ]), {empty:"No matching disks on other ready hosts."}) +
         UI.lead("Starting sets this original to two copies on separate hosts and enables offline rebuilding for it. Longhorn chooses the destination and can retry. Other volumes keep their settings.");
     } else {
       facts.push(["Snapshot",esc(cfg.snapshot)],["Disk / sector",esc(cfg.device + " / " + cfg.sector)],
         ["4 KiB block",esc(cfg.block)],["Filesystem views checked",esc(p.views)],
-        [p.readable ? "2 MiB SHA-256" : "Expected 2 MiB SHA-256 after repair",esc(p.checksum)]);
+        [p.readable ? "2 MiB SHA-256" : "Expected SHA-256 from this 2 MiB range with the block zeroed",esc(p.checksum)]);
       details = p.readable ? UI.lead("The block is readable. The checksum covers the full surrounding range.") :
         UI.callout("warn", "Permanent change to snapshot history",
           "The block returned a read error and is free in every checked filesystem view. Repair overwrites its 4 KiB with zeros, flushes the write and verifies the surrounding 2 MiB. A failing disk can produce further errors.");

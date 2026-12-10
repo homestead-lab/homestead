@@ -1,4 +1,5 @@
 """Admin review of a detached, single-copy original: one free block or a second replica."""
+import contextlib
 import json
 import re
 import shlex
@@ -114,8 +115,20 @@ def capacity(read, v, pin):
         return set(want) <= set(have or []) and bool(want or not have or allow_empty)
     def ready(obj, types):
         return types <= {c["type"] for c in obj.get("conditions", []) if c.get("status") == "True"}
+    zone_policy = v["spec"].get("replicaZoneSoftAntiAffinity") or "ignored"
+    require(zone_policy in ("ignored","enabled","disabled"), "Unknown volume zone policy.")
+    if zone_policy == "ignored":
+        setting = read(f"{LH}/settings/replica-zone-soft-anti-affinity")["value"]
+        require(setting in ("false","true"), "Unknown cluster zone policy.")
+        distinct_zone = setting == "false"
+    else:
+        distinct_zone = zone_policy == "disabled"
+    nodes = KUBE.items(f"{LH}/nodes", read=read)
+    source = [n for n in nodes if n["metadata"]["name"] == pin["host"]]
+    require(len(source) == 1, "Cannot confirm the source replica's host zone.")
+    source_zone = source[0]["status"].get("zone") or ""
     rows = []
-    for n in KUBE.items(f"{LH}/nodes", read=read):
+    for n in nodes:
         host, spec = n["metadata"]["name"], n["spec"]
         if (host == pin["host"] or not spec["allowScheduling"] or spec.get("evictionRequested") or
                 not ready(n["status"], {"Ready","Schedulable"}) or not matches(hosts, spec.get("tags"), empty_hosts)):
@@ -132,9 +145,10 @@ def capacity(read, v, pin):
             # Longhorn requires strictly more available space than the reserve after the copy.
             usable = available - maximum * floor // 100 - 1
             scheduled_room = (maximum - reserved) * over // 100 - scheduled
-            fits = usable >= actual and scheduled_room >= size and ready(status, {"Schedulable"})
+            same_zone = distinct_zone and (n["status"].get("zone") or "") == source_zone
+            fits = not same_zone and usable >= actual and scheduled_room >= size and ready(status, {"Schedulable"})
             rows.append({"host":host, "disk":disk, "id":status["diskUUID"], "usable":max(0,usable),
-                         "short":max(0,actual-usable), "logical_short":max(0,size-scheduled_room), "fits":fits})
+                         "short":max(0,actual-usable), "logical_short":max(0,size-scheduled_room), "same_zone":same_zone, "fits":fits})
     return {"actual":actual, "floor":floor, "disks":sorted(rows, key=lambda r:(r["host"], r["disk"]))}
 
 
@@ -171,7 +185,8 @@ def inspect_host(pin, config, approved=None):
 def handle(body, actor, read, send, apply=False):
     volume, action = name(body.get("volume")), body.get("action")
     require(action in ("block","rebuild"), "Choose a repair action.")
-    with GUARD.volume(OPS, read, volume):
+    with contextlib.ExitStack() as guard:
+        guard.enter_context(GUARD.volume(OPS, read, volume))
         v, rs, pin = original(read, volume, body.get("retained"))
         context = {"actor":actor, "original":pin, "action":action}
         config = {"volume":volume, "action":action}
@@ -190,6 +205,9 @@ def handle(body, actor, read, send, apply=False):
                 fingerprint = body.get("fingerprint")
                 require(isinstance(fingerprint,str) and re.fullmatch("[a-f0-9]{64}",fingerprint), "Inspect the block first.")
             else:
+                # A slow read from failing media must not hold up unrelated operations.
+                # Apply repeats the cluster checks and the host proof under the write guard.
+                guard.close()
                 result = inspect_host(pin, host)
                 plan.update(result, allowed=not result["readable"])
                 fingerprint = result.get("fingerprint")

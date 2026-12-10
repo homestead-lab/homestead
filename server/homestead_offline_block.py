@@ -122,9 +122,12 @@ def run(config, approved=None):
 
         before = inventory()
         meta = json.loads((root / "volume.meta").read_bytes())
-        size = meta["Size"]
-        require(size == config["size"] and not any(meta.get(k) for k in
-                ("Dirty", "Rebuilding", "Error", "BackingFileName", "BackingFilePath", "Encrypted")), "Unsupported or unclean replica.")
+        size = meta.get("Size")
+        require(type(size) is int and size == config["size"] and meta.get("SectorSize") in (512, BLOCK)
+                and isinstance(meta.get("Head"), str) and re.fullmatch(r"volume-head-\d+\.img", meta["Head"])
+                and meta.get("Dirty") is False and meta.get("Rebuilding") is False and meta.get("Error") == ""
+                and meta.get("Encrypted", False) is False and meta.get("BackingFilePath") == ""
+                and meta.get("BackingFileName", "") == "", "Unsupported or unclean replica metadata.")
         for name in sorted(n for n in before if n.endswith(".img")):
             mode = os.O_RDWR | os.O_DSYNC if approved and name == base else os.O_RDONLY
             fd = os.open(root / name, mode | os.O_DIRECT | os.O_NOFOLLOW)
@@ -138,6 +141,8 @@ def run(config, approved=None):
             parents[name] = json.loads((root / (name + ".meta")).read_bytes())["Parent"]
         require({n for n in before if n.endswith(".img.meta")} == {n + ".meta" for n in files},
                 "Snapshot metadata and images do not match.")
+        require(meta["Head"] in parents and meta.get("Parent") == parents[meta["Head"]],
+                "Volume metadata disagrees with the current head parent.")
         chain = []
         at = meta["Head"]
         while at:
@@ -180,13 +185,19 @@ def run(config, approved=None):
                 return bytes(BLOCK)
             free_in_view(view, block, size)
 
-        def digest(substitute):
+        def digest(substitute, written=False):
             h = hashlib.sha256()
             for index in range(start, start + WINDOW):
-                h.update(bytes(BLOCK) if substitute and index == block else read(fd, index))
+                try:
+                    data = bytes(BLOCK) if substitute and index == block else read(fd, index)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    outcome = "The write was issued. Its checksum is unverified." if written else "No block was written."
+                    raise ValueError(f"Cannot verify the 2 MiB range. Read error at 4 KiB block {index}. {outcome}") from error
+                h.update(data)
             return h.hexdigest()
 
-        expected = digest(True)
         try:
             read(fd, block)
         except OSError as error:
@@ -195,6 +206,7 @@ def run(config, approved=None):
         else:
             require(not approved, "The block became readable. Inspect again before any further action.")
             return {"readable": True, "checksum": digest(False), "views": len(chain)}
+        expected = digest(True)
         proof = {"files": ids, "checksum": expected, "views": len(chain), "inventory": before}
         fingerprint = hashlib.sha256(json.dumps(proof, sort_keys=True).encode()).hexdigest()
         require(inventory() == before, "The snapshot files changed during inspection.")
@@ -204,7 +216,7 @@ def run(config, approved=None):
             buf[:] = bytes(BLOCK)
             require(os.pwritev(fd, [buf], pos) == BLOCK, "Short write. Inspect the original before any retry.")
             os.fsync(fd)
-            require(read(fd, block) == bytes(BLOCK) and digest(False) == expected,
+            require(read(fd, block) == bytes(BLOCK) and digest(False, written=True) == expected,
                     "The write was issued but its readback failed. Inspect the original.")
         return {"readable": bool(approved), "fingerprint": fingerprint, "checksum": expected, "views": len(chain)}
 

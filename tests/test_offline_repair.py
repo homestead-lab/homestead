@@ -54,6 +54,7 @@ class Review(unittest.TestCase):
                      R.LH+"/engines?labelSelector=longhornvolume%3Dold":{"items":[self.engine]},
                      R.LH+"/settings/storage-minimal-available-percentage":{"value":"20"},
                      R.LH+"/settings/storage-over-provisioning-percentage":{"value":"300"},
+                     R.LH+"/settings/replica-zone-soft-anti-affinity":{"value":"true"},
                      R.LH+"/settings/allow-empty-node-selector-volume":{"value":"true"}}
         self.objs["/api/v1/persistentvolumes"] = {"items":[self.objs["/api/v1/persistentvolumes/pv"]]}
         self.cfg={"action":"rebuild","volume":"old"}
@@ -91,6 +92,20 @@ class Review(unittest.TestCase):
         self.assertEqual(path,R.LH+"/volumes/old")
         self.assertEqual(body["metadata"],{"resourceVersion":"33","annotations":{R.NATIVE_REPAIR:"new"}})
         self.assertEqual(body["spec"],{"numberOfReplicas":2,"replicaSoftAntiAffinity":"disabled","offlineRebuilding":"enabled"})
+
+    def test_zone_policy_is_checked_again_on_apply(self):
+        cfg=self.confirmed(self.cfg)
+        self.objs[R.LH+"/settings/replica-zone-soft-anti-affinity"]["value"]="false"
+        plan=self.call(self.cfg)
+        self.assertFalse(plan["allowed"])
+        self.assertTrue(plan["disks"][0]["same_zone"])
+        with self.assertRaises(ValueError): self.call(cfg,apply=True)
+        self.target["status"]["zone"]="zone-b"
+        self.assertTrue(self.call(self.cfg)["allowed"])
+        self.vol["spec"]["replicaZoneSoftAntiAffinity"]="enabled"
+        self.target["status"]["zone"]=""
+        self.assertTrue(self.call(self.cfg)["allowed"])
+        self.send.assert_not_called()
 
     def test_capacity_drop_or_new_attachment_after_review_stops_apply(self):
         cfg=self.confirmed(self.cfg)
@@ -134,6 +149,20 @@ class Review(unittest.TestCase):
             self.assertEqual(host.call_args.args[-1],"a"*64)
         self.send.assert_not_called()
 
+    def test_slow_preview_releases_operation_guard_but_executing_write_holds_it(self):
+        cfg={"action":"block","volume":"old","snapshot":"volume-snap-first.img","device":"sda","block":400,"sector":3000}
+        held=[]
+        @contextlib.contextmanager
+        def guard(*_):
+            held.append(True)
+            try: yield
+            finally: held.pop()
+        def host(pin, config, approved=None):
+            self.assertEqual(bool(approved),bool(held))
+            return {"fingerprint":"a"*64,"checksum":"b"*64,"views":3,"readable":bool(approved)}
+        with patch.object(R.GUARD,"volume",guard), patch.object(R,"inspect_host",host):
+            self.call(self.confirmed(cfg),apply=True)
+
     def test_repaired_block_can_be_read_without_another_write(self):
         cfg={"action":"block","volume":"old","snapshot":"volume-snap-first.img","device":"sda","block":400,"sector":3000}
         with patch.object(R,"inspect_host",return_value={"checksum":"b"*64,"views":3,"readable":True}):
@@ -160,7 +189,10 @@ class FilesystemProof(unittest.TestCase):
             for layer,parent in [(base,""),(head,base)]:
                 with (root/layer).open("wb") as f: f.truncate(size)
                 (root/(layer+".meta")).write_text(json.dumps({"Parent":parent}))
-            (root/"volume.meta").write_text(json.dumps({"Size":size,"Head":head}))
+            meta={"Size":size,"Head":head,"Parent":base,"SectorSize":512,"Dirty":False,"Rebuilding":False,
+                  "Error":"","BackingFilePath":""}
+            meta_file=root/"volume.meta"
+            meta_file.write_text(json.dumps(meta))
             subprocess.run(["mke2fs","-q","-t","ext4","-b","4096","-F",str(root/base)],check=True)
             block=12000
             pos=block*BLOCK.BLOCK
@@ -176,9 +208,10 @@ class FilesystemProof(unittest.TestCase):
             stack.enter_context(patch.object(BLOCK,"host_directory",return_value=(root,root.stat().st_dev)))
             read,write=os.preadv,os.pwritev
             writes=[]
+            unreadable={pos}
             ino=(root/base).stat().st_ino
             def inject(fd,buffers,offset):
-                if os.fstat(fd).st_ino==ino and offset==pos and not writes:
+                if os.fstat(fd).st_ino==ino and offset in unreadable and not writes:
                     raise OSError(errno.EIO,"fixture media error")
                 return read(fd,buffers,offset)
             def capture(fd,buffers,offset):
@@ -186,13 +219,22 @@ class FilesystemProof(unittest.TestCase):
                 return write(fd,buffers,offset)
             stack.enter_context(patch.object(os,"preadv",side_effect=inject))
             stack.enter_context(patch.object(os,"pwritev",side_effect=capture))
-            with (root/"volume.meta").open("w") as f:
-                json.dump({"Size":size,"Head":head,"BackingFileName":"external-base"}, f)
-            with self.assertRaisesRegex(ValueError,"Unsupported"): BLOCK.run(config)
-            (root/"volume.meta").write_text(json.dumps({"Size":size,"Head":head}))
+            for key in meta:
+                meta_file.write_text(json.dumps({k:v for k,v in meta.items() if k!=key}))
+                with self.subTest(missing=key), self.assertRaises(ValueError): BLOCK.run(config)
+            for change in ({"BackingFileName":"external-base"},{"Dirty":None},{"Parent":""},{"SectorSize":8192}):
+                meta_file.write_text(json.dumps({**meta,**change}))
+                with self.assertRaises(ValueError): BLOCK.run(config)
+            meta_file.write_text(json.dumps(meta))
             p=BLOCK.run(config)
             self.assertFalse(p["readable"])
             self.assertEqual(2,p["views"])
+            unreadable.add(pos + 4096)
+            for approval in (None, p["fingerprint"]):
+                with self.assertRaisesRegex(ValueError, f"block {block+1}.*No block was written"):
+                    BLOCK.run(config, approval)
+            self.assertEqual([],writes)
+            unreadable.remove(pos + 4096)
             with self.assertRaisesRegex(ValueError,"changed"): BLOCK.run(config,"0"*64)
             with self.assertRaisesRegex(ValueError,"sector"): BLOCK.run({**config,"sector":sector+8},p["fingerprint"])
             self.assertEqual([],writes)
