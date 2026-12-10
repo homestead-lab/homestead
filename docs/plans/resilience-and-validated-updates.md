@@ -330,6 +330,10 @@ shows it beside a validated kernel.
 The daily candidate job pushes its results to a review branch and places an
 **Open the results pull request against dev** link in the workflow summary.
 A maintainer follows the link, reviews the evidence and merges the results.
+A confirmed platform version gets a failed verdict when one of its own
+registered checks fails. A failure elsewhere in the suite leaves its result
+inconclusive, links the run and keeps the candidate eligible for a retry.
+Every required check must pass to publish a validated result.
 The job needs branch-write access only. This preserves the organization's
 restriction on Actions creating or approving pull requests.
 

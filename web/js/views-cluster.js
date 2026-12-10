@@ -238,8 +238,8 @@ function installedPlatformResult(entry) {
   if (!entry) return "";
   const verdict = entry.status === "validated" ? "Passed Homestead tests"
     : entry.status === "bad" ? (entry.workaround_available ? "Known issue · workaround available" : "Known issue")
-    : "No test result yet";
-  const reason = entry.status === "bad" && entry.reason ? ` · ${esc(entry.reason)}` : "";
+    : entry.inconclusive ? "Test inconclusive" : "No test result yet";
+  const reason = (entry.status === "bad" || entry.inconclusive) && entry.reason ? ` · ${esc(entry.reason)}` : "";
   const run = platformRunLink(entry.evidence);
   return `<div class="dim xs">Installed version · ${verdict}${reason}${run ? ` · ${run}` : ""}</div>`;
 }
@@ -249,7 +249,7 @@ function platformTestResults(results) {
   const rows = Object.entries(results).flatMap(([part, entries]) => entries.length
     ? entries.slice().reverse().map(e => {
         const run = platformRunLink(e.evidence);
-        const verdict = {validated:"Passed", bad:"Failed", untested:"Untested"}[e.status] || "Untested";
+        const verdict = e.inconclusive ? "Inconclusive" : {validated:"Passed", bad:"Failed", untested:"Untested"}[e.status] || "Untested";
         const stack = Object.entries(e.installed_with || {}).map(([name, version]) => esc(name + " " + version)).join(", ");
         return [esc(part), esc(e.version), esc(verdict), esc(e.tested || "—"), stack || "—", run || "—"];
       })

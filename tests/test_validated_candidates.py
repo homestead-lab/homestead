@@ -119,6 +119,33 @@ class RecordTests(unittest.TestCase):
             self.assertEqual("validated", entry["status"])
             self.assertEqual("v1.37.1+k3s1", entry["installed_with"]["k3s"])
 
+    def test_platform_failures_are_attributed_only_to_the_candidates_own_checks(self):
+        run = "https://github.com/homestead-lab/homestead/actions/runs/12345"
+        candidate = {"kind": "platform", "part": "cdi", "version": "v1.9.3"}
+        identity = [{"check": name, "part": "cdi", "observed_version": "v1.9.3", "passed": True}
+                    for name in ("platform-version", "platform-version-pressure")]
+        unrelated = [{"check": "node-probe", "passed": False, "affects": ["nodeprobe"]},
+                     {"check": "disk-pressure-restart", "passed": False, "affects": ["longhorn"]}]
+        with tempfile.TemporaryDirectory() as folder:
+            data, result = Path(folder, "list.json"), Path(folder, "result.json")
+            data.write_text("{}")
+            def record(success):
+                rows = identity + unrelated + [{"check": "cdi-import", "passed": success, "affects": ["cdi"]}]
+                result.write_text(json.dumps({"run": run, "passed": False, "checks": rows, "candidate": candidate}))
+                CANDIDATES.record([result], expected=[candidate], data=data)
+                return json.loads(data.read_text())
+
+            document = record(True)
+            entry, = document["platform"]["cdi"]
+            self.assertEqual(("untested", True, run), (entry["status"], entry["inconclusive"], entry["evidence"]))
+            self.assertIn("disk-pressure-restart", entry["reason"])
+            self.assertNotIn("affects", entry)
+            self.assertIn(("cdi", "v1.9.3"), [(row.get("part"), row["version"])
+                                              for row in CANDIDATES.find(fetch=fetch, document=document)])
+            entry, = record(False)["platform"]["cdi"]
+            self.assertEqual(("bad", "cdi-import failed", ["cdi"]), (entry["status"], entry["reason"], entry["affects"]))
+            self.assertEqual(entry, record(True)["platform"]["cdi"][0])
+
     def test_passed_is_validated_and_failed_is_bad_with_what_it_affects(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

@@ -91,7 +91,8 @@ def find(limit=None, fetch=_get, token="", document=None):
             out.append({"kind": "host", "key": HOST_KEY, "package": package, "version": version,
                         "host_package": f"{package}={version}", "title": f"{package} {version}"})
     for part in PARTS.REGISTRY:
-        listed = {e["version"] for e in (document.get(PARTS.section(part)) or {}).get(part, [])}
+        listed = {e["version"] for e in (document.get(PARTS.section(part)) or {}).get(part, [])
+                  if not (e.get("status") == "untested" and e.get("inconclusive"))}
         newest = sorted(releases(part, fetch, token), key=_numbers, reverse=True)[:1]
         out += [{"kind": "platform", "part": part, "version": v, "title": f"{part} {v}"} for v in newest if v not in listed]
     return out if limit is None else out[:limit]
@@ -114,6 +115,7 @@ def record(paths, now=None, expected=None, data=None):
         if failed and all(c.get("inconclusive") for c in failed):
             changed.append(f"{candidate.get('title', candidate['version'])}: no verdict (validation infrastructure unavailable); retry")
             continue
+        relevant = failed
         if candidate["kind"] == "platform":
             part, version = candidate["part"], candidate["version"]
             observed = {c["check"] for c in checks if c["passed"] and c.get("part") == part
@@ -123,6 +125,11 @@ def record(paths, now=None, expected=None, data=None):
                     raise ValueError("platform result does not verify the installed candidate version")
                 changed.append(f"{part} {version}: no verdict (candidate installation unconfirmed); retry")
                 continue
+            # A failure elsewhere can block a verdict on this component without
+            # demonstrating a failure in its own functional check.
+            relevant = [row for row in failed if row["check"] in PARTS.REGISTRY[part].checks
+                        and not row.get("inconclusive") and not row.get("blocked_by")
+                        and (row["check"] != "platform-network" or row.get("part") == part)]
         if not failed and (expected is not None or candidate["kind"] == "platform"):
             required = {"install", "homestead", "volumes", "vm", "console", "node-probe", "cdi-import",
                         "backup-restore", "unclean-restart", "disk-pressure-restart"}
@@ -140,9 +147,15 @@ def record(paths, now=None, expected=None, data=None):
         entry = {"version": candidate["version"], "status": "bad" if failed else "validated",
                  "tested": time.strftime("%Y-%m-%d", time.gmtime(now)), "evidence": result.get("run", ""),
                  "not_covered": ["gpu-passthrough", "real-disks"]}
-        if failed:
-            entry["affects"] = sorted({feature for check in failed for feature in check.get("affects", [])})
-            entry["reason"] = "; ".join(f"{c['check']} failed" for c in failed)
+        if relevant:
+            entry["affects"] = sorted({feature for row in relevant for feature in row.get("affects", [])}
+                                      or ({part} if candidate["kind"] == "platform" else set()))
+            entry["reason"] = "; ".join(f"{c['check']} failed" for c in relevant)
+        elif failed:
+            if not entry["evidence"]:
+                raise ValueError("inconclusive platform results need a link to the test run")
+            entry.update(status="untested", inconclusive=True,
+                         reason="Other checks prevented a verdict (" + ", ".join(c["check"] for c in failed) + ").")
         if candidate["kind"] == "platform":
             stack = next((c.get("installed_with", {}) for c in checks if c["check"] == "platform-inventory"), {})
             if not failed and (not isinstance(stack, dict) or stack.get(part) != version):
@@ -156,9 +169,13 @@ def record(paths, now=None, expected=None, data=None):
         else:
             rows = document.setdefault(PARTS.section(candidate["part"]), {}).setdefault(candidate["part"], [])
             same = lambda e: e["version"] == entry["version"]
+        if entry.get("inconclusive") and any(same(e) and e["status"] == "bad" for e in rows):
+            changed.append(f"{part} {version}: inconclusive ({entry['evidence']}); keeping the previous known issue")
+            continue
         rows[:] = [e for e in rows if not same(e)] + [entry]
         recorded = True
-        changed.append(f"{candidate.get('title', entry['version'])}: {entry['status']}")
+        verdict = f"inconclusive; retry ({entry['evidence']})" if entry.get("inconclusive") else entry["status"]
+        changed.append(f"{candidate.get('title', entry['version'])}: {verdict}")
     if expected is not None and (len(expected) != len(seen) or any(seen.count(c) != 1 for c in expected)):
         raise ValueError("candidate reports do not match the discovery matrix")
     if not recorded:
