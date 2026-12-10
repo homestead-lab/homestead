@@ -185,6 +185,10 @@ class FilesystemProof(unittest.TestCase):
                 return write(fd,buffers,offset)
             stack.enter_context(patch.object(os,"preadv",side_effect=inject))
             stack.enter_context(patch.object(os,"pwritev",side_effect=capture))
+            with (root/"volume.meta").open("w") as f:
+                json.dump({"Size":size,"Head":head,"BackingFileName":"external-base"}, f)
+            with self.assertRaisesRegex(ValueError,"Unsupported"): BLOCK.run(config)
+            (root/"volume.meta").write_text(json.dumps({"Size":size,"Head":head}))
             p=BLOCK.run(config)
             self.assertFalse(p["readable"])
             self.assertEqual(2,p["views"])

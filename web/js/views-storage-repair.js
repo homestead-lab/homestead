@@ -58,7 +58,7 @@ window.offlineRepairPreview = async action => {
           "The block returned a read error and is free in every checked filesystem view. Repair overwrites its 4 KiB with zeros, flushes the write and verifies the surrounding 2 MiB. A failing disk can produce further errors.");
     }
     const controls = p.allowed ? UI.ack("repairAck", rebuild ? "I have reviewed the space and want Longhorn to maintain two copies of this original." :
-        "I have verified an independent recovery copy and accept the permanent change to the original.", {onchange:"offlineRepairReady()"}) +
+        "I have verified an independent recovery copy and accept permanently zeroing this 4 KiB block on the original.", {onchange:"offlineRepairReady()"}) +
       UI.typedConfirm({id:"repairClaim", expect:p.claim, oninput:"offlineRepairReady()"}) : "";
     s.host.innerHTML = UI.facts(facts) + details + controls + UI.actions(UI.cancel("Close") + UI.button("Back", "offlineRepairBack()") +
       (p.allowed ? UI.button(rebuild ? "Start offline rebuild" : "Zero one block and verify", "offlineRepairApply()", {id:"repairGo",kind:rebuild?"pri":"danger",disabled:true}) : ""));

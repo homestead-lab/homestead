@@ -79,7 +79,11 @@ def host_directory(config):
             "The host disk identity changed.")
     require(os.stat(root).st_dev == os.stat(disk).st_dev, "Replica is on a different filesystem.")
     dev = os.stat(root).st_dev
-    device = Path("/sys/dev/block") / f"{os.major(dev)}:{os.minor(dev)}"
+    major_minor = f"{os.major(dev)}:{os.minor(dev)}"
+    filesystems = {line.partition(" - ")[2].split()[0] for line in Path("/proc/self/mountinfo").read_text().splitlines()
+                   if line.split()[2] == major_minor}
+    require(filesystems == {"ext4"}, "Sector mapping requires a whole disk with an ext4 host filesystem.")
+    device = Path("/sys/dev/block") / major_minor
     require(device.resolve(strict=True).name == config["device"] and not (device / "partition").exists()
             and not any((device / "slaves").iterdir()), "The reported sector must belong to this whole unstacked host disk.")
     return root, dev
@@ -120,7 +124,7 @@ def run(config, approved=None):
         meta = json.loads((root / "volume.meta").read_bytes())
         size = meta["Size"]
         require(size == config["size"] and not any(meta.get(k) for k in
-                ("Dirty", "Rebuilding", "Error", "BackingFilePath", "Encrypted")), "Unsupported or unclean replica.")
+                ("Dirty", "Rebuilding", "Error", "BackingFileName", "BackingFilePath", "Encrypted")), "Unsupported or unclean replica.")
         for name in sorted(n for n in before if n.endswith(".img")):
             mode = os.O_RDWR | os.O_DSYNC if approved and name == base else os.O_RDONLY
             fd = os.open(root / name, mode | os.O_DIRECT | os.O_NOFOLLOW)
