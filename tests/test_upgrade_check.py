@@ -49,7 +49,10 @@ class PairTests(unittest.TestCase):
         self.assertEqual("eol", self.status("v1.8.2", (1, 33)))
 
     def test_a_kubevirt_the_table_does_not_list_is_not_checked(self):
-        self.assertEqual("unchecked", self.status("v1.10.0", (1, 36)))
+        pair = U.kubevirt_pair("v1.10.0", {(1, 37)})
+        self.assertEqual("unchecked", pair["status"])
+        self.assertIn("has no entry for KubeVirt 1.10 on Kubernetes 1.37", pair["detail"])
+        self.assertNotIn("Homestead has not checked", pair["detail"])
 
     def test_kubernetes_older_than_the_matrix_is_not_checked(self):
         self.assertEqual("unchecked", self.status("v1.4.0", (1, 30)))

@@ -527,8 +527,8 @@ function componentCheckList(r) {
   const rows = (r.findings || []).map(f => { const [label, tone] = CHECK_LEVEL[f.level] || CHECK_LEVEL.unknown;
     return { tone, label, title: f.title, detail: f.detail, actionsHtml: checkSource(f.source) }; });
   return `${rows.length ? UI.insightList(rows) : `<p class="dim small">Homestead's table says nothing about ${esc(r.to)}.</p>`}
-    <p class="dim xs">From Homestead's table of known version pairs, checked ${esc(r.checked)}. It covers only a few facts.
-      "No known breaks" is not a guarantee, so read the release notes too.</p>`;
+    <p class="dim xs">These compatibility notes come from upstream sources reviewed on ${esc(r.checked)}.
+      ${UI.button("Homestead test results", "openOperation('/settings?tab=updates#validatedVersionsCard')", {size:"sm"})}</p>`;
 }
 
 /* The verdict and its top finding, in one line. */
