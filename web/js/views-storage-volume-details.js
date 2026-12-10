@@ -16,6 +16,12 @@ const reasonSentence = text => { const s = String(text || "").trim(); return s ?
    A volume no app uses is not a fault: its Attached to cell says so. */
 function volumeProblem(x) {
   if (x.restore?.error) return { tone: "bad", chip: "Restore failed", word: "could not be restored", note: "The restore failed.", line: reasonSentence(x.restore.error) };
+  const pause = x.rebuild_pause;
+  if (pause && x.robustness !== 'faulted' && !(x.copies_short && !x.copies_short.whole)) {
+    const line = pause.invalid ? "The saved pause could not be read. Check the volume settings." :
+      `The protection target is ${pause.desired} copies. Longhorn is currently configured for ${x.replicas}.`;
+    return { tone: "warn", chip: "Retries paused", note: "Replica rebuild retries paused.", word: "has rebuild retries paused", line };
+  }
   const failure = x.rebuild_failure;
   if (failure) {
     if (failure.headline) {

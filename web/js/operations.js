@@ -340,13 +340,13 @@ const STORAGE_RECOVERY = UI.reviewFlow({
     review.host = host;
     const {plan: p, tokens, action, forward} = review;
     const rollback = !!forward && p.can_rollback === true;
-    const phases = {stop:"Stopping apps and VMs",copy:"Copying and checking",cutover:"Switching storage",restart:"Restarting apps and VMs",done:"Complete"};
-    const leads = {stop:"Continue stopping the affected apps and VMs before copying their data.",
+    const phases = {seed:"Copying files online",stop:p.awaiting_cutover ? "Waiting for write-pause approval" : "Stopping apps and VMs",copy:"Copying and checking",cutover:"Switching storage",restart:"Restarting apps and VMs",done:"Complete"};
+    const leads = {seed:"Continue the online copy while the original stays in use.", stop:p.awaiting_cutover ? "Pause the listed writers, sync the latest changes, and compare file checksums before switching to the replacement." : "Continue stopping the affected apps and VMs before copying their data.",
       copy:"Continue copying and checking the data. The apps and VMs stay stopped during the copy.",
       cutover:"Switch to the checked copy. Restarting the apps and VMs has its own capacity review.",
       restart:"Restart the apps and VMs on the copied volume after new capacity checks. The original data is kept."};
     const rollbackAck = "Roll back. Restart on the original volume, and keep the copy under Volumes as an old copy to remove later.";
-    const labels = {continue:"Continue move", retry:"Retry step", finish:"Finish move", rollback:"Roll back to original", pause:"Pause move"};
+    const labels = {continue:p.awaiting_cutover ? "Pause writes and switch" : "Continue move", retry:"Retry step", finish:"Finish move", rollback:"Roll back to original", pause:"Pause move"};
     const issues = p.blockers.length ? p.blockers : p.warnings;
     const writeNames = {accepted:"Confirmed",intent:"No receipt",uncertain:"Response lost",unverified:"Unverified receipt",refused:"Rejected"};
     const lead = action === "continue" ? leads[p.phase] || "Continue from the confirmed steps after new safety checks." :
@@ -363,7 +363,7 @@ const STORAGE_RECOVERY = UI.reviewFlow({
       UI.more("Apps, VMs and kept resources", UI.table(["App or VM","Type"], (p.workloads || []).map(c=>[esc(c.name),esc(c.kind)])) +
         UI.table(["Resource","Last request","Now"], p.resources.map(r=>[esc(r.resource?.name || "—"),esc(writeNames[r.receipt] || r.receipt),esc(r.relationship)]))) +
       (action ? UI.ack("storageRecoveryAck", action === "pause" ? "Pause the move. A copy that is already running still finishes." :
-        action === "rollback" ? rollbackAck : "Continue despite the warnings", {onchange:"storageRecoveryReady()"}) : "") +
+        action === "rollback" ? rollbackAck : p.awaiting_cutover ? "Pause the listed writers for final verification and cutover" : "Continue despite the warnings", {onchange:"storageRecoveryReady()"}) : "") +
       (rollback ? UI.ack("storageRecoveryRollbackAck", rollbackAck, {onchange:"storageRecoveryReady()"}) : "") +
       UI.actions(UI.cancel("Close") + UI.button("Refresh review", `storageRecoveryReview(${jsArg(id)})`) +
         (rollback ? UI.button(labels.rollback, "storageRecoveryApply('rollback')", {id:"storageRecoveryRollback",disabled:true}) : "") +
