@@ -163,7 +163,9 @@ def run(trial, phase, work, *, checkout=False):
         raise ValueError(f"{package} is unavailable from the tested Ubuntu archive")
     args = SimpleNamespace(release="resolute", kernel=package + "=" + version,
                            sysctl=[f"{k}={v}" for k, v in host["sysctls"].items()])
-    result = {"trial": trial, "phase": phase, "build": "checkout" if checkout else "release", "run": os.environ["RUN_URL"], "revision": os.environ["TEST_REVISION"], "guests": {}}
+    result = {"trial": trial, "phase": phase, "build": "checkout" if checkout else "release",
+              "run": os.environ["RUN_URL"], "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "revision": os.environ["TEST_REVISION"], "guests": {}}
     work.mkdir(parents=True, exist_ok=True)
     image = validation_checkout.build(work) if checkout else None
     for prefix in combos.RESTARTS:

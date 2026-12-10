@@ -21,7 +21,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-evidence:
+    if: github.repository == 'homestead-lab/homestead' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify new combination evidence against successful release rehearsals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download validated-versions --repo homestead-lab/homestead --pattern validated-versions.json -O "$RUNNER_TEMP/previous.json"
+          python3 scripts/combination_provenance.py "$RUNNER_TEMP/previous.json" data/validated-versions.json
+
   publish:
+    needs: verify-evidence
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,7 +54,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view validated-versions >/dev/null 2>&1 || gh release create validated-versions --prerelease \
-            --target "$GITHUB_SHA" --title "Validated versions" \
-            --notes "The signed list of kernels and platform versions Homestead has validated (issue #1348). Homestead downloads validated-versions.json from here twice a day. This release is updated in place."
           gh release upload validated-versions "$RUNNER_TEMP/validated-versions.json" --clobber
