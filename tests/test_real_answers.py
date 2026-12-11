@@ -27,6 +27,7 @@ from unittest import mock
 
 SERVER = Path(os.environ.get("HOMESTEAD_TEST_SERVER_DIR", str(Path(__file__).resolve().parents[1] / "server")))
 sys.path.insert(0, str(SERVER))
+import homestead_rehearsal_status as REHEARSALS
 import homestead_addons as ADDONS
 import homestead_cfaccess as CFACCESS
 import homestead_components as COMPONENTS
@@ -49,6 +50,7 @@ from rebind import keep_bound
 # What each reader is tested with below. A module that starts reading through
 # homestead_fetch belongs here, with a test that reads a real answer.
 COVERED = {
+    "homestead_rehearsal_status": "OutboundFetchTests.test_rehearsal_status",
     "homestead_update_registry": "RegistryTests",
     "homestead_helm": "OtherReaderTests.test_artifact_hub",
     "homestead_deploy_appstore": "OtherReaderTests.test_app_feed",
@@ -395,6 +397,12 @@ class OutboundFetchTests(Served):
         self.quick(VALIDATED, "URL", f"https://{self.host}/huge")
         self.assertIn("could not be downloaded", VALIDATED.tick(now=now + 2 * VALIDATED.EVERY))
         self.assertEqual("downloaded", VALIDATED.current()[1], "the good copy is kept")
+
+    def test_rehearsal_status(self):
+        self.quick(REHEARSALS, "API", f"https://{self.host}/")
+        rows = REHEARSALS._fetch("gh/releases")
+        self.assertIn("v1.2.3", [r["tag_name"] for r in rows])
+        self.ends_soon(lambda: REHEARSALS._fetch("huge"), FETCH.TooLarge)
 
     def test_platform_release_lists(self):
         self.quick(COMPONENTS, "fetch_json", COMPONENTS._get_json)
