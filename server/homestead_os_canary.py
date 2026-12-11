@@ -35,7 +35,8 @@ alerts = None          # () -> the alert log's entries, oldest first (homestead_
 held = None            # () -> the alert store's rows (homestead_alerts.active)
 SOAK = 24 * 3600
 # The waits a person may choose (homestead_os_rollout settings "soak_h"), in hours.
-WAITS = (1, 6, 12, 24, 48)
+# 0 is no wait: the other hosts follow as soon as the first host passes its checks.
+WAITS = (0, 1, 6, 12, 24, 48)
 # How long after the wait the run waits for a held condition: twice the
 # longest hold a condition asks for (homestead_alerts.JOB_STALLED, 30 min).
 # One that has neither cleared nor been raised by then never settles: its
@@ -83,13 +84,19 @@ def span(seconds):
     return "an hour" if hours == 1 else f"{hours} hours"
 
 
-def wait_of(canary):
-    """The soak's wait in seconds: the run's own, or a day for one saved before #1652."""
+def wait_s(value):
+    """A run's wait in seconds: its own (0 is no wait), or a day when it has
+    none (a run saved before #1652) or an unreadable one."""
     try:
-        wait = float(canary.get("wait") or SOAK)
+        wait = float(value)
     except (TypeError, ValueError):
-        wait = SOAK
-    return wait if wait > 0 else SOAK
+        return SOAK
+    return wait if wait >= 0 else SOAK
+
+
+def wait_of(canary):
+    """The soak's wait in seconds (wait_s of its "wait")."""
+    return wait_s(canary.get("wait"))
 
 
 def checks(node):
@@ -236,7 +243,7 @@ def watch(canary, now=None):
     now = time.time() if now is None else now
     node, since = canary["name"], float(canary["since"])
     wait = wait_of(canary)
-    words = span(wait)
+    words = span(wait) if wait else "its checks"
     # "the canary's day" for a day, as before; any other length is its wait.
     period = "day" if wait == SOAK else "wait"
     try:
