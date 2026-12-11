@@ -51,6 +51,7 @@ import homestead_upgrades as UPGRADES
 import homestead_host_os as HOST_OS_STORE
 import homestead_kernel_hold as KERNEL_HOLD
 import homestead_validated as VALIDATED
+import homestead_rehearsal_status as REHEARSAL_STATUS
 import homestead_job_errors as ERRORS
 import homestead_uptime as UPTIME
 import homestead_workloads as WORKLOADS
@@ -355,6 +356,7 @@ def _os_updates_loop():
                     print(f"OS updates: {moved.get('message', '')[:200]}", flush=True)
                 if note:
                     print(note, flush=True)
+                REHEARSAL_STATUS.tick()
                 beat("os-updates", 20, leader_only=True)
             except Exception as error:
                 beat("os-updates", 20, error, leader_only=True)

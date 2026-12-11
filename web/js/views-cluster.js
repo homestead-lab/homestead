@@ -229,7 +229,7 @@ function componentReason(c) {
 
 /* Only Homestead's own test runs may appear as evidence links. */
 function platformRunLink(evidence, label = "Test run") {
-  return /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+\/?$/.test(evidence)
+  return /^https:\/\/github\.com\/homestead-lab\/homestead\/actions\/runs\/\d+(?:\/attempts\/\d+)?\/?$/.test(evidence)
     ? `<a class="linkish" target="_blank" rel="noopener" href="${esc(evidence)}">${esc(label)}</a>` : "";
 }
 
@@ -304,6 +304,19 @@ function platformTestResults(results) {
     : [[esc(part), "—", "No test result yet", "—", "—"]]);
   return UI.more("Platform test results", UI.table(["Component", "Version", "Result", "Tested", "Test details"].map(label => ({label})), rows));
 }
+function rehearsalStatus(status) {
+  if (!status) return "";
+  const last = status.latest;
+  const unavailable = status.unavailable ? '<p class="dim xs">Could not refresh rehearsal results from GitHub.</p>' : "";
+  if (!last) return unavailable;
+  const passed = last.outcome === "success";
+  const title = passed ? "Latest release rehearsal completed" : "Latest release rehearsal did not pass";
+  const reasons = (last.reasons || []).map(reason => `<li>${esc(reason)}</li>`).join("");
+  return `<div class="cluster-kicker" style="margin-top:12px">COMBINATION TESTS</div>
+    <p class="small"><b>${title}</b> · ${esc(last.date.slice(0, 10))} · ${platformRunLink(last.run, `CI run · attempt ${last.attempt}`)}</p>
+    ${reasons ? `<ul class="small">${reasons}</ul>` : ""}${passed ? "" : '<p class="dim small">Tested installs and upgrades continue to use the signed catalogue.</p>'}${unavailable}`;
+}
+
 async function validatedVersionsPaint() {
   const host = $("#validatedVersionsCard");
   if (!host) return;
@@ -326,6 +339,7 @@ async function validatedVersionsPaint() {
       ["validated", "Validated kernels", "Use per-kernel test results where Homestead has coverage for this host."],
       ["any", "Newest kernels", "Use the versions offered by the host’s package manager."]
     ])}
+    ${rehearsalStatus(r.rehearsal)}
     ${platformTestResults(r.platform_results)}
     <div class="dim xs" style="margin-top:10px">Tested list from ${esc(r.generated.slice(0, 10))}, ${esc(from)}. Host kernels are tested on Ubuntu 26.04; on other systems, kernel updates work as before.
       ${r.error ? `The last download failed: ${esc(r.error)}` : ""}

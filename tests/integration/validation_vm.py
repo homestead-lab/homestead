@@ -59,13 +59,14 @@ def log(message):
 
 
 class Guest:
-    def __init__(self, work, key):
+    def __init__(self, work, key, address="127.0.0.1", port=SSH_PORT):
         self.work, self.key = work, key
+        self.address, self.port = address, port
 
     def ssh(self, command, timeout=600, check=True, stdin=None, input_text=None):
-        done = subprocess.run(["ssh", "-i", str(self.key), "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
+        done = subprocess.run(["ssh", "-i", str(self.key), "-p", str(self.port), "-o", "StrictHostKeyChecking=no",
                                "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
-                               "ubuntu@127.0.0.1", command], capture_output=True, text=True, timeout=timeout,
+                               f"ubuntu@{self.address}", command], capture_output=True, text=True, timeout=timeout,
                               stdin=stdin, input=input_text)
         if check and done.returncode != 0:
             raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {done.stdout[-900:]}\n{done.stderr[-900:]}")
@@ -102,7 +103,7 @@ class Guest:
         raise RuntimeError(f"{what} did not happen within {seconds // 60} minutes; last seen: {last}")
 
 
-def boot(work, release, kernel, sysctls, base, console):
+def boot(work, release, kernel, sysctls, base, console, network=None):
     """The cloud image, a cloud-init seed, and QEMU started with KVM."""
     if not base.exists():
         log(f"downloading the {release} cloud image")
@@ -127,20 +128,35 @@ def boot(work, release, kernel, sysctls, base, console):
                    "ssh_authorized_keys": [key.with_suffix(".pub").read_text().strip()]}],
         "growpart": {"mode": "auto", "devices": ["/"]}, "runcmd": runcmd})
     (work / "user-data").write_text(user_data)
-    (work / "meta-data").write_text("instance-id: homestead-validation\nlocal-hostname: node-1\n")
+    name = network["name"] if network else "node-1"
+    (work / "meta-data").write_text(f"instance-id: validation-{name}\nlocal-hostname: {name}\n")
     seed = work / "seed.img"
-    subprocess.run(["cloud-localds", str(seed), str(work / "user-data"), str(work / "meta-data")], check=True)
+    cloud = ["cloud-localds"]
     cpus = max(2, os.cpu_count() or 2)
     memory = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 2 * 0.8)
+    device = "virtio-net-pci,netdev=n0"
+    netdev = f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22"
+    if network:
+        address, gateway, mac = (network[k] for k in ("address", "gateway", "mac"))
+        config = {"version": 2, "ethernets": {"lan": {"match": {"macaddress": mac},
+                  "addresses": [address + "/24"], "routes": [{"to": "default", "via": gateway}],
+                  "nameservers": {"addresses": [gateway]}}}}
+        config_file = work / "network-config"
+        config_file.write_text(json.dumps(config))
+        cloud.append("--network-config=" + str(config_file))
+        netdev = f"tap,id=n0,ifname={network['tap']},script=no,downscript=no"
+        device += ",mac=" + mac
+        cpus, memory = 2, network["memory"]
+    subprocess.run(cloud + [str(seed), str(work / "user-data"), str(work / "meta-data")], check=True)
     log(f"booting with {cpus} CPUs and {memory} MiB")
     qemu = subprocess.Popen(["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(cpus), "-m", str(memory),
                              "-drive", f"file={disk},if=virtio", "-drive", f"file={seed},if=virtio,format=raw",
-                             "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22", "-device", "virtio-net-pci,netdev=n0",
+                             "-netdev", netdev, "-device", device,
                              "-display", "none", "-serial", f"file:{console}"])
-    return qemu, Guest(work, key)
+    return qemu, Guest(work, key, network["address"], 22) if network else Guest(work, key)
 
 
-def install(guest, kernel, pin="", homestead="", host_package="", checkout=None, installer_ref=None):
+def install(guest, kernel, pin="", homestead="", host_package="", checkout=None, installer_ref=None, join=None):
     if kernel:
         package = kernel.split("=", 1)[0]
         guest.wait("the candidate kernel's boot",
@@ -174,6 +190,12 @@ def install(guest, kernel, pin="", homestead="", host_package="", checkout=None,
                 raise ValueError("the combination installer must be a versioned Homestead release")
             source = INSTALLER.replace("/main/", f"/{installer_ref}/")
         guest.ssh(f"curl --retry 3 -fsSL {source} -o {installer}")
+    if join:
+        server, token = join
+        env = env.replace("HS_ROLE=new", "HS_ROLE=server") + " HS_SERVER=" + shlex.quote(server)
+        guest.ssh(f'read -r token && sudo env HS_TOKEN="$token" {env} sh {installer} > /tmp/install.log 2>&1',
+                  input_text=token + "\n", timeout=3600)
+        return
     def launch(options):
         guest.ssh(f"sudo {options} sh {installer} > /tmp/install.log 2>&1 "
                   "|| (tail -n 60 /tmp/install.log; exit 1)", timeout=3600)
@@ -332,19 +354,23 @@ def smoke(guest, marker, results, stores):
     check(results, "backup-restore", backup)
 
 
-def restart(guest, marker, prefix, evidence, before, fixture):
+def restart(guest, marker, prefix, evidence, before, fixture, members=None, pressure_nodes=None):
     if prefix == "pressure":
         checks.seed(guest, marker, prefix)
-        fixture["original_floor"] = checks.pressure(guest)
+        fixture["original_floor"] = (checks.pressure(guest, members, pressure_nodes) if members else checks.pressure(guest))
     checks.read_holders(guest, marker, prefix, before)
-    previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
-    if not re.fullmatch(r"[0-9a-f-]{36}", previous):
-        raise ValueError("No valid boot ID before the power cut")
-    try:
-        guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
-    except subprocess.TimeoutExpired:
-        pass  # A hard reset can leave SSH waiting. The new boot ID proves it ran.
-    guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
+    if members:
+        import validation_ha
+        validation_ha.reboot(members)
+    else:
+        previous = guest.ssh("cat /proc/sys/kernel/random/boot_id").strip()
+        if not re.fullmatch(r"[0-9a-f-]{36}", previous):
+            raise ValueError("No valid boot ID before the power cut")
+        try:
+            guest.ssh("sudo sh -c 'echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger'", timeout=20, check=False)
+        except subprocess.TimeoutExpired:
+            pass  # A hard reset can leave SSH waiting. The new boot ID proves it ran.
+        guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
     guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
     checks.read_holders(guest, marker, prefix, evidence)
 

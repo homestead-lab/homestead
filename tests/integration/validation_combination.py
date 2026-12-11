@@ -9,6 +9,7 @@ import uuid
 from contextlib import ExitStack
 from types import SimpleNamespace
 
+import validation_ha as ha
 import validation_checkout
 import validation_checks as checks
 import validation_platform as platform
@@ -35,28 +36,36 @@ def pins(desired):
     return " ".join(options)
 
 
-def observed(guest, desired):
-    nodes = json.loads(guest.kubectl("get nodes -o json"))["items"]
-    if len(nodes) != 1 or not any(c["type"] == "Ready" and c["status"] == "True" for c in nodes[0]["status"]["conditions"]):
-        raise ValueError("the cluster did not report one ready node")
+def host_info(guest, desired):
     os_name, release = guest.ssh('. /etc/os-release && printf "%s\\n%s\\n" "$ID" "$VERSION_ID"').strip().splitlines()
-    host = {"os": os_name, "release": release, "arch": guest.ssh("dpkg --print-architecture").strip(),
+    return {"os": os_name, "release": release, "arch": guest.ssh("dpkg --print-architecture").strip(),
             "kernel": guest.ssh("uname -r").strip(),
             "sysctls": {key: guest.ssh("sysctl -n " + shlex.quote(key)).strip() for key in desired["host"]["sysctls"]}}
+
+
+def observed(guest, desired, members=None, evidence=None):
+    if members:
+        evidence[:] = ha.members(members, desired, host_info)
+        host = evidence[0]['host']
+    else:
+        nodes = json.loads(guest.kubectl("get nodes -o json"))["items"]
+        if len(nodes) != 1 or not any(c["type"] == "Ready" and c["status"] == "True" for c in nodes[0]["status"]["conditions"]):
+            raise ValueError("the cluster did not report one ready node")
+        host = host_info(guest, desired)
     versions = guest.kubectl("-n lab exec deployment/homestead -c homestead -- python3 -c "
                              + shlex.quote("import os,sys;sys.path.insert(0,'/srv');import homestead_version as v;"
                                            "print(v.VERSION, os.environ.get('HOMESTEAD_VERSION', ''))")).split()
     if len(versions) != 2 or versions[0] != versions[1]:
         raise ValueError("the running Homestead image and its source release differ")
     release = versions[0]
-    return {"parts": platform.inventory(guest), "host": host, "homestead": release, "topology": "single-node"}
+    return {"parts": platform.inventory(guest), "host": host, "homestead": release, "topology": combos.combinations.HA if members else "single-node"}
 
 
-def verify_stack(guest, desired):
+def verify_stack(guest, desired, members=None, evidence=None):
     seen = {}
     def ready():
         seen.clear()
-        seen.update(observed(guest, desired))
+        seen.update(observed(guest, desired, members, evidence) if members else observed(guest, desired))
         return True if seen == desired else f"observed {seen}"
     guest.wait("exact requested host and running platform", ready, 1200)
     return dict(seen)
@@ -119,26 +128,35 @@ def apply_upgrade(guest, source, target):
     return {"id": operation, "status": "succeeded", "component": part, "from": source["parts"][part], "to": wanted}
 
 
-def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None):
+def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, members=None):
     target = trial["target"]
     initial = trial["source"] if phase == "upgrade" else target
     guest.rke2 = "rke2" in initial["parts"]
     vm.install(guest, kernel, pins(initial), initial["homestead"], checkout=checkout,
                installer_ref=None if checkout else "v" + initial["homestead"])
+    if members:
+        token = guest.ssh("sudo cat /var/lib/rancher/k3s/server/node-token").strip()
+        for peer in members[1:]:
+            vm.install(peer, kernel, pins(initial), initial["homestead"], checkout=checkout,
+                       installer_ref=None if checkout else "v" + initial["homestead"], join=(guest.address, token))
+    def verify(desired, stage):
+        if members:
+            return verify_stack(guest, desired, members, receipt.setdefault("nodes_" + stage, []))
+        return verify_stack(guest, desired)
     image = checkout[0] if checkout else "ghcr.io/homestead-lab/homestead:" + initial["homestead"]
     deployed = guest.kubectl("-n lab get deployment homestead "
                              "-o jsonpath='{.spec.template.spec.containers[?(@.name==\"homestead\")].image}'")
     if deployed.strip() != image:
         raise ValueError("the guest deployment does not use the requested Homestead image")
     guest.wait("Homestead Ready", lambda: vm.homestead_ready(guest), 1800)
-    receipt["before"] = verify_stack(guest, initial)
+    receipt["before"] = verify(initial, "before")
     marker = uuid.uuid4().hex
     if phase == "upgrade":
         checks.seed(guest, marker, "edge")
         checks.read_holders(guest, marker, "edge", receipt.setdefault("before_upgrade", {}))
         receipt["operation"] = apply_upgrade(guest, initial, target)
         checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade", {}))
-    receipt["after"] = verify_stack(guest, target)
+    receipt["after"] = verify(target, "after")
     rows = receipt.setdefault("checks", [])
     with ExitStack() as stores:
         if prefix == "smoke":
@@ -147,11 +165,12 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None):
                 if "platform-network" in platform.PARTS.REGISTRY[name].checks:
                     vm.check(rows, "network-" + name, lambda n=name: platform.network_check(guest, n))
         before, after = {}, {}
-        vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, {}))
+        vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, {},
+                 **({"members": members, "pressure_nodes": receipt.setdefault("pressure_nodes", [])} if members else {})))
         rows[-1].update(before_restart=before, volumes=after)
         if phase == "upgrade":
             checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade_restart", {}))
-        receipt["after_restart"] = verify_stack(guest, target)
+        receipt["after_restart"] = verify(target, "after_restart")
 
 
 def run(trial, phase, work, *, checkout=False):
@@ -176,9 +195,11 @@ def run(trial, phase, work, *, checkout=False):
     for prefix in combos.RESTARTS:
         row = result["guests"][prefix] = {}
         try:
-            with vm.fresh_guest(work, args, prefix) as guest:
+            is_ha = target['topology'] == combos.combinations.HA
+            with (ha.cluster if is_ha else vm.fresh_guest)(work, args, prefix) as group:
+                guest = group[0] if is_ha else group
                 try:
-                    run_guest(guest, trial, phase, prefix, row, args.kernel, image)
+                    run_guest(guest, trial, phase, prefix, row, args.kernel, image, **({'members': group} if is_ha else {}))
                 finally:
                     (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, {}))
         except Exception as error:

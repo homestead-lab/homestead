@@ -124,22 +124,25 @@ def read_markers(guest, pod, claims, markers):
 
 @contextmanager
 def backup_store(guest):
-    """Outside the guest: QEMU's user network reaches the runner loopback at 10.0.2.2."""
+    """Bind the external backup store to the disposable guests\u0027 private network."""
+    bridged = guest.address.startswith("192.168.86.")
+    bind = "192.168.86.1" if bridged else "127.0.0.1"
+    endpoint = "192.168.86.1" if bridged else "10.0.2.2"
     key = secrets.token_hex(18)
     env = dict(os.environ, RUSTFS_ACCESS_KEY="smoke", RUSTFS_SECRET_KEY=key,
                AWS_ACCESS_KEY_ID="smoke", AWS_SECRET_ACCESS_KEY=key, AWS_DEFAULT_REGION="us-east-1")
     name = "smoke-backup-" + secrets.token_hex(4)
-    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1:19000:9000",
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", f"{bind}:19000:9000",
                     "-e", "RUSTFS_ACCESS_KEY", "-e", "RUSTFS_SECRET_KEY", "rustfs/rustfs:1.0.0"], env=env, check=True)
     try:
         def create_bucket():
-            result = subprocess.run(["aws", "--endpoint-url", "http://127.0.0.1:19000", "s3api", "create-bucket",
+            result = subprocess.run(["aws", "--endpoint-url", f"http://{bind}:19000", "s3api", "create-bucket",
                                      "--bucket", "validation"], env=env, capture_output=True, text=True, timeout=30)
             return True if result.returncode == 0 else result.stderr[-200:]
         guest.wait("runner backup bucket", create_bucket, 120)
         resource(guest, {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "smoke-store", "namespace": "longhorn-system"},
                          "stringData": {"AWS_ACCESS_KEY_ID": "smoke", "AWS_SECRET_ACCESS_KEY": key,
-                                        "AWS_ENDPOINTS": "http://10.0.2.2:19000", "VIRTUAL_HOSTED_STYLE": "false"}})
+                                        "AWS_ENDPOINTS": f"http://{endpoint}:19000", "VIRTUAL_HOSTED_STYLE": "false"}})
         yield
     finally:
         subprocess.run(["docker", "rm", "-f", name], check=False)
@@ -213,7 +216,7 @@ def telemetry(guest):
         raise ValueError("node probe sensor count disagrees with its readings")
 
 
-def pressure(guest):
+def pressure(guest, members=None, pressure_nodes=None):
     # Raise the free-space threshold inside this disposable cluster. Its data
     # filesystem retains room to write while Longhorn really refuses placement.
     original = guest.kubectl("-n longhorn-system get settings.longhorn.io storage-minimal-available-percentage "
@@ -221,12 +224,18 @@ def pressure(guest):
     if not original.isdecimal() or not 0 <= int(original) < 99:
         raise ValueError("expected the fresh guest to have a free-space floor below 99%")
     guest.kubectl("""-n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage --type=merge -p '{"value":"99"}'""")
+    names = {g.ssh('hostname').strip() for g in members} if members else set()
     def under_pressure():
         nodes = json.loads(guest.kubectl("-n longhorn-system get nodes.longhorn.io -o json"))["items"]
+        if members and (len(names) != 3 or {n["metadata"]["name"] for n in nodes} != names
+                        or not all(n.get("status", {}).get("diskStatus") for n in nodes)):
+            return False
         disks = [d for n in nodes for d in n["status"]["diskStatus"].values()]
         return bool(disks) and all(any(c["type"] == "Schedulable" and c["status"] == "False" and c.get("reason") == "DiskPressure"
                                        for c in disk.get("conditions", [])) for disk in disks)
     guest.wait("Longhorn disks under pressure", under_pressure, 300)
+    if members:
+        pressure_nodes[:] = sorted(names)
     return original
 
 

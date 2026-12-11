@@ -6,12 +6,19 @@ on:
       - .github/workflows/tested-combinations.yml
       - scripts/tested_combinations.py
       - tests/integration/combination-proof.json
-      - tests/integration/validation_combination.py
+      - tests/integration/validation*py
+      - scripts/combination_provenance.py
+      - scripts/rehearsal_diagnostic.py
       - server/homestead_combinations.py
   schedule:
     - cron: "43 4 * * *"
   workflow_dispatch:
     inputs:
+      profile:
+        description: "Cluster layout to test (auto rotates daily)"
+        type: choice
+        default: auto
+        options: [auto, k3s-single, k3s-ha3, rke2-single]
       combination:
         description: "Optional exact JSON spec for a reviewed initial profile or a one-component successor"
         type: string
@@ -30,6 +37,7 @@ jobs:
     outputs:
       trial: ${{ steps.plan.outputs.trial }}
       phases: ${{ steps.plan.outputs.phases }}
+      caption: ${{ steps.plan.outputs.caption }}
       revision: ${{ steps.code.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,22 +49,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMBINATION: ${{ inputs.combination }}
+          PROFILE: ${{ inputs.profile || 'auto' }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             trial=$(python3 scripts/tested_combinations.py plan --proof-fixture tests/integration/combination-proof.json)
           else
-            trial=$(python3 scripts/tested_combinations.py plan)
+            trial=$(python3 scripts/tested_combinations.py plan --profile "$PROFILE")
           fi
           echo "trial=$trial" >> "$GITHUB_OUTPUT"
           if [[ "$trial" == null ]]; then
-            echo 'No eligible successor. A new profile needs an explicit seed spec.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'No eligible new install or upgrade was found for this run.' >> "$GITHUB_STEP_SUMMARY"
             echo 'phases=[]' >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            echo 'phases=["fresh","upgrade","upgrade-kube-vip"]' >> "$GITHUB_OUTPUT"
+            echo 'phases=["fresh","upgrade","upgrade-kube-vip","fresh-ha3"]' >> "$GITHUB_OUTPUT"
           elif jq -e '.source != null' <<< "$trial" >/dev/null; then
             echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
           else
             echo 'phases=["fresh"]' >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ "$trial" != null ]]; then
+            caption=$(jq -r '. as $t | .target as $to |
+              (if .source == null then ($to.parts | keys[] | select(. == "k3s" or . == "rke2"))
+               else ($to.parts | keys[] | select($t.source.parts[.] != $to.parts[.])) end) as $part |
+              "\($part) \($to.parts[$part]) · \($to.topology) · Homestead \($to.homestead)"' <<< "$trial")
+            echo "caption=$caption" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Keep the discovery revision and exact trial for the signing check
@@ -76,6 +93,7 @@ jobs:
           if-no-files-found: error
 
   rehearse:
+    name: rehearse (${{ matrix.phase }}) · ${{ github.event_name == 'pull_request' && 'PR rehearsal' || needs.discover.outputs.caption }}
     needs: discover
     if: needs.discover.outputs.trial != 'null'
     strategy:
@@ -89,6 +107,12 @@ jobs:
         with:
           ref: ${{ needs.discover.outputs.revision }}
           persist-credentials: false
+      - name: Prepare space for the three-host cluster
+        if: matrix.phase == 'fresh-ha3' || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha'
+        run: |
+          # These SDKs are preinstalled in the disposable GitHub-hosted image.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h "$RUNNER_TEMP"
       - name: Install KVM tools
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -96,6 +120,12 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
+          if [[ "$HA" == true ]]; then
+            sudo apt-get install -y -qq libvirt-daemon-system libvirt-clients dnsmasq-base iproute2
+            sudo systemctl start libvirtd
+          fi
+        env:
+          HA: ${{ matrix.phase == 'fresh-ha3' || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha' }}
       - name: Verify observed versions, workloads and original files through restart
         env:
           TRIAL: ${{ needs.discover.outputs.trial }}
@@ -112,9 +142,15 @@ jobs:
               jq '.update = {"kube-vip":"0.11.2"}' tests/integration/combination-proof.json > "$fixture"
               TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture "$fixture")
               PHASE=upgrade
+            elif [[ "$PHASE" == fresh-ha3 ]]; then
+              TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture tests/integration/combination-proof.json --profile k3s-ha3)
+              PHASE=fresh
             fi
           fi
           python3 -u tests/integration/validation_combination.py "$PHASE" "$RUNNER_TEMP/rehearsal" "${optional[@]}"
+      - name: Report the failed check
+        if: failure()
+        run: python3 scripts/rehearsal_diagnostic.py "$RUNNER_TEMP/rehearsal/combination-receipt.json"
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

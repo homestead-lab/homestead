@@ -8,6 +8,24 @@ import homestead_validation_parts as PARTS
 
 RUN = re.compile(r"https://github\.com/homestead-lab/homestead/actions/runs/[1-9][0-9]*")
 FIELDS = ("parts", "host", "topology", "homestead")
+# Existing clients only understand single-node and the old count-unspecified multi-node label.
+# Keep exact HA tests in their own signed section, which those clients safely ignore.
+SECTIONS = ("combinations", "ha_combinations")
+HA = "three-server-ha"
+
+
+def section(topology):
+    return "ha_combinations" if topology == HA else "combinations"
+
+
+def rows(document):
+    return [row for key in SECTIONS for row in document.get(key, [])]
+
+
+def layout(total, etcd_servers):
+    if total == 1:
+        return "single-node"
+    return HA if total == etcd_servers == 3 else None
 
 
 def identity(spec):
@@ -40,7 +58,7 @@ def check_spec(spec):
         raise ValueError("invalid combination host settings")
     if host["os"] == "ubuntu" and host["sysctls"].get("kernel.apparmor_restrict_unprivileged_unconfined") not in ("0", "1"):
         raise ValueError("an Ubuntu combination must record the observed AppArmor restriction")
-    if spec.get("topology") not in ("single-node", "multi-node"):
+    if spec.get("topology") not in ("single-node", "multi-node", HA):
         raise ValueError("a combination needs its tested cluster topology")
     if not _match(r"\d+\.\d+\.\d+(?:-dev\.\d+)?", spec.get("homestead")):
         raise ValueError("a combination must pin a Homestead release")
@@ -58,15 +76,17 @@ def _one_change(source, dest):
 
 def last_promotion(document, spec):
     """Chronological predecessor, even if an earlier recommendation has since been withdrawn."""
-    return next((row for row in reversed(document.get("combinations", []))
+    return next((row for row in reversed(rows(document))
                  if _profile(row) == _profile(spec)), None)
 
 
 def check(document, *, signing=False):
     """Entries are in promotion order. Two candidate PRs cannot promote siblings as successors."""
-    records = document.get("combinations", [])
-    if not isinstance(records, list):
-        raise ValueError("combinations must be a list")
+    for key in SECTIONS:
+        records = document.get(key, [])
+        if not isinstance(records, list) or any(not isinstance(r, dict) or section(r.get("topology")) != key for r in records):
+            raise ValueError(f"{key} must contain only records for its supported cluster layouts")
+    records = rows(document)
     seen = {}
     for row in records:
         if not isinstance(row, dict):
@@ -104,13 +124,16 @@ def check(document, *, signing=False):
 
 
 def _available(document, row):
-    if row.get("withdrawn") or row["parts"].keys() - PARTS.REGISTRY.keys():
+    if row.get("withdrawn") or row["topology"] not in ("single-node", HA) or row["parts"].keys() - PARTS.REGISTRY.keys():
         return False
     for part, version in row["parts"].items():
         entries = document.get(PARTS.section(part), {}).get(part, [])
         if any(e["status"] == "bad" and e["version"].removeprefix("v") == version.removeprefix("v") for e in entries):
             return False
-    host = row["host"]
+    return available_host(document, row["host"])
+
+
+def available_host(document, host):
     host_key = "-".join(host[k] for k in ("os", "release", "arch"))
     for entry in document.get("host", {}).get(host_key, []):
         if entry["status"] == "bad" and entry["package"] == "linux-image-" + host["kernel"]:
@@ -127,9 +150,13 @@ def latest_install(document, parts, host, topology, homestead, *, channel=None):
             return version == homestead
         return channel == ("dev" if "-dev." in version else "stable")
 
-    return next((row for row in reversed(document.get("combinations", []))
-                 if set(row["parts"]) == set(parts) and row["topology"] == topology and release_matches(row["homestead"])
-                 and host_matches(row["host"], host) and _available(document, row)), None)
+    matches = (row for row in reversed(rows(document))
+               if set(row["parts"]) == set(parts) and row["topology"] == topology and release_matches(row["homestead"])
+               and host_matches(row["host"], host) and _available(document, row))
+    if homestead is not None:
+        return next(matches, None)
+    # Older releases are rehearsed too. A later test of an older release cannot roll back the channel.
+    return max(matches, key=lambda row: tuple(int(v) for v in re.findall(r"\d+", row["homestead"])), default=None)
 
 
 def host_matches(tested, actual):
@@ -142,7 +169,7 @@ def host_matches(tested, actual):
 def installed_record(document, spec):
     if not spec:
         return None
-    return next((r for r in reversed(document.get("combinations", []))
+    return next((r for r in reversed(rows(document))
                  if r["parts"] == spec.get("parts") and r["topology"] == spec.get("topology")
                  and r["homestead"] == spec.get("homestead") and host_matches(r["host"], spec.get("host"))
                  and _available(document, r)), None)
@@ -153,9 +180,9 @@ def transition(document, current_spec, part, target):
     parts = current_spec.get("parts") or {}
     if part not in parts or parts[part] == target:
         return None
-    source_ids = {r["id"] for r in document.get("combinations", []) if r["parts"] == parts
+    source_ids = {r["id"] for r in rows(document) if r["parts"] == parts
                   and r["topology"] == current_spec.get("topology") and r["homestead"] == current_spec.get("homestead")
                   and host_matches(r["host"], current_spec.get("host"))}
     wanted = {**parts, part: target}
-    return next((r for r in reversed(document.get("combinations", [])) if r["parts"] == wanted
+    return next((r for r in reversed(rows(document)) if r["parts"] == wanted
                  and _available(document, r) and any(edge["id"] in source_ids for edge in r["upgrades_from"])), None)

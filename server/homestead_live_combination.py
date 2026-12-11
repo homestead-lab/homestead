@@ -3,6 +3,7 @@ import urllib.parse
 import re
 import os
 
+import homestead_combinations as COMBINATIONS
 import homestead_helm as HELM
 import homestead_host_os as HOST_OS
 import homestead_kube as KUBE
@@ -20,7 +21,7 @@ printf '%s\n' "$ID" "$VERSION_ID" "$(uname -m)" "$(uname -r)" "$(cat /proc/sys/k
 
 def sysctl_script(document):
     names = {APPARMOR}
-    for row in document.get("combinations", []):
+    for row in COMBINATIONS.rows(document):
         names.update(row.get("host", {}).get("sysctls", {}))
     lines = []
     for name in sorted(names):
@@ -193,5 +194,9 @@ def current(read, network_parts, host_facts):
         if not registration.accepts(version):
             raise ValueError(f"Cannot verify the running {registration.label} version.")
         components[part] = version
-    return {"parts": components, "host": host, "topology": "single-node" if len(nodes) == 1 else "multi-node",
+    server_keys = {"node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/etcd"}
+    topology = COMBINATIONS.layout(len(nodes), sum(server_keys <= n["metadata"].get("labels", {}).keys() for n in nodes))
+    if not topology:
+        raise ValueError("No tests cover this number of hosts and control-plane roles.")
+    return {"parts": components, "host": host, "topology": topology,
             "homestead": VERSION.VERSION}

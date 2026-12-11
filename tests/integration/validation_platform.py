@@ -77,13 +77,14 @@ def _helm_version(guest, part):
 
 
 def _kubelet_version(guest, part):
-    node, = json.loads(guest.kubectl("get nodes -o json"))["items"]
-    return node["status"]["nodeInfo"]["kubeletVersion"]
+    nodes = json.loads(guest.kubectl("get nodes -o json"))["items"]
+    versions = {n["status"]["nodeInfo"]["kubeletVersion"] for n in nodes}
+    return versions.pop() if len(versions) == 1 else ""
 
 
 def _macvtap_version(guest, part):
     ds = json.loads(guest.kubectl("-n kube-system get ds macvtap-cni -o json"))
-    if ds["status"].get("numberReady") != 1:
+    if not ds["status"].get("numberReady") or ds["status"]["numberReady"] != ds["status"].get("desiredNumberScheduled"):
         return ""
     image = next(c["image"] for c in ds["spec"]["template"]["spec"]["containers"] if c["name"] == "macvtap-cni")
     prefix = MACVTAP.IMAGE + ":"
@@ -162,15 +163,17 @@ def identify(guest, selection_value):
     return {"part": part, "observed_version": wanted}
 
 
-def _pod(guest, name, command, network=None, resource=None):
+def _pod(guest, name, command, network=None, resource=None, node=None):
     container = {"name": "check", "image": "busybox:1.36", "command": ["sh", "-ec", command]}
     if resource:
         container["resources"] = {"limits": {resource: "1"}}
     metadata = {"name": name, "labels": {"app": name, "homestead.io/validation": "platform-network"}}
     if network:
         metadata["annotations"] = {"k8s.v1.cni.cncf.io/networks": network}
-    checks.resource(guest, {"apiVersion": "v1", "kind": "Pod", "metadata": metadata,
-                            "spec": {"restartPolicy": "Never", "containers": [container]}})
+    spec = {"restartPolicy": "Never", "containers": [container]}
+    if node:
+        spec["nodeName"] = node
+    checks.resource(guest, {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec})
 
 
 def _network(guest, name, config, resource=None):
@@ -220,21 +223,21 @@ def _multus(guest):
     address = re.search(r"\binet (198\.18\.0\.\d+)/24\b", target)
     if not address:
         raise ValueError("secondary interface did not get a validation subnet address")
-    _pod(guest, "smoke-net-two", "ping -I net1 -c 3 -W 5 " + address[1], name + "@net1")
+    # A host-local bridge connects pods on the same node.
+    node = guest.kubectl("get pod/smoke-net-one -o jsonpath='{.spec.nodeName}'").strip()
+    _pod(guest, "smoke-net-two", "ping -I net1 -c 3 -W 5 " + address[1], name + "@net1", node=node)
     checks.wait_for(guest, "pod/smoke-net-two", "status.phase", "Succeeded")
 
 
 def _kube_vip(guest):
-    # A spare address in QEMU user networking's private 10.0.2.0/24 subnet.
-    vip = "10.0.2.240"
+    vip = "192.168.86.240" if guest.address.startswith("192.168.86.") else "10.0.2.240"
     _pod(guest, "vip-echo", "echo candidate-vip > /tmp/index.html; httpd -f -p 8080 -h /tmp")
     checks.resource(guest, {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "candidate-vip",
                     "annotations": {"kube-vip.io/loadbalancerIPs": vip}},
                     "spec": {"type": "LoadBalancer", "loadBalancerClass": "kube-vip.io/kube-vip-class",
                              "selector": {"app": "vip-echo"}, "ports": [{"port": 8080, "targetPort": 8080}]}})
     def reachable():
-        output = guest.ssh("ip -4 -o addr show | grep -F ' 10.0.2.240/' >/dev/null && "
-                           "curl --max-time 5 -fsS http://10.0.2.240:8080", check=False)
+        output = guest.ssh(f"curl --max-time 5 -fsS http://{vip}:8080", check=False)
         return output.strip() == "candidate-vip"
     guest.wait("kube-vip advertising and serving the guest's test address", reachable, 300)
 

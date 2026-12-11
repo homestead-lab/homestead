@@ -110,10 +110,11 @@ class VMClusterAdmissionTests(unittest.TestCase):
 
     def test_each_guest_uses_reviewed_proof_and_catalogue_change_invalidates_approval(self):
         cfg = {k: v for k, v in self.body.items() if k not in ("version_policy", "k3s_version")}
+        cfg.update(servers=3, agents=0, addresses=["192.0.2.20", "192.0.2.21", "192.0.2.22"])
         parts = {"k3s":"v1.34.1+k3s1","multus":"v4.3.118","kube-vip":"0.11.1","longhorn":"v1.13.1"}
-        source = entry(parts, topology="multi-node")
-        newer = entry({**parts, "longhorn":"v1.13.2"}, parents=[source], topology="multi-node")
-        document = {"combinations":[source]}
+        source = entry(parts, topology="three-server-ha")
+        newer = entry({**parts, "longhorn":"v1.13.2"}, parents=[source], topology="three-server-ha")
+        document = {"ha_combinations":[source]}
         with mock.patch.object(server.K3SC, "VERSION", source["homestead"]), mock.patch.object(
                 server.K3SC.VALIDATED, "combination_catalog", return_value=document):
             response = self.call("/api/vm/k3s-cluster/plan", cfg)
@@ -121,16 +122,16 @@ class VMClusterAdmissionTests(unittest.TestCase):
             plan = response[1]
             self.assertEqual(source["id"], plan["combination"]["id"])
             batch = server.K3SC.prepare(plan["config"], token="private-test-token", guest_checks=True)
-            server_vm, agent = [vm["cloud_init"].split("runcmd:")[1] for vm in batch["configs"]]
-            for script in (server_vm, agent):
+            server_vm, second, third = [vm["cloud_init"].split("runcmd:")[1] for vm in batch["configs"]]
+            for script in (server_vm, second, third):
                 self.assertIn(f"HS_COMBINATION_ID={source['id']}", script)
-                self.assertIn("HS_TOPOLOGY=multi-node", script)
+                self.assertIn("HS_TOPOLOGY=three-server-ha", script)
                 self.assertIn("HS_VERSION_POLICY=tested", script)
                 self.assertIn("HS_K8S_VERSION=v1.34.1+k3s1", script)
                 self.assertNotIn("private-test-token", script)
             self.assertIn("HS_HIDE_SETUP_CODE=yes", server_vm)
-            self.assertLess(agent.index("--check-combination"), agent.index("homestead-join.sh"))
-            document["combinations"].append(newer)
+            self.assertLess(second.index("--check-combination"), second.index("homestead-join.sh"))
+            document["ha_combinations"].append(newer)
             body = {**plan["config"], "capacity_token":plan["capacity_token"], "confirm_capacity":True}
             result = self.call("/api/vm/k3s-cluster", body)
             self.assertEqual(409, result[0], result)

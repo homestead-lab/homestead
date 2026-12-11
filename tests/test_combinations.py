@@ -46,6 +46,25 @@ class CombinationTests(unittest.TestCase):
         extra = {**self.a["host"], "sysctls": {SWITCH: "0", "an.unrelated.setting": "1"}}
         self.assertEqual(self.b, self.latest(self.a, host=extra))
 
+    def test_exact_ha_section_is_invisible_to_legacy_readers_and_cannot_match_worker_layouts(self):
+        ha = entry(topology=C.HA)
+        legacy = entry(topology="multi-node")
+        doc = {"combinations": [self.a, legacy], "ha_combinations": [ha]}
+        C.check(doc, signing=True)
+        self.assertEqual(ha, C.latest_install(doc, ha["parts"], ha["host"], C.layout(3, 3), ha["homestead"]))
+        for topology in ("multi-node", C.layout(2, 1), C.layout(3, 1), C.layout(4, 3)):
+            self.assertIsNone(C.latest_install(doc, ha["parts"], ha["host"], topology, ha["homestead"]))
+        with self.assertRaises(ValueError):
+            C.check({"combinations": [ha]}, signing=True)
+
+    def test_late_rehearsal_of_an_older_release_preserves_newer_channel_choice(self):
+        newest = {**self.a, "homestead": "2.9.1-dev.25"}
+        newest["id"] = C.identity(newest)
+        doc = {"combinations": [newest, self.a]}
+        C.check(doc, signing=True)
+        self.assertEqual(newest, C.latest_install(doc, newest["parts"], newest["host"], "single-node", None, channel="dev"))
+        self.assertEqual(self.a, C.latest_install(doc, newest["parts"], newest["host"], "single-node", self.a["homestead"]))
+
     def test_component_pass_or_fresh_install_cannot_prove_upgrade(self):
         self.assertEqual(self.b, C.transition(self.doc, self.a, "cdi", "v1.67.0"))
         self.assertIsNone(C.transition({"combinations": [self.b]}, self.a, "cdi", "v1.67.0"))
