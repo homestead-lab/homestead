@@ -203,9 +203,15 @@ class CandidateSmokeTests(unittest.TestCase):
 
     def test_pressure_relief_observes_the_existing_files_after_a_guarded_setting_restore(self):
         guest = Mock()
-        with patch.object(checks, "read_holders") as read:
+        with patch.object(checks, "read_holders") as read, patch.object(checks.time, "monotonic", side_effect=[100, 107.4]):
             result = checks.after_pressure(guest, "25", "original")
         args = guest.kubectl.call_args.args[0]
         self.assertIn('"op": "test", "path": "/value", "value": "99"', args)
         self.assertIn('"op": "replace", "path": "/value", "value": "25"', args)
         read.assert_called_once_with(guest, "original", "pressure", result["volumes"])
+        self.assertEqual(8, result["elapsed_seconds"])
+        self.assertEqual("25", result["restored_free_space_floor"])
+        guest.kubectl.side_effect = RuntimeError("setting has changed")
+        result = checks.after_pressure(guest, "25", "original")
+        self.assertNotIn("restored_free_space_floor", result)
+        self.assertNotIn("elapsed_seconds", result)

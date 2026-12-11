@@ -27,6 +27,7 @@ CHECKS = {
     "network-multus": "Multus networking",
     "network-kube-vip": "kube-vip networking",
     "unclean-restart": "workload and volume recovery after an unclean restart",
+    "pressure-relief": "verifying the two original volumes after restoring the free-space setting",
     "disk-pressure-restart": "workload and volume recovery after a disk-pressure restart",
 }
 STAGES = {
@@ -48,6 +49,23 @@ def explanation(code):
         if check in STAGES:
             return f"The {guest} guest stopped while {STAGES[check]}."
     return ""
+
+
+def recovery_explanation(code):
+    if code == "floor":
+        return "The test could not confirm that the original free-space setting was restored."
+    match = re.fullmatch(r"(both|rwo|rwx|neither)/([0-9]{1,5})", str(code))
+    if not match:
+        return ""
+    outcome, seconds = match[1], int(match[2])
+    minutes, seconds = divmod(seconds, 60)
+    duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+    if outcome == "both":
+        return f"Both original files (single-writer and shared volumes) were verified {duration} after restoring the free-space setting."
+    observed = {"rwo": "Only the single-writer volume's original file was verified",
+                "rwx": "Only the shared volume's original file was verified",
+                "neither": "Neither original file could be verified"}
+    return f"{observed[outcome]} in the {duration} after restoring the free-space setting."
 
 
 def _integer(value):
@@ -101,8 +119,17 @@ def _reasons(job, fetch):
     # Diagnostic annotations contain only check/stage names; never read raw guest logs.
     try:
         notes = fetch(f"check-runs/{matched[1]}/annotations?per_page=32")
-        reasons = [detail for n in notes if n.get("annotation_level") == "failure"
-                   and n.get("title") == "Homestead rehearsal" and (detail := explanation(n.get("message")))]
+        codes = [n.get("message") for n in notes if n.get("annotation_level") == "failure"
+                 and n.get("title") == "Homestead rehearsal"]
+        reasons = [reason for code in codes if (reason := explanation(code))]
+        recovery = next((detail for n in notes if n.get("annotation_level") == "notice"
+                         and n.get("title") == "Homestead volume recovery"
+                         and (detail := recovery_explanation(n.get("message")))), "")
+        pressure = "pressure/disk-pressure-restart"
+        relief = "pressure/pressure-relief"
+        if recovery and (pressure in codes or relief in codes):
+            reasons = [explanation(pressure if pressure in codes else relief) + " " + recovery] + [
+                reason for code in codes if code not in (pressure, relief) and (reason := explanation(code))]
     except (OSError, ValueError, KeyError, TypeError):
         reasons = []
     return [f"{name} — {detail}" for detail in reasons[:3]] or [reason]

@@ -1,11 +1,13 @@
 """Candidate checks inside validation_vm's disposable, single-host Ubuntu guest."""
 import ipaddress
+import math
 import json
 import os
 import re
 import secrets
 import shlex
 import subprocess
+import time
 from contextlib import contextmanager
 
 
@@ -241,13 +243,18 @@ def pressure(guest, members=None, pressure_nodes=None):
 
 def after_pressure(guest, original, marker):
     """Observe the same files after the fixture releases pressure. Keep the original verdict."""
-    outcome = {"volumes": {}, "restored_free_space_floor": original}
+    outcome = {"volumes": {}}
+    started = None
     patch = [{"op": "test", "path": "/value", "value": "99"},
              {"op": "replace", "path": "/value", "value": original}]
     try:
         guest.kubectl("-n longhorn-system patch settings.longhorn.io storage-minimal-available-percentage "
                       "--type=json -p " + shlex.quote(json.dumps(patch)))
+        started = time.monotonic()
+        outcome["restored_free_space_floor"] = original
         read_holders(guest, marker, "pressure", outcome["volumes"])
     except (ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         outcome["detail"] = str(error)[-1000:]
+    if started is not None:
+        outcome["elapsed_seconds"] = math.ceil(time.monotonic() - started)
     return outcome
