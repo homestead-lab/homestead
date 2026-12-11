@@ -608,9 +608,12 @@ def step(state, now=None):
         candidate = KERNEL_COMBINATION.updates([name]).get(name, {})
         facts = PACKAGE_POLICY.inventory(facts, validated=bool(candidate), offer=candidate)
         node.update(updates=len(facts.get("updates") or []), security=facts.get("security", 0))
-        node["reviewed_policy"] = rollout.get("kernel_policy", "validated")
         if node["updates"] or candidate.get("kernel") or node.get("reviewed_kernel"):
-            host_os.upgrade_begin(name, facts, node)
+            node["reviewed_policy"] = rollout.get("kernel_policy", "validated")
+            try:
+                host_os.upgrade_begin(name, facts, node)
+            finally:
+                node.pop("reviewed_policy", None)
             rollout["phase"], node["since"] = "installing", now
             rollout["message"] = f"Installing {node['updates']} update{'s' if node['updates'] != 1 else ''} on {name}"
         elif facts.get("reboot") and config["reboot"] == "when-needed":
