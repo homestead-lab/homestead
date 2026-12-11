@@ -135,14 +135,25 @@ class KernelRollTests(unittest.TestCase):
         machines = {addr: Mock() for addr in ("node1", "node2", "node3")}
         response = {"metadata": {"uid": "committed"}, "data": {"nonce": "random"}}
         for node in ("node2", "node3"):
-            machines[node].kubectl.return_value = json.dumps(response)
-        with patch.object(runner.rolling.uuid, "uuid4", return_value=Mock(hex="random")):
-            self.assertEqual("node3", runner.rolling.witness(machines, "node1")["reader"])
+            machines[node].kubectl.side_effect = [RuntimeError("ServiceUnavailable"), json.dumps(response)]
+            machines[node].wait = runner.vm.Guest(None, None).wait
+        with patch.object(runner.rolling.uuid, "uuid4", return_value=Mock(hex="random")), patch.object(runner.vm.time, "sleep"):
+            machines["node3"].kubectl.side_effect = [RuntimeError("ServiceUnavailable"), json.dumps(response), "deleted"]
+            evidence = runner.rolling.witness(machines, "node1")
+            self.assertEqual({"reader": "node3", "writer": "node2", "offline": "node1", "nonce": "random",
+                              "read_nonce": "random", "uid": "committed"}, evidence)
         self.assertIn("stop k3s", machines["node1"].ssh.call_args_list[0].args[0])
-        self.assertIn("create configmap", machines["node2"].kubectl.call_args.args[0])
-        machines["node3"].kubectl.return_value = json.dumps(response | {"data": {"nonce": "stale"}})
-        with self.assertRaises(ValueError):
-            runner.rolling.witness(machines, "node1")
+        self.assertIn("inactive", machines["node1"].ssh.call_args.args[0])
+        first, retry = machines["node2"].kubectl.call_args_list
+        self.assertEqual(first, retry)
+        self.assertIn("apply --server-side", first.args[0])
+        self.assertEqual("random", json.loads(first.kwargs["input_text"])["data"]["nonce"])
+        for mutation in ({"data": {"nonce": "stale"}}, {"metadata": {"uid": "other"}}):
+            machines["node2"].kubectl.side_effect = [json.dumps(response)]
+            machines["node3"].kubectl.side_effect = [json.dumps(response | mutation)]
+            with self.subTest(mutation=mutation), patch.object(runner.rolling.uuid, "uuid4", return_value=Mock(hex="random")), \
+                    self.assertRaisesRegex(ValueError, "did not agree"):
+                runner.rolling.witness(machines, "node1")
 
     def test_failed_storage_reads_stop_the_runner_before_upgrading_the_next_host(self):
         from unittest.mock import patch
@@ -164,3 +175,20 @@ class KernelRollTests(unittest.TestCase):
         self.assertIn("homestead-kernel-restart", install)
         for peer in members[1:]:
             peer.ssh.assert_not_called()
+
+    def test_rebooted_server_must_rejoin_with_its_own_api_ready(self):
+        from unittest.mock import patch
+        members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
+        first = members[0]
+        state = {g.address: {"boot_id": g.address, "host": self.src["host"]} for g in members}
+        first.wait = runner.vm.Guest(None, None).wait
+        first.kubectl.return_value = "not ready"
+        with patch.object(runner.rolling, "snapshot", return_value=state) as snapshot, patch.object(runner.rolling, "volumes"), \
+                patch.object(runner.rolling, "stage") as stage, patch.object(runner.rolling, "witness"), \
+                patch.object(runner.vm, "new_boot", return_value=True), patch.object(runner.vm.time, "sleep"), \
+                patch.object(runner.vm.time, "time", side_effect=[0, 0, 1, 1, 905]), \
+                self.assertRaisesRegex(RuntimeError, "local Kubernetes API"):
+            runner.rolling.run(first, members, self.trial, "marker", [], Mock(), Mock())
+        self.assertIn("--server=https://127.0.0.1:6443", first.kubectl.call_args.args[0])
+        snapshot.assert_called_once()
+        stage.assert_called_once()

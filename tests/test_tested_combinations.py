@@ -291,11 +291,26 @@ class TestedCombinationTests(unittest.TestCase):
             runner.apply_upgrade(guest, self.source, self.target)
 
     def test_release_guest_requires_the_official_image_before_collecting_proof(self):
-        guest = Mock()
-        guest.kubectl.return_value = "local/homestead:" + self.target["homestead"]
-        with patch.object(runner.vm, "install"), self.assertRaisesRegex(ValueError, "requested Homestead image"):
+        guest = runner.vm.Guest(None, None)
+        deployment = {"spec": {"template": {"spec": {"containers": [{"name": "homestead", "image": "local/homestead"}]}}},
+                      "status": {"readyReplicas": 1}}
+        with patch.object(runner.vm, "install"), patch.object(guest, "kubectl", return_value=json.dumps(deployment)), \
+                self.assertRaisesRegex(ValueError, "requested Homestead image"):
             runner.run_guest(guest, self.pair, "fresh", "smoke", {}, "candidate-kernel")
-        guest.wait.assert_not_called()
+
+    def test_combination_waits_for_deployment_api_and_ready_replica_after_server_joins(self):
+        guest = runner.vm.Guest(None, None)
+        image = "ghcr.io/homestead-lab/homestead:" + self.target["homestead"]
+        deployment = {"spec": {"template": {"spec": {"containers": [{"name": "homestead", "image": image}]}}}}
+        replies = [RuntimeError("ServiceUnavailable"), json.dumps(deployment),
+                   json.dumps(deployment | {"status": {"readyReplicas": 1}})]
+        with patch.object(guest, "kubectl", side_effect=replies) as query, patch.object(runner.vm.time, "sleep"):
+            runner.wait_for_deployment(guest, image)
+        self.assertEqual(3, query.call_count)
+        with patch.object(guest, "kubectl", side_effect=RuntimeError("ServiceUnavailable")), \
+                patch.object(runner.vm.time, "time", side_effect=[1000, 1000, 2801]), patch.object(runner.vm.time, "sleep"), \
+                self.assertRaisesRegex(RuntimeError, "30 minutes.*ServiceUnavailable"):
+            runner.wait_for_deployment(guest, image)
 
     def test_verify_runtime_identity_and_real_release_installer(self):
         svc = Mock(rke2=False)

@@ -101,18 +101,32 @@ def volumes(leader, ha):
 
 def witness(machines, node):
     # k3s embeds etcd in its service. Stop one server and exercise consensus through both survivors.
-    machines[node].ssh("sudo systemctl stop k3s && ! systemctl is-active --quiet k3s", timeout=180)
+    inactive = 'test "$(systemctl is-active k3s)" = inactive'
+    machines[node].ssh("sudo systemctl stop k3s && " + inactive, timeout=180)
     writer, reader = [k for k in machines if k != node]
     nonce = uuid.uuid4().hex
     name = "rolling-quorum-" + nonce
-    saved = json.loads(machines[writer].kubectl(f"create configmap {name} --from-literal=nonce={nonce} -o json"))
-    observed = json.loads(machines[reader].kubectl(f"get configmap {name} -o json"))
-    if observed["metadata"]["uid"] != saved["metadata"]["uid"] or observed["data"]["nonce"] != nonce:
-        raise ValueError("surviving API servers did not agree on the committed quorum write")
-    machines[node].ssh("test \"$(systemctl is-active k3s)\" = inactive")
-    machines[reader].kubectl(f"delete configmap {name}")
-    return dict(offline=node, writer=writer, reader=reader, nonce=nonce, read_nonce=observed["data"]["nonce"],
-                uid=observed["metadata"]["uid"])
+    configmap = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name}, "data": {"nonce": nonce}}
+    evidence = dict(offline=node, writer=writer, reader=reader, nonce=nonce)
+    # Keep the same object across retries if the leader election loses the response to a committed write.
+    def write():
+        saved = json.loads(machines[writer].kubectl("apply --server-side -f - -o json --request-timeout=10s",
+                                                    input_text=json.dumps(configmap), timeout=20))
+        if not saved["metadata"].get("uid") or saved["data"]["nonce"] != nonce:
+            raise ValueError("the writing API server did not confirm the quorum write")
+        evidence["uid"] = saved["metadata"]["uid"]
+        return True
+    def read():
+        observed = json.loads(machines[reader].kubectl(f"get configmap {name} -o json --request-timeout=10s", timeout=20))
+        if observed["metadata"]["uid"] != evidence["uid"] or observed["data"]["nonce"] != nonce:
+            raise ValueError("surviving API servers did not agree on the committed quorum write")
+        evidence["read_nonce"] = observed["data"]["nonce"]
+        return True
+    machines[writer].wait("the surviving writer to commit the quorum marker", write, 120, every=5)
+    machines[reader].wait("the other surviving server to read the quorum marker", read, 120, every=5)
+    machines[node].ssh(inactive, timeout=20)
+    machines[reader].kubectl(f"delete configmap {name} --request-timeout=10s", timeout=20)
+    return evidence
 
 
 def run(guest, members, trial, marker, steps, host_info, query):
@@ -131,6 +145,10 @@ def run(guest, members, trial, marker, steps, host_info, query):
             step["quorum"] = witness(machines, node)
         machine.ssh("sudo systemctl reboot", check=False)
         machine.wait("host to complete its kernel reboot", lambda: vm.new_boot(machine, before[node]["boot_id"]), 900)
+        if members:
+            machine.wait("the rebooted server's local Kubernetes API to be ready",
+                         lambda: machine.kubectl("--server=https://127.0.0.1:6443 --request-timeout=10s get --raw=/readyz",
+                                                 timeout=20).strip() == "ok", 900)
         expected[node] = (dst, new)
         step["after"] = snapshot(guest, machines, expected, host_info, query)
         step["storage_after"] = volumes(guest, bool(members))

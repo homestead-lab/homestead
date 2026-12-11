@@ -142,6 +142,18 @@ def apply_upgrade(guest, source, target):
     return {"id": operation, "status": "succeeded", "component": part, "from": source["parts"][part], "to": wanted}
 
 
+def wait_for_deployment(guest, image):
+    def ready():
+        deployment = json.loads(guest.kubectl("--request-timeout=15s -n lab get deployment homestead -o json", timeout=30))
+        containers = deployment["spec"]["template"]["spec"]["containers"]
+        deployed = [c["image"] for c in containers if c["name"] == "homestead"]
+        if deployed != [image]:
+            raise ValueError(f"the guest deployment does not use the requested Homestead image {image}: {deployed}")
+        count = deployment.get("status", {}).get("readyReplicas", 0)
+        return True if count == 1 else f"Homestead reports {count} ready replicas"
+    guest.wait("the requested Homestead deployment to be Ready", ready, 1800)
+
+
 def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, members=None, fixture=None):
     target = trial["target"]
     initial = trial["source"] if phase == "upgrade" else target
@@ -165,11 +177,7 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
         receipt.setdefault("kernel_packages", {})[stage] = kernel_packages(guest, expected, members)
         return seen
     image = checkout[0] if checkout else "ghcr.io/homestead-lab/homestead:" + initial["homestead"]
-    deployed = guest.kubectl("-n lab get deployment homestead "
-                             "-o jsonpath='{.spec.template.spec.containers[?(@.name==\"homestead\")].image}'")
-    if deployed.strip() != image:
-        raise ValueError("the guest deployment does not use the requested Homestead image")
-    guest.wait("Homestead Ready", lambda: vm.homestead_ready(guest), 1800)
+    wait_for_deployment(guest, image)
     receipt["before"] = verify(initial, "before")
     marker = uuid.uuid4().hex
     if phase == "upgrade":
