@@ -135,10 +135,11 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
     vm.install(guest, kernel, pins(initial), initial["homestead"], checkout=checkout,
                installer_ref=None if checkout else "v" + initial["homestead"])
     if members:
+        storage_path = ha.storage_path(guest)
         token = guest.ssh("sudo cat /var/lib/rancher/k3s/server/node-token").strip()
         for peer in members[1:]:
             vm.install(peer, kernel, pins(initial), initial["homestead"], checkout=checkout,
-                       installer_ref=None if checkout else "v" + initial["homestead"], join=(guest.address, token))
+                       installer_ref=None if checkout else "v" + initial["homestead"], join=(guest.address, token, storage_path))
     def verify(desired, stage):
         if members:
             return verify_stack(guest, desired, members, receipt.setdefault("nodes_" + stage, []))
