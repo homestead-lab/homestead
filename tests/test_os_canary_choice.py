@@ -350,6 +350,16 @@ class ContinueTests(Choosing):
         rollout = ROLLOUT.continue_asked({"review_token": review["review_token"], "continues": "os-1"})["rollout"]
         self.assertEqual(("node-b", 6 * HOUR, 6 * HOUR), (rollout["canary"], rollout["soak_s"], rollout["canary_credit"]))
 
+    def test_continue_keeps_no_wait(self):
+        now = time.time()
+        self.ready_since("node-b", now - 10 * HOUR)
+        self.keep(stopped(soak_s=0))
+        review = ROLLOUT.continue_preview(now=now)
+        self.assertEqual((0, 0), (review["soak_s"], review["credit_s"]), "no wait, not a day")
+        rollout = ROLLOUT.continue_asked({"review_token": review["review_token"], "continues": "os-1"})["rollout"]
+        self.assertEqual(0, rollout["soak_s"])
+        self.assertNotIn("canary_credit", rollout)
+
     def test_a_run_stopped_before_the_wait_could_be_chosen_keeps_a_day(self):
         self.keep(stopped())
         self.save(soak_h=1)

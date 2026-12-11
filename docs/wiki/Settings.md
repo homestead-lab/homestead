@@ -128,10 +128,12 @@ restarted, the run waits, checking that the host is Ready, that Longhorn's
 manager, KubeVirt's handler and the node probe on it are Ready, and that
 nothing on it keeps crashing. **Wait before the other hosts** sets how long: no
 wait, or 1, 6, 12, 24 or 48 hours, 24 by default. With **No wait** the other
-hosts follow as soon as the first host passes those checks, still one at a
-time. A run keeps the wait it started with. If those checks keep passing and no new degraded or critical alert is raised in
-that time, the other hosts follow, one at a time. If a check fails, the run
-stops and the other hosts keep what they run.
+hosts follow as soon as the first host passes those checks, still one at a time.
+The first host is then checked once, right after its restart, so a problem that
+starts later is not caught. A run keeps the wait it started with. If those
+checks keep passing and no new degraded or critical alert is raised in that
+time, the other hosts follow, one at a time. If a check fails, the run stops and
+the other hosts keep what they run.
 
 A volume that is degraded, with a copy missing or rebuilding, is something a
 restart causes and Longhorn repairs. It stops the run only if it is still
