@@ -157,7 +157,7 @@ const UI = (() => {
   const GENERIC = new Set(["", "Check first"]);
   const count = (n, tone) => tone === "bad" ? `${n} problems` : n === 1 ? "1 thing to check" : `${n} things to check`;
   const lineHtml = ([short, more], tag) => `<${tag} class="ui-issue"><span class="ui-issue-short">${short}</span>${more ? `<span class="ui-issue-more"> ${more}</span>` : ""}</${tag}>`;
-  const noticeInner = (t, title, parts, bodyHtml) => {
+  const noticeInner = (t, title, parts, bodyHtml, groups) => {
     const heading = titleHtml(title);
     if (t !== "warn" && t !== "bad") {
       const body = parts ? (parts.length > 1 ? `<ul class="ui-list">${parts.map(p => lineHtml(p, "li")).join("")}</ul>` : lineHtml(parts[0], "p")) : bodyHtml;
@@ -172,21 +172,24 @@ const UI = (() => {
     } else if (t === "warn" && GENERIC.has(visible(head)) && lines.length) head = count(lines.length, t);
     // A title of its own over several concerns says how many are inside.
     const counted = /^\d+ (things? to check|problems)$/.test(visible(head));
-    const tally = lines.length > 1 && !counted ? `<span class="ui-notice-count" aria-label="${lines.length} concerns">${lines.length}</span>` : "";
+    const tally = groups ? `<span class="ui-issue-counts">${groups.map(g => `<span class="${g.tone}">${text(g.count)}</span>`).join("")}</span>`
+      : lines.length > 1 && !counted ? `<span class="ui-notice-count" aria-label="${lines.length} concerns">${lines.length}</span>` : "";
     const opens = !!headMore || lines.length > 1 || lines.some(([, more]) => more);
     // Nothing to open: the same bar, its one line read whole beside the heading.
     if (!opens) return `<div class="ui-notice-line ui-notice-whole"><b class="ui-notice-head">${head}</b>${lines.length ? `<span class="ui-notice-first ui-issue-short">${lines[0][0]}</span>` : ""}</div>`;
     const key = `notice:${visible(head).slice(0, 60) || ++NOTICE_KEYS}`;
-    const list = lines.length > 1 ? `<ul class="ui-list ui-issues">${lines.map(p => lineHtml(p, "li")).join("")}</ul>` : lines.length ? lineHtml(lines[0], "p") : "";
+    const list = groups ? groups.map(g => `<div class="ui-issue-group ${g.tone}"><strong>${text(g.label)}</strong>
+      <ul class="ui-list ui-issues">${g.parts.map(p => lineHtml(p, "li")).join("")}</ul></div>`).join("")
+      : lines.length > 1 ? `<ul class="ui-list ui-issues">${lines.map(p => lineHtml(p, "li")).join("")}</ul>` : lines.length ? lineHtml(lines[0], "p") : "";
     return `<details class="ui-notice" data-disclosure="${text(key)}"><summary><span class="ui-notice-line"><b class="ui-notice-head">${head}</b>${tally}`
       + `${lines.length ? `<span class="ui-notice-first">${lines[0][0]}</span>` : ""}</span><span class="ui-notice-chev" aria-hidden="true"></span></summary>`
       + `<div class="ui-callout-body">${headMore ? `<p class="ui-issue">${headMore}</p>` : ""}${list}</div></details>`;
   };
-  const noticeBox = (kind, title, parts, bodyHtml, { className = "", id = "", attrs = "", actions = "" } = {}) => {
+  const noticeBox = (kind, title, parts, bodyHtml, { className = "", id = "", attrs = "", actions = "", groups = null } = {}) => {
     const t = tone(kind);
     return `<div class="ui-callout ${t}${className ? ` ${text(className)}` : ""}"${id ? ` id="${text(id)}"` : ""} role="${t === "bad" || t === "warn" ? "alert" : "note"}"${attrs ? ` ${attrs}` : ""}>
       <span class="ui-callout-icon">${svg(TONE_ICON[t])}</span>
-      <div>${noticeInner(t, title, parts, bodyHtml)}${actions ? `<div class="ui-callout-actions">${actions}</div>` : ""}</div>
+      <div>${noticeInner(t, title, parts, bodyHtml, groups)}${actions ? `<div class="ui-callout-actions">${actions}</div>` : ""}</div>
     </div>`;
   };
 
@@ -210,8 +213,27 @@ const UI = (() => {
   const notices = (items, title = "", options = {}) => {
     const rows = (items || []).filter(([, said]) => said && (typeof said !== "object" || said.short));
     if (!rows.length) return "";
-    const worst = ["bad", "warn", "info"].find(t => rows.some(([tone]) => tone === t)) || "info";
-    return noticeBox(worst, title, rows.map(([, said]) => issueParts(typeof said === "object" ? said : text(said))), "", options);
+    // A failure reported in a status view need not prevent an action. Only
+    // the review that owns the decision can identify a required change.
+    const seen = new Set(), groups = [];
+    for (const tone of ["bad", "warn", "info"]) {
+      const parts = [];
+      for (const [level, said] of rows) {
+        if ((level === "bad" || level === "warn" ? level : "info") !== tone) continue;
+        const pair = issueParts(typeof said === "object" ? said : text(said));
+        const key = JSON.stringify(pair);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        parts.push(pair);
+      }
+      if (!parts.length) continue;
+      const label = tone === "bad" ? (options.blocked ? "Required changes" : "Errors") : tone === "warn" ? "Warnings" : "Information";
+      const unit = tone === "bad" ? (options.blocked ? "required" : "error") : tone === "warn" ? "warning" : "note";
+      groups.push({ tone, parts, label, count: `${parts.length} ${unit}${parts.length === 1 || unit === "required" ? "" : "s"}` });
+    }
+    const mixed = groups.length > 1;
+    const heading = mixed && GENERIC.has(title) ? (options.blocked ? "Action blocked" : "Review findings") : title;
+    return noticeBox(groups[0].tone, heading, groups.flatMap(g => g.parts), "", {...options, groups:mixed ? groups : null});
   };
 
   const section = (title, bodyHtml, asideHtml = "") => `<section class="ui-section">
@@ -717,8 +739,16 @@ const UI = (() => {
       },
       ready() {
         const box = byId(ack), go = byId(button);
-        const ok = !!(current && !busy && !blocked(current) && (!ack || !ackWhen(current) || !!(box && box.checked)) && check(current));
-        if (go) go.disabled = !ok;
+        const stopped = !!(current && !busy && blocked(current));
+        const needsAck = !!(current && !busy && !stopped && ack && ackWhen(current) && !box?.checked);
+        const ok = !!(current && !busy && !stopped && !needsAck && check(current));
+        if (go) {
+          go.disabled = !ok;
+          if (go.dataset) {
+            go.dataset.reviewState = !current || busy ? "pending" : stopped ? "blocked" : needsAck ? "confirm" : ok ? "ready" : "incomplete";
+            go.dataset.reviewAck = needsAck ? ack : "";
+          }
+        }
         return ok;
       },
       async apply() {
@@ -925,7 +955,7 @@ const UI = (() => {
       + (spec.lead ? lead(spec.lead) : "")
       + (spec.steps ? track(spec.steps.list || [], spec.steps.current ?? 0, { ...(spec.progress || {}), unit: spec.steps.unit || "Step" }) : "")
       + (spec.progress && !spec.steps ? progress(spec.progress.value ?? null, spec.progress) : "")
-      + (issues.length ? notices(issues, title, { actions: spec.issueActions || "" }) : "")
+      + (issues.length ? notices(issues, title, { actions: spec.issueActions || "", blocked: blocked && (shape === "review" || shape === "confirm") }) : "")
       + (spec.body || "")
       + detailsHtml(spec.details)
       + (asks ? ack(spec.ack.id, spec.ack.sentence, { onchange: spec.ack.onchange || "" }) : "")

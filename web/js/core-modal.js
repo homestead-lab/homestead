@@ -85,7 +85,7 @@ function setModalTitle(t) {
 }
 function dialogShape(body) {
   const built = body.querySelector(".ui-dialog");
-  if (built) return (built.className.match(/ui-dialog-(review|form|watch|confirm|info)/) || [])[1] || "info";
+  if (built) return (built.className.match(/ui-dialog-(review|form|watch|confirm|info)\b/) || [])[1] || "info";
   if (body.querySelector(".ui-track, .ui-progress, [role=progressbar]")) return "watch";
   if (body.querySelector(".ui-ack, .ui-typed")) return "review";
   if (body.querySelector(".ui-actions-end .btn.danger")) return "confirm";
@@ -136,6 +136,91 @@ function condenseDialogProse(body) {
   }
 }
 if (typeof MutationObserver === "function" && $("#mbody")) new MutationObserver(() => syncDialogHead()).observe($("#mbody"), { childList: true, subtree: true });
+
+/* Explain a disabled action using its actual requirements. A warning by
+   itself never blocks an action. This helper only navigates to existing
+   controls and never selects, submits or grants approval. */
+function dialogRequirement(body, action) {
+  const scope = action.closest(".ui-dialog, .stepper") || body;
+  const available = el => {
+    if (el.closest(".hidden, [hidden]:not(.stepper-pane), [data-later], [inert], [aria-hidden=true]")) return false;
+    for (let node = el; node && node !== body; node = node.parentElement) {
+      if (node.dataset.need && window.can && !can(node.dataset.need)) return false;
+      if (!node.matches(".stepper-pane[hidden]") && getComputedStyle(node).display === "none") return false;
+    }
+    return true;
+  };
+  const first = (selector, accept = () => true) => [...scope.querySelectorAll(selector)].find(el => available(el) && accept(el));
+  const state = action.dataset.reviewState;
+  if (state === "pending" || action.getAttribute("aria-busy") === "true") return null;
+  const problem = first(".ui-callout.bad, [data-review-problem]");
+  if (state === "blocked") return problem ? [problem, "Review required changes"] : null;
+  const invalid = first('[aria-invalid="true"]:not(:disabled)');
+  if (invalid) return [invalid, "Check highlighted field"];
+  const missing = first("input[required], textarea[required], select[required]", el => el.willValidate && !el.validity.valid);
+  if (missing) return [missing, missing.validity.valueMissing ? "Complete required field" : "Check field value"];
+  const consent = first('input[type="checkbox"]:not(:checked):not(:disabled)', el =>
+    action.dataset.reviewAck ? el.id === action.dataset.reviewAck
+      : el.hasAttribute("data-required-ack") || (el.closest(".ui-ack") && el.hasAttribute("onchange")));
+  if (consent) return [consent, "Review confirmation"];
+  const typed = first("input[data-typed-expect]:not(:disabled)", el =>
+    (!el.dataset.typedButton || el.dataset.typedButton === action.id) && el.value.trim() !== el.dataset.typedExpect);
+  if (typed) return [typed, typed.value ? "Check confirmation text" : "Enter confirmation"];
+  return problem ? [problem, "Review issue"] : null;
+}
+
+function syncDialogRequirement(body) {
+  const footers = body.querySelectorAll(".ui-actions");
+  for (const footer of footers) {
+    const action = [...footer.querySelectorAll("button.pri, button.danger")].find(button =>
+      button.closest(".ui-actions") === footer && !button.closest(".hidden, [hidden], [data-dialog-dismiss]")
+      && button.getClientRects().length && (!button.dataset.need || !window.can || can(button.dataset.need)));
+    const requirement = action?.disabled && dialogRequirement(body, action);
+    let link = footer.querySelector(":scope > .dialog-requirement");
+    if (!requirement) {
+      link?.remove();
+      continue;
+    }
+    const [target, label] = requirement;
+    const pane = target.closest(".stepper-pane");
+    const section = pane?.hidden && document.getElementById(pane.getAttribute("aria-labelledby"))?.textContent.trim();
+    const remaining = pane && target.hasAttribute("data-drain-ack")
+      ? pane.querySelectorAll("input[data-drain-ack]:not(:checked):not(:disabled)").length : 0;
+    const words = remaining ? `Review ${remaining} remaining risk${remaining === 1 ? "" : "s"}`
+      : section ? label + " · " + section : label;
+    if (!link) {
+      link = document.createElement("button");
+      link.type = "button";
+      link.className = "dialog-requirement";
+      footer.prepend(link);
+    }
+    if (link.textContent !== words) link.textContent = words;
+    link.onclick = () => {
+      if (!action.disabled || !body.contains(target)) return;
+      const issue = target.querySelector("details.ui-notice");
+      if (issue) issue.open = true;
+      if (!target.matches("input,select,textarea,button,[tabindex]")) target.tabIndex = -1;
+      window.revealDialogField(target);
+      target.scrollIntoView({block:"center"});
+    };
+  }
+}
+
+if (typeof MutationObserver === "function" && typeof requestAnimationFrame === "function" && $("#mbody")) {
+  const body = $("#mbody");
+  let pending = false;
+  const refresh = () => {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      if (modalIsOpen()) syncDialogRequirement(body);
+    });
+  };
+  new MutationObserver(refresh).observe(body, {childList:true, subtree:true, attributes:true,
+    attributeFilter:["disabled", "hidden", "class", "aria-invalid", "data-review-state", "data-review-ack", "required", "aria-busy"]});
+  for (const event of ["input", "change", "toggle"]) body.addEventListener(event, refresh, true);
+}
 
 /* Focus in a dialog (#486): opening one moves focus into it - its first
    field, or its title on a touch screen, where a field would raise the
@@ -375,7 +460,8 @@ function closeModal(updateRoute = true) {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  toast, liftToasts, modal, setModalTitle, dialogShape, syncDialogHead, PROSE_CHARS, PROSE, condenseDialogProse, MODAL_OPENER, MODAL_FOCUSABLE, focusModal, restoreFocus, MODAL_EDITS, MODAL_UNKNOWN,
+  toast, liftToasts, modal, setModalTitle, dialogShape, syncDialogHead, PROSE_CHARS, PROSE, condenseDialogProse, dialogRequirement, syncDialogRequirement,
+  MODAL_OPENER, MODAL_FOCUSABLE, focusModal, restoreFocus, MODAL_EDITS, MODAL_UNKNOWN,
   fieldValue, noteModalField, modalChanged, modalHeadHeight, MODAL_STACK, modalIsOpen, pushModal, childModal,
   modalBack, paintModalBack, LAYOUT_DEFAULT, viewLayout, layoutSwitch, askDialog, dismissModal, closeModal
 };

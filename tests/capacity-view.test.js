@@ -57,8 +57,8 @@ test("a VM blocked only by memory says so in one line, and its routine notes wai
       "no scheduling order fits all requested replicas. The observed pod affinity and topology spread rules rule it out",
       "Power requests address the VM by name. Identity is rechecked immediately before sending, but this is not an atomic scheduler reservation or a cross-resource transaction."],
     candidates: [{ name: "k3s-test", eligible: false, reasons: ["memory request exceeds remaining scheduler capacity"], allocatable_gb: 30.6, reserved_gb: 22.4 }] });
-  const notice = between(html, 'class="ui-lead"', "<section");
-  assert.match(notice, /until the problem below is resolved/);
+  const notice = between(html, 'class="ui-callout bad"', "<section");
+  assert.match(notice, /Cannot start/);
   assert.match(notice, /ui-notice-first[^>]*>No host has enough memory left for it\. It reserves 23\.08 GiB\./);
   assert.doesNotMatch(notice, /LAN network|state is kept|Power requests|no ready host|no scheduling order|spread rules|vm-launcher-estimate/);
   assert.match(html, /<h4>Hosts<\/h4>/, "no host has room, so not Hosts with room");
@@ -91,7 +91,8 @@ test("start review distinguishes required preferred and scheduler-selected launc
 test("unavailable preference and blocked launches do not promise a host", async () => {
   const html = await review({ requires_confirmation: true, blocked: true, additional: 1, warnings: [],
     placement: { preferred: "offline" }, candidates: [{ name: "offline", eligible: false }] });
-  assert.match(html, /cannot start until/);
+  assert.match(html, /Cannot start/);
+  assert.match(html, /Check the storage, memory and host requirements/);
   assert.match(html, /Cannot run here/);
   assert.doesNotMatch(html, /on <b>offline/);
   assert.doesNotMatch(html, /Start anyway/);

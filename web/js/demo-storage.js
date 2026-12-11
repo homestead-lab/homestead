@@ -159,7 +159,7 @@
       data_present: true, inventory_complete: true, warnings: [],
       blocked: attached,
       blocking_reasons: attached ? [
-        "2 active workload reference(s) must be stopped and unmounted first",
+        "Remove this volume from the settings of the apps, scheduled jobs or VMs listed below. Stopping them alone will not remove the link.",
         "Longhorn still reports the volume attached to harvester-node2",
       ] : [],
       stale_consumers: attached ? [] : [{ kind: "Job", name: "homestead-import-frigate", namespace: "lab",
@@ -551,11 +551,11 @@
       const targets = tags.length ? [{ host: "harvester-node1", disk: "default-disk", path: "/var/lib/harvester/defaultdisk", tags: ["nvme", "ssd"], fits: true, room_gb: 612 },
         { host: "harvester-node3", disk: "nvme-2", path: "/mnt/nvme1", tags: ["nvme"], fits: true, room_gb: 880 }].filter(t => tags.every(x => t.tags.includes(x))) : [];
       const moves = copies.filter(c => c.moves).length;
-      const blockers = !tags.length ? ["Choose the disk tags (or host tags) its copies should be on"]
-        : !targets.length ? [`No disk Longhorn may use carries disk tags ${tags.join(", ")}`] : !moves ? ["Every copy is on a disk with those tags already"] : [];
+      const blockers = !tags.length ? ["Select a disk or host tag to check possible destinations."]
+        : !targets.length ? [`No available disk matches disk tags ${tags.join(", ")}. Select different tags or check the disk settings.`] : !moves ? ["Every copy is on a disk with those tags already"] : [];
       return { volume: url.searchParams.get("volume"), claim: "lab/frigate-recordings", size_gb: 120, used_gb: 86, state: "attached", attached_to: "harvester-node1",
         copies, wanted: 2, disk_tags: tags, node_tags: [], current: { disk_tags: [], node_tags: [] }, choices: { disk_tags: ["hdd", "nvme", "ssd"], node_tags: ["rack-a"] },
-        targets, moves, blockers, warnings: [], ok: !blockers.length, review_token: "demo-copies-" + tags.join(".") };
+        targets, moves, blockers, needs_destination: !tags.length, warnings: [], ok: !blockers.length, review_token: "demo-copies-" + tags.join(".") };
     },
     "/api/longhorn/copies/move": { operation: { id: "demo-copy-move", kind: "volume-copy-move", title: "Move lab/frigate-recordings to disks tagged nvme", status: "running", progress: 0, message: "Moving 1 copy, one at a time", cancellable: true } },
     "/api/volumes/rename-plan": (_url, init) => {

@@ -30,7 +30,6 @@ window.volumeReclass = async (x, recovery = false) => {
     UI.fields(UI.field("From", `<input value="${esc(x.storage_class || "unknown")}" disabled>`),
       UI.field("To", `<select id="rc_to" onchange="volumeReclassPlan(${jsq(x.namespace || "lab")},${jsq(x.pvc_name || x.name)})">${classes.map(c => `<option value="${esc(c.name)}" ${c.name === pick.name ? "selected" : ""}>${esc(c.name)}${c.replicas ? ` · ${esc(c.replicas)} copies` : ""}</option>`).join("")}</select>`)) +
     '<div id="rc_plan"></div>' +
-    UI.ack("rc_ack", recovery ? "Start the online copy to the reviewed disks" : "Copy it despite the downtime and warnings", {onchange:"volumeReclassReady()"}) +
     UI.actions(UI.cancel() + UI.button(recovery ? "Start recovery copy" : "Move volume", `volumeReclassStart(${jsArg(x.namespace || "lab")},${jsArg(x.pvc_name || x.name)})`, {kind:"pri",id:"rc_go",disabled:true})), false, "operation-review");
   volumeReclassPlan(x.namespace || "lab", x.pvc_name || x.name);
 };
@@ -57,15 +56,18 @@ const RECLASS = UI.reviewFlow({
   const verb = c => c.kind === "VirtualMachine" ? (c.running ? "shut down, then started again" : "already stopped, and stays stopped")
     : c.kind === "CronJob" ? "paused, then resumed" : c.running ? "stopped, then started again" : "already stopped, and stays stopped";
   const effect = c => p.recovery && c.running ? "Stays online during the copy. " + (c.kind === "CronJob" ? "Paused for the final sync." : "Stopped for the final sync, then restarted.") : verb(c);
-  const messages = [...p.blockers, ...p.warnings];
+  const blocked = !p.ok || !!p.blockers.length;
+  const messages = [...p.blockers.map(m => ["bad", m]), ...p.warnings.map(m => ["warn", m])];
+  if (blocked && !p.blockers.length) messages.unshift(["bad", "Choose a different destination or check the available space again."]);
   // Only which disks hold the copies differs: they can move with it in use.
   const live = !p.recovery && p.live && window.__reclassVolume ? UI.callout("info", "This can move with nothing stopped",
     `<p>${esc(p.to_class)} differs from ${esc(p.from_class)} only in which disks hold the copies (${esc([...p.live.disk_tags, ...p.live.node_tags].join(", "))}). Its copies can move there while it stays in use, and the volume keeps the class name ${esc(p.from_class)}.</p>
      <div class="row">${UI.button("Move copies instead", `volumeCopyMove(window.__reclassVolume,${JSON.stringify(p.live)})`, { kind: "pri", attrs: 'data-need="operator"' })}</div>`) : "";
-  host.innerHTML = live + (messages.length ? UI.callout(p.blockers.length ? "bad" : "warn", p.blockers.length ? "This move cannot start" : "Before moving", `<ul>${messages.map(m=>`<li>${esc(m)}</li>`).join("")}</ul>`) : "") +
+  host.innerHTML = UI.notices(messages, blocked ? "This move cannot start" : "Before moving", {blocked}) + live +
     UI.section("Affected apps and VMs", UI.table([{label:"App or VM"},{label:"Effect"}], p.consumers.map(c=>[`${esc(c.name)} · ${esc(c.kind)}`,esc(effect(c))]), {empty:"No apps and VMs currently reference this volume."})) +
-    UI.section("Storage needed", UI.facts([["New volume",esc(sizeText(sp.size_gb))],...(p.recovery ? [["Eligible disks", esc((p.eligible_disks || []).map(d => d.host + "/" + d.disk).join(", ") || "None")]] : []),["Replica allocation",`${esc(sizeText(sp.allocated_gb))} · ${esc(sp.replicas)} copies`],["Estimated destination room",sp.room_gb == null ? "Unknown" : esc(sizeText(sp.room_gb))]])) +
-    UI.more("What is checked", "The volume, its disk, the destination class and the affected apps and VMs are checked again before starting. Missing information stops the move. This does not reserve storage or capacity, and recovery and host failure checks are separate. Both copies use space until the original is removed.");
+    UI.section("Storage needed", UI.facts([["New volume",esc(sizeText(sp.size_gb))],...(p.recovery ? [["Eligible disks", esc((p.eligible_disks || []).map(d => d.host + "/" + d.disk).join(", ") || "None")]] : []),["Space for all copies",`${esc(sizeText(sp.allocated_gb))} · ${esc(sp.replicas)} copies`],["Available at destination",sp.room_gb == null ? "Unknown" : esc(sizeText(sp.room_gb)) + " estimated"]])) +
+    UI.more("What is checked", "Homestead checks the volume, disks, destination and affected apps again before starting. Missing information stops the move. The check does not reserve space. Both volumes use space until the original is removed.") +
+    (blocked ? "" : UI.ack("rc_ack", p.recovery ? "Start the online copy to the reviewed disks" : "Stop the affected apps and VMs during the copy", {onchange:"volumeReclassReady()"}));
     RECLASS.ready();
     if (window.applyRole) applyRole();
   },

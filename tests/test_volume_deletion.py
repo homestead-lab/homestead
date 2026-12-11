@@ -82,7 +82,7 @@ class VolumeDeletionTests(unittest.TestCase):
         self.assertEqual(2, plan["snapshots"]["count"])
         self.assertEqual(1, plan["backups"]["count"])
         self.assertEqual("/config", plan["consumers"][0]["mounts"][0]["path"])
-        self.assertTrue(any("Kubernetes object" in reason for reason in plan["blocking_reasons"]))
+        self.assertTrue(any("Remove this volume from the settings" in reason for reason in plan["blocking_reasons"]))
         self.assertTrue(any("attached" in reason for reason in plan["blocking_reasons"]))
 
     def test_permanent_delete_sets_delete_policy_and_uses_uid_precondition(self):
@@ -146,7 +146,7 @@ class VolumeDeletionTests(unittest.TestCase):
         plan = volumes.deletion_plan("lab", "media")
         self.assertTrue(plan["blocked"])
         self.assertFalse(plan["consumers"][0]["active"])
-        self.assertTrue(any("object reference" in reason for reason in plan["blocking_reasons"]))
+        self.assertTrue(any("Stopping them alone will not remove the link" in reason for reason in plan["blocking_reasons"]))
 
     def test_a_finished_import_job_does_not_block_the_volume_it_filled(self):
         """The copy job outlives the import; it must not trap the volume."""
@@ -224,7 +224,7 @@ class VolumeDeletionTests(unittest.TestCase):
         plan = volumes.deletion_plan("lab", "media")
         self.assertEqual([("CronJob", "nightly")], [(row["kind"], row["name"]) for row in plan["consumers"]])
         self.assertTrue(plan["blocked"])
-        self.assertTrue(any("object reference" in reason for reason in plan["blocking_reasons"]))
+        self.assertTrue(any("scheduled jobs" in reason for reason in plan["blocking_reasons"]))
 
     def test_a_powered_off_vms_data_volume_disk_blocks_the_delete(self):
         """A VM disk given as dataVolume names the claim without a

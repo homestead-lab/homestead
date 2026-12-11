@@ -590,14 +590,18 @@ function startReview(plan, { what = "Starts", name, kind = "", where: place = ""
     : placement.preferred && ok.some(host => host.name === placement.preferred) ? ` on <b>${esc(placement.preferred)}</b> if it can, or another host`
     : ok.length ? ` on one of ${ok.length} hosts` : "";
   const problems = startProblems(plan, warnings);
+  // Keep optional warnings separate from the facts preventing this start.
+  const stops = new Set([noRoomLine(plan), ...(plan.blockers || [])].filter(Boolean));
+  if (plan.blocked && !stops.size) stops.add("Check the storage, memory and host requirements.");
   const verb = reviewAck(what).split(" ")[0].toLowerCase();
   const reservations = ok.filter(host => host.reservations_known).map(host =>
     `<li>${esc(host.name)}: already reserved ${esc(host.reserved_gb)} of ${esc(host.allocatable_gb ?? "?")} GiB memory · ${esc(host.reserved_cpu_percent ?? "?")}% CPU${host.request_slots != null ? ` · room for ${esc(host.request_slots)} more` : ""}</li>`)
     .concat(ok.filter(host => !host.reservations_known).map(host => `<li>${esc(host.name)}: reservations unavailable</li>`));
   return UI.dialog({ shape: "review",
     subject: { kind: kind || (plan.vm ? "VM" : "App"), name, where: place },
-    lead: plan.blocked ? `It cannot ${verb} ${problems.length > 1 ? "until the problems below are resolved" : "until the problem below is resolved"}.` : `${what} it${where}.${extra}`,
-    issues: plan.blocked ? (problems.length ? problems : ["No host that may run it has room for it."]).map(p => ["bad", p]) : problems.map(p => ["warn", p]),
+    lead: plan.blocked ? "" : `${what} it${where}.${extra}`,
+    issues: plan.blocked ? [...Array.from(stops, p => ["bad", p]), ...problems.filter(p => !stops.has(p)).map(p => ["warn", p])]
+      : problems.map(p => ["warn", p]),
     issuesTitle: plan.blocked ? `Cannot ${verb}` : "",
     body: `${objects}${more}${hosts.length ? UI.section(ok.length ? "Hosts with room" : "Hosts", capacityHostTable(plan)) : ""}`,
     details: `${UI.facts([

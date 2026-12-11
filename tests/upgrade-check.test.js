@@ -157,10 +157,21 @@ test("an inconclusive test stays distinguishable from a passing or untested entr
   assert.doesNotMatch(html, />Passed</);
 });
 
+test("one release service failure is shown once with every affected component", () => {
+  const card = page()("componentsCard");
+  const data = {components:["CDI","Multus"].map(name => row({id:name.toLowerCase(), name, next:null, behind:false, error:"Service <offline>"}))};
+  for (const settings of [true,false]) {
+    const html = card(data, settings);
+    assert.match(html, /Check again for CDI, Multus/);
+    assert.equal(html.split("Service &#60;offline&#62;").length, 2);
+    assert.doesNotMatch(html, /up to date|<offline>/);
+  }
+});
+
 test("an upgradable row says the verdict and its top finding when it asks for attention", () => {
   const card = page()("componentsCard");
   const blocked = card({ components: [row({ check: check("blocked", [finding("info", "Fine"), finding("block", "KubeVirt 1.9 is not tested on Kubernetes 1.37")]) })] });
-  assert.match(blocked, /ui-chip bad[^"]*">Check first</);
+  assert.match(blocked, /ui-chip warn[^"]*">Confirmation required</);
   assert.match(blocked, /KubeVirt 1\.9 is not tested on Kubernetes 1\.37/);
   const clear = check("clear", [finding("info", "Fine")]);
   assert.doesNotMatch(card({ components: [row({ check: clear })] }), /No known breaks</, "a reassuring verdict stays off the row");
@@ -205,6 +216,10 @@ test("the review lists every finding with its source, and asks for a tick only w
   assert.match(blocked, /Fine/);
   assert.match(blocked, /href="https:\/\/example\.com\/source"/);
   assert.match(blocked, /id="cmp_check_ack"/);
+  assert.equal(blocked.split(">Outside<").length, 2, "show the finding title just once");
+  assert.doesNotMatch(blocked, />Blocks</);
+  assert.match(blocked, /Continue with this update despite the compatibility risk/);
+  assert.doesNotMatch(section(check("blocked", [finding("block","Outside")]), {allowConfirmation:false}), /cmp_check_ack/);
   assert.match(blocked, /2026-10-23/);
   assert.doesNotMatch(section(check("check", [finding("warn", "Read first")])), /cmp_check_ack/);
   assert.equal(section(undefined), "", "no check, no section");

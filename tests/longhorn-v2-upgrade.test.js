@@ -23,6 +23,17 @@ test('live upgrade review displays eligibility and requires backup acknowledgeme
   const pending=t.c.lhV2UpgradeStart();await t.c.lhV2UpgradeStart();assert.equal(t.sent.length,1);
   assert.equal(t.sent[0].body.v2_mode,'live');assert.equal(t.sent[0].body.confirm_backup,true);t.resolve();await pending;
 });
+test('backup and compatibility confirmations both control the live upgrade button',async()=>{
+  const t=setup();await t.c.lhV2Upgrade('v1.13.0');
+  const button=t.fields['#lhV2UpgradeGo']={};
+  const risk=t.fields['#cmp_check_ack']={checked:false};
+  const backup=t.fields['#lhV2UpgradeBackup'];
+  for (const [saved,confirmed] of [[false,false],[true,false],[false,true],[true,true]]) {
+    backup.checked=saved;risk.checked=confirmed;
+    t.c.lhV2UpgradeReady();
+    assert.equal(button.disabled,!(saved&&confirmed));
+  }
+});
 test('offline blockers cannot be bypassed by clicking start and are escaped',async()=>{
   const t=setup();t.report.offline_blockers=['<script>bad</script>'];await t.c.lhV2Upgrade('v1.13.0');t.c.lhV2UpgradeMode('offline');
   const h=t.fields['#lhV2UpgradeBody'].innerHTML;assert.match(h,/&lt;script&gt;/);assert.doesNotMatch(h,/<script>/);assert.match(h,/disabled/);

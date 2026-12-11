@@ -190,7 +190,7 @@ function componentRow(c) {
   // One line: the version it runs, the one offered next, and one reason.
   const version = !c.installed ? UI.chip("not reported", "neutral", { size: "slim" })
     : `<b class="mono">${esc(c.installed)}</b>${c.next ? ` → <b class="mono">${esc(c.next)}</b>`
-      : harvester || c.behind ? "" : ` ${UI.chip("up to date", "ok", { size: "slim" })}`}`;
+      : harvester || c.behind || c.error ? "" : ` ${UI.chip("up to date", "ok", { size: "slim" })}`}`;
   const reason = componentReason(c);
   const nodes = c.mixed && c.nodes ? `<div class="dim xs">${Object.entries(c.nodes).map(([n, v]) => `${esc(n)} ${esc(v)}`).join(" · ")}</div>` : "";
   const action = running ? UI.chip("upgrading", "info", { size: "slim" })
@@ -199,7 +199,7 @@ function componentRow(c) {
   return `<div class="release-row component-row"><div>
       <span class="cluster-kicker" title="${esc(c.note || COMPONENT_HOW[c.how] || "")}">${esc(c.name.toUpperCase())}</span>
       <div>${version}${c.phase && c.phase !== "Deployed" ? ` ${UI.chip(c.phase, "warn", { size: "slim" })}` : ""}${reason ? ` <span class="dim xs">· ${reason}</span>` : ""}</div>
-      ${c.error ? `<div class="dim xs">Could not check for releases: ${esc(c.error)}</div>` : ""}
+      ${c.error ? UI.chip("Check incomplete", "neutral", {size:"slim"}) : ""}
       ${installedPlatformResult(c.installed_validation)}${nodes}${running ? "" : componentCheckLine(c)}</div>
     <div class="row">${c.id === "longhorn" ? actionBar([
       !running && c.next && {label:`Upgrade to ${c.next}`,run:`componentUpgrade(${jsq(c.id)})`,need:'admin'},
@@ -526,22 +526,34 @@ window.validatedVersionsSave = async policy => {
 
 function componentsCard(r, settings = false) {
   const rows = (r.components || []).filter(c => !(r.harvester && c.id === "cluster"));
+  // A shared release service can fail for the entire platform. Report it
+  // once, while keeping the details and the affected components together.
+  const failures = new Map();
+  for (const c of rows.filter(c => c.error)) {
+    if (!failures.has(c.error)) failures.set(c.error, []);
+    failures.get(c.error).push(c.name);
+  }
+  const failedChecks = failures.size ? UI.notices([...failures].map(([message, names]) => ["warn", {
+    short: `Check again for ${names.join(", ")}. Newer versions may be missing.`, more:message
+  }]), "Some versions could not be checked") : "";
   // Counted: what can be upgraded here. Parts that are behind but move with
   // Harvester, or were installed outside Homestead, say who upgrades them.
   const behind = rows.filter(c => c.next).length;
   const waiting = rows.filter(c => c.behind && !c.next && (c.versions_note || c.held?.length));
   const elsewhere = rows.filter(c => c.behind && !c.next && !waiting.includes(c));
+  const incomplete = rows.some(c => c.error);
   const by = elsewhere.every(c => c.how === "harvester") ? "upgraded with Harvester"
     : elsewhere.every(c => c.how === "manual") ? "upgraded outside Homestead" : "upgraded elsewhere";
   const pill = behind ? clusterPill("attention", `${behind} update${behind === 1 ? "" : "s"}`)
     : waiting.length ? clusterPill("unknown", `${waiting.length} update${waiting.length === 1 ? "" : "s"} held`)
-    : elsewhere.length ? clusterPill("unknown", `${elsewhere.length} newer, ${by}`) : clusterPill("healthy", "up to date");
+    : elsewhere.length ? clusterPill("unknown", `${elsewhere.length} newer, ${by}`)
+    : incomplete ? clusterPill("unknown", "Check incomplete") : clusterPill("healthy", "up to date");
   if (settings && !r.harvester) {
     const installed = r.installed_combination || {};
     const move = (STATE.data.operations || []).find(op => op.kind === "combination-move" && op.ref?.stage !== "review"
       && !["succeeded","cancelled","failed"].includes(op.status));
     const spec = installed.spec || STATE.data.validated?.combinations?.find(entry => entry.id === installed.id);
-    const updates = rows.filter(c => c.next || c.behind);
+    const updates = rows.filter(c => c.next || c.behind || c.error);
     const hostUpdates = STATE.data.kernelUpdates;
     const kernelRows = Object.entries(hostUpdates?.hosts || {}).filter(([, h]) => h.kernel_update?.kernel || h.kernel_update?.reason);
     const kernelGroups = new Map();
@@ -564,7 +576,7 @@ function componentsCard(r, settings = false) {
         ? UI.button("Move to a tested set", "showCombinationPath()") : "")
       + UI.section("Available updates", (updates.length || kernels ? `<div class="release-list">${updates.map(componentRow).join("")}${kernels}</div>`
         : UI.lead(hostUpdates ? "No kernel or platform updates reported." : "No platform updates reported."))
-        + (STATE.data.kernelUpdateError ? UI.lead("Host update status could not be read.") : ""),
+        + failedChecks + (STATE.data.kernelUpdateError ? UI.lead("Host update status could not be read.") : ""),
         UI.button("Check now", "clusterComponentsPaint(true);osUpdatesCardPaint()"))
       + (details.length ? UI.more("All other platform versions", details.map(componentRow).join("")) : "") + componentPairsLine(r.pairs),
       {tab:"updates", id:"settingsComponents"});
@@ -577,7 +589,7 @@ function componentsCard(r, settings = false) {
     ${!r.harvester && r.installed_combination ? `<p class="small">${r.installed_combination.run
       ? `Tested together on ${esc(r.installed_combination.tested)}. ${platformRunLink(r.installed_combination.run, "View install and app tests")}`
       : esc(r.installed_combination.reason)}</p>` : ""}
-    <div class="release-list">${rows.map(componentRow).join("") || '<div class="dim small">Nothing to report.</div>'}</div>
+    ${failedChecks}<div class="release-list">${rows.map(componentRow).join("") || '<div class="dim small">Nothing to report.</div>'}</div>
     ${componentPairsLine(r.pairs)}
   `;
   return settings ? UI.settingsCard(body, {tab:"updates",id:"settingsComponents"})
@@ -623,7 +635,7 @@ window.componentUpgrade = async id => {
     ${c.notes_url ? `<p class="small"><a href="${safeHref(c.notes_url)}" target="_blank" rel="noopener noreferrer">Read ${esc(c.next)}'s release notes ${icon("ext")}</a> first.</p>` : ""}
     <div id="cmp_upgrade_status" role="status" aria-live="polite"></div>
     ${UI.actions(`<button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>
-      <button id="cmp_upgrade_go" class="btn pri" onclick="componentUpgradeGo(${jsq(id)}, ${jsq(c.next)}, ${esc(JSON.stringify(reviewed))})">Apply ${esc(c.name)} update</button>`)}`, true);
+      <button id="cmp_upgrade_go" class="btn pri" ${c.check?.verdict === "blocked" ? "disabled" : ""} onclick="componentUpgradeGo(${jsq(id)}, ${jsq(c.next)}, ${esc(JSON.stringify(reviewed))})">Apply ${esc(c.name)} update</button>`)}`, true);
 };
 
 /* Starting an upgrade reads every component again and fetches the release
@@ -636,7 +648,7 @@ let componentUpgradeSending = false;
 window.componentUpgradeGo = async (id, to, reviewed = {}) => {
   if (componentUpgradeSending) return;
   const ack = $("#cmp_check_ack");
-  if (ack && !ack.checked) return toast("First tick the box to confirm that the problems were read", "bad");
+  if (ack && !ack.checked) return toast("Confirm that you accept the compatibility risk first.", "bad");
   const button = $("#cmp_upgrade_go"), status = $("#cmp_upgrade_status"), label = button?.textContent;
   const open = () => !!button && $("#cmp_upgrade_go") === button;
   componentUpgradeSending = true;
@@ -806,19 +818,20 @@ function upgradesCard(r) {
    what its next version is known to break here, from a dated table with a
    source per row. Unknown is "Not checked", never a pass (#620). The pairs
    are what runs now: KubeVirt against the hosts' Kubernetes. */
-const CHECK_VERDICT = { blocked: ["Check first", "bad"], check: ["Worth checking", "warn"],
+const CHECK_VERDICT = { blocked: ["Confirmation required", "warn"], check: ["Review recommended", "warn"],
   clear: ["No known breaks", "ok"], unchanged: ["No new problems", "ok"], unchecked: ["Not checked", "neutral"] };
-const CHECK_LEVEL = { block: ["Blocks", "bad"], warn: ["Read first", "warn"], already: ["Already true", "neutral"], info: ["Checked", "ok"], unknown: ["Not checked", "neutral"] };
+const CHECK_LEVEL = { block: ["Risk", "warn"], warn: ["Read first", "warn"], already: ["Already true", "neutral"], info: ["Checked", "ok"], unknown: ["Not checked", "neutral"] };
 const PAIR_STATUS = { supported: ["Supported", "ok"], eol: ["Kubernetes past end of life", "warn"],
   outside: ["Not tested together", "warn"], unchecked: ["Not checked", "neutral"] };
 
 const checkSource = url => url ? `<a class="btn sm" href="${safeHref(url)}" target="_blank" rel="noopener noreferrer">${icon("ext")}Source</a>` : "";
 
 function componentCheckList(r) {
-  const rows = (r.findings || []).map(f => { const [label, tone] = CHECK_LEVEL[f.level] || CHECK_LEVEL.unknown;
+  const rank = {block:0, warn:1, unknown:2};
+  const rows = [...(r.findings || [])].sort((a,b) => (rank[a.level] ?? 3) - (rank[b.level] ?? 3)).map(f => { const [label, tone] = CHECK_LEVEL[f.level] || CHECK_LEVEL.unknown;
     return { tone, label, title: f.title, detail: f.detail, actionsHtml: checkSource(f.source) }; });
   return `${rows.length ? UI.insightList(rows) : `<p class="dim small">Homestead's table says nothing about ${esc(r.to)}.</p>`}
-    <p class="dim xs">These compatibility notes come from upstream sources reviewed on ${esc(r.checked)}.
+    <p class="dim xs">Compatibility guidance reviewed on ${esc(r.checked)}.
       ${UI.button("Homestead test results", "openOperation('/settings?tab=updates#validatedVersionsCard')", {size:"sm"})}</p>`;
 }
 
@@ -841,10 +854,12 @@ function componentCheckLine(c) {
 }
 
 /* The upgrade review's part: the verdict, every finding, and a tick when one blocks. */
-function componentCheckSection(r) {
+function componentCheckSection(r, {allowConfirmation = true, onchange = "$('#cmp_upgrade_go').disabled=!this.checked"} = {}) {
   if (!r) return "";
-  return UI.section("Before upgrading", componentVerdict(r) + componentCheckList(r))
-    + (r.verdict === "blocked" ? UI.ack("cmp_check_ack", "The problems with this upgrade were read. Continue anyway.") : "");
+  const risk = r.verdict === "blocked";
+  const summary = r.findings?.length && (risk || r.verdict === "check") ? "" : componentVerdict(r);
+  return UI.section(risk ? "Compatibility risk" : "Before upgrading", summary + componentCheckList(r))
+    + (risk && allowConfirmation ? UI.ack("cmp_check_ack", "Continue with this update despite the compatibility risk.", {onchange}) : "");
 }
 
 function componentPairsLine(pairs) {

@@ -224,7 +224,7 @@ test("End's lead says what it will do, not what has happened", () => {
   t.c.hostMaintenanceEnd("node1");
   const html = t.shown.modal.at(-1)[1];
   assert.doesNotMatch(html, /Scheduling is allowed/);
-  assert.match(html, /Ending it allows scheduling/);
+  assert.match(html, /Apps and VMs can start here again unless/);
 });
 
 function followed(op) {

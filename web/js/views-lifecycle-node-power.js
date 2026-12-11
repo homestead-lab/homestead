@@ -118,7 +118,10 @@ const nodePowerBlockersTicked = plan => {
 };
 window.nodePowerReady = () => {
   const button = $("#pw_execute");
-  if (button) button.disabled = !typedConfirmMatches("pw_confirm") || !nodePowerBlockersTicked(window.__nodePowerPlan);
+  const plan = window.__nodePowerPlan;
+  if (button && plan) button.disabled = !typedConfirmMatches("pw_confirm") || !nodePowerBlockersTicked(plan)
+    || (plan.planned_outage ? !$("#pw_outage")?.checked : !!$("#pw_allow") && !$("#pw_allow").checked)
+    || (!!plan.requires_data_ack && !$("#pw_data")?.checked);
 };
 // Longhorn's leftover engine records on this host whose engine runs on another
 // host: reviewed one by one (record, engine, where it runs), removed by an
@@ -194,22 +197,23 @@ const NODE_POWER = UI.reviewFlow({
   const lead = outage
     ? `<b>${esc(node)}</b> is the only host, so the whole cluster goes down. Homestead stops the apps and VMs below cleanly, then ${action === "reboot" ? "restarts" : "turns off"} the host. They start again when it is back.`
     : forced
-    ? `Forced, with no cordon or drain. <b>${esc(node)}</b> ${action === "reboot" ? "restarts" : "turns off"} as it would with its power button, stopping everything in order.`
-    : `Homestead drains <b>${esc(node)}</b>, which stops what waits for it and moves the rest. It then ${action === "reboot" ? "restarts" : "shuts down"} the host.`;
+    ? `<b>${esc(node)}</b> ${action === "reboot" ? "restarts" : "turns off"} without moving apps or VMs first. Services on this host will stop.`
+    : `Apps and VMs move or stop until <b>${esc(node)}</b> returns.`;
   const summary = [
     UI.lead(lead),
     UI.facts([["On the host", `${plan.pods} app cop${plan.pods === 1 ? "y" : "ies"} · ${plan.vms?.length || 0} VM${plan.vms?.length === 1 ? "" : "s"}`],
       hold.length ? ["Moves", String(hold.filter(h => h.default === "move").length)] : null,
       hold.length ? ["Waits for the host", String(hold.filter(h => h.default === "wait").length)] : null,
-      drainBlockers.length ? ["Before draining", UI.chip(`${drainBlockers.length} to accept`, "warn")] : null,
+      drainBlockers.length ? ["Risks", UI.chip(`${drainBlockers.length} to review`, "warn")] : null,
       volumes.length ? ["Copies on other hosts", volumes.some(v => v.risk === "unavailable") ? UI.chip("none for some", "bad")
         : volumes.some(v => v.risk === "single-copy") ? UI.chip("one for some", "warn") : UI.chip("yes", "ok")] : null]),
     plan.blockers?.length
-      ? UI.callout("bad", "This cannot go ahead", `<ul class="ui-list">${plan.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
+      ? UI.notices([...plan.blockers.map(b => ["bad", b]), ...concerns.map(w => ["warn", w])],
+          action === "reboot" ? "Restart blocked" : "Shutdown blocked", {blocked:true})
         + (overridable ? `<label class="switch" data-need="admin"><input type="checkbox" onchange="if (this.checked) nodePowerReview(${jsq(node)},${jsq(action)},true)">
-            Override these checks and ${esc(action === "reboot" ? "restart" : "shut down")} anyway, without cordon or drain</label>` : "")
+            Review a forced ${esc(action === "reboot" ? "restart" : "shutdown")} without moving apps or VMs first</label>` : "")
       : concerns.length ? UI.callout(forced ? "bad" : "warn", forced ? "Effects of forcing" : "Check before continuing", `<ul class="ui-list">${concerns.map(c => `<li>${esc(c)}</li>`).join("")}</ul>`) : "",
-    UI.more("After the request", "Progress is shown in Recent jobs. " + (outage || forced ? "Check the apps, VMs and storage when the host is back." : plan.cordoned ? "The host was already cordoned and stays cordoned." : "The host takes new apps again when it is back with its volumes.")),
+    UI.more("After the request", "Progress is shown in Recent jobs. " + (outage || forced ? "Check the apps, VMs and storage when the host is back." : plan.cordoned ? "The host will continue to refuse new apps." : "The host takes new apps again when it is back with its volumes.")),
   ].join("");
   const apps = plan.hold ? (hold.length
       ? `<p class="ui-help">${outage ? "Nothing can move off the only host. Each app stops cleanly and starts again afterwards."
@@ -230,19 +234,19 @@ const NODE_POWER = UI.reviewFlow({
     ? UI.table([{ label: "Volume" }, { label: "Copies" }], volumes.map(v => [`<span class="mono">${esc(v.claim)}</span>`, UI.chip(...(risk[v.risk] || risk.resync))]))
     : `<div class="ui-empty">No volume copies were found on this host.</div>`;
   // A removable row's button opens its own review (nodePowerRemoveOrphans).
-  const blockersHtml = `<p class="ui-help">Each of these can stop the drain. Fix it and review again, or tick it to drain anyway.</p>`
+  const blockersHtml = `<p class="ui-help">Apps may fail to move. Resolve or accept each risk.</p>`
     + drainBlockers.map((b, i) => `<div>${UI.ack(`pw_blocker_${i}`, b.what, { onchange: "nodePowerReady()", attrs: `data-drain-ack="${esc(b.id)}"` })}
-      ${UI.more("Why", `${esc(b.why)} ${esc(b.fix)}`, false, `pw_blocker_fix_${i}`)}${!b.can_remove ? ""
+      ${UI.more("Resolution", `${esc(b.why)} ${esc(b.fix)}`, false, `pw_blocker_fix_${i}`)}${!b.can_remove ? ""
         : can("admin") ? UI.button("Remove leftover records", `nodePowerRemoveOrphans(${i})`, { id: `pw_blocker_remove_${i}`, attrs: `data-drain-blocker="${esc(b.id)}"` })
         : `<p class="ui-help">An admin can remove these leftover records here.</p>`}</div>`).join("");
   const sections = [
     { key: "summary", title: "Summary", html: summary },
-    drainBlockers.length ? { key: "drain", title: `Before draining · ${drainBlockers.length}`, html: blockersHtml } : null,
+    drainBlockers.length ? { key: "drain", title: `Risks to review · ${drainBlockers.length}`, html: blockersHtml } : null,
     { key: "apps", title: `${plan.hold ? "Apps and VMs" : "What goes down"} · ${plan.hold ? hold.length : workloads.length}`, html: apps },
     { key: "volumes", title: `Volume copies · ${volumes.length}`, html: copies },
-    budgets.length ? { key: "budgets", title: `Disruption budgets · ${budgets.length}`, html: UI.table([{ label: "Pod" }, { label: "Budget" }], budgets.map(b => [`<span class="mono">${esc(b.pod)}</span>`,
-      `${esc(b.budget)} · ${b.allowed == null ? "status unknown" : `${plural(b.allowed, "interruption")} allowed`}${b.unhealthy_allowed ? " · unhealthy copies can be stopped" : ""}${b.wait_for_drain && !forced && !outage ? " · waits for Longhorn during drain" : ""}`])) } : null,
-    local.length ? { key: "local", title: `Local and external storage · ${local.length}`, html: `<p class="ui-help">${outage ? "Temporary app data may be lost. Storage on the host or outside the cluster may be unavailable while the host is down." : "Draining deletes temporary (emptyDir) data, and host folders stay on this host. Check that storage outside the cluster does not depend on this host."}</p>`
+    budgets.length ? { key: "budgets", title: `Interruption limits · ${budgets.length}`, html: UI.table([{ label: "Pod" }, { label: "Budget" }], budgets.map(b => [`<span class="mono">${esc(b.pod)}</span>`,
+      `${esc(b.budget)} · ${b.allowed == null ? "status unknown" : `${plural(b.allowed, "interruption")} allowed`}${b.unhealthy_allowed ? " · unhealthy copies can be stopped" : ""}${b.wait_for_drain && !forced && !outage ? " · waits for Longhorn before moving apps" : ""}`])) } : null,
+    local.length ? { key: "local", title: `Local and external storage · ${local.length}`, html: `<p class="ui-help">${outage ? "Temporary app data may be lost. Storage on the host or outside the cluster may be unavailable while the host is down." : "Moving apps deletes their temporary data. Files in host folders stay on this host. Check that storage outside the cluster does not depend on this host."}</p>`
       + UI.table([{ label: "Pod" }, { label: "Storage" }], local.map(v => [`<span class="mono">${esc(v.pod)}</span>`, `${esc(v.kind)} · ${esc(v.source)}`])) } : null,
   ];
   // The confirmation stays in view whichever section is open.
@@ -250,9 +254,9 @@ const NODE_POWER = UI.reviewFlow({
     UI.typedConfirm({ id: "pw_confirm", expect: node, oninput: "nodePowerReady()" }),
     outage ? UI.ack("pw_outage", action === "reboot"
       ? "Restart anyway. The whole cluster, including Homestead, is offline until the host returns."
-      : "Shut down anyway. The whole cluster stays offline until the host is turned on manually.") : "",
-    !outage && (plan.hold ? strandedMove : plan.stranded?.length) ? UI.ack("pw_allow", `Leave ${plan.stranded.length === 1 ? "1 app or VM" : `${plan.stranded.length} apps and VMs`} down`) : "",
-    plan.requires_data_ack ? UI.ack("pw_data", "Continue despite the risk to volume copies") : "",
+      : "Shut down anyway. The whole cluster stays offline until the host is turned on manually.", {onchange:"nodePowerReady()"}) : "",
+    !outage && (plan.hold ? strandedMove : plan.stranded?.length) ? UI.ack("pw_allow", `Leave ${plan.stranded.length === 1 ? "1 app or VM" : `${plan.stranded.length} apps and VMs`} offline`, {onchange:"nodePowerReady()"}) : "",
+    plan.requires_data_ack ? UI.ack("pw_data", "Continue despite the risk to volume copies", {onchange:"nodePowerReady()"}) : "",
   ].join("") : "";
   childModal(`${forced ? `Forced ${verb.toLowerCase()}` : verb} · ${node}`, UI.sectionForm("hostPower", sections,
     plan.ready ? UI.button(`${forced ? "Force " + verb.toLowerCase() : verb + " host"}`, `nodePower(${jsArg(node)},${jsArg(action)})`, { kind: "danger", id: "pw_execute", disabled: true }) : "",
@@ -275,11 +279,11 @@ const NODE_POWER = UI.reviewFlow({
           allow_drain_blockers: drainBlockers.length ? nodePowerTickedIds() : [] }) });
       if (r.operation) window.noteOperation?.(r.operation);
       if (r.operation?.id) return window.nodePowerFollow(r.operation.id, plan.planned_outage
-        ? "Homestead goes offline during this host's maintenance. This view reconnects automatically. The host was not cordoned."
-        : plan.force ? "The request was accepted without cordon or drain. The host was not cordoned."
-        : `The host is cordoned and drained before the command is sent. ${plan.cordoned ? "It was already cordoned and stays cordoned." : "It is uncordoned when it is back."}`, r.operation);
-      modal("Host maintenance", UI.lead(plan.force || plan.planned_outage ? `Sent. Progress is shown in Recent jobs${plan.action === "reboot" ? ", and this page returns when the host does" : ""}. The host was not cordoned. Check the apps and storage when the host returns.`
-        : `Progress is shown in Recent jobs. ${plan.cordoned ? "The host stays cordoned, as it was before." : "It is uncordoned when it is back."}`) +
+        ? "Homestead goes offline during maintenance. This view reconnects automatically. The host's scheduling settings are unchanged."
+        : plan.force ? "The request was accepted without moving apps or VMs. The host's scheduling settings are unchanged."
+        : `The host stops accepting new apps while existing apps move or stop. ${plan.cordoned ? "New apps will remain paused on this host as before." : "The host accepts new apps again when it returns."}`, r.operation);
+      modal("Host maintenance", UI.lead(plan.force || plan.planned_outage ? `Sent. Progress is shown in Recent jobs${plan.action === "reboot" ? ", and this page returns when the host does" : ""}. The host's scheduling settings are unchanged. Check the apps and storage when the host returns.`
+        : `Progress is shown in Recent jobs. ${plan.cordoned ? "New apps will remain paused on this host as before." : "The host accepts new apps again when it returns."}`) +
         UI.more("Steps so far", `<pre>${esc((r.steps || []).join("\n"))}</pre>`) + UI.actions(UI.cancel("Close")));
     } catch (e) {
       // A power job already going for this host: follow it rather than start another.
@@ -308,7 +312,7 @@ window.nodePower = async (node, action) => {
   if (plan.requires_data_ack && !$("#pw_data")?.checked)
     return toast("Confirm the volume risk", "bad");
   if (!nodePowerBlockersTicked(plan))
-    return toast("Tick each item that would stop the drain to drain anyway", "bad");
+    return toast("Review each risk before moving apps off this host.", "bad");
   await NODE_POWER.apply();
 };
 

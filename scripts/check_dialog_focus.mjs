@@ -65,6 +65,25 @@ try {
       await sized.keyboard.press("Escape");
       await box.waitFor({ state: "detached" });
     }
+    // A disabled action explains the next required step. Following the
+    // shortcut must never grant consent or edit a field on the user's behalf.
+    await sized.evaluate(() => modal("Review changes", UI.sectionForm("testReview", [
+      {key:"overview", title:"Summary", html:UI.callout("warn","Optional warning","Read before continuing")
+        + '<div style="display:none"><input required></div>'},
+      {key:"confirm", title:"Risks", html:UI.more("Details", UI.ack("testConsent","Allow the restart",
+        {onchange:"document.getElementById('testApply').disabled=!this.checked"}))}
+    ], UI.button("Apply", "", {kind:"pri", id:"testApply", disabled:true}), {always:true})));
+    const shortcut = sized.locator("#mbody .dialog-requirement");
+    await shortcut.waitFor();
+    assert.match(await shortcut.innerText(), /Risks/);
+    await shortcut.press("Enter");
+    const consent = sized.locator("#testConsent");
+    await consent.waitFor();
+    assert.ok(await consent.evaluate(el => document.activeElement === el && !el.checked));
+    assert.ok(await sized.locator("#testApply").isDisabled());
+    await consent.check();
+    await shortcut.waitFor({state:"detached"});
+    assert.ok(await sized.locator("#testApply").isEnabled());
     assert.deepEqual(sizedErrors, [], `no page errors at ${width}px`);
     await sized.close();
   }

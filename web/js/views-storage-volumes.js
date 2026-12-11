@@ -436,8 +436,9 @@ window.volumeDelete = async x => {
   const count = (value, one, many) => `${esc(value)} ${value === 1 ? one : many}`;
   $("#mbody").innerHTML = [
     blocked
-      ? UI.callout("bad", "Deletion is blocked.", `<ul class="ui-list">${p.blocking_reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>${incomplete}`)
-      : incomplete ? UI.callout("warn", "Checks passed, but some could not be completed.", incomplete)
+      ? UI.notices([...(p.blocking_reasons || []).map(r => ["bad", r]), ...(p.warnings || []).map(w => ["warn", w])],
+          "Cannot delete this volume", {blocked:true}) || UI.callout("bad", "Cannot delete this volume", "Refresh the review to check again.")
+      : incomplete ? UI.callout("warn", "Review incomplete checks before deleting", incomplete)
       : UI.callout("ok", "Checks passed.", p.released ? `This is not the volume ${esc(p.name)} uses now; that one is not changed.`
         : p.orphan ? "The volume's claim was already deleted. Deleting this volume removes its data permanently."
         : "No app or VM uses this volume. Choose what happens to its data."),
@@ -448,16 +449,16 @@ window.volumeDelete = async x => {
       ["Snapshots", esc(p.snapshots?.count ?? "?")],
       ["Backups", esc(p.backups?.count ?? "?")],
     ]),
-    UI.section("1. Detach", UI.checklist([
+    UI.section(blocked ? "Volume usage" : "1. Detach", UI.checklist([
       { state: detached ? "ok" : verifyPending ? "warn" : "bad",
         title: detached ? "Already detached." : verifyPending ? "Longhorn reports the volume as detached, but some checks are incomplete." : "Stop the apps that use it first.",
         detailHtml: verifyPending ? "Refresh the review to run the remaining checks before deleting." :
-          `Homestead does not stop them, and stopping keeps the data.${(p.stale_consumers || []).length ? " Finished jobs do not keep the volume in use." : ""}` },
+          `${detached ? "" : "After removing the volume from app settings, refresh this review."}${(p.stale_consumers || []).length ? " Finished jobs do not keep the volume in use." : ""}` },
       jobs.length && { state: "ok", title: `Finished ${jobs.length === 1 ? "job" : "jobs"} will be removed first`,
         detailHtml: `<span class="mono">${jobs.map(esc).join(", ")}</span> has finished. It is usually an import's copy job, and would otherwise stop the volume from being deleted.` },
     ]) + (consumers.length ? UI.table([{ label: "Used by" }, { label: "Mounted at" }], consumers)
       : `<div class="ui-empty">${p.inventory_complete === false ? "No app or VM that uses this volume was found, but some information could not be read." : "No app, job or VM uses this volume."}</div>`)),
-    UI.section("2. Choose what happens to the data", `<div class="volume-delete-grid">
+    blocked ? "" : UI.section("2. Choose what happens to the data", `<div class="volume-delete-grid">
       <label class="volume-delete-option ${blocked || p.orphan ? "disabled" : ""}"><input type="radio" name="vd_action" value="delete_claim" onchange="volumeDeleteGate()" ${blocked || p.orphan ? "disabled" : ""}>
         <span><b>Remove the volume, keep its data</b><small>Homestead removes the volume claim and keeps the data. Recovering or deleting the data later is done in Kubernetes or Longhorn.</small></span></label>
       <label class="volume-delete-option danger ${permanentBlocked ? "disabled" : ""}"><input type="radio" name="vd_action" value="delete_data" onchange="volumeDeleteGate()" ${permanentBlocked ? "disabled" : ""}>
@@ -468,8 +469,9 @@ window.volumeDelete = async x => {
       ["Persistent volume", `<span class="mono">${esc(pv.name || "not bound")}</span> · reclaim policy ${esc(pv.reclaim_policy || "unknown")}`],
       ["Longhorn volume", `<span class="mono">${esc(lh.name || "not found")}</span> · ${esc(lh.state || "unknown")}${lh.attached_node ? ` on ${esc(lh.attached_node)}` : ""}`],
     ])),
-    UI.section("3. Confirm", UI.typedConfirm({ id: "vd_confirm", expect: p.confirm || name, oninput: "volumeDeleteGate()" })),
-    UI.actions(UI.cancel() + (blocked || p.inventory_complete === false ? UI.button("Refresh review", "volumeDeleteRefresh()") : "") +
+    blocked ? "" : UI.section("3. Confirm", UI.typedConfirm({ id: "vd_confirm", expect: p.confirm || name, oninput: "volumeDeleteGate()" })),
+    blocked ? UI.actions(UI.cancel("Close") + UI.button("Refresh review", "volumeDeleteRefresh()", {kind:"pri"}))
+    : UI.actions(UI.cancel() + (p.inventory_complete === false ? UI.button("Refresh review", "volumeDeleteRefresh()") : "") +
       UI.button("Delete selected", `volumeDeleteNow(${jsArg(namespace)},${jsArg(name)},${jsArg(p.uid)})`,
       { kind: "danger", id: "vd_go", disabled: true, attrs: 'data-need="admin"' })),
   ].join("");
@@ -486,6 +488,7 @@ window.volumeDeleteGate = () => {
 };
 
 window.volumeDeleteNow = async (namespace, name, uid) => {
+  if (window.__volumeDeletePlan?.blocked || !$("#vd_confirm")) return;
   const action = document.querySelector('input[name="vd_action"]:checked')?.value || "";
   const confirmation = $("#vd_confirm").value.trim(), plan = window.__volumeDeletePlan;
   if (!volumeDeleteConfirmationValid(plan?.confirm || name, confirmation)) return;

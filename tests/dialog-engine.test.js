@@ -46,6 +46,19 @@ test("a blocker blocks: no tick and nothing to press but Cancel", () => {
   assert.match(html, />Cancel<\/button>/);
 });
 
+test("mixed reviews show the required change first, keep warnings distinct and repeat nothing", () => {
+  const html = update({issues:[["info","No downtime planned"], ["warn","Restart needed"], ["bad","Disk is full"],
+    ["bad","Disk is full"], ["warn","Disk is full"], ["info","<untrusted>"]]});
+  assert.match(html,/1 required[\s\S]*1 warning[\s\S]*2 notes/);
+  assert.match(html,/ui-notice-first">Disk is full[\s\S]*Required changes[\s\S]*Warnings[\s\S]*Information/);
+  assert.equal((html.match(/ui-issue-short">Disk is full/g)||[]).length,1);
+  assert.doesNotMatch(html,/id="apply"|id="approve"|<untrusted>/);
+  assert.match(html,/&lt;untrusted&gt;/);
+  const watch = UI.notices([["warn","Review logs"],["bad","Connection lost"]]);
+  assert.match(watch,/ui-notice-first">Connection lost[\s\S]*Errors/);
+  assert.doesNotMatch(watch,/Required changes|Action blocked/);
+});
+
 test("each shape closes the way it should", () => {
   assert.match(UI.dialog({ shape: "info", body: "<p>x</p>" }), />Close<\/button>/);
   assert.match(UI.dialog({ shape: "watch", progress: { value: 45, label: "Pulling" } }), />Close<\/button>/);
