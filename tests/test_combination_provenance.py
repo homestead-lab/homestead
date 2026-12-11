@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from unittest.mock import Mock
 
-from test_tested_combinations import FIXTURE, REVISION, RUN, ci, promote, receipt
+from test_tested_combinations import FIXTURE, PACKAGE_REVISION, REVISION, RUN, ci, promote, receipt, with_kernel_evidence
 
 import combination_provenance as provenance
 import homestead_ed25519 as ed25519
@@ -41,7 +41,7 @@ class Github:
         self.artifacts = []
         self.entries = {}
         self.add(10, "combination-plan-1", "plan.json", self.plan)
-        for number, phase in enumerate((["fresh", "upgrade"] if trial["source"] else ["fresh"]), 11):
+        for number, phase in enumerate(ci.trial_phases(trial), 11):
             proof = dict(receipt(trial, phase), attempt=1)
             self.add(number, "combination-receipt-1-" + phase, "combination-receipt.json", proof)
         self.ancestry = {"status": "ahead", "merge_base_commit": {"sha": REVISION}}
@@ -104,6 +104,48 @@ class CombinationProvenanceTests(unittest.TestCase):
             github.run[item] = value
             with self.subTest(item=item), self.assertRaises(ValueError):
                 self.check(self.seed, self.proposed, github)
+
+    def test_kernel_package_claim_replays_original_artifacts_even_when_only_that_field_changes(self):
+        proposed = copy.deepcopy(self.proposed)
+        proposed["generated"] = "2099-01-01T00:00:00Z"
+        proposed["combinations"][-1]["kernel_package_version"] = PACKAGE_REVISION
+        with self.assertRaisesRegex(ValueError, "kernel package"):
+            self.check(self.proposed, proposed)
+        for number in (11, 12):
+            with_kernel_evidence(self.api.entries[number][1])
+        self.check(self.proposed, proposed)
+        with_kernel_evidence(self.api.entries[12][1], PACKAGE_REVISION + ".2")
+        with self.assertRaisesRegex(ValueError, "different kernel package"):
+            self.check(self.proposed, proposed)
+
+    def test_legacy_fresh_receipt_cannot_remove_a_previously_signed_kernel_revision(self):
+        previous = copy.deepcopy(self.seed)
+        previous["combinations"][0].update(kernel_package_version=PACKAGE_REVISION, install_run=RUN + "1")
+        candidate = dict(self.seed, generated="2099-01-01T00:00:00Z")
+        legacy = Github({"source": None, "target": self.trial["source"]}, self.seed["combinations"][0]["tested"])
+        with self.assertRaisesRegex(ValueError, "remove the signed kernel package revision"):
+            self.check(previous, candidate, legacy)
+
+    def test_new_evidence_for_a_legacy_edge_must_preserve_the_observed_revision(self):
+        previous = copy.deepcopy(self.proposed)
+        previous["combinations"][-1]["upgrades_from"][0]["run"] = RUN + "1"
+        candidate = dict(self.proposed, generated="2099-01-01T00:00:00Z")
+        self.check(previous, candidate)
+        for number in (11, 12):
+            with_kernel_evidence(self.api.entries[number][1])
+        with self.assertRaisesRegex(ValueError, "upgrade run"):
+            self.check(previous, candidate)
+
+    def test_new_install_pin_rechecks_an_unchanged_upgrade_run_for_the_same_revision(self):
+        candidate = copy.deepcopy(self.proposed)
+        candidate["generated"] = "2099-01-01T00:00:00Z"
+        candidate["combinations"][-1].update(kernel_package_version=PACKAGE_REVISION, install_run=RUN + "1")
+        old_evidence = provenance.Rehearsals(self.api.get).load(RUN)
+        install = (self.trial, self.api.run, PACKAGE_REVISION)
+        rehearsals = Mock()
+        rehearsals.load.side_effect = {RUN: old_evidence, RUN + "1": install}.__getitem__
+        with self.assertRaisesRegex(ValueError, "upgrade run"):
+            provenance.check_publication(signed(self.proposed), candidate, key=KEY, rehearsals=rehearsals)
 
     def test_wrong_revision_checkout_attempt_missing_artifact_and_expiry_fail_closed(self):
         for mutate in (

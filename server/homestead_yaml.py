@@ -190,6 +190,9 @@ class _Parser:
             raise YamlError("unexpected indentation", number)
         if text == "-" or text.startswith("- "):
             return self.sequence(indent)
+        if text in ("{}", "[]"):
+            self.lines.next()
+            return self.inline(text, indent, number)
         return self.mapping(indent)
 
     def mapping(self, indent):

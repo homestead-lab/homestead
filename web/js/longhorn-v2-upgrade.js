@@ -35,7 +35,7 @@ const LH_V2_UPGRADE = UI.reviewFlow({
 });
 // A send under way, or a settings review being read, holds the others back.
 const lhV2Busy = () => LH_V2_STARTING || LH_V2_SETTINGS.busy || LH_V2_REVIEWING;
-window.lhV2Upgrade = (target = '') => LH_V2_UPGRADE.open({ target });
+window.lhV2Upgrade = (target = '', reviewed = {}, details = '') => LH_V2_UPGRADE.open({ target, reviewed, details });
 
 /* A poll (#983), 5 s after the dialog's own read. It reads on in a hidden tab (background: an
    upgrade is followed as it happens); closing the dialog ends it and cancels its read (the body
@@ -75,7 +75,7 @@ function lhV2UpgradePaint() {
     + (view.target ? UI.fields(UI.field('Upgrade method', `<select id="lhV2UpgradeMode" onchange="lhV2UpgradeMode(this.value)"><option value="live" ${view.mode === 'live' ? 'selected' : ''}>Live · volumes stay attached</option><option value="offline" ${view.mode === 'offline' ? 'selected' : ''}>Offline · detach V2 volumes</option></select>`))
       + UI.checklist(blockers.length ? blockers.map(title => ({state:'bad',title})) : [{state:'ok',title: view.mode === 'live' ? 'Hosts and V2 replicas meet the live upgrade requirements.' : 'V2 volumes are detached and their replicas are stopped.'}])
       + (view.mode === 'live' ? UI.ack('lhV2UpgradeBackup','I have backed up the V2 volumes before this upgrade.') : '')
-      + lhV2UpgradeCheck(view.target)
+      + view.input.details + lhV2UpgradeCheck(view.target)
       + (LH_V2_STARTING ? '<div class="note" id="lhV2UpgradeStarting" role="status"><span class="spin2" aria-hidden="true"></span> Checking the cluster and starting the upgrade. This can take up to a minute.</div>' : '')
       + UI.actions([UI.cancel(),UI.button(LH_V2_STARTING ? 'Starting…' : `Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',disabled:!!blockers.length || LH_V2_STARTING})].join(''))
       : (rows.length ? UI.section('Host progress',UI.table(['Host','Stage'],rows)) : UI.lead('No V2 host upgrade is recorded.')))
@@ -114,7 +114,7 @@ window.lhV2UpgradeStart = async () => {
   lhV2UpgradePaint();
   try {
     const result = await api('/api/cluster/components/upgrade',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({component:'longhorn',to:view.target,v2_mode:view.mode,confirm_backup:view.mode === 'live',...(ack ? {accept_check:true} : {})})});
+      body:JSON.stringify({component:'longhorn',to:view.target,...view.input.reviewed,v2_mode:view.mode,confirm_backup:view.mode === 'live',...(ack ? {accept_check:true} : {})})});
     if (LH_V2_UPGRADE.review === view && $('#lhV2UpgradeBody')) closeModal();
     toast(result.detail,'ok');
     if (window.noteOperation) noteOperation(result.operation);

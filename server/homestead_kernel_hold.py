@@ -1,42 +1,19 @@
-"""Host kernels on validated versions only (issue #1348, section 5.3).
-
-On a host of the validated tier (Ubuntu 26.04, homestead_validated) with
-Settings > Updates > Host kernels on validated versions only:
-
-- the packages that bring new kernels in - Ubuntu's linux-generic and
-  linux-virtual meta packages, with their image and headers - and the ones
-  that change confinement, apparmor and linux-firmware, are held with
-  apt-mark, so that nothing else installs them: not unattended-upgrades, not
-  a plain upgrade, not Homestead's own (upgrade --with-new-pkgs keeps holds);
-- an update Homestead runs on the host first installs the newest validated
-  kernel by its exact version (install_command), so with the meta packages
-  held the newest kernel installed is always a validated one, and GRUB boots
-  it. Earlier kernels stay installed as the fallback: Homestead never removes
-  a package;
-- a host running a kernel the list marks bad is offered Boot the last
-  validated kernel (boot_validated): GRUB's default is set to the newest
-  installed validated kernel, and the host is restarted through the normal
-  restart review.
-
-Until the list has validated a kernel for the host's distribution nothing is
-held: holding would stop every kernel update, security fixes included.
-Switching back to any version lets go of the holds Homestead made, and only
-those: a hold a person made stays. Each host is checked from what its last
-read saw (homestead_host_os), so a host command runs only when something is
-to change.
-"""
+"""Keep automatic Ubuntu kernel changes on the signed cluster upgrade path."""
 import os
 import re
 import time
 
 import homestead_hostrun as HOSTRUN
+import homestead_kernel_combination as KERNEL_COMBINATION
 import homestead_shared as SHARED
 import homestead_validated as VALIDATED
 
 hostrun = None
 DATA_DIR = None     # None: homestead_shared's
-HELD = re.compile(r"linux-(generic|virtual|image-generic|image-virtual|headers-generic|headers-virtual)(-hwe-[0-9.]+)?|apparmor|linux-firmware")
+HELD = re.compile(r"linux-(generic|virtual|image-generic|image-virtual|headers-generic|headers-virtual)(-hwe-[0-9.]+)?")
+LEGACY_HOLDS = {"apparmor", "linux-firmware"}
 GRUB_FILE = "/etc/default/grub.d/90-homestead-kernel.cfg"
+APT_FILTER = "/etc/apt/apt.conf.d/91-homestead-tested-kernel"
 ABI = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9]+")
 
 
@@ -72,7 +49,7 @@ def _validated(facts):
     # A kernel the list marks bad that this release copes with counts as
     # validated: Homestead sets its workaround on the host by itself.
     # So does one that breaks only what this host does not use (VMs, on a host that runs none).
-    rows = [e for e in entries if (e.get("status") == "validated" or VALIDATED.fixed(e) or VALIDATED.unused(e, facts))
+    rows = [e for e in entries if (e.get("status") == "validated" or VALIDATED.fixed(e, facts) or VALIDATED.unused(e, facts))
             and str(e.get("package", "")).startswith("linux-image-")]
     return sorted(rows, key=lambda e: _version_key(e["version"]), reverse=True)
 
@@ -83,42 +60,62 @@ def installed(facts):
                 if "=" in item and item.startswith("linux-image-"))
 
 
-def fallback(facts):
+def fallback(facts, offer=None):
     """The newest validated kernel installed on the host, as its uname -r, or ""."""
     have = installed(facts)
+    if VALIDATED.settings()["host"] == "validated":
+        candidate = offer or {}
+        abi = candidate.get("kernel")
+        return abi if abi and have.get("linux-image-" + abi) == candidate["version"] else ""
+    return custom_fallback(facts)
+
+
+def custom_fallback(facts):
+    """An installed alternative with standalone kernel evidence, for explicit recovery in Custom."""
+    have = installed(facts)
     for entry in _validated(facts):
-        if have.get(entry["package"]) == entry["version"]:
-            return entry["package"][len("linux-image-"):]
+        abi = entry["package"][len("linux-image-"):]
+        if abi != facts.get("kernel") and have.get(entry["package"]) == entry["version"]:
+            return abi
     return ""
 
 
-def install_command(facts):
-    """The apt command that installs the newest validated kernel by its exact
-    version, or "" when that one is installed or none is validated, or the
-    host is not on validated versions only."""
-    if not applies(facts) or VALIDATED.settings()["host"] != "validated":
+def install_command(facts, offer):
+    """Stage the exact image and select its boot entry after the live combination check."""
+    if not offer.get("kernel") or not applies(facts):
         return ""
-    newest = next(iter(_validated(facts)), None)
-    if not newest or installed(facts).get(newest["package"]) == newest["version"]:
-        return ""
-    abi = newest["package"][len("linux-image-"):]
-    if not ABI.fullmatch(abi) or not re.fullmatch(r"[0-9A-Za-z.+~:-]+", newest["version"]):
-        return ""
-    packages = [f"{newest['package']}={newest['version']}", f"linux-modules-{abi}={newest['version']}"]
-    if any(item.startswith("linux-headers-") for item in (facts or {}).get("kernels") or []):
-        packages.append(f"linux-headers-{abi}={newest['version']}")
-    return ("DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=300 "
-            "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install " + " ".join(packages))
+    abi, version = offer["kernel"], offer["version"]
+    if not ABI.fullmatch(abi) or not VALIDATED.COMBINATIONS.valid_kernel_package_version(version):
+        raise ValueError("The tested kernel package is invalid.")
+    packages = [f"linux-image-{abi}={version}", f"linux-modules-{abi}={version}"]
+    for family in ("linux-headers-", "linux-modules-extra-"):
+        if any(item.startswith(family) for item in facts.get("kernels", [])):
+            packages.append(f"{family}{abi}={version}")
+    select = ('reply=$(\n' + boot_script(abi, rolling=True) + '\n) && case "$reply" in "SET "*) '
+              'touch /run/homestead-kernel-restart ;; *) echo "Cannot select tested boot entry: $reply"; exit 1 ;; esac')
+    return ("DEBIAN_FRONTEND=noninteractive apt-get --no-remove -y -o DPkg::Lock::Timeout=300 "
+            "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install " + " ".join(packages)
+            + " && " + select)
 
 
-def _hold_script():
-    return (f"P=$(dpkg-query -W -f='${{Package}} ${{db:Status-Status}}\\n' 2>/dev/null | awk '$2==\"installed\" {{print $1}}' "
-            f"| grep -Ex '{HELD.pattern}'); [ -n \"$P\" ] && apt-mark hold $P >/dev/null; echo \"HELD $P\"")
+def _hold_script(release=()):
+    names = " ".join(sorted(set(release) & LEGACY_HOLDS))
+    unhold = f"apt-mark unhold {names} >/dev/null\n" if names else ""
+    return (f"set -eu\nF=$(mktemp {APT_FILTER}.XXXXXX)\n"
+            "printf '%s\\n' 'Unattended-Upgrade::Package-Blacklist { \"^linux-(image|modules|headers|generic|virtual)-?\"; "
+            "\"^linux-(signed|restricted-modules)\"; \"^rke2($|-)\"; \"^k3s$\"; };' > \"$F\"\n"
+            f"chmod 644 \"$F\" && mv \"$F\" {APT_FILTER}\n"
+            f"{unhold}P=$(dpkg-query -W -f='${{Package}} ${{db:Status-Status}}\\n' | awk '$2==\"installed\" {{print $1}}' "
+            f"| grep -Ex '{HELD.pattern}' || true)\nif [ -n \"$P\" ]; then apt-mark hold $P >/dev/null; fi\necho \"HELD $P\"")
 
 
 def _release_script(packages):
-    names = " ".join(p for p in packages if HELD.fullmatch(p))
-    return f"[ -n '{names}' ] && apt-mark unhold {names} >/dev/null; echo RELEASED" if names else "echo RELEASED"
+    names = " ".join(p for p in packages if HELD.fullmatch(p) or p in LEGACY_HOLDS)
+    unhold = f"apt-mark unhold {names} >/dev/null && " if names else ""
+    # Restore normal GRUB selection only for a file written by an automatic rolling update.
+    grub = (f"if grep -qs '^# Homestead: rolling kernel ' {GRUB_FILE}; then "
+            f"rm -f {GRUB_FILE} && update-grub >/dev/null; fi")
+    return f"{unhold}rm -f {APT_FILTER} && {grub} && echo RELEASED"
 
 
 def _run(node, script, change):
@@ -127,78 +124,98 @@ def _run(node, script, change):
 
 
 def tick(hosts, now=None):
-    """Hosts, by name, with their last read facts: hold or let go as the
-    setting says. A host is acted on again only once a read newer than the
-    last action shows a hold missing. Returns {node: what changed}."""
+    """Apply the current policy one host at a time, serialized with upgrade dispatch."""
     now = time.time() if now is None else now
-    state = _load()
-    if state is None:
-        return {}
-    mode, changed = VALIDATED.settings()["host"], {}
+    changed = {}
     for node, facts in sorted((hosts or {}).items()):
-        if not applies(facts):
+        if facts.get("package_manager") != "apt":
             continue
-        # Until the list has validated a kernel here, holding would stop every
-        # kernel update, security fixes included: kernels then update as before.
-        want = mode == "validated" and bool(_validated(facts))
-        record = state.get(node) or {}
-        ours, held = record.get("packages") or [], set((facts or {}).get("held") or [])
-        read_since = float((facts or {}).get("at") or 0) > float(record.get("at") or 0)
         try:
-            if want:
-                if node in state and (not read_since or set(ours) <= held):
-                    continue
-                out, _ = _run(node, _hold_script(), f"Hold kernel packages on {node} to validated versions")
-                words = out.split()
-                if not words or words[0] != "HELD":
-                    raise ValueError(f"Homestead could not hold {node}'s kernel packages: {out[-160:]}")
-                made = [p for p in words[1:] if p not in held or p in ours]
-                state[node] = {"packages": sorted(set(ours) | set(made)), "at": now}
-                changed[node] = f"held {', '.join(words[1:]) or 'nothing (no kernel packages installed)'}"
-            elif node in state:
-                if ours:
-                    out, _ = _run(node, _release_script(ours), f"Let go of the kernel package holds on {node}")
-                    if "RELEASED" not in out:
-                        raise ValueError(f"Homestead could not release {node}'s kernel packages: {out[-160:]}")
-                    changed[node] = f"released {', '.join(ours)}"
-                state.pop(node, None)
-            else:
-                continue
+            with VALIDATED.POLICY_LOCK:
+                detail = _reconcile(node, facts, now)
         except HOSTRUN.Busy:
-            continue      # another change has the host: next round
-        SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+            continue
+        if detail:
+            changed[node] = detail
     return changed
 
 
-def boot_script(abi):
+def _reconcile(node, facts, now):
+    state = _load()
+    if state is None:
+        return ""
+    record = state.get(node) or {}
+    ours, held = set(record.get("packages") or []), set(facts.get("held") or [])
+    read_since = float(facts.get("at") or 0) > float(record.get("at") or 0)
+    released = record.get("released", False)
+    if VALIDATED.settings()["host"] == "validated":
+        obsolete = ours & LEGACY_HOLDS
+        if record and not released and not obsolete and (not read_since or (facts.get("kernel_filter") and ours <= held)):
+            return ""
+        out, _ = _run(node, _hold_script(obsolete), f"Hold kernel packages on {node} to validated versions")
+        words = out.split()
+        if not words or words[0] != "HELD":
+            raise ValueError(f"Homestead could not hold {node}'s kernel packages: {out[-160:]}")
+        made = set(words[1:]) - held
+        state[node] = {"packages": sorted((ours | made) - LEGACY_HOLDS), "at": now}
+        detail = f"held {', '.join(words[1:]) or 'nothing (no kernel packages installed)'}"
+    else:
+        if released and not read_since:
+            return ""
+        if not ours and not facts.get("kernel_filter") and (not record or released):
+            return ""
+        out, _ = _run(node, _release_script(sorted(ours)), f"Let go of the kernel package holds on {node}")
+        if "RELEASED" not in out:
+            raise ValueError(f"Homestead could not release {node}'s kernel packages: {out[-160:]}")
+        # Facts can be hours older than this command. Avoid repeatedly taking
+        # the host lease to remove a filter already removed by this worker.
+        state[node] = {"released": True, "at": now}
+        detail = f"released {', '.join(sorted(ours)) or 'kernel filter'}"
+    SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+    return detail
+
+
+def boot_script(abi, *, rolling=False):
     """GRUB's default set to this kernel's entry under Advanced options, by the
     entry ids grub.cfg gives them."""
     if not ABI.fullmatch(abi):
         raise ValueError(f"{abi} is not a kernel release like 7.0.0-38-generic.")
+    label = "rolling kernel" if rolling else "boot the last validated kernel"
     return f"""G=/boot/grub/grub.cfg
 [ -r "$G" ] && command -v update-grub >/dev/null || {{ echo "NOGRUB"; exit 0; }}
 SUB=$(grep -o "^submenu .*\\$menuentry_id_option '[^']*'" "$G" | head -n 1 | sed -E "s/.*'([^']*)'$/\\1/")
 ENT=$(grep -o "\\$menuentry_id_option 'gnulinux-{abi}-advanced-[^']*'" "$G" | head -n 1 | sed -E "s/.*'([^']*)'$/\\1/")
 [ -n "$SUB" ] && [ -n "$ENT" ] || {{ echo "NOENTRY"; exit 0; }}
 mkdir -p /etc/default/grub.d
-printf '# Homestead: boot the last validated kernel ({abi}).\\nGRUB_DEFAULT="%s>%s"\\n' "$SUB" "$ENT" > {GRUB_FILE}
-update-grub >/dev/null 2>&1 && echo "SET $ENT" || echo "FAILED"
+printf '# Homestead: {label} ({abi}).\\nGRUB_DEFAULT="%s>%s"\\n' "$SUB" "$ENT" > {GRUB_FILE}
+update-grub >/dev/null 2>&1 && touch /run/homestead-kernel-restart && echo "SET $ENT" || echo "FAILED"
 """
 
 
 def boot_validated(body):
+    with VALIDATED.POLICY_LOCK:
+        return _boot_validated(body)
+
+
+def _boot_validated(body):
     """Point the host's boot at the newest validated kernel installed on it.
     The restart itself is the normal one, reviewed by the person."""
     import homestead_host_os as HOST_OS
     node = str((body or {}).get("node") or "")
-    facts = HOST_OS.stored(node)
+    mode = "validated" if VALIDATED.settings()["host"] == "validated" else "custom"
+    if mode != body.get("mode"):
+        raise ValueError("The kernel recovery policy changed. Review the boot choice again.")
+    if mode == "validated":
+        VALIDATED.require_idle_platform(HOST_OS.OPS.stored(), HOST_OS.OPS.TERMINAL)
+    facts = HOST_OS.read(node)
     if not facts:
         raise ValueError(f"Homestead has not read {node}'s operating system yet.")
-    abi = fallback(facts)
+    offer = KERNEL_COMBINATION.updates([node], live=True).get(node, {})
+    abi = fallback(facts, offer)
     if not abi:
-        raise ValueError(f"{node} has no validated kernel installed to boot.")
-    if abi == facts.get("kernel"):
-        raise ValueError(f"{node} already runs {abi}, the newest validated kernel it has.")
+        raise ValueError(f"{node} has no eligible alternative kernel installed to boot.")
+    if abi != body.get("kernel"):
+        raise ValueError("The installed kernel choice changed. Review the boot choice again.")
     out, err = (hostrun or HOST_OS.hostrun).run(node, boot_script(abi), timeout=120, change=f"Boot {node} on kernel {abi} next")
     word = (out.split() or [""])[0]
     if word == "NOGRUB":

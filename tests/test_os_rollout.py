@@ -129,6 +129,17 @@ class RolloutTests(unittest.TestCase):
         ROLLOUT.register(ops)
         return ops.RESOLVERS["os-rollout"](item)
 
+    def test_review_of_kernel_only_host_shows_the_exact_signed_package(self):
+        self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
+        self.hosts.facts["node-1"] = {**facts(["linux-generic", "linux-image-7.0.0-55-generic"]), "package_manager": "apt"}
+        candidate = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": candidate}):
+            host = ROLLOUT.preview(["node-1"])["hosts"][0]
+            self.assertEqual(["linux-image-7.0.0-49-generic"], [r["name"] for r in host["updates"]])
+            self.assertEqual(candidate, host["kernel_update"])
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": {"reason": "waiting"}}):
+            self.assertEqual([], ROLLOUT.preview(["node-1"])["hosts"][0]["updates"])
+
     def run_until_done(self, limit=60, on_step=None):
         for _ in range(limit):
             ROLLOUT.tick(now=1000)
@@ -514,6 +525,8 @@ class RolloutTests(unittest.TestCase):
                          [step["m"] for step in item["history"] if step.get("output")], "once, however often it is asked")
 
     def test_updates_that_did_not_start_say_so_and_the_hosts_lines_go_to_the_jobs_log(self):
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
         class Host:   # the host helper, as homestead_host_os runs it: the launch printed an error, not STARTED
             def hold(self, node, what, seconds=60, holder=""):
                 return "lease/1"

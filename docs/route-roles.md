@@ -90,6 +90,11 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/cluster/cleanup/run` | admin |  | homestead_cluster_server |
 | GET | `/api/cluster/components` | viewer |  | homestead_components |
 | POST | `/api/cluster/components/manage-operator` | admin |  | homestead_components |
+| POST | `/api/cluster/components/move/cancel` | admin |  | homestead_combination_move |
+| POST | `/api/cluster/components/move/preview` | admin |  | homestead_combination_move |
+| POST | `/api/cluster/components/move/start` | admin |  | homestead_combination_move |
+| GET | `/api/cluster/components/move/status` | viewer |  | homestead_combination_move |
+| GET | `/api/cluster/components/path` | viewer |  | homestead_components |
 | GET | `/api/cluster/components/upgrade` | admin |  | homestead_route_policy |
 | POST | `/api/cluster/components/upgrade` | admin |  | homestead_components |
 | GET | `/api/cluster/removal` | admin |  | homestead_cluster_server |

@@ -228,7 +228,9 @@
             reason: "AppArmor stacks unprivileged profile changes, so QEMU in KubeVirt cannot signal its own threads and every VM exits at start" }
         : { status: "untested", kernel, key: "ubuntu-26.04-amd64" };
       const facts = { os: k3s ? "Ubuntu 26.04.1 LTS" : "Ubuntu 24.04.3 LTS", id: "ubuntu", version: k3s ? "26.04" : "24.04", kernel, uptime_s: 1728000,
-        kernel_status: kernelStatus, kernel_fallback: k3s && n === "2" ? "7.0.0-38-generic" : "",
+        kernel_status: {...kernelStatus, mode:window.__demoValidated?.host || "validated"},
+        kernel_fallback: k3s && n === "2" && window.__demoValidated?.host === "any" ? "7.0.0-38-generic" : "",
+        custom_kernel_fallback: k3s && n === "2" ? "7.0.0-38-generic" : "",
         package_manager: "apt", lists_at: at - 30000, updates, security: 3, reboot: name === "harvester-node2",
         reboot_for: name === "harvester-node2" ? "linux-image-6.8.0-85-generic" : "", failed_units: [], ntp: true,
         root_total_gb: 97.9, root_used_pct: 41, upgrading: false,
@@ -520,9 +522,13 @@
       fetched: null, error: "", first_tier: ["ubuntu-26.04-amd64", "ubuntu-26.04-arm64"],
       platform_results: {"k3s": [], "RKE2": [], "Longhorn": [], "KubeVirt": [], "CDI": [], "Multus": [], "kube-vip": [], "macvtap": []},
       settings: { platform: "validated", host: "validated", ...(window.__demoValidated || {}) } }),
-    "/api/updates/validated/settings": (url, init) => ({ settings: (window.__demoValidated = JSON.parse(init.body)) }),
-    "/api/node/kernel/boot-validated": (url, init) => ({ ok: true, node: JSON.parse(init.body).node, kernel: "7.0.0-38-generic",
-      detail: `${JSON.parse(init.body).node} boots on 7.0.0-38-generic at its next restart. Restart it now to switch.` }),
+    "/api/updates/validated/settings": (url, init) => ({ settings: (window.__demoValidated = JSON.parse(init.body).policy === "custom"
+      ? {platform:"custom", host:"any"} : {platform:"validated", host:"validated"}) }),
+    "/api/node/kernel/boot-validated": (url, init) => {
+      const {node,kernel,mode} = JSON.parse(init.body);
+      if (mode !== "custom" || window.__demoValidated?.host !== "any" || kernel !== "7.0.0-38-generic") throw Error("Review the boot choice again.");
+      return {ok:true,node,kernel,detail:`${node} boots on ${kernel} at its next restart.`};
+    },
     "/api/cluster/components": () => {
       const matrix = "https://github.com/kubevirt/sig-release/blob/f3d8a41eb14bc3f7ee8b29e8fcf5b940523af7a4/releases/k8s-support-matrix.md";
       const lh = "https://github.com/longhorn/longhorn/tree/v1.12.1/chart", checked = "2026-10-23";
@@ -565,6 +571,9 @@
             how: "helmchart", phase: "Deployed", note: "",
             held: [{ version: "v1.6.1", status: "bad", reason: "VMs with a TPM do not start" }], versions_note: "1 newer version not yet validated" }] : [])] };
     },
+    "/api/cluster/components/path": {status:"unavailable", reason:"This demo cluster has no matching tested combination.", steps:[], target_id:null},
+    "/api/cluster/components/move/preview": () => { throw Error("Select a tested destination before reviewing a move."); },
+    "/api/cluster/components/move/start": () => { throw Error("A reviewed move is required."); },
     "/api/cluster/components/manage-operator": {ok:true, detail:"Homestead operator upgrades enabled"},
     "/api/cluster/components/upgrade": { ok: true, component: "cluster", name: "k3s", from: "v1.31.4+k3s1", to: "v1.31.12+k3s1",
       detail: "Installing Rancher's system-upgrade-controller first; then the servers move to v1.31.12+k3s1 one at a time, and the agents after them" },

@@ -48,7 +48,7 @@ def cluster(work, args, prefix):
             network = {"name": name, "gateway": gateway, "tap": tap, "address": f"192.168.86.{10+i}",
                        "mac": f"52:54:00:86:00:0{i}", "memory": 4608 if i == 1 else 3584}
             process, guest = vm.boot(directory, args.release, args.kernel, args.sysctl, work / f"{args.release}.img",
-                                     work / f"{prefix}-{name}-console.log", network)
+                                     work / f"{prefix}-{name}-console.log", network, getattr(args, "boot_selection", ""))
             stack.callback(stop, process)
             guests.append(guest)
         for guest in guests:

@@ -1,0 +1,279 @@
+"""One expiring approval for an exact ordered platform move. Each write belongs to a normal upgrade job."""
+import hashlib
+import json
+import time
+
+import homestead_components as COMPONENTS
+import homestead_combination_paths as PATHS
+import homestead_combinations as COMBINATIONS
+import homestead_operations as OPS
+import homestead_validated as POLICY
+import homestead_validation_parts as PARTS
+
+KIND = "combination-move"
+PREVIEW_SECONDS = 600
+RUN_SECONDS = 4 * 3600
+MAX_STEPS = 12
+# New handlers must declare whether their native workflow needs separate choices.
+SUPPORTED = {"k3s", "rke2", "cdi", "kubevirt", "multus", "kube-vip", "macvtap"}
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _job(items, ident):
+    match = next((item for item in items if item["id"] == ident and item["kind"] == KIND), None)
+    if not match:
+        raise ValueError("This move could not be found. Open a new review.")
+    return match
+
+
+def _public(item):
+    ref = item["ref"]
+    return {"operation": item["id"], "status": item["status"], "phase": ref["stage"], "message": item["message"],
+            "step": ref["idx"], "total": len(ref["plan"]["steps"]), "child": ref.get("child"),
+            "expires": ref.get("deadline", ref["plan"]["expires"])}
+
+
+def _live(target_id):
+    if POLICY.settings()["platform"] != "validated":
+        raise ValueError("Choose Validated only before reviewing a managed move.")
+    report = COMPONENTS.report(force=True, live=True)
+    inventory = report.get("installed_combination", {})
+    if not inventory.get("spec"):
+        raise ValueError(inventory.get("reason") or "Could not verify all installed versions.")
+    doc = POLICY.combination_catalog()
+    if not doc:
+        raise ValueError("The signed catalogue is unavailable.")
+    target = next((r for r in COMBINATIONS.rows(doc) if r["id"] == target_id), None)
+    if not target:
+        raise ValueError("The reviewed target is no longer in the signed catalogue.")
+    versions = {}
+    for row in report["components"]:
+        part = row.get("validation_part")
+        if part and row["how"] in PARTS.MANAGED and target["parts"].get(part) != inventory["spec"]["parts"].get(part):
+            releases, error = COMPONENTS.releases(part)
+            if error:
+                raise ValueError(f"Could not verify the published versions of {part}.")
+            versions[part] = releases
+    return inventory["spec"], doc, versions
+
+
+def _health(spec, baseline=None):
+    import homestead_combination_health as HEALTH
+    return HEALTH.observe(COMPONENTS.kget, spec["parts"], baseline=baseline, jobs=OPS.stored())
+
+
+def _route(spec, doc, versions, target_id):
+    result = PATHS.plan(doc, spec, versions, COMPONENTS.next_step, target_id=target_id)
+    if result["status"] not in ("direct", "tested-steps", "needs-tests", "current"):
+        raise ValueError(result["reason"])
+    target = next(r for r in COMBINATIONS.rows(doc) if r["id"] == result["target_id"])
+    return result["steps"], target
+
+
+def _review(ref):
+    plan = ref.get("plan")
+    if not plan or ref.get("checksum") != _digest(plan):
+        raise ValueError("The stored review changed. Open a new review.")
+    return plan
+
+
+def _check_live(ref, index):
+    plan = _review(ref)
+    observed, doc, versions = _live(plan["target_id"])
+    expected = plan["steps"][index - 1]["spec"] if index else plan["source"]
+    if observed != expected:
+        raise ValueError("The installed versions or host settings differ from the reviewed step. Review the cluster again.")
+    remaining, target = _route(observed, doc, versions, plan["target_id"])
+    if target != plan["target_pin"] or remaining != plan["steps"][index:]:
+        raise ValueError("The signed destination or remaining steps changed. Open a new review.")
+    _health(observed, plan["health"])
+
+
+def recheck_current(ref):
+    """Cover a child's delayed upstream write with fresh inventory, evidence and workload health."""
+    _check_live(ref, ref["idx"])
+
+
+def preview(body):
+    target_id = body.get("target_id")
+    if set(body) != {"target_id"} or not isinstance(target_id, str) or not target_id:
+        raise ValueError("Choose the tested destination first.")
+    with POLICY.POLICY_LOCK:
+        observed, doc, versions = _live(target_id)
+        steps, target = _route(observed, doc, versions, target_id)
+        if not 1 <= len(steps) <= MAX_STEPS:
+            raise ValueError("This move needs between one and twelve component changes.")
+        for step in steps:
+            if step["part"] not in SUPPORTED:
+                if step["part"] == "longhorn":
+                    raise ValueError("Review the Longhorn update separately in Settings > Updates. Choose its storage upgrade mode and review backup requirements there.")
+                raise ValueError(f"Review {PARTS.NAMES[step['part']]} separately in Settings > Updates before planning the remaining steps.")
+        evidence = _health(observed)
+        pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
+               "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
+        key = _digest(pin)
+        now = int(time.time())
+        with OPS.transaction() as txn:
+            for item in txn.items:
+                ref = item["ref"]
+                if (item["kind"] == KIND and item["status"] not in OPS.TERMINAL and ref["stage"] == "review"
+                        and ref["key"] == key and ref["plan"]["expires"] > now):
+                    return {**_review(ref), "id": item["id"], "checksum": ref["checksum"]}
+            plan = {**pin, "created": now, "expires": now + PREVIEW_SECONDS}
+            ref = {"plan": plan, "key": key, "checksum": _digest(plan), "stage": "review", "idx": 0}
+            job = OPS.start(KIND, "Move to a tested combination", {"kind": "Cluster", "name": "Platform"},
+                            "/settings", ref, "Waiting for approval of these exact steps.")
+            return {**plan, "id": job["id"], "checksum": ref["checksum"]}
+
+
+def start(body):
+    if set(body) - {"id", "checksum", "confirm", "accept_untested"}:
+        raise ValueError("Start accepts only the stored review and its confirmations. Open a new review to change the plan.")
+    with POLICY.POLICY_LOCK:
+        current = _job(OPS.stored(), body.get("id"))
+        ref = current["ref"]
+        plan = _review(ref)
+        if (body.get("checksum") != ref["checksum"] or body.get("confirm") is not True
+                or (plan["untested"] and body.get("accept_untested") is not True)):
+            raise ValueError("Confirm the exact move and explicitly accept every untested intermediate combination.")
+        if ref.get("approved"):
+            return _public(current)
+        if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
+                or current.get("cancel_request")):
+            raise ValueError("This review has ended. Open a new review.")
+        _check_live(ref, 0)
+        with OPS.transaction() as txn:
+            item = _job(txn.items, current["id"])
+            if item != current or time.time() >= plan["expires"]:
+                raise ValueError("This review changed or expired. Open a new review.")
+            POLICY.require_idle_platform(txn.items, OPS.TERMINAL)
+            item["ref"].update(approved=True, accept_untested=body.get("accept_untested") is True,
+                               deadline=int(time.time()) + plan["run_seconds"], platform_part=KIND, stage="ready")
+            OPS._finish(item, "running", 0, "Approved. Checking health before the first step.")
+            txn.save()
+            return _public(item)
+
+
+def authorized_step(operation_id, *, pending_child_id=None):
+    """For the private dispatcher while the policy lock is held. Never accept a step from an HTTP caller."""
+    items = OPS.stored()
+    item = _job(items, operation_id)
+    ref = item["ref"]
+    plan = _review(ref)
+    if (item["status"] != "running" or item.get("cancel_request") or ref.get("approved") is not True
+            or ref.get("platform_part") != KIND or (plan["untested"] and ref.get("accept_untested") is not True)
+            or time.time() >= ref.get("deadline", 0) or not 0 <= ref["idx"] < len(plan["steps"])):
+        raise ValueError("The move no longer authorizes this step.")
+    children = _children(items, item)
+    if pending_child_id:
+        if (ref["stage"] not in ("dispatching", "waiting") or len(children) != 1 or children[0]["id"] != pending_child_id
+                or (ref.get("child") and ref["child"] != pending_child_id)
+                or children[0]["status"] not in ("queued", "running") or children[0].get("cancel_request")):
+            raise ValueError("This child job no longer owns the reviewed step.")
+    elif ref["stage"] != "dispatching" or children:
+        raise ValueError("This step has already been claimed or has no saved dispatch intent.")
+    return ref, plan["steps"][ref["idx"]]
+
+
+def _children(items, item):
+    return [j for j in items if j["kind"] == "platform-upgrade" and j["ref"].get("move_id") == item["id"]
+            and j["ref"].get("move_step") == item["ref"]["idx"]]
+
+
+def resolve(item):
+    ref = item["ref"]
+    stage = ref["stage"]
+    progress = item["progress"]
+    with POLICY.POLICY_LOCK:
+        if time.time() >= ref.get("deadline", ref["plan"]["expires"]):
+            ref["stage"] = "expired"
+            return "cancelled", progress, "The approval expired. Open a new review for remaining steps."
+        if stage in ("review", "paused"):
+            return item["status"], progress, item["message"]
+        try:
+            plan = _review(ref)
+            index = ref["idx"]
+            if stage in ("waiting", "dispatching"):
+                children = _children(OPS.stored(), item)
+                if len(children) != 1 or (ref.get("child") and ref["child"] != children[0]["id"]):
+                    raise ValueError("Cannot confirm which job started this step. Check Jobs before opening a new review.")
+                child = children[0]
+                ref.update(child=child["id"], stage="waiting")
+                if child["status"] not in OPS.TERMINAL:
+                    return "running", progress, f"Waiting for the {plan['steps'][index]['part']} upgrade in Jobs."
+                if child["status"] != "succeeded":
+                    raise ValueError("The component upgrade did not finish successfully. Check its job before continuing.")
+                _check_live(ref, index + 1)
+                ref.pop("child", None)
+                ref.update(idx=index + 1, stage="ready")
+                if ref["idx"] == len(plan["steps"]):
+                    ref["stage"] = "complete"
+                    return "succeeded", 100, "The cluster matches the tested destination. The final health checks passed."
+                return "running", int(100 * ref["idx"] / len(plan["steps"])), "Step completed and health checks passed."
+            if stage != "ready":
+                raise ValueError("This move has no valid next step. Open a new review.")
+            _check_live(ref, index)
+            ref["stage"] = "dispatching"
+            OPS.checkpoint(item)
+            try:
+                COMPONENTS.dispatch_reviewed_step(item["id"])
+            except Exception:
+                if len(_children(OPS.stored(), item)) != 1:
+                    raise
+                # A durable child owns even a submission whose reply was lost.
+            children = _children(OPS.stored(), item)
+            if len(children) != 1:
+                raise ValueError("The component job could not be confirmed. Check Jobs before opening a new review.")
+            ref.update(stage="waiting", child=children[0]["id"])
+            return "running", progress, f"Started the {plan['steps'][index]['part']} upgrade."
+        except OPS.Superseded:
+            raise
+        except Exception as error:
+            # Even a timeout is ambiguous after dispatch. Never repeat a write on recovery.
+            ref["stage"] = "paused"
+            return "running", progress, f"Move paused. {OPS.plain_message(str(error))} Cancel the remaining steps to start a new review."
+
+
+def status(ident=None):
+    items = OPS.stored()
+    if ident:
+        return _public(_job(items, ident))
+    active = next((j for j in items if j["kind"] == KIND and j["status"] not in OPS.TERMINAL and j["ref"].get("approved")), None)
+    return _public(active) if active else {"operation": None}
+
+
+def cancel(ident):
+    with POLICY.POLICY_LOCK, OPS.transaction() as txn:
+        item = _job(txn.items, ident)
+        if item["status"] not in OPS.TERMINAL:
+            item["ref"]["stage"] = "cancelled"
+            OPS._finish(item, "cancelled", item["progress"], "Remaining steps cancelled. Any submitted upgrade has its own job.")
+            txn.save()
+        return _public(item)
+
+
+def cancel_plan(_item):
+    return {"mode": "stop", "action": "Cancel remaining steps", "keeps": ["Any submitted upgrade continues under its own job."],
+            "needs": "admin"}
+
+
+def cancel_run(item, _options):
+    item["ref"]["stage"] = "cancelled"
+    return "Remaining steps cancelled. Any submitted upgrade has its own job."
+
+
+def register(ops):
+    ops.RESOLVERS[KIND] = resolve
+    ops.CANCELLERS[KIND] = (cancel_plan, cancel_run)
+    ops.OUTSIDE_LOCK.add(KIND)
+
+
+ROUTES = {
+    ("POST", "/api/cluster/components/move/preview"): ("admin", lambda request: preview(request.body)),
+    ("POST", "/api/cluster/components/move/start"): ("admin", lambda request: start(request.body)),
+    ("POST", "/api/cluster/components/move/cancel"): ("admin", lambda request: cancel(request.body.get("id"))),
+    ("GET", "/api/cluster/components/move/status"): ("viewer", lambda request: status((request.query.get("id") or [None])[0])),
+}

@@ -16,6 +16,7 @@ import homestead_kube as KUBE
 
 # kind -> why running it twice is safe.
 SAFE = {
+    "combination-move": "Cancelling marks the remaining plan stopped. A submitted component update retains its own job.",
     "backup": "Saves the snapshot's name and both uids before the Backup that names it goes; deletes by those uids.",
     "container-rebalance": "Deletes its pulls by saved uids, ignoring errors; the rest is the job's own record.",
     "deployment": "Saves uids before deleting; a rollback marks its write, and parks if its reviewed target moved.",

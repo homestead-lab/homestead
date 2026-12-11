@@ -184,10 +184,12 @@ def tick(now=None):
         if not verify(document):
             raise ValueError("Its signature does not match Homestead's key, so it was not used.")
         state.update(fetched=now, error="")
-        have, _ = current()
-        newer = _when(document["generated"]) > _when(have["generated"])
-        if newer:
-            SHARED.write_json(_cache_path(), document, indent=1, sort_keys=True)
+        # A newly withdrawn set and an upgrade dispatch must use one consistent ordering.
+        with POLICY_LOCK:
+            have, _ = current()
+            newer = _when(document["generated"]) > _when(have["generated"])
+            if newer:
+                SHARED.write_json(_cache_path(), document, indent=1, sort_keys=True)
         SHARED.write_json(_state_path(), state, indent=1, sort_keys=True)
         return f"validated versions: list of {document['generated']} downloaded" if newer else ""
     except Exception as error:
@@ -212,6 +214,8 @@ def summary(now=None):
             "age_days": int(age // 86400), "signed": bool(PUBLIC_KEY), "fetched": state.get("fetched"),
             "error": state.get("error", ""), "first_tier": BUNDLED.FIRST_TIER,
             "rehearsal": REHEARSAL_STATUS.summary(_dir()),
+            "combinations": [row for row in COMBINATIONS.rows(document)
+                             if COMBINATIONS.available(document, row)] if verify(document) else [],
             "platform_results": {label: (document.get(PARTS.section(part)) or {}).get(part, [])
                                  for part, label in PART_NAMES.items()}}
 
@@ -295,10 +299,8 @@ def validated_tier(key):
 
 
 # ------------------------------------------------------------------ settings
-MODES = ("validated", "any")
-# Files an install that ran before this release has on its data volume: such
-# an install keeps today's behaviour (any version) until someone chooses.
-EARLIER = ("history.json", "alerts.json", "os-rollout.json")
+POLICIES = {"validated": {"platform": "validated", "host": "validated"},
+            "custom": {"platform": "custom", "host": "any"}}
 
 
 def _settings_path():
@@ -334,33 +336,31 @@ def addon_change(operations, *, repair=False):
 
 
 def settings():
-    """Legacy 'any' for platform releases could be automatic. Custom is an explicit new choice."""
+    """Only an explicit, consistent opt-out may enable custom versions on both layers."""
+    path = _settings_path()
     try:
-        saved = SHARED.read_json(_settings_path(), {})
-    except SHARED.Unreadable:
-        saved = {}
-    if not isinstance(saved, dict):
-        saved = {}
-    platform = "custom" if saved.get("platform") == "custom" else "validated"
-    host = saved.get("host")
-    if host not in MODES:
-        host = "any" if any(os.path.exists(os.path.join(_dir(), n)) for n in EARLIER) else "validated"
-    chosen = {"platform": platform, "host": host}
-    if not os.path.exists(_settings_path()):
-        try:
-            with POLICY_LOCK:
-                if os.path.exists(_settings_path()):
-                    return settings()
-                SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
-        except OSError:
-            pass
-    return chosen
+        saved = SHARED.read_json(path, {})
+        if saved in POLICIES.values():
+            return saved
+        # Keep older replicas on the same safe policy during a rolling update.
+        # A simultaneous admin choice wins over this first-read migration.
+        with POLICY_LOCK:
+            latest = SHARED.read_json(path, {})
+            if latest in POLICIES.values():
+                return latest
+            SHARED.write_json(path, POLICIES["validated"], indent=1, sort_keys=True)
+    except (SHARED.Unreadable, OSError):
+        pass
+    return dict(POLICIES["validated"])
 
 
 def save_settings(body):
-    chosen = {kind: (body or {}).get(kind) for kind in ("platform", "host")}
-    if chosen["platform"] not in ("validated", "custom") or chosen["host"] not in MODES:
-        raise ValueError("Choose tested combinations or custom platform updates, and validated or any host updates.")
+    if isinstance(body, dict) and set(body) == {"policy"} and isinstance(body["policy"], str):
+        chosen = POLICIES.get(body["policy"])
+    else:
+        chosen = next((pair for pair in POLICIES.values() if pair == body), None)
+    if not chosen:
+        raise ValueError("Choose one update policy for the kernel and platform. Select Validated only or Custom.")
     with POLICY_LOCK:
         SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
     return {**summary(), "settings": chosen}
@@ -369,7 +369,7 @@ def save_settings(body):
 # ------------------------------------------------------------------ platform
 def platform_offer(part, installed, available, next_step, parse, *, document=None, combinations=None, spec=None,
                    mode=None, unavailable=""):
-    """Only signed from/to evidence opens a tested route. Both modes hold known-bad targets."""
+    """Match the resulting full set to signed workload evidence. Both modes hold known-bad targets."""
     if document is None:
         document, _ = current()
     mode = mode or settings()["platform"]
@@ -385,12 +385,12 @@ def platform_offer(part, installed, available, next_step, parse, *, document=Non
         elif mode == "custom" or (spec and combinations and COMBINATIONS.transition(combinations, spec, part, version)):
             allowed.append(version)
         else:
-            held.append({"version": version, "status": "untested", "reason": "No signed upgrade test matches this cluster."})
+            held.append({"version": version, "status": "untested", "reason": "No signed tested combination matches this update on this cluster."})
     target = next_step(installed, allowed)
     note = ""
     if not target and newer:
         if mode != "custom" and any(row["status"] == "untested" for row in held):
-            note = unavailable or "No tested upgrade path matches this cluster. Updates will wait for a matching signed test."
+            note = unavailable or "No signed tested combination matches this update on this cluster."
         elif held:
             note = next((row["reason"] for row in held if row["status"] == "bad"), "")
     return target, held, note
@@ -435,7 +435,7 @@ def kernel_alert(node, facts, href):
             "title": f"{node} runs kernel {found['kernel']}, which breaks {affects}",
             "resolved": f"{node} no longer runs kernel {found['kernel']}",
             "body": f"{found.get('reason') or 'Homestead found this kernel breaks something.'}.{fix} "
-                    f"Boot an earlier kernel, or wait for a fixed one.", "href": href,
+                    "Open this host’s operating system settings to review its recovery options.", "href": href,
             "signals": {"bad_kernel": 1}}
 
 

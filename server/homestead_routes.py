@@ -81,6 +81,7 @@ MODULES = (
     "homestead_cluster",
     "homestead_cluster_server",
     "homestead_cluster_shutdown",
+    "homestead_combination_move",
     "homestead_components",
     "homestead_config_backup",
     "homestead_container_diagnostics",

@@ -750,6 +750,9 @@ class CatalogueTests(unittest.TestCase):
     # Admin routes deliberately not tools, and why (#930 follow-up). Each path
     # is named, so a new admin route still fails until someone decides.
     ADMIN_UI_ONLY = {
+        **dict.fromkeys(("/api/cluster/components/move/preview", "/api/cluster/components/move/start",
+                         "/api/cluster/components/move/cancel"),
+                        "a person reviews the exact intermediate sets and controls this one-time exception"),
         "/api/recovery/resume": "resuming after a stop means a person has looked",
         "/api/updates/validated/settings": "whether untested kernels and platform versions may be installed is a person's call",
         "/api/node/kernel/boot-validated": "changes which kernel a host boots; a person then reviews its restart",

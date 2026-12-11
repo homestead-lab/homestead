@@ -134,6 +134,92 @@ class ManifestOperatorTests(unittest.TestCase):
         with patch.object(O, "_read_input", return_value=(output, "")):
             self.assertEqual(rows, O._documents("cdi", "v1.66.1", self.addons, "node-1", "k3s kubectl"))
 
+    def cdi_upgrade_fixture(self):
+        # Both releases ship alpha and beta. CDI rewrites its stored objects,
+        # then drops alpha from the live definition. v1.67 drops the deprecated
+        # dataVolumeTTLSeconds setting and adds support for custom TLS groups.
+        config = {"properties": {"featureGates": {"type": "array"}, "dataVolumeTTLSeconds": {"type": "integer"}}}
+        schema = {"openAPIV3Schema": {"properties": {"spec": {"properties": {"config": config}}}}}
+        beta = {"name": "v1beta1", "served": True, "storage": True, "subresources": {}, "schema": schema}
+        alpha = {**copy.deepcopy(beta), "name": "v1alpha1", "storage": False}
+        source = {"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+                  "metadata": {"name": "cdis.cdi.kubevirt.io"}, "spec": {"group": "cdi.kubevirt.io", "scope": "Cluster",
+                      "names": {"kind": "CDI", "plural": "cdis"}, "versions": [alpha, beta]}}
+        target = copy.deepcopy(source)
+        for version in target["spec"]["versions"]:
+            fields = version["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]["config"]["properties"]
+            del fields["dataVolumeTTLSeconds"]
+            fields["tlsSecurityProfile"] = {"type": "object"}
+        live = copy.deepcopy(source)
+        live["spec"]["versions"].pop(0)
+        live["spec"]["conversion"] = {"strategy": "None"}
+        live["status"] = {"storedVersions": ["v1beta1"]}
+        live["metadata"].update(uid="crd-uid", resourceVersion="17", managedFields=[
+            {"manager": "cdi-operator", "fieldsV1": {"f:spec": {"f:versions": {}}}}])
+        cr = {"metadata": {"name": "cdi", "uid": "cdi-uid", "resourceVersion": "9", "annotations": {O.MARK: "manifests"}},
+              "spec": {"config": {"featureGates": ["HonorWaitForFirstConsumer"]}},
+              "status": {"phase": "Deployed", "observedVersion": "v1.66.1"}}
+        dep = copy.deepcopy(self.dep)
+        dep["metadata"].update(name="cdi-operator", namespace="cdi")
+        dep["spec"]["template"]["spec"]["containers"] = [{"name": "cdi-operator", "image": "quay.io/kubevirt/cdi-operator:v1.66.1"}]
+        self.objects[O.PARTS["cdi"][1]] = {"items": [cr]}
+        self.objects["/apis/apps/v1/namespaces/cdi/deployments/cdi-operator"] = dep
+        self.live = [dep, live]
+        def documents(component, version, *args):
+            operator = copy.deepcopy(dep)
+            operator["spec"]["template"]["spec"]["containers"][0]["image"] = "quay.io/kubevirt/cdi-operator:" + version
+            return [operator, copy.deepcopy({"v1.66.1": source, "v1.67.0": target}[version])]
+        mock_documents = patch.object(O, "_documents", side_effect=documents)
+        mock_documents.start()
+        self.addCleanup(mock_documents.stop)
+        return cr, live, target
+
+    def test_migrated_cdi_166_to_167_patches_only_upstream_beta_schema_before_operator(self):
+        cr, live, target = self.cdi_upgrade_fixture()
+        original = copy.deepcopy(cr)
+        for owner in ("cdi-operator", "homestead-cdi-schema"):
+            live["metadata"]["managedFields"][0]["manager"] = owner
+            O.upgrade("cdi", "v1.67.0", self.read, self.platform, self.addons)
+            _, script, options = self.runs[-1]
+            ops, deployment = map(json.loads, options["stdin"].splitlines())
+            self.assertEqual([("test", "/metadata/uid", "crd-uid"), ("test", "/metadata/resourceVersion", "17"),
+                              ("replace", "/spec/versions/0/schema", target["spec"]["versions"][1]["schema"])],
+                             [(op["op"], op["path"], op["value"]) for op in ops])
+            self.assertEqual("Deployment", deployment["kind"])
+            self.assertIn("--dry-run=server --patch-file", script)
+            self.assertNotIn("--force", script)
+            self.assertEqual(2, script.count("patch crd cdis.cdi.kubevirt.io"))
+            self.assertEqual(cr, original)
+            live["spec"]["versions"][0]["schema"] = copy.deepcopy(target["spec"]["versions"][1]["schema"])
+
+    def test_cdi_schema_upgrade_refuses_external_owners_custom_schemas_and_stored_alpha(self):
+        cr, live, target = self.cdi_upgrade_fixture()
+        for change, message in (
+                (lambda: live["metadata"]["managedFields"].append({"manager": "site-admin", "fieldsV1": {"f:spec": {"f:versions": {}}}}), "field owner"),
+                (lambda: live["metadata"].pop("managedFields"), "field owner"),
+                (lambda: live["spec"]["versions"][0]["schema"].update({"site-specific": True}), "upstream schema"),
+                (lambda: live["spec"]["names"].update(kind="Different"), "upstream schema"),
+                (lambda: live["spec"].update(conversion={"strategy": "Webhook"}), "upstream schema"),
+                (lambda: live["status"]["storedVersions"].append("v1alpha1"), "storage migration"),
+                (lambda: live["spec"]["versions"].insert(0, {"name": "v1alpha1"}), "finish migrating"),
+                (lambda: cr["spec"]["config"].update(dataVolumeTTLSeconds=1), "spec.config.dataVolumeTTLSeconds"),
+                (lambda: target["spec"].update(conversion={"strategy": "Webhook"}), "upstream schema"),
+                (lambda: cr["status"].update(observedVersion="v1.65.0"), "finish deploying")):
+            original = copy.deepcopy((cr, live, target))
+            with self.subTest(message=message):
+                change()
+                with self.assertRaisesRegex(ValueError, message):
+                    O.upgrade("cdi", "v1.67.0", self.read, self.platform, self.addons)
+                self.assertFalse(any("change" in opts for _, _, opts in self.runs))
+            for obj, backup in zip((cr, live, target), original):
+                obj.clear()
+                obj.update(backup)
+
+    def test_other_crds_cannot_use_the_migrated_cdi_patch(self):
+        _, live, _ = self.cdi_upgrade_fixture()
+        live["metadata"]["name"] = "datavolumes.cdi.kubevirt.io"
+        self.assertIsNone(O._migrated_cdi_patch({}, live, {O._key(live): live}, None, None, None))
+
     def test_enable_only_marks_the_reviewed_configuration_and_never_updates_operator(self):
         before = copy.deepcopy(self.cr)
         self.enable()

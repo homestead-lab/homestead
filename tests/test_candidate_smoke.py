@@ -2,6 +2,7 @@
 import base64
 import gzip
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,33 @@ import validation_platform as platform
 
 
 class CandidateSmokeTests(unittest.TestCase):
+    def test_restore_waits_for_the_external_backup_inventory_then_reads_a_separate_volume(self):
+        guest = Mock()
+        source = "pvc-source"
+        backup = {"status":{"url":"s3://validation@us-east-1/?backup=smoke-backup&volume=pvc-source","volumeSize":"1073741824"}}
+        def kubectl(command):
+            if command.startswith("get pvc smoke-rwo"):
+                return source
+            if "get backups.longhorn.io" in command:
+                return json.dumps(backup)
+            if "get backupvolumes.longhorn.io" in command:
+                self.assertIn("backup-target=default,backup-volume=pvc-source", command)
+                return json.dumps({"items": next(inventories)})
+        waiting = {"metadata": {}, "status":{"lastBackupName":"earlier"}}
+        published = {"metadata": {}, "status":{"lastBackupName":"smoke-backup"}}
+        inventories = iter([[], [waiting], [{**published,"metadata":{"deletionTimestamp":"now"}}], [published]])
+        guest.kubectl.side_effect = kubectl
+        with patch.object(checks, "resource") as create, patch.object(checks, "wait_for"), patch.object(checks, "read_markers") as read:
+            def wait(what, probe, seconds):
+                self.assertTrue("external backup inventory" in what and seconds > 0)
+                self.assertEqual([False,False,False,True], [probe() for _ in range(4)])
+                self.assertFalse(any(c.args[1]["kind"] == "Volume" for c in create.call_args_list))
+            guest.wait.side_effect = wait
+            checks.backup_restore(guest,"original")
+        restored, = [c.args[1] for c in create.call_args_list if c.args[1]["kind"] == "Volume"]
+        self.assertEqual(("smoke-restored", backup["status"]["url"]), (restored["metadata"]["name"],restored["spec"]["fromBackup"]))
+        read.assert_called_once_with(guest, "smoke-restore-reader", ["smoke-restored"], ["original-0"])
+
     def test_checkout_image_is_preloaded_before_install_and_used_by_the_manifest(self):
         guest = Mock(rke2=False)
         with tempfile.TemporaryDirectory() as directory:
@@ -148,12 +176,197 @@ class CandidateSmokeTests(unittest.TestCase):
                      "logs -l app=longhorn-manager", "grep -F -- pvc-first"):
             self.assertIn(text, data)
 
-    def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
-        crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},
-                 {"check": "console", "passed": False, "blocked_by": "vm"}]
-        self.assertTrue(validation_vm.known_control_crash(crash))
-        self.assertFalse(validation_vm.known_control_crash(crash + [{"check": "backup-restore", "passed": False}]))
-        self.assertFalse(validation_vm.known_control_crash([{**crash[0], "detail": "failed to pull VM image"}, crash[1]]))
+    def kernel_pr_rows(self, workaround=False):
+        rows = {name: {"check": name, "passed": True} for name in validation_vm.SMOKE_CHECKS}
+        rows["install"]["checkout_image"] = "docker.io/library/homestead-validation:" + "a" * 40
+        rows["vm"]["apparmor"] = {k: {"at": n, "value": "0" if workaround else "1"}
+                                  for k, n in (("before", 100), ("after", 110))}
+        for name in ("homestead", "unclean-restart"):
+            rows[name].update(machine_id="a" * 32, test_environment={
+                "kernel": "7.0.0-44-generic", "architecture": "x86_64", "os": "Ubuntu 26.04.1 LTS",
+                "sysctls": {validation_vm.APPARMOR: "0" if workaround else "1"}})
+        reboot = rows["unclean-restart"]
+        reboot["marker_mismatch"] = False
+        for key in ("before_restart", "volumes"):
+            reboot[key] = {mode: {"verified": True, "reader": f"smoke-{mode}-reader",
+                                  "detail": "original marker matched"} for mode in ("rwo", "rwx")}
+        return rows
+
+    def test_plain_and_workaround_require_all_normal_checks_and_original_files(self):
+        for workaround in (False, True):
+            rows = self.kernel_pr_rows(workaround)
+            qualify = lambda: validation_vm.qualify_pr(list(rows.values()), workaround, "a" * 40)
+            self.assertEqual("passed", qualify()["outcome"])
+            for name in ("backup-restore", "volumes", "unclean-restart", "node-probe", "cdi-import"):
+                with self.subTest(check=name, workaround=workaround):
+                    rows[name]["passed"] = False
+                    with self.assertRaisesRegex(ValueError, name):
+                        qualify()
+                    rows[name]["passed"] = True
+            reboot = rows["unclean-restart"]
+            reboot["marker_mismatch"] = True
+            with self.assertRaisesRegex(ValueError, "incorrect file contents"):
+                qualify()
+            reboot["marker_mismatch"] = False
+            for mode in ("rwo", "rwx"):
+                reboot["volumes"][mode]["verified"] = False
+                with self.assertRaisesRegex(ValueError, "original"):
+                    qualify()
+                reboot["volumes"][mode]["verified"] = True
+            rows.pop("backup-restore")
+            with self.assertRaisesRegex(ValueError, "missing"):
+                qualify()
+
+    def test_paired_qualification_observes_checkout_and_workaround_across_the_reboot(self):
+        rows = self.kernel_pr_rows()
+        def qualify(workaround=False, revision="a" * 40):
+            return validation_vm.qualify_pr(list(rows.values()), workaround, revision)
+        with self.assertRaisesRegex(ValueError, "AppArmor"):
+            qualify(workaround=True)
+        with self.assertRaisesRegex(ValueError, "checkout"):
+            qualify(revision="b" * 40)
+        rows["unclean-restart"]["test_environment"]["sysctls"][validation_vm.APPARMOR] = "0"
+        with self.assertRaisesRegex(ValueError, "AppArmor"):
+            qualify()
+        rows["unclean-restart"]["machine_id"] = "b" * 32
+        with self.assertRaisesRegex(ValueError, "identity"):
+            qualify()
+
+    def test_only_the_plain_kernel_can_reproduce_the_specific_recorded_qemu_failure(self):
+        for workaround in (False, True):
+            rows = self.kernel_pr_rows(workaround)
+            qualify = lambda: validation_vm.qualify_pr(list(rows.values()), workaround, "a" * 40)
+            rows["console"].update(passed=False, blocked_by="vm")
+            rows["vm"].update(passed=False, detail="the VM crashed: failed to pull VM image")
+            with self.assertRaisesRegex(ValueError, "VM"):
+                qualify()
+            rows["vm"]["detail"] = "the VM crashed: qemu:cpus_kick_thread: Permission denied"
+            if workaround:
+                with self.assertRaisesRegex(ValueError, "VM"):
+                    qualify()
+            else:
+                self.assertEqual("known-negative", qualify()["outcome"])
+                self.assertIs(rows["vm"]["passed"], False)
+
+    def test_only_a_proven_later_homestead_fix_can_change_the_plain_negative_controls_setting(self):
+        rows = self.kernel_pr_rows()
+        rows["console"].update(passed=False, blocked_by="vm")
+        rows["vm"].update(passed=False, detail="the VM crashed: qemu:cpus_kick_thread: Permission denied")
+        reboot = rows["unclean-restart"]
+        reboot["test_environment"]["sysctls"][validation_vm.APPARMOR] = "0"
+        evidence = {"node": "node-1", "applied_at": 120, "observed_at": 190, "persistent": True, "result": "SET 1"}
+        qualify = lambda: validation_vm.qualify_pr(list(rows.values()), False, "a" * 40)
+        for bad in ({}, {"applied_at": 99}, {"result": "KEPT 0"}, {"persistent": False}, {"observed_at": 109}):
+            reboot["apparmor_remediation"] = evidence | bad if bad else {}
+            with self.assertRaisesRegex(ValueError, "AppArmor repair"):
+                qualify()
+        reboot["apparmor_remediation"] = evidence
+        self.assertEqual("known-negative", qualify()["outcome"])
+        rows["vm"]["apparmor"]["after"]["value"] = "0"
+        with self.assertRaisesRegex(ValueError, "exercising the VM"):
+            qualify()
+        rows["vm"]["apparmor"]["after"]["value"] = "1"
+        rows["vm"]["passed"] = rows["console"]["passed"] = True
+        with self.assertRaisesRegex(ValueError, "AppArmor setting must match"):
+            qualify()
+
+    def test_transient_api_loss_must_recover_before_the_actual_console_can_pass(self):
+        guest = Mock(rke2=False)
+        guest.kubectl.side_effect = ["unavailable", "ok", RuntimeError("connection refused"), "ok", json.dumps({"items": []}),
+                                     "ok", json.dumps({"items": [{"status":{"phase":"Deployed","observedKubeVirtVersion":"v1.10.0"}}]})]
+        def wait(what, probe, limit, **_):
+            if "KubeVirt" in what:
+                self.assertEqual(180, limit)
+                for _ in range(3):
+                    self.assertIsNot(probe(), True)
+            self.assertIs(probe(), True)
+        guest.wait.side_effect = wait
+        checks.console(guest)
+        self.assertIn("virtctl-v1.10.0", guest.ssh.call_args_list[0].args[0])
+        self.assertIn("assword:", guest.ssh.call_args_list[-1].args[0])
+
+    def test_readiness_never_substitutes_for_the_write_and_permanent_errors_fail(self):
+        guest = Mock()
+        guest.kubectl.return_value = "ok"
+        action = Mock(side_effect=[RuntimeError("the server is currently unable to handle the request"), True])
+        def wait(_what, probe, limit, **_):
+            self.assertEqual(180, limit)
+            self.assertIsNot(probe(), True)
+            self.assertIs(probe(), True)
+        guest.wait.side_effect = wait
+        checks.wait_ready_api(guest, "backup secret", action)
+        self.assertEqual(2, action.call_count)
+        with self.assertRaisesRegex(ValueError, "Forbidden"):
+            checks.wait_ready_api(guest, "backup secret", Mock(side_effect=RuntimeError("Forbidden")))
+
+    def test_only_the_pr_validator_skips_the_dedicated_pressure_guest(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        for pr, expected in ((True, ["smoke"]), (False, ["smoke", "pressure"])):
+            with self.subTest(pr=pr), tempfile.TemporaryDirectory() as tmp:
+                guest = Mock()
+                guest.kubectl.return_value = ""
+                with patch.object(validation_vm, "fresh_guest", return_value=nullcontext(guest)) as guests, \
+                     patch.object(validation_vm, "configure_install"), patch.object(validation_vm, "smoke"), \
+                     patch.object(validation_vm, "observe_pr_guest", return_value={}), \
+                     patch.object(validation_vm, "restart") as restarts, patch.object(checks, "recovery_diagnostics", return_value=""):
+                    validation_vm.run(SimpleNamespace(work=tmp, checkout=False, pr_qualification=pr, sysctl=[], platform=""))
+                self.assertEqual(expected, [call.args[2] for call in guests.call_args_list])
+                self.assertEqual(expected, [call.args[2] for call in restarts.call_args_list])
+
+    def test_manual_and_candidate_results_need_a_full_unassisted_pressure_restart(self):
+        rows = self.kernel_pr_rows()
+        self.assertFalse(validation_vm.native_passed(list(rows.values())))
+        for name in ("pressure-install", "pressure-homestead", "disk-pressure-restart"):
+            rows[name] = {"check": name, "passed": True}
+        pressure = rows["disk-pressure-restart"]
+        for field in ("before_restart", "volumes"):
+            pressure[field] = {mode: {"reader": f"pressure-{mode}-reader", "verified": True, "detail": "original marker matched"}
+                               for mode in ("rwo", "rwx")}
+        self.assertTrue(validation_vm.native_passed(list(rows.values())))
+        for name in ("unclean-restart", "disk-pressure-restart"):
+            for field in ("before_restart", "volumes"):
+                for mode in ("rwo", "rwx"):
+                    value = rows[name][field][mode]
+                    value["verified"] = False
+                    self.assertFalse(validation_vm.native_passed(list(rows.values())))
+                    value["verified"] = True
+        pressure.update(passed=False, after_pressure_released={"volumes": pressure["volumes"]})
+        self.assertFalse(validation_vm.native_passed(list(rows.values())))
+
+    def test_checkout_qualification_keeps_failed_native_report_and_never_runs_in_canonical_workflows(self):
+        rows = self.kernel_pr_rows()
+        rows["vm"].update(passed=False, detail="the VM crashed: qemu:cpus_kick_thread: Permission denied")
+        rows["console"].update(passed=False, blocked_by="vm")
+        all_rows = list(rows.values())
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            summary = directory / "summary.md"
+            args = ["validation_vm.py", "--checkout", "--pr-qualification"]
+            with patch.object(sys, "argv", args), patch.object(validation_vm, "run", return_value=(all_rows, directory)) as run, \
+                 patch("builtins.print"), patch.dict(os.environ, GITHUB_SHA="a" * 40, GITHUB_STEP_SUMMARY=str(summary)):
+                for event in ("workflow_dispatch", "schedule"):
+                    with patch.dict(os.environ, GITHUB_EVENT_NAME=event), self.assertRaises(SystemExit) as exit_:
+                        validation_vm.main()
+                    self.assertEqual(2, exit_.exception.code)
+                run.assert_not_called()
+                with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"), self.assertRaises(SystemExit) as exit_:
+                    validation_vm.main()
+                self.assertEqual(0, exit_.exception.code)
+                report = json.loads((directory / "results.json").read_text())
+                self.assertIs(report["passed"], False)
+                self.assertEqual("known-negative", report["pr_qualification"]["outcome"])
+                self.assertIn("Ordinary kernel checks: failed", summary.read_text())
+                self.assertIn("tests the validator only", summary.read_text())
+                self.assertEqual("pr-validator-smoke", report["scope"])
+                for row in all_rows:
+                    row["passed"] = True
+                with patch.object(sys, "argv", ["validation_vm.py"]), self.assertRaises(SystemExit) as exit_:
+                    validation_vm.main()
+                self.assertEqual(1, exit_.exception.code)
+                native = json.loads((directory / "results.json").read_text())
+                self.assertNotIn("pr_qualification", native)
+                self.assertIs(native["passed"], False, "ordinary-only results must never qualify a released kernel")
 
     def test_reader_mounts_original_claims_read_only_and_compares_each_marker(self):
         guest = Mock()

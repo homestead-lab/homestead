@@ -81,6 +81,7 @@ FAILS = {
 # kind -> what is still in motion, so its guards stay (said in the message).
 KEEPS_GUARDS = {
     "auto-update": "it may still roll an app back to its snapshot",
+    "combination-move": "an approved platform update may still be running",
     "backup": "a backup may still be reading its snapshot",
     "cluster-shutdown": "apps and hosts are being stopped",
     "container-rebalance": "apps are being moved between hosts",
@@ -130,6 +131,7 @@ KEEPS_GUARDS = {
 # (module, function, seconds) for a number written in that function. A
 # comment names a wait the number does not cover.
 DEADLINES = {
+    "combination-move": ("homestead_combination_move", "RUN_SECONDS"),
     "volume-rename": ("homestead_volume_rename","PHASE_TIMEOUT"),
     "addon-remove": ("homestead_addon_removal", "WAIT_LIMIT"),  # each step's wait; counted while Homestead looks (GAP)
     "auto-update": ("homestead_autoupdate", "ROLLOUT_WAIT"),  # then ANSWER_WAIT

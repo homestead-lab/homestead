@@ -3,6 +3,7 @@ import copy
 import json
 import pathlib
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -14,6 +15,7 @@ import tested_combinations as ci
 RUN = "https://github.com/homestead-lab/homestead/actions/runs/42"
 REVISION = "a" * 40
 FIXTURE = ROOT / "tests/integration/combination-proof.json"
+PACKAGE_REVISION = "7.0.0-44.44.1"
 
 
 def receipt(trial, phase):
@@ -27,9 +29,10 @@ def receipt(trial, phase):
         row = guests[prefix] = {"before": source if phase == "upgrade" else target, "after": target, "after_restart": target, "checks": rows}
         if phase == "upgrade":
             part = ci.transition(source, target)
-            row.update(before_upgrade=original, after_upgrade=original, after_upgrade_restart=original, operation={
-                "id": "op-" + prefix, "status": "succeeded", "component": part,
-                "from": source["parts"][part], "to": target["parts"][part]})
+            row.update(before_upgrade=original, after_upgrade=original, after_upgrade_restart=original)
+            if part != "kernel":
+                row["operation"] = {"id": "op-" + prefix, "status": "succeeded", "component": part,
+                                    "from": source["parts"][part], "to": target["parts"][part]}
     return copy.deepcopy({"trial": trial, "phase": phase, "build": "release", "run": RUN, "revision": REVISION, "guests": guests})
 
 
@@ -39,11 +42,45 @@ def promote(document, target):
     return ci.record(document, trial, [receipt(trial, phase) for phase in phases], RUN, REVISION)
 
 
+def with_kernel_evidence(proof, revision=PACKAGE_REVISION):
+    for guest in proof["guests"].values():
+        guest["kernel_packages"] = {}
+        for stage in ("before", "after", "after_restart"):
+            machines = [r["address"] for r in guest.get("nodes_" + stage, [])] or ["single-node"]
+            guest["kernel_packages"][stage] = dict.fromkeys(machines, revision)
+    return proof
+
+
 class TestedCombinationTests(unittest.TestCase):
     def setUp(self):
         self.pair = ci.proof_trial(FIXTURE)
         self.source, self.target = self.pair["source"], self.pair["target"]
         self.document = promote({}, self.source)
+
+    def one_environment(self, fetch, token, packages):
+        packages["linux-image-" + self.source["host"]["kernel"]] = PACKAGE_REVISION
+        return [(self.source["homestead"], self.source["host"])]
+
+    def test_restoring_floor_records_single_node_diagnostics_but_cannot_pass_a_failed_pressure_check(self):
+        trial = {"target": self.source, "source": None}
+        result = receipt(trial, "fresh")
+        guest = result["guests"]["pressure"]
+        reboot = guest["checks"][0]
+        reboot.update(passed=False, volumes={mode: {"verified": False} for mode in ("rwo", "rwx")})
+        relief = {"restored_free_space_floor": "25", "volumes": {mode: {"verified": True} for mode in ("rwo", "rwx")}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(runner.checks, "recovery_diagnostics", side_effect=["DiskPressure", "Schedulable"]) as collect, \
+                patch.object(runner.checks, "after_pressure", return_value=relief) as restore:
+            work = pathlib.Path(tmp)
+            machine = Mock()
+            runner.record_recovery(machine, work, "pressure", guest, {"original_floor": "25", "marker": "original"}, False)
+            self.assertEqual("DiskPressure", (work / "pressure-recovery.txt").read_text())
+            self.assertEqual("Schedulable", (work / "pressure-relief-recovery.txt").read_text())
+            self.assertEqual([reboot["volumes"], relief["volumes"]], [call.args[-1] for call in collect.call_args_list])
+            restore.assert_called_once_with(machine, "25", "original")
+        self.assertTrue(guest["checks"][1]["passed"])
+        with self.assertRaisesRegex(ValueError, "original RWO/RWX"):
+            ci.validate_receipt(result, trial, "fresh", RUN, REVISION)
 
     def test_initial_seed_requires_storage_and_network_proof(self):
         self.assertEqual([], self.document["combinations"][0]["upgrades_from"])
@@ -87,6 +124,38 @@ class TestedCombinationTests(unittest.TestCase):
         self.assertEqual(ci.combinations.identity(self.source), successor["supersedes"])
         self.assertEqual(1, len(self.document["combinations"]))
 
+    def test_kernel_revision_requires_unanimous_evidence_on_all_stages_guests_and_phases(self):
+        self.assertNotIn("kernel_package_version", self.document["combinations"][0])  # Previous receipt format.
+        proofs = [with_kernel_evidence(receipt(self.pair, phase)) for phase in ("fresh", "upgrade")]
+        row = ci.record(self.document, self.pair, proofs, RUN, REVISION)["combinations"][-1]
+        self.assertEqual(PACKAGE_REVISION, row["kernel_package_version"])
+        for mutate in (
+                lambda p: p[1]["guests"]["smoke"].pop("kernel_packages"),
+                lambda p: p[0]["guests"]["pressure"]["kernel_packages"].pop("after_restart"),
+                lambda p: p[1]["guests"]["smoke"]["kernel_packages"]["after"].update({"single-node": ""}),
+                lambda p: with_kernel_evidence(p[1], "7.0.0-44.45"),
+                lambda p: [g.pop("kernel_packages") for g in p[1]["guests"].values()]):
+            altered = copy.deepcopy(proofs)
+            mutate(altered)
+            with self.subTest(mutate=mutate), self.assertRaisesRegex(ValueError, "[Kk]ernel"):
+                ci.record(self.document, self.pair, altered, RUN, REVISION)
+
+    def test_dpkg_revision_is_observed_for_each_running_guest_not_inferred_from_requested_pin(self):
+        guests = [Mock(address=f"192.0.2.{i}") for i in (1, 2, 3)]
+        pin = "linux-image-7.0.0-44-generic=" + PACKAGE_REVISION
+        for guest in guests:
+            guest.ssh.return_value = "installed " + pin
+        self.assertEqual(dict.fromkeys([g.address for g in guests], PACKAGE_REVISION),
+                         runner.kernel_packages(guests[0], pin, guests))
+        for guest in guests:
+            command = guest.ssh.call_args.args[0]
+            self.assertIn("dpkg-query", command)
+            self.assertIn("linux-image-$(uname -r)", command)
+        for unexpected in ("config-files " + pin, "installed " + pin + ".1", "installed linux-image-other=" + PACKAGE_REVISION):
+            guests[1].ssh.return_value = unexpected
+            with self.assertRaisesRegex(ValueError, "running kernel"):
+                runner.kernel_packages(guests[0], pin, guests)
+
     def test_competing_promotion_and_withdrawal(self):
         competitor = copy.deepcopy(self.source)
         competitor["parts"]["kube-vip"] = "0.11.2"
@@ -117,11 +186,10 @@ class TestedCombinationTests(unittest.TestCase):
             ci.transition(self.target, self.source)
 
     def test_empty_catalogue_discovers_every_supported_layout_and_falls_back_after_a_failed_latest(self):
-        env = [(self.source["homestead"], self.source["host"])]
         versions = {p: [v] for p, v in self.source["parts"].items()}
         versions["cdi"] = ["v1.67.0", "v1.66.1"]
         versions["rke2"] = ["v1.37.3+rke2r1"]
-        with patch.object(ci, "environments", return_value=env), patch.object(
+        with patch.object(ci, "environments", side_effect=self.one_environment), patch.object(
                 ci.candidates, "releases", side_effect=lambda p, *_: versions[p]):
             trials = [ci.discover({}, day=d) for d in range(6)]
             excluded = {"platform": {"cdi": [{"version": "v1.67.0", "status": "bad"}]}}
@@ -158,6 +226,7 @@ class TestedCombinationTests(unittest.TestCase):
                                    kubelet=source["parts"]["k3s"]) for n in (1, 2, 3)]
             if group == "pressure":
                 row["pressure_nodes"] = ["node-1", "node-2", "node-3"]
+        with_kernel_evidence(passed)
         published = ci.record(self.document, trial, [passed], RUN, REVISION)
         self.assertEqual(self.document["combinations"], published["combinations"])
         self.assertEqual(source, ci.spec(published["ha_combinations"][0]))
@@ -169,20 +238,50 @@ class TestedCombinationTests(unittest.TestCase):
                 lambda r: r["nodes_before"][0].update(role="agent"),
                 lambda r: r["nodes_after"][0].update(host={}),
                 lambda r: r["nodes_after_restart"][1].update(kubelet="older"),
-                lambda r: r["pressure_nodes"].pop()]:
+                lambda r: r["pressure_nodes"].pop(),
+                lambda r: r["kernel_packages"]["before"].pop("192.0.2.3"),
+                lambda r: r["kernel_packages"]["after_restart"].update({"192.0.2.2": "7.0.0-44.45"})]:
             invalid = copy.deepcopy(passed)
             mutate(invalid["guests"]["pressure"])
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
                 ci.record(self.document, trial, [invalid], RUN, REVISION)
 
-    def test_daily_rotates_one_real_candidate_per_baseline_without_mixing_parts(self):
+    def test_daily_offers_latest_full_set_and_single_part_neighbors_for_existing_environment(self):
         versions = {"kube-vip": ["0.11.2"], "cdi": ["v1.67.0"], "macvtap": ["v0.14.0"]}
         self.document["platform_addons"] = {"macvtap": [{"version": "v0.14.0", "status": "bad"}]}
-        with patch.object(ci, "environments", return_value=[(self.source["homestead"], self.source["host"])]), patch.object(
+        with patch.object(ci, "environments", side_effect=self.one_environment), patch.object(
                 ci.candidates, "releases", side_effect=lambda key, *_: versions.get(key, []) + [self.source["parts"][key]]):
-            trials = [ci.discover(self.document, day=d, profile="k3s-single") for d in range(2)]
-        self.assertEqual({"kube-vip", "cdi"}, {ci.transition(t["source"], t["target"]) for t in trials})
-        self.assertTrue(all(t["source"] == self.source for t in trials))
+            trials = [ci.discover(self.document, day=d, profile="k3s-single") for d in range(12)]
+        changed = {frozenset(p for p,v in self.source["parts"].items() if v != t["target"]["parts"][p]) for t in trials}
+        self.assertTrue({frozenset(["kube-vip"]), frozenset(["cdi"]), frozenset(["cdi", "kube-vip"])} <= changed)
+        self.assertTrue(all(t["source"] is None and t["kind"] == "install" for t in trials))
+
+    def test_kernel_neighbors_share_rotation_with_platform_updates_and_new_environments(self):
+        source = copy.deepcopy(self.source)
+        source["host"]["sysctls"]["vm.swappiness"] = "10"
+        doc = promote({}, source)
+        kernel = "7.0.0-45-generic"
+        published_host = dict(self.source["host"], kernel=kernel)
+        envs = [("3.0.0", published_host)]
+        versions = {name: [v] for name, v in source["parts"].items()}
+        versions["cdi"].insert(0, self.target["parts"]["cdi"])
+        def next_trials(catalogue, turns):
+            packages = {"linux-image-" + k: PACKAGE_REVISION for k in (source["host"]["kernel"], kernel)}
+            return [ci.candidates_for_profile(catalogue, envs, source["topology"], versions, day, packages) for day in turns]
+        expected = source | {"host": source["host"] | {"kernel": kernel}}
+        choices = next_trials(doc, range(18))
+        neighbor = ci.install_plan(doc, expected, PACKAGE_REVISION)
+        self.assertIn(neighbor, choices)
+        self.assertTrue(any(t["target"] == (source | {"parts": self.target["parts"]}) for t in choices))
+        self.assertEqual(("3.0.0", None), (choices[0]["target"]["homestead"], choices[0]["source"]))
+        published = ci.record(doc, neighbor, [with_kernel_evidence(receipt(neighbor, "fresh"))], RUN, REVISION)
+        self.assertEqual([], published[ci.combinations.STATIC][-1]["upgrades_from"])
+        self.assertNotIn(neighbor, next_trials(published, range(6)))
+        withdrawn = copy.deepcopy(doc)
+        withdrawn["combinations"][0]["withdrawn"] = True
+        self.assertNotIn(neighbor, next_trials(withdrawn, range(6)))
+        bad_kernel = {"package": "linux-image-" + kernel, "version": "7.0.0-45.1", "status": "bad"}
+        self.assertNotIn(neighbor, next_trials(doc | {"host": {ci.candidates.HOST_KEY: [bad_kernel]}}, range(6)))
 
     def test_all_requested_parts_are_pinned_and_registered(self):
         options = runner.pins(self.source).split()
@@ -206,7 +305,7 @@ class TestedCombinationTests(unittest.TestCase):
         with patch.object(runner, "api", side_effect=replies) as api:
             row = runner.apply_upgrade(guest, self.source, self.target)
         self.assertEqual("123", row["id"])
-        self.assertEqual({"platform": "custom", "host": "validated"}, api.call_args_list[1].args[2])
+        self.assertEqual({"platform": "custom", "host": "any"}, api.call_args_list[1].args[2])
         self.assertEqual(("/api/cluster/components/upgrade", {"component": "cdi", "to": target}), api.call_args_list[3].args[1:])
         for unavailable in ({"id": "cdi", "installed": installed, "next": "v2.0.0"},
                             {"id": "cdi", "installed": target, "next": target}):
@@ -217,12 +316,60 @@ class TestedCombinationTests(unittest.TestCase):
         with patch.object(runner, "api", side_effect=replies), self.assertRaisesRegex(ValueError, "failed"):
             runner.apply_upgrade(guest, self.source, self.target)
 
+    def test_checkout_must_demonstrate_a_policy_refusal_before_using_custom_versions(self):
+        policy = {"settings": {"platform": "validated", "host": "validated"}}
+        sources = "https://api.github.com/repos/kubevirt/containerized-data-importer/releases?per_page=60"
+        row = {"id":"cdi", "installed":"v1.66.1", "next":"", "held":[{"version":"v1.67.0"}], "release_source":sources}
+        published = {"components":[row]}
+        refusal = {"status": 400, "response": {"error": "No signed tested combination matches this update on this cluster."}}
+        for reply, operations, expected_error in (
+            (refusal, [], ""),
+            ({"status": 400, "response": {"error": "CDI installation unavailable"}}, [], "expected combination-policy"),
+            ({"status": 400, "response": {"error": "CDI v1.66.1 is the newest there is"}}, [], "expected combination-policy"),
+            (refusal, [{"id": "unexpected", "kind": "platform-upgrade"}], "started a platform upgrade"),
+        ):
+            with self.subTest(reply=reply, operations=operations), patch.object(
+                    runner, "api", side_effect=[policy, published, [], reply, operations]) as api:
+                guest = Mock()
+                guest.wait.side_effect = lambda _, check, *args, **kw: self.assertIs(True, check())
+                if expected_error:
+                    with self.assertRaisesRegex(ValueError, expected_error):
+                        runner.check_upgrade_refusal(guest, "cdi", "v1.67.0")
+                else:
+                    proof = runner.check_upgrade_refusal(guest, "cdi", "v1.67.0")
+                    self.assertFalse(proof["upgrade_started"])
+                    self.assertEqual({"source":sources,"target":"v1.67.0","installed":"v1.66.1"}, proof["inventory"])
+                self.assertEqual(400, api.call_args_list[3].kwargs["expect_error"])
+        for unseen, error in ((dict(row, error="HTTP 403"), "HTTP 403"), (dict(row, held=[]), "expected v1.67.0")):
+            guest = Mock()
+            def wait(_, check, *args, **kw):
+                raise RuntimeError(check())
+            guest.wait.side_effect = wait
+            with patch.object(runner, "api", side_effect=[policy, {"components":[unseen]}]) as api, self.assertRaisesRegex(RuntimeError, error):
+                runner.check_upgrade_refusal(guest, "cdi", "v1.67.0")
+            self.assertEqual(2, api.call_count)
+
     def test_release_guest_requires_the_official_image_before_collecting_proof(self):
-        guest = Mock()
-        guest.kubectl.return_value = "local/homestead:" + self.target["homestead"]
-        with patch.object(runner.vm, "install"), self.assertRaisesRegex(ValueError, "requested Homestead image"):
+        guest = runner.vm.Guest(None, None)
+        deployment = {"spec": {"template": {"spec": {"containers": [{"name": "homestead", "image": "local/homestead"}]}}},
+                      "status": {"readyReplicas": 1}}
+        with patch.object(runner.vm, "install"), patch.object(guest, "kubectl", return_value=json.dumps(deployment)), \
+                self.assertRaisesRegex(ValueError, "requested Homestead image"):
             runner.run_guest(guest, self.pair, "fresh", "smoke", {}, "candidate-kernel")
-        guest.wait.assert_not_called()
+
+    def test_combination_waits_for_deployment_api_and_ready_replica_after_server_joins(self):
+        guest = runner.vm.Guest(None, None)
+        image = "ghcr.io/homestead-lab/homestead:" + self.target["homestead"]
+        deployment = {"spec": {"template": {"spec": {"containers": [{"name": "homestead", "image": image}]}}}}
+        replies = [RuntimeError("ServiceUnavailable"), json.dumps(deployment),
+                   json.dumps(deployment | {"status": {"readyReplicas": 1}})]
+        with patch.object(guest, "kubectl", side_effect=replies) as query, patch.object(runner.vm.time, "sleep"):
+            runner.wait_for_deployment(guest, image)
+        self.assertEqual(3, query.call_count)
+        with patch.object(guest, "kubectl", side_effect=RuntimeError("ServiceUnavailable")), \
+                patch.object(runner.vm.time, "time", side_effect=[1000, 1000, 2801]), patch.object(runner.vm.time, "sleep"), \
+                self.assertRaisesRegex(RuntimeError, "30 minutes.*ServiceUnavailable"):
+            runner.wait_for_deployment(guest, image)
 
     def test_verify_runtime_identity_and_real_release_installer(self):
         svc = Mock(rke2=False)

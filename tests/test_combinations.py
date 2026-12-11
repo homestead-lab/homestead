@@ -22,13 +22,15 @@ def entry(parts=None, host=None, parents=(), topology="single-node"):
     row["id"] = C.identity(row)
     if parents:
         row["supersedes"] = parents[0]["id"]
+        if "kernel_package_version" in parents[0]:
+            row["kernel_package_version"] = parents[0]["kernel_package_version"]
     return row
 
 
 class CombinationTests(unittest.TestCase):
     def setUp(self):
-        self.a = entry()
-        self.b = entry({**self.a["parts"], "cdi": "v1.67.0"}, parents=[self.a])
+        self.a = entry() | {"kernel_package_version": "7.0.0-44.44"}
+        self.b = entry({**self.a["parts"], "cdi": "v1.67.0"}, parents=[self.a]) | {"kernel_package_version": "7.0.0-44.44"}
         self.doc = {"combinations": [self.a, self.b]}
 
     def latest(self, row, **different):
@@ -65,12 +67,66 @@ class CombinationTests(unittest.TestCase):
         self.assertEqual(newest, C.latest_install(doc, newest["parts"], newest["host"], "single-node", None, channel="dev"))
         self.assertEqual(self.a, C.latest_install(doc, newest["parts"], newest["host"], "single-node", self.a["homestead"]))
 
-    def test_component_pass_or_fresh_install_cannot_prove_upgrade(self):
+    def test_full_target_accepts_an_unlisted_source_and_optional_edge_is_distinct(self):
         self.assertEqual(self.b, C.transition(self.doc, self.a, "cdi", "v1.67.0"))
-        self.assertIsNone(C.transition({"combinations": [self.b]}, self.a, "cdi", "v1.67.0"))
+        target = dict(self.b, upgrades_from=[])
+        target.pop("supersedes")
+        independent = C.check({C.STATIC: [target]}, signing=True)
+        self.assertEqual(target, C.transition(independent, self.a, "cdi", "v1.67.0"))
+        proof = C.platform_proof(independent, self.a, target)
+        self.assertEqual({"source_id": C.observed_identity(self.a), "combination": target["id"],
+                          "tested": target["tested"], "install_run": RUN}, proof)
+        self.assertNotEqual(self.a["id"], proof["source_id"])
         self.assertIsNone(C.transition(self.doc, {**self.a, "parts": {**self.a["parts"], "multus": "v4.3.118"}},
                                        "cdi", "v1.67.0"))
         self.assertIsNone(C.transition(self.doc, self.b, "cdi", "v1.66.1"))
+
+    def test_static_target_requires_exact_observed_kernel_and_signed_full_host(self):
+        for change in ({"kernel_package_version": ""}, {"kernel_package_version": "7.0.0-44.45"},
+                       {"homestead": "2.9.1"}, {"topology": C.HA}, {"host": self.a["host"] | {"sysctls": {}}}):
+            with self.subTest(change=change):
+                self.assertIsNone(C.transition(self.doc, self.a | change, "cdi", "v1.67.0"))
+        target = dict(self.b)
+        del target["kernel_package_version"]
+        self.assertIsNone(C.transition({"combinations": [target]}, self.a, "cdi", "v1.67.0"))
+        with self.assertRaisesRegex(ValueError, "kernel revision"):
+            C.check({C.STATIC: [target]}, signing=True)
+        self.assertFalse(C.supported_step("v1.31.2+k3s1", "v1.33.1+k3s1"))
+
+    def test_activity_on_a_withdrawn_or_bad_source_never_becomes_the_targets_static_evidence(self):
+        for changed in ("withdrawn", "known-bad"):
+            doc = copy.deepcopy(self.doc)
+            if changed == "withdrawn":
+                doc["combinations"][0]["withdrawn"] = True
+            else:
+                doc["platform"] = {"cdi": [{"status": "bad", "version": self.a["parts"]["cdi"]}]}
+            target = C.transition(doc, self.a, "cdi", self.b["parts"]["cdi"])
+            with self.subTest(changed=changed):
+                self.assertEqual(self.b, target)
+                self.assertNotIn("run", C.platform_proof(doc, self.a, target))
+
+    def test_independent_platform_edges_may_reference_a_later_row_without_changing_legacy_history(self):
+        target = dict(self.b)
+        target.pop("supersedes")
+        document = C.check({C.STATIC: [target, self.a]}, signing=True)
+        proof = C.platform_proof(document, self.a, target)
+        self.assertEqual((self.a["id"], RUN), (proof["upgrade_source"], proof["run"]))
+        self.assertNotEqual(proof["source_id"], proof["upgrade_source"])
+        with self.assertRaisesRegex(ValueError, "upgrade source"):
+            C.check({"combinations": [self.b], C.STATIC: [self.a]}, signing=True)
+
+    def test_independent_sets_keep_newest_whole_platform_even_when_older_set_is_rehearsed_later(self):
+        def static(k3s, cdi):
+            return entry({"k3s": k3s, "cdi": cdi}) | {"kernel_package_version": self.a["kernel_package_version"]}
+        current = static("v1.37.2+k3s1", "v1.67.0")
+        older = static("v1.37.1+k3s1", "v1.66.1")
+        alternative = static("v1.37.1+k3s1", "v1.68.0")
+        self.doc = C.check({C.STATIC: [current, older]}, signing=True)
+        self.assertEqual(current, self.latest(self.a))
+        self.doc[C.STATIC].append(alternative)
+        self.assertEqual(alternative, self.latest(self.a))
+        self.doc[C.STATIC].append(static("v1.37.0+k3s1", "v1.67.0"))
+        self.assertEqual(alternative, self.latest(self.a))
 
     def test_parallel_promotions_need_retest_after_first_one_merges(self):
         sibling = entry({**self.a["parts"], "k3s": "v1.37.3+k3s1"}, parents=[self.a])
@@ -108,7 +164,7 @@ class CombinationTests(unittest.TestCase):
 
     def test_withdrawal_preserves_history_and_permits_rehearsal_from_last_good(self):
         self.b["withdrawn"] = True
-        replacement = entry({**self.a["parts"], "k3s": "v1.37.3+k3s1"}, parents=[self.a])
+        replacement = entry({**self.a["parts"], "k3s": "v1.37.3+k3s1"}, parents=[self.a]) | {"kernel_package_version": self.a["kernel_package_version"]}
         replacement["supersedes"] = C.last_promotion(self.doc, self.a)["id"]
         self.doc["combinations"].append(replacement)
         C.check(self.doc, signing=True)
