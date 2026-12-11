@@ -124,45 +124,55 @@ def _run(node, script, change):
 
 
 def tick(hosts, now=None):
-    """Hosts, by name, with their last read facts: hold or let go as the
-    setting says. A host is acted on again only once a read newer than the
-    last action shows a hold missing. Returns {node: what changed}."""
+    """Apply the current policy one host at a time, serialized with upgrade dispatch."""
     now = time.time() if now is None else now
-    state = _load()
-    if state is None:
-        return {}
-    mode, changed = VALIDATED.settings()["host"], {}
+    changed = {}
     for node, facts in sorted((hosts or {}).items()):
         if facts.get("package_manager") != "apt":
             continue
-        want = mode == "validated"
-        record = state.get(node) or {}
-        ours, held = record.get("packages") or [], set((facts or {}).get("held") or [])
-        read_since = float((facts or {}).get("at") or 0) > float(record.get("at") or 0)
         try:
-            if want:
-                obsolete = set(ours) & LEGACY_HOLDS
-                if node in state and not obsolete and (not read_since or (facts.get("kernel_filter") and set(ours) <= held)):
-                    continue
-                out, _ = _run(node, _hold_script(obsolete), f"Hold kernel packages on {node} to validated versions")
-                words = out.split()
-                if not words or words[0] != "HELD":
-                    raise ValueError(f"Homestead could not hold {node}'s kernel packages: {out[-160:]}")
-                made = [p for p in words[1:] if p not in held or p in ours]
-                state[node] = {"packages": sorted((set(ours) | set(made)) - LEGACY_HOLDS), "at": now}
-                changed[node] = f"held {', '.join(words[1:]) or 'nothing (no kernel packages installed)'}"
-            elif node in state or facts.get("kernel_filter"):
-                out, _ = _run(node, _release_script(ours), f"Let go of the kernel package holds on {node}")
-                if "RELEASED" not in out:
-                    raise ValueError(f"Homestead could not release {node}'s kernel packages: {out[-160:]}")
-                changed[node] = f"released {', '.join(ours) or 'kernel filter'}"
-                state.pop(node, None)
-            else:
-                continue
+            with VALIDATED.POLICY_LOCK:
+                detail = _reconcile(node, facts, now)
         except HOSTRUN.Busy:
-            continue      # another change has the host: next round
-        SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+            continue
+        if detail:
+            changed[node] = detail
     return changed
+
+
+def _reconcile(node, facts, now):
+    state = _load()
+    if state is None:
+        return ""
+    record = state.get(node) or {}
+    ours, held = set(record.get("packages") or []), set(facts.get("held") or [])
+    read_since = float(facts.get("at") or 0) > float(record.get("at") or 0)
+    released = record.get("released", False)
+    if VALIDATED.settings()["host"] == "validated":
+        obsolete = ours & LEGACY_HOLDS
+        if record and not released and not obsolete and (not read_since or (facts.get("kernel_filter") and ours <= held)):
+            return ""
+        out, _ = _run(node, _hold_script(obsolete), f"Hold kernel packages on {node} to validated versions")
+        words = out.split()
+        if not words or words[0] != "HELD":
+            raise ValueError(f"Homestead could not hold {node}'s kernel packages: {out[-160:]}")
+        made = set(words[1:]) - held
+        state[node] = {"packages": sorted((ours | made) - LEGACY_HOLDS), "at": now}
+        detail = f"held {', '.join(words[1:]) or 'nothing (no kernel packages installed)'}"
+    else:
+        if released and not read_since:
+            return ""
+        if not ours and not facts.get("kernel_filter") and (not record or released):
+            return ""
+        out, _ = _run(node, _release_script(sorted(ours)), f"Let go of the kernel package holds on {node}")
+        if "RELEASED" not in out:
+            raise ValueError(f"Homestead could not release {node}'s kernel packages: {out[-160:]}")
+        # Facts can be hours older than this command. Avoid repeatedly taking
+        # the host lease to remove a filter already removed by this worker.
+        state[node] = {"released": True, "at": now}
+        detail = f"released {', '.join(sorted(ours)) or 'kernel filter'}"
+    SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+    return detail
 
 
 def boot_script(abi, *, rolling=False):

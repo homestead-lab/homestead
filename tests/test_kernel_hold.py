@@ -179,6 +179,17 @@ class HoldTests(Base):
         self.assertNotIn("linux-firmware", self.host.scripts[-1])
         self.assertEqual(["linux-generic"], KERNEL._load()["node-a"]["packages"])
 
+    def test_custom_cleanup_uses_dispatch_lock_and_ignores_stale_host_reads(self):
+        VALIDATED.save_settings({"policy": "custom"})
+        facts = {**FACTS, "kernel_filter": True}
+        def release(*args):
+            self.assertGreater(VALIDATED.POLICY_LOCK._depth, 0)
+            return "RELEASED", ""
+        with mock.patch.object(KERNEL, "_run", side_effect=release) as host:
+            self.assertIn("node-a", KERNEL.tick({"node-a": facts}, now=T + 1))
+            self.assertEqual({}, KERNEL.tick({"node-a": facts}, now=T + 20))
+            self.assertEqual(1, host.call_count)
+
     def test_unsupported_ubuntu_holds_kernel_and_other_managers_skip_apt(self):
         self.listing(VALIDATED_38)
         KERNEL.tick({"a": {**FACTS, "version": "24.04"}, "b": {**FACTS, "package_manager": "dnf"}}, now=T + 10)
