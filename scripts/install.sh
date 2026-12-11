@@ -75,7 +75,7 @@
 set -u
 
 RAW="https://raw.githubusercontent.com/homestead-lab/homestead"
-REF="${HOMESTEAD_REF:-v2.9.1-dev.26}"
+REF="${HOMESTEAD_REF:-v2.9.1-dev.27}"
 EXPLICIT_REF="${HOMESTEAD_REF:-}"
 DRY=0
 DIST=k3s
