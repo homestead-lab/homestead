@@ -31,6 +31,37 @@ test("a move through a missing test shows the CI versions and offers no apply ac
   assert.doesNotMatch(run("rendered"), /Review first update|Apply update/);
 });
 
+test("a storage hold and a different Homestead release explain why a move cannot start", async () => {
+  const run = page();
+  const spec = {homestead:"2.9.1-dev.26", topology:"three-server-ha", parts:{k3s:"v1.37.3+k3s1"}, host:{kernel:"7.0.0-44",sysctls:{}}};
+  const installed = {spec,move:{status:"unavailable",reason:"No tested set is published for Homestead 2.9.1-dev.26."}};
+  run(`STATE.data.components = {installed_combination:${JSON.stringify(installed)}}; STATE.data.validated = {settings:{platform:"validated"}}`);
+  const catalogue = run("combinationCatalogue")([{...spec, homestead:"2.9.1-dev.24",id:"old",upgrades_from:[]}]);
+  assert.match(catalogue, /This test covers Homestead 2.9.1-dev.24. You are running 2.9.1-dev.26/);
+  assert.doesNotMatch(catalogue, /Plan a move/);
+  const status = run("combinationMoveStatus");
+  assert.match(status(installed), /No tested set is published/);
+  assert.doesNotMatch(status(installed), /showCombinationPath/);
+  const route = {status:"needs-tests",target_id:"new",steps:2,untested:1};
+  assert.match(status({run:"current",move:route}), /2 updates · 1 untested/);
+  assert.doesNotMatch(status({move:{...route,status:"separate-review",reason:"Review Longhorn separately."}}), /showCombinationPath/);
+  assert.doesNotMatch(run("componentRow")({id:"cdi",name:"CDI",installed:"v1.66.1",error:"Timeout"}), /up to date/);
+});
+
+test("a paused move shows the step that needs attention and links to its child job", () => {
+  const run = page();
+  run("$ = () => ({})");
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  run('STATE.data.operations = [{id:"child"}]');
+  const job = {id:"parent",kind:"combination-move",status:"running",cancellable:true,move:{
+    child:"child", phase:"paused",completed:1,steps:[{name:"CDI",from:"v1",to:"v2",tested:false},{name:"Multus",from:"v3",to:"v4",tested:true}]}};
+  const html = run("operationCard")(job);
+  assert.match(html,/Paused[\s\S]*CDI[\s\S]*Health checks passed[\s\S]*Multus[\s\S]*Needs attention/);
+  assert.match(html,/View component update/);
+  assert.match(html,/Cancel remaining steps/);
+  assert.match(run("combinationMoveStatus")({},job),/Step 2 of 2 · Multus/);
+});
+
 test("starting a move with an untested step requires consent tied to the reviewed plan", async () => {
   const run = page();
   run(`globalThis.result = {}; globalThis.consent = {checked:false}; globalThis.button = {};

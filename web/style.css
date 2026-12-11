@@ -2003,6 +2003,15 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .release-row .ui-chip{margin-left:4px}
 .combination-settings code{overflow-wrap:anywhere}
 .combination-change{color:var(--ok);font-weight:700}
+.combo-steps{padding-inline-start:22px;margin:12px 0}
+.combo-steps li{padding:9px 0;overflow-wrap:anywhere}
+.combo-steps li+li{border-top:1px solid var(--line)}
+.combo-steps p{margin:6px 0}
+.combo-step{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
+.combo-consent{display:flex;align-items:flex-start;gap:10px;margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.combo-consent input{flex:none;margin:2px 0}
+#combinationMoveStatus:not(:empty){margin-block:12px}
+.combination-browse,#combinationMoveStatus>.btn{margin-top:10px}
 /* The text keeps its width; the buttons go under it when the row is narrow. */
 .release-row{flex-wrap:wrap}.release-row>div:first-child{flex:1 1 220px;min-width:0}
 /* Before an upgrade (homestead_upgrade_check): the verdict under a part, and

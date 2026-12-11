@@ -168,17 +168,21 @@ starting set. At **Apply**, Homestead reads the cluster again. A changed version
 or withdrawn result sends you back to review. Missing evidence for the resulting
 set holds the update. Other eligible OS fixes can proceed.
 
-An untested starting set can move directly to a tested one. Choose **Move to a
-tested set** to compare the available steps, or select a destination in **Browse
-tested combinations**. Homestead checks the effect of changing one component at
-a time and prefers a route through tested sets. When such a route is unavailable,
-the review shows each untested intermediate set. You can explicitly approve those
-steps for this move. **Validated only** stays on for other updates.
+When several updates are needed to reach a tested set, choose **Review move**
+or select a destination in **Browse tested combinations**. Your starting set
+can be tested or untested. Homestead prefers a route through tested sets.
+The review shows each version change, its expected impact and any untested
+steps. An administrator must explicitly allow those steps for this move.
+**Validated only** stays on for other updates. Longhorn upgrades have a
+separate review for storage and backup choices.
 
-Follow the move in **Jobs**. Before continuing, Homestead checks that the
-previous step reached the reviewed versions and that the cluster is healthy.
-Cancel stops any remaining steps. An update already underway can finish. If
-cluster health or versions differ from the review, the move stops for attention.
+Opening a review makes no changes. After you choose **Start this move**, follow
+each step in **Jobs**. Homestead checks the versions and cluster health before
+continuing. If the move pauses, open **Needs attention** in Jobs and choose
+**View component update** to see the individual update, if one started.
+**Cancel remaining steps** leaves completed changes in place and lets an
+update already underway finish. Resolve the problem and review a fresh plan
+from the versions now installed.
 
 For a three-server kernel upgrade, CI changes one server at a time. It verifies
 that the two surviving servers can commit and read a Kubernetes object, checks
