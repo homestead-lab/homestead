@@ -7,6 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 import homestead_rehearsal_status as status
+sys.path.insert(0, str(ROOT / "scripts"))
+import rehearsal_diagnostic as diagnostic
 
 
 class StatusTests(unittest.TestCase):
@@ -37,3 +39,24 @@ class StatusTests(unittest.TestCase):
             status.tick(directory, now=190000, fetch=offline)
             self.assertEqual(last, status.summary(directory)["latest"])
             self.assertTrue(status.summary(directory)["unavailable"])
+
+    def test_volume_recovery_time_stays_with_the_original_failure(self):
+        job = {"name": "rehearse (fresh)", "check_run_url": status.API + "check-runs/10"}
+        for verified, expected in [(["rwo", "rwx"], "Both original files"), (["rwx"], "Only the shared volume"),
+                                   (["rwo"], "Only the single-writer volume"), ([], "Neither original file")]:
+            volumes = {mode: {"verified": mode in verified} for mode in ("rwo", "rwx")}
+            receipt = {"guests": {"pressure": {"checks": [
+                {"check": "disk-pressure-restart", "passed": False},
+                {"check": "pressure-relief", "passed": len(verified) == 2, "volumes": volumes,
+                 "restored_free_space_floor": "25", "elapsed_seconds": 82}]}}}
+            notes = [{"title": "Homestead rehearsal", "annotation_level": "failure", "message": code}
+                     for code in diagnostic.failed_checks(receipt)]
+            notes.append({"title": "Homestead volume recovery", "annotation_level": "notice",
+                          "message": diagnostic.recovery_code(receipt)})
+            reason, = status._reasons(job, lambda _: notes)
+            self.assertIn("disk-pressure restart", reason)
+            self.assertIn(expected, reason)
+            self.assertIn("1m 22s", reason)
+        self.assertEqual("", status.recovery_explanation("both/-1"))
+        self.assertEqual("", status.recovery_explanation("both/2\nraw output"))
+        self.assertIn("could not confirm", status.recovery_explanation("floor"))

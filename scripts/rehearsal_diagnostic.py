@@ -1,10 +1,11 @@
 """Publish public check names from a failed release rehearsal without copying guest output or secrets."""
 import json
+import os
 import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "server"))
-from homestead_rehearsal_status import CHECKS
+from homestead_rehearsal_status import CHECKS, recovery_explanation
 
 
 def failed_checks(receipt):
@@ -30,11 +31,32 @@ def failed_checks(receipt):
             else:
                 stage = "restart-checks"
             messages.append(f"{name}/{stage}")
-    return messages[:3]
+    return sorted(messages, key=lambda code: code not in ("pressure/disk-pressure-restart", "pressure/pressure-relief"))[:3]
+
+
+def recovery_code(receipt):
+    checks = receipt.get("guests", {}).get("pressure", {}).get("checks", [])
+    row = next((r for r in checks if r.get("check") == "pressure-relief"), None)
+    if row is None:
+        return ""
+    if "restored_free_space_floor" not in row:
+        return "floor"
+    seconds = row.get("elapsed_seconds")
+    if type(seconds) is not int or not 0 <= seconds <= 99999:
+        return ""
+    verified = [mode for mode in ("rwo", "rwx") if row.get("volumes", {}).get(mode, {}).get("verified") is True]
+    outcome = "both" if len(verified) == 2 else next(iter(verified), "neither")
+    return f"{outcome}/{seconds}"
 
 
 if __name__ == "__main__":
     path = pathlib.Path(sys.argv[1])
     if path.is_file() and path.stat().st_size <= 2 << 20:
-        for message in failed_checks(json.loads(path.read_bytes())):
+        receipt = json.loads(path.read_bytes())
+        if code := recovery_code(receipt):
+            print(f"::notice title=Homestead volume recovery::{code}")
+            if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a", encoding="utf-8") as out:
+                    print(recovery_explanation(code), file=out)
+        for message in failed_checks(receipt):
             print(f"::error title=Homestead rehearsal::{message}")

@@ -128,7 +128,7 @@ def apply_upgrade(guest, source, target):
     return {"id": operation, "status": "succeeded", "component": part, "from": source["parts"][part], "to": wanted}
 
 
-def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, members=None):
+def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, members=None, fixture=None):
     target = trial["target"]
     initial = trial["source"] if phase == "upgrade" else target
     guest.rke2 = "rke2" in initial["parts"]
@@ -166,7 +166,10 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
                 if "platform-network" in platform.PARTS.REGISTRY[name].checks:
                     vm.check(rows, "network-" + name, lambda n=name: platform.network_check(guest, n))
         before, after = {}, {}
-        vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, {},
+        if fixture is None:
+            fixture = {}
+        fixture["marker"] = marker
+        vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, fixture,
                  **({"members": members, "pressure_nodes": receipt.setdefault("pressure_nodes", [])} if members else {})))
         rows[-1].update(before_restart=before, volumes=after)
         if phase == "upgrade":
@@ -199,10 +202,18 @@ def run(trial, phase, work, *, checkout=False):
             is_ha = target['topology'] == combos.combinations.HA
             with (ha.cluster if is_ha else vm.fresh_guest)(work, args, prefix) as group:
                 guest = group[0] if is_ha else group
+                fixture = {}
                 try:
-                    run_guest(guest, trial, phase, prefix, row, args.kernel, image, **({'members': group} if is_ha else {}))
+                    run_guest(guest, trial, phase, prefix, row, args.kernel, image,
+                              members=group if is_ha else None, fixture=fixture)
                 finally:
-                    (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, {}))
+                    try:
+                        (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, {}))
+                    finally:
+                        if is_ha and prefix == "pressure" and "original_floor" in fixture:
+                            recovery = checks.after_pressure(guest, fixture["original_floor"], fixture["marker"])
+                            row["checks"].append({"check": "pressure-relief", "passed": combos.markers(recovery["volumes"]),
+                                                  **recovery})
         except Exception as error:
             row["error"] = str(error)[-1500:]
             vm.log(f"{prefix} trial failed: {row['error']}")
