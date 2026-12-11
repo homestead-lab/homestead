@@ -29,6 +29,7 @@ import urllib.request
 
 import homestead_fetch as FETCH
 import homestead_names as NAMES
+import homestead_operator_manifests as OPERATOR_MANIFESTS
 import homestead_value_masks as MASKS
 import homestead_routes
 import homestead_validation_parts as PARTS
@@ -390,6 +391,19 @@ def upgrade(cfg, *, reviewed_platform=False):
     raise ValueError(f"{name} kept being updated during the upgrade. Nothing was written. Try again in a moment.")
 
 
+def managed_network_identity(part, chart):
+    """Identity of the HelmChart created by the installer through homestead_addons._post_chart."""
+    meta, spec = (chart or {}).get("metadata") or {}, (chart or {}).get("spec") or {}
+    index, chart_name = PARTS.CHART_INDEX[part]
+    if (meta.get("name") != PARTS.REGISTRY[part].helm_release or meta.get("namespace") != CONTROLLER_NS
+            or spec.get("targetNamespace") != CONTROLLER_NS or spec.get("chart") != chart_name
+            or (spec.get("repo") or "").rstrip("/") != index.removesuffix("/index.yaml") or spec.get("chartContent")
+            or (meta.get("labels") or {}).get(NAMES.key("managed")) != "true" or OPERATOR_MANIFESTS.external(chart)
+            or meta.get("deletionTimestamp") or not meta.get("uid") or not meta.get("generation")):
+        raise ValueError(f"The {part} chart is no longer an installed, Homestead-managed network chart.")
+    return {"uid": meta["uid"], "generation": meta["generation"]}
+
+
 def _upgrade(cfg, name, item, path, reviewed_platform=False):
     # The dialog sends the generation it read, so an upgrade never puts back
     # a version or values changed since it opened (by another admin, kubectl
@@ -397,6 +411,8 @@ def _upgrade(cfg, name, item, path, reviewed_platform=False):
     # move that, and would refuse every upgrade while it works.
     read = cfg.get("generation")
     now = (item.get("metadata") or {}).get("generation", "")
+    if reviewed_platform and "reviewed_chart" in cfg and managed_network_identity(name, item) != cfg["reviewed_chart"]:
+        raise ValueError(f"The reviewed {name} chart was replaced or changed. Review the move again.")
     if read is not None and str(read) != str(now):
         raise ValueError(f"{name} changed since this dialog opened. Open it again to see the change, then upgrade.")
     spec = item.setdefault("spec", {})

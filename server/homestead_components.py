@@ -26,6 +26,7 @@ How each moves on depends on who put it there:
   managers retain control of their installations.
 """
 import calendar
+import functools
 import re
 import time
 import urllib.error
@@ -40,6 +41,7 @@ import homestead_job_kinds as JOB_KINDS
 import homestead_cancel_rerun as RERUN
 import homestead_kube as KUBE
 import homestead_live_combination as LIVE_COMBINATION
+from homestead_combinations import parse_version as parse
 import homestead_operations as OPS
 import homestead_storage_conflicts as STORAGE_CONFLICTS
 import homestead_upgrade_check as UPGRADE_CHECK
@@ -117,13 +119,6 @@ def _get_json(url):
 
 
 # ------------------------------------------------------------------ versions
-def parse(version):
-    """(major, minor, patch, build) of a release - v1.9.1, v1.31.4+k3s1,
-    v1.31.4+rke2r1 - or None for anything else, test builds included."""
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:\+(?:k3s|rke2r)(\d+))?", str(version or "").strip())
-    return tuple(int(part or 0) for part in match.groups()) if match else None
-
-
 def next_step(current, available):
     """The version to go to next: the newest patch of this minor, else the
     newest of the next minor. None when this is the newest there is."""
@@ -391,7 +386,7 @@ def report(force=False, *, live=False):
         try:
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
         except Exception as error:
-            unavailable = f"Cannot match this cluster to a tested upgrade. {str(error)[:220]}"
+            unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
     for row in rows:
         if PARTS.is_managed(row["how"], row.get("can_manage")):
             key = distribution if row["id"] == "cluster" else row["id"]
@@ -410,10 +405,7 @@ def report(force=False, *, live=False):
                     row["steps_left"] = bool(target and row["newest"] and target != row["newest"])
                     if target and mode != "custom":
                         destination = VALIDATED.COMBINATIONS.transition(combinations, matching, key, target)
-                        sources = {r["id"] for r in VALIDATED.COMBINATIONS.rows(combinations)
-                                   if VALIDATED.COMBINATIONS.matches_installed(combinations, r, matching)}
-                        edge = next(e for e in destination["upgrades_from"] if e["id"] in sources)
-                        row["tested_upgrade"] = {"source_id": edge["id"], "combination": destination["id"], "run": edge["run"]}
+                        row["tested_upgrade"] = VALIDATED.COMBINATIONS.platform_proof(combinations, matching, destination)
                     if key in NOTES and (target or row["newest"]):
                         row["notes_url"] = NOTES[key].format(target or row["newest"])
     pairs = UPGRADE_CHECK.annotate(rows, kube)
@@ -451,18 +443,27 @@ def _component(component):
     return found
 
 
-def upgrade(component, target, options=None, reserve=None):
-    """Start moving a component on to its next version. Only that version:
-    skipping a minor is what these projects warn against."""
-    found = _component(component)
+def _check_combination_review(found, options):
     proof = found.get("tested_upgrade") or {}
     if proof or any(k in (options or {}) for k in ("source_id", "target_id")):
         if (not proof or (options or {}).get("source_id") != proof["source_id"]
                 or (options or {}).get("target_id") != proof["combination"]):
             raise ValueError("The tested combination differs from the review. Review the upgrade again.")
+
+
+def upgrade(component, target, options=None, reserve=None):
+    """Start moving a component on to its next version. Only that version:
+    skipping a minor is what these projects warn against."""
+    found = _component(component)
+    _check_combination_review(found, options)
     if target != found["next"]:
         raise ValueError(f"{found['name']} goes from {found['installed']} to {found['next']} next, so "
                          f"{target} would skip a step")
+    return _dispatch_component(found, target, options, reserve)
+
+
+def _dispatch_component(found, target, options, reserve):
+    component = found["id"]
     # Outside what the project supports, or a known break: the review shows
     # why, and goes ahead only with its tick (the table can be out of date).
     if (found.get("check") or {}).get("verdict") == "blocked" and (options or {}).get("accept_check") is not True:
@@ -478,6 +479,8 @@ def upgrade(component, target, options=None, reserve=None):
             raise ValueError("system-upgrade-controller is managed outside Homestead. Use what manages it to upgrade "
                              "k3s or RKE2, so that the upgrade Plans do not compete.")
         result["phase"] = "nodes" if plans_ready else "controller"
+        if not plans_ready and found.get("tested_upgrade"):
+            result["combination_review"] = {k: options[k] for k in ("source_id", "target_id")}
     elif component == "longhorn":
         import homestead_lhv2_upgrade as V2
         STORAGE_CONFLICTS.require_clear(OPS.stored(), "platform-upgrade", {"component": "longhorn"})
@@ -498,10 +501,104 @@ def upgrade(component, target, options=None, reserve=None):
     return _submit_upgrade(found, result)
 
 
+def _check_move_destination(document, observed, ref, step):
+    idx, plan = ref["idx"], ref["plan"]
+    expected = plan["steps"][idx - 1]["spec"] if idx else plan["source"]
+    if not observed or observed != expected:
+        raise ValueError("Live platform, host settings or kernel revision differ from the reviewed step.")
+    part, target = step["part"], step["to"]
+    current = observed["parts"].get(part)
+    combined = VALIDATED.COMBINATIONS
+    if current != step["from"] or not combined.supported_step(current, target):
+        raise ValueError("The reviewed step is no longer a supported forward update.")
+    after = observed | {"parts": observed["parts"] | {part: target}}
+    if step["spec"] != after:
+        raise ValueError("The reviewed intermediate must change exactly one installed component.")
+    rows = combined.rows(document)
+    final = plan["steps"][-1]
+    destination = next((r for r in rows if r["id"] == plan["target_id"]), None)
+    revision = observed.get("kernel_package_version")
+    if (not destination or destination != plan["target_pin"] or not combined.valid_kernel_package_version(revision)
+            or destination.get("kernel_package_version") != revision or final.get("combination") != plan["target_id"]
+            or final["spec"] != (observed | {"parts": destination["parts"]})
+            or not combined.matches_installed(document, destination, final["spec"])):
+        raise ValueError("The final destination no longer matches an eligible signed set on this host.")
+    if not combined.available(document, after) or any(r.get("withdrawn") and combined.matches_installed(document, r | {"withdrawn": False}, after)
+                                                      for r in rows):
+        raise ValueError("The reviewed intermediate is withdrawn or includes a known-bad version.")
+    tested = combined.transition(document, observed, part, target)
+    if step.get("combination") != (tested and tested["id"]) or (not tested and ref.get("accept_untested") is not True):
+        raise ValueError("The signed evidence or authorization for the exact intermediate has changed.")
+
+
+def _reviewed_move_step(move_id, child_id=None):
+    """Read the durable authority, signed destination and complete live installation under POLICY_LOCK."""
+    import homestead_combination_move as MOVE
+    ref, step = MOVE.authorized_step(move_id, pending_child_id=child_id)
+    if VALIDATED.settings() != VALIDATED.POLICIES["validated"]:
+        raise ValueError("The reviewed move requires Validated only.")
+    VALIDATED.require_idle_platform([j for j in OPS.stored() if j["id"] not in (move_id, child_id)], OPS.TERMINAL)
+    report_now = report(force=True, live=True)
+    observed = report_now["installed_combination"].get("spec")
+    document = VALIDATED.combination_catalog()
+    _check_move_destination(document, observed, ref, step)
+    part, target, current = step["part"], step["to"], step["from"]
+    found = next((r for r in report_now["components"] if r.get("validation_part") == part), {})
+    if (found.get("how") not in PARTS.MANAGED or found.get("installed") != current
+            or not PARTS.REGISTRY.get(part) or found.get("id") != PARTS.REGISTRY[part].row):
+        raise ValueError("The reviewed component must still be installed and managed by Homestead.")
+    if part in CHART_INDEX:
+        chart = _helmchart(CHARTS[part])
+        identity = HELM.managed_network_identity(part, chart)
+        if (chart["spec"].get("version") or current) != current:
+            raise ValueError("The network chart changed since its installed version was observed.")
+        found = found | {"reviewed_chart": identity}
+    elif found["id"] == "cluster":
+        controller = _helmchart(SUC_CHART)
+        if controller and _operator_chart_owner(controller):
+            raise ValueError("Review the Kubernetes controller separately because Homestead cannot confirm its ownership.")
+        found = found | {"reviewed_controller": True}
+    upstream, error = releases(part)
+    allowed = [v for v in upstream if v == target or VALIDATED.COMBINATIONS.transition(document, observed, part, v)]
+    if error or target not in upstream or next_step(current, allowed) != target:
+        raise ValueError("The upstream releases or supported next step changed. Review the move again.")
+    distribution = report_now["distribution"]
+    kube = {parse(observed["parts"][distribution])[:2]}
+    others = {PARTS.REGISTRY[name].row: version for name, version in observed["parts"].items()}
+    finding = UPGRADE_CHECK.check(found["id"], current, target, kube, others)
+    if finding["verdict"] == "blocked":
+        raise ValueError("The component compatibility check blocks this reviewed step.")
+    # No handler confirmation may be inferred from accepting an untested intermediate.
+    options = {}
+    if part == "longhorn":
+        selected = step.get("options") or {}
+        if selected.get("v2_mode") not in ("offline", "live") or (selected["v2_mode"] == "live" and selected.get("confirm_backup") is not True):
+            raise ValueError("Review the Longhorn upgrade mode and its required backup confirmation separately.")
+        options = {key: selected[key] for key in ("v2_mode", "confirm_backup") if key in selected}
+    return ref, step, found | {"next": target, "check": finding, "tested_upgrade": None}, options
+
+
+def dispatch_reviewed_step(operation_id):
+    """Internal resolver entry. Only the active stored approval identifies the component and target."""
+    import homestead_combination_move as MOVE
+    with VALIDATED.POLICY_LOCK:
+        ref, step, found, options = _reviewed_move_step(operation_id)
+        def reserve(result):
+            # Recheck cancellation and expiry under the operations dispatch guard after all host/network reads.
+            latest, pending = MOVE.authorized_step(operation_id)
+            if latest["idx"] != ref["idx"] or latest["checksum"] != ref["checksum"] or pending != step:
+                raise ValueError("The reviewed move changed before dispatch.")
+            return _reserve_upgrade(result, move_id=operation_id, move_step=ref["idx"])
+        try:
+            return _dispatch_component(found, step["to"], options, reserve)
+        finally:
+            homestead_routes.forget("components", "helm", "platform")
+
+
 def _submit_upgrade(found, result):
     component, target = result["component"], result["to"]
     if component == "cluster":
-        detail = _start_cluster(target, result["phase"] == "nodes")
+        detail = _start_cluster(target, result["phase"] == "nodes", reviewed=found.get("reviewed_controller", False))
     elif component == "longhorn":
         import homestead_lhv2_upgrade as V2
         mode = result["v2_mode"]
@@ -515,7 +612,10 @@ def _submit_upgrade(found, result):
     elif component in CHART_INDEX:
         # The chart's own version, its values kept: kube-vip's settings and
         # Multus's CNI paths stay as Homestead set them.
-        helm_upgrade({"namespace": HELM_NS, "name": CHARTS[component], "version": target})
+        cfg = {"namespace": HELM_NS, "name": CHARTS[component], "version": target}
+        if "reviewed_chart" in found:
+            cfg["reviewed_chart"] = found["reviewed_chart"]
+        helm_upgrade(cfg)
         app = app_version(component, target)
         detail = f"Upgrading {found['name']} to chart {target}{f' ({app})' if app else ''}"
     elif found["how"] == "manifests":
@@ -556,12 +656,12 @@ def _plans_ready():
         return False
 
 
-def _start_cluster(target, plans_ready):
+def _start_cluster(target, plans_ready, *, reviewed=False):
     if not plans_ready:
         _install_controller()
         return (f"Installing Rancher's system-upgrade-controller first. Then the servers move to {target} "
                 "one at a time, and the agents after them.")
-    _write_plans(target)
+    _write_plans(target, reviewed=reviewed)
     return f"The servers move to {target} one at a time, then the agents"
 
 
@@ -578,7 +678,7 @@ def _install_controller():
     manifests = "\n---\n".join(addons.fetch(f"{SUC}/download/{version}/{name}")[0]
                                for name in ("crd.yaml", "system-upgrade-controller.yaml"))
     body = {"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart",
-            "metadata": {"name": SUC_CHART, "namespace": HELM_NS},
+            "metadata": {"name": SUC_CHART, "namespace": HELM_NS, "labels": {NAMES.key("managed"): "true"}},
             "spec": {"chartContent": addons.chart_archive("system-upgrade-controller", version, manifests, ""),
                      "targetNamespace": HELM_NS}}
     ksend("POST", f"/apis/helm.cattle.io/v1/namespaces/{HELM_NS}/helmcharts", body)
@@ -600,15 +700,16 @@ def plan_bodies(distribution, target):
              "spec": spec} for name, spec in zip(PLAN_NAMES, (server, agent))]
 
 
-def _write_plans(target):
-    if not _helmchart(SUC_CHART):
+def _write_plans(target, *, reviewed=False):
+    controller = _helmchart(SUC_CHART)
+    if not controller or OPERATOR_MANIFESTS.external(controller) or (reviewed and _operator_chart_owner(controller)):
         raise ValueError("Homestead no longer manages system-upgrade-controller. No upgrade Plans were changed.")
     distribution = (platform(False) or {}).get("distribution", "")
     bodies = plan_bodies(distribution, target)
     current_plans = {body["metadata"]["name"]: _get(f"{PLANS}/{body['metadata']['name']}") for body in bodies}
     for name, current in current_plans.items():
         if current:
-            if ((current.get("metadata") or {}).get("labels") or {}).get("homestead.io/managed") != "true":
+            if ((current.get("metadata") or {}).get("labels") or {}).get("homestead.io/managed") != "true" or OPERATOR_MANIFESTS.external(current):
                 raise ValueError(f"upgrade Plan {name} exists but is not owned by Homestead")
     for body in bodies:
         current = current_plans[body["metadata"]["name"]]
@@ -1205,9 +1306,22 @@ def status(item):
                     return "failed", 5, "The system-upgrade-controller did not start. Its Helm job in kube-system says why."
                 return "running", 3, "Installing the system-upgrade-controller"
             try:
-                if _component("cluster")["next"] != target:
-                    raise ValueError("The available upgrade changed while the upgrade controller was starting. Review Updates again.")
-                _write_plans(target)
+                with VALIDATED.POLICY_LOCK:
+                    if ref.get("move_id"):
+                        import homestead_combination_move as MOVE
+                        approval, step, found, _ = _reviewed_move_step(ref["move_id"], child_id=item["id"])
+                        if found["id"] != "cluster" or step["to"] != target or approval["idx"] != ref.get("move_step"):
+                            raise ValueError("The delayed Kubernetes Plans differ from the approved move step.")
+                        MOVE.recheck_current(approval)
+                        with OPS.dispatch_guard():
+                            MOVE.authorized_step(ref["move_id"], pending_child_id=item["id"])
+                            _write_plans(target, reviewed=True)
+                    else:
+                        current = _component("cluster")
+                        if current["next"] != target:
+                            raise ValueError("The available upgrade changed while the upgrade controller was starting. Review Updates again.")
+                        _check_combination_review(current, ref.get("combination_review"))
+                        _write_plans(target)
             except ValueError as error:
                 return "failed", 5, str(error)
             ref["phase"] = "nodes"
@@ -1380,7 +1494,36 @@ def _upgrade_route(request):
             homestead_routes.forget("components", "helm", "platform")
 
 
-def _reserve_upgrade(result):
+def _path_route(request):
+    """Preview moves using the current cluster and the versions its update handlers support."""
+    import homestead_combination_paths as PATHS
+    if VALIDATED.settings()["platform"] != "validated":
+        raise ValueError("Select Validated only to find a move to a tested set.")
+    snapshot = report(live=True)
+    installation = snapshot["installed_combination"]
+    if not installation.get("spec"):
+        return {"status": "unavailable", "reason": installation.get("reason") or "Refresh the cluster versions first.",
+                "steps": [], "target_id": None}
+    versions = {}
+    for row in snapshot["components"]:
+        key = row.get("validation_part")
+        if key and row["how"] in PARTS.MANAGED:
+            versions[key] = releases(key)[0]
+    target = (request.query.get("target") or [None])[0]
+    document = VALIDATED.combination_catalog()
+    result = PATHS.plan(document, installation["spec"], versions, next_step, target_id=target)
+    result["destination"] = next((r for r in VALIDATED.COMBINATIONS.rows(document) if r["id"] == result["target_id"]), None)
+    if result["status"] in ("direct", "tested-steps") and result["steps"]:
+        step = result["steps"][0]
+        first = next((r for r in snapshot["components"] if r.get("validation_part") == step["part"]), {})
+        offer = first.get("tested_upgrade") or {}
+        if first.get("next") == step["to"] and offer.get("combination") == step["combination"]:
+            result["next_component"] = first["id"]
+            result["next_source_id"] = offer["source_id"]
+    return result
+
+
+def _reserve_upgrade(result, *, move_id=None, move_step=None):
     # Store the intent first. If a worker loses its reply, the resolver observes the existing job.
     return OPS.start(
         "platform-upgrade", f"Upgrade {result['name']} to {result['to']}",
@@ -1391,6 +1534,8 @@ def _reserve_upgrade(result):
          "to": result["to"], "started": time.time(),
          **({"how": result["how"]} if result.get("how") else {}),
          "phase": result.get("phase", ""),
+         **({"move_id": move_id, "move_step": move_step} if move_id else {}),
+         **({"combination_review": result["combination_review"]} if "combination_review" in result else {}),
          **({"held": result["held"]} if "held" in result else {}),
          **({"v2_mode": result["v2_mode"]} if result.get("v2_mode") else {})},
         "Starting the upgrade. Follow this job to see which version is running.", unless=("platform-upgrade",))
@@ -1412,13 +1557,26 @@ def _manage_operator_route(request):
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
     ("GET", "/api/cluster/components"): ("viewer", _report_route),
+    ("GET", "/api/cluster/components/path"): ("viewer", _path_route),
     ("POST", "/api/cluster/components/upgrade"): ("admin", _upgrade_route),
     ("POST", "/api/cluster/components/manage-operator"): ("admin", _manage_operator_route),
 }
 
 
+@functools.wraps(status)
+def _job_status(item):
+    # Acquire locks in the same order as a new dispatch. A worker may have
+    # observed the reserved job while its submitting request was still running.
+    with VALIDATED.POLICY_LOCK:
+        with OPS.dispatch_guard():
+            current = next((j for j in OPS.stored() if j["id"] == item["id"]), None)
+            if current != item or item.get("cancel_request"):
+                return item["status"], item["progress"], item["message"]
+        return status(item)
+
+
 def register(ops):
     """The job store's entry for a platform upgrade (#622)."""
     # Longhorn's version, which the V2 engine on Volumes names, as well (#978).
-    ops.RESOLVERS["platform-upgrade"] = homestead_routes.drops_when_ended(status, "helm", "lhv2")
+    ops.RESOLVERS["platform-upgrade"] = homestead_routes.drops_when_ended(_job_status, "helm", "lhv2")
     ops.CANCELLERS["platform-upgrade"] = (cancel_plan, cancel_run)

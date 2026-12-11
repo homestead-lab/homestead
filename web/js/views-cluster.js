@@ -402,7 +402,7 @@ window.reviewCombinationMove = async targetId => {
     const button = UI.button("Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested})`,
       {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested ? " disabled" : ""}`});
     modal("Review move to a tested set", UI.lead("Homestead will apply one update at a time. Apps can be briefly unavailable. It checks versions and cluster health before continuing.")
-      + `<ol>${steps}</ol>` + consent + '<p class="small">Validated only stays on for other updates. Follow this move in Jobs.</p><div id="comboMoveResult" role="status"></div>'
+      + `<ol>${steps}</ol>` + consent + '<p class="small">Validated only stays on for other updates. If the move stops, completed changes stay in place. Jobs shows which step needs attention.</p><div id="comboMoveResult" role="status"></div>'
       + UI.actions(UI.cancel("Close") + button), true);
   } catch (error) {
     if (loading && $("#comboMoveLoading") === loading) loading.textContent = error.message;

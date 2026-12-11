@@ -33,6 +33,13 @@ class MoveTests(Store):
                      "installed": v, "how": "helmchart", "next": ""} for part, v in self.live["parts"].items()]
             return {"distribution": "k3s", "installed_combination": {"spec": copy.deepcopy(self.live)}, "components": rows}
         self.enterContext(patch.object(COMPONENTS, "report", side_effect=report))
+        def network_chart(part):
+            index, name = COMPONENTS.CHART_INDEX[part]
+            return {"metadata": {"name": part, "namespace": "kube-system", "uid": part + "-uid", "generation": 1,
+                                 "labels": {"homestead.io/managed": "true"}},
+                    "spec": {"chart": name, "repo": index.removesuffix("/index.yaml"),
+                             "version": self.live["parts"][part], "targetNamespace": "kube-system"}}
+        self.enterContext(patch.object(COMPONENTS, "_helmchart", side_effect=network_chart))
         self.enterContext(patch.object(COMPONENTS, "releases", side_effect=lambda part: ([self.target["parts"][part]], "")))
         self.enterContext(patch.object(COMPONENTS, "helm_upgrade", side_effect=lambda obj: self.submitted.append(dict(obj))))
         self.enterContext(patch.object(COMPONENTS, "app_version", return_value=""))

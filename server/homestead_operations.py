@@ -1493,6 +1493,8 @@ def step_claims(item):
         return {("object", ns, name) for ns, name in _vm_targets(kind, ref)} or {("all",)}
     if kind == "weekly-trim":
         return {("object", "*")}
+    if kind in ("combination-move", "platform-upgrade"):
+        return {("cluster", "platform-updates")}
     return {("all",)}
 
 
@@ -1503,8 +1505,14 @@ def _cancel_left_behind(item):
             and not (item.get("cancel_record") or {}).get("parked"))
 
 
+def _outside_resolver(item):
+    # Platform resolution must take the update-policy lock before the journal
+    # lock. Keep its synchronous cancellation under the same per-job lock.
+    return item.get("kind") == "platform-upgrade" or item.get("kind") in OUTSIDE_LOCK
+
+
 def _steppable(item):
-    return _cancel_left_behind(item) or (item.get("kind") in OUTSIDE_LOCK and bool(item.get("cancel_request") or (
+    return _cancel_left_behind(item) or (_outside_resolver(item) and bool(item.get("cancel_request") or (
         item.get("status") not in TERMINAL and item.get("status") != CANCELLING)))
 
 
@@ -1531,7 +1539,7 @@ def list_operations(wait=True):
             item = pending[job_id]
             # A cancel run again claims only what its kind's steps do: it ran on a
             # request's thread, beside the other jobs, the first time.
-            claims = step_claims(item) if item.get("kind") in OUTSIDE_LOCK else set()
+            claims = step_claims(item) if _outside_resolver(item) else set()
             work = _resume_cancel if _cancel_left_behind(item) else _resolve_outside
             step = lambda job_id=job_id, work=work: work(job_id)
             started = STEPS.submit(job_id, claims, step, label=item.get("title") or item.get("kind"),
@@ -1551,7 +1559,7 @@ def list_operations(wait=True):
         items = _read()
         changed = False
         for item in items:
-            if item.get("kind") not in OUTSIDE_LOCK:
+            if not _outside_resolver(item):
                 changed = _refresh(item) or changed
         if changed:
             _write(items)

@@ -74,8 +74,9 @@ class AdmissionTests(Store):
                                node("one"), LH_VERSION_SETTING, helmchart("longhorn"))
         self.enterContext(mock.patch.object(VALIDATED, "settings", return_value={"platform":"validated", "host":"validated"}))
         self.source = entry(parts={"k3s":"v1.31.12+k3s1", "longhorn":"v1.8.1"})
+        self.source["kernel_package_version"] = "7.0.0-44.44"
         self.dest = entry(parts={**self.source["parts"], "longhorn":"v1.8.2"}, parents=[self.source])
-        self.review = {"source_id": self.source["id"], "target_id": self.dest["id"]}
+        self.review = {"source_id": VALIDATED.COMBINATIONS.observed_identity(self.source), "target_id": self.dest["id"]}
         self.answer = signed(newer(combinations=[self.source, self.dest]))
         VALIDATED.tick(now=T)
 
@@ -101,9 +102,21 @@ class AdmissionTests(Store):
         changed = {**self.source, "parts": {**self.source["parts"], "macvtap":"v0.13.2"}}
         with mock.patch.object(LIVE, "current", side_effect=[self.source, changed]):
             self.assertEqual("v1.8.2", self.row()["next"])
-            with self.assertRaisesRegex(ValueError, "No tested upgrade path"):
+            with self.assertRaisesRegex(ValueError, "No signed tested combination"):
                 COMPONENTS.upgrade("longhorn", "v1.8.2", {"accept_check":True,"platform":"custom"})
         self.assertEqual([], self.cluster.helm_calls)
+
+    def test_unlisted_source_can_move_to_a_signed_static_set_with_only_fresh_test_evidence(self):
+        target = dict(self.dest, upgrades_from=[])
+        target.pop("supersedes")
+        catalog = signed(newer(static_combinations=[target]))
+        with mock.patch.object(VALIDATED, "current", return_value=(catalog, "downloaded")), \
+                mock.patch.object(LIVE, "current", return_value=self.source):
+            proof = self.row()["tested_upgrade"]
+            self.assertEqual(target["install_run"], proof["install_run"])
+            self.assertNotIn("run", proof)
+            self.assertNotIn("upgrade_source", proof)
+            self.assertEqual("v1.8.2", COMPONENTS.upgrade("longhorn", "v1.8.2", self.review)["to"])
 
     def test_unsigned_profile_and_unread_live_state_hold_the_update(self):
         with mock.patch.object(VALIDATED, "verify", return_value=False):
@@ -113,6 +126,22 @@ class AdmissionTests(Store):
             with self.assertRaisesRegex(ValueError, "missing host kernel"):
                 COMPONENTS.upgrade("longhorn", "v1.8.2")
         self.assertEqual([], self.cluster.helm_calls)
+
+    def test_request_rechecks_observed_source_even_if_the_target_is_still_eligible(self):
+        changed = self.source | {"host": self.source["host"] | {"sysctls": self.source["host"]["sysctls"] | {"extra.setting": "1"}}}
+        with mock.patch.object(LIVE, "current", return_value=changed), self.assertRaisesRegex(ValueError, "differs from the review"):
+            COMPONENTS._upgrade_route(SimpleNamespace(body={"component": "longhorn", "to": "v1.8.2", **self.review}))
+        self.assertFalse(self.cluster.helm_calls)
+
+    def test_delayed_distribution_plans_recheck_the_binding_after_the_controller_is_ready(self):
+        pending = {"ref": {"component": "cluster", "phase": "controller", "to": "v1.32.2+k3s1", "combination_review": self.review}}
+        changed = {"next": "v1.32.2+k3s1", "tested_upgrade": {"source_id": "another-observed-stack", "combination": self.dest["id"]}}
+        with mock.patch.object(COMPONENTS, "_plans_ready", return_value=True), mock.patch.object(COMPONENTS, "_component", return_value=changed), \
+                mock.patch.object(COMPONENTS, "_write_plans") as write:
+            status, _, message = COMPONENTS.status(pending)
+        self.assertEqual("failed", status)
+        self.assertIn("differs from the review", message)
+        write.assert_not_called()
 
     def test_unwritable_operation_store_refuses_before_first_cluster_change(self):
         with mock.patch.object(LIVE, "current", return_value=self.source), mock.patch.object(
@@ -143,6 +172,24 @@ class AdmissionTests(Store):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_move_preview_only_offers_the_same_signed_step_as_the_upgrade_handler(self):
+        source = entry()
+        proposed = {**source, "id": "target"}
+        current = {"id": "cdi", "validation_part": "cdi", "how": "helmchart", "next": "v1.67.0",
+                   "tested_upgrade": {"source_id": "observed", "combination": "target"}}
+        route = {"status": "direct", "target_id": "target", "steps": [
+            {"part": "cdi", "to": "v1.67.0", "combination": "target"}]}
+        with mock.patch.object(VALIDATED, "settings", return_value={"platform": "validated"}), mock.patch.object(
+                COMPONENTS, "report", return_value={"installed_combination": {"spec": source}, "components": [current]}), mock.patch.object(
+                COMPONENTS, "releases", return_value=(["v1.67.0"], "")), mock.patch.object(
+                VALIDATED, "combination_catalog", return_value={"static_combinations": [proposed]}), mock.patch(
+                "homestead_combination_paths.plan", side_effect=lambda *a, **kw: dict(route)):
+            request = SimpleNamespace(query={"target": ["target"]})
+            preview = COMPONENTS._path_route(request)
+            self.assertEqual(("cdi", "observed"), (preview["next_component"], preview["next_source_id"]))
+            current["tested_upgrade"]["combination"] = "newer-target"
+            self.assertNotIn("next_component", COMPONENTS._path_route(request))
+
     def setUp(self):
         self.host = entry()["host"]
         self.nodes = [{"metadata":{"name":"n1"}, "status":{"conditions":[{"type":"Ready","status":"True"}],
