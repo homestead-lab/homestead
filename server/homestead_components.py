@@ -387,7 +387,7 @@ def report(force=False, *, live=False):
     mode = VALIDATED.settings()["platform"]
     combinations = VALIDATED.combination_catalog() if not live or mode != "custom" else {}
     spec, unavailable = None, ""
-    if combinations and combinations.get("combinations"):
+    if combinations and VALIDATED.COMBINATIONS.rows(combinations):
         try:
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
         except Exception as error:
@@ -410,7 +410,7 @@ def report(force=False, *, live=False):
                     row["steps_left"] = bool(target and row["newest"] and target != row["newest"])
                     if target and mode != "custom":
                         destination = VALIDATED.COMBINATIONS.transition(combinations, matching, key, target)
-                        sources = {r["id"] for r in combinations["combinations"] if r["parts"] == matching["parts"]}
+                        sources = {r["id"] for r in VALIDATED.COMBINATIONS.rows(combinations) if r["parts"] == matching["parts"]}
                         edge = next(e for e in destination["upgrades_from"] if e["id"] in sources)
                         row["tested_upgrade"] = {"combination": destination["id"], "run": edge["run"]}
                     if key in NOTES and (target or row["newest"]):
@@ -421,7 +421,7 @@ def report(force=False, *, live=False):
                                   and r["homestead"] == spec["homestead"]
                                   and r["host"]["kernel"] != spec["host"]["kernel"]
                                   and VALIDATED.COMBINATIONS.host_matches({**r["host"], "kernel": spec["host"]["kernel"]}, spec["host"])
-                                  for r in combinations.get("combinations", []))
+                                  for r in VALIDATED.COMBINATIONS.rows(combinations))
     no_match = (f"This platform combination has no signed test on kernel {spec['host']['kernel']}." if kernel_changed else
                 "No signed test matches this installed combination." if combinations else
                 "No signed combination has been published for this cluster.")

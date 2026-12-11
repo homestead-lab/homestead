@@ -801,3 +801,9 @@ service on the home network, **Allow a LAN address**.
 
 Browsers allow neither on a plain-HTTP address; see
 [Installing Homestead](Installing-Homestead#reaching-it-from-outside).
+
+### How a combination earns a recommendation
+
+The daily rehearsal chooses a published Homestead release, an Ubuntu kernel and exact versions of its managed components. It rotates between one-server k3s, three-server k3s with embedded etcd, and one-server RKE2. A new installation must run workloads and read back its original volumes after both an ordinary power cut and a power cut under disk pressure. On three-server k3s, all three servers must return with their original identities.
+
+For a single-component upgrade, Homestead also tests the move from the previously approved combination through its upgrade API. A maintainer reviews the evidence before a passing combination appears in the signed list. Existing recommendations stay available when a trial fails. Settings → Updates shows the latest completed rehearsal and links to its checks.

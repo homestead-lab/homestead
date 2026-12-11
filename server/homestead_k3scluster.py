@@ -76,7 +76,7 @@ def _installation(cfg, setup, kubevirt, count, version):
         if count > 1 and not version:
             raise ValueError("Enter the exact k3s version so every VM in this custom cluster joins on the same release.")
         return {"version_policy": mode, "k3s_version": version}
-    topology = "single-node" if count == 1 else "multi-node"
+    topology = COMBINATIONS.layout(count, int(cfg.get("servers") or 1))
     parts = {"k3s", "kube-vip", "multus"}
     if setup == "homestead":
         parts.add("longhorn")
@@ -84,7 +84,7 @@ def _installation(cfg, setup, kubevirt, count, version):
         parts.update(("kubevirt", "cdi", "macvtap"))
     document = VALIDATED.combination_catalog()
     default_image = not cfg.get("image_id") and (cfg.get("image_url") or UBUNTU) == UBUNTU
-    for row in reversed(document.get("combinations", [])):
+    for row in reversed(COMBINATIONS.rows(document)):
         host = row["host"]
         if set(row["parts"]) != parts or row["topology"] != topology or row["homestead"] != VERSION:
             continue
@@ -97,7 +97,7 @@ def _installation(cfg, setup, kubevirt, count, version):
         return {"version_policy": mode, "k3s_version": row["parts"]["k3s"], "combination": {
             "id": row["id"], "install_run": row["install_run"], "parts": row["parts"], "host": host,
             "topology": topology, "tested": row["tested"]}}
-    hosts = "one host" if count == 1 else "multiple hosts"
+    hosts = "one host" if count == 1 else f"{count} hosts with {int(cfg.get('servers') or 1)} control-plane servers"
     raise ValueError(f"No tested combination matches this setup. Homestead {VERSION} needs a signed test for "
                      f"these components on {hosts}. Choose another setup or select Custom versions.")
 

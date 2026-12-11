@@ -39,6 +39,7 @@ import re
 import time
 
 import homestead_fetch as FETCH
+import homestead_rehearsal_status as REHEARSAL_STATUS
 import homestead_shared as SHARED
 import homestead_validated_bundled as BUNDLED
 import homestead_combinations as COMBINATIONS
@@ -198,7 +199,7 @@ def tick(now=None):
 def combination_catalog():
     """Only a signed list can authorize a combined install or upgrade, including offline."""
     document, _ = current()
-    return document if document.get("combinations") and verify(document) else {}
+    return document if COMBINATIONS.rows(document) and verify(document) else {}
 
 
 def summary(now=None):
@@ -210,6 +211,7 @@ def summary(now=None):
     return {"generated": document["generated"], "source": source, "stale": age > STALE_DAYS * 86400,
             "age_days": int(age // 86400), "signed": bool(PUBLIC_KEY), "fetched": state.get("fetched"),
             "error": state.get("error", ""), "first_tier": BUNDLED.FIRST_TIER,
+            "rehearsal": REHEARSAL_STATUS.summary(_dir()),
             "platform_results": {label: (document.get(PARTS.section(part)) or {}).get(part, [])
                                  for part, label in PART_NAMES.items()}}
 

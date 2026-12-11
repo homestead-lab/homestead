@@ -45,8 +45,7 @@ class TestedCombinationTests(unittest.TestCase):
         self.source, self.target = self.pair["source"], self.pair["target"]
         self.document = promote({}, self.source)
 
-    def test_seed_is_explicit_and_storage_and_network_proof_required(self):
-        self.assertIsNone(ci.discover({}, fetch=Mock(side_effect=AssertionError)))
+    def test_initial_seed_requires_storage_and_network_proof(self):
         self.assertEqual([], self.document["combinations"][0]["upgrades_from"])
         self.assertNotIn("supersedes", self.document["combinations"][0])
         trial = ci.plan({}, self.source)
@@ -117,11 +116,71 @@ class TestedCombinationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.transition(self.target, self.source)
 
+    def test_empty_catalogue_discovers_every_supported_layout_and_falls_back_after_a_failed_latest(self):
+        env = [(self.source["homestead"], self.source["host"])]
+        versions = {p: [v] for p, v in self.source["parts"].items()}
+        versions["cdi"] = ["v1.67.0", "v1.66.1"]
+        versions["rke2"] = ["v1.37.3+rke2r1"]
+        with patch.object(ci, "environments", return_value=env), patch.object(
+                ci.candidates, "releases", side_effect=lambda p, *_: versions[p]):
+            trials = [ci.discover({}, day=d) for d in range(6)]
+            excluded = {"platform": {"cdi": [{"version": "v1.67.0", "status": "bad"}]}}
+            older = ci.discover(excluded, day=0, profile="k3s-ha3")
+        self.assertTrue(all(t["source"] is None for t in trials))
+        self.assertEqual({("k3s", ci.combinations.HA), ("k3s", "single-node"), ("rke2", "single-node")},
+                         {(next(iter(t["target"]["parts"].keys() & ci.parts.DISTRIBUTIONS.keys())), t["target"]["topology"]) for t in trials})
+        self.assertEqual({"v1.67.0", "v1.66.1"}, {t["target"]["parts"]["cdi"] for t in trials})
+        self.assertEqual("v1.66.1", older["target"]["parts"]["cdi"])
+
+    def test_official_release_and_kernel_feeds_rotate_multiple_versions_and_settings(self):
+        def published(tag, prerelease=False, draft=False):
+            return {"tag_name": tag, "published_at": "2026-12-01", "draft": draft, "prerelease": prerelease}
+        entries = [published("validated-versions"), published("v3.0.0", draft=True), published("v2.8.1", prerelease=True),
+                   published("v2.9.0-dev.2", True), published("v2.9.0-dev.10", True), published("v2.7.1")]
+        def github(url, _headers):
+            return json.dumps(published("v2.8.0") if url.endswith("/latest") else entries).encode()
+        kernels = {"linux-image-7.0.0-45-generic": "A", "linux-image-7.0.0-44-generic": "B", "apparmor": "1"}
+        with patch.object(ci.candidates, "host_packages", return_value=kernels):
+            envs = ci.environments(github, "")
+        self.assertEqual({"2.8.0", "2.7.1", "2.9.0-dev.10", "2.9.0-dev.2"}, {r for r, _ in envs})
+        self.assertEqual({"7.0.0-45-generic", "7.0.0-44-generic"}, {h["kernel"] for _, h in envs})
+        self.assertEqual({"0", "1"}, {h["sysctls"][ci.APPARMOR] for _, h in envs})
+
+    def test_ha_requires_three_independent_servers_after_both_restarts(self):
+        source = copy.deepcopy(self.source)
+        source["topology"] = ci.combinations.HA
+        trial = ci.plan({}, source)
+        passed = receipt(trial, "fresh")
+        for group, row in passed["guests"].items():
+            for stage in ("nodes_before", "nodes_after", "nodes_after_restart"):
+                row[stage] = [dict(name=f"node-{n}", role="server", ready=True, address=f"192.0.2.{n}",
+                                   uid=f"uid-{n}", machine_id=f"id-{n}", boot_id=f"{stage}-{n}", host=source["host"],
+                                   kubelet=source["parts"]["k3s"]) for n in (1, 2, 3)]
+            if group == "pressure":
+                row["pressure_nodes"] = ["node-1", "node-2", "node-3"]
+        published = ci.record(self.document, trial, [passed], RUN, REVISION)
+        self.assertEqual(self.document["combinations"], published["combinations"])
+        self.assertEqual(source, ci.spec(published["ha_combinations"][0]))
+        for mutate in [
+                lambda r: r["nodes_before"].pop(),
+                lambda r: r["nodes_after"][1].update(machine_id="id-1"),
+                lambda r: r["nodes_after_restart"][2].update(uid="replacement"),
+                lambda r: r["nodes_after_restart"][0].update(boot_id="nodes_after-1"),
+                lambda r: r["nodes_before"][0].update(role="agent"),
+                lambda r: r["nodes_after"][0].update(host={}),
+                lambda r: r["nodes_after_restart"][1].update(kubelet="older"),
+                lambda r: r["pressure_nodes"].pop()]:
+            invalid = copy.deepcopy(passed)
+            mutate(invalid["guests"]["pressure"])
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                ci.record(self.document, trial, [invalid], RUN, REVISION)
+
     def test_daily_rotates_one_real_candidate_per_baseline_without_mixing_parts(self):
         versions = {"kube-vip": ["0.11.2"], "cdi": ["v1.67.0"], "macvtap": ["v0.14.0"]}
         self.document["platform_addons"] = {"macvtap": [{"version": "v0.14.0", "status": "bad"}]}
-        with patch.object(ci.candidates, "releases", side_effect=lambda key, *_: versions.get(key, [])):
-            trials = [ci.discover(self.document, day=d) for d in range(2)]
+        with patch.object(ci, "environments", return_value=[(self.source["homestead"], self.source["host"])]), patch.object(
+                ci.candidates, "releases", side_effect=lambda key, *_: versions.get(key, []) + [self.source["parts"][key]]):
+            trials = [ci.discover(self.document, day=d, profile="k3s-single") for d in range(2)]
         self.assertEqual({"kube-vip", "cdi"}, {ci.transition(t["source"], t["target"]) for t in trials})
         self.assertTrue(all(t["source"] == self.source for t in trials))
 

@@ -121,10 +121,13 @@ def check_publication(old, new, *, key=None, rehearsals=None):
         raise ValueError("Publishing would replace the signed catalogue with an older or conflicting revision.")
     if version_identities(old) - version_identities(new):
         raise ValueError("Publishing would drop signed per-version results. Reconcile this branch with the published list.")
-    before, after = old.get("combinations", []), new.get("combinations", [])
+    for section in trials.combinations.SECTIONS:
+        check_history(old, old.get(section, []), new.get(section, []), rehearsals or Rehearsals())
+
+
+def check_history(old, before, after, rehearsals):
     if [r["id"] for r in after[:len(before)]] != [r["id"] for r in before]:
         raise ValueError("Publishing must retain the signed promotion history in order; withdraw an entry in place.")
-    rehearsals = rehearsals or Rehearsals()
     for index, row in enumerate(after):
         prev = before[index] if index < len(before) else {}
         restored = prev.get("withdrawn") and not row.get("withdrawn")

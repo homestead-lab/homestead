@@ -21,7 +21,7 @@ def observed_host(document):
             "arch": {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine),
             "kernel": platform.release(), "sysctls": {}}
     keys = {APPARMOR} if host["os"] == "ubuntu" else set()
-    for row in document.get("combinations", []):
+    for row in COMBINATIONS.rows(document):
         if set(row["parts"]) <= PARTS.REGISTRY.keys():
             keys.update(row["host"]["sysctls"])
     for key in keys:

@@ -165,9 +165,12 @@ class CombinationProvenanceTests(unittest.TestCase):
         from validation_platform import MACVTAP, observed
         svc = Mock()
         for image, expected in (("v0.13.2", ""), ("other.repo/controller:v0.13.2", ""), (MACVTAP.IMAGE + ":v0.13.2", "v0.13.2")):
-            ds = {"status": {"numberReady": 1}, "spec": {"template": {"spec": {"containers": [{"name": "macvtap-cni", "image": image}]}}}}
+            ds = {"status": {"numberReady": 3, "desiredNumberScheduled": 3}, "spec": {"template": {"spec": {"containers": [{"name": "macvtap-cni", "image": image}]}}}}
             svc.kubectl.return_value = json.dumps(ds)
             self.assertEqual(expected, observed(svc, "macvtap"))
+            ds["status"]["numberReady"] = 2
+            svc.kubectl.return_value = json.dumps(ds)
+            self.assertEqual("", observed(svc, "macvtap"))
 
 
 if __name__ == "__main__":
