@@ -218,8 +218,11 @@ function componentReason(c) {
   if (c.steps_left && c.next && !held.some(h => h.version === c.newest)) parts.push(`then on to ${esc(c.newest)}, one minor version at a time`);
   if (bad) parts.push(`<span title="${esc(bad.reason || "")}">${esc(bad.version)} held back: ${esc(bad.reason && bad.reason.length <= 60 ? bad.reason : "known to break something")}</span>`);
   if (c.versions_note) parts.push(esc(c.versions_note));
-  else if (untested.length) parts.push(`${esc(untested[0].version)}${untested.length > 1 ? ` and ${untested.length - 1} more` : ""} held until this upgrade path passes`);
-  if (c.tested_upgrade?.run) parts.push(platformRunLink(c.tested_upgrade.run, "Passed upgrade test"));
+  else if (untested.length) parts.push(`${esc(untested[0].version)}${untested.length > 1 ? ` and ${untested.length - 1} more` : ""} held until the resulting combination passes testing`);
+  if (c.tested_upgrade?.install_run) {
+    parts.push(platformRunLink(c.tested_upgrade.install_run, "Tested together"));
+    parts.push(c.tested_upgrade.run ? platformRunLink(c.tested_upgrade.run, "Upgrade tested") : "No passing upgrade test published");
+  }
   if (!parts.length && c.behind && !c.next) {
     const how = c.note || COMPONENT_HOW[c.how] || "upgraded elsewhere";
     parts.push(`${esc(c.newest)} is out, ${esc(how.charAt(0).toLowerCase() + how.slice(1))}`);
@@ -333,9 +336,9 @@ function combinationVersions(spec, after, observed = false) {
   const pairs = Object.entries(versions);
   const pins = after ? UI.table(["Component", "Installed", "After update"].map(label => ({label})),
     pairs.map(([part, version]) => [esc(combinationLabel(part)), esc(version),
-      next[part] === version ? esc(version) : `<strong class="combination-change">${esc(next[part])}</strong>`]))
+      !next[part] ? "Not recorded" : next[part] === version ? esc(version) : `<strong class="combination-change">${esc(next[part])}</strong>`]))
     : UI.facts(pairs.map(([part, version]) => [combinationLabel(part), `<span class="mono">${esc(version)}</span>`]), {icons:false});
-  const settings = Object.entries(spec.host.sysctls || {}).map(([key, value]) => `<code>${esc(key)} = ${esc(value)}</code>`).join(" · ");
+  const settings = Object.entries((after || spec).host.sysctls || {}).map(([key, value]) => `<code>${esc(key)} = ${esc(value)}</code>`).join(" · ");
   return `<p class="small dim">${combinationDescription(after || spec)}</p>${pins}${settings ? `<p class="small combination-settings">${observed ? "Observed" : "Required"} host settings · ${settings}</p>` : ""}`;
 }
 
@@ -349,17 +352,103 @@ function combinationCatalogue(rows, sourceId, all = false) {
     .filter(e => e.id === selected.id).map(e => {
       const changed = row.host.kernel !== selected.host.kernel ? "kernel" : Object.keys(row.parts).find(k => row.parts[k] !== selected.parts[k]);
       return [esc(combinationLabel(changed)), esc(changed === "kernel" ? selected.host.kernel : selected.parts[changed]),
-        esc(changed === "kernel" ? row.host.kernel : row.parts[changed]), platformRunLink(e.run, "Passed upgrade test")];
+        esc(changed === "kernel" ? row.host.kernel : row.parts[changed]), platformRunLink(e.run, changed === "kernel" ? "Rolling upgrade tested" : "Upgrade tested")];
     }));
   const select = relevant.length > 1 ? `<label class="f">Tested combination<select onchange="browseTestedCombinations(this.value, ${all})">${[...relevant].reverse().map(r =>
     `<option value="${esc(r.id)}" ${r.id === selected.id ? "selected" : ""}>${combinationDescription(r)} · ${esc(r.host.kernel)} · ${esc(r.tested)} · ${esc(r.id.slice(0,8))}</option>`).join("")}</select></label>` : "";
-  return select + UI.section("Approved for installation", combinationVersions(selected)
-      + `<p class="small">Passed ${esc(selected.tested)} · ${platformRunLink(selected.install_run, "View install and restart test")}</p>`,
-    UI.chip("Signed combination", "ok")) + UI.section("Upgrades from this combination", links.length
+  return select + UI.section("Installation and app tests", combinationVersions(selected)
+      + `<p class="small">Passed ${esc(selected.tested)} · ${platformRunLink(selected.install_run, "View install and app tests")}</p>`,
+    UI.chip("Tested together", "ok")) + UI.section("Tested upgrades from this combination", links.length
     ? UI.table(["Component", "Installed", "After update", "Evidence"].map(label => ({label})), links)
-    : UI.lead("No signed upgrade results are available for this starting combination."))
+    : UI.lead("No passing upgrade test has been published from this combination."))
+    + (STATE.data.validated?.settings?.platform === "validated" ? UI.button("Plan a move to this set", `showCombinationPath(${jsArg(selected.id)})`) : "")
     + (relevant.length < rows.length ? UI.button("Show all tested combinations", `browseTestedCombinations(${jsArg(selected.id)}, true)`) : "");
 }
+
+window.showCombinationPath = async (target = "") => {
+  modal("Move to a tested set", '<p id="comboPathLoading">Reading installed versions…</p>');
+  const loading = $("#comboPathLoading");
+  try {
+    const path = await api("/api/cluster/components/path" + (target ? "?target=" + encodeURIComponent(target) : ""));
+    if (!loading || $("#comboPathLoading") !== loading || !modalIsOpen()) return;
+    const steps = (path.steps || []).map(s => `<li><strong>${esc(combinationLabel(s.part))}</strong> ${esc(s.from)} → ${esc(s.to)} · ${s.combination ? "Tested together" : "Untested combination"}
+      ${s.combination ? "" : `<details><summary>Versions CI would need to test</summary>${combinationVersions(s.spec)}</details>`}</li>`);
+    const first = path.steps?.[0];
+    const review = path.steps?.length > 1 && path.target_id
+      ? UI.button("Review this plan", `reviewCombinationMove(${jsArg(path.target_id)})`, {kind:"pri", attrs:'data-need="admin"'})
+      : path.next_component && first ? UI.button("Review update", `reviewCombinationStep(${jsArg(path.next_component)},${jsArg(path.next_source_id)},${jsArg(first.combination)})`, {kind:"pri", attrs:'data-need="admin"'}) : "";
+    const destination = path.destination ? UI.section("Destination", combinationVersions(path.destination)
+      + platformRunLink(path.destination.install_run, "View install and app tests"), UI.chip("Tested together", "ok")) : "";
+    modal("Move to a tested set", UI.lead(esc(path.reason)) + (steps.length ? `<ol>${steps.join("")}</ol>` : "") + destination + UI.actions(UI.cancel("Close") + review));
+  } catch (error) {
+    if (loading && $("#comboPathLoading") === loading) loading.textContent = error.message;
+  }
+};
+
+function combinationMoveRequest(action, body) {
+  return api("/api/cluster/components/move/" + action, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+}
+
+window.reviewCombinationMove = async targetId => {
+  modal("Review move to a tested set", '<p id="comboMoveLoading">Checking the plan and cluster health…</p>');
+  const loading = $("#comboMoveLoading");
+  try {
+    const plan = await combinationMoveRequest("preview", {target_id:targetId});
+    if (!loading || $("#comboMoveLoading") !== loading || !modalIsOpen()) return;
+    const steps = plan.steps.map(step => `<li><strong>${esc(combinationLabel(step.part))}</strong> ${esc(step.from)} → ${esc(step.to)}
+      · ${step.combination ? "Tested together" : "Untested combination"}${step.spec ? `<details><summary>Versions after this step</summary>${combinationVersions(step.spec)}</details>` : ""}</li>`).join("");
+    const hasUntested = plan.steps.some(step => !step.combination);
+    const consent = hasUntested ? '<label class="check"><input type="checkbox" id="comboMoveConsent" onchange="document.getElementById(\'comboMoveStart\').disabled = !this.checked"> Allow the untested intermediate combinations listed above for this move only</label>' : "";
+    const button = UI.button("Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested})`,
+      {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested ? " disabled" : ""}`});
+    modal("Review move to a tested set", UI.lead("Homestead will apply one update at a time. Apps can be briefly unavailable. It checks versions and cluster health before continuing.")
+      + `<ol>${steps}</ol>` + consent + '<p class="small">Validated only stays on for other updates. Follow this move in Jobs.</p><div id="comboMoveResult" role="status"></div>'
+      + UI.actions(UI.cancel("Close") + button), true);
+  } catch (error) {
+    if (loading && $("#comboMoveLoading") === loading) loading.textContent = error.message;
+  }
+};
+
+window.startCombinationMove = async (button, id, checksum, hasUntested) => {
+  const result = $("#comboMoveResult");
+  const consent = hasUntested && $("#comboMoveConsent");
+  if (hasUntested && !consent?.checked) {
+    if (result) result.textContent = "Confirm the untested steps before starting.";
+    return;
+  }
+  if (button.disabled) return;
+  button.disabled = true;
+  if (consent) consent.disabled = true;
+  try {
+    const started = await combinationMoveRequest("start", {id,checksum,confirm:true,accept_untested:hasUntested});
+    if (result && $("#comboMoveResult") === result) {
+      closeModal();
+      if (started.operation && window.openJob) openJob(started.operation);
+    }
+    toast("Move started. Follow each step in Jobs.", "ok");
+    clusterComponentsPaint();
+  } catch (error) {
+    if (result) result.textContent = error.message;
+    if (consent) consent.disabled = false;
+    button.disabled = false;
+  }
+};
+
+window.reviewCombinationStep = async (id, sourceId, targetId) => {
+  modal("Review first update", '<p id="comboStepLoading">Checking the cluster…</p>');
+  const loading = $("#comboStepLoading");
+  try {
+    const latest = await api("/api/cluster/components?force=1");
+    if (!loading || $("#comboStepLoading") !== loading || !modalIsOpen()) return;
+    const offer = latest.components?.find(c => c.id === id)?.tested_upgrade;
+    if (!offer || offer.source_id !== sourceId || offer.combination !== targetId)
+      throw Error("The cluster or its test results changed. Review the move again.");
+    STATE.data.components = latest;
+    return componentUpgrade(id);
+  } catch (error) {
+    if (loading && $("#comboStepLoading") === loading) loading.textContent = error.message;
+  }
+};
 
 window.browseTestedCombinations = (id, all = false) => {
   const validated = STATE.data.validated;
@@ -367,16 +456,27 @@ window.browseTestedCombinations = (id, all = false) => {
     + rehearsalStatus(validated?.rehearsal) + platformTestResults(validated?.platform_results) + UI.actions(UI.cancel("Close")), true);
 };
 
-function combinationReview(sourceId, targetId, run) {
+function rollingKernelReview(sourceId, targetId, run) {
   const catalogue = STATE.data.validated?.combinations || [];
   const from = catalogue.find(r => r.id === sourceId), to = catalogue.find(r => r.id === targetId);
-  const edge = to && [...to.upgrades_from, ...(to.kernel_upgrades_from || [])].find(e => e.id === sourceId && e.run === run);
+  const edge = to?.kernel_upgrades_from?.find(e => e.id === sourceId && e.run && e.run === run);
   if (!from || !edge) return "";
   const baseline = edge.from_version ? {...from, kernel_package_version:edge.from_version} : from;
-  return UI.section("Resulting combination", combinationVersions(baseline, to), UI.chip("Tested upgrade", "ok"))
-    + UI.section("What CI verified", `<p class="small">CI installed this combination and tested the upgrade from the versions shown. It checked VM startup, networking and reads from the original volumes after restart.</p>
-      <p class="small">${platformRunLink(run, "View upgrade test")} · ${platformRunLink(to.install_run, "View install and restart test")}</p>`)
+  return UI.section("Resulting combination", combinationVersions(baseline, to), UI.chip("Rolling upgrade tested", "ok"))
+    + UI.section("What was tested", `<p class="small">The rehearsal upgraded one host at a time between these exact kernel packages.</p>
+      <p class="small">${platformRunLink(run, "View rolling kernel upgrade test")} · ${platformRunLink(to.install_run, "View install and app tests")}</p>`)
     + UI.callout("info", "", "Homestead checks the cluster again before starting. If its versions or required settings have changed, review the new combination.");
+}
+
+function platformCombinationReview(offer, installed) {
+  const target = STATE.data.validated?.combinations?.find(row => row.id === offer.combination);
+  if (!installed || !target || !offer.install_run || target.install_run !== offer.install_run) return "";
+  if (offer.run && !target.upgrades_from.some(e => e.id === offer.upgrade_source && e.run === offer.run)) return "";
+  const route = offer.run ? platformRunLink(offer.run, "Upgrade tested")
+    : "No passing upgrade test has been published from your installed versions to this combination.";
+  return UI.section("Resulting combination", combinationVersions(installed, target), UI.chip("Tested together", "ok"))
+    + UI.section("What was tested", `<p class="small">This exact combination passed a fresh install and tests of VMs, networking and storage. ${platformRunLink(target.install_run, "View install and app tests")}</p>
+      <p class="small">${route}</p>`);
 }
 
 async function validatedVersionsPaint() {
@@ -394,7 +494,7 @@ async function validatedVersionsPaint() {
   host.innerHTML = `${UI.moduleHeader("Kernel &amp; platform updates",
       "Choose which versions Homestead can install together.",
       r.stale ? UI.chip("list out of date", "warn") : "")}
-    ${UI.section("Update policy", `<p class="small">${custom ? "Custom versions can be installed without a matching test." : "Validated only requires a passing upgrade test for the installed kernel and managed components."}</p>
+    ${UI.section("Update policy", `<p class="small">${custom ? "Custom versions can be installed without a matching test." : "Platform updates must leave you on a combination tested together. Kernel updates also require a tested rolling upgrade."}</p>
       <div class="row" role="group" aria-label="Update policy">${choose("validated", !custom, "Validated only")}${choose("custom", custom, "Custom")}</div>`)}
     ${UI.button("Browse tested combinations", "browseTestedCombinations()")}
     ${rehearsalStatus(r.rehearsal)}
@@ -438,6 +538,8 @@ function componentsCard(r, settings = false) {
     : elsewhere.length ? clusterPill("unknown", `${elsewhere.length} newer, ${by}`) : clusterPill("healthy", "up to date");
   if (settings && !r.harvester) {
     const installed = r.installed_combination || {};
+    const move = (STATE.data.operations || []).find(op => op.kind === "combination-move" && op.ref?.stage !== "review"
+      && !["succeeded","cancelled","failed"].includes(op.status));
     const spec = installed.spec || STATE.data.validated?.combinations?.find(entry => entry.id === installed.id);
     const updates = rows.filter(c => c.next || c.behind);
     const hostUpdates = STATE.data.kernelUpdates;
@@ -457,7 +559,9 @@ function componentsCard(r, settings = false) {
     const details = rows.filter(c => !updates.includes(c));
     return UI.settingsCard(UI.moduleHeader("Installed combination", "", installed.run ? UI.chip("Tested together", "ok") : UI.chip("No matching test", "neutral"))
       + combinationVersions(spec, null, true)
-      + (installed.run ? platformRunLink(installed.run, "View passing install and restart test") : UI.lead(esc(installed.reason || "Installed combination evidence is unavailable.")))
+      + (installed.run ? platformRunLink(installed.run, "View install and app tests") : UI.lead(esc(installed.reason || "Installed combination evidence is unavailable.")))
+      + (move ? UI.button("View move in Jobs", `openJob(${jsArg(move.id)})`) : !installed.run && spec && STATE.data.validated?.settings?.platform === "validated"
+        ? UI.button("Move to a tested set", "showCombinationPath()") : "")
       + UI.section("Available updates", (updates.length || kernels ? `<div class="release-list">${updates.map(componentRow).join("")}${kernels}</div>`
         : UI.lead(hostUpdates ? "No kernel or platform updates reported." : "No platform updates reported."))
         + (STATE.data.kernelUpdateError ? UI.lead("Host update status could not be read.") : ""),
@@ -471,7 +575,7 @@ function componentsCard(r, settings = false) {
         : "Upgrades go one minor version at a time, as each project supports."}`, `${pill}
         <button class="btn sm" onclick="clusterComponentsPaint(true)">${icon("refresh")}Check now</button>`)}
     ${!r.harvester && r.installed_combination ? `<p class="small">${r.installed_combination.run
-      ? `This cluster matches the combination that passed on ${esc(r.installed_combination.tested)}. ${platformRunLink(r.installed_combination.run, "View install test")}`
+      ? `Tested together on ${esc(r.installed_combination.tested)}. ${platformRunLink(r.installed_combination.run, "View install and app tests")}`
       : esc(r.installed_combination.reason)}</p>` : ""}
     <div class="release-list">${rows.map(componentRow).join("") || '<div class="dim small">Nothing to report.</div>'}</div>
     ${componentPairsLine(r.pairs)}
@@ -493,17 +597,17 @@ const COMPONENT_EFFECT = {
 window.componentUpgrade = async id => {
   const c = (STATE.data.components?.components || []).find(row => row.id === id);
   if (!c?.next) return;
-  const edge = c.tested_upgrade;
-  const reviewed = edge ? {source_id:edge.source_id, target_id:edge.combination} : {};
-  let details = edge ? combinationReview(edge.source_id, edge.combination, edge.run) : "";
-  if (edge && !details) {
-    modal(`Review ${c.name} update`, '<p id="combinationReviewLoading">Reading the signed upgrade test…</p>');
+  const offer = c.tested_upgrade, installed = STATE.data.components.installed_combination?.spec;
+  const reviewed = offer ? {source_id:offer.source_id, target_id:offer.combination} : {};
+  let details = offer ? platformCombinationReview(offer, installed) : "";
+  if (offer && !details) {
+    modal(`Review ${c.name} update`, '<p id="combinationReviewLoading">Reading test results for this combination…</p>');
     const loading = $("#combinationReviewLoading");
     try {
       const report = await api("/api/updates/validated");
       if (!loading || $("#combinationReviewLoading") !== loading || !modalIsOpen()) return;
       STATE.data.validated = report;
-      details = combinationReview(edge.source_id, edge.combination, edge.run);
+      details = platformCombinationReview(offer, installed);
       if (!details) throw Error("This upgrade has changed. Check for updates again.");
     } catch (error) {
       if (loading && $("#combinationReviewLoading") === loading && modalIsOpen()) loading.textContent = error.message;

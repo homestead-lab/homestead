@@ -454,6 +454,7 @@ import homestead_platform as PLATFORM
 import homestead_addons as ADDONS
 import homestead_baseline as BASELINE
 import homestead_components as COMPONENTS
+import homestead_combination_move as COMBINATION_MOVE
 import homestead_macvtap as MACVTAP
 import homestead_resources as RESOURCES
 import homestead_vms as VMS, homestead_vm_list as VM_LIST
@@ -655,8 +656,7 @@ HOST_CONSOLE.bind(kget, HOSTRUN, OPS, HOMESTEAD_VERSION, DATA_DIR)
 HOST_CONSOLE.platform = lambda: PLATFORM.detect()
 import homestead_unraid_vms as UNRAID_VMS
 UNRAID_VMS.bind(IMP, kget, ksend, OPS, lambda: PLATFORM.detect(), (storage_classes, LHCAP.capacity, vm_default_class))
-# Each module registers its own kinds of job (#622).
-for _module in (REBALANCE, COPY_MOVE, HOST_MOVE, CREBALANCE, VM_MUTATION_JOB, COMPONENTS, LH, MOVE_ENGINE, LHV2_SETUP, SHARES, UNRAID_VMS):
+for _module in (REBALANCE, COPY_MOVE, HOST_MOVE, CREBALANCE, VM_MUTATION_JOB, COMPONENTS, COMBINATION_MOVE, LH, MOVE_ENGINE, LHV2_SETUP, SHARES, UNRAID_VMS):
     _module.register(OPS)
 MANIFESTS.bind(kget, HOSTRUN, PLATFORM.detect, DATA_DIR)
 HOST_LIMITS.bind(kget, HOSTRUN, PLATFORM.detect, DATA_DIR)

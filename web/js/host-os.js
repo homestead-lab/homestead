@@ -530,9 +530,7 @@ function osUpdatesReviewHost(h, several, plain) {
     ${h.unclean_restart ? `<p class="small dim">${esc(h.unclean_restart)}</p>` : ""}`;
 }
 function kernelUpdateReview(update) {
-  const proof = typeof combinationReview === "function" ? combinationReview(update.source_id, update.target_id, update.run) : "";
-  return proof || UI.section("Host kernel", UI.facts([["Installed", esc(update.from)], ["After update", esc(update.kernel)],
-    ["Package version", esc(update.version)]]) + (typeof platformRunLink === "function" ? platformRunLink(update.run, "View rolling kernel upgrade test") : ""));
+  return rollingKernelReview(update.source_id, update.target_id, update.run);
 }
 function osUpdatesReviewHtml(review, restart) {
   const names = review.hosts.map(h => h.node), several = names.length > 1;
@@ -572,10 +570,9 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
     if (requested === null && (review.hosts.length !== nodes.length || !nodes.every(n => review.hosts.some(h => h.node === n && h.at)))) {
       throw Error("Package information is missing for one or more hosts. Use Check now under Host updates, then review every host again.");
     }
-    if (review.hosts.some(h => h.kernel_update?.kernel && typeof combinationReview === "function"
-      && !combinationReview(h.kernel_update.source_id, h.kernel_update.target_id, h.kernel_update.run))) {
+    if (review.hosts.some(h => h.kernel_update?.kernel && !kernelUpdateReview(h.kernel_update))) {
       STATE.data.validated = await api("/api/updates/validated");
-      if (review.hosts.some(h => h.kernel_update?.kernel && !combinationReview(h.kernel_update.source_id, h.kernel_update.target_id, h.kernel_update.run))) {
+      if (review.hosts.some(h => h.kernel_update?.kernel && !kernelUpdateReview(h.kernel_update))) {
         throw Error("The signed kernel upgrade has changed. Check host updates again.");
       }
     }

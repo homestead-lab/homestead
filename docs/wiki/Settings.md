@@ -158,10 +158,27 @@ settings, Homestead release and cluster layout. **Browse tested combinations**
 shows the signed results and links to the passing CI runs.
 
 The installer selects a passing combination for the chosen components and host.
-On an existing cluster, Homestead offers a platform update when CI has rehearsed
-that change from the installed combination. At **Apply**, it reads the cluster
-again. A changed version or withdrawn result sends the administrator back to
-review. Missing evidence holds that update. Other eligible OS fixes can proceed.
+**Tested together** means CI installed that exact set and exercised it. For
+example, when you select a CDI update, Homestead substitutes the proposed CDI
+version and keeps your installed k3s, KubeVirt, Multus, storage, other networking
+components and kernel in the comparison. **Validated only** allows that
+platform update when the resulting set matches an eligible signed entry.
+**Upgrade tested** links to an additional run that completed the move from your
+starting set. At **Apply**, Homestead reads the cluster again. A changed version
+or withdrawn result sends you back to review. Missing evidence for the resulting
+set holds the update. Other eligible OS fixes can proceed.
+
+An untested starting set can move directly to a tested one. Choose **Move to a
+tested set** to compare the available steps, or select a destination in **Browse
+tested combinations**. Homestead checks the effect of changing one component at
+a time and prefers a route through tested sets. When such a route is unavailable,
+the review shows each untested intermediate set. You can explicitly approve those
+steps for this move. **Validated only** stays on for other updates.
+
+Follow the move in **Jobs**. Before continuing, Homestead checks that the
+previous step reached the reviewed versions and that the cluster is healthy.
+Cancel stops any remaining steps. An update already underway can finish. If
+cluster health or versions differ from the review, the move stops for attention.
 
 For a three-server kernel upgrade, CI changes one server at a time. It verifies
 that the two surviving servers can commit and read a Kubernetes object, checks
@@ -787,7 +804,9 @@ Browsers allow neither on a plain-HTTP address; see
 
 The daily rehearsal chooses a published Homestead release, an Ubuntu kernel and exact versions of its managed components. It rotates between one-server k3s, three-server k3s with embedded etcd, and one-server RKE2. A new installation must run workloads and read back its original volumes after both an ordinary power cut and a power cut under disk pressure. On three-server k3s, all three servers must return with their original identities.
 
-For a single-component upgrade, Homestead also tests the move from the previously approved combination through its upgrade API. A maintainer reviews the evidence before a passing combination appears in the signed list. Existing recommendations stay available when a trial fails. Settings → Updates shows the latest completed rehearsal and links to its checks. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
+CI can publish a passing fresh installation independently of the paths that reach it. It samples current releases and sets that differ by one component, and maintainers can request an exact set. Separate upgrade rehearsals can add evidence for a particular move. A maintainer reviews the evidence before a passing combination appears in the signed list.
+
+Settings → Updates shows the latest completed rehearsal and links to its checks. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
 
 Changes to the validator have their own release checks. CI installs the stack, upgrades it, and reboots three servers one at a time. During each reboot the other two must agree on a new write. Before the next reboot, both test volumes must have their original contents and all their copies.
 

@@ -17,6 +17,34 @@ function page() {
   return name => vm.runInContext(name, ctx);
 }
 const finding = (level, title) => ({ level, title, detail: `${title}, in detail`, source: "https://example.com/source" });
+
+test("a move through a missing test shows the CI versions and offers no apply action", async () => {
+  const run = page();
+  const spec = {homestead:"2.9.1", topology:"single-node", parts:{cdi:"v1.67.0"}, host:{kernel:"7.0.0-44-generic",sysctls:{}}};
+  run("globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true; modal = (_, html) => { globalThis.rendered = html }");
+  const plan = {status:"needs-tests", reason:"An intermediate combination needs a test.",
+    steps:[{part:"cdi",from:"v1.66.1",to:"v1.67.0",combination:null,spec}]};
+  run(`api = async () => (${JSON.stringify(plan)})`);
+  await run("showCombinationPath()");
+  assert.match(run("rendered"), /Versions CI would need to test/);
+  assert.match(run("rendered"), /v1\.67\.0/);
+  assert.doesNotMatch(run("rendered"), /Review first update|Apply update/);
+});
+
+test("starting a move with an untested step requires consent tied to the reviewed plan", async () => {
+  const run = page();
+  run(`globalThis.result = {}; globalThis.consent = {checked:false}; globalThis.button = {};
+    globalThis.sent = []; $ = id => id === "#comboMoveResult" ? result : consent;
+    api = async (path, options) => { sent.push([path,JSON.parse(options.body)]); return {operation:"move-1"} };
+    toast = () => {}; closeModal = () => {}; clusterComponentsPaint = () => {};`);
+  await run('startCombinationMove(button,"move-1","proof",true)');
+  assert.equal(run("sent.length"), 0);
+  assert.match(run("result.textContent"), /Confirm the untested steps/);
+  run("consent.checked = true");
+  await run('startCombinationMove(button,"move-1","proof",true)');
+  assert.deepEqual(JSON.parse(run("JSON.stringify(sent)")), [["/api/cluster/components/move/start",
+    {id:"move-1",checksum:"proof",confirm:true,accept_untested:true}]]);
+});
 const check = (verdict, findings) => ({ to: "v1.37.1+k3s1", verdict, findings, checked: "2026-10-23" });
 const row = c => ({ id: "cluster", name: "k3s", installed: "v1.36.4+k3s1", newest: "v1.37.1+k3s1", next: "v1.37.1+k3s1",
   behind: true, how: "suc", ...c });
@@ -29,6 +57,8 @@ test("the Updates settings use one policy and confirm custom before enabling it"
   assert.match(html, /aria-pressed="true"[^>]*>Validated only/);
   assert.match(html, /aria-pressed="false"[^>]*>Custom/);
   assert.doesNotMatch(html, /name="vv_host"|Newest kernels/);
+  assert.match(html, /Platform updates must leave you on a combination tested together/);
+  assert.match(html, /Kernel updates also require a tested rolling upgrade/);
   run('globalThis.modal = (_, html) => card.innerHTML = html; api = () => { throw Error("Custom saved before confirmation") }; chooseVersionPolicy("custom")');
   assert.match(run("card.innerHTML"), /Keep validated only/);
   assert.match(run("card.innerHTML"), /Allow custom versions/);
@@ -43,21 +73,37 @@ test("catalogue distinguishes identical component versions on different kernels 
   const next = {...base,id:"new",parts:{...base.parts,"kube-vip":"0.11.2"},upgrades_from:[{id:"old",run:link}]};
   const other = {...base,id:"other",host:{...base.host,kernel:"7.0.0-45"}};
   run("STATE.data.validated = " + JSON.stringify({combinations:[base, next, other]}));
-  const browse = run("combinationCatalogue"), review = run("combinationReview");
+  const browse = run("combinationCatalogue"), review = run("platformCombinationReview");
   const html = browse([base,next,other],"old");
   assert.match(html,/Three k3s servers/);
   assert.match(html,/kernel.example = 0/);
-  assert.match(html,/Passed upgrade test/);
-  assert.match(browse([base,next,other],"other"),/No signed upgrade results/);
-  assert.match(review("old","new",link),/Installed[\s\S]+After update[\s\S]+0.11.1[\s\S]+0.11.2/);
-  assert.equal(review("other","new",link),"");
-  assert.equal(review("old","new",link + "5"),"");
+  assert.match(html,/Tested together/);
+  assert.match(html,/View install and app tests/);
+  assert.match(html,/Upgrade tested/);
+  assert.match(browse([base,next,other],"other"),/No passing upgrade test/);
+  const offer = {source_id:"observed-live-fingerprint",combination:"new",install_run:link};
+  const targetOnly = review(offer, base);
+  assert.match(targetOnly,/Installed[\s\S]+After update[\s\S]+0.11.1[\s\S]+0.11.2/);
+  assert.match(targetOnly,/Tested together[\s\S]+No passing upgrade test/);
+  assert.doesNotMatch(targetOnly,/Upgrade tested|Custom update/);
+  assert.match(review({...offer, run:link,upgrade_source:"old"}, base), /Upgrade tested/);
+  assert.equal(review({...offer, run:link,upgrade_source:"other"}, base),"");
+  assert.equal(review({...offer, install_run:link + "5"}, base),"");
+  assert.equal(review(offer, null),"");
+  assert.equal(run("rollingKernelReview")("old","new",link),"", "a platform upgrade or install run cannot authorize a rolling kernel review");
+  const kernelTarget = {...other,kernel_upgrades_from:[{id:"old",run:link,from_version:"44.1",to_version:"45.1"}],kernel_package_version:"45.1"};
+  run("STATE.data.validated.combinations = " + JSON.stringify([base,kernelTarget]));
+  assert.match(run("rollingKernelReview")("old","other",link), /Rolling upgrade tested[\s\S]+44\.1[\s\S]+45\.1/);
   assert.doesNotMatch(browse([]),/Signed combination|Tested together/);
 });
 
-test("a component row links to the upgrade run or explains why the route is held", () => {
+test("a component row separates tested combinations and migration evidence from held updates", () => {
   const reason = page()("componentReason");
-  assert.match(reason(row({tested_upgrade:{run:"https://github.com/homestead-lab/homestead/actions/runs/1234"}})), /Passed upgrade test/);
+  const install = "https://github.com/homestead-lab/homestead/actions/runs/1234", upgrade = install + "5";
+  assert.match(reason(row({tested_upgrade:{install_run:install,run:upgrade}})), /1234">Tested together[\s\S]+12345">Upgrade tested/);
+  const targetOnly = reason(row({tested_upgrade:{install_run:install}}));
+  assert.match(targetOnly,/Tested together[\s\S]+No passing upgrade test published/);
+  assert.doesNotMatch(targetOnly,/held|Upgrade tested/);
   const held = reason(row({next:"",versions_note:"No tested upgrade path matches this cluster.",held:[{version:"v1.37.1",status:"untested"}]}));
   assert.match(held, /No tested upgrade path/);
   assert.doesNotMatch(held, /not tested yet/);

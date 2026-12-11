@@ -1,0 +1,187 @@
+"""A managed move must authorize exactly one chain and survive a lost HTTP/dispatch reply."""
+import copy
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+import homestead_combination_move as M
+import homestead_components as COMPONENTS
+import homestead_operations as OPS
+import homestead_validated as POLICY
+from test_combinations import entry
+from test_validated_versions import Store, T, newer, signed
+
+
+class MoveTests(Store):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(OPS, "DATA_DIR", POLICY.DATA_DIR))
+        self.enterContext(patch.dict(OPS.RESOLVERS, {M.KIND: M.resolve}))
+        self.source = entry(parts={"k3s": "v1.37.1+k3s1", "multus": "v4.3.117", "kube-vip": "0.11.1"})
+        self.source = {k: self.source[k] for k in M.COMBINATIONS.FIELDS} | {"kernel_package_version": "7.0.0-44.44"}
+        self.target = entry(parts=self.source["parts"] | {"multus": "v4.3.118", "kube-vip": "0.11.2"})
+        self.target["kernel_package_version"] = self.source["kernel_package_version"]
+        self.answer = signed(newer(static_combinations=[self.target]))
+        POLICY.tick(now=T)
+        self.live = copy.deepcopy(self.source)
+        self.submitted = []
+        def report(**_):
+            rows = [{"id": "cluster" if part == "k3s" else part, "validation_part": part, "name": part,
+                     "installed": v, "how": "helmchart", "next": ""} for part, v in self.live["parts"].items()]
+            return {"distribution": "k3s", "installed_combination": {"spec": copy.deepcopy(self.live)}, "components": rows}
+        self.enterContext(patch.object(COMPONENTS, "report", side_effect=report))
+        self.enterContext(patch.object(COMPONENTS, "releases", side_effect=lambda part: ([self.target["parts"][part]], "")))
+        self.enterContext(patch.object(COMPONENTS, "helm_upgrade", side_effect=lambda obj: self.submitted.append(dict(obj))))
+        self.enterContext(patch.object(COMPONENTS, "app_version", return_value=""))
+        self.health = self.enterContext(patch.object(M, "_health", return_value={"hosts": {"one": "observed"}}))
+
+    def call(self, path, body=None):
+        method = "GET" if path == "status" else "POST"
+        role, handler = M.ROUTES[(method, "/api/cluster/components/move/" + path)]
+        self.assertEqual("viewer" if method == "GET" else "admin", role)
+        return handler(SimpleNamespace(query={}, body=body or {}))
+
+    def review(self):
+        return self.call("preview", {"target_id": self.target["id"]})
+
+    def accept(self, draft):
+        return self.call("start", {"id": draft["id"], "checksum": draft["checksum"], "confirm": True, "accept_untested": True})
+
+    def next(self, ident):
+        OPS._resolve_outside(ident)  # Normal per-job lock, journal/checkpoint, copy and compare-and-swap.
+        return M.status(ident)
+
+    def settle(self, child, step):
+        self.live["parts"][step["part"]] = step["to"]
+        with OPS.transaction() as txn:
+            found = next(r for r in txn.items if r["id"] == child)
+            OPS._finish(found, "succeeded", 100, "Observed the installed version")
+            txn.save()
+
+    def test_reviewed_exception_is_private_and_each_change_has_its_own_durable_job_and_health_gate(self):
+        draft = self.review()
+        self.assertTrue(draft["untested"])
+        self.assertIsNone(draft["steps"][0]["combination"])
+        self.assertEqual(draft["id"], self.review()["id"])
+        self.assertIsNone(self.call("status")["operation"])
+        with self.assertRaisesRegex(ValueError, "explicitly accept"):
+            self.call("start", {"id": draft["id"], "checksum": draft["checksum"], "confirm": True})
+        with self.assertRaisesRegex(ValueError, "exact move"):
+            self.accept(draft | {"checksum": "tampered"})
+        with self.assertRaisesRegex(ValueError, "stored review"):
+            self.call("start", {"id": draft["id"], "checksum": draft["checksum"], "confirm": True,
+                                "accept_untested": True, "target_id": "different"})
+        self.accept(draft)
+        self.assertEqual(draft["id"], self.call("status")["operation"])
+        for index, step in enumerate(draft["steps"]):
+            with self.assertRaisesRegex(ValueError, "current platform upgrade"):
+                COMPONENTS._upgrade_route(SimpleNamespace(body={"component": step["part"], "to": step["to"],
+                                                                 "move_id": draft["id"], "accept_untested": True}))
+            state = self.next(draft["id"])
+            self.assertEqual("waiting", state["phase"], state["message"])
+            self.assertEqual(index + 1, len(self.submitted))
+            self.assertEqual(state["child"], self.next(draft["id"])["child"])
+            self.assertEqual(state["child"], self.accept(draft)["child"])
+            self.settle(state["child"], step)
+            state = self.next(draft["id"])
+            self.assertEqual(index + 1, state["step"])
+        self.assertEqual("succeeded", state["status"])
+        self.assertEqual(self.target["parts"], self.live["parts"])
+        self.assertEqual(2, len(self.submitted))
+        self.assertEqual(POLICY.POLICIES["validated"], POLICY.settings())
+        self.assertGreaterEqual(len([c for c in self.health.call_args_list if len(c.args) == 2]), 5)
+
+    def test_unknown_dispatch_intent_stops_after_process_restart(self):
+        draft = self.review()
+        self.accept(draft)
+        with OPS.transaction() as txn:
+            M._job(txn.items, draft["id"])["ref"]["stage"] = "dispatching"
+            txn.save()
+        result = self.next(draft["id"])
+        self.assertEqual("paused", result["phase"])
+        self.assertIn("Cannot confirm", result["message"])
+        self.assertFalse(self.submitted)
+
+    def test_durable_child_with_a_lost_reply_is_observed_and_never_resubmitted(self):
+        draft = self.review()
+        self.accept(draft)
+        state = self.next(draft["id"])
+        with OPS.transaction() as txn:
+            ref = M._job(txn.items, draft["id"])["ref"]
+            ref.update(stage="dispatching")
+            del ref["child"]
+            txn.save()
+        self.assertEqual(state["child"], self.next(draft["id"])["child"])
+        self.assertEqual(1, len(self.submitted))
+
+    def test_cancel_during_the_first_child_revokes_all_remaining_authority(self):
+        draft = self.review()
+        self.accept(draft)
+        first = self.next(draft["id"])
+        self.assertEqual("cancelled", self.call("cancel", {"id": draft["id"]})["status"])
+        with self.assertRaisesRegex(ValueError, "no longer authorizes"):
+            M.authorized_step(draft["id"], pending_child_id=first["child"])
+        self.settle(first["child"], draft["steps"][0])
+        self.assertEqual("cancelled", self.next(draft["id"])["status"])
+        self.assertEqual(1, len(self.submitted))
+
+    def test_generic_jobs_cancel_and_simultaneous_start_use_the_same_approval(self):
+        draft = self.review()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual([draft["id"], draft["id"]], [r["operation"] for r in pool.map(self.accept, [draft, draft])])
+        first = self.next(draft["id"])
+        self.enterContext(patch.dict(OPS.CANCELLERS, {M.KIND: (M.cancel_plan, M.cancel_run)}))
+        self.enterContext(patch.object(OPS, "OUTSIDE_LOCK", OPS.OUTSIDE_LOCK | {M.KIND}))
+        self.assertEqual("admin", OPS.cancel_plan(draft["id"])["needs"])
+        OPS.cancel(draft["id"], by="admin")
+        with self.assertRaisesRegex(ValueError, "no longer authorizes"):
+            M.authorized_step(draft["id"], pending_child_id=first["child"])
+        self.next(draft["id"])
+        self.assertEqual("cancelled", M.status(draft["id"])["status"])
+        self.assertEqual("queued", next(j["status"] for j in OPS.stored() if j["id"] == first["child"]))
+        self.assertEqual(1, len(self.submitted))
+
+    def test_expiry_drift_health_and_signed_destination_are_rechecked(self):
+        draft = self.review()
+        with patch.object(M.time, "time", return_value=draft["expires"]):
+            with self.assertRaisesRegex(ValueError, "ended"):
+                self.accept(draft)
+        self.accept(draft)
+        first = self.next(draft["id"])
+        self.settle(first["child"], draft["steps"][0])
+        self.health.side_effect = ValueError("A previously running VM has stopped.")
+        self.assertEqual("paused", self.next(draft["id"])["phase"])
+        self.assertEqual(1, len(self.submitted))
+        with patch.object(M.time, "time", return_value=M.status(draft["id"])["expires"]):
+            self.assertEqual("expired", self.next(draft["id"])["phase"])
+
+    def test_cluster_change_before_start_and_catalogue_withdrawal_before_dispatch_hold(self):
+        draft = self.review()
+        self.live["kernel_package_version"] += ".1"
+        with self.assertRaisesRegex(ValueError, "differ"):
+            self.accept(draft)
+        self.live["kernel_package_version"] = self.source["kernel_package_version"]
+        self.accept(draft)
+        with patch.object(POLICY, "current", return_value=(signed(newer(static_combinations=[self.target | {"withdrawn": True}])), "downloaded")):
+            self.assertEqual("paused", self.next(draft["id"])["phase"])
+        self.assertFalse(self.submitted)
+
+    def test_managed_move_does_not_accept_the_storage_modes_native_confirmation(self):
+        self.live["parts"]["longhorn"] = "v1.12.0"
+        self.target["parts"] = dict(self.live["parts"], longhorn="v1.13.0")
+        self.target["id"] = M.COMBINATIONS.identity(self.target)
+        with patch.object(POLICY, "current", return_value=(signed(newer(static_combinations=[self.target])), "downloaded")):
+            with self.assertRaisesRegex(ValueError, "Longhorn update separately"):
+                self.review()
+        self.assertFalse(OPS.stored())
+
+    def test_unapproved_draft_expires_without_blocking_the_cluster(self):
+        draft = self.review()
+        POLICY.require_idle_platform(OPS.stored(), OPS.TERMINAL)
+        with patch.object(M.time, "time", return_value=draft["expires"]):
+            result = self.next(draft["id"])
+        self.assertEqual(("cancelled", "expired"), (result["status"], result["phase"]))
+        self.assertIsNone(self.call("status")["operation"])
