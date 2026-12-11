@@ -2,6 +2,7 @@
 import base64
 import gzip
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -175,12 +176,126 @@ class CandidateSmokeTests(unittest.TestCase):
                      "logs -l app=longhorn-manager", "grep -F -- pvc-first"):
             self.assertIn(text, data)
 
-    def test_the_control_can_only_reproduce_the_specific_qemu_failure(self):
-        crash = [{"check": "vm", "passed": False, "detail": "qemu:cpus_kick_thread: Permission denied"},
-                 {"check": "console", "passed": False, "blocked_by": "vm"}]
-        self.assertTrue(validation_vm.known_control_crash(crash))
-        self.assertFalse(validation_vm.known_control_crash(crash + [{"check": "backup-restore", "passed": False}]))
-        self.assertFalse(validation_vm.known_control_crash([{**crash[0], "detail": "failed to pull VM image"}, crash[1]]))
+    def kernel_pr_rows(self, workaround=False):
+        rows = {name: {"check": name, "passed": True} for name in validation_vm.PR_CHECKS}
+        for prefix, tag in (("smoke", "a"), ("pressure", "b")):
+            start = "" if prefix == "smoke" else "pressure-"
+            rows[start + "install"]["checkout_image"] = "docker.io/library/homestead-validation:" + "a" * 40
+            rows[start + "homestead"].update(machine_id=tag * 32, longhorn="v1.13.0", test_environment={
+                "kernel": "7.0.0-44-generic", "architecture": "x86_64", "os": "Ubuntu 26.04.1 LTS",
+                "sysctls": {validation_vm.APPARMOR: "0" if workaround else "1"}})
+            reboot = rows["unclean-restart" if prefix == "smoke" else "disk-pressure-restart"]
+            reboot["marker_mismatch"] = False
+            for key in ("before_restart", "volumes"):
+                reboot[key] = {mode: {"verified": True, "reader": prefix + "-" + mode + "-reader",
+                                      "detail": "original marker matched"} for mode in ("rwo", "rwx")}
+        return rows
+
+    def test_plain_and_workaround_require_all_normal_checks_and_original_files(self):
+        for workaround in (False, True):
+            rows = self.kernel_pr_rows(workaround)
+            qualify = lambda: validation_vm.qualify_pr(list(rows.values()), workaround, "a" * 40)
+            self.assertEqual("passed", qualify()["outcome"])
+            for name in ("backup-restore", "volumes", "unclean-restart", "node-probe", "cdi-import"):
+                with self.subTest(check=name, workaround=workaround):
+                    rows[name]["passed"] = False
+                    with self.assertRaisesRegex(ValueError, name):
+                        qualify()
+                    rows[name]["passed"] = True
+            for name in ("unclean-restart", "disk-pressure-restart"):
+                rows[name]["marker_mismatch"] = True
+                with self.assertRaisesRegex(ValueError, "incorrect file contents"):
+                    qualify()
+                rows[name]["marker_mismatch"] = False
+                for mode in ("rwo", "rwx"):
+                    rows[name]["volumes"][mode]["verified"] = False
+                    with self.assertRaisesRegex(ValueError, "original"):
+                        qualify()
+                    rows[name]["volumes"][mode]["verified"] = True
+            rows.pop("backup-restore")
+            with self.assertRaisesRegex(ValueError, "missing"):
+                qualify()
+
+    def test_paired_qualification_observes_the_checkout_workaround_and_distinct_guests(self):
+        rows = self.kernel_pr_rows()
+        def qualify(workaround=False, revision="a" * 40):
+            return validation_vm.qualify_pr(list(rows.values()), workaround, revision)
+        with self.assertRaisesRegex(ValueError, "AppArmor"):
+            qualify(workaround=True)
+        with self.assertRaisesRegex(ValueError, "checkout"):
+            qualify(revision="b" * 40)
+        rows["pressure-homestead"]["machine_id"] = "a" * 32
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            qualify()
+
+    def test_only_the_plain_kernel_can_reproduce_the_specific_recorded_qemu_failure(self):
+        for workaround in (False, True):
+            rows = self.kernel_pr_rows(workaround)
+            qualify = lambda: validation_vm.qualify_pr(list(rows.values()), workaround, "a" * 40)
+            rows["console"].update(passed=False, blocked_by="vm")
+            rows["vm"].update(passed=False, detail="the VM crashed: failed to pull VM image")
+            with self.assertRaisesRegex(ValueError, "VM"):
+                qualify()
+            rows["vm"]["detail"] = "the VM crashed: qemu:cpus_kick_thread: Permission denied"
+            if workaround:
+                with self.assertRaisesRegex(ValueError, "VM"):
+                    qualify()
+            else:
+                self.assertEqual("known-negative", qualify()["outcome"])
+                self.assertIs(rows["vm"]["passed"], False)
+
+    def test_standalone_pressure_qualification_requires_the_shared_longhorn_witness(self):
+        rows = self.kernel_pr_rows(workaround=True)
+        pressure = rows["disk-pressure-restart"]
+        pressure.update(passed=False, pressure_control={"original_floor": "25"},
+                        after_pressure_released={"volumes": pressure["volumes"]})
+        qualify = lambda: validation_vm.qualify_pr(list(rows.values()), True, "a" * 40)
+        with self.assertRaises(ValueError):
+            qualify()  # The original files returning after relief is insufficient.
+        with patch.object(validation_vm.qualification_pressure, "verify") as verify:
+            self.assertEqual("known-negative", qualify()["outcome"])
+            witness, = verify.call_args.args
+            self.assertIs(witness["checks"][0], pressure)
+            self.assertIs(witness["pressure_control"], pressure["pressure_control"])
+            self.assertEqual("pressure-relief", witness["checks"][1]["check"])
+            self.assertIs(witness["checks"][1]["passed"], True)
+            rows["unclean-restart"]["volumes"]["rwo"]["verified"] = False
+            with self.assertRaisesRegex(ValueError, "unclean-restart"):
+                qualify()
+            verify.assert_called_once()
+        for name in ("homestead", "pressure-homestead"):
+            rows[name]["longhorn"] = "v1.14.0"
+        rows["unclean-restart"]["volumes"]["rwo"]["verified"] = True
+        with self.assertRaisesRegex(ValueError, "no demonstrated pressure control"):
+            qualify()
+
+    def test_checkout_qualification_keeps_failed_native_report_and_never_runs_in_canonical_workflows(self):
+        rows = self.kernel_pr_rows()
+        rows["vm"].update(passed=False, detail="the VM crashed: qemu:cpus_kick_thread: Permission denied")
+        rows["console"].update(passed=False, blocked_by="vm")
+        all_rows = list(rows.values())
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            summary = directory / "summary.md"
+            args = ["validation_vm.py", "--checkout", "--pr-qualification"]
+            with patch.object(sys, "argv", args), patch.object(validation_vm, "run", return_value=(all_rows, directory)) as run, \
+                 patch("builtins.print"), patch.dict(os.environ, GITHUB_SHA="a" * 40, GITHUB_STEP_SUMMARY=str(summary)):
+                for event in ("workflow_dispatch", "schedule"):
+                    with patch.dict(os.environ, GITHUB_EVENT_NAME=event), self.assertRaises(SystemExit) as exit_:
+                        validation_vm.main()
+                    self.assertEqual(2, exit_.exception.code)
+                run.assert_not_called()
+                with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"), self.assertRaises(SystemExit) as exit_:
+                    validation_vm.main()
+                self.assertEqual(0, exit_.exception.code)
+                report = json.loads((directory / "results.json").read_text())
+                self.assertIs(report["passed"], False)
+                self.assertEqual("known-negative", report["pr_qualification"]["outcome"])
+                self.assertIn("Standalone kernel checks: failed", summary.read_text())
+                with patch.object(sys, "argv", ["validation_vm.py"]), self.assertRaises(SystemExit) as exit_:
+                    validation_vm.main()
+                self.assertEqual(1, exit_.exception.code)
+                self.assertNotIn("pr_qualification", json.loads((directory / "results.json").read_text()))
 
     def test_reader_mounts_original_claims_read_only_and_compares_each_marker(self):
         guest = Mock()

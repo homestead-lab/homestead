@@ -312,6 +312,24 @@ class TestedCombinationTests(unittest.TestCase):
         with patch.object(runner, "api", side_effect=replies), self.assertRaisesRegex(ValueError, "failed"):
             runner.apply_upgrade(guest, self.source, self.target)
 
+    def test_checkout_must_demonstrate_a_policy_refusal_before_using_custom_versions(self):
+        policy = {"settings": {"platform": "validated", "host": "validated"}}
+        refusal = {"status": 400, "response": {"error": "No tested upgrade path matches this cluster."}}
+        for reply, operations, expected_error in (
+            (refusal, [], ""),
+            ({"status": 400, "response": {"error": "CDI installation unavailable"}}, [], "expected combination-policy"),
+            (refusal, [{"id": "unexpected", "kind": "platform-upgrade"}], "started a platform upgrade"),
+        ):
+            with self.subTest(reply=reply, operations=operations), patch.object(
+                    runner, "api", side_effect=[policy, [], reply, operations]) as api:
+                if expected_error:
+                    with self.assertRaisesRegex(ValueError, expected_error):
+                        runner.check_upgrade_refusal(Mock(), "cdi", "v1.67.0")
+                else:
+                    proof = runner.check_upgrade_refusal(Mock(), "cdi", "v1.67.0")
+                    self.assertFalse(proof["upgrade_started"])
+                self.assertEqual(400, api.call_args_list[2].kwargs["expect_error"])
+
     def test_release_guest_requires_the_official_image_before_collecting_proof(self):
         guest = runner.vm.Guest(None, None)
         deployment = {"spec": {"template": {"spec": {"containers": [{"name": "homestead", "image": "local/homestead"}]}}},

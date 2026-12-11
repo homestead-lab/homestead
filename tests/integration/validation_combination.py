@@ -109,22 +109,46 @@ try:
     with urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)).open(request, timeout=30) as response:
         result = json.load(response)
 except urllib.error.HTTPError as error:
+    if error.code == args.get("expect_error"):
+        print(json.dumps({"status": error.code, "response": json.load(error)}))
+        raise SystemExit(0)
     raise SystemExit(f"{args['path']}: HTTP {error.code}: {error.read(400).decode(errors='replace')}")
+if args.get("expect_error"):
+    raise SystemExit(f"{args['path']} unexpectedly accepted an unreviewed upgrade")
 jar.save(ignore_discard=True)
 print(json.dumps({} if args["path"] == "/api/auth/setup" else result))
 '''
 
 
-def api(guest, path, body=None):
+def api(guest, path, body=None, *, expect_error=None):
     command = ["sudo", "/var/lib/rancher/rke2/bin/kubectl", "--kubeconfig", "/etc/rancher/rke2/rke2.yaml"] if guest.rke2 else ["sudo", "k3s", "kubectl"]
-    request = json.dumps({"kubectl": command, "path": path, "body": body})
+    request = json.dumps({"kubectl": command, "path": path, "body": body, "expect_error": expect_error})
     return json.loads(guest.ssh("python3 - " + shlex.quote(request), input_text=CLIENT, timeout=60))
 
 
-def apply_upgrade(guest, source, target):
+def check_upgrade_refusal(guest, row_id, wanted):
+    # Exercise the admin write on an installed checkout, before opting into the untested trial.
+    settings = api(guest, "/api/updates/validated/settings", {"policy": "validated"})
+    if settings["settings"] != {"platform": "validated", "host": "validated"}:
+        raise ValueError("the guest did not enter Validated only")
+    def operations():
+        return {op["id"] for op in api(guest, "/api/operations") if op.get("kind") == "platform-upgrade"}
+    previous = operations()
+    response = api(guest, "/api/cluster/components/upgrade",
+                   {"component": row_id, "to": wanted, "source_id": "unreviewed", "target_id": "unreviewed"}, expect_error=400)
+    reason = response["response"].get("error", "")
+    if not reason.startswith(("No tested upgrade path matches this cluster.", "The tested combination differs from the review.")):
+        raise ValueError(f"the expected combination-policy refusal was not observed: {reason}")
+    if operations() != previous:
+        raise ValueError("Homestead started a platform upgrade for a refused combination")
+    return {"status": response["status"], "reason": reason, "upgrade_started": False}
+
+
+def apply_upgrade(guest, source, target, *, checkout=False):
     part = combos.transition(source, target)
     row_id = platform.PARTS.REGISTRY[part].row
     api(guest, "/api/auth/setup", {})
+    proof = check_upgrade_refusal(guest, row_id, target["parts"][part]) if checkout else None
     api(guest, "/api/updates/validated/settings", {"platform": "custom", "host": "any"})
     report = api(guest, "/api/cluster/components?force=1")
     row, = [r for r in report["components"] if r["id"] == row_id]
@@ -139,7 +163,10 @@ def apply_upgrade(guest, source, target):
             raise ValueError(f"the product upgrade {operation} ended {op['status']}: {op.get('message', '')}")
         return True if op.get("status") == "succeeded" else str(op.get("status") or "waiting for operation")
     guest.wait("the Homestead upgrade operation to succeed", finished, 3600)
-    return {"id": operation, "status": "succeeded", "component": part, "from": source["parts"][part], "to": wanted}
+    result = {"id": operation, "status": "succeeded", "component": part, "from": source["parts"][part], "to": wanted}
+    if proof:
+        result["validated_only_refusal"] = proof
+    return result
 
 
 def wait_for_deployment(guest, image):
@@ -154,6 +181,24 @@ def wait_for_deployment(guest, image):
     guest.wait("the requested Homestead deployment to be Ready", ready, 1800)
 
 
+def observe_stage(guest, trial, phase, stage, receipt, kernel, members):
+    initial = phase == "upgrade" and stage == "before"
+    desired = trial["source"] if initial else trial["target"]
+    if members:
+        seen = verify_stack(guest, desired, members, receipt.setdefault("nodes_" + stage, []))
+    else:
+        seen = verify_stack(guest, desired)
+    expected = kernel
+    if "kernel" in trial and not initial:
+        expected = "linux-image-" + desired["host"]["kernel"] + "=" + trial["kernel"]["to_version"]
+    packages = kernel_packages(guest, expected, members)
+    if stage == "after_relief":
+        receipt["kernel_packages_after_relief"] = packages
+    else:
+        receipt.setdefault("kernel_packages", {})[stage] = packages
+    receipt[stage] = seen
+
+
 def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, members=None, fixture=None):
     target = trial["target"]
     initial = trial["source"] if phase == "upgrade" else target
@@ -166,30 +211,21 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
         for peer in members[1:]:
             vm.install(peer, kernel, pins(initial), initial["homestead"], checkout=checkout,
                        installer_ref=None if checkout else "v" + initial["homestead"], join=(guest.address, token, storage_path))
-    def verify(desired, stage):
-        if members:
-            seen = verify_stack(guest, desired, members, receipt.setdefault("nodes_" + stage, []))
-        else:
-            seen = verify_stack(guest, desired)
-        expected = kernel
-        if "kernel" in trial and (phase != "upgrade" or stage != "before"):
-            expected = "linux-image-" + target["host"]["kernel"] + "=" + trial["kernel"]["to_version"]
-        receipt.setdefault("kernel_packages", {})[stage] = kernel_packages(guest, expected, members)
-        return seen
     image = checkout[0] if checkout else "ghcr.io/homestead-lab/homestead:" + initial["homestead"]
     wait_for_deployment(guest, image)
-    receipt["before"] = verify(initial, "before")
+    observe_stage(guest, trial, phase, "before", receipt, kernel, members)
     marker = uuid.uuid4().hex
+    marker_options = {"pressure_control": fixture["marker_control"]} if fixture and "marker_control" in fixture else {}
     if phase == "upgrade":
         storage_class = rolling.ha_storage_class(guest) if members and "kernel" in trial else "longhorn"
         checks.seed(guest, marker, "edge", storage_class)
-        checks.read_holders(guest, marker, "edge", receipt.setdefault("before_upgrade", {}))
+        checks.read_holders(guest, marker, "edge", receipt.setdefault("before_upgrade", {}), **marker_options)
         if "kernel" in trial:
             rolling.run(guest, members, trial, marker, receipt.setdefault("kernel_roll", []), host_info, kernel_packages)
         else:
-            receipt["operation"] = apply_upgrade(guest, initial, target)
-        checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade", {}))
-    receipt["after"] = verify(target, "after")
+            receipt["operation"] = apply_upgrade(guest, initial, target, checkout=bool(checkout))
+        checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade", {}), **marker_options)
+    observe_stage(guest, trial, phase, "after", receipt, kernel, members)
     rows = receipt.setdefault("checks", [])
     with ExitStack() as stores:
         if prefix == "smoke":
@@ -204,23 +240,28 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
         vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, fixture,
                  **({"members": members, "pressure_nodes": receipt.setdefault("pressure_nodes", [])} if members else {})))
         rows[-1].update(before_restart=before, volumes=after)
-        if phase == "upgrade":
-            checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade_restart", {}))
-        receipt["after_restart"] = verify(target, "after_restart")
+        if phase == "upgrade" and not fixture.get("pressure_control", {}).get("blocked"):
+            checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade_restart", {}), **marker_options)
+        observe_stage(guest, trial, phase, "after_restart", receipt, kernel, members)
 
 
-def record_recovery(guest, work, prefix, row, fixture, is_ha):
+def record_recovery(guest, work, prefix, row, fixture, is_ha, members=None):
     reboot = next((c for c in row.get("checks", []) if c["check"] == combos.RESTARTS[prefix]), {})
     try:
         (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, reboot.get("volumes", {})))
     finally:
         if prefix == "pressure" and "original_floor" in fixture and (is_ha or reboot.get("passed") is False):
-            recovery = checks.after_pressure(guest, fixture["original_floor"], fixture["marker"])
+            options = {"marker_control": fixture["marker_control"]} if "marker_control" in fixture else {}
+            recovery = checks.after_pressure(guest, fixture["original_floor"], fixture["marker"], **options)
             row["checks"].append({"check": "pressure-relief", "passed": combos.markers(recovery["volumes"]), **recovery})
+            if fixture.get("pressure_control", {}).get("blocked"):
+                fixture["pressure_control"]["relieved"] = checks.pressure_snapshot(guest, members)
             (work / "pressure-relief-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, recovery["volumes"]))
 
 
-def run(trial, phase, work, *, checkout=False):
+def run(trial, phase, work, *, checkout=False, qualification=False):
+    if qualification and not checkout:
+        raise ValueError("PR qualification requires a checkout build")
     target = trial["target"]
     combos.supported(target)
     if phase == "upgrade":
@@ -251,16 +292,32 @@ def run(trial, phase, work, *, checkout=False):
             with (ha.cluster if is_ha else vm.fresh_guest)(work, args, prefix) as group:
                 guest = group[0] if is_ha else group
                 fixture = {}
+                members = group if is_ha else None
+                if qualification:
+                    fixture["marker_control"] = {}
+                    if prefix == "pressure":
+                        fixture["pressure_control"] = row["pressure_control"] = fixture["marker_control"]
                 try:
                     run_guest(guest, trial, phase, prefix, row, args.kernel, image,
-                              members=group if is_ha else None, fixture=fixture)
+                              members=members, fixture=fixture)
                 finally:
-                    record_recovery(guest, work, prefix, row, fixture, is_ha)
+                    record_recovery(guest, work, prefix, row, fixture, is_ha, members)
+                if fixture.get("pressure_control", {}).get("relieved"):
+                    observe_stage(guest, trial, phase, "after_relief", row, args.kernel, members)
+                    if phase == "upgrade":
+                        checks.read_holders(guest, fixture["marker"], "edge", row.setdefault("after_upgrade_relief", {}),
+                                            pressure_control=fixture["marker_control"])
+                if qualification and fixture["marker_control"].get("marker_mismatch") is True:
+                    raise ValueError("A workload reader observed different original file contents")
         except Exception as error:
             row["error"] = str(error)[-1500:]
             vm.log(f"{prefix} trial failed: {row['error']}")
         (work / "combination-receipt.json").write_text(json.dumps(result, indent=2))
-    combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
+    if qualification:
+        verdict = combos.qualify_checkout(result, trial, phase, result["run"], result["revision"])
+        vm.log(f"PR validator qualification: {verdict}")
+    else:
+        combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
 
 
 if __name__ == "__main__":
@@ -268,5 +325,6 @@ if __name__ == "__main__":
     parser.add_argument("phase", choices=["fresh", "upgrade"])
     parser.add_argument("work", type=pathlib.Path)
     parser.add_argument("--checkout", action="store_true", help="test the local PR build without attesting a release")
+    parser.add_argument("--qualification", action="store_true", help="evaluate the PR checkout's validator controls")
     args = parser.parse_args()
-    run(json.loads(os.environ["TRIAL"]), args.phase, args.work, checkout=args.checkout)
+    run(json.loads(os.environ["TRIAL"]), args.phase, args.work, checkout=args.checkout, qualification=args.qualification)

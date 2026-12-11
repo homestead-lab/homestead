@@ -44,10 +44,16 @@ import validation_checks as checks
 import validation_platform as platform_checks
 import validation_checkout
 
+sys.path.insert(0, str(validation_checkout.ROOT / "scripts"))
+import qualification_pressure
+
 # Ubuntu minimal, as Homestead recommends (Installing on k3s).
 IMAGE = "https://cloud-images.ubuntu.com/minimal/daily/{release}/current/{release}-minimal-cloudimg-amd64.img"
 INSTALLER = "https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/install.sh"
 SSH_PORT = 2222
+APPARMOR = "kernel.apparmor_restrict_unprivileged_unconfined"
+PR_CHECKS = {"install", "homestead", "volumes", "node-probe", "cdi-import", "vm", "console",
+             "backup-restore", "unclean-restart", "pressure-install", "pressure-homestead", "disk-pressure-restart"}
 AFFECTS = {"homestead": ["homestead"], "volumes": ["longhorn"], "vm": ["kubevirt"], "unclean-restart": ["homestead", "longhorn"]}
 AFFECTS.update({"disk-pressure-restart": ["homestead", "longhorn"], "backup-restore": ["longhorn"], "pressure-install": ["homestead"],
                 "pressure-homestead": ["homestead"],
@@ -359,7 +365,15 @@ def restart(guest, marker, prefix, evidence, before, fixture, members=None, pres
     if prefix == "pressure":
         checks.seed(guest, marker, prefix)
         fixture["original_floor"] = (checks.pressure(guest, members, pressure_nodes) if members else checks.pressure(guest))
-    checks.read_holders(guest, marker, prefix, before)
+    control = fixture.get("pressure_control")
+    marker_control = fixture.get("marker_control", control)
+    options = {"pressure_control": marker_control} if marker_control is not None else {}
+    if marker_control is not None:
+        marker_control.setdefault("marker_mismatch", False)
+    checks.read_holders(guest, marker, prefix, before, **options)
+    if control is not None:
+        control["original_floor"] = fixture["original_floor"]
+        control["before"] = checks.pressure_snapshot(guest, members)
     if members:
         import validation_ha
         validation_ha.reboot(members)
@@ -373,7 +387,16 @@ def restart(guest, marker, prefix, evidence, before, fixture, members=None, pres
             pass  # A hard reset can leave SSH waiting. The new boot ID proves it ran.
         guest.wait("a new boot after the unclean restart", lambda: new_boot(guest, previous), 900)
     guest.wait("Homestead Ready after the restart", lambda: homestead_ready(guest), 1800)
-    checks.read_holders(guest, marker, prefix, evidence)
+    if control is None:
+        checks.read_holders(guest, marker, prefix, evidence, **options)
+    else:
+        started = time.monotonic()
+        try:
+            checks.read_holders(guest, marker, prefix, evidence, **options)
+        except RuntimeError:
+            control["marker_wait_seconds"] = int(time.monotonic() - started)
+            control["blocked"] = checks.pressure_snapshot(guest, members, blocked=True)
+            raise
 
 
 def network_trial(results, guest, part):
@@ -395,6 +418,18 @@ def network_trial(results, guest, part):
     results[-1].update(part=part, affects=[part])
 
 
+def observe_pr_guest(guest, sysctls):
+    info = {"test_environment": platform_checks.environment(guest, sysctls or [APPARMOR + "=1"]),
+            "machine_id": guest.ssh("cat /etc/machine-id").strip()}
+
+    def current_longhorn():
+        info["longhorn"] = platform_checks.observed(guest, "longhorn")
+        return bool(info["longhorn"])
+
+    guest.wait("the installed Longhorn version", current_longhorn, 300)
+    return info
+
+
 def run(args):
     work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -413,6 +448,8 @@ def run(args):
                 check(results, ready, lambda: guest.wait("Homestead Ready", lambda: homestead_ready(guest), 1800))
                 if not results[-1]["passed"]:
                     continue
+                if getattr(args, "pr_qualification", False):
+                    results[-1].update(observe_pr_guest(guest, args.sysctl))
                 if args.platform:
                     part, version = platform_checks.selection(args.platform)
                     version_check(results, guest, args.platform,
@@ -436,8 +473,16 @@ def run(args):
                             results[-1].update(passed=False, inconclusive=True,
                                                detail="The two guests did not report the same platform and host versions.")
                 before, evidence, fixture = {}, {}, {}
+                if getattr(args, "pr_qualification", False):
+                    fixture["marker_control"] = {"marker_mismatch": False}
+                    if prefix == "pressure":
+                        fixture["pressure_control"] = fixture["marker_control"]
                 check(results, trial, lambda: restart(guest, marker, prefix, evidence, before, fixture))
                 results[-1].update(before_restart=before, volumes=evidence)
+                if "marker_control" in fixture:
+                    results[-1]["marker_mismatch"] = fixture["marker_control"]["marker_mismatch"]
+                if "pressure_control" in fixture:
+                    results[-1]["pressure_control"] = fixture["pressure_control"]
                 try:
                     (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, evidence))
                     (work / ("cluster.txt" if prefix == "smoke" else "pressure-cluster.txt")).write_text(
@@ -447,7 +492,13 @@ def run(args):
                     log(f"{prefix} recovery diagnostics incomplete: {error}")
                 if checkout and fixture.get("original_floor") and evidence and not results[-1]["passed"]:
                     # This separate PR diagnostic runs only after preserving the unattended verdict and logs.
-                    results[-1]["after_pressure_released"] = checks.after_pressure(guest, fixture["original_floor"], marker)
+                    if "pressure_control" in fixture:
+                        results[-1]["after_pressure_released"] = checks.after_pressure(
+                            guest, fixture["original_floor"], marker, marker_control=fixture["pressure_control"])
+                        results[-1]["marker_mismatch"] = fixture["pressure_control"]["marker_mismatch"]
+                        fixture["pressure_control"]["relieved"] = checks.pressure_snapshot(guest)
+                    else:
+                        results[-1]["after_pressure_released"] = checks.after_pressure(guest, fixture["original_floor"], marker)
         except Exception as error:
             entry = {"check": f"{prefix}-guest", "passed": False, "detail": str(error)[-1500:], "affects": ["homestead"]}
             if isinstance(error, urllib.error.URLError):
@@ -456,18 +507,73 @@ def run(args):
     return results, work
 
 
-def known_control_crash(results):
-    failures = {r["check"]: r for r in results if not r["passed"]}
-    return (set(failures) == {"vm", "console"} and failures["console"].get("blocked_by") == "vm" and
-            "qemu:cpus_kick_thread: Permission denied" in failures["vm"].get("detail", ""))
+def qualify_pr(results, workaround, revision):
+    """Evaluate the disposable checkout control without modifying its native verdict."""
+    by_name = {row["check"]: row for row in results}
+    if set(by_name) != PR_CHECKS or len(results) != len(by_name):
+        raise ValueError("The standalone rehearsal has missing, extra or duplicate checks")
+    if any(type(row.get("passed")) is not bool or row.get("inconclusive") for row in results):
+        raise ValueError("A standalone check was inconclusive")
+    if (not re.fullmatch(r"[0-9a-f]{40}", revision)
+            or any(by_name[name].get("checkout_image") != "docker.io/library/homestead-validation:" + revision
+                   for name in ("install", "pressure-install"))):
+        raise ValueError("Both guests must run the exact checkout under test")
+    guests = [by_name[name] for name in ("homestead", "pressure-homestead")]
+    ids = {g.get("machine_id") for g in guests}
+    if len(ids) != 2 or not all(isinstance(i, str) and re.fullmatch(r"[0-9a-f]{32}", i) for i in ids):
+        raise ValueError("The two independently installed guests must have distinct machine IDs")
+    env = guests[0].get("test_environment") or {}
+    longhorn = guests[0].get("longhorn") or ""
+    if (not env.get("kernel") or env.get("architecture") != "x86_64"
+            or not re.fullmatch(r"Ubuntu 26\.04(?:\.\d+)?(?: LTS)?", env.get("os", ""))
+            or env.get("sysctls") != {APPARMOR: "0" if workaround else "1"}
+            or not re.fullmatch(r"v\d+\.\d+\.\d+", longhorn)
+            or guests[1].get("test_environment") != env or guests[1].get("longhorn") != longhorn):
+        raise ValueError("The guest OS, architecture, kernel, AppArmor setting and Longhorn release must match the rehearsal")
+    failures = {name for name, row in by_name.items() if not row["passed"]}
+    unexpected = failures - {"vm", "console", "disk-pressure-restart"}
+    if unexpected:
+        raise ValueError("Unexpected failed checks: " + ", ".join(sorted(unexpected)))
+    observations = []
+    if failures & {"vm", "console"}:
+        crash = by_name["vm"].get("detail", "")
+        if (workaround or env["kernel"] not in ("7.0.0-43-generic", "7.0.0-44-generic")
+                or failures & {"vm", "console"} != {"vm", "console"}
+                or by_name["console"].get("blocked_by") != "vm" or not crash.startswith("the VM crashed: ")
+                or "qemu:cpus_kick_thread: Permission denied" not in crash):
+            raise ValueError("Unexpected VM or serial console failure")
+        observations.append("The plain kernel reproduced the recorded QEMU signal denial, which prevented the serial console check.")
+    for name, prefix in (("unclean-restart", "smoke"), ("disk-pressure-restart", "pressure")):
+        reboot = by_name[name]
+        if reboot.get("marker_mismatch") is not False:
+            raise ValueError(f"{name} is missing marker integrity evidence or observed incorrect file contents")
+        for field in ("before_restart", "volumes") if reboot["passed"] else ("before_restart",):
+            markers = reboot.get(field) or {}
+            if set(markers) != {"rwo", "rwx"} or not all(
+                    row.get("reader") == f"{prefix}-{mode}-reader" and row.get("verified") is True
+                    and row.get("detail") == "original marker matched" for mode, row in markers.items()):
+                raise ValueError(f"{name} is missing original RWO or RWX marker evidence in {field}")
+    if "disk-pressure-restart" in failures:
+        if env["kernel"] != "7.0.0-44-generic" or longhorn != "v1.13.0":
+            raise ValueError("This kernel and Longhorn release have no demonstrated pressure control")
+        reboot = by_name["disk-pressure-restart"]
+        recovery = reboot.get("after_pressure_released") or {}
+        volumes = recovery.get("volumes") or {}
+        relieved = all(volumes.get(mode, {}).get("verified") is True for mode in ("rwo", "rwx"))
+        qualification_pressure.verify({"pressure_control": reboot.get("pressure_control"),
+                                      "checks": [reboot, {**recovery, "check": "pressure-relief", "passed": relieved}]})
+        observations.append("Longhorn refused unattended recovery under disk pressure. Both original files returned after restoring the free-space setting.")
+    if observations:
+        return {"qualified": True, "outcome": "known-negative", "reason": " ".join(observations)}
+    return {"qualified": True, "outcome": "passed", "reason": "Every standalone check passed on both original volumes."}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--kernel", default="", help="a candidate kernel, as linux-image-<abi>=<version>")
     parser.add_argument("--host-package", default="", help="Ubuntu apparmor or linux-firmware as package=version")
-    parser.add_argument("--allow-known-crash-in-proof", action="store_true",
-                        help="for the PR control only: accept the recorded QEMU signal failure if all other checks passed")
+    parser.add_argument("--pr-qualification", action="store_true",
+                        help="qualify the disposable pull request control separately from the native results")
     parser.add_argument("--release", default="resolute", help="the Ubuntu cloud image release (26.04: resolute)")
     parser.add_argument("--platform", default="", help="a platform candidate, as part=version (" + ", ".join(platform_checks.PARTS.REGISTRY) + ")")
     parser.add_argument("--candidate", default="{}", help="the candidate as the daily workflow found it, kept in the results")
@@ -476,6 +582,10 @@ def main():
     parser.add_argument("--work", default="")
     parser.add_argument("--checkout", action="store_true", help="install this checkout in both disposable guests")
     args = parser.parse_args()
+    if args.pr_qualification and (os.environ.get("GITHUB_EVENT_NAME") != "pull_request" or not args.checkout
+            or args.kernel or args.platform or args.host_package or args.homestead or args.candidate != "{}"
+            or args.release != "resolute" or args.sysctl not in ([], [APPARMOR + "=0"])):
+        parser.error("PR qualification is restricted to the paired default-kernel checkout rehearsals")
     if args.checkout and args.homestead:
         parser.error("choose either the checkout or a published Homestead version")
     if args.kernel and not args.kernel.startswith("linux-image-"):
@@ -493,12 +603,24 @@ def main():
               "candidate": json.loads(args.candidate), "passed": all(r["passed"] for r in results),
               "checks": results, "run": os.environ.get("GITHUB_SERVER_URL", "") + "/" + os.environ.get("GITHUB_REPOSITORY", "")
               + "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", "")}
+    success = report["passed"]
+    if args.pr_qualification:
+        try:
+            result = qualify_pr(results, bool(args.sysctl), os.environ.get("GITHUB_SHA", ""))
+        except ValueError as error:
+            result = {"qualified": False, "outcome": "failed", "reason": str(error)}
+        report["pr_qualification"] = result
+        success = result["qualified"]
+        summary = (f"Standalone kernel checks: {'passed' if report['passed'] else 'failed'}. "
+                   f"PR qualification: {result['outcome']}. {result['reason']} "
+                   "This checkout rehearsal does not publish a tested combination.")
+        print(summary)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+                stream.write(summary + "\n")
     (work / "results.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report, indent=1))
-    # Keep the bad verdict in the report. The control in the paired PR proof
-    # may reproduce this exact regression. The candidate matrix never uses it.
-    expected_control = args.allow_known_crash_in_proof and known_control_crash(results)
-    sys.exit(0 if report["passed"] or expected_control else 1)
+    sys.exit(0 if success else 1)
 
 
 if __name__ == "__main__":

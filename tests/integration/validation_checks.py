@@ -55,7 +55,7 @@ def seed(guest, marker, prefix="smoke", storage_class="longhorn"):
     read_holders(guest, marker, prefix)
 
 
-def read_holders(guest, marker, prefix, evidence=None):
+def read_holders(guest, marker, prefix, evidence=None, *, pressure_control=None):
     """A blocked RWX mount cannot keep the RWO reader from reporting its own result."""
     seen = {} if evidence is None else evidence
 
@@ -67,6 +67,8 @@ def read_holders(guest, marker, prefix, evidence=None):
             try:
                 value = guest.kubectl(f"exec deployment/{reader} -- cat /mnt/0/mark", timeout=20)
                 verified = value.splitlines() == [f"{marker}-{i}"]
+                if pressure_control is not None and not verified:
+                    pressure_control["marker_mismatch"] = True
                 seen[mode] = {"reader": reader, "verified": verified,
                               "detail": "original marker matched" if verified else "marker contents differ"}
             except (RuntimeError, subprocess.TimeoutExpired) as error:
@@ -75,6 +77,73 @@ def read_holders(guest, marker, prefix, evidence=None):
             f"{mode}: {row['detail']}" for mode, row in seen.items())
 
     guest.wait("readers to verify their original volume markers", read, 600)
+
+
+def pressure_snapshot(guest, members=None, *, blocked=False):
+    """Observe the original pressure PVCs, their Longhorn copies and every guest's disk and boot."""
+    ns = "-n longhorn-system "
+    def get(resource):
+        return json.loads(guest.kubectl(resource + " -o json --request-timeout=15s", timeout=30))
+    settings = get(ns + "get settings.longhorn.io storage-minimal-available-percentage auto-salvage")
+    values = {s["metadata"]["name"]: s["value"] for s in settings["items"]}
+    result = {"floor": values["storage-minimal-available-percentage"], "auto_salvage": values["auto-salvage"] == "true",
+              "nodes": {}, "boots": {}, "volumes": {}}
+    boot_times = []
+    for machine in members or [guest]:
+        name, boot, since = machine.ssh(
+            """hostname && cat /proc/sys/kernel/random/boot_id && date -u -d "@$(awk '/^btime / {print $2}' /proc/stat)" '+%Y-%m-%dT%H:%M:%SZ'""",
+            timeout=20).splitlines()
+        result["boots"][name] = boot
+        boot_times.append(since)
+    for node in get(ns + "get nodes.longhorn.io")["items"]:
+        disks = result["nodes"][node["metadata"]["name"]] = {}
+        for disk in node["status"]["diskStatus"].values():
+            conditions = {c["type"]: c for c in disk["conditions"]}
+            sched = conditions["Schedulable"]
+            disks[disk["diskUUID"]] = {"ready": conditions["Ready"]["status"] == "True",
+                                       "schedulable": {"True": True, "False": False}.get(sched["status"]),
+                                       "reason": sched.get("reason", "")}
+    logs = ""
+    if blocked:
+        # Only the controller's own post-reboot, per-volume decision is evidence of a refused salvage.
+        logs = guest.kubectl(ns + "logs -l app=longhorn-manager -c longhorn-manager --prefix --tail=20000 --since-time="
+                             + shlex.quote(max(boot_times)) + " | grep -F 'Bringing up 0 replicas for auto-salvage' | tail -500",
+                             timeout=60)
+    for mode in ("rwo", "rwx"):
+        claim = get("get pvc pressure-" + mode)
+        pv = claim["spec"]["volumeName"]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
+            raise ValueError("The pressure claim must name its bound PV")
+        persistent_volume = get("get pv " + pv)
+        binding = persistent_volume["spec"]
+        if binding["claimRef"]["uid"] != claim["metadata"]["uid"] or binding["csi"]["driver"] != "driver.longhorn.io":
+            raise ValueError("The pressure claim must remain bound to its own Longhorn volume")
+        if binding["csi"]["volumeHandle"] != pv:
+            raise ValueError("The pressure PV and dynamic Longhorn volume differ")
+        volume = get(ns + "get volumes.longhorn.io " + pv)
+        uid = volume["metadata"]["uid"]
+        owned = get(ns + "get engines.longhorn.io,replicas.longhorn.io -l longhornvolume=" + pv)["items"]
+        if any(obj["spec"]["volumeName"] != pv or not any(o["uid"] == uid for o in obj["metadata"]["ownerReferences"])
+               for obj in owned):
+            raise ValueError("Longhorn engine or replica belongs to a different volume")
+        engine, = [obj for obj in owned if obj["kind"] == "Engine" and obj["spec"]["active"]]
+        modes = engine["status"].get("replicaModeMap") or {}
+        replicas = []
+        for obj in owned:
+            if obj["kind"] == "Replica":
+                spec = obj["spec"]
+                replicas.append(dict(uid=obj["metadata"]["uid"], node=spec["nodeID"], disk=spec["diskID"],
+                                     healthy_at=spec.get("healthyAt", ""), last_healthy_at=spec.get("lastHealthyAt", ""),
+                                     failed_at=spec.get("failedAt", ""), active=spec["active"], state=obj["status"]["currentState"],
+                                     mode=modes.get(obj["metadata"]["name"], "")))
+        refused = any('msg="Bringing up 0 replicas for auto-salvage"' in line
+                      and "volume=" + pv in line.split() for line in logs.splitlines())
+        result["volumes"][mode] = dict(pvc_uid=claim["metadata"]["uid"], pv=pv, pv_uid=persistent_volume["metadata"]["uid"],
+                                       uid=uid, state=volume["status"]["state"],
+                                       robustness=volume["status"]["robustness"], replicas=replicas,
+                                       desired=volume["spec"]["numberOfReplicas"], engine_uid=engine["metadata"]["uid"],
+                                       salvage_requested=engine["spec"]["salvageRequested"], zero_salvage=refused)
+    return result
 
 
 def recovery_diagnostics(guest, prefix, evidence):
@@ -251,7 +320,7 @@ def pressure(guest, members=None, pressure_nodes=None):
     return original
 
 
-def after_pressure(guest, original, marker):
+def after_pressure(guest, original, marker, *, marker_control=None):
     """Observe the same files after the fixture releases pressure. Keep the original verdict."""
     outcome = {"volumes": {}}
     started = None
@@ -262,7 +331,8 @@ def after_pressure(guest, original, marker):
                       "--type=json -p " + shlex.quote(json.dumps(patch)))
         started = time.monotonic()
         outcome["restored_free_space_floor"] = original
-        read_holders(guest, marker, "pressure", outcome["volumes"])
+        options = {"pressure_control": marker_control} if marker_control is not None else {}
+        read_holders(guest, marker, "pressure", outcome["volumes"], **options)
     except (ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         outcome["detail"] = str(error)[-1000:]
     if started is not None:

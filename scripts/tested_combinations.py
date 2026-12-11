@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 
+import qualification_pressure
 import validated_candidates as candidates
 
 import homestead_combinations as combinations
@@ -18,6 +19,8 @@ import homestead_version
 DATA = candidates.DATA
 RESTARTS = {"smoke": "unclean-restart", "pressure": "disk-pressure-restart"}
 SMOKE = {"volumes", "node-probe", "cdi-import", "vm", "console", "backup-restore"}
+CHECKOUT_PHASES = {"fresh": "fresh", "upgrade": "upgrade", "upgrade-kube-vip": "upgrade",
+                   "fresh-ha3": "fresh", "rolling-kernel-ha3": "upgrade"}
 
 
 def spec(row):
@@ -115,6 +118,16 @@ def proof_trial(fixture, profile=None, kernel_packages=None):
     target["parts"].update(update)
     transition(source, target)
     return {"source": source, "target": target}
+
+
+def checkout_plans(fixture, kernel_packages):
+    single = proof_trial(fixture)
+    vip = copy.deepcopy(single["source"])
+    vip["parts"]["kube-vip"] = "0.11.2"
+    transition(single["source"], vip)
+    return {"fresh": single, "upgrade": single, "upgrade-kube-vip": {"source": single["source"], "target": vip},
+            "fresh-ha3": proof_trial(fixture, "k3s-ha3"),
+            "rolling-kernel-ha3": proof_trial(fixture, "k3s-ha3", kernel_packages)}
 
 
 PROFILES = {"k3s-ha3": ("k3s", combinations.HA), "k3s-single": ("k3s", "single-node"),
@@ -402,42 +415,122 @@ def verify_roll(guest, trial):
                     raise ValueError("rolling identities differ from the observed HA installation")
 
 
-def validate_receipt(receipt, trial, phase, run, revision):
-    target, source = trial["target"], trial["source"]
+def _receipt_identity(receipt, trial, phase, run, revision):
     if (receipt.get("trial") != trial or receipt.get("phase") != phase or receipt.get("run") != run
             or receipt.get("revision") != revision or set(receipt.get("guests", {})) != RESTARTS.keys()):
         raise ValueError("receipt does not match the requested combination, phase, run and revision")
-    for prefix, reboot in RESTARTS.items():
-        g = receipt["guests"][prefix]
-        if "error" in g:
-            raise ValueError(f"{prefix} {phase} guest failed: {g['error']}")
-        if g.get("before") != (source if phase == "upgrade" else target) or g.get("after") != target or g.get("after_restart") != target:
-            raise ValueError("observed platform and host must match exactly before and after the operation and reboot")
-        if target["topology"] == combinations.HA:
-            verify_ha(g, source if phase == "upgrade" else target, target, prefix)
-        if phase == "upgrade":
-            changed = transition(source, target)
-            edge = g.get("operation", {})
-            if changed == "kernel":
-                verify_roll(g, trial)
-            elif (not edge.get("id") or edge.get("status") != "succeeded" or edge.get("component") != changed
-                    or edge.get("from") != source["parts"][changed] or edge.get("to") != target["parts"][changed]):
-                raise ValueError("the exact in-place product upgrade must succeed")
-            if not all(markers(g.get(stage)) for stage in ("before_upgrade", "after_upgrade", "after_upgrade_restart")):
-                raise ValueError("the exact in-place product upgrade and original volume reads must succeed")
-        rows = g.get("checks", [])
-        needed = {reboot}
-        if prefix == "smoke":
-            needed |= SMOKE
-            for part in target["parts"]:
-                for check in parts.REGISTRY[part].checks:
-                    if check not in {"homestead", *RESTARTS.values()}:
-                        needed.add("network-" + part if check == "platform-network" else check)
-        checks = {r.get("check"): r for r in rows}
-        if (len(checks) != len(rows) or not needed <= checks.keys() or any(r.get("passed") is not True for r in rows)
-                or not markers(checks[reboot].get("before_restart")) or not markers(checks[reboot].get("volumes"))):
-            raise ValueError("all workload checks and original RWO/RWX markers must pass")
+
+
+def _guest_stages(g, trial, phase, prefix, *, last_edge_read="after_upgrade_restart"):
+    target, source = trial["target"], trial["source"]
+    if "error" in g:
+        raise ValueError(f"{prefix} {phase} guest failed: {g['error']}")
+    initial = source if phase == "upgrade" else target
+    if g.get("before") != initial or g.get("after") != target or g.get("after_restart") != target:
+        raise ValueError("observed platform and host must match exactly before and after the operation and reboot")
+    if target["topology"] == combinations.HA:
+        verify_ha(g, initial, target, prefix)
+    if phase == "upgrade":
+        changed = transition(source, target)
+        edge = g.get("operation", {})
+        if changed == "kernel":
+            verify_roll(g, trial)
+        elif (not edge.get("id") or edge.get("status") != "succeeded" or edge.get("component") != changed
+                or edge.get("from") != source["parts"][changed] or edge.get("to") != target["parts"][changed]):
+            raise ValueError("the exact in-place product upgrade must succeed")
+        if not all(markers(g.get(stage)) for stage in ("before_upgrade", "after_upgrade", last_edge_read)):
+            raise ValueError("the exact in-place product upgrade and original volume reads must succeed")
+
+
+def _guest_checks(g, target, prefix):
+    reboot = RESTARTS[prefix]
+    rows = g.get("checks", [])
+    needed = {reboot}
+    if prefix == "smoke":
+        needed |= SMOKE
+        for part in target["parts"]:
+            for check in parts.REGISTRY[part].checks:
+                if check not in {"homestead", *RESTARTS.values()}:
+                    needed.add("network-" + part if check == "platform-network" else check)
+    checks = {r.get("check"): r for r in rows}
+    if (len(checks) != len(rows) or not needed <= checks.keys() or any(r.get("passed") is not True for r in rows)
+            or not markers(checks[reboot].get("before_restart")) or not markers(checks[reboot].get("volumes"))):
+        raise ValueError("all workload checks and original RWO/RWX markers must pass")
+
+
+def validate_receipt(receipt, trial, phase, run, revision):
+    _receipt_identity(receipt, trial, phase, run, revision)
+    for prefix in RESTARTS:
+        guest = receipt["guests"][prefix]
+        _guest_stages(guest, trial, phase, prefix)
+        _guest_checks(guest, trial["target"], prefix)
     kernel_package_version([receipt])
+
+
+def qualify_checkout(receipt, trial, phase, run, revision):
+    """Check the PR validator controls. A pressure-control success is still a failed candidate."""
+    _receipt_identity(receipt, trial, phase, run, revision)
+    if (receipt.get("build") != "checkout" or not combinations.RUN.fullmatch(run)
+            or not re.fullmatch(r"[0-9a-f]{40}", revision) or phase not in ("fresh", "upgrade")):
+        raise ValueError("Only an exact checkout rehearsal can qualify the PR validator")
+    guests = receipt["guests"]
+    target = trial["target"]
+    if phase == "upgrade" and "kernel" not in trial:
+        for g in guests.values():
+            refusal = (g.get("operation") or {}).get("validated_only_refusal") or {}
+            if (refusal.get("status") != 400 or refusal.get("upgrade_started") is not False
+                    or not (refusal.get("reason") or "").startswith(("No tested upgrade path matches this cluster.",
+                                                                     "The tested combination differs from the review."))):
+                raise ValueError("Validated only must refuse the unreviewed upgrade before the Custom rehearsal")
+    if kernel_package_version([receipt]) is None:
+        raise ValueError("The checkout control requires observed kernel package revisions")
+    pressure = guests["pressure"]
+    if not any(row.get("check") == RESTARTS["pressure"] and row.get("passed") is False for row in pressure.get("checks", [])):
+        validate_receipt(receipt, trial, phase, run, revision)
+        return "qualified-positive"
+    if target["parts"].get("longhorn") != "v1.13.0":
+        raise ValueError("This negative control only applies to the pinned Longhorn v1.13.0 failure")
+    _guest_stages(guests["smoke"], trial, phase, "smoke")
+    _guest_checks(guests["smoke"], target, "smoke")
+    _guest_stages(pressure, trial, phase, "pressure", last_edge_read="after_upgrade_relief")
+    qualification_pressure.verify(pressure)
+    if (pressure.get("after_relief") != target
+            or pressure.get("kernel_packages_after_relief") != pressure["kernel_packages"]["after_restart"]):
+        raise ValueError("The same exact stack and kernel must be observed after the original files recover")
+    control = pressure["pressure_control"]
+    if target["topology"] == combinations.HA:
+        nodes = {r["name"]: r for r in pressure["nodes_after_restart"]}
+        if ({r["name"]: r["boot_id"] for r in pressure["nodes_after"]} != control["before"]["boots"]
+                or {k: r["boot_id"] for k, r in nodes.items()} != control["blocked"]["boots"]
+                or {r["name"]: r for r in pressure.get("nodes_after_relief", [])} != nodes):
+            raise ValueError("The recovered hosts must be the same HA servers used by the rehearsal")
+    elif len(control["blocked"]["boots"]) != 1:
+        raise ValueError("A single-node control must use one guest")
+    return "negative-control"
+
+
+def qualification_summary(plans, files, run, revision, attempt):
+    if set(plans) != CHECKOUT_PHASES.keys() or set(files) != plans.keys():
+        raise ValueError("Every PR validator control requires its own receipt")
+    baseline = plans["fresh"]
+    vip, ha, rolling = (plans[key] for key in ("upgrade-kube-vip", "fresh-ha3", "rolling-kernel-ha3"))
+    if (plans["upgrade"] != baseline or baseline["target"]["topology"] != "single-node"
+            or transition(baseline["source"], baseline["target"]) != "cdi"
+            or vip["source"] != baseline["source"] or transition(vip["source"], vip["target"]) != "kube-vip"
+            or ha != {key: dict(value, topology=combinations.HA) for key, value in baseline.items()}
+            or rolling["target"]["topology"] != combinations.HA or not rolling.get("kernel")
+            or transition(rolling["source"], rolling["target"]) != "kernel"
+            or rolling["source"]["parts"] != ha["source"]["parts"]):
+        raise ValueError("The validator must exercise the CDI, kube-vip, and three-server rolling kernel paths")
+    outcomes = {}
+    for role, phase in CHECKOUT_PHASES.items():
+        trial, receipt = plans[role], files[role]
+        if receipt.get("attempt") != attempt:
+            raise ValueError("A checkout control belongs to a different run attempt")
+        outcomes[role] = qualify_checkout(receipt, trial, phase, run, revision)
+    if "negative-control" not in outcomes.values():
+        raise ValueError("No guest demonstrated rejection of the pinned pressure failure and independent recovery")
+    return outcomes
 
 
 def record(document, trial, receipts, run, revision):
@@ -479,7 +572,7 @@ def record(document, trial, receipts, run, revision):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["plan", "record"])
+    parser.add_argument("command", choices=["plan", "record", "plan-controls", "qualify-controls"])
     parser.add_argument("--profile", choices=["auto", *PROFILES], default="auto", help="daily layout, or auto to rotate all supported layouts")
     parser.add_argument("--data", type=pathlib.Path, default=DATA)
     parser.add_argument("--receipts", type=pathlib.Path)
@@ -488,7 +581,24 @@ def main():
     args = parser.parse_args()
     document = json.loads(args.data.read_text(encoding="utf-8"))
     combinations.check(document)
-    if args.command == "plan":
+    if args.command == "plan-controls":
+        print(json.dumps(checkout_plans(args.proof_fixture, candidates.host_packages()), separators=(",", ":")))
+    elif args.command == "qualify-controls":
+        if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+            parser.error("the validator control summary is only for a pull request")
+        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+        paths = {role: args.receipts / f"pr-validator-{attempt}-{role}" / "combination-receipt.json" for role in CHECKOUT_PHASES}
+        files = {role: json.loads(path.read_bytes()) for role, path in paths.items()}
+        outcomes = qualification_summary(json.loads(os.environ["CHECKOUT_PLANS"]), files, os.environ["RUN_URL"],
+                                         os.environ["TEST_REVISION"], attempt)
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print("## PR validator controls\n", file=summary)
+            for role, outcome in outcomes.items():
+                description = ("Ordinary rehearsal passed. Longhorn pressure failure rejected and both files recovered."
+                               if outcome == "negative-control" else "All rehearsal checks passed, including the pressure restart.")
+                print(f"- **{role}** — {description}", file=summary)
+            print("\nThese results qualify the checkout validator. Publishing a combination requires a separate release rehearsal.", file=summary)
+    elif args.command == "plan":
         explicit = os.getenv("COMBINATION", "").strip()
         if args.proof_fixture:
             trial = proof_trial(args.proof_fixture, args.profile, candidates.host_packages() if args.kernel_proof else None)

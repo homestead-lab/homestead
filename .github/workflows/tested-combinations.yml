@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/tested-combinations.yml
       - scripts/tested_combinations.py
+      - scripts/qualification_pressure.py
+      - tests/test_qualification_controls.py
       - tests/integration/combination-proof.json
       - tests/integration/validation*py
       - scripts/combination_provenance.py
@@ -28,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tested-combinations-${{ github.event_name == 'pull_request' && github.ref || 'catalogue' }}
+  group: ${{ github.event_name == 'pull_request' && format('qualify-validator-{0}', github.ref) || 'tested-combinations-catalogue' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -37,6 +39,7 @@ jobs:
     outputs:
       trial: ${{ steps.plan.outputs.trial }}
       phases: ${{ steps.plan.outputs.phases }}
+      controls: ${{ steps.plan.outputs.controls }}
       caption: ${{ steps.plan.outputs.caption }}
       revision: ${{ steps.code.outputs.commit }}
     steps:
@@ -52,7 +55,9 @@ jobs:
           PROFILE: ${{ inputs.profile || 'auto' }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            trial=$(python3 scripts/tested_combinations.py plan --proof-fixture tests/integration/combination-proof.json)
+            controls=$(python3 scripts/tested_combinations.py plan-controls --proof-fixture tests/integration/combination-proof.json)
+            echo "controls=$controls" >> "$GITHUB_OUTPUT"
+            trial=$(jq -c .fresh <<< "$controls")
           else
             trial=$(python3 scripts/tested_combinations.py plan --profile "$PROFILE")
           fi
@@ -61,7 +66,7 @@ jobs:
             echo 'No eligible new install or upgrade was found for this run.' >> "$GITHUB_STEP_SUMMARY"
             echo 'phases=[]' >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            echo 'phases=["fresh","upgrade","upgrade-kube-vip","fresh-ha3","rolling-kernel-ha3"]' >> "$GITHUB_OUTPUT"
+            echo "phases=$(jq -c keys <<< "$controls")" >> "$GITHUB_OUTPUT"
           elif jq -e '.source != null' <<< "$trial" >/dev/null; then
             echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
           else
@@ -78,7 +83,7 @@ jobs:
           fi
 
       - name: Keep the discovery revision and exact trial for the signing check
-        if: steps.plan.outputs.trial != 'null'
+        if: github.event_name != 'pull_request' && steps.plan.outputs.trial != 'null'
         env:
           REVISION: ${{ steps.code.outputs.commit }}
           TRIAL: ${{ steps.plan.outputs.trial }}
@@ -86,7 +91,7 @@ jobs:
         run: |
           jq -n --arg revision "$REVISION" --arg run "$RUN_URL" --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson trial "$TRIAL" \
             '{revision: $revision, run: $run, attempt: $attempt, trial: $trial}' > "$RUNNER_TEMP/plan.json"
-      - if: steps.plan.outputs.trial != 'null'
+      - if: github.event_name != 'pull_request' && steps.plan.outputs.trial != 'null'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: combination-plan-${{ github.run_attempt }}
@@ -94,7 +99,7 @@ jobs:
           if-no-files-found: error
 
   rehearse:
-    name: rehearse (${{ matrix.phase }}) · ${{ github.event_name == 'pull_request' && 'PR rehearsal' || needs.discover.outputs.caption }}
+    name: ${{ github.event_name == 'pull_request' && 'PR validator control' || 'rehearse' }} (${{ matrix.phase }}) · ${{ github.event_name == 'pull_request' && 'checkout' || needs.discover.outputs.caption }}
     needs: discover
     if: needs.discover.outputs.trial != 'null'
     strategy:
@@ -130,30 +135,24 @@ jobs:
       - name: Verify observed versions, workloads and original files through restart
         env:
           TRIAL: ${{ needs.discover.outputs.trial }}
+          CHECKOUT_PLANS: ${{ needs.discover.outputs.controls }}
           TEST_REVISION: ${{ needs.discover.outputs.revision }}
           PHASE: ${{ matrix.phase }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           optional=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            optional+=(--checkout)
-            if [[ "$PHASE" == upgrade-kube-vip ]]; then
-              # Exercise a second in-place transition on the identical starting stack.
-              fixture="$RUNNER_TEMP/kube-vip-upgrade.json"
-              jq '.update = {"kube-vip":"0.11.2"}' tests/integration/combination-proof.json > "$fixture"
-              TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture "$fixture")
-              PHASE=upgrade
-            elif [[ "$PHASE" == rolling-kernel-ha3 ]]; then
-              TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture tests/integration/combination-proof.json --profile k3s-ha3 --kernel-proof)
-              PHASE=upgrade
-            elif [[ "$PHASE" == fresh-ha3 ]]; then
-              TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture tests/integration/combination-proof.json --profile k3s-ha3)
-              PHASE=fresh
-            fi
+            optional+=(--checkout --qualification)
+            TRIAL=$(jq -ce --arg phase "$PHASE" '.[$phase]' <<< "$CHECKOUT_PLANS")
+            case "$PHASE" in
+              fresh|fresh-ha3) PHASE=fresh ;;
+              upgrade|upgrade-kube-vip|rolling-kernel-ha3) PHASE=upgrade ;;
+              *) exit 1 ;;
+            esac
           fi
           python3 -u tests/integration/validation_combination.py "$PHASE" "$RUNNER_TEMP/rehearsal" "${optional[@]}"
       - name: Report rehearsal checks and volume recovery time
-        if: always()
+        if: always() && (github.event_name != 'pull_request' || failure())
         run: python3 scripts/rehearsal_diagnostic.py "$RUNNER_TEMP/rehearsal/combination-receipt.json"
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -165,11 +164,45 @@ jobs:
             ${{ runner.temp }}/rehearsal/*console.log
           if-no-files-found: warn
       - name: Keep the small release receipt separately from the diagnostic logs
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: combination-receipt-${{ github.run_attempt }}-${{ matrix.phase }}
           path: ${{ runner.temp }}/rehearsal/combination-receipt.json
           if-no-files-found: error
+
+      - name: Keep the checkout evidence for independent validator qualification
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr-validator-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/rehearsal/combination-receipt.json
+          if-no-files-found: error
+
+  qualify-validator:
+    name: Qualify PR validator with positive workloads and negative pressure control
+    needs: [discover, rehearse]
+    if: github.event_name == 'pull_request' && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all qualification scenarios to finish
+        env:
+          RESULT: ${{ needs.rehearse.result }}
+        run: test "$RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.discover.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: pr-validator-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/controls
+      - name: Verify every checkout receipt and the recovered original files
+        env:
+          CHECKOUT_PLANS: ${{ needs.discover.outputs.controls }}
+          TEST_REVISION: ${{ needs.discover.outputs.revision }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/tested_combinations.py qualify-controls --receipts "$RUNNER_TEMP/controls"
 
   propose:
     needs: [discover, rehearse]
