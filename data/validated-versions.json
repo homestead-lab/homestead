@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-11T12:33:21Z",
+ "generated": "2026-12-11T22:59:32Z",
  "ha_combinations": [
   {
    "homestead": "2.9.1-dev.24",
@@ -46,15 +46,288 @@
       "kernel.apparmor_restrict_unprivileged_unconfined": "0"
      }
     }
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "linux-image-7.0.0-44-generic",
+    "reason": "vm failed; console failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-11",
+    "version": "7.0.0-44.44"
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "apparmor",
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-11",
+    "version": "5.0.2-0ubuntu1~26.04.1"
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "linux-firmware",
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-11",
+    "version": "20260319.git217ca6e4.1ubuntu"
+   },
+   {
+    "affects": [
+     "homestead",
+     "kubevirt",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "package": "linux-image-7.0.0-48-generic",
+    "reason": "vm failed; console failed; unclean-restart failed; disk-pressure-restart failed",
+    "status": "bad",
+    "tested": "2026-12-11",
+    "version": "7.0.0-48.48"
    }
   ]
  },
  "images": {},
  "platform": {
-  "cdi": [],
-  "k3s": [],
-  "kubevirt": [],
-  "longhorn": [],
+  "cdi": [
+   {
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "inconclusive": true,
+    "installed_with": {
+     "cdi": "v1.67.0",
+     "k3s": "v1.37.3+k3s1",
+     "kube-vip": "0.11.1",
+     "kubevirt": "v1.10.0",
+     "longhorn": "v1.13.0",
+     "macvtap": "v0.13.2"
+    },
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "Other checks prevented a verdict (vm, console blocked by vm, unclean-restart, platform-inventory-pressure, disk-pressure-restart).",
+    "status": "untested",
+    "test_environment": {
+     "architecture": "x86_64",
+     "kernel": "7.0.0-44-generic",
+     "os": "Ubuntu 26.04.1 LTS",
+     "sysctls": {}
+    },
+    "tested": "2026-12-11",
+    "version": "v1.67.0"
+   }
+  ],
+  "k3s": [
+   {
+    "affects": [
+     "homestead",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "installed_with": {
+     "cdi": "v1.67.0",
+     "k3s": "v1.37.3+k3s1",
+     "kube-vip": "0.11.1",
+     "kubevirt": "v1.10.0",
+     "longhorn": "v1.13.0",
+     "macvtap": "v0.13.2"
+    },
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "disk-pressure-restart failed",
+    "status": "bad",
+    "test_environment": {
+     "architecture": "x86_64",
+     "kernel": "7.0.0-44-generic",
+     "os": "Ubuntu 26.04.1 LTS",
+     "sysctls": {}
+    },
+    "tested": "2026-12-11",
+    "version": "v1.37.3+k3s1"
+   }
+  ],
+  "kubevirt": [
+   {
+    "affects": [
+     "kubevirt"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "installed_with": {
+     "cdi": "v1.67.0",
+     "k3s": "v1.37.3+k3s1",
+     "kube-vip": "0.11.1",
+     "kubevirt": "v1.10.0",
+     "longhorn": "v1.13.0",
+     "macvtap": "v0.13.2"
+    },
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "vm failed",
+    "status": "bad",
+    "test_environment": {
+     "architecture": "x86_64",
+     "kernel": "7.0.0-44-generic",
+     "os": "Ubuntu 26.04.1 LTS",
+     "sysctls": {}
+    },
+    "tested": "2026-12-11",
+    "version": "v1.10.0"
+   }
+  ],
+  "longhorn": [
+   {
+    "affects": [
+     "homestead",
+     "longhorn"
+    ],
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "installed_with": {
+     "cdi": "v1.67.0",
+     "k3s": "v1.37.3+k3s1",
+     "kube-vip": "0.11.1",
+     "kubevirt": "v1.10.0",
+     "longhorn": "v1.13.0",
+     "macvtap": "v0.13.2"
+    },
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "disk-pressure-restart failed",
+    "status": "bad",
+    "test_environment": {
+     "architecture": "x86_64",
+     "kernel": "7.0.0-44-generic",
+     "os": "Ubuntu 26.04.1 LTS",
+     "sysctls": {}
+    },
+    "tested": "2026-12-11",
+    "version": "v1.13.0"
+   }
+  ],
   "rke2": []
+ },
+ "platform_addons": {
+  "kube-vip": [
+   {
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "inconclusive": true,
+    "installed_with": {
+     "cdi": "v1.67.0",
+     "k3s": "v1.37.3+k3s1",
+     "kube-vip": "0.11.2",
+     "kubevirt": "v1.10.0",
+     "longhorn": "v1.13.0",
+     "macvtap": "v0.13.2",
+     "multus": "v4.3.102"
+    },
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "Other checks prevented a verdict (vm, console blocked by vm, unclean-restart, platform-inventory-pressure, disk-pressure-restart).",
+    "status": "untested",
+    "test_environment": {
+     "architecture": "x86_64",
+     "kernel": "7.0.0-44-generic",
+     "os": "Ubuntu 26.04.1 LTS",
+     "sysctls": {}
+    },
+    "tested": "2026-12-11",
+    "version": "0.11.2"
+   }
+  ],
+  "macvtap": [
+   {
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "inconclusive": true,
+    "installed_with": {
+     "cdi": "v1.67.0",
+     "k3s": "v1.37.3+k3s1",
+     "kube-vip": "0.11.1",
+     "kubevirt": "v1.10.0",
+     "longhorn": "v1.13.0",
+     "macvtap": "v0.13.2",
+     "multus": "v4.3.118"
+    },
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "Other checks prevented a verdict (vm, console blocked by vm, platform-inventory-pressure, disk-pressure-restart).",
+    "status": "untested",
+    "test_environment": {
+     "architecture": "x86_64",
+     "kernel": "7.0.0-44-generic",
+     "os": "Ubuntu 26.04.1 LTS",
+     "sysctls": {}
+    },
+    "tested": "2026-12-11",
+    "version": "v0.13.2"
+   }
+  ],
+  "multus": [
+   {
+    "evidence": "https://github.com/homestead-lab/homestead/actions/runs/48873694424",
+    "inconclusive": true,
+    "installed_with": {
+     "cdi": "v1.67.0",
+     "k3s": "v1.37.3+k3s1",
+     "kube-vip": "0.11.1",
+     "kubevirt": "v1.10.0",
+     "longhorn": "v1.13.0",
+     "macvtap": "v0.13.2",
+     "multus": "4.3.214"
+    },
+    "not_covered": [
+     "gpu-passthrough",
+     "real-disks"
+    ],
+    "reason": "Other checks prevented a verdict (vm, console blocked by vm, platform-inventory-pressure, disk-pressure-restart).",
+    "status": "untested",
+    "test_environment": {
+     "architecture": "x86_64",
+     "kernel": "7.0.0-44-generic",
+     "os": "Ubuntu 26.04.1 LTS",
+     "sysctls": {}
+    },
+    "tested": "2026-12-11",
+    "version": "4.3.214"
+   }
+  ]
  }
 }
