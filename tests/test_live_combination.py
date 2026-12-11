@@ -1,5 +1,7 @@
 """The platform upgrade write must independently match the observed source and its signed route."""
 import copy
+import base64
+import gzip
 import json
 import multiprocessing
 import tempfile
@@ -252,6 +254,31 @@ class InventoryTests(unittest.TestCase):
                 extra["metadata"]["name"] += "-cni"
                 with self.assertRaisesRegex(ValueError, "deployed chart"):
                     match([live, extra], release)
+
+    def test_real_kube_vip_helm_release_matches_the_running_workload(self):
+        # helm template kube-vip kube-vip-0.11.1.tgz -n kube-system using
+        # homestead_addons.kube_vip_values("ens3", True). Keep the original
+        # formatting, notably the stand-alone empty resources collection.
+        manifest = (Path(__file__).parent / "fixtures/kube-vip-0.11.1-daemonset.yaml").read_text(encoding="utf-8")
+        version, namespace = "0.11.1", "kube-system"
+        name = "kube-vip"
+        record = {"name": name, "namespace": namespace, "info": {"status": "deployed"}, "manifest": manifest,
+                  "chart": {"metadata": {"name": name, "version": version, "appVersion": "v1.2.3"}}}
+        payload = base64.b64encode(base64.b64encode(gzip.compress(json.dumps(record).encode()))).decode()
+        secret = {"metadata": {"labels": {"version": "1"}}, "data": {"release": payload}}
+        selector = "/api/v1/namespaces/kube-system/secrets?labelSelector=owner%3Dhelm%2Cname%3Dkube-vip"
+        read = {selector: {"items": [secret]}}.__getitem__
+        chart = {"spec": {"repo": "https://kube-vip.github.io/helm-charts", "chart": name,
+                          "targetNamespace": namespace, "version": version}}
+        container = {"name": name, "image": "ghcr.io/kube-vip/kube-vip:v1.2.3"}
+        live = {"metadata": {"namespace": namespace, "name": name, "generation": 1, "annotations": {
+                    "meta.helm.sh/release-name": name, "meta.helm.sh/release-namespace": namespace}},
+                "spec": {"template": {"spec": {"containers": [container]}}},
+                "status": {"observedGeneration": 1, "numberReady": 1, "desiredNumberScheduled": 1, "updatedNumberScheduled": 1}}
+        self.assertEqual(version, LIVE._helm(read, name, [live], chart))
+        container["image"] = "example.org/kube-vip/kube-vip:v1.2.3"
+        with self.assertRaisesRegex(ValueError, "container images"):
+            LIVE._helm(read, name, [live], chart)
 
     def test_upstream_manifest_and_packaged_helm_operator_require_the_observed_release_and_ready_deployment(self):
         for part, name, ver, field, group, path in (
