@@ -130,6 +130,7 @@ class RolloutTests(unittest.TestCase):
         return ops.RESOLVERS["os-rollout"](item)
 
     def test_review_of_kernel_only_host_shows_the_exact_signed_package(self):
+        self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
         self.hosts.facts["node-1"] = {**facts(["linux-generic", "linux-image-7.0.0-55-generic"]), "package_manager": "apt"}
         candidate = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
         with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": candidate}):
