@@ -97,6 +97,19 @@ def recheck_current(ref):
     _check_live(ref, ref["idx"])
 
 
+def review_blocker(steps):
+    if not 1 <= len(steps) <= MAX_STEPS:
+        return "This move needs between one and twelve component changes."
+    for step in steps:
+        if step["part"] == "longhorn":
+            return ("Review the Longhorn update separately in Settings > Updates. "
+                    "Storage upgrades require their own backup and upgrade choices. "
+                    "If the update is held, wait for a matching tested set.")
+        if step["part"] not in SUPPORTED:
+            return f"Review {PARTS.NAMES[step['part']]} separately in Settings > Updates before planning the remaining steps."
+    return ""
+
+
 def preview(body):
     target_id = body.get("target_id")
     if set(body) != {"target_id"} or not isinstance(target_id, str) or not target_id:
@@ -104,13 +117,8 @@ def preview(body):
     with POLICY.POLICY_LOCK:
         observed, doc, versions = _live(target_id)
         steps, target = _route(observed, doc, versions, target_id)
-        if not 1 <= len(steps) <= MAX_STEPS:
-            raise ValueError("This move needs between one and twelve component changes.")
-        for step in steps:
-            if step["part"] not in SUPPORTED:
-                if step["part"] == "longhorn":
-                    raise ValueError("Review the Longhorn update separately in Settings > Updates. Choose its storage upgrade mode and review backup requirements there.")
-                raise ValueError(f"Review {PARTS.NAMES[step['part']]} separately in Settings > Updates before planning the remaining steps.")
+        if reason := review_blocker(steps):
+            raise ValueError(reason)
         evidence = _health(observed)
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
@@ -125,7 +133,7 @@ def preview(body):
             plan = {**pin, "created": now, "expires": now + PREVIEW_SECONDS}
             ref = {"plan": plan, "key": key, "checksum": _digest(plan), "stage": "review", "idx": 0}
             job = OPS.start(KIND, "Move to a tested combination", {"kind": "Cluster", "name": "Platform"},
-                            "/settings", ref, "Waiting for approval of these exact steps.")
+                            "/settings?tab=updates#settingsComponents", ref, "Waiting for approval of these exact steps.")
             return {**plan, "id": job["id"], "checksum": ref["checksum"]}
 
 
@@ -265,7 +273,17 @@ def cancel_run(item, _options):
     return "Remaining steps cancelled. Any submitted upgrade has its own job."
 
 
+def job_view(item, out):
+    """Only share the progress needed by Jobs. Keep the approval and health baseline private."""
+    ref = item["ref"]
+    steps = ref.get("plan", {}).get("steps", [])
+    out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
+                   "steps": [{"name": PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
+                              "tested": bool(s["combination"])} for s in steps]}
+
+
 def register(ops):
+    ops.VIEWS[KIND] = job_view
     ops.RESOLVERS[KIND] = resolve
     ops.CANCELLERS[KIND] = (cancel_plan, cancel_run)
     ops.OUTSIDE_LOCK.add(KIND)

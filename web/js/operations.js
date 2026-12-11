@@ -3,6 +3,42 @@ let operationTimer = null;
 let operationPanelOpen = false;
 
 const operationActive = operation => !["succeeded", "failed", "cancelled"].includes(operation.status);
+
+function moveNeedsAttention(job) {
+  return operationActive(job) && job.move?.phase === "paused";
+}
+
+function moveProgress(job) {
+  if (job.kind !== "combination-move" || !job.move) return "";
+  const {steps, completed, child} = job.move;
+  const paused = moveNeedsAttention(job);
+  const component = child && STATE.data.operations?.find(item => item.id === child);
+  const link = component ? UI.button("View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
+  const reason = (job.message || "").replace(/^Move paused\. /, "");
+  const notice = paused ? UI.callout("warn", `Paused at step ${completed + 1} of ${steps.length}`,
+    `<div>${esc(reason)}</div>`, {className:"combo-notice", actions:link}) : "";
+  const timeline = UI.steps(steps.map((step, index) => {
+    let status = "Waiting", tone = "neutral";
+    if (index < completed) {
+      status = "Health checks passed";
+      tone = "ok";
+    } else if (index === completed && paused) {
+      status = "Needs attention";
+      tone = "warn";
+    } else if (!operationActive(job)) {
+      status = index === completed && child ? "Check update job" : "Stopped";
+    } else if (index === completed) {
+      const stopped = component && ["failed", "cancelled"].includes(component.status);
+      status = stopped ? "Check update job" : component?.status === "succeeded" ? "Checking health" : child ? "Updating" : "Checking";
+      tone = stopped ? "warn" : "info";
+    }
+    return {title:step.name, asideHtml:UI.chip(status,tone),
+      detailHtml:`<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
+        + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
+  }));
+  return `${notice}<div class="combo-timeline">${timeline}</div>${paused ? "" : link}`;
+}
+
 // A job's chip tone (UI.chip), here and in the VM imports list.
 const operationTone = status => status === "succeeded" ? "ok" : status === "failed" ? "bad" :
   status === "cancelled" ? "neutral" : "warn";
@@ -56,15 +92,16 @@ function renderOperations() {
   if (window.applyRole) window.applyRole();
 }
 
-function operationCard(operation) { return `<article class="jobitem" data-operation="${esc(operation.id)}">
+function operationCard(operation) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
     <div class="jobitemtop"><div><b>${UI.statusDot(({succeeded:"ok",failed:"bad",cancelled:"neutral"})[operation.status] || "warn")}${esc(operation.title)}</b>
-      <span>${esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "")}${esc(operation.resource?.kind || operation.kind)}</span></div>
-      ${UI.chip(operation.status, operationTone(operation.status))}</div>
-    ${operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
-    <div class="jobfoot"><span>${esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
+      <span>${operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
+      ${UI.chip(moveNeedsAttention(operation) ? "Paused" : operation.status, operationTone(operation.status))}</div>
+    ${moveProgress(operation)}
+    ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
+    <div class="jobfoot"><span>${moveNeedsAttention(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
     <div class="jobactions">
       <span class="jobactions-side"><button class="btn sm" data-tip="Every step the job has taken, and the output of the process doing the work" onclick="operationLog(${jsq(operation.id)})">${icon("log")}Log</button>${operationActive(operation) || operation.dismissible === false ? "" : `<button class="btn sm" data-need="operator" data-tip="Remove this finished job from the list. Volumes and the records needed for recovery are kept." onclick="dismissOperation(${jsq(operation.id)})">Dismiss</button>`}</span>
-      <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">Open</button>
+      <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">${operation.move ? "Updates" : "Open"}</button>
       ${operation.preparation_archivable ? `<button class="btn sm" data-need="admin" onclick="selfDataArchiveReview(${jsq(operation.id)})">Archive preparation</button>` : ""}
       ${operation.power_recovery ? `<button class="btn sm" data-need="admin" onclick="powerRecoveryReview(${jsq(operation.id)})">Check outcome</button>` : ""}
       ${operation.storage_recovery ? `<button class="btn sm" data-need="admin" onclick="storageRecoveryReview(${jsq(operation.id)})">Review storage move</button>` : ""}
@@ -73,7 +110,7 @@ function operationCard(operation) { return `<article class="jobitem" data-operat
       ${operation.mutation_recovery && operation.kind === "vm-create" && operation.status === "failed" ? `<button class="btn sm danger" data-need="admin" data-tip="Shows what this create made and what removing it takes away" onclick="vmCreateRemoveReview(${jsq(operation.id)})">Remove kept resources</button>` : ""}
       ${operation.resumable ? `<button class="btn sm pri" data-need="admin" data-tip="Run the remaining steps, starting from the one where it stopped" onclick="resumeOperation(${jsq(operation.id)})">Resume job</button>` : ""}
       ${operation.cleanable ? `<button class="btn sm ${operation.tracking_only || ["disk-retire", "helm"].includes(operation.kind) ? "" : "danger"}" data-need="admin" data-tip="${operation.tracking_only ? "Review the resources that were kept and the recovery choices. Nothing is deleted." : ["disk-retire", "helm"].includes(operation.kind) ? "Shows what it restores" : "Shows what it left behind and what cleaning up removes"}" onclick="cancelOperation(${jsq(operation.id)})">${operation.tracking_only ? "Review kept resources" : "Clean up"}</button>` : ""}
-      ${operation.cancellable ? `<button class="btn sm danger" data-need="${operation.copy_recovery ? "admin" : "operator"}" data-tip="Shows what can be stopped or recovered before anything changes" onclick="cancelOperation(${jsq(operation.id)})">${operation.rename_recovery || operation.copy_recovery ? "Check outcome" : operation.status === "cancelling" ? "Cancel again" : "Cancel job"}</button>` : ""}
+      ${operation.cancellable ? `<button class="btn sm danger" data-need="${operation.copy_recovery || operation.move ? "admin" : "operator"}" data-tip="Shows what can be stopped or recovered before anything changes" onclick="cancelOperation(${jsq(operation.id)})">${operation.rename_recovery || operation.copy_recovery ? "Check outcome" : operation.status === "cancelling" ? "Cancel again" : operation.move ? "Cancel remaining steps" : "Cancel job"}</button>` : ""}
     </div>
   </article>`; }
 
@@ -84,15 +121,15 @@ function paintJobsDialog() {
   const host = $("#jobsDialogList");
   if (!host) return;
   const items = STATE.data.operations || [];
-  const attention = items.filter(item => item.status === "failed");
-  const active = items.filter(operationActive);
+  const attention = items.filter(item => item.status === "failed" || moveNeedsAttention(item));
+  const active = items.filter(item => operationActive(item) && !moveNeedsAttention(item));
   const completed = items.filter(item => ["succeeded", "cancelled"].includes(item.status));
   const selected = items.find(item => item.id === selectedJobId) || attention[0] || active[0] || completed[0];
   selectedJobId = selected?.id || "";
   // Capture disclosure state before replacing the DOM; polling must not close it.
   const expanded = [...host.querySelectorAll("details[open][data-disclosure]")].map(el => [el.dataset.disclosure, el.closest("[data-operation]")?.dataset.operation || ""]);
   const rows = items => items.map(item => ({key:item.id, title:item.title,
-    tone:({succeeded:"ok",failed:"bad",cancelled:"neutral"})[item.status] || "warn", detail:`${item.status}${item.resource?.namespace ? ` · ${item.resource.namespace}` : ""}`, attention:item.status === "failed"}));
+    tone:({succeeded:"ok",failed:"bad",cancelled:"neutral"})[item.status] || "warn", detail:`${moveNeedsAttention(item) ? "Paused" : item.status}${item.resource?.namespace ? ` · ${item.resource.namespace}` : ""}`, attention:item.status === "failed" || moveNeedsAttention(item)}));
   const stale = STATE.operationsStale ? UI.callout("warn", "Connection lost", "The last known status is shown. Homestead keeps checking, and does not assume the jobs have finished.") : "";
   host.innerHTML = stale + (selected ? UI.masterDetail([
     {key:"attention", title:`Needs attention · ${attention.length}`, items:rows(attention)},
@@ -101,7 +138,11 @@ function paintJobsDialog() {
   ], selectedJobId, operationCard(selected), {label:"Jobs", detailLabel:"Selected job", onSelect:id => `selectJob(${jsArg(id)})`}) : '<div class="empty small">No jobs.</div>');
   if (selected) {
     // A running job is never cleared; only a finished one kept back is a record.
-    if (selected.dismissible === false && !operationActive(selected)) host.querySelector(".dialog-master-content .jobfoot").insertAdjacentHTML("afterend", '<p class="ui-help">This recovery record is kept until its outcome is resolved.</p>');
+    if (selected.dismissible === false && !operationActive(selected)) {
+      const reason = selected.kind === "platform-upgrade" ? "The move to a tested set still needs this update result."
+        : "This recovery record is kept until its outcome is resolved.";
+      host.querySelector(".dialog-master-content .jobfoot").insertAdjacentHTML("afterend", `<p class="ui-help">${reason}</p>`);
+    }
   }
   for (const detail of host.querySelectorAll("details[data-disclosure]")) {
     if (expanded.some(([label, id]) => label === detail.dataset.disclosure && id === (detail.closest("[data-operation]")?.dataset.operation || ""))) detail.open = true;
@@ -170,11 +211,18 @@ async function refreshOperations(immediate = false) {
   if (!ME) return;
   if (immediate) operationsChangedAt = Date.now();
   try {
+    const previousMove = window.currentCombinationMove?.();
     // keep: the tray outlives every page. A read abandoned by navigating away
     // never settles, which stopped this loop for good - the job an App Store
     // install started sat at "queued" while its container ran.
     STATE.data.operations = await api("/api/operations", { keep: true });
     STATE.operationsStale = false;
+    const currentMove = window.currentCombinationMove?.();
+    if (previousMove?.id !== currentMove?.id || previousMove?.move.completed !== currentMove?.move.completed) {
+      if ($("#settingsComponents")) window.clusterComponentsPaint?.();
+    }
+    if (previousMove?.updated_at !== currentMove?.updated_at || previousMove?.move.phase !== currentMove?.move.phase)
+      window.refreshCombinationMove?.();
     const seen = JSON.stringify(STATE.data.operations);
     if (seen !== operationsSeen) { operationsSeen = seen; operationsChangedAt = Date.now(); }
     renderOperations();

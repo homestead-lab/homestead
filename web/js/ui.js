@@ -407,7 +407,7 @@ const UI = (() => {
   const steps = (list, current = -1) => current >= 0 ? track(list, current) : `<ol class="ui-steps guide">${list.map((step, i) => {
     const state = current < 0 ? "" : i < current ? "done" : i === current ? "current" : "todo";
     return `<li class="${state}"><span class="ui-step-num">${state === "done" ? svg("check") : i + 1}</span>
-      <div><div class="ui-step-title">${text(step.title)}</div>${step.detailHtml ? `<div class="ui-step-detail">${step.detailHtml}</div>` : ""}</div></li>`;
+      <div><div class="ui-step-title">${text(step.title)}${step.asideHtml || ""}</div>${step.detailHtml ? `<div class="ui-step-detail">${step.detailHtml}</div>` : ""}</div></li>`;
   }).join("")}</ol>`;
 
   /* A bar for work under way: value 0-100, or null while it is unknown. */

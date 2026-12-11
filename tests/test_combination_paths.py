@@ -7,7 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "server"))
 import homestead_combination_paths as paths
 import homestead_combinations as C
-from homestead_components import next_step
+from homestead_components import _move_path, next_step
 
 
 class PathTests(unittest.TestCase):
@@ -54,6 +54,20 @@ class PathTests(unittest.TestCase):
         self.assertEqual(["cdi", "longhorn"], [s["part"] for s in result["steps"]])
         self.assertEqual("current", self.plan([self.record()])["status"])
 
+    def test_an_already_tested_installation_can_find_a_newer_set_through_an_untested_step(self):
+        current = self.record()
+        target = self.record({"cdi": "v1.67.0", "k3s": "v1.37.1+k3s1"})
+        result = self.plan([current, target])
+        self.assertEqual(("needs-tests", target["id"]), (result["status"], result["target_id"]))
+        self.assertEqual("current", self.plan([current, target], current)["status"])
+
+    def test_other_release_and_legacy_kernel_evidence_explain_the_hold(self):
+        other = self.record(homestead="2.9.1-dev.25")
+        self.assertIn(self.live["homestead"], self.plan([other])["reason"])
+        legacy = self.record()
+        del legacy["kernel_package_version"]
+        self.assertIn(self.live["kernel_package_version"], self.plan([legacy])["reason"])
+
     def test_missing_ci_steps_do_not_become_actions(self):
         dest = self.record({"cdi": "v1.67.0", "longhorn": "v1.13.0"})
         result = self.plan([dest])
@@ -99,6 +113,13 @@ class PathTests(unittest.TestCase):
         self.assertEqual("unavailable", self.plan([dest])["status"])
         self.live["kernel_package_version"] = ""
         self.assertEqual("unavailable", self.plan([dest])["status"])
+        self.assertIn("kernel package", self.plan([dest])["reason"])
+
+    def test_host_holds_distinguish_a_known_problem_from_an_unsupported_layout(self):
+        with patch.object(C, "available_host", return_value=False):
+            self.assertIn("problem with the running kernel", self.plan([])["reason"])
+        self.live["topology"] = "multi-node"
+        self.assertIn("three-server", self.plan([])["reason"])
 
     def test_no_downgrade_major_jump_or_missing_dependency(self):
         for version in ("v0.65.0", "v2.0.0", "v1.69.0"):
@@ -108,6 +129,15 @@ class PathTests(unittest.TestCase):
         self.assertIn("KubeVirt", self.plan([self.record({"k3s": "v1.37.1+k3s1"})])["reason"])
         self.live["parts"]["kubevirt"] = "v1.10.0"
         self.assertEqual("unavailable", self.plan([self.record({"k3s": "v1.37.1+k3s1"})])["status"])
+
+    def test_storage_review_does_not_hide_an_alternative_platform_move(self):
+        storage = self.record({"cdi": "v1.67.0", "longhorn": "v1.13.0"})
+        managed = self.record({"cdi": "v1.67.0", "k3s": "v1.37.1+k3s1"})
+        doc = {"static_combinations": [storage, managed]}
+        direct = _move_path(doc, self.live, self.versions, storage["id"])
+        self.assertEqual("separate-review", direct["status"])
+        self.assertIn("Longhorn", direct["reason"])
+        self.assertEqual(managed["id"], _move_path(doc, self.live, self.versions)["target_id"])
 
     def test_exhaustion_is_distinct_from_a_missing_test(self):
         dest = self.record({"cdi": "v1.67.0", "longhorn": "v1.13.0"})

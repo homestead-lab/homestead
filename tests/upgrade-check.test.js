@@ -26,9 +26,67 @@ test("a move through a missing test shows the CI versions and offers no apply ac
     steps:[{part:"cdi",from:"v1.66.1",to:"v1.67.0",combination:null,spec}]};
   run(`api = async () => (${JSON.stringify(plan)})`);
   await run("showCombinationPath()");
-  assert.match(run("rendered"), /Versions CI would need to test/);
+  assert.match(run("rendered"), /Untested combination[\s\S]*Versions after this step/);
   assert.match(run("rendered"), /v1\.67\.0/);
   assert.doesNotMatch(run("rendered"), /Review first update|Apply update/);
+});
+
+test("a storage hold and a different Homestead release explain why a move cannot start", async () => {
+  const run = page();
+  const spec = {homestead:"2.9.1-dev.26", topology:"three-server-ha", parts:{k3s:"v1.37.3+k3s1"}, host:{kernel:"7.0.0-44",sysctls:{}}};
+  const installed = {spec,move:{status:"unavailable",reason:"No tested set is published for Homestead 2.9.1-dev.26."}};
+  run(`STATE.data.components = {installed_combination:${JSON.stringify(installed)}}; STATE.data.validated = {settings:{platform:"validated"}}`);
+  const catalogue = run("combinationCatalogue")([{...spec, homestead:"2.9.1-dev.24",id:"old",upgrades_from:[]}]);
+  assert.match(catalogue, /This test covers Homestead 2.9.1-dev.24. You are running 2.9.1-dev.26/);
+  assert.doesNotMatch(catalogue, /Plan a move/);
+  const status = run("combinationMoveStatus");
+  assert.match(status(installed), /No tested set is published/);
+  assert.doesNotMatch(status(installed), /showCombinationPath/);
+  const route = {status:"needs-tests",target_id:"new",steps:2,untested:1};
+  assert.match(status({run:"current",move:route}), /2 updates · 1 untested/);
+  assert.doesNotMatch(status({move:{...route,status:"separate-review",reason:"Review Longhorn separately."}}), /showCombinationPath/);
+  assert.doesNotMatch(run("componentRow")({id:"cdi",name:"CDI",installed:"v1.66.1",error:"Timeout"}), /up to date/);
+});
+
+test("a paused move shows the step that needs attention and links to its child job", () => {
+  const run = page();
+  run("$ = () => ({})");
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  run('STATE.data.operations = [{id:"child"}]');
+  const job = {id:"parent",kind:"combination-move",status:"running",cancellable:true,move:{
+    child:"child", phase:"paused",completed:1,steps:[{name:"CDI",from:"v1",to:"v2",tested:false},{name:"Multus",from:"v3",to:"v4",tested:true}]}};
+  const html = run("operationCard")(job);
+  assert.match(html,/Paused[\s\S]*CDI[\s\S]*Health checks passed[\s\S]*Multus[\s\S]*Needs attention/);
+  assert.match(html,/View component update/);
+  assert.match(html,/Cancel remaining steps/);
+  assert.match(run("combinationMoveStatus")({},job),/Step 2 of 2 · Multus/);
+});
+
+test("the review shows risks before approval and only asks for an exception on untested steps", async () => {
+  const run = page();
+  run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;
+       modal = (_, html) => { globalThis.rendered = html };
+       globalThis.plan = {id:"review", checksum:"hash", target_pin:{install_run:"https://github.com/homestead-lab/homestead/actions/runs/1234"},
+         steps:[{part:"cdi", from:"v1", to:"v2", combination:null}, {part:"multus", from:"v3", to:"v4", combination:"signed"}]};
+       api = async () => plan`);
+  await run("reviewCombinationMove('signed')");
+  const html = run("rendered");
+  assert.match(html, /1 untested step[\s\S]*View final test/);
+  assert.match(html, /CDI[\s\S]*Untested combination[\s\S]*Disk imports in progress may restart[\s\S]*Multus[\s\S]*Tested together/);
+  assert.match(html, /Completed updates stay in place[\s\S]*comboMoveConsent[\s\S]*id="comboMoveStart"[^>]*disabled/);
+  run("plan.steps[0].combination = 'also-signed'");
+  await run("reviewCombinationMove('signed')");
+  assert.doesNotMatch(run("rendered"), /comboMoveConsent|Untested combination|id="comboMoveStart"[^>]*disabled/);
+  assert.match(run("rendered"), /Start this move/);
+});
+
+test("test cluster failures keep recovery details visible and escape profile and diagnostic text", () => {
+  const status = page()("rehearsalStatus");
+  const latest = {outcome:"failure",date:"2026-12-11",run:"javascript:bad",reasons:["<profile> — Low disk space. Both files verified after 2m 28s. <script>"]};
+  const result = status({latest});
+  assert.match(result,/Did not pass[\s\S]*separate test cluster[\s\S]*Low disk space\.<\/div><div>Both files verified after 2m 28s/);
+  assert.doesNotMatch(result,/<profile>|<script>|javascript:bad/);
+  assert.match(status({latest:{...latest,outcome:"success",reasons:[]}}), /Passed/);
 });
 
 test("starting a move with an untested step requires consent tied to the reviewed plan", async () => {
@@ -57,8 +115,8 @@ test("the Updates settings use one policy and confirm custom before enabling it"
   assert.match(html, /aria-pressed="true"[^>]*>Validated only/);
   assert.match(html, /aria-pressed="false"[^>]*>Custom/);
   assert.doesNotMatch(html, /name="vv_host"|Newest kernels/);
-  assert.match(html, /Platform updates must leave you on a combination tested together/);
-  assert.match(html, /Kernel updates also require a tested rolling upgrade/);
+  assert.match(html, /checks that the new versions work together/);
+  assert.match(html, /Kernel updates also need a test that restarts one host at a time/);
   run('globalThis.modal = (_, html) => card.innerHTML = html; api = () => { throw Error("Custom saved before confirmation") }; chooseVersionPolicy("custom")');
   assert.match(run("card.innerHTML"), /Keep validated only/);
   assert.match(run("card.innerHTML"), /Allow custom versions/);

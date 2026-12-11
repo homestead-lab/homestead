@@ -428,6 +428,7 @@ def report(force=False, *, live=False):
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
         except Exception as error:
             unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
+    move_versions = {}
     for row in rows:
         if PARTS.is_managed(row["how"], row.get("can_manage")):
             key = distribution if row["id"] == "cluster" else row["id"]
@@ -437,7 +438,9 @@ def report(force=False, *, live=False):
                 entry = VALIDATED.platform_entry(catalog, key, row["installed"])
                 row["installed_validation"] = {**entry, "workaround_available": VALIDATED.fixed(entry)}
                 if row["how"] in PARTS.MANAGED:
-                    available, _ = releases(key)
+                    available, release_error = releases(key)
+                    if not release_error:
+                        move_versions[key] = available
                     matching = spec if spec and spec["parts"].get(key) == row["installed"] else None
                     target, row["held"], row["versions_note"] = VALIDATED.platform_offer(
                         key, row["installed"], available, next_step, parse, document=catalog,
@@ -463,6 +466,11 @@ def report(force=False, *, live=False):
                     {"reason": unavailable or no_match})
     if spec:
         installation["spec"] = spec
+        if not live and mode == "validated":
+            route = _move_path(combinations, spec, move_versions)
+            installation["move"] = {"status": route["status"], "reason": route["reason"],
+                                    "target_id": route["target_id"], "steps": len(route["steps"]),
+                                    "untested": sum(s["combination"] is None for s in route["steps"])}
     return {"distribution": distribution, "harvester": bool(p.get("harvester")), "components": rows, "pairs": pairs,
             "installed_combination": installation,
             "checked": max((entry["at"] for entry in _releases.values()), default=0)}
@@ -1536,9 +1544,26 @@ def _upgrade_route(request):
             homestead_routes.forget("components", "helm", "platform")
 
 
+def _move_path(document, spec, versions, target=None):
+    import homestead_combination_paths as PATHS
+    import homestead_combination_move as MOVE
+    result = PATHS.plan(document, spec, versions, next_step, target_id=target)
+    steps = result["steps"]
+    if len(steps) > 1:
+        reason = MOVE.review_blocker(steps)
+        if reason:
+            if not target:
+                # A storage update needs separate choices. It must not hide an available managed move.
+                managed = {key: values for key, values in versions.items() if key in MOVE.SUPPORTED}
+                alternative = PATHS.plan(document, spec, managed, next_step)
+                if alternative["steps"] and not MOVE.review_blocker(alternative["steps"]):
+                    return alternative
+            result.update(status="separate-review", reason=reason)
+    return result
+
+
 def _path_route(request):
     """Preview moves using the current cluster and the versions its update handlers support."""
-    import homestead_combination_paths as PATHS
     if VALIDATED.settings()["platform"] != "validated":
         raise ValueError("Select Validated only to find a move to a tested set.")
     snapshot = report(live=True)
@@ -1550,10 +1575,12 @@ def _path_route(request):
     for row in snapshot["components"]:
         key = row.get("validation_part")
         if key and row["how"] in PARTS.MANAGED:
-            versions[key] = releases(key)[0]
-    target = (request.query.get("target") or [None])[0]
+            available, error = releases(key)
+            if not error:
+                versions[key] = available
+    target = (request.query.get("target") or [None])[0] or None
     document = VALIDATED.combination_catalog()
-    result = PATHS.plan(document, installation["spec"], versions, next_step, target_id=target)
+    result = _move_path(document, installation["spec"], versions, target)
     result["destination"] = next((r for r in VALIDATED.COMBINATIONS.rows(document) if r["id"] == result["target_id"]), None)
     if result["status"] in ("direct", "tested-steps") and result["steps"]:
         step = result["steps"][0]
@@ -1620,5 +1647,5 @@ def _job_status(item):
 def register(ops):
     """The job store's entry for a platform upgrade (#622)."""
     # Longhorn's version, which the V2 engine on Volumes names, as well (#978).
-    ops.RESOLVERS["platform-upgrade"] = homestead_routes.drops_when_ended(_job_status, "helm", "lhv2")
+    ops.RESOLVERS["platform-upgrade"] = homestead_routes.drops_when_ended(_job_status, "helm", "lhv2", "components", "platform")
     ops.CANCELLERS["platform-upgrade"] = (cancel_plan, cancel_run)

@@ -33,7 +33,7 @@ class StatusTests(unittest.TestCase):
             last = status.summary(directory)["latest"]
             self.assertEqual((91, 1, "failure"), (last["id"], last["attempt"], last["outcome"]))
             self.assertEqual(1, len(last["reasons"]))
-            self.assertIn("disk-pressure restart", last["reasons"][0])
+            self.assertIn("restart with low disk space", last["reasons"][0])
             def offline(path):
                 raise OSError("offline")
             status.tick(directory, now=190000, fetch=offline)
@@ -41,7 +41,8 @@ class StatusTests(unittest.TestCase):
             self.assertTrue(status.summary(directory)["unavailable"])
 
     def test_volume_recovery_time_stays_with_the_original_failure(self):
-        job = {"name": "rehearse (fresh)", "check_run_url": status.API + "check-runs/10"}
+        job = {"name": "rehearse (fresh) · k3s v1.37.3+k3s1 · three-server-ha · Homestead 2.9.1-dev.26",
+               "check_run_url": status.API + "check-runs/10"}
         for verified, expected in [(["rwo", "rwx"], "Both original files"), (["rwx"], "Only the shared volume"),
                                    (["rwo"], "Only the single-writer volume"), ([], "Neither original file")]:
             volumes = {mode: {"verified": mode in verified} for mode in ("rwo", "rwx")}
@@ -54,7 +55,9 @@ class StatusTests(unittest.TestCase):
             notes.append({"title": "Homestead volume recovery", "annotation_level": "notice",
                           "message": diagnostic.recovery_code(receipt)})
             reason, = status._reasons(job, lambda _: notes)
-            self.assertIn("disk-pressure restart", reason)
+            self.assertIn("three servers · Homestead 2.9.1-dev.26", reason)
+            self.assertNotIn("rehearse (fresh)", reason)
+            self.assertIn("restart with low disk space", reason)
             self.assertIn(expected, reason)
             self.assertIn("1m 22s", reason)
         self.assertEqual("", status.recovery_explanation("both/-1"))
