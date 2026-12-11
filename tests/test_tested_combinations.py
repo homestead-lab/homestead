@@ -318,21 +318,36 @@ class TestedCombinationTests(unittest.TestCase):
 
     def test_checkout_must_demonstrate_a_policy_refusal_before_using_custom_versions(self):
         policy = {"settings": {"platform": "validated", "host": "validated"}}
+        sources = "https://api.github.com/repos/kubevirt/containerized-data-importer/releases?per_page=60"
+        row = {"id":"cdi", "installed":"v1.66.1", "next":"", "held":[{"version":"v1.67.0"}], "release_source":sources}
+        published = {"components":[row]}
         refusal = {"status": 400, "response": {"error": "No signed tested combination matches this update on this cluster."}}
         for reply, operations, expected_error in (
             (refusal, [], ""),
             ({"status": 400, "response": {"error": "CDI installation unavailable"}}, [], "expected combination-policy"),
+            ({"status": 400, "response": {"error": "CDI v1.66.1 is the newest there is"}}, [], "expected combination-policy"),
             (refusal, [{"id": "unexpected", "kind": "platform-upgrade"}], "started a platform upgrade"),
         ):
             with self.subTest(reply=reply, operations=operations), patch.object(
-                    runner, "api", side_effect=[policy, [], reply, operations]) as api:
+                    runner, "api", side_effect=[policy, published, [], reply, operations]) as api:
+                guest = Mock()
+                guest.wait.side_effect = lambda _, check, *args, **kw: self.assertIs(True, check())
                 if expected_error:
                     with self.assertRaisesRegex(ValueError, expected_error):
-                        runner.check_upgrade_refusal(Mock(), "cdi", "v1.67.0")
+                        runner.check_upgrade_refusal(guest, "cdi", "v1.67.0")
                 else:
-                    proof = runner.check_upgrade_refusal(Mock(), "cdi", "v1.67.0")
+                    proof = runner.check_upgrade_refusal(guest, "cdi", "v1.67.0")
                     self.assertFalse(proof["upgrade_started"])
-                self.assertEqual(400, api.call_args_list[2].kwargs["expect_error"])
+                    self.assertEqual({"source":sources,"target":"v1.67.0","installed":"v1.66.1"}, proof["inventory"])
+                self.assertEqual(400, api.call_args_list[3].kwargs["expect_error"])
+        for unseen, error in ((dict(row, error="HTTP 403"), "HTTP 403"), (dict(row, held=[]), "expected v1.67.0")):
+            guest = Mock()
+            def wait(_, check, *args, **kw):
+                raise RuntimeError(check())
+            guest.wait.side_effect = wait
+            with patch.object(runner, "api", side_effect=[policy, {"components":[unseen]}]) as api, self.assertRaisesRegex(RuntimeError, error):
+                runner.check_upgrade_refusal(guest, "cdi", "v1.67.0")
+            self.assertEqual(2, api.call_count)
 
     def test_release_guest_requires_the_official_image_before_collecting_proof(self):
         guest = runner.vm.Guest(None, None)

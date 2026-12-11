@@ -138,7 +138,7 @@ def releases(kind, force=False):
     cached = _releases.get(kind)
     if cached and not force and time.time() - cached["at"] < RELEASES_TTL:
         return cached["value"], cached["error"]
-    value, error = [], ""
+    value, error, source = [], "", ""
     try:
         if kind in CHART_INDEX:
             url, chart = CHART_INDEX[kind]
@@ -148,16 +148,56 @@ def releases(kind, force=False):
         elif kind in CHANNELS:
             value = channel_releases(kind)
         else:
-            value = [row.get("tag_name", "") for row in fetch_json(GITHUB.format(REPOS[kind]))
-                     if not row.get("prerelease") and not row.get("draft")]
+            repo = REPOS[kind]
+            try:
+                value = [row.get("tag_name", "") for row in fetch_json(GITHUB.format(repo))
+                         if not row.get("prerelease") and not row.get("draft")]
+                source = GITHUB.format(repo)
+            except urllib.error.HTTPError as failure:
+                if failure.code not in (403, 429):
+                    raise
+                # The public site serves stable release history even when the
+                # shared IP's anonymous REST allowance is exhausted.
+                base = f"https://github.com/{repo}/releases"
+                value = _public_release_history(repo, base)
+                source = base + "?q=prerelease%3Afalse"
         spec = PARTS.REGISTRY.get(kind)
         accepts = spec.accepts if spec else parse
         value = sorted({v for v in value if accepts(v)}, key=parse, reverse=True)
     except Exception as err:
         error = str(err)[:160]
         value = (cached or {}).get("value") or []
-    _releases[kind] = {"at": time.time(), "value": value, "error": error}
+    _releases[kind] = {"at": time.time(), "value": value, "error": error, "source": source}
     return value, error
+
+
+def _public_release_history(repo, base):
+    """The public release search, up to the same 60 results as the REST request."""
+    tags = set()
+    deadline = time.monotonic() + RELEASES_DEADLINE
+    for page in range(1, 7):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("GitHub's public release search took too long")
+        payload = fetch_json(f"{base}?expanded=false&page={page}&q=prerelease%3Afalse")["payload"]
+        route = payload["releasesIndexRoute"]
+        markup = payload["releasesIndexRoute.Results"]["value"]
+        upstream = route["repository"]
+        if (f"{upstream['ownerLogin']}/{upstream['name']}".lower() != repo.lower() or route["selectedPage"] != "releases"
+                or route["filterPhrase"] != "prerelease:false" or route["page"] != page or route["expanded"] is not False
+                or not isinstance(route["toc"], list) or not isinstance(markup, str)):
+            raise ValueError("GitHub did not return the requested stable release history")
+        for entry in route["toc"]:
+            anchor = entry["anchorId"]
+            tag = anchor.removeprefix("release-")
+            if (tag == anchor or not tag or tag in tags or
+                    f'href="/{repo}/releases/tag/{urllib.parse.quote(tag, safe="")}"' not in markup):
+                raise ValueError("GitHub returned an unverifiable release entry")
+            tags.add(tag)
+        if len(route["toc"]) < 10 and 'rel="next"' not in markup:
+            break
+    if not tags:
+        raise ValueError("GitHub did not return any published stable releases")
+    return list(tags)
 
 
 def channel_releases(kind):
@@ -318,6 +358,7 @@ def _row(component, name, installed, kind, how, note="", extra=None):
     ahead = bool(newest and parse(installed) and parse(newest) > parse(installed))
     row = {"id": component, "name": name, "installed": installed, "newest": newest,
            "next": target or "", "behind": ahead, "how": how, "note": note, "error": error,
+           "release_source": (_releases.get(kind) or {}).get("source") or (CHART_INDEX[kind][0] if kind in CHART_INDEX else ""),
            "notes_url": NOTES[kind].format(target or newest) if kind in NOTES and (target or newest) else "",
            # More than one step to the newest: say so, as each is its own upgrade.
            "steps_left": bool(target and newest and target != newest),
@@ -439,6 +480,8 @@ def _component(component):
     if not found["next"]:
         if found.get("versions_note"):
             raise ValueError(found["versions_note"])
+        if found.get("error") or not found.get("newest"):
+            raise ValueError(f"Cannot check published releases for {found['name']}. " + (found.get("error") or "Refresh the version list and try again."))
         raise ValueError(f"{found['name']} {found['installed']} is the newest there is")
     return found
 

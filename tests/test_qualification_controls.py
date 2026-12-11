@@ -24,8 +24,12 @@ def checkout(trial, phase, control="ordinary"):
                 if prefix == "pressure":
                     guest["pressure_nodes"] = [r["name"] for r in rows]
         if phase == "upgrade":
+            part = ci.transition(trial["source"], trial["target"])
+            src = ci.parts.REGISTRY[part].release
             for guest in result["guests"].values():
                 guest["operation"]["validated_only_refusal"] = {
+                    "inventory": {"installed": trial["source"]["parts"][part], "target": trial["target"]["parts"][part],
+                                  "source": src[0] if isinstance(src, tuple) else ci.components.GITHUB.format(src)},
                     "status": 400, "reason": "No signed tested combination matches this update on this cluster.", "upgrade_started": False}
     if control == "ordinary":
         del result["guests"]["pressure"]
@@ -137,6 +141,7 @@ class CheckoutQualificationTests(unittest.TestCase):
                      lambda f: f["upgrade"].update(run=RUN + "1"), lambda f: f["fresh"].update(revision="b" * 40),
                      lambda f: f["fresh"].update(build="release"), lambda f: f.update(upgrade=f["upgrade-kube-vip"]),
                      lambda f: f["upgrade"]["guests"]["smoke"]["operation"]["validated_only_refusal"].update(upgrade_started=True),
+                     lambda f: f["upgrade"]["guests"]["smoke"]["operation"]["validated_only_refusal"]["inventory"].update(source="local"),
                      lambda f: f["rolling-kernel-ha3"]["guests"]["smoke"]["kernel_roll"][-1]["quorum"].update(nonce="changed"),
                      lambda f: f["rolling-kernel-ha3"]["guests"]["smoke"]["kernel_roll"].pop(),
                      lambda f: f["rolling-kernel-ha3"]["guests"]["smoke"].pop("after_upgrade_restart")):

@@ -63,6 +63,39 @@ class ChannelFallbackTests(unittest.TestCase):
 
 
 class VersionTests(unittest.TestCase):
+    def test_public_stable_history_replaces_a_rate_limited_rest_list_without_skipping_a_patch(self):
+        repo = "kubevirt/containerized-data-importer"
+        def page(number, tags, more):
+            route = {"repository":{"ownerLogin":"kubevirt", "name":"containerized-data-importer"}, "selectedPage":"releases",
+                     "page":number, "expanded":False, "filterPhrase":"prerelease:false",
+                     "toc":[{"anchorId":"release-" + tag, "label":"CDI release"} for tag in tags]}
+            html = "".join(f'<a href="/{repo}/releases/tag/{tag}">' for tag in tags) + ('<a rel="next">' if more else "")
+            return {"payload":{"releasesIndexRoute":route, "releasesIndexRoute.Results":{"value":html}}}
+        responses = [page(1, ["v1.67.0", "v1.66.1"], True), page(2, ["v1.66.2"], False)]
+        limited = C.urllib.error.HTTPError("https://api.github.com", 403, "limit reached", {}, None)
+        self.addCleanup(C._releases.pop, "cdi", None)
+        with mock.patch.object(C, "fetch_json", side_effect=[limited, *responses]) as request:
+            versions, error = C.releases("cdi", force=True)
+        self.assertEqual("", error)
+        self.assertEqual("v1.66.2", C.next_step("v1.66.1", versions))
+        self.assertEqual([C.GITHUB.format(repo), *(f"https://github.com/{repo}/releases?expanded=false&page={i}&q=prerelease%3Afalse"
+                                                  for i in (1, 2))], [call.args[0] for call in request.call_args_list])
+        for corrupt in (lambda p: p["releasesIndexRoute"].update(filterPhrase=""), lambda p: p["releasesIndexRoute"].update(page=2),
+                        lambda p: p["releasesIndexRoute"]["repository"].update(name="other"),
+                        lambda p: p["releasesIndexRoute.Results"].update(value='<a href="/other/releases/tag/v1.67.0">')):
+            first = json.loads(json.dumps(responses[0]))
+            corrupt(first["payload"])
+            C._releases.clear()
+            with mock.patch.object(C, "fetch_json", side_effect=[limited, first]):
+                versions, error = C.releases("cdi", force=True)
+            self.assertTrue(error)
+            self.assertEqual([], versions)
+
+    def test_unavailable_release_inventory_does_not_claim_the_installed_version_is_newest(self):
+        row = {"id":"cdi", "name":"CDI", "how":"manifests", "installed":"v1.66.1", "next":"", "newest":"", "error":"HTTP 403"}
+        with mock.patch.object(C, "report", return_value={"components":[row]}), self.assertRaisesRegex(ValueError, "Cannot check published releases for CDI.*HTTP 403"):
+            C.upgrade("cdi", "v1.67.0")
+
     def test_one_minor_at_a_time(self):
         available = ["v1.9.1", "v1.9.0", "v1.8.2", "v1.8.1", "v1.7.3"]
         self.assertEqual("v1.7.3", C.next_step("v1.7.1", available), "the newest patch of this minor first")

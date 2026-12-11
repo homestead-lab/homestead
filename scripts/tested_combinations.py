@@ -553,12 +553,20 @@ def qualify_checkout(receipt, trial, phase, run, revision, control):
     guests = receipt["guests"]
     target = trial["target"]
     if phase == "upgrade" and "kernel" not in trial:
+        part = transition(trial["source"], target)
+        upstream = parts.REGISTRY[part].release
+        sources = ((upstream[0],) if isinstance(upstream, tuple) else
+                   (components.GITHUB.format(upstream), f"https://github.com/{upstream}/releases?q=prerelease%3Afalse"))
         for g in guests.values():
             refusal = (g.get("operation") or {}).get("validated_only_refusal") or {}
+            inventory = refusal.get("inventory") or {}
             if (refusal.get("status") != 400 or refusal.get("upgrade_started") is not False
+                    or inventory.get("source") not in sources or inventory.get("target") != target["parts"][part]
+                    or inventory.get("installed") != trial["source"]["parts"][part]
                     or not (refusal.get("reason") or "").startswith(("No signed tested combination matches this update on this cluster.",
                                                                      "The tested combination differs from the review."))):
-                raise ValueError("Validated only must refuse the unreviewed upgrade before the Custom rehearsal")
+                detail = ": " + g["error"] if g.get("error") else ""
+                raise ValueError("Validated only must refuse the published unreviewed upgrade before the Custom rehearsal" + detail)
     if kernel_package_version([receipt], prefixes) is None:
         raise ValueError("The checkout control requires observed kernel package revisions")
     _guest_stages(guests["smoke"], trial, phase, "smoke")

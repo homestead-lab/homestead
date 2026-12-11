@@ -106,7 +106,7 @@ if args["path"] == "/api/auth/setup":
 request = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type":"application/json","X-Homestead-Auth":"1"})
 try:
-    with urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)).open(request, timeout=30) as response:
+    with urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)).open(request, timeout=args["timeout"]) as response:
         result = json.load(response)
 except urllib.error.HTTPError as error:
     if error.code == args.get("expect_error"):
@@ -122,8 +122,10 @@ print(json.dumps({} if args["path"] == "/api/auth/setup" else result))
 
 def api(guest, path, body=None, *, expect_error=None):
     command = ["sudo", "/var/lib/rancher/rke2/bin/kubectl", "--kubeconfig", "/etc/rancher/rke2/rke2.yaml"] if guest.rke2 else ["sudo", "k3s", "kubectl"]
-    request = json.dumps({"kubectl": command, "path": path, "body": body, "expect_error": expect_error})
-    return json.loads(guest.ssh("python3 - " + shlex.quote(request), input_text=CLIENT, timeout=60))
+    # A forced read fetches each project's release history, including paginated fallback.
+    timeout = 120 if path == "/api/cluster/components?force=1" else 30
+    request = json.dumps({"kubectl": command, "path": path, "body": body, "expect_error": expect_error, "timeout": timeout})
+    return json.loads(guest.ssh("python3 - " + shlex.quote(request), input_text=CLIENT, timeout=timeout + 30))
 
 
 def check_upgrade_refusal(guest, row_id, wanted):
@@ -131,6 +133,17 @@ def check_upgrade_refusal(guest, row_id, wanted):
     settings = api(guest, "/api/updates/validated/settings", {"policy": "validated"})
     if settings["settings"] != {"platform": "validated", "host": "validated"}:
         raise ValueError("the guest did not enter Validated only")
+    inventory = {}
+    def target_visible():
+        report = api(guest, "/api/cluster/components?force=1")
+        row, = [r for r in report["components"] if r["id"] == row_id]
+        if row.get("error"):
+            return f"{row_id} upstream release discovery failed: {row['error']}"
+        if wanted != row.get("next") and not any(r["version"] == wanted for r in row.get("held", [])):
+            return f"{row_id}: installed {row.get('installed')}, newest {row.get('newest')}, expected {wanted}"
+        inventory.update(installed=row["installed"], target=wanted, source=row["release_source"])
+        return True
+    guest.wait(f"the genuine published {row_id} target to appear in Updates", target_visible, 300, every=35)
     def operations():
         return {op["id"] for op in api(guest, "/api/operations") if op.get("kind") == "platform-upgrade"}
     previous = operations()
@@ -141,7 +154,7 @@ def check_upgrade_refusal(guest, row_id, wanted):
         raise ValueError(f"the expected combination-policy refusal was not observed: {reason}")
     if operations() != previous:
         raise ValueError("Homestead started a platform upgrade for a refused combination")
-    return {"status": response["status"], "reason": reason, "upgrade_started": False}
+    return {"status": response["status"], "reason": reason, "upgrade_started": False, "inventory": inventory}
 
 
 def apply_upgrade(guest, source, target, *, checkout=False):
