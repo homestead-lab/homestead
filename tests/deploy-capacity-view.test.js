@@ -63,9 +63,9 @@ test("blocked placement cannot be submitted even with checkbox", async () => {
   t.fields["#deployCapacityConfirm"].checked = true;
   await t.context.window.confirmDeploy();
   assert.equal(t.sent.length, 0);
-  assert.match(t.html(), /does not fit/);
+  assert.match(t.html(), /Deployment blocked/);
   assert.doesNotMatch(t.html(), /id="deployCapacityConfirm"/);
-  assert.match(t.html(), /This prevents placement\. It is not only a capacity warning/);
+  assert.match(t.html(), /Check the app’s resource limits, storage and host requirements/);
 });
 
 test("missing capacity response fails closed", async () => {

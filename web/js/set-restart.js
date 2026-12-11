@@ -35,7 +35,7 @@ function setRestartBody(plan, node) {
     ${set.wait_mode ? UI.callout("warn", "This app is set to wait for its host to come back. This overrides that setting once.") : ""}
     ${UI.section("What Homestead checked", facts)}
     ${UI.section("What will happen", `<ul class="ui-list"><li>The stuck copy is removed, and the StatefulSet starts it again on another host.</li>
-      <li>Its volume is attached there. That can take about 6 minutes, so a slow start is not a failure.</li></ul>`)}
+      <li>Attaching the volume on the new host can take about 6 minutes.</li></ul>`)}
     ${UI.section("Pods", podList)}
     <p class="ui-help">Homestead cannot tell a host that is off from one only cut off from the network.</p>
     ${UI.typedConfirm({ id: "sr_confirm", expect: set.name, button: "sr_run" })}

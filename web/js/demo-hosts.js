@@ -466,7 +466,7 @@
       volumes: [{ name: "pvc-demo-frigate", claim: "lab/frigate-config", healthy_elsewhere: 1, risk: "single-copy" },
         { name: "pvc-demo-ha", claim: "lab/homeassistant-config", healthy_elsewhere: 2, risk: "resync" }],
       maintenance: { budgets: [{ pod: "lab/paperless-5c9d", budget: "minAvailable 1", allowed: 1 }], local_storage: [] },
-      warnings: ["DaemonSets and static pods remain on the host; their services stop during the outage.",
+      warnings: ["Services tied to this host stop while it is offline. Homestead cannot fully check capacity on other hosts or external storage.",
         "1 workload(s) have no eligible failover host", "2 volume(s) lose a replica until this host returns or Longhorn rebuilds"] };
       plan.requires_blocker_ack = plan.drain_blockers.length > 0;
       if (plannedOutage) {
@@ -478,10 +478,10 @@
         plan.warnings = ["All applications, storage and Homestead are unavailable while this host is down."];
       }
       if (plan.action === "maintenance") {
-        plan.warnings = plannedOutage
-          ? ["This is the cluster's only host, so nothing is stopped or moved: no cordon and no drain. It only records the maintenance. Anything then done to the host affects the whole cluster."]
-          : ["DaemonSets and static pods remain on the host; their services stop if it goes down.", ...plan.warnings.slice(1)];
-        if (plannedOutage) plan.hold = [];
+          if (plannedOutage) {
+            plan.warnings = ["This is the only host. Maintenance is recorded without moving apps. Restarting this host takes the cluster offline."];
+            plan.hold = [];
+          }
         if (window.__demoDeclared?.[plan.node]) Object.assign(plan, { ready: false, blockers: ["This host is already in maintenance"], hard_blockers: ["This host is already in maintenance"] });
       }
       return plan;

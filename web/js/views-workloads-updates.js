@@ -222,7 +222,8 @@ const IMAGE_REVIEW = UI.reviewFlow({
       subject: one ? { kind: "App", name: one.config.name, where: `${one.config.clusterName ? `${one.config.clusterName} · ` : ""}${one.config.ns}`,
         change: sameChange ? oneWords[0] : null }
         : { kind: "Apps", name: rows.length > 3 ? `${rows.slice(0, 3).map(r => r.config.name).join(", ")} and ${rows.length - 3} more` : rows.map(r => r.config.name).join(", ") },
-      lead: `${many ? "Apps update one at a time, with Homestead last. " : ""}${items.some(restartsHomestead) ? "Homestead is briefly unavailable while it restarts. " : ""}${many ? "Each app restarts" : "The app restarts"} to ${rollback ? "return to its previous image" : "use the new image"}.`,
+      lead: blocked ? (many ? "No updates will start. Review the affected apps or select a smaller group." : "")
+        : `${many ? "Apps update one at a time, with Homestead last. " : ""}${items.some(restartsHomestead) ? "Homestead is briefly unavailable while it restarts. " : ""}${many ? "Each app restarts" : "The app restarts"}${rollback ? " with its previous image" : ""}.`,
       issues: [...concerns.map(c => [blocked ? "bad" : "warn", c]), ...unread],
       issuesTitle: blocked ? "Update blocked" : "",
       body: `${one && sameChange ? "" : `<ul class="upd-apps">${apps}</ul>`}${rollback ? "" : '<div id="updNotes"></div>'}`,

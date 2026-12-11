@@ -54,10 +54,10 @@ window.diskV2Open = async (node,disk) => {
     if(sequence!==diskV2Sequence || $('#diskV2Review')!==host || $('#modal')?.classList.contains('hidden')) return;
     if(plan.operation) return diskV2Watch(plan.operation.id);
     diskV2Approval={node,disk,request_id:plan.request_id,capacity_token:plan.capacity_token};
-    host.innerHTML=UI.lead('Move its V1 replicas off, then prepare it for V2.') +
+    host.innerHTML=UI.lead('Move V1 copies before preparing this disk for V2.') +
       UI.steps([{title:'Evacuate V1'},{title:'Review erase'},{title:'V2 ready'}],0) +
       UI.facts([['Host',esc(plan.node)],[plan.region_kind==='lvm'?'Logical volume':plan.region_kind==='part'?'Partition':'Device',`<span class="mono">${esc(plan.device)}</span>`],['Disk size',esc(diskV2GiB(plan.size_bytes))],['Next step',plan.blockers.length?UI.chip('Needs attention','warn'):UI.chip('Ready to evacuate','ok')]]) +
-      (plan.blockers.length?UI.callout('warn','Evacuation cannot start',`<ul class="ui-list">${plan.blockers.map(b=>`<li>${esc(b)}</li>`).join('')}</ul>`):UI.callout('info','Erasing is approved separately','Nothing is erased now. Once its volume copies are healthy on other disks, the erase is reviewed.')) +
+      (plan.blockers.length?UI.notices(plan.blockers.map(b=>['bad',b]),'Cannot move copies',{blocked:true}):UI.callout('info','Erasing requires separate approval','Review erasure after the copies are healthy on other disks.')) +
       diskV2Region(plan) + diskV2Volumes(plan.volumes,true) +
       UI.more('V1 and V2 capacity','<p class="ui-help">A V2 disk takes no V1 replicas. If every host already holds a copy, add a V1 disk or host first. No volume changes engine.</p>') +
       (!plan.blockers.length?UI.ack('diskV2Confirm','Stop new replicas here and move these off',{onchange:"$('#diskV2Begin').disabled=!this.checked"}):'') +

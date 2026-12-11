@@ -854,6 +854,7 @@ html[data-display="standalone"]:has(#modal:not(.hidden)) .main,html[data-display
    which made every confirm scroll sideways (#833). */
 .askbox .ui-actions{margin-left:-20px!important;margin-right:-20px!important;padding-left:20px;padding-right:20px}
 #toast{pointer-events:none;position:fixed;right:22px;bottom:calc(18px + var(--tray-lift, 4px));display:flex;flex-direction:column;gap:9px;z-index:80;transition:bottom .2s var(--e)}
+#toast:has(+ #modal:not(.hidden)){bottom:calc(12px + max(var(--tray-lift,4px),var(--dialog-lift,0px)));transition:none}
 .tst{background:linear-gradient(140deg,rgba(255,255,255,.1),rgba(255,255,255,.04));backdrop-filter:blur(24px) saturate(1.3);-webkit-backdrop-filter:blur(24px) saturate(1.3);border:1px solid var(--line2);border-left:3px solid #fff;border-radius:13px;
   padding:13px 17px;min-width:250px;box-shadow:0 16px 44px rgba(0,0,0,.65);animation:slide .3s var(--e);font-size:13px}
 @keyframes slide{from{transform:translateX(26px);opacity:0}to{transform:none;opacity:1}}
@@ -2466,6 +2467,27 @@ div.ipam-line.dim{display:block}
 .ui-notice>.ui-callout-body{margin-top:6px}
 @media (max-width:560px){.ui-notice-line{flex-wrap:wrap;gap:2px 10px}.ui-notice-first{flex-basis:100%}}
 .ui-callout-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+/* The first problem must remain readable on phones and beside the section list. */
+#mbody .ui-notice-line{flex-wrap:wrap;gap:3px 10px;align-items:center}
+#mbody .ui-notice-first,.ui-notice-line:has(.ui-issue-counts) .ui-notice-first{
+  flex:1 1 100%;white-space:normal;overflow:visible;overflow-wrap:anywhere;color:color-mix(in srgb,var(--tx) 35%,var(--mut))}
+.ui-notice-line:has(.ui-issue-counts),.ui-issue-counts{flex-wrap:wrap}
+.ui-issue-counts{display:inline-flex;gap:5px 12px;font-size:12px;font-weight:600}
+.ui-issue-counts .bad,.ui-issue-group.bad strong{color:var(--tone-bad)}
+.ui-issue-counts .warn,.ui-issue-group.warn strong{color:var(--tone-warn)}
+.ui-issue-counts .info,.ui-issue-group.info strong{color:var(--tone-info)}
+.ui-issue-group{color:var(--tx);overflow-wrap:anywhere;padding-top:6px}
+.ui-issue-group+.ui-issue-group{margin-top:10px;border-top:1px solid var(--line2);padding-top:10px}
+.ui-issue-group strong{display:block;font-size:12px;margin-bottom:4px}
+.ui-issue-group .ui-issues{border:none;border-radius:0}
+.ui-callout:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+.ui-actions>.dialog-requirement{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  flex:1 0 100%;min-width:0;max-width:100%;min-height:32px;text-align:left;overflow-wrap:anywhere;cursor:pointer;
+  padding:4px 6px 9px 0;background:transparent;border:0;border-bottom:1px solid var(--line);
+  font:600 13px/1.4 "Inter Tight",sans-serif;color:var(--tone-info)}
+.dialog-requirement::after{content:"";width:6px;height:6px;flex:none;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+.dialog-requirement:hover{text-decoration:underline}
+@media(max-width:640px){.ui-actions>.dialog-requirement{min-height:40px}}
 /* A long explanation in a dialog: its first sentence, and More for the rest (condenseDialogProse). */
 .ui-prose-more{border:0;background:none;padding:0 2px;font:inherit;font-size:.92em;font-weight:600;color:var(--mut);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 .ui-prose-more:hover{color:var(--tx)}.ui-prose-more:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:3px}
@@ -3630,6 +3652,44 @@ html[data-motion="off"] .meter>span,html[data-motion="off"] .ui-bar i{transition
 
 /* Dialog standard: opaque shared shell, one action footer, Section rail. */
 .modalbox{background:var(--surf);color:var(--tx)}
+.modalbox .modalhead{gap:12px;align-items:center;background:var(--surf)}
+.modalbox .modaltitle{flex:1 1 auto;min-width:0;line-height:1.4;overflow-wrap:anywhere}
+.modalbox #mclose{flex:none}
+#mtools:not([hidden]){display:flex;align-items:center;gap:8px;flex:none}
+#mtools :is(select,button){font:600 13px/1.35 "Inter Tight",sans-serif;background:var(--surf2);color:var(--tx);
+  border-radius:9px;border:1px solid var(--line2);min-height:36px;padding:6px 10px;cursor:pointer}
+#mtools select{width:100px}
+#mtools button[aria-expanded=true]{color:var(--tone-info)}
+#mtools :is(select,button):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+#mbody :is(h2,h3,h4,.sec,.ui-callout,.ui-fields,.ui-facts,.ui-typed,.ui-ack,summary,.ui-track,.ui-progress){scroll-margin-top:calc(var(--modalhead-h,64px) + 16px)}
+#mbody .ui-prose-more[hidden]{display:none}
+/* Make the levels readable in every body, including legacy forms. */
+#mbody :is(.ui-lead,.ui-help,.note,.ui-callout-body,.ui-more-body,.ui-checklist)>p{margin:0}
+#mbody :is(.note,.ui-callout-body,.ui-more-body,.ui-checklist)>p+p{margin-top:.65em}
+#mbody :is(.ui-lead,.ui-help,.note,.ui-more-body,.ui-checklist,.ui-callout-body){line-height:1.5;overflow-wrap:anywhere}
+#mbody :is(.ui-lead,.ui-more-body>p,.note:not(.bad,.warn,.good),.ui-help){text-wrap:pretty}
+#mbody :is(.ui-more,.ui-section,.ui-fields,.ui-facts,.ui-track,.ui-progress,.ui-typed,.ui-ack){min-width:0}
+#mbody :is(.sec,h3,h4,.ui-section>header){text-wrap:balance}
+#mbody :is(.ui-section,.ui-fields)+.ui-section{padding-top:14px;border-top:1px solid var(--line)}
+#mbody :is(.ui-more,.ui-section,.ui-fields,.ui-facts)+.ui-typed{padding-top:12px;border-top:1px solid var(--line)}
+#mbody :is(.ui-help,.dim.small,.dim.xs){line-height:1.5}
+#mbody :is(.ui-stack,.ui-section,.ui-more-body,.stepper-pane)>:is(.ui-more,.ui-section,.ui-facts,.ui-fields)+.ui-more{margin-block:0}
+#mbody .ui-more+.ui-more>summary{padding-block:10px}
+#mbody .ui-more-body{padding-bottom:8px}
+#mbody .ui-progress+details.ui-more{margin-top:10px}
+#mbody .ui-track-now{gap:6px}
+.askbox .askmsg{font-size:14px;line-height:1.55;text-wrap:pretty}
+.askbox .askmsg p{margin:0}
+.askbox .askmsg p+p{margin-top:10px}
+.askbox h3{font-size:17px;margin-bottom:12px}
+.askbox .askbtns{margin-top:16px}
+@media(max-width:600px){
+  .modalbox .modalhead{flex-wrap:wrap;gap:8px}
+  #mtools:not([hidden]){order:1;flex:1 0 100%}
+  #mtools :is(select,button){min-height:40px}
+  #mtools select{flex:1 1 auto;min-width:0}
+  .modalbox .modaltitle{flex:1 1 0}
+}
 .dialog-rail{display:grid;grid-template-columns:170px minmax(0,1fr);column-gap:22px;align-items:start;min-width:0}
 .dialog-rail>.stepper-head{grid-column:1;grid-row:1 / span 30;display:flex;flex-direction:column;align-items:stretch;gap:4px;position:sticky;top:calc(var(--modalhead-h, 0px) + 14px);margin:0;padding:0 12px 16px 0;border-right:1px solid var(--line);min-width:0}
 .dialog-rail .stepper-chip{display:block;white-space:normal;text-align:left;padding:11px 12px;border:0;border-radius:8px;min-height:40px;width:100%;color:var(--mut);font-size:12.5px}
@@ -3654,6 +3714,45 @@ html[data-motion="off"] .meter>span,html[data-motion="off"] .ui-bar i{transition
 .ui-actions-start:has(input){flex-basis:100%;margin:0}
 .ui-actions.legacy{justify-content:space-between}
 .ui-actions.legacy>.btn.pri,.ui-actions.legacy>.btn.danger{order:2;margin-left:auto}
+/* Dialog reading order: decision, impact, supporting details, consent.
+   Keep data and links together without framing every line as a new card. */
+#mbody :is(.ui-lead,.ui-help,.ui-issue,.ui-checklist,.ui-ack){line-height:1.5}
+#mbody .ui-section>header>h4{font-size:14px;letter-spacing:.005em}
+#mbody .ui-section>header{flex-wrap:wrap;gap:6px 12px}
+#mbody .compatibility-summary{margin:0;padding-left:18px;line-height:1.55;font-size:14px}
+#mbody .compatibility-summary li::marker{color:var(--tone-warn)}
+#mbody :is(.ui-issue-short,.ui-notice-head,.ui-ack>span,.ui-facts dt){overflow-wrap:anywhere}
+#mbody .ui-facts:not(.ui-fact-rows){grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));background:var(--surf2);gap:0}
+#mbody .ui-facts:not(.ui-fact-rows)>div{background:transparent;min-width:0;padding:11px 14px}
+#mbody .ui-facts dt{font-size:12px;color:color-mix(in srgb,var(--tx) 22%,var(--mut))}
+#mbody .ui-facts dd{line-height:1.45}
+.ui-facts.ui-fact-rows{grid-template-columns:minmax(0,1fr);border:0;border-radius:0;background:transparent;gap:0}
+.ui-facts.ui-fact-rows>div{display:grid;grid-template-columns:minmax(100px,26%) minmax(0,1fr);align-items:baseline;gap:6px 16px;padding:9px 0}
+.ui-facts.ui-fact-rows>div+div{border-top:1px solid var(--line)}
+#mbody .ui-fact-rows dt{margin:0;font-weight:500}
+#mbody .ui-fact-rows dd{font-weight:550}
+#mbody .stepper-pane>:is(.ui-lead,.ui-fields,.ui-facts,.ui-callout)+:is(.ui-callout,.ui-facts,.ui-fields,.ui-section){margin-top:14px}
+#mbody :is(#rc_plan,#cm_body){display:grid;min-width:0;grid-template-columns:minmax(0,1fr);gap:16px}
+#mbody .ui-more>summary{font-size:13px;font-weight:550;line-height:1.4;overflow-wrap:anywhere}
+#mbody .ui-more+.ui-more{border-top:1px solid var(--line)}
+#mbody :is(.ui-more,.ui-ack)+.ui-ack{margin-top:0}
+#mbody .dialog-rail-notice{display:grid;gap:12px}
+#mbody .dialog-rail-notice:empty{display:none}
+#mbody .ui-ack{align-items:start;font-size:13px;border-radius:10px}
+#mbody .ui-ack:has(input:checked){border-color:color-mix(in srgb,var(--tone-info) 45%,var(--line));background:color-mix(in srgb,var(--tone-info) 6%,transparent)}
+#mbody .ui-ack:has(input:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+@media(min-width:760px){
+  .ui-actions:has(>.dialog-requirement):not(:has(.ui-actions-start input))>.dialog-requirement{
+    order:1;flex:1 1 170px;justify-content:center;gap:8px;border:0;padding:6px 0}
+  .ui-actions:has(>.dialog-requirement)>.ui-actions-end,
+  .ui-actions:has(>.dialog-requirement)>.ui-actions-end>.btn:not([data-dialog-dismiss]){order:2}
+}
+@media(max-width:560px){
+  #mbody .ui-facts:not(.ui-fact-rows){grid-template-columns:repeat(2,minmax(0,1fr))}
+  #mbody .ui-facts:not(.ui-fact-rows)>div:last-child:nth-child(odd){grid-column:1/-1}
+  .ui-facts.ui-fact-rows>div{grid-template-columns:minmax(80px,30%) minmax(0,1fr);gap:10px}
+}
+@media(max-width:360px){.ui-facts.ui-fact-rows>div{grid-template-columns:minmax(0,1fr);gap:3px}}
 .stepper-foot [data-finish]{display:contents}
 .stepper-foot [data-finish][hidden]{display:none}
 .dialog-master-detail{grid-template-columns:200px minmax(0,1fr)}

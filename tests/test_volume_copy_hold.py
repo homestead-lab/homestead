@@ -144,7 +144,7 @@ class DeleteReviewTests(Scene):
         self.kube.add({"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "homestead-copy-app", "namespace": "lab"},
                        "spec": {"template": {"spec": template("old", "new")["spec"]}}, "status": {"active": 1}})
         reasons = self.plan("old")["blocking_reasons"]
-        self.assertTrue([r for r in reasons if "Kubernetes object reference" in r], reasons)
+        self.assertTrue([r for r in reasons if "Remove this volume from the settings" in r], reasons)
         self.assertTrue([r for r in reasons if "storage copy" in r], reasons)
 
     def test_a_held_copy_in_another_namespace_does_not_block_a_same_name_claim(self):

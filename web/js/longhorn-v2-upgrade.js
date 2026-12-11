@@ -65,6 +65,7 @@ function lhV2UpgradePaint() {
   const rows = (u.nodes || []).map(n => [esc(n.node), UI.chip(LH_V2_STAGES[n.stage] || n.stage, n.state === 'completed' ? 'ok' : n.state === 'failed' ? 'bad' : '')
     + (n.error ? `<div class="small">${esc(n.error)}</div>` : '') + (n.retries ? `<div class="dim small">${n.retries} retries</div>` : '')]);
   const blockers = r[`${view.mode}_blockers`] || [];
+  const check = view.target && lhV2UpgradeCheck(view.target);
   const supported = /^v?1\.(1[3-9]|[2-9]\d)\./.test(r.installed) && !r.harvester;
   host.innerHTML = UI.lead(view.target
     ? 'Choose how to upgrade V2 storage. Homestead checks the cluster again when the upgrade starts.'
@@ -73,11 +74,13 @@ function lhV2UpgradePaint() {
       ...(!view.target ? [['Live upgrades',supported ? UI.chip(u.enabled ? 'Enabled' : 'Paused',u.enabled ? 'ok' : '') : 'Requires Longhorn 1.13+']] : []),
       ...(u.current_node ? [['Current host',esc(u.current_node)]] : [])])
     + (view.target ? UI.fields(UI.field('Upgrade method', `<select id="lhV2UpgradeMode" onchange="lhV2UpgradeMode(this.value)"><option value="live" ${view.mode === 'live' ? 'selected' : ''}>Live · volumes stay attached</option><option value="offline" ${view.mode === 'offline' ? 'selected' : ''}>Offline · detach V2 volumes</option></select>`))
-      + UI.checklist(blockers.length ? blockers.map(title => ({state:'bad',title})) : [{state:'ok',title: view.mode === 'live' ? 'Hosts and V2 replicas meet the live upgrade requirements.' : 'V2 volumes are detached and their replicas are stopped.'}])
-      + (view.mode === 'live' ? UI.ack('lhV2UpgradeBackup','I have backed up the V2 volumes before this upgrade.') : '')
-      + view.input.details + lhV2UpgradeCheck(view.target)
+      + (blockers.length ? UI.notices(blockers.map(b => ['bad', b]), view.mode === 'live' ? 'Live upgrade unavailable' : 'Offline upgrade unavailable', {blocked:true})
+        : UI.checklist([{state:'ok',title: view.mode === 'live' ? 'Hosts and V2 copies meet the live upgrade requirements.' : 'V2 volumes are detached and their copies are stopped.'}]))
+      + (view.mode === 'live' && !blockers.length ? UI.ack('lhV2UpgradeBackup','I have backed up the V2 volumes before this upgrade.',
+        {onchange:"lhV2UpgradeReady()"}) : '')
+      + view.input.details + (check ? componentCheckSection(check, {allowConfirmation:!blockers.length, onchange:"lhV2UpgradeReady()"}) : '')
       + (LH_V2_STARTING ? '<div class="note" id="lhV2UpgradeStarting" role="status"><span class="spin2" aria-hidden="true"></span> Checking the cluster and starting the upgrade. This can take up to a minute.</div>' : '')
-      + UI.actions([UI.cancel(),UI.button(LH_V2_STARTING ? 'Starting…' : `Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',disabled:!!blockers.length || LH_V2_STARTING})].join(''))
+      + UI.actions([UI.cancel(),UI.button(LH_V2_STARTING ? 'Starting…' : `Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',id:'lhV2UpgradeGo',disabled:!!blockers.length || LH_V2_STARTING || view.mode === 'live' || check?.verdict === 'blocked'})].join(''))
       : (rows.length ? UI.section('Host progress',UI.table(['Host','Stage'],rows)) : UI.lead('No V2 host upgrade is recorded.')))
     + (!view.target && supported && admin ? UI.actions([
       UI.button(u.enabled ? 'Pause before next host' : 'Enable / resume live upgrades',`lhV2UpgradeSettings(${!u.enabled})`),
@@ -91,13 +94,19 @@ function lhV2UpgradePaint() {
     + '<div id="lhV2UpgradeError" class="small" role="status"></div>';
   if (window.applyRole) applyRole();
 }
+window.lhV2UpgradeReady = () => {
+  const go = $('#lhV2UpgradeGo'), view = LH_V2_UPGRADE.review;
+  const ack = $('#cmp_check_ack');
+  if (go && view) go.disabled = lhV2Busy() || !!view.report[`${view.mode}_blockers`]?.length
+    || (view.mode === 'live' && !$('#lhV2UpgradeBackup')?.checked) || (!!ack && !ack.checked);
+};
 // What Homestead's table knows about this target (views-cluster.js,
 // homestead_upgrade_check), from the Platform versions report the dialog was opened from.
 function lhV2UpgradeCheck(target) {
   // STATE is core.js's const: a global name, not a property of window.
   const parts = typeof STATE === 'undefined' ? [] : STATE.data?.components?.components || [];
   const row = parts.find(c => c.id === 'longhorn' && c.next === target);
-  return row?.check && typeof componentCheckSection === 'function' ? componentCheckSection(row.check) : '';
+  return row?.check;
 }
 window.lhV2UpgradeMode = mode => {
   if (!LH_V2_UPGRADE.review || !['live','offline'].includes(mode)) return;
@@ -109,7 +118,7 @@ window.lhV2UpgradeStart = async () => {
   if (!view?.target || lhV2Busy() || view.report[`${view.mode}_blockers`]?.length) return;
   if (view.mode === 'live' && !$('#lhV2UpgradeBackup')?.checked) return toast('Confirm that the V2 volumes are backed up first.','bad');
   const ack = $('#cmp_check_ack');
-  if (ack && !ack.checked) return toast('First tick the box to confirm that the problems were read','bad');
+  if (ack && !ack.checked) return toast('Confirm that you accept the compatibility risk first.','bad');
   LH_V2_STARTING = true;
   lhV2UpgradePaint();
   try {

@@ -51,7 +51,7 @@ test("the dialog shows one acknowledgement per drain blocker, with its fix", asy
   const t = setup(plan);
   await t.c.window.nodePowerReview("host1", "reboot");
   const html = t.html();
-  assert.match(html, /Before draining · 2/);
+  assert.match(html, /Risks to review · 2/);
   assert.match(html, /id="pw_blocker_0"[\s\S]*3 orphan records for engines that now run on host2/);
   assert.match(html, /id="pw_blocker_1"[\s\S]*Pod apps\/app-0 on host1 has been terminating for 60 min/);
   assert.match(html, /Remove the orphan records: the engines run on host2\./);
@@ -64,7 +64,7 @@ test("the dialog shows one acknowledgement per drain blocker, with its fix", asy
   // A forced restart sends no drain, so it asks none of this.
   const forced = setup({ ...plan, force: true, drain_blockers: [], requires_blocker_ack: false });
   await forced.c.window.nodePowerReview("host1", "reboot", true);
-  assert.doesNotMatch(forced.html(), /Before draining|pw_blocker_/);
+  assert.doesNotMatch(forced.html(), /Risks to review|pw_blocker_/);
 });
 
 test("Restart stays disabled until every blocker is ticked", async () => {
@@ -78,7 +78,7 @@ test("Restart stays disabled until every blocker is ticked", async () => {
   assert.equal(t.fields["#pw_execute"].disabled, true, "one of two ticked");
   await t.c.window.nodePower("host1", "reboot");
   assert.equal(t.sent.length, 0, "a click that slips through still sends nothing");
-  assert.match(t.notices.join(" "), /drain anyway/i);
+  assert.match(t.notices.join(" "), /Review each risk before moving apps/i);
   t.fields["#pw_blocker_1"].checked = true;
   t.c.window.nodePowerReady();
   assert.equal(t.fields["#pw_execute"].disabled, false);
@@ -131,7 +131,7 @@ test("each tick is keyed by its row's id, and the request names the ticks actual
   assert.equal(t.fields["#pw_execute"].disabled, true, "a tick next to other text acknowledges nothing");
   await t.c.window.nodePower("host1", "reboot");
   assert.equal(t.sent.length, 0);
-  assert.match(t.notices.join(" "), /drain anyway/i);
+  assert.match(t.notices.join(" "), /Review each risk before moving apps/i);
   // The current review: what is posted is the ids of the ticks checked.
   t.state.plan = plan;
   await t.c.window.nodePowerReview("host1", "reboot");

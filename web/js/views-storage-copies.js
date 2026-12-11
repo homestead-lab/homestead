@@ -6,7 +6,7 @@
 let COPY_MOVE = null;
 window.volumeCopyMove = async (x, preset) => {
   COPY_MOVE = { volume: x.name, claim: x.pvc_name || x.name, plan: null, disk: new Set(preset?.disk_tags || []), node: new Set(preset?.node_tags || []) };
-  modal(`Move copies · ${COPY_MOVE.claim}`, UI.lead("Move this volume's copies to disks with other tags, for example onto an NVMe drive. Each copy is rebuilt on a chosen disk before the old one is removed, so whatever uses the volume keeps running.") +
+  modal(`Move copies · ${COPY_MOVE.claim}`, UI.lead("Apps keep running. Each new copy is checked before the old one is removed.") +
     '<div id="cm_body"><div class="empty"><span class="spin2"></span> reading where its copies are</div></div>' +
     UI.actions(UI.cancel() + UI.button("Move copies", "volumeCopyMoveStart()", { kind: "pri", id: "cm_go", disabled: true })), false, "operation-review");
   volumeCopyMovePlan();
@@ -24,21 +24,37 @@ const COPY_PLAN = UI.reviewFlow({
   live: ({ host }) => $("#cm_body") === host,
   preview: ({ review }) => api(`/api/longhorn/copies/plan?${new URLSearchParams({ volume: review.volume, disk_tags: [...review.disk].join(","), node_tags: [...review.node].join(",") })}`),
   render: (p, { review, host }) => {
-  const pick = (kind, tags) => tags.length ? `<div class="row wrap" style="gap:6px">${tags.map(t => `<label class="check"><input type="checkbox" ${review[kind].has(t) ? "checked" : ""}
-      onchange="volumeCopyMoveTag(${jsq(kind)},${jsq(t)},this.checked)"> ${esc(t)}</label>`).join("")}</div>` : '<span class="dim small">None set in Longhorn</span>';
+  // A preset may name a tag that disappeared. Keep it removable instead
+  // of silently changing the requested destination or trapping the user.
+  const pick = (kind, tags) => {
+    const options = [...new Set([...tags, ...review[kind]])];
+    return options.length ? `<div class="row wrap" style="gap:6px">${options.map(t => `<label class="check"><input type="checkbox" ${review[kind].has(t) ? "checked" : ""}
+      onchange="volumeCopyMoveTag(${jsq(kind)},${jsq(t)},this.checked)"> ${esc(t)}${tags.includes(t) ? "" : " (unavailable)"}</label>`).join("")}</div>` : '<span class="dim small">None set in Longhorn</span>';
+  };
   const ready = p.copies.filter(c => c.moves).length;
-  const messages = [...p.blockers.map(m => ["bad", m]), ...p.warnings.map(m => ["warn", m])];
-  host.innerHTML = UI.fields(UI.field("Disk tags", pick("disk", p.choices.disk_tags), { help: "Copies go to disks carrying every tag ticked" }),
-      ...(p.choices.node_tags.length ? [UI.field("Host tags", pick("node", p.choices.node_tags))] : [])) +
-    (messages.length && (review.disk.size || review.node.size) ? UI.notices(messages) : "") +
-    UI.section("Its copies", UI.table([{ label: "Host" }, { label: "Disk" }, { label: "Tags" }, { label: "" }],
-      p.copies.map(c => [esc(c.host), `<span class="mono xs">${esc(c.path || c.disk)}</span>`, esc(c.tags.join(", ") || "none"),
-        c.moves ? UI.chip("moves", "info") : review.disk.size || review.node.size ? UI.chip("stays", "ok") : ""]), { empty: "Longhorn lists no copies of it" })) +
-    (p.targets.length ? UI.section("Disks it can go to", UI.table([{ label: "Host" }, { label: "Disk" }, { label: "Room" }],
-      p.targets.map(t => [esc(t.host), `<span class="mono xs">${esc(t.path)}</span>`, t.fits ? `${esc(sizeText(t.room_gb))}` : UI.chip("no room", "bad")]))) : "") +
-    UI.facts([["Size", `${esc(sizeText(p.size_gb))} · ${esc(sizeText(p.used_gb))} written`], ["State", esc(p.state === "attached" ? `in use on ${p.attached_to}` : p.state)],
-      ["To move", ready ? `${ready} of ${p.copies.length} cop${p.copies.length === 1 ? "y" : "ies"}, one at a time` : "nothing yet"]]) +
-    UI.more("What happens", "The volume's disk and host tags are set, so Longhorn builds each new copy on a chosen disk. One extra copy is requested while each one is built, and the old copy is removed once the new one is complete, so the volume never has fewer complete copies than it needs. Its storage class name does not change, because a volume's class cannot change, only where its copies are stored. Copies that Longhorn rebuilds later follow the new tags. Stopping the job restores the old tags, and copies already moved stay where they are.");
+  const choose = p.needs_destination && p.blockers.length === 1;
+  const hasTags = p.choices.disk_tags.length || p.choices.node_tags.length;
+  const unavailable = [...review.disk].some(tag => !p.choices.disk_tags.includes(tag))
+    || [...review.node].some(tag => !p.choices.node_tags.includes(tag));
+  const messages = [...(choose ? [] : p.blockers).map(m => ["bad", m]), ...p.warnings.map(m => ["warn", m])];
+  host.innerHTML = UI.fields(UI.field("Disk tags", pick("disk", p.choices.disk_tags), { help: "The destination must match every selected tag." }),
+      ...(p.choices.node_tags.length || review.node.size ? [UI.field("Host tags", pick("node", p.choices.node_tags))] : [])) +
+    (choose ? UI.callout("info", hasTags ? "Select a destination" : "No tags available", hasTags ? esc(p.blockers[0])
+      : "Add a disk or host tag in Longhorn, then reopen this review.") : "") +
+    UI.notices(messages, p.ok || choose ? "Before moving" : unavailable ? "Remove unavailable tags" : "Copies cannot move", {blocked:!p.ok && !choose}) +
+    (p.ok ? UI.facts([
+      ["Moving", `${ready} of ${p.copies.length} cop${p.copies.length === 1 ? "y" : "ies"}, one at a time`],
+      ["Volume", `${esc(sizeText(p.size_gb))} · ${esc(sizeText(p.used_gb))} written`],
+      ["Status", esc(p.state === "attached" ? `In use on ${p.attached_to}` : p.state)]
+    ], {rows:true}) : "") +
+    (p.targets.length ? UI.section("Destination disks", UI.table([{ label: "Host" }, { label: "Disk" }, { label: "Available space" }],
+      p.targets.map(t => [esc(t.host), `<span class="mono xs">${esc(t.path)}</span>`, t.fits ? esc(sizeText(t.room_gb)) : UI.chip("Insufficient space", "bad")]))) : "") +
+    UI.more(`Current copies · ${p.copies.length}`, (p.ok ? "" : UI.facts([["Size",esc(sizeText(p.size_gb))],["Written",esc(sizeText(p.used_gb))],
+        ["Status",esc(p.state === "attached" ? `In use on ${p.attached_to}` : p.state)]])) +
+      UI.table([{ label: "Host" }, { label: "Disk" }, { label: "Tags" }, { label: "" }],
+        p.copies.map(c => [esc(c.host), `<span class="mono xs">${esc(c.path || c.disk)}</span>`, esc(c.tags.join(", ") || "none"),
+          p.ok ? (c.moves ? UI.chip("moves", "info") : UI.chip("stays", "ok")) : ""]), {empty:"No copies found."}), false, "copy-locations") +
+    UI.more("Future copies and cancellation", "Future copies use these tags. The storage class stays the same. Cancelling restores the previous tags and leaves completed copies in place.");
     COPY_PLAN.ready();
     if (window.applyRole) applyRole();
   },

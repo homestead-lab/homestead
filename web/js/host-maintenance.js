@@ -93,17 +93,13 @@
     const budgets = plan.maintenance?.budgets || [], local = plan.maintenance?.local_storage || [];
     const lead = outage
       ? `<b>${esc(node)}</b> is the only host, so nothing is stopped or moved. Homestead only records the maintenance, for uptime and alerts.`
-      : `Homestead drains <b>${esc(node)}</b>, which stops what waits for it and moves the rest, then marks it in maintenance. The host is restarted or shut down separately.`;
-    const summary = [UI.lead(lead),
-      UI.facts([["On the host", `${plan.pods} pod${plan.pods === 1 ? "" : "s"} · ${plan.vms?.length || 0} VM${plan.vms?.length === 1 ? "" : "s"}`],
-        hold.length ? ["Waits for the host", String(hold.filter(h => h.default === "wait").length)] : null,
-        drain.length ? ["Before draining", UI.chip(`${drain.length} to acknowledge`, "warn")] : null]),
-      plan.blockers?.length
-        ? UI.callout("bad", "Blocked", `<ul class="ui-list">${plan.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
-        : (plan.warnings || []).length ? UI.callout("warn", "Check before going ahead", `<ul class="ui-list">${plan.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul>`) : "",
+      : `Homestead moves apps and VMs off <b>${esc(node)}</b> or stops them until maintenance ends. The host is restarted or shut down separately.`;
+    const summary = [plan.ready ? UI.lead(lead) : "",
+      UI.notices([...(plan.blockers || []).map(b => ["bad", b]), ...(plan.warnings || []).map(w => ["warn", w])],
+        plan.ready ? "Before maintenance" : "Maintenance cannot start", {blocked:!plan.ready}),
       plan.ready ? UI.fields(
-        UI.field("Reason", `<input id="mm_reason" maxlength="120" autocomplete="off" placeholder="Drive swap" oninput="hostMaintenanceReady()">`),
-        UI.field("How long", hoursSelect("mm_hours"), { help: "When it runs out, the host stays cordoned and any downtime counts as an outage." })) : "",
+        UI.field("Reason", `<input id="mm_reason" required pattern=".*\\S.*" maxlength="120" autocomplete="off" placeholder="Drive swap" oninput="hostMaintenanceReady()">`),
+        UI.field("Duration", hoursSelect("mm_hours"), { help: "After this time, downtime counts as an outage. New apps still cannot start here." })) : "",
     ].join("");
     const apps = hold.length ? UI.table([{ label: "App or VM" }, { label: "During maintenance" }], hold.map((h, i) => [
       `<span class="mono">${esc(h.ns)}/${esc(h.name)}</span>`,
@@ -113,22 +109,23 @@
       : `<div class="ui-empty">${outage ? "Nothing is stopped or moved." : "No apps or VMs run on this host."}</div>`;
     const copies = volumes.length ? UI.table([{ label: "Volume" }, { label: "Copies elsewhere" }], volumes.map(v => [`<span class="mono">${esc(v.claim)}</span>`, UI.chip(String(v.healthy_elsewhere), v.risk === "unavailable" ? "bad" : v.risk === "single-copy" ? "warn" : "ok")]))
       : `<div class="ui-empty">No Longhorn copy on this host was found.</div>`;
-    const blockers = `<p class="ui-help">Each can stall the drain. Fix it and review again, or tick it to drain anyway.</p>` + drain.map((b, i) =>
-      `<div>${UI.ack(`mm_blocker_${i}`, b.what, { onchange: "hostMaintenanceReady()", attrs: `data-mm-ack="1" data-drain-ack="${esc(b.id)}"` })}${UI.more("Why", `${esc(b.why)} ${esc(b.fix)}`, false, `mm_blocker_fix_${i}`)}${!b.can_remove || outage ? ""    // a planned outage has no drain, so the shared review has nothing to remove
+    const blockers = (plan.ready ? `<p class="ui-help">Maintenance may be delayed. Resolve or accept each risk.</p>` : "") + drain.map((b, i) =>
+      `<div>${plan.ready ? UI.ack(`mm_blocker_${i}`, b.what, { onchange: "hostMaintenanceReady()", attrs: `data-mm-ack="1" data-drain-ack="${esc(b.id)}"` }) : esc(b.what)}${UI.more("Resolution", `${esc(b.why)} ${esc(b.fix)}`, false, `mm_blocker_fix_${i}`)}${!b.can_remove || outage ? ""    // a planned outage has no drain, so the shared review has nothing to remove
         : can("admin") ? UI.button("Remove leftover records", `nodePowerRemoveOrphans(${i},'maintenance')`, { id: `mm_blocker_remove_${i}`, attrs: `data-drain-blocker="${esc(b.id)}"` })
         : `<p class="ui-help">An admin can remove these leftover records here.</p>`}</div>`).join("");
     const sections = [{ key: "summary", title: "Summary", html: summary },
-      drain.length ? { key: "drain", title: `Before draining · ${drain.length}`, html: blockers } : null,
+      drain.length ? { key: "drain", title: `Risks to review · ${drain.length}`, html: blockers } : null,
       { key: "apps", title: `Apps and VMs · ${hold.length}`, html: apps },
       { key: "volumes", title: `Volume copies · ${volumes.length}`, html: copies },
-      budgets.length ? { key: "budgets", title: `Disruption budgets · ${budgets.length}`, html: UI.table([{ label: "Pod" }, { label: "Budget" }], budgets.map(b => [`<span class="mono">${esc(b.pod)}</span>`, esc(b.budget)])) } : null,
+      budgets.length ? { key: "budgets", title: `Interruption limits · ${budgets.length}`, html: UI.table([{ label: "Pod" }, { label: "Budget" }], budgets.map(b => [`<span class="mono">${esc(b.pod)}</span>`, esc(b.budget)])) } : null,
       local.length ? { key: "local", title: `Local storage · ${local.length}`, html: UI.table([{ label: "Pod" }, { label: "Storage" }], local.map(v => [`<span class="mono">${esc(v.pod)}</span>`, `${esc(v.kind)} · ${esc(v.source)}`])) } : null];
     const stranded = !outage && (plan.stranded || []).some(w => hold.some(h => h.ns === w.ns && h.name === w.name && h.options.includes("move")));
     const ack = (id, words) => UI.ack(id, words, { onchange: "hostMaintenanceReady()", attrs: 'data-mm-ack="1"' });
-    const confirm = plan.ready ? [UI.typedConfirm({ id: "mm_confirm", expect: node, oninput: "hostMaintenanceReady()" }),
-      outage ? ack("mm_outage", "Whatever I do to this host takes the whole cluster offline, Homestead too") : "",
+    const confirm = plan.ready ? [
+      outage ? ack("mm_outage", "Restarting or shutting down this host takes the entire cluster offline, including Homestead.") : "",
       stranded ? ack("mm_allow", `Leave ${plan.stranded.length === 1 ? "1 app or VM" : `${plan.stranded.length} apps and VMs`} down`) : "",
-      plan.requires_data_ack ? ack("mm_data", "Go ahead despite the risk to volume copies") : ""].join("") : "";
+      plan.requires_data_ack ? ack("mm_data", "Continue despite the risk to volume copies") : "",
+      UI.typedConfirm({ id: "mm_confirm", expect: node, oninput: "hostMaintenanceReady()" })].join("") : "";
     childModal(`Maintenance · ${node}`, UI.sectionForm("hostMaintenance", sections,
       plan.ready ? UI.button("Start maintenance", "hostMaintenanceApply()", { kind: "pri", id: "mm_execute", disabled: true }) : "",
       { always: true, noticeHtml: confirm, cancelHtml: UI.cancel(plan.ready ? "Cancel" : "Close") }), true);
@@ -186,7 +183,7 @@
   window.hostMaintenanceEnd = node => {
     const host = (STATE.data.nodes || []).find(n => n.name === node);
     const down = host && host.status !== "Ready";
-    childModal(`End maintenance · ${node}`, UI.lead("Ending it allows scheduling on this host again and starts what waited for it, unless it was cordoned before.")
+    childModal(`End maintenance · ${node}`, UI.lead("Apps and VMs can start here again unless the host was already closed to new apps before maintenance.")
       + (down ? UI.callout("warn", "This host is not Ready", "From now on its downtime counts as an outage, and its alert fires.") : "")
       + '<div id="mm_end_result"></div>'
       + UI.typedConfirm({ id: "mm_end_confirm", expect: node, button: "mm_end_go" })

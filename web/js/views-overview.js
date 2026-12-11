@@ -1100,15 +1100,16 @@ window.allocationProbeSettings = async () => {
       <div class="note">${esc(current.detail || "Status unavailable")}</div>
       ${!current.installed ? '<p>Install the node probe first, under Cluster → Add-ons.</p>' : `
       <p>Uses an extra 32 to 96 MiB of memory on each host. Saving briefly restarts host monitoring. Apps and VMs are not restarted.</p>
-      ${UI.notices(capacity.blockers.map(text => ["warn", text]))}
-      ${capacity.warnings.length ? `${UI.notices(capacity.warnings.map(text => ["warn", text]))}<label class="vip-check"><input id="allocationProbeCapacity" type="checkbox"><span>Continue despite these warnings</span></label>` : ""}
+      ${UI.notices([...capacity.blockers.map(text => [capacity.blocked ? "bad" : "warn", text]), ...capacity.warnings.map(text => ["warn", text])],
+        capacity.blocked ? "Host checks cannot start" : "Before enabling checks", {blocked:capacity.blocked})}
+      ${!capacity.blocked && capacity.warnings.length ? '<label class="vip-check"><input id="allocationProbeCapacity" type="checkbox"><span>Continue despite these warnings</span></label>' : ""}
       <details class="vm-placement-advanced"><summary>Advanced · host access and socket location</summary>
       <p class="dim small">The helper runs as root, without extra Linux capabilities and with a read-only file system. It reads Kubernetes' CPU and memory allocations through a host socket, using a separate key. It only reads, and has no access to the Kubernetes API.</p>
       <label class="f">Kubelet socket directory ${tip("The pod-resources folder inside the kubelet folder. It must exist on every host with the probe and contain kubelet.sock. Custom k3s or RKE2 installations may use a different location. Do not enter the whole kubelet folder.")}
         <input id="allocationProbeDirectory" class="input mono" value="${esc(current.directory || "/var/lib/kubelet/pod-resources")}" autocomplete="off" spellcheck="false"></label>
       <p class="dim small">This folder must exist on every host with the probe. If the data is missing or not supported, new NUMA VMs cannot start. It is never treated as free capacity. Hosts with more than one NUMA domain need static CPU and memory management, and the single-numa-node topology policy for pods. The checks do not reserve anything.</p>
       </details>
-      <label class="vip-check"><input id="allocationProbeConsent" type="checkbox"><span>Allow read-only host allocation checks and restart monitoring.</span></label>
+      ${capacity.blocked ? "" : '<label class="vip-check"><input id="allocationProbeConsent" type="checkbox"><span>Allow read-only host allocation checks and restart monitoring.</span></label>'}
       ${current.enabled ? '<button class="btn sm" onclick="allocationProbeCheck(this)">Check hosts</button><div id="allocationProbeDiagnostics" role="status" aria-live="polite"></div>' : ""}
       ${UI.actions(`<button class="btn pri" data-need="admin" ${capacity.blocked ? "disabled" : ""} onclick="allocationProbeSave(true,this)">${current.enabled ? "Save settings" : "Enable checks"}</button>
         ${current.enabled ? '<button class="btn" data-need="admin" onclick="allocationProbeSave(false,this)">Disable checks</button>' : ""}
@@ -1135,8 +1136,8 @@ window.allocationProbeCheck = async button => {
 window.allocationProbeSave = async (enabled, button) => {
   const current = window._allocationProbeReview;
   if (!current?.installed || !current.uid || !current.resource_version) return toast("Reload the probe settings first", "bad");
-  if (enabled && !$("#allocationProbeConsent")?.checked) return toast("First confirm the socket access and the probe restart", "bad");
   if (enabled && current.capacity?.blocked) return toast("Fix the host check problems before turning this on", "bad");
+  if (enabled && !$("#allocationProbeConsent")?.checked) return toast("Confirm read-only access and the monitoring restart first.", "bad");
   if (enabled && current.capacity?.warnings?.length && !$("#allocationProbeCapacity")?.checked) return toast("First review and accept the capacity warnings", "bad");
   if (!enabled && !(await ask("Turn off allocation checks? The probe restarts, and NUMA VMs cannot start without the checks. Apps and their volumes do not change.", { title: "Turn off allocation checks", ok: "Turn off checks", danger: true }))) return;
   const body = {enabled, directory: $("#allocationProbeDirectory")?.value || "",

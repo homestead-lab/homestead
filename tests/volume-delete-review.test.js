@@ -44,8 +44,9 @@ test("incomplete inventory reports detached but unverified and keeps deletion bl
   assert.match(r.html(), /No app or VM that uses this volume was found, but some information could not be read/);
   assert.doesNotMatch(r.html(), /Stop the apps that use it first/);
   assert.match(r.html(), /Refresh review/);
-  r.confirm();
-  assert.equal(r.elements["#vd_go"].disabled, true);
+  assert.doesNotMatch(r.html(), /volumeDeleteNow|vd_confirm|vd_action/);
+  await r.context.volumeDeleteNow("lab", target.pvc_name, "stale");
+  assert.equal(r.elements["#vd_go"], null);
 });
 
 test("refresh reads the exact backing volume again and requires a fresh confirmation", async () => {
@@ -53,7 +54,7 @@ test("refresh reads the exact backing volume again and requires a fresh confirma
   let resolve;
   const r = review((path, init) => {
     calls.push({path, init});
-    return calls.length === 1 ? Promise.resolve(plan(true)) : new Promise(done => {resolve = done;});
+    return calls.length === 1 ? Promise.resolve(plan()) : new Promise(done => {resolve = done;});
   });
   await r.context.volumeDelete(target);
   r.confirm();
@@ -160,10 +161,8 @@ test("a reused claim name the server refuses keeps the delete off", async () => 
   const r = review(async () => releasedPlan(true));
   await r.context.volumeDelete(released);
   assert.match(r.html(), /This is the volume the claim uses now/);
-  r.confirm();
-  r.elements["#vd_confirm"].value = "pvc-old";
-  r.context.volumeDeleteGate();
-  assert.equal(r.elements["#vd_go"].disabled, true);
+  assert.match(r.html(), /Refresh review/);
+  assert.doesNotMatch(r.html(), /volumeDeleteNow|vd_confirm|vd_action/);
 });
 
 test("a delete started from an app's old-volume row stays on the Containers page", async () => {

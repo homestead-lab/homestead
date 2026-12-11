@@ -65,8 +65,54 @@ try {
       await sized.keyboard.press("Escape");
       await box.waitFor({ state: "detached" });
     }
+    // A disabled action explains the next required step. Following the
+    // shortcut must never grant consent or edit a field on the user's behalf.
+    await sized.evaluate(() => modal("Review changes", UI.sectionForm("testReview", [
+      {key:"overview", title:"Summary", html:UI.callout("warn","Optional warning","Read before continuing")
+        + '<div style="display:none"><input required></div>'},
+      {key:"confirm", title:"Risks", html:UI.more("Details", UI.ack("testConsent","Allow the restart",
+        {onchange:"document.getElementById('testApply').disabled=!this.checked"}))}
+    ], UI.button("Apply", "", {kind:"pri", id:"testApply", disabled:true}), {always:true})));
+    const shortcut = sized.locator("#mbody .dialog-requirement");
+    await shortcut.waitFor();
+    assert.match(await shortcut.innerText(), /Risks/);
+    await sized.evaluate(() => toast("A background check failed", "bad"));
+    const banner = await sized.locator("#toast [role=alert]").boundingBox();
+    const footer = await sized.locator("#mbody .stepper-foot").boundingBox();
+    assert.ok(banner.y + banner.height <= footer.y || banner.x >= footer.x + footer.width
+      || banner.y >= footer.y + footer.height, "a notification leaves the dialog actions visible");
+    await shortcut.press("Enter");
+    const consent = sized.locator("#testConsent");
+    await consent.waitFor();
+    assert.ok(await consent.evaluate(el => document.activeElement === el && !el.checked));
+    assert.ok(await sized.locator("#testApply").isDisabled());
+    await consent.check();
+    await shortcut.waitFor({state:"detached"});
+    assert.ok(await sized.locator("#testApply").isEnabled());
+    assert.equal(await sized.locator("#mtools select").count(),0,"no second navigator beside a section rail");
+    // A long legacy dialog, and a redraw, exercise the shared shell without
+    // requiring any specific feature to opt into it.
+    await sized.evaluate(() => {
+      const help = '<p class="ui-help">Keep the same volume name when moving it. The original remains available for recovery after the copy has completed.</p>';
+      modal("Volume settings", '<div class="sec">Destination</div><input id="testDraft" value="draft">' + help
+        + '<div class="sec">Storage</div>' + help + '<div style="height:120vh"></div>'
+        + UI.more("Checks", "More information") + UI.actions(UI.cancel()));
+    });
+    const jump = sized.getByRole("combobox", {name:"Jump to section"});
+    await jump.waitFor();
+    const help = sized.locator("#mtools button");
+    await help.waitFor();
+    assert.equal(await sized.locator("#mbody .ui-prose-more:visible").count(),0);
+    await help.click();
+    assert.equal(await sized.locator("#mbody .ui-prose-rest:visible").count(),2);
+    await help.click();
+    await jump.selectOption({label:"Checks"});
+    assert.ok(await sized.locator("#mbody details").evaluate(el => el.open && el.contains(document.activeElement)));
+    assert.equal(await sized.locator("#testDraft").inputValue(),"draft");
+    await sized.evaluate(() => { document.getElementById("mbody").innerHTML = UI.lead("Ready"); });
+    await sized.locator("#mtools").waitFor({state:"hidden"});
     assert.deepEqual(sizedErrors, [], `no page errors at ${width}px`);
     await sized.close();
   }
-  console.log("Dialog focus: moves in, Tab stays inside, returns to the opener; Close is a button; error toasts stay until dismissed or the next action, and let clicks through; ask() fits its box at desktop and phone width");
+  console.log("Dialog focus, prompts, notifications, consent, section navigation and detail controls passed at desktop and phone widths.");
 } finally { await browser.close(); }

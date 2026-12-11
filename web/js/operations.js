@@ -626,8 +626,8 @@ window.hostGoneReview = async id => {
     HOST_GONE = {id, ...review};
     $("#mbody").innerHTML = UI.lead(p.blocked
         ? `This job is tied to <b>${esc(p.node)}</b>. Homestead checks that the host has been removed before the job can be ended.`
-        : `It is tied to <b>${esc(p.node)}</b>, which has been removed, so it cannot finish. Ending it keeps its record and releases what it held back.`) +
-      UI.callout(p.blocked ? "bad" : "warn", p.blocked ? "Not ready to end" : "Nothing on the host is changed",
+        : `This job cannot finish because <b>${esc(p.node)}</b> was removed. Ending it keeps its record and releases blocked tasks.`) +
+      UI.callout(p.blocked ? "bad" : "warn", p.blocked ? "Cannot end this job" : "Effect on the host",
         p.blocked ? (p.blockers || []).map(esc).join("<br>") : (p.warnings || []).map(esc).join("<br>")) +
       UI.section("What may remain on the machine", hostGoneList(p.left_on_host)) +
       ((p.left_in_cluster || []).length ? UI.section("Left in the cluster", hostGoneList(p.left_in_cluster)) : "") +

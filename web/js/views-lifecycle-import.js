@@ -1057,12 +1057,11 @@ window.moveReview = (cluster, kind, name, transferMode = "move", sourceNamespace
       and restores it here. The original stays on ${esc(cluster)} until it is removed, so nothing is lost if
       the move is undone.`
     : copy ? `Creates a stopped copy here from backups of the source's volumes. ${kind === "vm"
-      ? "The VM keeps running while its disks are backed up, if the other cluster's Homestead supports it. The review shows whether it does."
+      ? "Check below whether the source supports backups while the VM runs."
       : "The original app is paused while its volumes are backed up, then returns to how it was running."}
       Check the copy's network settings before starting it.`
-    : `Stops ${esc(name)} on ${esc(cluster)}, backs up its volumes to the shared backup
-      storage, restores them here and starts it here. The original stays on ${esc(cluster)}, stopped,
-      until it is removed, so the move can be undone until then.`}`,
+    : `Stops ${esc(name)} on ${esc(cluster)}, restores its volumes here from shared backups and starts it here.
+      Keep the stopped original to undo the move.`}`,
     body: `
   <div class="f2"><div class="f"><label>Namespace here</label><input id="mv_ns" value="${esc(defaultNamespace())}"></div>
     ${kind !== "container" ? "" : `<div class="f"><label>Address ${tip("The LAN address the app gets on this cluster. Shared uses the address this cluster's apps share. Automatic takes a free address from the IP pool.")}</label>
@@ -1238,7 +1237,7 @@ const MOVE_PLAN = UI.reviewFlow({
     host.innerHTML = `
       ${UI.notices([...(plan.blockers || []).map(b => ["bad", b]), ...(plan.warnings || []).map(w => ["warn", w])],
         plan.blockers?.length ? `This ${MOVE_TRANSFER_MODE === "copy" ? "copy" : "move"} cannot start` : "Before starting",
-        { actions: plan.blockers?.length && fix ? `<button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(cluster)},${fix.kind === "source-address"},() => movePlan(${jsq(cluster)},${jsq(kind)},${jsq(name)}))">${fix.kind === "source-address"
+        { blocked:!plan.ok, actions: plan.blockers?.length && fix ? `<button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(cluster)},${fix.kind === "source-address"},() => movePlan(${jsq(cluster)},${jsq(kind)},${jsq(name)}))">${fix.kind === "source-address"
           ? `Give ${esc(cluster)}'s backup storage an address` : `Set up backup storage on ${esc(cluster)}`}</button>` : "" })}
       ${plan.ok ? `${(plan.warnings?.length
         // Ready with warnings: the one notice is the warnings, and this is said plainly.

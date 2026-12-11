@@ -438,9 +438,12 @@ function deployCapacityHtml(plan, overlap = false, imageChange = false, { notice
 function deployCapacityIssues(plan) {
   if (!plan) return { issues: [], title: "" };
   const needs = capacityNotes(plan).concerns;
-  if (plan.blocked) return { title: plan.rollout?.start_blocked ? "The update cannot start" : "It does not fit",
-    issues: [["bad", { short: plan.rollout?.start_blocked ? "No new copy fits within the availability settings." : "It does not fit its placement rules.",
-      more: "This prevents placement. It is not only a capacity warning. Change its resources, volumes or host." }], ...needs.map(w => ["bad", w])] };
+  if (plan.blocked) {
+    const reasons = plan.blockers?.length ? plan.blockers : [plan.rollout?.start_blocked
+      ? "No new copy fits within the availability settings." : "Check the app’s resource limits, storage and host requirements."];
+    return { title: plan.rollout?.start_blocked ? "The update cannot start" : "Deployment blocked",
+      issues: [...reasons.map(b => ["bad", b]), ...needs.map(w => ["warn", w])] };
+  }
   return { title: "", issues: needs.map(w => ["warn", w]) };
 }
 window.deployReviewReady = () => DEPLOY.ready();
@@ -471,7 +474,7 @@ const DEPLOY = UI.reviewFlow({
       body: `${plan.app_profile?.notes?.length ? `<div class="app-profile ${esc(plan.app_profile.level || "review")}">${plan.app_profile.notes.map(note => `<div class="profile-note">✓ ${esc(note)}</div>`).join("")}</div>` : ""}
         ${UI.facts([["Image", `<span class="mono">${esc(c.image)}</span>`], ["Ports", esc(c.ports.length)], ["Storage", esc(c.volumes.length)]])}
         ${deployCapacityHtml(plan.capacity, false, false, { notice: false })}
-        ${joining ? UI.ack("deployConfirm", restart, { onchange: "deployReviewReady()" }) : ""}
+        ${joining && !plan.capacity.blocked ? UI.ack("deployConfirm", restart, { onchange: "deployReviewReady()" }) : ""}
         ${gitopsYamlBlock(plan.yaml, plan.secret, { scope: joining ? "added" : "app", file: plan.yaml_file, adds: plan.deploy_adds })}`,
       ack: plan.capacity?.requires_confirmation ? { id: "deployCapacityConfirm", sentence: "Deploy it despite the warnings", onchange: "deployReviewReady()" } : null,
       actions: { dismiss: { label: "Cancel", onclick: "closeModal()" },

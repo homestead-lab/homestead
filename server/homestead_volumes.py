@@ -289,7 +289,8 @@ def deletion_plan(namespace, name, volume="", pv=""):
              if row["kind"] in ("Job", "Pod") and not row.get("active")]
     lingering = [row for row in consumers if row not in stale]
     if lingering:
-        blockers.append(f"{len(lingering)} Kubernetes object reference(s) must be removed first")
+        blockers.append("Remove this volume from the settings of the apps, scheduled jobs or VMs listed below. "
+                        "Stopping them alone will not remove the link.")
     if attachment_state == "attached" or attached_node:
         blockers.append(f"Longhorn still reports the volume attached{f' to {attached_node}' if attached_node else ''}")
     if not dependency_inventory_complete:

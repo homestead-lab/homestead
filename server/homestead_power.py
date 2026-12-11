@@ -224,9 +224,8 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
     if force and soft:
         warnings.append("Forced: apps and VMs on it stop with the host. There is no cordon or drain. They come back "
                         "when it does, or on other hosts once Kubernetes stops waiting for this one. Overridden: " + "; ".join(soft))
-    warnings.append("DaemonSets and static pods stay on the host, so their services stop if it goes down. The capacity of the other hosts and storage outside the cluster are not fully checked."
-                    if maintain else
-                    "DaemonSets and static pods stay on the host, so their services stop during the outage. The capacity of the other hosts and storage outside the cluster are not fully checked.")
+    warnings.append("Services tied to this host stop while it is offline. "
+                    "Homestead cannot fully check capacity on other hosts or external storage.")
     if storage_unknown:
         warnings.append("The list of Longhorn volume copies is unavailable. The safety of the volumes cannot be confirmed.")
     if place.get("stranded"):
