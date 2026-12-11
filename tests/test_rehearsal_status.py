@@ -33,7 +33,7 @@ class StatusTests(unittest.TestCase):
             last = status.summary(directory)["latest"]
             self.assertEqual((91, 1, "failure"), (last["id"], last["attempt"], last["outcome"]))
             self.assertEqual(1, len(last["reasons"]))
-            self.assertIn("disk-pressure restart", last["reasons"][0])
+            self.assertIn("restart with low disk space", last["reasons"][0])
             def offline(path):
                 raise OSError("offline")
             status.tick(directory, now=190000, fetch=offline)
@@ -57,7 +57,7 @@ class StatusTests(unittest.TestCase):
             reason, = status._reasons(job, lambda _: notes)
             self.assertIn("three servers · Homestead 2.9.1-dev.26", reason)
             self.assertNotIn("rehearse (fresh)", reason)
-            self.assertIn("disk-pressure restart", reason)
+            self.assertIn("restart with low disk space", reason)
             self.assertIn(expected, reason)
             self.assertIn("1m 22s", reason)
         self.assertEqual("", status.recovery_explanation("both/-1"))

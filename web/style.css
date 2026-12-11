@@ -2003,15 +2003,80 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .release-row .ui-chip{margin-left:4px}
 .combination-settings code{overflow-wrap:anywhere}
 .combination-change{color:var(--ok);font-weight:700}
-.combo-steps{padding-inline-start:22px;margin:12px 0}
-.combo-steps li{padding:9px 0;overflow-wrap:anywhere}
-.combo-steps li+li{border-top:1px solid var(--line)}
-.combo-steps p{margin:6px 0}
-.combo-step{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
-.combo-consent{display:flex;align-items:flex-start;gap:10px;margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
-.combo-consent input{flex:none;margin:2px 0}
+/* Tested sets use the same numbered steps in the review and in Jobs. */
+.modalbox:has(.combo-review,#mbody>.combo-timeline,#mbody>.combo-notice,#cmp_upgrade_status){width:min(620px,100%)}
+.combo-review,.combo-policy,.combo-versions,.combo-test{display:grid;gap:12px;min-width:0}
+.combo-line,.combo-timeline .ui-step-title{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px}
+.combo-line{font-size:14px}
+.combo-line>.linkish{font-size:13px}
+.combo-profile,.combo-hint,.combo-safety,.combo-impact,.combo-notice.ui-callout{color:color-mix(in srgb,var(--tx) 27%,var(--mut));font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.combo-hint{font-size:12px}
+.combo-hint .btnicon{margin-right:6px;vertical-align:-2px}
+.combo-safety{display:flex;align-items:flex-start;gap:9px}
+.combo-safety .btnicon{flex:none;margin-top:2px;color:var(--tone-info)}
+.combo-notice.ui-callout b{color:var(--tx);font-size:14px}
+.combo-notice .ui-notice-line{display:grid;gap:3px}
+.combo-proof{display:grid;gap:8px;font-size:13px;line-height:1.55}
+.combo-proof>.linkish{justify-self:start}
+.combo-current{margin:4px 0;font-weight:600;color:var(--tx)}
+.combo-timeline .ui-steps{gap:0}
+.combo-timeline .ui-steps li{padding:10px 0 14px;gap:10px;overflow-wrap:anywhere}
+.combo-timeline .ui-steps li:first-child{padding-top:2px}
+.combo-timeline .ui-steps li:last-child{padding-bottom:0}
+.combo-timeline .ui-steps li:not(:last-child)::before{left:12px;top:39px;bottom:-4px}
+.combo-timeline .ui-steps li:first-child::before{top:31px}
+.combo-timeline .ui-step-title{font-size:15px;padding:0;min-height:24px}
+.combo-timeline .ui-steps.guide .ui-step-num{background:var(--surf3);border:1px solid var(--line2);font-size:13px}
+.combo-timeline li:has(.ui-chip.ok) .ui-step-num{background:var(--tone-ok-bg);color:var(--tone-ok);border-color:transparent}
+.combo-timeline li:has(.ui-chip.warn) .ui-step-num{background:var(--tone-warn-bg);color:var(--tone-warn);border-color:transparent}
+.combo-timeline .ui-step-detail{display:grid;gap:6px}
+.combo-delta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px;color:var(--mut);font:500 12.5px/1.6 "JetBrains Mono",monospace}
+.combo-delta strong{color:var(--tx);font-weight:600}
+.combo-timeline .ui-step-detail>.ui-more{border:0;padding:0}
+.combo-timeline .ui-step-detail>.ui-more>summary{color:var(--tone-info);font-size:12.5px;min-height:30px;padding:4px 0}
+.combo-versions .ui-more:not([open])>summary::before{transform:rotate(-45deg)}
+.combo-review .ui-ack{color:var(--tx);font-size:14px;line-height:1.45;cursor:pointer;background:var(--surf2)}
+.combo-review .ui-ack input{accent-color:var(--low)}
+.combo-review .ui-ack:has(:checked){border-color:var(--low);background:var(--tone-info-bg)}
+.combo-review .ui-ack:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+#comboMoveResult:empty{display:none}
+#comboMoveResult{color:var(--tone-bad);overflow-wrap:anywhere}
+.combo-job .combo-timeline{margin:16px 0}
+.combo-job .jobactions{flex-wrap:wrap}
+.combo-job .jobfoot>span:first-child{white-space:normal}
+.combo-job .jobfoot:not(:has(span:not(:empty))){display:none}
+.combo-policy{margin-bottom:16px}
+.combo-switch{display:flex;gap:3px;padding:3px;background:var(--surf2);border:1px solid var(--line2);border-radius:12px}
+.combo-switch .btn{border:0;background:transparent;color:var(--mut);box-shadow:none;min-height:34px}
+.combo-switch .btn[aria-pressed="true"]{background:var(--surf3);color:var(--tx);box-shadow:0 1px 4px #0002;opacity:1}
+.combo-test{padding:14px 16px;border:1px solid var(--line2);border-radius:14px;background:var(--surf2);gap:6px}
+.combo-test ul{padding:0;margin:4px 0;list-style:none}
+.combo-test li{display:grid;gap:7px;padding:12px 0;border-block:1px solid var(--line2);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.combo-test li+li{border-top:0}
+.combo-test .combo-profile{font-weight:600;font-size:12px}
+.combo-catalogue{margin-top:14px}
+.combo-versions{margin-block:6px;container-type:inline-size}
+.combo-versions .ui-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+.combo-versions .ui-facts>div:last-child:nth-child(odd){grid-column:1/-1}
+@container(min-width:465px){
+ .combo-versions .ui-facts{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .combo-versions .ui-facts>div:last-child:nth-child(odd){grid-column:auto}
+ .combo-versions .ui-facts>div:last-child:nth-child(3n+1){grid-column:1/-1}
+ .combo-versions .ui-facts>div:last-child:nth-child(3n+2){grid-column:span 2}
+}
+@container(min-width:640px){
+ .combo-versions .ui-facts:has(>div:nth-child(8):last-child){grid-template-columns:repeat(4,minmax(0,1fr))}
+ .combo-versions .ui-facts>div:last-child:nth-child(8){grid-column:auto}
+}
+.combo-versions .ui-more{border-top:0;padding-top:0}
 #combinationMoveStatus:not(:empty){margin-block:12px}
-.combination-browse,#combinationMoveStatus>.btn{margin-top:10px}
+#combinationMoveStatus>.btn{margin-top:10px}
+@media(max-width:640px){
+ .combo-timeline .ui-step-detail>.ui-more>summary{min-height:40px}
+ .combo-switch .btn{min-height:40px}
+ .combo-review .combo-hint{gap:4px 10px}
+ .combo-review .combo-line strong{font-size:13px}
+}
 /* The text keeps its width; the buttons go under it when the row is narrow. */
 .release-row{flex-wrap:wrap}.release-row>div:first-child{flex:1 1 220px;min-width:0}
 /* Before an upgrade (homestead_upgrade_check): the verdict under a part, and

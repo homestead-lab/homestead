@@ -44,7 +44,7 @@ def explanation(code):
     """Only reviewed check identifiers can reach Settings. Guest and action log text stays in CI."""
     guest, _, check = str(code).partition("/")
     if code == "pressure/disk-pressure-restart":
-        return "The test cluster could not verify both files after a disk-pressure restart."
+        return "After a restart with low disk space, the test could not verify both files."
     if guest in ("smoke", "pressure"):
         if check in CHECKS:
             return f"The test cluster failed the check for {CHECKS[check]}."
@@ -63,7 +63,7 @@ def recovery_explanation(code):
     minutes, seconds = divmod(seconds, 60)
     duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
     if outcome == "both":
-        return f"Both original files (single-writer and shared volumes) were verified {duration} after restoring the free-space setting."
+        return f"Both original files passed verification {duration} after the test restored the normal free-space limit."
     observed = {"rwo": "Only the single-writer volume's original file was verified",
                 "rwx": "Only the shared volume's original file was verified",
                 "neither": "Neither original file could be verified"}

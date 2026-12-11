@@ -11,18 +11,32 @@ function moveNeedsAttention(job) {
 function moveProgress(job) {
   if (job.kind !== "combination-move" || !job.move) return "";
   const {steps, completed, child} = job.move;
-  const list = steps.map((step, index) => {
-    let status = "Waiting";
-    if (index < completed) status = "Health checks passed";
-    else if (index === completed && moveNeedsAttention(job)) status = "Needs attention";
-    else if (!operationActive(job)) status = index === completed && child ? "Check update job" : "Stopped";
-    else if (index === completed) status = child ? "Updating" : "Checking";
-    return `<li><strong>${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}</strong>
-      <div class="small">${status}${step.tested ? "" : " · Untested combination"}</div></li>`;
-  }).join("");
-  const link = child && STATE.data.operations?.some(item => item.id === child)
-    ? UI.button("View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
-  return `<ol class="combo-steps">${list}</ol>${link}`;
+  const paused = moveNeedsAttention(job);
+  const component = child && STATE.data.operations?.find(item => item.id === child);
+  const link = component ? UI.button("View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
+  const reason = (job.message || "").replace(/^Move paused\. /, "");
+  const notice = paused ? UI.callout("warn", `Paused at step ${completed + 1} of ${steps.length}`,
+    `<div>${esc(reason)}</div>`, {className:"combo-notice", actions:link}) : "";
+  const timeline = UI.steps(steps.map((step, index) => {
+    let status = "Waiting", tone = "neutral";
+    if (index < completed) {
+      status = "Health checks passed";
+      tone = "ok";
+    } else if (index === completed && paused) {
+      status = "Needs attention";
+      tone = "warn";
+    } else if (!operationActive(job)) {
+      status = index === completed && child ? "Check update job" : "Stopped";
+    } else if (index === completed) {
+      const stopped = component && ["failed", "cancelled"].includes(component.status);
+      status = stopped ? "Check update job" : component?.status === "succeeded" ? "Checking health" : child ? "Updating" : "Checking";
+      tone = stopped ? "warn" : "info";
+    }
+    return {title:step.name, asideHtml:UI.chip(status,tone),
+      detailHtml:`<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
+        + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
+  }));
+  return `${notice}<div class="combo-timeline">${timeline}</div>${paused ? "" : link}`;
 }
 
 // A job's chip tone (UI.chip), here and in the VM imports list.
@@ -78,16 +92,16 @@ function renderOperations() {
   if (window.applyRole) window.applyRole();
 }
 
-function operationCard(operation) { return `<article class="jobitem" data-operation="${esc(operation.id)}">
+function operationCard(operation) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
     <div class="jobitemtop"><div><b>${UI.statusDot(({succeeded:"ok",failed:"bad",cancelled:"neutral"})[operation.status] || "warn")}${esc(operation.title)}</b>
-      <span>${esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "")}${esc(operation.resource?.kind || operation.kind)}</span></div>
+      <span>${operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
       ${UI.chip(moveNeedsAttention(operation) ? "Paused" : operation.status, operationTone(operation.status))}</div>
     ${moveProgress(operation)}
-    ${operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
-    <div class="jobfoot"><span>${esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
+    ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
+    <div class="jobfoot"><span>${moveNeedsAttention(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
     <div class="jobactions">
       <span class="jobactions-side"><button class="btn sm" data-tip="Every step the job has taken, and the output of the process doing the work" onclick="operationLog(${jsq(operation.id)})">${icon("log")}Log</button>${operationActive(operation) || operation.dismissible === false ? "" : `<button class="btn sm" data-need="operator" data-tip="Remove this finished job from the list. Volumes and the records needed for recovery are kept." onclick="dismissOperation(${jsq(operation.id)})">Dismiss</button>`}</span>
-      <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">Open</button>
+      <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">${operation.move ? "Updates" : "Open"}</button>
       ${operation.preparation_archivable ? `<button class="btn sm" data-need="admin" onclick="selfDataArchiveReview(${jsq(operation.id)})">Archive preparation</button>` : ""}
       ${operation.power_recovery ? `<button class="btn sm" data-need="admin" onclick="powerRecoveryReview(${jsq(operation.id)})">Check outcome</button>` : ""}
       ${operation.storage_recovery ? `<button class="btn sm" data-need="admin" onclick="storageRecoveryReview(${jsq(operation.id)})">Review storage move</button>` : ""}
