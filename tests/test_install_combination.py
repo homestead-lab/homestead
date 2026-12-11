@@ -125,6 +125,20 @@ class InstallerCombinationTests(unittest.TestCase):
             self.assertEqual(row, combinations.latest_install(self.doc, PINS, HOST, topology, DEFAULT_VERSION))
 
     @unittest.skipUnless(SH, "POSIX shell required")
+    def test_offline_installer_prefers_the_complete_newer_set_after_an_older_set_is_retested(self):
+        revision = "7.0.0-44.44"
+        newer = dict(self.row, kernel_package_version=revision)
+        older = dict(newer, parts=PINS | {"cdi": "v1.61.0", "multus": "v4.3.116"}, tested="2026-12-11")
+        older["id"] = combinations.identity(older)
+        self.doc = {"generated": "2026-12-11T00:00:00Z", combinations.STATIC: [newer, older]}
+        self.sign()
+        script = self.installer_fixture(dict(HOST, kernel_package_version=revision))
+        code, output = run(["--check-combination"], dict(ENV, HS_VALIDATED_CATALOG=str(self.path)), tested=True, script_text=script)
+        self.assertEqual(0, code, output)
+        self.assertIn(newer["id"], output)
+        self.assertNotIn(older["id"], output)
+
+    @unittest.skipUnless(SH, "POSIX shell required")
     def test_trusted_release_passes_all_seven_pins_to_bootstrap(self):
         script = self.installer_fixture()
         env = dict(ENV, HS_VALIDATED_CATALOG=str(self.path))

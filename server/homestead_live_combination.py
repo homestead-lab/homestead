@@ -21,7 +21,7 @@ HOST_IDENTITY = r"""set -eu
 . /etc/os-release
 printf '%s\n' "$ID" "$VERSION_ID" "$(uname -m)" "$(uname -r)" "$(cat /proc/sys/kernel/random/boot_id)"
 if command -v dpkg-query >/dev/null; then
-  printf 'KPKG %s\n' "$(dpkg-query -W -f='${Version}' "linux-image-$(uname -r)" 2>/dev/null)"
+  printf 'KPKG %s\n' "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "linux-image-$(uname -r)" 2>/dev/null | sed -n 's/^installed //p')"
 fi
 if [ -e /run/homestead-kernel-restart ] || systemctl is-active --quiet homestead-os-upgrade ||
    grep -Eq '^linux-(image|modules)-' /run/reboot-required.pkgs 2>/dev/null; then

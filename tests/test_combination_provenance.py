@@ -41,7 +41,7 @@ class Github:
         self.artifacts = []
         self.entries = {}
         self.add(10, "combination-plan-1", "plan.json", self.plan)
-        for number, phase in enumerate((["fresh", "upgrade"] if trial["source"] else ["fresh"]), 11):
+        for number, phase in enumerate(ci.trial_phases(trial), 11):
             proof = dict(receipt(trial, phase), attempt=1)
             self.add(number, "combination-receipt-1-" + phase, "combination-receipt.json", proof)
         self.ancestry = {"status": "ahead", "merge_base_commit": {"sha": REVISION}}

@@ -65,7 +65,7 @@ echo "UP $(cut -d. -f1 /proc/uptime)"
 [ -f /etc/apt/apt.conf.d/91-homestead-tested-kernel ] && echo KERNEL_FILTER
 if command -v apt-get >/dev/null 2>&1; then
   echo "PKG apt"
-  echo "KPKG $(dpkg-query -W -f='${Version}' "linux-image-$(uname -r)" 2>/dev/null)"
+  echo "KPKG $(dpkg-query -W -f='${db:Status-Status} ${Version}' "linux-image-$(uname -r)" 2>/dev/null | sed -n 's/^installed //p')"
   echo "KINST $(dpkg-query -W -f='${db:Status-Status} ${Package}=${Version}\n' 'linux-image-[0-9]*' 'linux-headers-[0-9]*' 'linux-modules-extra-[0-9]*' 2>/dev/null | awk '$1=="installed" {printf "%s ", $2}')"
   echo "HOLDS $(apt-mark showhold 2>/dev/null | tr '\n' ' ')"
   [ "$REFRESH" = 1 ] && DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=60 update >/dev/null 2>&1 && echo "REFRESHED"

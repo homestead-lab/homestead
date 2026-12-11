@@ -137,7 +137,7 @@ def check_upgrade_refusal(guest, row_id, wanted):
     response = api(guest, "/api/cluster/components/upgrade",
                    {"component": row_id, "to": wanted, "source_id": "unreviewed", "target_id": "unreviewed"}, expect_error=400)
     reason = response["response"].get("error", "")
-    if not reason.startswith(("No tested upgrade path matches this cluster.", "The tested combination differs from the review.")):
+    if not reason.startswith(("No signed tested combination matches this update on this cluster.", "The tested combination differs from the review.")):
         raise ValueError(f"the expected combination-policy refusal was not observed: {reason}")
     if operations() != previous:
         raise ValueError("Homestead started a platform upgrade for a refused combination")
@@ -259,7 +259,7 @@ def record_recovery(guest, work, prefix, row, fixture, is_ha, members=None):
             (work / "pressure-relief-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, recovery["volumes"]))
 
 
-def run(trial, phase, work, *, checkout=False, qualification=False):
+def run(trial, phase, work, *, checkout=False, qualification=None):
     if qualification and not checkout:
         raise ValueError("PR qualification requires a checkout build")
     target = trial["target"]
@@ -273,6 +273,9 @@ def run(trial, phase, work, *, checkout=False, qualification=False):
     version = candidates.host_packages().get(package)
     if not version:
         raise ValueError(f"{package} is unavailable from the tested Ubuntu archive")
+    planned = trial.get("kernel", {}).get("from_version") if phase == "upgrade" and "kernel" in trial else trial.get("kernel_package_version")
+    if planned and version != planned:
+        raise ValueError("The Ubuntu archive package differs from the exact revision approved for this rehearsal")
     if "kernel" in trial:
         expected = trial["kernel"]["from_version" if phase == "upgrade" else "to_version"]
         if version != expected or combos.transition(trial["source"], target) != "kernel":
@@ -285,7 +288,9 @@ def run(trial, phase, work, *, checkout=False, qualification=False):
               "revision": os.environ["TEST_REVISION"], "guests": {}}
     work.mkdir(parents=True, exist_ok=True)
     image = validation_checkout.build(work, target["homestead"]) if checkout else None
-    for prefix in combos.RESTARTS:
+    if qualification:
+        result["control"] = qualification
+    for prefix in (("smoke",) if qualification == "ordinary" else combos.RESTARTS):
         row = result["guests"][prefix] = {}
         try:
             is_ha = target['topology'] == combos.combinations.HA
@@ -314,7 +319,7 @@ def run(trial, phase, work, *, checkout=False, qualification=False):
             vm.log(f"{prefix} trial failed: {row['error']}")
         (work / "combination-receipt.json").write_text(json.dumps(result, indent=2))
     if qualification:
-        verdict = combos.qualify_checkout(result, trial, phase, result["run"], result["revision"])
+        verdict = combos.qualify_checkout(result, trial, phase, result["run"], result["revision"], qualification)
         vm.log(f"PR validator qualification: {verdict}")
     else:
         combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
@@ -325,6 +330,6 @@ if __name__ == "__main__":
     parser.add_argument("phase", choices=["fresh", "upgrade"])
     parser.add_argument("work", type=pathlib.Path)
     parser.add_argument("--checkout", action="store_true", help="test the local PR build without attesting a release")
-    parser.add_argument("--qualification", action="store_true", help="evaluate the PR checkout's validator controls")
+    parser.add_argument("--qualification", choices=("ordinary", "pressure"), help="evaluate the designated PR checkout control")
     args = parser.parse_args()
     run(json.loads(os.environ["TRIAL"]), args.phase, args.work, checkout=args.checkout, qualification=args.qualification)

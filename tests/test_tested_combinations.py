@@ -57,6 +57,10 @@ class TestedCombinationTests(unittest.TestCase):
         self.source, self.target = self.pair["source"], self.pair["target"]
         self.document = promote({}, self.source)
 
+    def one_environment(self, fetch, token, packages):
+        packages["linux-image-" + self.source["host"]["kernel"]] = PACKAGE_REVISION
+        return [(self.source["homestead"], self.source["host"])]
+
     def test_restoring_floor_records_single_node_diagnostics_but_cannot_pass_a_failed_pressure_check(self):
         trial = {"target": self.source, "source": None}
         result = receipt(trial, "fresh")
@@ -182,11 +186,10 @@ class TestedCombinationTests(unittest.TestCase):
             ci.transition(self.target, self.source)
 
     def test_empty_catalogue_discovers_every_supported_layout_and_falls_back_after_a_failed_latest(self):
-        env = [(self.source["homestead"], self.source["host"])]
         versions = {p: [v] for p, v in self.source["parts"].items()}
         versions["cdi"] = ["v1.67.0", "v1.66.1"]
         versions["rke2"] = ["v1.37.3+rke2r1"]
-        with patch.object(ci, "environments", return_value=env), patch.object(
+        with patch.object(ci, "environments", side_effect=self.one_environment), patch.object(
                 ci.candidates, "releases", side_effect=lambda p, *_: versions[p]):
             trials = [ci.discover({}, day=d) for d in range(6)]
             excluded = {"platform": {"cdi": [{"version": "v1.67.0", "status": "bad"}]}}
@@ -243,14 +246,15 @@ class TestedCombinationTests(unittest.TestCase):
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
                 ci.record(self.document, trial, [invalid], RUN, REVISION)
 
-    def test_daily_rotates_one_real_candidate_per_baseline_without_mixing_parts(self):
+    def test_daily_offers_latest_full_set_and_single_part_neighbors_for_existing_environment(self):
         versions = {"kube-vip": ["0.11.2"], "cdi": ["v1.67.0"], "macvtap": ["v0.14.0"]}
         self.document["platform_addons"] = {"macvtap": [{"version": "v0.14.0", "status": "bad"}]}
-        with patch.object(ci, "environments", return_value=[(self.source["homestead"], self.source["host"])]), patch.object(
+        with patch.object(ci, "environments", side_effect=self.one_environment), patch.object(
                 ci.candidates, "releases", side_effect=lambda key, *_: versions.get(key, []) + [self.source["parts"][key]]):
-            trials = [ci.discover(self.document, day=d, profile="k3s-single") for d in range(2)]
-        self.assertEqual({"kube-vip", "cdi"}, {ci.transition(t["source"], t["target"]) for t in trials})
-        self.assertTrue(all(t["source"] == self.source for t in trials))
+            trials = [ci.discover(self.document, day=d, profile="k3s-single") for d in range(12)]
+        changed = {frozenset(p for p,v in self.source["parts"].items() if v != t["target"]["parts"][p]) for t in trials}
+        self.assertTrue({frozenset(["kube-vip"]), frozenset(["cdi"]), frozenset(["cdi", "kube-vip"])} <= changed)
+        self.assertTrue(all(t["source"] is None and t["kind"] == "install" for t in trials))
 
     def test_kernel_neighbors_share_rotation_with_platform_updates_and_new_environments(self):
         source = copy.deepcopy(self.source)
@@ -262,16 +266,16 @@ class TestedCombinationTests(unittest.TestCase):
         versions = {name: [v] for name, v in source["parts"].items()}
         versions["cdi"].insert(0, self.target["parts"]["cdi"])
         def next_trials(catalogue, turns):
-            return [ci.candidates_for_profile(catalogue, envs, source["topology"], versions, day) for day in turns]
-        neighbor, platform, fresh = next_trials(doc, range(3))
+            packages = {"linux-image-" + k: PACKAGE_REVISION for k in (source["host"]["kernel"], kernel)}
+            return [ci.candidates_for_profile(catalogue, envs, source["topology"], versions, day, packages) for day in turns]
         expected = source | {"host": source["host"] | {"kernel": kernel}}
-        self.assertEqual({"source": None, "target": expected}, neighbor)
-        self.assertEqual("cdi", ci.transition(platform["source"], platform["target"]))
-        self.assertEqual("3.0.0", fresh["target"]["homestead"])
-        self.assertIsNone(fresh["source"])
-        self.assertEqual(neighbor, next_trials(doc, [3])[0])  # A failed neighbor cannot monopolize the next two slots.
-        published = promote(doc, expected)
-        self.assertEqual([], published["combinations"][-1]["upgrades_from"])
+        choices = next_trials(doc, range(18))
+        neighbor = ci.install_plan(doc, expected, PACKAGE_REVISION)
+        self.assertIn(neighbor, choices)
+        self.assertTrue(any(t["target"] == (source | {"parts": self.target["parts"]}) for t in choices))
+        self.assertEqual(("3.0.0", None), (choices[0]["target"]["homestead"], choices[0]["source"]))
+        published = ci.record(doc, neighbor, [with_kernel_evidence(receipt(neighbor, "fresh"))], RUN, REVISION)
+        self.assertEqual([], published[ci.combinations.STATIC][-1]["upgrades_from"])
         self.assertNotIn(neighbor, next_trials(published, range(6)))
         withdrawn = copy.deepcopy(doc)
         withdrawn["combinations"][0]["withdrawn"] = True
@@ -314,7 +318,7 @@ class TestedCombinationTests(unittest.TestCase):
 
     def test_checkout_must_demonstrate_a_policy_refusal_before_using_custom_versions(self):
         policy = {"settings": {"platform": "validated", "host": "validated"}}
-        refusal = {"status": 400, "response": {"error": "No tested upgrade path matches this cluster."}}
+        refusal = {"status": 400, "response": {"error": "No signed tested combination matches this update on this cluster."}}
         for reply, operations, expected_error in (
             (refusal, [], ""),
             ({"status": 400, "response": {"error": "CDI installation unavailable"}}, [], "expected combination-policy"),

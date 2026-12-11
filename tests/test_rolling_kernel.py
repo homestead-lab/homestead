@@ -56,9 +56,10 @@ class KernelRollTests(unittest.TestCase):
 
     def test_discover_publish_and_resolve_only_the_proven_path(self):
         versions = {p: [v] for p, v in self.src["parts"].items()}
-        picked = ci.candidates_for_profile(self.document, [(self.dst["homestead"], self.dst["host"])], ci.combinations.HA,
-                                           versions, 0, PACKAGES)
-        self.assertEqual(self.trial, picked)
+        static = ci.candidates_for_profile(self.document, [(self.dst["homestead"], self.dst["host"])], ci.combinations.HA,
+                                          versions, 0, PACKAGES)
+        self.assertEqual(("install", None, self.dst), (static["kind"], static["source"], static["target"]))
+        picked = ci.kernel_plan(self.document, self.trial)  # Explicit combined runs remain replayable.
         published = ci.record(self.document, picked, self.receipts, RUN, REVISION)
         target = published["ha_combinations"][-1]
         self.assertEqual(target["kernel_upgrades_from"], [dict(id=ci.combinations.identity(self.src), run=RUN, **self.pin)])

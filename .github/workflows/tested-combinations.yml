@@ -14,6 +14,7 @@ on:
       - server/homestead_combinations.py
   schedule:
     - cron: "43 4 * * *"
+    - cron: "17 3 * * 0"
   workflow_dispatch:
     inputs:
       profile:
@@ -22,9 +23,14 @@ on:
         default: auto
         options: [auto, k3s-single, k3s-ha3, rke2-single]
       combination:
-        description: "Optional exact install spec or kernel trial with source, target and kernel package revisions"
+        description: "Exact install spec, or source_id and target_id for a separately tested transition"
         type: string
         required: false
+      mode:
+        description: "Test a complete installation or an optional transition between tested installations"
+        type: choice
+        options: [install, transition]
+        default: install
 
 permissions:
   contents: read
@@ -53,13 +59,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMBINATION: ${{ inputs.combination }}
           PROFILE: ${{ inputs.profile || 'auto' }}
+          MODE: ${{ github.event.schedule == '17 3 * * 0' && 'transition' || inputs.mode || 'install' }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             controls=$(python3 scripts/tested_combinations.py plan-controls --proof-fixture tests/integration/combination-proof.json)
             echo "controls=$controls" >> "$GITHUB_OUTPUT"
             trial=$(jq -c .fresh <<< "$controls")
           else
-            trial=$(python3 scripts/tested_combinations.py plan --profile "$PROFILE")
+            trial=$(python3 scripts/tested_combinations.py plan --profile "$PROFILE" --mode "$MODE")
           fi
           echo "trial=$trial" >> "$GITHUB_OUTPUT"
           if [[ "$trial" == null ]]; then
@@ -67,6 +74,8 @@ jobs:
             echo 'phases=[]' >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             echo "phases=$(jq -c keys <<< "$controls")" >> "$GITHUB_OUTPUT"
+          elif jq -e '.kind == "transition"' <<< "$trial" >/dev/null; then
+            echo 'phases=["upgrade"]' >> "$GITHUB_OUTPUT"
           elif jq -e '.source != null' <<< "$trial" >/dev/null; then
             echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
           else
@@ -80,6 +89,17 @@ jobs:
                else ($to.parts | keys[] | select($t.source.parts[.] != $to.parts[.])) end) as $part |
               "\($part) \($to.parts[$part] // $to.host.kernel) · \($to.topology) · Homestead \($to.homestead)"' <<< "$trial")
             echo "caption=$caption" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              jq -r '(.kind // "combined") as $kind | .target as $t |
+                "### " + (if $kind == "install" then "Fresh install of a complete platform set"
+                          elif $kind == "transition" then "Optional upgrade between tested installations"
+                          else "Combined installation and upgrade rehearsal" end) +
+                "\n\n" + $t.topology + " · Homestead " + $t.homestead + " · " + $t.host.os + " " + $t.host.release +
+                " " + $t.host.arch + " · kernel " + $t.host.kernel +
+                (if .kernel_package_version then " (" + .kernel_package_version + ")" else "" end) +
+                "\n\n| Component | Planned version |\n| --- | --- |\n" +
+                ($t.parts | to_entries | map("| " + .key + " | " + .value + " |") | join("\n"))' <<< "$trial" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
 
       - name: Keep the discovery revision and exact trial for the signing check
@@ -99,7 +119,7 @@ jobs:
           if-no-files-found: error
 
   rehearse:
-    name: ${{ github.event_name == 'pull_request' && 'PR validator control' || 'rehearse' }} (${{ matrix.phase }}) · ${{ github.event_name == 'pull_request' && 'checkout' || needs.discover.outputs.caption }}
+    name: ${{ github.event_name == 'pull_request' && 'PR validator control' || 'rehearse' }} (${{ matrix.phase }}) · ${{ github.event_name == 'pull_request' && (matrix.phase == 'fresh' && 'pressure rejection and recovery' || 'ordinary workloads and reboot') || needs.discover.outputs.caption }}
     needs: discover
     if: needs.discover.outputs.trial != 'null'
     strategy:
@@ -142,7 +162,11 @@ jobs:
         run: |
           optional=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            optional+=(--checkout --qualification)
+            if [[ "$PHASE" == fresh ]]; then
+              optional+=(--checkout --qualification pressure)
+            else
+              optional+=(--checkout --qualification ordinary)
+            fi
             TRIAL=$(jq -ce --arg phase "$PHASE" '.[$phase]' <<< "$CHECKOUT_PLANS")
             case "$PHASE" in
               fresh|fresh-ha3) PHASE=fresh ;;

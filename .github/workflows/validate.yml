@@ -2,8 +2,9 @@ name: Validate versions
 
 # Runs a kernel or platform version through Homestead's own install and smoke
 # checks, in an Ubuntu VM on the runner (issue #1348, section 5.4,
-# tests/integration/validation_vm.py). On a pull request that changes the
-# harness it runs once with the cloud image's own kernel, as its proof.
+# tests/integration/validation_vm.py). PRs exercise ordinary recovery on the
+# image's kernel with and without the AppArmor workaround. Candidate and manual
+# runs also require the original files to return after a power cut under disk pressure.
 
 on:
   workflow_dispatch:
@@ -34,7 +35,6 @@ on:
       - tests/integration/validation_checks.py
       - tests/integration/validation_checkout.py
       - tests/integration/validation_platform.py
-      - scripts/qualification_pressure.py
       - tests/test_candidate_smoke.py
       - server/homestead_validation_parts.py
       - .github/workflows/validate.yml
@@ -68,7 +68,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
           ls -l /dev/kvm
-      - name: Install and smoke checks
+      - name: ${{ github.event_name == 'pull_request' && 'Test the kernel validator under ordinary disk conditions' || 'Validate ordinary recovery and recovery under disk pressure' }}
         env:
           PLATFORM: ${{ inputs.platform }}
           KERNEL: ${{ inputs.kernel }}

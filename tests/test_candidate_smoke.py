@@ -177,18 +177,17 @@ class CandidateSmokeTests(unittest.TestCase):
             self.assertIn(text, data)
 
     def kernel_pr_rows(self, workaround=False):
-        rows = {name: {"check": name, "passed": True} for name in validation_vm.PR_CHECKS}
-        for prefix, tag in (("smoke", "a"), ("pressure", "b")):
-            start = "" if prefix == "smoke" else "pressure-"
-            rows[start + "install"]["checkout_image"] = "docker.io/library/homestead-validation:" + "a" * 40
-            rows[start + "homestead"].update(machine_id=tag * 32, longhorn="v1.13.0", test_environment={
+        rows = {name: {"check": name, "passed": True} for name in validation_vm.SMOKE_CHECKS}
+        rows["install"]["checkout_image"] = "docker.io/library/homestead-validation:" + "a" * 40
+        for name in ("homestead", "unclean-restart"):
+            rows[name].update(machine_id="a" * 32, test_environment={
                 "kernel": "7.0.0-44-generic", "architecture": "x86_64", "os": "Ubuntu 26.04.1 LTS",
                 "sysctls": {validation_vm.APPARMOR: "0" if workaround else "1"}})
-            reboot = rows["unclean-restart" if prefix == "smoke" else "disk-pressure-restart"]
-            reboot["marker_mismatch"] = False
-            for key in ("before_restart", "volumes"):
-                reboot[key] = {mode: {"verified": True, "reader": prefix + "-" + mode + "-reader",
-                                      "detail": "original marker matched"} for mode in ("rwo", "rwx")}
+        reboot = rows["unclean-restart"]
+        reboot["marker_mismatch"] = False
+        for key in ("before_restart", "volumes"):
+            reboot[key] = {mode: {"verified": True, "reader": f"smoke-{mode}-reader",
+                                  "detail": "original marker matched"} for mode in ("rwo", "rwx")}
         return rows
 
     def test_plain_and_workaround_require_all_normal_checks_and_original_files(self):
@@ -202,21 +201,21 @@ class CandidateSmokeTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, name):
                         qualify()
                     rows[name]["passed"] = True
-            for name in ("unclean-restart", "disk-pressure-restart"):
-                rows[name]["marker_mismatch"] = True
-                with self.assertRaisesRegex(ValueError, "incorrect file contents"):
+            reboot = rows["unclean-restart"]
+            reboot["marker_mismatch"] = True
+            with self.assertRaisesRegex(ValueError, "incorrect file contents"):
+                qualify()
+            reboot["marker_mismatch"] = False
+            for mode in ("rwo", "rwx"):
+                reboot["volumes"][mode]["verified"] = False
+                with self.assertRaisesRegex(ValueError, "original"):
                     qualify()
-                rows[name]["marker_mismatch"] = False
-                for mode in ("rwo", "rwx"):
-                    rows[name]["volumes"][mode]["verified"] = False
-                    with self.assertRaisesRegex(ValueError, "original"):
-                        qualify()
-                    rows[name]["volumes"][mode]["verified"] = True
+                reboot["volumes"][mode]["verified"] = True
             rows.pop("backup-restore")
             with self.assertRaisesRegex(ValueError, "missing"):
                 qualify()
 
-    def test_paired_qualification_observes_the_checkout_workaround_and_distinct_guests(self):
+    def test_paired_qualification_observes_checkout_and_workaround_across_the_reboot(self):
         rows = self.kernel_pr_rows()
         def qualify(workaround=False, revision="a" * 40):
             return validation_vm.qualify_pr(list(rows.values()), workaround, revision)
@@ -224,8 +223,11 @@ class CandidateSmokeTests(unittest.TestCase):
             qualify(workaround=True)
         with self.assertRaisesRegex(ValueError, "checkout"):
             qualify(revision="b" * 40)
-        rows["pressure-homestead"]["machine_id"] = "a" * 32
-        with self.assertRaisesRegex(ValueError, "distinct"):
+        rows["unclean-restart"]["test_environment"]["sysctls"][validation_vm.APPARMOR] = "0"
+        with self.assertRaisesRegex(ValueError, "AppArmor"):
+            qualify()
+        rows["unclean-restart"]["machine_id"] = "b" * 32
+        with self.assertRaisesRegex(ValueError, "identity"):
             qualify()
 
     def test_only_the_plain_kernel_can_reproduce_the_specific_recorded_qemu_failure(self):
@@ -244,30 +246,40 @@ class CandidateSmokeTests(unittest.TestCase):
                 self.assertEqual("known-negative", qualify()["outcome"])
                 self.assertIs(rows["vm"]["passed"], False)
 
-    def test_standalone_pressure_qualification_requires_the_shared_longhorn_witness(self):
-        rows = self.kernel_pr_rows(workaround=True)
+    def test_only_the_pr_validator_skips_the_dedicated_pressure_guest(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        for pr, expected in ((True, ["smoke"]), (False, ["smoke", "pressure"])):
+            with self.subTest(pr=pr), tempfile.TemporaryDirectory() as tmp:
+                guest = Mock()
+                guest.kubectl.return_value = ""
+                with patch.object(validation_vm, "fresh_guest", return_value=nullcontext(guest)) as guests, \
+                     patch.object(validation_vm, "configure_install"), patch.object(validation_vm, "smoke"), \
+                     patch.object(validation_vm, "observe_pr_guest", return_value={}), \
+                     patch.object(validation_vm, "restart") as restarts, patch.object(checks, "recovery_diagnostics", return_value=""):
+                    validation_vm.run(SimpleNamespace(work=tmp, checkout=False, pr_qualification=pr, sysctl=[], platform=""))
+                self.assertEqual(expected, [call.args[2] for call in guests.call_args_list])
+                self.assertEqual(expected, [call.args[2] for call in restarts.call_args_list])
+
+    def test_manual_and_candidate_results_need_a_full_unassisted_pressure_restart(self):
+        rows = self.kernel_pr_rows()
+        self.assertFalse(validation_vm.native_passed(list(rows.values())))
+        for name in ("pressure-install", "pressure-homestead", "disk-pressure-restart"):
+            rows[name] = {"check": name, "passed": True}
         pressure = rows["disk-pressure-restart"]
-        pressure.update(passed=False, pressure_control={"original_floor": "25"},
-                        after_pressure_released={"volumes": pressure["volumes"]})
-        qualify = lambda: validation_vm.qualify_pr(list(rows.values()), True, "a" * 40)
-        with self.assertRaises(ValueError):
-            qualify()  # The original files returning after relief is insufficient.
-        with patch.object(validation_vm.qualification_pressure, "verify") as verify:
-            self.assertEqual("known-negative", qualify()["outcome"])
-            witness, = verify.call_args.args
-            self.assertIs(witness["checks"][0], pressure)
-            self.assertIs(witness["pressure_control"], pressure["pressure_control"])
-            self.assertEqual("pressure-relief", witness["checks"][1]["check"])
-            self.assertIs(witness["checks"][1]["passed"], True)
-            rows["unclean-restart"]["volumes"]["rwo"]["verified"] = False
-            with self.assertRaisesRegex(ValueError, "unclean-restart"):
-                qualify()
-            verify.assert_called_once()
-        for name in ("homestead", "pressure-homestead"):
-            rows[name]["longhorn"] = "v1.14.0"
-        rows["unclean-restart"]["volumes"]["rwo"]["verified"] = True
-        with self.assertRaisesRegex(ValueError, "no demonstrated pressure control"):
-            qualify()
+        for field in ("before_restart", "volumes"):
+            pressure[field] = {mode: {"reader": f"pressure-{mode}-reader", "verified": True, "detail": "original marker matched"}
+                               for mode in ("rwo", "rwx")}
+        self.assertTrue(validation_vm.native_passed(list(rows.values())))
+        for name in ("unclean-restart", "disk-pressure-restart"):
+            for field in ("before_restart", "volumes"):
+                for mode in ("rwo", "rwx"):
+                    value = rows[name][field][mode]
+                    value["verified"] = False
+                    self.assertFalse(validation_vm.native_passed(list(rows.values())))
+                    value["verified"] = True
+        pressure.update(passed=False, after_pressure_released={"volumes": pressure["volumes"]})
+        self.assertFalse(validation_vm.native_passed(list(rows.values())))
 
     def test_checkout_qualification_keeps_failed_native_report_and_never_runs_in_canonical_workflows(self):
         rows = self.kernel_pr_rows()
@@ -291,11 +303,17 @@ class CandidateSmokeTests(unittest.TestCase):
                 report = json.loads((directory / "results.json").read_text())
                 self.assertIs(report["passed"], False)
                 self.assertEqual("known-negative", report["pr_qualification"]["outcome"])
-                self.assertIn("Standalone kernel checks: failed", summary.read_text())
+                self.assertIn("Ordinary kernel checks: failed", summary.read_text())
+                self.assertIn("tests the validator only", summary.read_text())
+                self.assertEqual("pr-validator-smoke", report["scope"])
+                for row in all_rows:
+                    row["passed"] = True
                 with patch.object(sys, "argv", ["validation_vm.py"]), self.assertRaises(SystemExit) as exit_:
                     validation_vm.main()
                 self.assertEqual(1, exit_.exception.code)
-                self.assertNotIn("pr_qualification", json.loads((directory / "results.json").read_text()))
+                native = json.loads((directory / "results.json").read_text())
+                self.assertNotIn("pr_qualification", native)
+                self.assertIs(native["passed"], False, "ordinary-only results must never qualify a released kernel")
 
     def test_reader_mounts_original_claims_read_only_and_compares_each_marker(self):
         guest = Mock()

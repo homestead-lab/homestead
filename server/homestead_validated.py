@@ -184,10 +184,12 @@ def tick(now=None):
         if not verify(document):
             raise ValueError("Its signature does not match Homestead's key, so it was not used.")
         state.update(fetched=now, error="")
-        have, _ = current()
-        newer = _when(document["generated"]) > _when(have["generated"])
-        if newer:
-            SHARED.write_json(_cache_path(), document, indent=1, sort_keys=True)
+        # A newly withdrawn set and an upgrade dispatch must use one consistent ordering.
+        with POLICY_LOCK:
+            have, _ = current()
+            newer = _when(document["generated"]) > _when(have["generated"])
+            if newer:
+                SHARED.write_json(_cache_path(), document, indent=1, sort_keys=True)
         SHARED.write_json(_state_path(), state, indent=1, sort_keys=True)
         return f"validated versions: list of {document['generated']} downloaded" if newer else ""
     except Exception as error:
@@ -367,7 +369,7 @@ def save_settings(body):
 # ------------------------------------------------------------------ platform
 def platform_offer(part, installed, available, next_step, parse, *, document=None, combinations=None, spec=None,
                    mode=None, unavailable=""):
-    """Only signed from/to evidence opens a tested route. Both modes hold known-bad targets."""
+    """Match the resulting full set to signed workload evidence. Both modes hold known-bad targets."""
     if document is None:
         document, _ = current()
     mode = mode or settings()["platform"]
@@ -383,12 +385,12 @@ def platform_offer(part, installed, available, next_step, parse, *, document=Non
         elif mode == "custom" or (spec and combinations and COMBINATIONS.transition(combinations, spec, part, version)):
             allowed.append(version)
         else:
-            held.append({"version": version, "status": "untested", "reason": "No signed upgrade test matches this cluster."})
+            held.append({"version": version, "status": "untested", "reason": "No signed tested combination matches this update on this cluster."})
     target = next_step(installed, allowed)
     note = ""
     if not target and newer:
         if mode != "custom" and any(row["status"] == "untested" for row in held):
-            note = unavailable or "No tested upgrade path matches this cluster. Updates will wait for a matching signed test."
+            note = unavailable or "No signed tested combination matches this update on this cluster."
         elif held:
             note = next((row["reason"] for row in held if row["status"] == "bad"), "")
     return target, held, note

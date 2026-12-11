@@ -236,14 +236,14 @@ class PlatformOfferTests(Store):
         target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
         self.assertIsNone(target)
         self.assertIn("v1.9.2", [e["version"] for e in held])
-        self.assertIn("No tested upgrade path", note)
+        self.assertIn("No signed tested combination", note)
 
     def test_uncovered_part_is_held(self):
         self.listing(kubevirt=[])
         target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
         self.assertIsNone(target)
         self.assertTrue(held)
-        self.assertIn("No tested upgrade path", note)
+        self.assertIn("No signed tested combination", note)
 
     def test_custom_skips_a_known_bad_release_but_retains_the_minor_step_rule(self):
         self.listing(kubevirt=[{"version": "v1.9.3", "status": "bad", "reason": "VMs do not start"}])
@@ -277,7 +277,8 @@ class KernelTests(Store):
         import homestead_host_os as HOST_OS
         facts = HOST_OS.parse("OSID ubuntu 26.04\nKERNEL 7.0.0-43-generic\nARCH x86_64\nPKG apt\nKPKG 7.0.0-43.43\nEND\n")
         self.assertEqual(("x86_64", "7.0.0-43.43"), (facts["arch"], facts["kernel_package_version"]))
-        self.assertIn("""dpkg-query -W -f='${Version}' "linux-image-$(uname -r)\"""", HOST_OS.SCRIPT)
+        self.assertIn("""dpkg-query -W -f='${db:Status-Status} ${Version}' "linux-image-$(uname -r)\"""", HOST_OS.SCRIPT)
+        self.assertIn("sed -n 's/^installed //p'", HOST_OS.SCRIPT)
         facts = HOST_OS.parse("SYSCTL kernel.apparmor_restrict_unprivileged_unconfined=0\nSYSCTL kernel.other=\nEND\n")
         self.assertEqual({"kernel.apparmor_restrict_unprivileged_unconfined": "0"}, facts["sysctl"], "an unread setting is left out")
 
