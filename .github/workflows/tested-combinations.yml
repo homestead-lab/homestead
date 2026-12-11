@@ -1,0 +1,33 @@
+name: Rehearse tested platform combinations
+
+# GitHub schedules workflows from the default branch. The reviewed runner,
+# test dependencies and catalogue proposals live on dev.
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Cluster layout to test"
+        type: choice
+        default: auto
+        options: [auto, k3s-single, k3s-ha3, rke2-single]
+      combination:
+        description: "Optional exact release combination"
+        type: string
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.repository == 'homestead-lab/homestead' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the reviewed validation workflow on dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROFILE: ${{ inputs.profile || 'auto' }}
+          COMBINATION: ${{ inputs.combination }}
+        run: gh workflow run tested-combinations.yml --repo "$GITHUB_REPOSITORY" --ref dev -f profile="$PROFILE" -f combination="$COMBINATION"
