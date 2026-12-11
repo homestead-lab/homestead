@@ -589,6 +589,19 @@ it works.
 
 ### Dialog shapes
 
+Start with the decision. When an action cannot proceed, give the reason
+and the next useful step first. Keep risks that a person can accept
+separate from required changes. Keep downtime, data loss and the affected
+apps visible. Use `UI.facts(pairs, {rows:true})` for a short description
+of each effect. Put supporting calculations and sources under a named
+`UI.more` disclosure.
+
+The shared header builds a **Sections** menu for long dialogs with multiple
+destinations, including older forms. Use meaningful headings and disclosure
+names. Dialogs with their own section navigation keep it. On a disabled
+action, the footer can link to an invalid field, outstanding confirmation
+or blocking issue. Following that link never grants consent or submits.
+
 Every dialog is one of five shapes, built by `UI.dialog(spec)` so they read
 the same way: **review** (before something happens), **form** (a change to
 fill in), **watch** (a job under way), **confirm** (one question) and
@@ -728,8 +741,10 @@ and one that fits leaves the list. Never add a dialog to it.
 
 **Explanations read short on their own.** In any dialog, a paragraph or small
 print of more than about 100 characters - a lead, help under a field, a note -
-shows its first sentence and an inline **More** for the rest
-(`condenseDialogProse`). Write the first sentence to stand alone; put the why
+shows its first sentence and an inline **More** for the rest.
+With several explanations, the header offers one **More detail** switch.
+Each explanation stays beside the field it describes.
+Write the first sentence to stand alone. Put the reason
 and the caveats after it. When a dialog nears its budget, cut what it says
 twice, move identifiers and arithmetic into `UI.more`, or split it into
 sections - never raise the budget for one screen.

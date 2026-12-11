@@ -60,6 +60,7 @@ function modal(t, h, wide, contextClass = "") {
   if (opening) MODAL_OPENER = document.activeElement;
   if (contextClass !== "volume-files" && window.fileManagerDismiss) window.fileManagerDismiss();
   window.resetDialogDisclosures?.();
+  $("#mtools")?.replaceChildren?.();
   window.__modalGuard = null;   // each modal decides for itself what is at stake
   MODAL_EDITS = new Map();
   setModalTitle(t);
@@ -148,6 +149,94 @@ function condenseDialogProse(body) {
 }
 if (typeof MutationObserver === "function" && $("#mbody")) new MutationObserver(() => syncDialogHead()).observe($("#mbody"), { childList: true, subtree: true });
 
+/* Build the same outline for older markup and UI.dialog. Leave controls
+   in their original forms, including unsaved fields and live job output.
+   Existing section rails already supply navigation and retain their state. */
+function dialogOutline(body) {
+  const tools = $("#mtools"), box = body.closest(".modalbox");
+  if (!tools || !box) return;
+  const shown = el => !el.closest("[hidden],.hidden,[inert],[aria-hidden=true]") && el.getClientRects().length;
+  const destinations = [];
+  const seen = new Set();
+  function add(label, target) {
+    const name = label.replace(/\s+/g, " ").trim();
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    destinations.push({name, target});
+  }
+  if (!body.querySelector(".stepper, .dialog-master-nav")) {
+    const parts = body.querySelectorAll("h2,h3,h4,.sec,.ui-callout,.ui-fields,.ui-facts,.ui-typed,.ui-ack,details.ui-more>summary,.ui-track,.ui-progress");
+    for (const part of parts) {
+      const parent = part.matches("summary") ? part.parentElement.parentElement : part.parentElement;
+      if (!shown(part) || part.closest("table,pre,.ui-actions,.monaco-editor") || parent.closest("details, .ui-callout")) continue;
+      if (part.matches(".ui-callout")) {
+        if (part.matches(".bad,.warn")) add(part.matches(".bad") ? "Issues" : "Warnings", part);
+      } else if (part.matches(".ui-typed,.ui-ack")) add("Confirmation", part);
+      else if (part.matches(".ui-track,.ui-progress")) add("Progress", part);
+      else if (part.matches(".ui-facts,.ui-fields")) {
+        if (!part.closest(".ui-section")) add(part.matches(".ui-facts") ? "Summary" : "Settings", part);
+      } else add(part.textContent, part);
+    }
+  }
+  let select = tools.querySelector("select");
+  if (destinations.length >= 2 && box.scrollHeight > box.clientHeight + 24) {
+    if (!select) {
+      select = document.createElement("select");
+      select.setAttribute("aria-label","Jump to section");
+      select.setAttribute("aria-controls","mbody");
+      tools.prepend(select);
+    }
+    const titles = ["Sections", ...destinations.map(d => d.name)];
+    if (titles.length !== select.length || titles.some((title,i) => select.options[i].text !== title)) {
+      select.replaceChildren(...titles.map((title, i) => new Option(title, String(i))));
+    }
+    select.onchange = () => {
+      const part = destinations[select.selectedIndex - 1]?.target;
+      select.selectedIndex = 0;
+      if (!part || !body.contains(part)) return;
+      if (part.matches("summary")) part.parentElement.open = true;
+      if (!part.matches("summary,[tabindex]")) part.tabIndex = -1;
+      part.focus({preventScroll:true});
+      part.scrollIntoView({block:"start"});
+    };
+  } else select?.remove();
+
+  // Keep each explanation with its field. Replace scattered More buttons
+  // with one switch only when several paragraphs have supporting copy.
+  const explanations = [...body.querySelectorAll(".ui-prose-more")];
+  let help = tools.querySelector("button");
+  if (explanations.length > 1) {
+    if (!help) {
+      help = document.createElement("button");
+      help.type = "button";
+      help.setAttribute("aria-controls","mbody");
+      help.setAttribute("aria-expanded","false");
+      tools.appendChild(help);
+    }
+    const display = open => {
+      help.setAttribute("aria-expanded",String(open));
+      const text = open ? "Less detail" : "More detail";
+      if (help.textContent !== text) help.textContent = text;
+      for (const button of explanations) {
+        if (!button.hidden) button.hidden = true;
+        if (button.previousElementSibling.hidden === open) button.previousElementSibling.hidden = !open;
+      }
+    };
+    help.onclick = () => display(help.getAttribute("aria-expanded") !== "true");
+    display(help.getAttribute("aria-expanded") === "true");
+  } else {
+    help?.remove();
+    for (const button of explanations) {
+      if (!button.hidden) continue;
+      button.hidden = false;
+      button.setAttribute("aria-expanded", String(!button.previousElementSibling.hidden));
+      button.textContent = button.previousElementSibling.hidden ? "More" : "Less";
+    }
+  }
+  tools.hidden = !tools.childElementCount;
+  modalHeadHeight();
+}
+
 /* Explain a disabled action using its actual requirements. A warning by
    itself never blocks an action. This helper only navigates to existing
    controls and never selects, submits or grants approval. */
@@ -227,6 +316,7 @@ if (typeof MutationObserver === "function" && typeof requestAnimationFrame === "
       pending = false;
       if (modalIsOpen()) {
         syncDialogRequirement(body);
+        dialogOutline(body);
         if ($("#toast")?.childElementCount) liftToasts();
       }
     });
@@ -400,15 +490,18 @@ function askDialog(message, { title = "", ok = "", cancel = "", danger = false, 
     layer.setAttribute("role", "dialog");
     layer.setAttribute("aria-modal", "true");
     const risky = !!danger;
+    layer.setAttribute("aria-label", title || ok || (input ? "Enter a value" : "Confirm action"));
     // The confirm shape. A question is short and every sentence of it counts
     // (an unread check is said in it), so it is read whole.
-    layer.innerHTML = `<div class="askbox ui-dialog ui-dialog-confirm">${title ? `<h3>${esc(title)}</h3>` : ""}<p class="askmsg"></p>
+    layer.innerHTML = `<div class="askbox ui-dialog ui-dialog-confirm">${title ? `<h3>${esc(title)}</h3>` : ""}<div class="askmsg"></div>
       ${input ? `<input class="askin mono" autocomplete="off">` : ""}
       ${UI.actions(`<button data-dialog-dismiss="true" class="btn" data-a="no">${esc(cancel || "Cancel")}</button>
         <button class="btn ${risky ? "danger" : "pri"}" data-a="yes">${esc(ok || (input ? "OK" : "Continue"))}</button>`, "", {className:'askbtns'})}</div>`;
-    layer.querySelector(".askmsg").textContent = String(message);
+    const paragraphs = String(message).split(/\n\s*\n/);
+    layer.querySelector(".askmsg").innerHTML = paragraphs.map(words => `<p>${esc(words)}</p>`).join("");
     const field = layer.querySelector(".askin");
     if (field) {
+      field.setAttribute("aria-label", input.placeholder || title || String(message));
       field.value = input.value || "";
       field.placeholder = input.placeholder || "";
     }
@@ -480,7 +573,7 @@ function closeModal(updateRoute = true) {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  toast, liftToasts, modal, setModalTitle, dialogShape, syncDialogHead, PROSE_CHARS, PROSE, condenseDialogProse, dialogRequirement, syncDialogRequirement,
+  toast, liftToasts, modal, setModalTitle, dialogShape, syncDialogHead, PROSE_CHARS, PROSE, condenseDialogProse, dialogOutline, dialogRequirement, syncDialogRequirement,
   MODAL_OPENER, MODAL_FOCUSABLE, focusModal, restoreFocus, MODAL_EDITS, MODAL_UNKNOWN,
   fieldValue, noteModalField, modalChanged, modalHeadHeight, MODAL_STACK, modalIsOpen, pushModal, childModal,
   modalBack, paintModalBack, LAYOUT_DEFAULT, viewLayout, layoutSwitch, askDialog, dismissModal, closeModal

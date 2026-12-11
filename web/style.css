@@ -3578,6 +3578,44 @@ html[data-motion="off"] .meter>span,html[data-motion="off"] .ui-bar i{transition
 
 /* Dialog standard: opaque shared shell, one action footer, Section rail. */
 .modalbox{background:var(--surf);color:var(--tx)}
+.modalbox .modalhead{gap:12px;align-items:center;background:var(--surf)}
+.modalbox .modaltitle{flex:1 1 auto;min-width:0;line-height:1.4;overflow-wrap:anywhere}
+.modalbox #mclose{flex:none}
+#mtools:not([hidden]){display:flex;align-items:center;gap:8px;flex:none}
+#mtools :is(select,button){font:600 13px/1.35 "Inter Tight",sans-serif;background:var(--surf2);color:var(--tx);
+  border-radius:9px;border:1px solid var(--line2);min-height:36px;padding:6px 10px;cursor:pointer}
+#mtools select{width:100px}
+#mtools button[aria-expanded=true]{color:var(--tone-info)}
+#mtools :is(select,button):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+#mbody :is(h2,h3,h4,.sec,.ui-callout,.ui-fields,.ui-facts,.ui-typed,.ui-ack,summary,.ui-track,.ui-progress){scroll-margin-top:calc(var(--modalhead-h,64px) + 16px)}
+#mbody .ui-prose-more[hidden]{display:none}
+/* Make the levels readable in every body, including legacy forms. */
+#mbody :is(.ui-lead,.ui-help,.note,.ui-callout-body,.ui-more-body,.ui-checklist)>p{margin:0}
+#mbody :is(.note,.ui-callout-body,.ui-more-body,.ui-checklist)>p+p{margin-top:.65em}
+#mbody :is(.ui-lead,.ui-help,.note,.ui-more-body,.ui-checklist,.ui-callout-body){line-height:1.5;overflow-wrap:anywhere}
+#mbody :is(.ui-lead,.ui-more-body>p,.note:not(.bad,.warn,.good),.ui-help){text-wrap:pretty}
+#mbody :is(.ui-more,.ui-section,.ui-fields,.ui-facts,.ui-track,.ui-progress,.ui-typed,.ui-ack){min-width:0}
+#mbody :is(.sec,h3,h4,.ui-section>header){text-wrap:balance}
+#mbody :is(.ui-section,.ui-fields)+.ui-section{padding-top:14px;border-top:1px solid var(--line)}
+#mbody :is(.ui-more,.ui-section,.ui-fields,.ui-facts)+.ui-typed{padding-top:12px;border-top:1px solid var(--line)}
+#mbody :is(.ui-help,.dim.small,.dim.xs){line-height:1.5}
+#mbody :is(.ui-stack,.ui-section,.ui-more-body,.stepper-pane)>:is(.ui-more,.ui-section,.ui-facts,.ui-fields)+.ui-more{margin-block:0}
+#mbody .ui-more+.ui-more>summary{padding-block:10px}
+#mbody .ui-more-body{padding-bottom:8px}
+#mbody .ui-progress+details.ui-more{margin-top:10px}
+#mbody .ui-track-now{gap:6px}
+.askbox .askmsg{font-size:14px;line-height:1.55;text-wrap:pretty}
+.askbox .askmsg p{margin:0}
+.askbox .askmsg p+p{margin-top:10px}
+.askbox h3{font-size:17px;margin-bottom:12px}
+.askbox .askbtns{margin-top:16px}
+@media(max-width:600px){
+  .modalbox .modalhead{flex-wrap:wrap;gap:8px}
+  #mtools:not([hidden]){order:1;flex:1 0 100%}
+  #mtools :is(select,button){min-height:40px}
+  #mtools select{flex:1 1 auto;min-width:0}
+  .modalbox .modaltitle{flex:1 1 0}
+}
 .dialog-rail{display:grid;grid-template-columns:170px minmax(0,1fr);column-gap:22px;align-items:start;min-width:0}
 .dialog-rail>.stepper-head{grid-column:1;grid-row:1 / span 30;display:flex;flex-direction:column;align-items:stretch;gap:4px;position:sticky;top:calc(var(--modalhead-h, 0px) + 14px);margin:0;padding:0 12px 16px 0;border-right:1px solid var(--line);min-width:0}
 .dialog-rail .stepper-chip{display:block;white-space:normal;text-align:left;padding:11px 12px;border:0;border-radius:8px;min-height:40px;width:100%;color:var(--mut);font-size:12.5px}
