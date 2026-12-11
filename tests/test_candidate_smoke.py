@@ -16,6 +16,33 @@ import validation_platform as platform
 
 
 class CandidateSmokeTests(unittest.TestCase):
+    def test_restore_waits_for_the_external_backup_inventory_then_reads_a_separate_volume(self):
+        guest = Mock()
+        source = "pvc-source"
+        backup = {"status":{"url":"s3://validation@us-east-1/?backup=smoke-backup&volume=pvc-source","volumeSize":"1073741824"}}
+        def kubectl(command):
+            if command.startswith("get pvc smoke-rwo"):
+                return source
+            if "get backups.longhorn.io" in command:
+                return json.dumps(backup)
+            if "get backupvolumes.longhorn.io" in command:
+                self.assertIn("backup-target=default,backup-volume=pvc-source", command)
+                return json.dumps({"items": next(inventories)})
+        waiting = {"metadata": {}, "status":{"lastBackupName":"earlier"}}
+        published = {"metadata": {}, "status":{"lastBackupName":"smoke-backup"}}
+        inventories = iter([[], [waiting], [{**published,"metadata":{"deletionTimestamp":"now"}}], [published]])
+        guest.kubectl.side_effect = kubectl
+        with patch.object(checks, "resource") as create, patch.object(checks, "wait_for"), patch.object(checks, "read_markers") as read:
+            def wait(what, probe, seconds):
+                self.assertTrue("external backup inventory" in what and seconds > 0)
+                self.assertEqual([False,False,False,True], [probe() for _ in range(4)])
+                self.assertFalse(any(c.args[1]["kind"] == "Volume" for c in create.call_args_list))
+            guest.wait.side_effect = wait
+            checks.backup_restore(guest,"original")
+        restored, = [c.args[1] for c in create.call_args_list if c.args[1]["kind"] == "Volume"]
+        self.assertEqual(("smoke-restored", backup["status"]["url"]), (restored["metadata"]["name"],restored["spec"]["fromBackup"]))
+        read.assert_called_once_with(guest, "smoke-restore-reader", ["smoke-restored"], ["original-0"])
+
     def test_checkout_image_is_preloaded_before_install_and_used_by_the_manifest(self):
         guest = Mock(rke2=False)
         with tempfile.TemporaryDirectory() as directory:

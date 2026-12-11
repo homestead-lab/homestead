@@ -167,6 +167,14 @@ def backup_restore(guest, marker):
                      "spec": {"snapshotName": "smoke-backup", "backupMode": "full"}})
     wait_for(guest, ns + " backups.longhorn.io/smoke-backup", "status.state", "Completed", 900)
     backup = json.loads(guest.kubectl(ns + " get backups.longhorn.io smoke-backup -o json"))["status"]
+    # Completing the upload precedes the backup-target controller's external-store inventory.
+    # Restore admission resolves the source using this target and volume label pair.
+    selector = shlex.quote(f"backup-target=default,backup-volume={volume}")
+    def indexed():
+        rows = json.loads(guest.kubectl(f"{ns} get backupvolumes.longhorn.io -l {selector} -o json"))["items"]
+        return (len(rows) == 1 and not rows[0]["metadata"].get("deletionTimestamp")
+                and rows[0].get("status", {}).get("lastBackupName") == "smoke-backup")
+    guest.wait("the external backup inventory to list smoke-backup for " + volume, indexed, 300)
     resource(guest, {"apiVersion": api, "kind": "Volume", "metadata": {**meta, "name": "smoke-restored"},
                      "spec": {"fromBackup": backup["url"], "size": backup["volumeSize"], "numberOfReplicas": 1,
                               "frontend": "blockdev", "dataEngine": "v1"}})
