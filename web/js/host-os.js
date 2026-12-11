@@ -372,7 +372,7 @@ function osUpdatesFirstHostFields(s, choices) {
   const saved = s.canary || "", wait = s.soak_h ?? 24;
   const hosts = choices.map(name => `<option value="${esc(name)}"${name === saved ? " selected" : ""}>${esc(name)}</option>`).join("")
     + (saved && !choices.includes(saved) ? `<option value="${esc(saved)}" selected>${esc(saved)} (cannot go first now)</option>` : "");
-  return `<div class="f"><label for="osu_canary">First host ${tip("In an update of several hosts, this host is updated first. The other hosts follow once it has passed its checks for the wait below. The host running Homestead's leader never goes first, and Automatic takes the host with the fewest apps.")}</label>
+  return `<div class="f"><label for="osu_canary">First host ${tip("In an update of several hosts, this host is updated first. The other hosts follow once it has passed its checks, after the wait below. The host running Homestead's leader never goes first, and Automatic takes the host with the fewest apps.")}</label>
       <select id="osu_canary"><option value=""${saved ? "" : " selected"}>Automatic (fewest apps)</option>${hosts}</select></div>
     <div class="f"><label for="osu_soak">Wait before the other hosts</label><select id="osu_soak">${OSU_WAITS.map(h =>
       `<option value="${h}"${h === wait ? " selected" : ""}>${h ? `${h} h` : "No wait"}</option>`).join("")}</select></div>`;
