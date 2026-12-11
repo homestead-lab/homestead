@@ -209,7 +209,7 @@ class ReviewedAdmissionTests(unittest.TestCase):
             with self.subTest(labels=labels):
                 self.setup_route("k3s")
                 self.chart.return_value = {"metadata": {"name": COMPONENTS.SUC_CHART, "labels": labels}}
-                with self.assertRaisesRegex(ValueError, "ownership"):
+                with self.assertRaisesRegex(ValueError, "who manages it"):
                     COMPONENTS.dispatch_reviewed_step("parent")
                 self.assertFalse(self.events)
                 self.doCleanups()

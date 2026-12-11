@@ -109,7 +109,7 @@ def preview(body):
         for step in steps:
             if step["part"] not in SUPPORTED:
                 if step["part"] == "longhorn":
-                    raise ValueError("Review the Longhorn update separately in Settings > Updates to choose its storage upgrade mode and review backup requirements.")
+                    raise ValueError("Review the Longhorn update separately in Settings > Updates. Choose its storage upgrade mode and review backup requirements there.")
                 raise ValueError(f"Review {PARTS.NAMES[step['part']]} separately in Settings > Updates before planning the remaining steps.")
         evidence = _health(observed)
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,

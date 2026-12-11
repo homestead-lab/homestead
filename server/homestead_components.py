@@ -555,7 +555,7 @@ def _reviewed_move_step(move_id, child_id=None):
     elif found["id"] == "cluster":
         controller = _helmchart(SUC_CHART)
         if controller and _operator_chart_owner(controller):
-            raise ValueError("Review the Kubernetes controller separately because Homestead cannot confirm its ownership.")
+            raise ValueError("Review the Kubernetes controller separately. Homestead cannot confirm who manages it.")
         found = found | {"reviewed_controller": True}
     upstream, error = releases(part)
     allowed = [v for v in upstream if v == target or VALIDATED.COMBINATIONS.transition(document, observed, part, v)]

@@ -1,4 +1,5 @@
 import json, sys, time, unittest
+from tempfile import TemporaryDirectory
 from unittest import mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -85,6 +86,7 @@ class Cluster:
     controller's API is there only after upgrade_api()."""
     def __init__(self, test, platform, *objects):
         # These cases exercise the component controllers independently of the signed route catalogue.
+        test.enterContext(mock.patch.object(C.VALIDATED, "DATA_DIR", test.enterContext(TemporaryDirectory())))
         test.enterContext(mock.patch.object(C.VALIDATED, "settings", return_value={"platform": "custom", "host": "validated"}))
         self.platform, self.helm_calls = platform, []
         self.kube = test.enterContext(Kube(*objects))
