@@ -21,6 +21,7 @@ PARTS = {
 }
 CONTROL = ("node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/master")
 READ_COMPLETE = "\nhomestead-operator-read-complete\n"
+CDI_CRD = ("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "cdis.cdi.kubevirt.io")
 
 
 def external(obj, allowed_owner=""):
@@ -180,13 +181,99 @@ def _key(row):
     return row.get("apiVersion"), row.get("kind"), meta.get("namespace", ""), meta.get("name")
 
 
+def _check_config_schema(value, before, after, path):
+    """Refuse to remove a declared field still present in this CDI installation."""
+    if isinstance(value, dict):
+        for name, child in value.items():
+            old = (before.get("properties") or {}).get(name)
+            if old is not None:
+                new = (after.get("properties") or {}).get(name)
+                if new is None:
+                    raise ValueError(f"The target CDI release removes configured field {path}.{name}. Review this setting before upgrading.")
+                _check_config_schema(child, old, new, f"{path}.{name}")
+    elif isinstance(value, list):
+        for child in value:
+            _check_config_schema(child, before.get("items") or {}, after.get("items") or {}, path)
+
+
+def _cdi_schema_patch(cr, live, source, target):
+    # Upstream reconcileCDICRD removes v1alpha1 after storage migration.
+    # Reapplying the shipped alpha+beta array would resurrect that API. Update
+    # only the active beta schema, leaving version migration to the operator.
+    if not all(_key(obj) == CDI_CRD for obj in (live, source, target)):
+        raise ValueError("The CDI API definition identity does not match the upstream release.")
+    versions = live["spec"]["versions"]
+    if (len(versions) != 1 or versions[0].get("name") != "v1beta1"
+            or live.get("status", {}).get("storedVersions") != ["v1beta1"]):
+        raise ValueError("CDI API storage migration is incomplete or unfamiliar. Check the CDI operator before upgrading.")
+
+    def active(release):
+        shipped = release["spec"]["versions"]
+        if ([v["name"] for v in shipped] != ["v1alpha1", "v1beta1"]
+                or shipped[0].get("storage") is not False or shipped[1].get("storage") is not True
+                or shipped[1].get("served") is not True):
+            raise ValueError("The upstream CDI API version layout changed. Review its migration before upgrading.")
+        return shipped[1]
+
+    def without(obj, key):
+        return {name: val for name, val in obj.items() if name != key}
+
+    old, new = active(source), active(target)
+    source_spec = without(source["spec"], "versions")
+    live_spec = without(live["spec"], "versions")
+    # apiextensions defaults conversion to None when absent from the manifest.
+    if "conversion" not in source_spec and live_spec.get("conversion") == {"strategy": "None"}:
+        del live_spec["conversion"]
+    if (live_spec != source_spec or source_spec != without(target["spec"], "versions")
+            or source.get("metadata") != target.get("metadata")
+            or without(old, "schema") != without(new, "schema")
+            or versions[0] not in (old, new)):
+        raise ValueError("The CDI API definition differs from the expected upstream schema. Review its ownership and configuration before upgrading.")
+    for section in ("annotations", "labels"):
+        for name, value in (source["metadata"].get(section) or {}).items():
+            if (live["metadata"].get(section) or {}).get(name) != value:
+                raise ValueError("The CDI API definition has custom release metadata. Review it before upgrading.")
+
+    before = old["schema"]["openAPIV3Schema"]["properties"]["spec"]
+    after = new["schema"]["openAPIV3Schema"]["properties"]["spec"]
+    _check_config_schema(cr.get("spec") or {}, before, after, "spec")
+    return [{"op": "test", "path": f"/metadata/{key}", "value": live["metadata"][key]}
+            for key in ("uid", "resourceVersion")] + [
+        {"op": "replace", "path": "/spec/versions/0/schema", "value": new["schema"]}]
+
+
+def _migrated_cdi_patch(cr, row, current, addons, node, command):
+    live = current.get(_key(row))
+    if _key(row) != CDI_CRD or not live:
+        return None
+    if "v1alpha1" in [v.get("name") for v in live["spec"]["versions"]]:
+        # The operator has not finished its storage migration. Do not race it.
+        raise ValueError("Wait for the CDI operator to finish migrating its v1alpha1 API before upgrading.")
+    owners = {field.get("manager") for field in live["metadata"].get("managedFields") or []
+              if not field.get("subresource") and "f:versions" in (field.get("fieldsV1") or {}).get("f:spec", {})}
+    if not owners or not owners <= {"cdi-operator", "homestead-cdi-schema"}:
+        raise ValueError("The CDI API versions have an unknown field owner. Review the definition before upgrading.")
+    source_version = cr.get("status", {}).get("observedVersion") or ""
+    operator = current[("apps/v1", "Deployment", "cdi", "cdi-operator")]
+    images = [c.get("image") for c in operator["spec"]["template"]["spec"]["containers"] if c.get("name") == "cdi-operator"]
+    if cr.get("status", {}).get("phase") != "Deployed" or images != [f"quay.io/kubevirt/cdi-operator:{source_version}"]:
+        raise ValueError("Wait for the current CDI operator to finish deploying before upgrading its API.")
+    source_rows = _documents("cdi", source_version, addons, node, command)
+    source = next((obj for obj in source_rows if _key(obj) == CDI_CRD), None)
+    if not source:
+        raise ValueError("The installed CDI release has no matching upstream API definition.")
+    release = {**row, "metadata": {k: v for k, v in row["metadata"].items() if k not in ("uid", "resourceVersion")}}
+    return _cdi_schema_patch(cr, live, source, release)
+
+
 def prepare(component, version, read, platform, addons):
     cr = inspect(component, read, platform)
     nodes = _servers(read)
     _check_files(component, nodes)
     command = _kubectl(platform["distribution"])
     rows = _documents(component, version, addons, nodes[0], command)
-    out, err = _read_input(nodes[0], command, "get --ignore-not-found=true",
+    arguments = "get --ignore-not-found=true" + (" --show-managed-fields=true" if component == "cdi" else "")
+    out, err = _read_input(nodes[0], command, arguments,
                            json.dumps({"apiVersion": "v1", "kind": "List", "items": rows}).encode())
     try:
         answer = json.loads(out)
@@ -219,11 +306,11 @@ def prepare(component, version, read, platform, addons):
             # SSA keeps fields outside the upstream manifest. Resource version
             # and UID pin every existing object to the ownership we inspected.
             row["metadata"].update(uid=meta["uid"], resourceVersion=meta["resourceVersion"])
-    return cr, nodes[0], command, rows
+    return cr, nodes[0], command, rows, current
 
 
 def enable(component, version, read, send, platform, addons):
-    cr, _, _, _ = prepare(component, version, read, platform, addons)
+    cr, _, _, _, _ = prepare(component, version, read, platform, addons)
     path = (f"/apis/kubevirt.io/v1/namespaces/kubevirt/kubevirts/kubevirt" if component == "kubevirt"
             else "/apis/cdi.kubevirt.io/v1beta1/cdis/cdi")
     annotations = dict(cr["metadata"].get("annotations") or {})
@@ -235,13 +322,20 @@ def enable(component, version, read, send, platform, addons):
 
 
 def upgrade(component, target, read, platform, addons):
-    cr, node, command, rows = prepare(component, target, read, platform, addons)
+    cr, node, command, rows, current = prepare(component, target, read, platform, addons)
     if (cr["metadata"].get("annotations") or {}).get(MARK) != "manifests":
         raise ValueError("Enable Homestead upgrades before updating this operator")
     # Run the operator deployment last. No force, replace, deletion, or CR
     # recreation. Every object is dry-run first; admission/ownership conflicts
     # stop the update. New objects use create, so a racing owner gets a 409.
     rows.sort(key=lambda row: row["kind"] == "Deployment")
+    payloads = list(rows)
+    patches = set()
+    for index, row in enumerate(rows):
+        patch = _migrated_cdi_patch(cr, row, current, addons, node, command) if component == "cdi" else None
+        if patch is not None:
+            payloads[index] = patch
+            patches.add(index)
     # Pass release data through stdin, not the exec URL/argument list: an
     # operator's CRD schema can exceed the OS argument and proxy URL limits.
     commands = ["set -eu", "d=$(mktemp -d /tmp/homestead-operator.XXXXXX)",
@@ -251,9 +345,13 @@ def upgrade(component, target, read, platform, addons):
     for dry in (True, False):
         for index, row in enumerate(rows):
             verb = "apply --server-side --field-manager=kubectl" if row["metadata"].get("uid") else "create"
-            commands.append(f'{command} {verb}{" --dry-run=server" if dry else ""} -f "$d/{index}.json" >/dev/null')
+            file_arg = "-f"
+            if index in patches:
+                verb = "patch crd cdis.cdi.kubevirt.io --type=json --field-manager=homestead-cdi-schema"
+                file_arg = "--patch-file"
+            commands.append(f'{command} {verb}{" --dry-run=server" if dry else ""} {file_arg} "$d/{index}.json" >/dev/null')
     script = "\n".join(commands) + "\nprintf 'homestead-operator-applied\\n'\n"
-    payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows).encode()
+    payload = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in payloads).encode()
     out, err = HOSTRUN.run(node, script, timeout=180, change=f"Upgrade {PARTS[component][0]} to {target}", stdin=payload)
     if out.strip() != "homestead-operator-applied":
         raise ValueError(f"Operator update stopped: {(err or out)[:500]}. Some resources may have been applied. Check before trying again.")
