@@ -149,6 +149,18 @@ def _read():
     return [{**item, "_legacy_store": True} for item in legacy] + current
 
 
+def _pending_move_updates(items):
+    """Keep each component result until its move records the health check or ends.
+
+    A component job can finish before the move even saves its child ID. Match
+    the same durable step identity used by the move's restart recovery.
+    """
+    active = {(j["id"], j["ref"]["idx"]) for j in items if j.get("kind") == "combination-move"
+              and j.get("status") not in TERMINAL and j.get("ref", {}).get("approved")}
+    return {j["id"] for j in items if j.get("kind") == "platform-upgrade"
+            and (j.get("ref", {}).get("move_id"), j.get("ref", {}).get("move_step")) in active}
+
+
 def _write(items):
     require_write()
     initialized = _initialized()
@@ -159,8 +171,9 @@ def _write(items):
     path = _store_path()
     # A busy history must not evict an in-flight dispatch intent or a failed
     # batch's recovery record. Bound ordinary terminal history, not active work.
+    pending = _pending_move_updates(items)
     protected = {i for i, item in enumerate(items) if item.get("status") not in TERMINAL or
-                 _recovery_needed(item) or _receipt_needed(item)}
+                 item.get("id") in pending or _recovery_needed(item) or _receipt_needed(item)}
     recent = [i for i in range(len(items)) if i not in protected][-MAX_OPERATIONS:] if MAX_OPERATIONS > 0 else []
     kept = protected | set(recent)
     current = [item for i, item in enumerate(items) if i in kept and not item.get("_legacy_store")]
@@ -1230,6 +1243,9 @@ def _settled_data_move(item):
 
 
 def _history_hidden(item):
+    # A saved, unapproved preview is only a draft. It can expire without ever starting a job.
+    if item.get("kind") == "combination-move" and not item.get("ref", {}).get("approved"):
+        return True
     return _archived_preparation(item) or (
         _settled_data_move(item) and bool(item.get("history_dismissed_at")))
 
@@ -1245,6 +1261,15 @@ def _hide_data_move(item):
     item.setdefault("history_dismissed_at", _now())
 
 
+def _visible_jobs(items):
+    pending = _pending_move_updates(items)
+    listed = [_public(item) for item in items if not _history_hidden(item)]
+    for job in listed:
+        if job.get("id") in pending:
+            job["dismissible"] = False
+    return listed
+
+
 def snapshot():
     """Inspect atomic saved files without creating locks or advancing jobs,
     newest first. GET /api/operations and every request read this (#622).
@@ -1253,7 +1278,7 @@ def snapshot():
     are not a transaction; inconsistent/unavailable reads remain an error.
     """
     items = sorted(_read(), key=lambda item: item.get("started_at", ""), reverse=True)
-    return [_public(item) for item in items if not _history_hidden(item)]
+    return _visible_jobs(items)
 
 
 # Only the leader advances jobs, in one loop (#622): every ACTIVE_SECONDS while a
@@ -1564,7 +1589,7 @@ def list_operations(wait=True):
         if changed:
             _write(items)
         items.sort(key=lambda item: item.get("started_at", ""), reverse=True)
-        listed = [_public(item) for item in items if not _history_hidden(item)]
+        listed = _visible_jobs(items)
     if not wait:
         return listed
     while pending:
@@ -1586,8 +1611,9 @@ def dismiss_finished():
     with _lock:
         items = _read()
         keep, removed = [], 0
+        pending = _pending_move_updates(items)
         for item in items:
-            if _history_hidden(item) or not _dismissible(item):
+            if item.get("id") in pending or _history_hidden(item) or not _dismissible(item):
                 keep.append(item)
                 continue
             removed += 1
@@ -1650,6 +1676,8 @@ def dismiss(operation_id):
             raise ValueError("operation not found")
         if match.get("status") not in TERMINAL:
             raise ValueError("an active operation cannot be dismissed")
+        if operation_id in _pending_move_updates(items):
+            raise ValueError("The move to a tested set still needs this update result. Check the move in Jobs.")
         if _settled_data_move(match):
             _hide_data_move(match)
             _write(items)

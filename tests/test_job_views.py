@@ -23,6 +23,10 @@ from homestead_operations import CANCELLING, TERMINAL, _cancel_stale, _cleanable
 NOW = 2_000_000_000.0
 
 
+def setUpModule():
+    import server  # noqa: F401  (also register views owned by individual job modules)
+
+
 def reference_view(item):
     """homestead_operations._public before its kind branches moved (#622)."""
     out = {key: value for key, value in item.items()
@@ -106,19 +110,26 @@ def reference_view(item):
     # Added after #622, for the three disk job kinds a removed host can strand (homestead_host_gone).
     if item.get("kind") in ("disk-v2-convert", "disk-allocation", "longhorn-runtime"):
         out["host_gone_endable"] = OPS.STORAGE_CONFLICTS.unresolved(item)
+    if item.get("kind") == "combination-move":
+        ref = item["ref"]
+        out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
+                       "steps": [{"name": "CDI", "from": "v1.66.1", "to": "v1.67.0", "tested": False}]
+                       if ref.get("plan") else []}
     return out
 
 
 BRANCHED = ["disk-v2-convert", "disk-allocation", "longhorn-runtime", "k3s-cluster", "auto-update", "node-power", "set-restart", "vm-power",
             "vm-create", "vm-edit", "import-create", "self-data-prepare", "host-console",
             "cluster-shutdown", "longhorn-v2-prepare", "volume-rename", "workload-rename", "workload-copy", "restructure",
-            "reclass", "helm"]
+            "reclass", "helm", "combination-move"]
 # snapshot-delete's branch only said "not cancellable"; its refusal in CANCEL_BLOCKS
 # says that now, for the tray as for cancelling.
 KIND_NAMES = BRANCHED + ["snapshot-delete", "self-data-handoff", "vm-disk-import", "workload-edit", "no-such-kind"]
 STATUSES = ["queued", "running", CANCELLING, "failed", "succeeded", "cancelled"]
 REFS = [
     {},
+    {"stage": "paused", "idx": 0, "child": "child-a", "checksum": "private",
+     "plan": {"steps": [{"part": "cdi", "from": "v1.66.1", "to": "v1.67.0", "combination": None}]}},
     {"phase": "evacuating"}, {"phase": "awaiting-erase"}, {"phase": "cancelled"},
     {"phase": "prepared"}, {"phase": "accepted"}, {"phase": "uncertain"}, {"phase": "dispatching"},
     {"phase": "provisioning", "retain_resources": True}, {"retain_resources": True},
@@ -193,7 +204,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(set(BRANCHED), set(OPS.VIEWS))
 
     def test_a_kind_names_its_own_view(self):
-        import server  # noqa: F401  (fills the registries, so every kind is there)
         found = KINDS.kinds()
         self.assertEqual(set(), set(OPS.VIEWS) - set(found))
         for name, fields in OPS.VIEWS.items():

@@ -17,11 +17,31 @@ def _result(status, reason, target_id=None, steps=()):
     return {"status": status, "reason": reason, "target_id": target_id, "steps": list(steps)}
 
 
+def _no_destination(records, observed, target_id):
+    """Explain the first constraint excluding every candidate. Never suggest a downgrade."""
+    rows = [r for r in records if not r.get("withdrawn") and (not target_id or r["id"] == target_id)]
+    if not rows:
+        return "No matching set is available in the signed catalogue."
+    release = observed["homestead"]
+    rows = [r for r in rows if r["homestead"] == release]
+    if not rows:
+        return f"No tested set is published for Homestead {release}. Platform updates are held until a matching set passes."
+    rows = [r for r in rows if r["topology"] == observed["topology"] and r["parts"].keys() == observed["parts"].keys()]
+    if not rows:
+        return "No tested set covers this host layout and the same installed components."
+    rows = [r for r in rows if C.host_matches(r["host"], observed["host"])]
+    if not rows:
+        return "The tested sets require a different operating system, kernel or host setting."
+    if not any(r.get("kernel_package_version") == observed["kernel_package_version"] for r in rows):
+        return f"No matching test covers the installed kernel package {observed['kernel_package_version']}."
+    return "No tested set can be reached with the available forward updates."
+
+
 def plan(document, observed, versions, next_step, target_id=None):
     """Plan using an already verified catalogue and the same per-part next_step as Updates.
 
-    A missing upstream list freezes that part. Only direct and tested-steps results
-    offer an action; needs-tests describes combinations for CI to exercise first.
+    A missing upstream list freezes that part. Untested intermediate sets
+    require a separate one-time review before any change can start.
     """
     if not isinstance(observed, dict):
         return _result("unavailable", "The complete installed combination could not be observed.")
@@ -30,9 +50,12 @@ def plan(document, observed, versions, next_step, target_id=None):
     except (ValueError, TypeError):
         return _result("unavailable", "The complete installed combination could not be observed.")
     revision = observed.get("kernel_package_version")
-    if (not C.valid_kernel_package_version(revision) or observed["topology"] not in ("single-node", C.HA)
-            or not C.available_host(document, observed["host"])):
-        return _result("unavailable", "A supported host layout and one eligible running kernel package are required.")
+    if observed["topology"] not in ("single-node", C.HA):
+        return _result("unavailable", "A managed move requires one host or a three-server high availability cluster.")
+    if not C.valid_kernel_package_version(revision):
+        return _result("unavailable", "Homestead could not confirm the same running kernel package on every host. Use Check now under Host updates.")
+    if not C.available_host(document, observed["host"]):
+        return _result("unavailable", "The catalogue flags a problem with the running kernel. Review Host updates before updating the platform.")
     names = tuple(sorted(observed["parts"]))
     if "macvtap" in names and "kubevirt" not in names:
         return _result("unavailable", "The macvtap network requires KubeVirt.")
@@ -68,13 +91,15 @@ def plan(document, observed, versions, next_step, target_id=None):
     if len(signed) + len(withdrawn) > MAX_ROWS:
         return _result("unavailable", "The catalogue exceeds the route search limit.")
     current = signed.get(start)
-    if current and target_id in (None, current["id"]):
+    if current and target_id == current["id"]:
         return _result("current", "The installed combination is already tested.", current["id"])
-    goals = {state: row for state, row in signed.items() if (target_id is None or row["id"] == target_id)
+    goals = {state: row for state, row in signed.items() if state != start and (target_id is None or row["id"] == target_id)
              and all(v == start[i] or (v in upstream[i] and parse(v) > parse(start[i])
                      and parse(v)[0] == parse(start[i])[0]) for i, v in enumerate(state))}
     if not goals:
-        return _result("unavailable", "No forward tested destination matches the installed platform and host.")
+        if current and not target_id:
+            return _result("current", "The installed combination is already tested.", current["id"])
+        return _result("unavailable", _no_destination(records, observed, target_id))
 
     # Search only the signed graph first, independent of the budget for hypothetical CI combinations.
     # In the second pass minimize the number of missing tests, then the number of steps.
@@ -105,7 +130,7 @@ def _search(document, observed, names, start, goals, signed, withdrawn, upstream
                 state = previous
             steps.reverse()
             if missing:
-                return _result("needs-tests", "At least one intermediate combination needs a passing test.", dest["id"], steps)
+                return _result("needs-tests", "The destination passed testing. Review the untested steps before you decide whether to continue.", dest["id"], steps)
             return _result("direct" if hops == 1 else "tested-steps", "Each resulting combination passed testing.", dest["id"], steps)
         reachable = [goal for goal in goals if all(a == b or parse(a) < parse(b) for a, b in zip(state, goal))]
         for i in range(len(names)):

@@ -43,11 +43,13 @@ STAGES = {
 def explanation(code):
     """Only reviewed check identifiers can reach Settings. Guest and action log text stays in CI."""
     guest, _, check = str(code).partition("/")
+    if code == "pressure/disk-pressure-restart":
+        return "The test cluster could not verify both files after a disk-pressure restart."
     if guest in ("smoke", "pressure"):
         if check in CHECKS:
-            return f"The {guest} guest failed the check for {CHECKS[check]}."
+            return f"The test cluster failed the check for {CHECKS[check]}."
         if check in STAGES:
-            return f"The {guest} guest stopped while {STAGES[check]}."
+            return f"The test stopped while {STAGES[check]}."
     return ""
 
 
@@ -132,7 +134,8 @@ def _reasons(job, fetch):
                 reason for code in codes if code not in (pressure, relief) and (reason := explanation(code))]
     except (OSError, ValueError, KeyError, TypeError):
         reasons = []
-    return [f"{name} — {detail}" for detail in reasons[:3]] or [reason]
+    profile = (name.partition(" · ")[2] or name).replace("three-server-ha", "three servers").replace("single-node", "single host")
+    return [f"{profile} — {detail}" for detail in reasons[:3]] or [reason]
 
 
 def latest(fetch, previous=None):

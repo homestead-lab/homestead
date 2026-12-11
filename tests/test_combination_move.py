@@ -101,6 +101,42 @@ class MoveTests(Store):
         self.assertEqual(POLICY.POLICIES["validated"], POLICY.settings())
         self.assertGreaterEqual(len([c for c in self.health.call_args_list if len(c.args) == 2]), 5)
 
+    def test_only_approved_moves_appear_in_jobs_with_public_progress_and_no_private_review(self):
+        self.enterContext(patch.dict(OPS.VIEWS, {M.KIND: M.job_view}))
+        draft = self.review()
+        self.assertEqual([], OPS.snapshot())
+        self.accept(draft)
+        child = self.next(draft["id"])["child"]
+        job = next(j for j in OPS.snapshot() if j["id"] == draft["id"])
+        self.assertNotIn("ref", job)
+        move = job["move"]
+        self.assertEqual({"phase", "completed", "child", "steps"}, set(move))
+        self.assertEqual(("waiting", 0, child), (move["phase"], move["completed"], move["child"]))
+        self.assertEqual([False, True], [s["tested"] for s in move["steps"]])
+        self.settle(child, draft["steps"][0])
+        self.health.side_effect = ValueError("Volume still rebuilding.")
+        self.next(draft["id"])
+        paused = next(j for j in OPS.snapshot() if j["id"] == draft["id"])
+        self.assertEqual("paused", paused["move"]["phase"])
+        self.assertIn("Volume still rebuilding", paused["message"])
+        self.assertEqual(1, len(self.submitted))
+
+    def test_clearing_or_pruning_history_cannot_lose_the_step_awaiting_health_checks(self):
+        draft = self.review()
+        self.accept(draft)
+        child = self.next(draft["id"])["child"]
+        self.settle(child, draft["steps"][0])
+        self.assertFalse(next(j for j in OPS.snapshot() if j["id"] == child)["dismissible"])
+        with self.assertRaisesRegex(ValueError, "move"):
+            OPS.dismiss(child)
+        self.assertEqual(0, OPS.dismiss_finished()["dismissed"])
+        with patch.object(OPS, "MAX_OPERATIONS", 0), OPS.transaction() as txn:
+            txn.save()
+        self.assertEqual(1, self.next(draft["id"])["step"])
+        self.assertTrue(OPS.dismiss(child)["ok"])
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        self.assertEqual(2, len(self.submitted))
+
     def test_unknown_dispatch_intent_stops_after_process_restart(self):
         draft = self.review()
         self.accept(draft)
