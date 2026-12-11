@@ -29,8 +29,8 @@ on:
       mode:
         description: "Test a complete installation or an optional transition between tested installations"
         type: choice
-        options: [install, transition]
-        default: install
+        options: [auto, install, transition]
+        default: auto
 
 permissions:
   contents: read

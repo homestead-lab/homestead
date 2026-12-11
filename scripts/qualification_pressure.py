@@ -103,8 +103,12 @@ def verify(guest):
         for r in originals:
             now = copies[r["uid"]]
             if (now.get("active") is not True or now.get("node") != r["node"] or now.get("disk") != r["disk"] or not now.get("failed_at")
-                    or now.get("state") not in ("stopped", "error") or now.get("mode") == "RW"):
+                    or now.get("state") not in ("stopped", "error")):
                 raise ValueError("The previously healthy, now failed copies must remain on their original disks")
+            # A stopped Longhorn v1 engine can retain its last RW replicaModeMap through a failed salvage.
+            # Accept that historical mode only on a stopped copy with the same pre-cut healthy timestamp.
+            if now.get("mode") == "RW" and (now["state"] != "stopped" or now.get("healthy_at") != r["healthy_at"]):
+                raise ValueError("The engine's retained RW mode must belong to the stopped original replica")
         if not any(r.get("uid") in copies and r.get("disk") == copies[r["uid"]]["disk"] and r.get("active") is True
                    and r.get("mode") == "RW" and r.get("state") == "running" for r in recovered.get("replicas") or []):
             raise ValueError("At least one original copy of the blocked volume must return to read/write service")

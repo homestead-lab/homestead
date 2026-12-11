@@ -348,6 +348,15 @@ def discover(document, fetch=candidates._get, token="", day=None, profile="auto"
     return None
 
 
+def scheduled_trial(document, mode, today, token, profile):
+    """The main-branch timer dispatches dev once a day without specifying a mode."""
+    if mode == "transition" or (mode == "auto" and today.weekday() == 6):
+        trial = optional_transition(document, today.toordinal(), profile)
+        if trial or mode == "transition":
+            return trial
+    return discover(document, token=token, day=today.toordinal(), profile=profile)
+
+
 def markers(value):
     return isinstance(value, dict) and all(value.get(mode, {}).get("verified") is True for mode in ("rwo", "rwx"))
 
@@ -649,7 +658,7 @@ def main():
     parser.add_argument("--receipts", type=pathlib.Path)
     parser.add_argument("--proof-fixture", type=pathlib.Path, help="read-only pull request trial, never recorded")
     parser.add_argument("--kernel-proof", action="store_true", help="rehearse two published Ubuntu ABIs with the checkout fixture")
-    parser.add_argument("--mode", choices=("install", "transition"), default="install")
+    parser.add_argument("--mode", choices=("auto", "install", "transition"), default="install")
     args = parser.parse_args()
     document = json.loads(args.data.read_text(encoding="utf-8"))
     combinations.check(document)
@@ -686,10 +695,9 @@ def main():
                 else:
                     packages = candidates.host_packages()
                     trial = install_plan(document, request, packages.get("linux-image-" + request["host"]["kernel"]))
-            elif args.mode == "transition":
-                trial = optional_transition(document, datetime.datetime.now(datetime.timezone.utc).date().toordinal(), args.profile)
             else:
-                trial = discover(document, token=os.getenv("GH_TOKEN", ""), profile=args.profile)
+                today = datetime.datetime.now(datetime.timezone.utc).date()
+                trial = scheduled_trial(document, args.mode, today, os.getenv("GH_TOKEN", ""), args.profile)
         print(json.dumps(trial, separators=(",", ":")))
     else:
         trial = json.loads(os.environ["TRIAL"])

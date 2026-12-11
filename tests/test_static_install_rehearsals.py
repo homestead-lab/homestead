@@ -1,5 +1,6 @@
 """A fresh install qualifies one exact set. Optional upgrade evidence has its own provenance."""
 import copy
+import datetime
 import json
 import unittest
 from unittest.mock import patch
@@ -30,6 +31,16 @@ class StaticRehearsals(unittest.TestCase):
         self.assertNotIn("supersedes", b)
         with self.assertRaisesRegex(ValueError, "exactly one"):
             ci.edge_plan(second, a["id"], b["id"])
+
+    def test_default_branch_dispatch_selects_static_sets_and_rotates_optional_sunday_trials(self):
+        sunday = datetime.date(2026, 12, 13)
+        with patch.object(ci, "optional_transition", return_value="upgrade") as edge, patch.object(ci, "discover", return_value="install"):
+            self.assertEqual("install", ci.scheduled_trial({}, "auto", sunday - datetime.timedelta(days=1), "", "auto"))
+            edge.assert_not_called()
+            self.assertEqual("upgrade", ci.scheduled_trial({}, "auto", sunday, "", "auto"))
+            edge.return_value = None
+            self.assertEqual("install", ci.scheduled_trial({}, "auto", sunday, "", "auto"))
+            self.assertIsNone(ci.scheduled_trial({}, "transition", sunday, "", "auto"))
 
     def test_latest_stable_parts_get_a_reserved_turn_per_layout_and_channel_while_failures_leave_room_for_neighbors(self):
         history = self.install(self.initial, self.source)

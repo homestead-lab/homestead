@@ -6,7 +6,7 @@ from test_rolling_kernel import PACKAGES, proof as kernel_proof
 from test_tested_combinations import ci, FIXTURE, receipt, REVISION, RUN, with_kernel_evidence
 
 
-def checkout(trial, phase):
+def checkout(trial, phase, control="ordinary"):
     if "kernel" in trial:
         result = kernel_proof(trial, phase)
     else:
@@ -26,8 +26,10 @@ def checkout(trial, phase):
         if phase == "upgrade":
             for guest in result["guests"].values():
                 guest["operation"]["validated_only_refusal"] = {
-                    "status": 400, "reason": "No tested upgrade path matches this cluster.", "upgrade_started": False}
-    return dict(result, build="checkout", attempt=1)
+                    "status": 400, "reason": "No signed tested combination matches this update on this cluster.", "upgrade_started": False}
+    if control == "ordinary":
+        del result["guests"]["pressure"]
+    return dict(result, build="checkout", attempt=1, control=control)
 
 
 def inject_control(result):
@@ -67,30 +69,41 @@ def inject_control(result):
 class CheckoutQualificationTests(unittest.TestCase):
     def setUp(self):
         self.plans = ci.checkout_plans(FIXTURE, PACKAGES)
-        self.trial = self.plans["rolling-kernel-ha3"]
-        self.result = inject_control(checkout(self.trial, "upgrade"))
+        self.trial = self.plans["fresh"]
+        self.result = inject_control(checkout(self.trial, "fresh", "pressure"))
 
     def test_recovered_rejection_qualifies_validator_but_fails_canonical_verification(self):
-        self.assertEqual("negative-control", ci.qualify_checkout(self.result, self.trial, "upgrade", RUN, REVISION))
+        self.assertEqual("negative-control", ci.qualify_checkout(self.result, self.trial, "fresh", RUN, REVISION, "pressure"))
         with self.assertRaises(ValueError):
-            ci.validate_receipt(self.result, self.trial, "upgrade", RUN, REVISION)
+            ci.validate_receipt(self.result, self.trial, "fresh", RUN, REVISION)
         with self.assertRaisesRegex(ValueError, "only published releases"):
             ci.record({}, self.trial, [self.result], RUN, REVISION)
         fresh = checkout(self.plans["fresh"], "fresh")
-        self.assertEqual("qualified-positive", ci.qualify_checkout(fresh, self.plans["fresh"], "fresh", RUN, REVISION))
+        self.assertEqual("ordinary-positive", ci.qualify_checkout(fresh, self.plans["fresh"], "fresh", RUN, REVISION, "ordinary"))
+
+    def test_stopped_original_copy_can_retain_its_last_rw_engine_mode(self):
+        # Replica CR observations from job 150115252199. The engine retained RW on the detached volume.
+        ctl = self.result["guests"]["pressure"]["pressure_control"]
+        for stage, state, failed_at in (("before", "running", ""), ("blocked", "stopped", "2026-12-11T16:33:58Z"),
+                                        ("relieved", "running", "")):
+            rep = ctl[stage]["volumes"]["rwo"]["replicas"][0]
+            rep.update(uid="70b7a390-e32a-4f1f-8bde-6804bd08776f", healthy_at="2026-12-11T16:31:46Z",
+                       failed_at=failed_at, state=state, mode="RW")
+        self.assertEqual("negative-control", ci.qualify_checkout(self.result, self.trial, "fresh", RUN, REVISION, "pressure"))
+        blocked = ctl["blocked"]["volumes"]["rwo"]["replicas"][0]
+        for changed in ({"state": "running"}, {"state": "error"}, {"healthy_at": "changed"}, {"failed_at": ""}):
+            with self.subTest(changed=changed), unittest.mock.patch.dict(blocked, changed), self.assertRaises(ValueError):
+                ci.qualify_checkout(self.result, self.trial, "fresh", RUN, REVISION, "pressure")
 
     def test_unrelated_failures_lost_data_distributed_storage_and_identity_changes_never_qualify(self):
         changes = [
             lambda s,p,c: s["checks"].pop(),
-            lambda s,p,c: s["kernel_roll"][-1]["quorum"].update(nonce="wrong"),
-            lambda s,p,c: p["kernel_roll"].pop(),
             lambda s,p,c: p["checks"][0]["before_restart"]["rwx"].update(verified=False),
             lambda s,p,c: p["checks"][0]["volumes"]["rwo"].update(detail="marker contents differ"),
             lambda s,p,c: p["checks"][1]["volumes"]["rwo"].update(verified=False),
             lambda s,p,c: p["checks"][1]["volumes"]["rwx"].update(reader="pressure-rwo-reader"),
             lambda s,p,c: p.update(error="installation timed out"),
             lambda s,p,c: p.update(after_relief={}),
-            lambda s,p,c: p["after_upgrade_relief"].pop("rwx"),
             lambda s,p,c: c.pop("marker_mismatch"),
             lambda s,p,c: c.update(marker_mismatch=True),
             lambda s,p,c: c.update(marker_wait_seconds=598),
@@ -109,18 +122,24 @@ class CheckoutQualificationTests(unittest.TestCase):
             pressure = result["guests"]["pressure"]
             mutate(result["guests"]["smoke"], pressure, pressure["pressure_control"])
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
-                ci.qualify_checkout(result, self.trial, "upgrade", RUN, REVISION)
+                ci.qualify_checkout(result, self.trial, "fresh", RUN, REVISION, "pressure")
 
     def test_workflow_summary_requires_planned_trials_same_attempt_and_actual_negative(self):
         files = {role: checkout(self.plans[role], phase) for role, phase in ci.CHECKOUT_PHASES.items()}
-        with self.assertRaisesRegex(ValueError, "No guest demonstrated"):
+        files["fresh"] = checkout(self.plans["fresh"], "fresh", "pressure")
+        with self.assertRaisesRegex(ValueError, "observations are missing"):
             ci.qualification_summary(self.plans, files, RUN, REVISION, 1)
-        files["rolling-kernel-ha3"] = self.result
-        self.assertEqual("negative-control", ci.qualification_summary(self.plans, files, RUN, REVISION, 1)["rolling-kernel-ha3"])
+        files["fresh"] = self.result
+        outcomes = ci.qualification_summary(self.plans, files, RUN, REVISION, 1)
+        self.assertEqual("negative-control", outcomes["fresh"])
+        self.assertEqual(["ordinary-positive"] * 4, [outcome for role,outcome in outcomes.items() if role != "fresh"])
         for edit in (lambda f: f.pop("fresh"), lambda f: f["fresh"].update(attempt=2),
                      lambda f: f["upgrade"].update(run=RUN + "1"), lambda f: f["fresh"].update(revision="b" * 40),
                      lambda f: f["fresh"].update(build="release"), lambda f: f.update(upgrade=f["upgrade-kube-vip"]),
-                     lambda f: f["upgrade"]["guests"]["pressure"]["operation"]["validated_only_refusal"].update(upgrade_started=True)):
+                     lambda f: f["upgrade"]["guests"]["smoke"]["operation"]["validated_only_refusal"].update(upgrade_started=True),
+                     lambda f: f["rolling-kernel-ha3"]["guests"]["smoke"]["kernel_roll"][-1]["quorum"].update(nonce="changed"),
+                     lambda f: f["rolling-kernel-ha3"]["guests"]["smoke"]["kernel_roll"].pop(),
+                     lambda f: f["rolling-kernel-ha3"]["guests"]["smoke"].pop("after_upgrade_restart")):
             altered = copy.deepcopy(files)
             edit(altered)
             with self.subTest(edit=edit), self.assertRaises(ValueError):
