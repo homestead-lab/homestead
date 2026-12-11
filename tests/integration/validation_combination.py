@@ -209,6 +209,17 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
         receipt["after_restart"] = verify(target, "after_restart")
 
 
+def record_recovery(guest, work, prefix, row, fixture, is_ha):
+    reboot = next((c for c in row.get("checks", []) if c["check"] == combos.RESTARTS[prefix]), {})
+    try:
+        (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, reboot.get("volumes", {})))
+    finally:
+        if prefix == "pressure" and "original_floor" in fixture and (is_ha or reboot.get("passed") is False):
+            recovery = checks.after_pressure(guest, fixture["original_floor"], fixture["marker"])
+            row["checks"].append({"check": "pressure-relief", "passed": combos.markers(recovery["volumes"]), **recovery})
+            (work / "pressure-relief-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, recovery["volumes"]))
+
+
 def run(trial, phase, work, *, checkout=False):
     target = trial["target"]
     combos.supported(target)
@@ -244,13 +255,7 @@ def run(trial, phase, work, *, checkout=False):
                     run_guest(guest, trial, phase, prefix, row, args.kernel, image,
                               members=group if is_ha else None, fixture=fixture)
                 finally:
-                    try:
-                        (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, {}))
-                    finally:
-                        if is_ha and prefix == "pressure" and "original_floor" in fixture:
-                            recovery = checks.after_pressure(guest, fixture["original_floor"], fixture["marker"])
-                            row["checks"].append({"check": "pressure-relief", "passed": combos.markers(recovery["volumes"]),
-                                                  **recovery})
+                    record_recovery(guest, work, prefix, row, fixture, is_ha)
         except Exception as error:
             row["error"] = str(error)[-1500:]
             vm.log(f"{prefix} trial failed: {row['error']}")

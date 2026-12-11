@@ -3,6 +3,7 @@ import copy
 import json
 import pathlib
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -55,6 +56,27 @@ class TestedCombinationTests(unittest.TestCase):
         self.pair = ci.proof_trial(FIXTURE)
         self.source, self.target = self.pair["source"], self.pair["target"]
         self.document = promote({}, self.source)
+
+    def test_restoring_floor_records_single_node_diagnostics_but_cannot_pass_a_failed_pressure_check(self):
+        trial = {"target": self.source, "source": None}
+        result = receipt(trial, "fresh")
+        guest = result["guests"]["pressure"]
+        reboot = guest["checks"][0]
+        reboot.update(passed=False, volumes={mode: {"verified": False} for mode in ("rwo", "rwx")})
+        relief = {"restored_free_space_floor": "25", "volumes": {mode: {"verified": True} for mode in ("rwo", "rwx")}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(runner.checks, "recovery_diagnostics", side_effect=["DiskPressure", "Schedulable"]) as collect, \
+                patch.object(runner.checks, "after_pressure", return_value=relief) as restore:
+            work = pathlib.Path(tmp)
+            machine = Mock()
+            runner.record_recovery(machine, work, "pressure", guest, {"original_floor": "25", "marker": "original"}, False)
+            self.assertEqual("DiskPressure", (work / "pressure-recovery.txt").read_text())
+            self.assertEqual("Schedulable", (work / "pressure-relief-recovery.txt").read_text())
+            self.assertEqual([reboot["volumes"], relief["volumes"]], [call.args[-1] for call in collect.call_args_list])
+            restore.assert_called_once_with(machine, "25", "original")
+        self.assertTrue(guest["checks"][1]["passed"])
+        with self.assertRaisesRegex(ValueError, "original RWO/RWX"):
+            ci.validate_receipt(result, trial, "fresh", RUN, REVISION)
 
     def test_initial_seed_requires_storage_and_network_proof(self):
         self.assertEqual([], self.document["combinations"][0]["upgrades_from"])
