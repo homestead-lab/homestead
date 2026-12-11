@@ -195,6 +195,23 @@ def read_markers(guest, pod, claims, markers):
     wait_for(guest, "pod/" + pod, "status.phase", "Succeeded")
 
 
+def wait_ready_api(guest, purpose, action):
+    """Wait for an actually ready API, then retry only this read or idempotent prerequisite."""
+    def attempt():
+        if guest.kubectl("get --raw=/readyz --request-timeout=10s", timeout=20).strip() != "ok":
+            return "Kubernetes API or datastore not ready"
+        try:
+            return action()
+        except RuntimeError as error:
+            if not any(signal in str(error).lower() for signal in (
+                    "connection refused", "connection reset", "unable to handle the request", "serviceunavailable",
+                    "service unavailable", "i/o timeout", "context deadline exceeded", "unexpected eof")):
+                raise ValueError(str(error)) from error
+            return "Kubernetes API became unavailable during the request"
+
+    guest.wait(purpose, attempt, 180, every=5)
+
+
 @contextmanager
 def backup_store(guest):
     """Bind the external backup store to the disposable guests\u0027 private network."""
@@ -213,9 +230,12 @@ def backup_store(guest):
                                      "--bucket", "validation"], env=env, capture_output=True, text=True, timeout=30)
             return True if result.returncode == 0 else result.stderr[-200:]
         guest.wait("runner backup bucket", create_bucket, 120)
-        resource(guest, {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "smoke-store", "namespace": "longhorn-system"},
-                         "stringData": {"AWS_ACCESS_KEY_ID": "smoke", "AWS_SECRET_ACCESS_KEY": key,
-                                        "AWS_ENDPOINTS": f"http://{endpoint}:19000", "VIRTUAL_HOSTED_STYLE": "false"}})
+        def configure_store():
+            resource(guest, {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "smoke-store", "namespace": "longhorn-system"},
+                             "stringData": {"AWS_ACCESS_KEY_ID": "smoke", "AWS_SECRET_ACCESS_KEY": key,
+                                            "AWS_ENDPOINTS": f"http://{endpoint}:19000", "VIRTUAL_HOSTED_STYLE": "false"}})
+            return True
+        wait_ready_api(guest, "the ready API to accept the backup store credentials", configure_store)
         yield
     finally:
         subprocess.run(["docker", "rm", "-f", name], check=False)
@@ -269,9 +289,15 @@ def import_disk(guest):
 
 
 def console(guest):
-    version = guest.kubectl("-n kubevirt get kubevirt -o jsonpath='{.items[0].status.observedKubeVirtVersion}'").strip()
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("could not identify the installed KubeVirt release")
+    version = ""
+    def deployed_kubevirt():
+        nonlocal version
+        objects = json.loads(guest.kubectl("-n kubevirt get kubevirts.kubevirt.io -o json --request-timeout=10s", timeout=20))["items"]
+        if len(objects) != 1 or objects[0].get("status", {}).get("phase") != "Deployed":
+            return "waiting for one deployed KubeVirt installation"
+        version = objects[0]["status"].get("observedKubeVirtVersion", "")
+        return True if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version) else "waiting for the installed KubeVirt version"
+    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt)
     cfg = "/etc/rancher/rke2/rke2.yaml" if guest.rke2 else "/etc/rancher/k3s/k3s.yaml"
     guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq expect "
               f"&& curl -fsSL --retry 3 https://github.com/kubevirt/kubevirt/releases/download/{version}/virtctl-{version}-linux-amd64 "

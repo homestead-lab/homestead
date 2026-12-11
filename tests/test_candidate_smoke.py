@@ -179,6 +179,8 @@ class CandidateSmokeTests(unittest.TestCase):
     def kernel_pr_rows(self, workaround=False):
         rows = {name: {"check": name, "passed": True} for name in validation_vm.SMOKE_CHECKS}
         rows["install"]["checkout_image"] = "docker.io/library/homestead-validation:" + "a" * 40
+        rows["vm"]["apparmor"] = {k: {"at": n, "value": "0" if workaround else "1"}
+                                  for k, n in (("before", 100), ("after", 110))}
         for name in ("homestead", "unclean-restart"):
             rows[name].update(machine_id="a" * 32, test_environment={
                 "kernel": "7.0.0-44-generic", "architecture": "x86_64", "os": "Ubuntu 26.04.1 LTS",
@@ -245,6 +247,57 @@ class CandidateSmokeTests(unittest.TestCase):
             else:
                 self.assertEqual("known-negative", qualify()["outcome"])
                 self.assertIs(rows["vm"]["passed"], False)
+
+    def test_only_a_proven_later_homestead_fix_can_change_the_plain_negative_controls_setting(self):
+        rows = self.kernel_pr_rows()
+        rows["console"].update(passed=False, blocked_by="vm")
+        rows["vm"].update(passed=False, detail="the VM crashed: qemu:cpus_kick_thread: Permission denied")
+        reboot = rows["unclean-restart"]
+        reboot["test_environment"]["sysctls"][validation_vm.APPARMOR] = "0"
+        evidence = {"node": "node-1", "applied_at": 120, "observed_at": 190, "persistent": True, "result": "SET 1"}
+        qualify = lambda: validation_vm.qualify_pr(list(rows.values()), False, "a" * 40)
+        for bad in ({}, {"applied_at": 99}, {"result": "KEPT 0"}, {"persistent": False}, {"observed_at": 109}):
+            reboot["apparmor_remediation"] = evidence | bad if bad else {}
+            with self.assertRaisesRegex(ValueError, "AppArmor repair"):
+                qualify()
+        reboot["apparmor_remediation"] = evidence
+        self.assertEqual("known-negative", qualify()["outcome"])
+        rows["vm"]["apparmor"]["after"]["value"] = "0"
+        with self.assertRaisesRegex(ValueError, "exercising the VM"):
+            qualify()
+        rows["vm"]["apparmor"]["after"]["value"] = "1"
+        rows["vm"]["passed"] = rows["console"]["passed"] = True
+        with self.assertRaisesRegex(ValueError, "AppArmor setting must match"):
+            qualify()
+
+    def test_transient_api_loss_must_recover_before_the_actual_console_can_pass(self):
+        guest = Mock(rke2=False)
+        guest.kubectl.side_effect = ["unavailable", "ok", RuntimeError("connection refused"), "ok", json.dumps({"items": []}),
+                                     "ok", json.dumps({"items": [{"status":{"phase":"Deployed","observedKubeVirtVersion":"v1.10.0"}}]})]
+        def wait(what, probe, limit, **_):
+            if "KubeVirt" in what:
+                self.assertEqual(180, limit)
+                for _ in range(3):
+                    self.assertIsNot(probe(), True)
+            self.assertIs(probe(), True)
+        guest.wait.side_effect = wait
+        checks.console(guest)
+        self.assertIn("virtctl-v1.10.0", guest.ssh.call_args_list[0].args[0])
+        self.assertIn("assword:", guest.ssh.call_args_list[-1].args[0])
+
+    def test_readiness_never_substitutes_for_the_write_and_permanent_errors_fail(self):
+        guest = Mock()
+        guest.kubectl.return_value = "ok"
+        action = Mock(side_effect=[RuntimeError("the server is currently unable to handle the request"), True])
+        def wait(_what, probe, limit, **_):
+            self.assertEqual(180, limit)
+            self.assertIsNot(probe(), True)
+            self.assertIs(probe(), True)
+        guest.wait.side_effect = wait
+        checks.wait_ready_api(guest, "backup secret", action)
+        self.assertEqual(2, action.call_count)
+        with self.assertRaisesRegex(ValueError, "Forbidden"):
+            checks.wait_ready_api(guest, "backup secret", Mock(side_effect=RuntimeError("Forbidden")))
 
     def test_only_the_pr_validator_skips_the_dedicated_pressure_guest(self):
         from contextlib import nullcontext

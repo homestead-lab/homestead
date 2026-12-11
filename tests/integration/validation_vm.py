@@ -342,12 +342,31 @@ def configure_install(args, guest, checkout):
             raise RuntimeError("The installed Homestead deployment does not use the checkout image")
 
 
-def smoke(guest, marker, results, stores):
+def apparmor_reading(guest):
+    at, value = guest.ssh("date +%s && sysctl -n " + APPARMOR, timeout=20).strip().splitlines()
+    if value not in ("0", "1"):
+        raise ValueError("Unable to observe the AppArmor setting")
+    return {"at": int(at), "value": value}
+
+
+def smoke(guest, marker, results, stores, *, observe_apparmor=False):
     check(results, "volumes", lambda: checks.seed(guest, marker))
     check(results, "node-probe", lambda: checks.telemetry(guest))
     check(results, "cdi-import", lambda: checks.import_disk(guest))
     since = time.time()
-    check(results, "vm", lambda: (apply(guest, VM), guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)))
+    readings = {}
+    def exercise_vm():
+        if observe_apparmor:
+            readings["before"] = apparmor_reading(guest)
+        try:
+            apply(guest, VM)
+            guest.wait("the VM running a minute", lambda: vm_running(guest, since), 1200)
+        finally:
+            if observe_apparmor:
+                readings["after"] = apparmor_reading(guest)
+    check(results, "vm", exercise_vm)
+    if observe_apparmor:
+        results[-1]["apparmor"] = readings
     if results[-1]["passed"]:
         check(results, "console", lambda: checks.console(guest))
     else:
@@ -420,6 +439,21 @@ def observe_pr_guest(guest, sysctls):
             "machine_id": guest.ssh("cat /etc/machine-id").strip()}
 
 
+def observe_pr_restart(guest, sysctls):
+    reading = apparmor_reading(guest)
+    observed = observe_pr_guest(guest, sysctls or [APPARMOR + "=" + reading["value"]])
+    if not sysctls and reading["value"] == "0":
+        # The host controller persists its own one-time result. Neither change
+        # the setting nor infer who changed it from the runtime value alone.
+        name = guest.ssh("hostname").strip()
+        receipt = json.loads(guest.kubectl("-n lab exec deployment/homestead -c homestead -- cat /data/apparmor-fix.json")).get(name) or {}
+        conf = guest.ssh("cat /etc/sysctl.d/91-homestead-apparmor.conf")
+        assignments = [line.strip() for line in conf.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        observed["apparmor_remediation"] = {"node": name, "result": receipt.get("result"), "applied_at": receipt.get("at"),
+                                            "observed_at": reading["at"], "persistent": assignments == [APPARMOR + " = 0"]}
+    return observed
+
+
 def run(args):
     work = pathlib.Path(args.work or tempfile.mkdtemp(prefix="homestead-validation-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -454,7 +488,7 @@ def run(args):
                 if prefix == "smoke":
                     if args.platform and "platform-network" in platform_checks.PARTS.REGISTRY[part].checks:
                         network_trial(results, guest, part)
-                    smoke(guest, marker, results, stores)
+                    smoke(guest, marker, results, stores, observe_apparmor=pr_smoke)
                 if args.platform:
                     versions = platform_checks.inventory(guest)
                     environment = platform_checks.environment(guest, args.sysctl)
@@ -474,7 +508,7 @@ def run(args):
                 if pr_smoke:
                     results[-1]["marker_mismatch"] = fixture["marker_control"]["marker_mismatch"]
                     if results[-1]["passed"]:
-                        results[-1].update(observe_pr_guest(guest, args.sysctl))
+                        results[-1].update(observe_pr_restart(guest, args.sysctl))
                 try:
                     (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, evidence))
                     (work / ("cluster.txt" if prefix == "smoke" else "pressure-cluster.txt")).write_text(
@@ -527,11 +561,14 @@ def qualify_pr(results, workaround, revision):
     if not re.fullmatch(r"[0-9a-f]{32}", guest.get("machine_id", "")) or reboot.get("machine_id") != guest["machine_id"]:
         raise ValueError("The ordinary restart must preserve the guest's machine identity")
     env = guest.get("test_environment") or {}
+    expected = "0" if workaround else "1"
+    readings = by_name["vm"].get("apparmor") or {}
+    before, after = readings.get("before") or {}, readings.get("after") or {}
     if (not env.get("kernel") or env.get("architecture") != "x86_64"
             or not re.fullmatch(r"Ubuntu 26\.04(?:\.\d+)?(?: LTS)?", env.get("os", ""))
-            or env.get("sysctls") != {APPARMOR: "0" if workaround else "1"}
-            or reboot.get("test_environment") != env):
-        raise ValueError("The OS, architecture, kernel and AppArmor setting must match before and after restart")
+            or env.get("sysctls") != {APPARMOR: expected} or before.get("value") != expected or after.get("value") != expected
+            or type(before.get("at")) is not int or type(after.get("at")) is not int or not 0 < before["at"] <= after["at"]):
+        raise ValueError("The running kernel and AppArmor setting must be observed while exercising the VM")
     if reboot.get("marker_mismatch") is not False:
         raise ValueError("The ordinary restart is missing marker integrity evidence or observed incorrect file contents")
     if not originals_verified(reboot, "smoke"):
@@ -543,8 +580,19 @@ def qualify_pr(results, workaround, revision):
                 or by_name["console"].get("blocked_by") != "vm" or not crash.startswith("the VM crashed: ")
                 or "qemu:cpus_kick_thread: Permission denied" not in crash):
             raise ValueError("Unexpected VM or serial console failure")
+        if reboot.get("test_environment") != env:
+            receipt = reboot.get("apparmor_remediation") or {}
+            if (reboot.get("test_environment") != env | {"sysctls": {APPARMOR: "0"}}
+                    or not receipt.get("node") or receipt.get("result") != "SET 1" or receipt.get("persistent") is not True
+                    or type(receipt.get("applied_at")) is not int or type(receipt.get("observed_at")) is not int
+                    or not after["at"] <= receipt["applied_at"] <= receipt["observed_at"]):
+                raise ValueError("Post-restart drift lacks a verified Homestead AppArmor repair after the VM failure")
+            return {"qualified": True, "outcome": "known-negative",
+                    "reason": "QEMU reproduced the recorded signal denial with AppArmor set to 1. Homestead then recorded its fix on this host and the persisted setting was 0 after restart."}
         return {"qualified": True, "outcome": "known-negative",
                 "reason": "The plain kernel reproduced the recorded QEMU signal denial, which prevented the serial console check."}
+    if reboot.get("test_environment") != env:
+        raise ValueError("The OS, architecture, kernel and AppArmor setting must match before and after restart")
     return {"qualified": True, "outcome": "passed", "reason": "All ordinary checks passed, including both original files after restart."}
 
 
