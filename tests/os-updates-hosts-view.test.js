@@ -5,7 +5,7 @@ const between = require("./helpers/between");
 
 /* The OS updates dialog's rows and its review (#1174): real ui.js and
    host-os.js over a stand-in for the page, answering as the server does. */
-function setup({ report = {}, previews = {}, role = "admin", start = null } = {}) {
+function setup({ report = {}, previews = {}, role = "admin", start = null, inventory = [] } = {}) {
   const sent = [], toasts = [], steps = [], reads = [], timers = [];
   const fields = { "#mbody": { innerHTML: "" }, "#osu_status": { innerHTML: "" }, "#osu_hosts": { innerHTML: "" }, "#osu_run": { innerHTML: "" },
     "#settingsHostUpdates": { innerHTML: "" }, "#osu_picked": { hidden: true, textContent: "" } };
@@ -26,6 +26,7 @@ function setup({ report = {}, previews = {}, role = "admin", start = null } = {}
     noteOperation: op => steps.push(`job ${op.id}`),
     api: async (path, options) => {
       reads.push(path);
+      if (path === "/api/nodes") return inventory;
       if (path.startsWith("/api/os-updates/preview")) {
         const names = new URLSearchParams(path.split("?")[1]).getAll("node");
         const answer = typeof previews === "function" ? previews(names) : previews;
@@ -384,13 +385,40 @@ test("a host with updates and a restart waiting offers both", async () => {
   assert.doesNotMatch(row((await opened({ state: { hosts, rollout: running } })).html(), "node-a"), />Restart host…</, "not during a run");
 });
 
-test("Update every host's confirm says a host may wait", async () => {
-  const t = await opened();
-  let said = "";
-  t.c.ask = async text => { said = text; return false; };
+test("Update every host submits only the explicit host list with its reviewed token", async () => {
+  const t = await opened({inventory:[{name:"node-a"},{name:"node-b"}], previews:preview([previewHost("node-a"),previewHost("node-b")])});
   await t.c.window.osUpdatesStart();
-  assert.match(said, /keeps its updates and waits for an admin/);
+  assert.match(t.html(), /one at a time/);
   assert.equal(t.sent.length, 0);
+  await reviewGo(t);
+  assert.deepEqual(t.sent,[{nodes:["node-a","node-b"],restart:"when-needed",review_token:"tok"}]);
+});
+
+test("Update every host refuses a missing host list or an incomplete package inventory", async () => {
+  for (const inventory of [[],{unread:"API busy"},[{name:"a"},{name:"b"}]]) {
+    const t = await opened({inventory,previews:preview([previewHost("a"),previewHost("b",{at:0})])});
+    await t.c.window.osUpdatesStart();
+    assert.match(t.html(), /full host list could not be read|Package information is missing/);
+    assert.doesNotMatch(t.html(), /id="osu_review_go"/);
+    assert.equal(t.sent.length,0);
+  }
+});
+
+test("recovery distinguishes a signed upgrade from a standalone-tested Custom fallback", async () => {
+  const t = setup(), base = {kernel:"7.0.0-43-generic",kernel_status:{status:"bad",mode:"validated"},custom_kernel_fallback:"7.0.0-38-generic"};
+  const text = t.c.hostKernelRecovery("node-a",base);
+  assert.match(text,/Review update policy/);
+  assert.match(text,/boot menu/);
+  assert.doesNotMatch(text,/hostOsBootValidated/);
+  const custom = t.c.hostKernelRecovery("node-a",{...base,kernel_status:{status:"bad",mode:"any"},kernel_fallback:base.custom_kernel_fallback});
+  assert.match(custom,/individual kernel results/);
+  assert.doesNotMatch(custom,/signed upgrade test covers/);
+  const valid = t.c.hostKernelRecovery("node-a",{...base,kernel_update:{kernel:"7.0.0-44-generic"}, kernel_fallback:"7.0.0-44-generic"});
+  assert.match(valid,/signed upgrade test covers/);
+  const writes = [];
+  t.c.ask=async()=>true; t.c.api=async(path,opts)=>{writes.push([path,JSON.parse(opts.body)]);return {detail:"Staged"};};t.c.nodePowerReview=()=>{};
+  await t.c.hostOsBootValidated("node-a",base.custom_kernel_fallback,"custom");
+  assert.deepEqual(writes,[["/api/node/kernel/boot-validated",{node:"node-a",kernel:base.custom_kernel_fallback,mode:"custom"}]]);
 });
 
 test("a preview that fails says so in the dialog", async () => {

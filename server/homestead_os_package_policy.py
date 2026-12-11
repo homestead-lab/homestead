@@ -1,5 +1,6 @@
 """Commands for ordinary host updates. In validated mode the solver must exclude kernel packages."""
 import fnmatch
+import re
 import shlex
 
 APT_REFRESH = "apt-get -o DPkg::Lock::Timeout=300 update"
@@ -15,8 +16,8 @@ UPGRADE = {
 # linux-libc-dev and linux-firmware remain eligible for ordinary security updates.
 APT_KERNEL = ("linux-image-*", "linux-signed-*", "linux-modules-*", "linux-headers-*", "linux-generic*",
               "linux-virtual*", "linux-aws*", "linux-azure*", "linux-gcp*", "linux-oracle*", "linux-oem*",
-              "linux-kvm*", "linux-lowlatency*", "linux-raspi*", "linux-base-*")
-RPM_KERNEL = ("kernel", "kernel-*")
+              "linux-kvm*", "linux-lowlatency*", "linux-raspi*", "linux-base-*", "rke2", "rke2-*", "k3s")
+RPM_KERNEL = ("kernel", "kernel-*", "rke2", "rke2-*", "k3s")
 
 
 def kernel_package(manager, name):
@@ -26,6 +27,31 @@ def kernel_package(manager, name):
     if manager in ("dnf", "zypper"):
         return any(fnmatch.fnmatchcase(name.split(".")[0], p) for p in RPM_KERNEL)
     return False
+
+
+def kernel_observation(facts, offer):
+    """A missing catalogue edge is a hold only when the host reports a newer kernel."""
+    if not offer.get("reason"):
+        return offer
+    manager = facts.get("package_manager")
+    abi = re.compile(r"(\d+)\.(\d+)\.(\d+)-(\d+)-([a-z0-9-]+)")
+    current = abi.fullmatch(facts.get("kernel", ""))
+    candidates = []
+    for row in facts.get("updates") or []:
+        name = row["name"]
+        if manager == "apt" and current:
+            match = re.fullmatch(r"linux-image-(?:unsigned-)?(.+)", name.split(":")[0])
+            target = abi.fullmatch(match[1]) if match else None
+            if target and target[5] == current[5]:
+                version = tuple(map(int, target.groups()[:4]))
+                if version > tuple(map(int, current.groups()[:4])):
+                    candidates.append((version, name, target[0]))
+        elif manager in ("dnf", "zypper") and name.split(".")[0] in ("kernel", "kernel-core", "kernel-default", "kernel-default-base"):
+            return {**offer, "pending_package": name}
+    if candidates:
+        _, package, kernel = max(candidates)
+        return {**offer, "pending_package": package, "pending_kernel": kernel, "from": current[0]}
+    return offer
 
 
 def inventory(facts, *, validated, offer=None):
@@ -51,8 +77,9 @@ set -eu
 pref=$(mktemp)
 trap 'rm -f -- "$pref"' EXIT
 config=$(apt-config shell original Dir::Etc::preferences/f)
+original=
 eval "$config"
-: "${original:?Cannot determine the host apt preferences}"
+[ -n "$original" ] || { echo 'Cannot determine the host apt preferences' >&2; exit 1; }
 printf '%s\n' 'Package: __KERNEL_NAMES__' 'Pin: version *' 'Pin-Priority: -1' '' > "$pref"
 if [ -e "$original" ]; then cat "$original" >> "$pref"; fi
 __UPGRADE__

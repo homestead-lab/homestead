@@ -276,6 +276,8 @@ class HostOutputTests(Store):
                 self.assertEqual(list(said), raised.exception.output)
 
     def test_updates_that_did_not_start_say_so_and_keep_the_hosts_lines_apart(self):
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.tmp))
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.tmp))
         class Host:
             def hold(self, node, what, seconds=60, holder=""):
                 return "lease/1"

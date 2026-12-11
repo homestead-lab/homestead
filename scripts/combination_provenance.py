@@ -132,6 +132,10 @@ def check_history(old, before, after, rehearsals):
         raise ValueError("Publishing must retain the signed promotion history in order; withdraw an entry in place.")
     for index, row in enumerate(after):
         prev = before[index] if index < len(before) else {}
+        previous_revision = prev.get("kernel_package_version")
+        current_revision = row.get("kernel_package_version")
+        if previous_revision is not None and current_revision is None:
+            raise ValueError("Publishing would remove the signed kernel package revision.")
         restored = prev.get("withdrawn") and not row.get("withdrawn")
         if restored and prev["install_run"] == row["install_run"]:
             raise ValueError("Restoring a withdrawn recommendation requires new install evidence.")
@@ -139,7 +143,7 @@ def check_history(old, before, after, rehearsals):
             trial, run, kernel_version = rehearsals.load(row["install_run"])
             if trial["target"] != trials.spec(row) or not run["created_at"][:10] <= row["tested"] <= run["updated_at"][:10]:
                 raise ValueError("The install run did not rehearse this dated, exact combination.")
-            if row.get("kernel_package_version") != kernel_version:
+            if current_revision != kernel_version:
                 raise ValueError("The kernel package revision does not match the release rehearsal evidence.")
             if restored and run["created_at"] < old["generated"]:
                 raise ValueError("A withdrawn recommendation must be rehearsed after withdrawal.")
@@ -148,12 +152,12 @@ def check_history(old, before, after, rehearsals):
         if old_edges.keys() - edges.keys():
             raise ValueError("Publishing would erase previously signed upgrade evidence.")
         for parent, url in edges.items():
-            if old_edges.get(parent) == url:
+            if old_edges.get(parent) == url and previous_revision == current_revision:
                 continue
             trial, _, revision = rehearsals.load(url)
             if (trial["target"] != trials.spec(row) or not trial["source"]
                     or trials.combinations.identity(trial["source"]) != parent
-                    or ("kernel_package_version" in row and row["kernel_package_version"] != revision)):
+                    or current_revision != revision):
                 raise ValueError("The upgrade run did not exercise the claimed source and destination.")
         prior = {e["id"]: e for e in prev.get("kernel_upgrades_from", [])}
         kernel_edges = {e["id"]: e for e in row.get("kernel_upgrades_from", [])}

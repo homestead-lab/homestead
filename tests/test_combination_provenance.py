@@ -118,6 +118,35 @@ class CombinationProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different kernel package"):
             self.check(self.proposed, proposed)
 
+    def test_legacy_fresh_receipt_cannot_remove_a_previously_signed_kernel_revision(self):
+        previous = copy.deepcopy(self.seed)
+        previous["combinations"][0].update(kernel_package_version=PACKAGE_REVISION, install_run=RUN + "1")
+        candidate = dict(self.seed, generated="2099-01-01T00:00:00Z")
+        legacy = Github({"source": None, "target": self.trial["source"]}, self.seed["combinations"][0]["tested"])
+        with self.assertRaisesRegex(ValueError, "remove the signed kernel package revision"):
+            self.check(previous, candidate, legacy)
+
+    def test_new_evidence_for_a_legacy_edge_must_preserve_the_observed_revision(self):
+        previous = copy.deepcopy(self.proposed)
+        previous["combinations"][-1]["upgrades_from"][0]["run"] = RUN + "1"
+        candidate = dict(self.proposed, generated="2099-01-01T00:00:00Z")
+        self.check(previous, candidate)
+        for number in (11, 12):
+            with_kernel_evidence(self.api.entries[number][1])
+        with self.assertRaisesRegex(ValueError, "upgrade run"):
+            self.check(previous, candidate)
+
+    def test_new_install_pin_rechecks_an_unchanged_upgrade_run_for_the_same_revision(self):
+        candidate = copy.deepcopy(self.proposed)
+        candidate["generated"] = "2099-01-01T00:00:00Z"
+        candidate["combinations"][-1].update(kernel_package_version=PACKAGE_REVISION, install_run=RUN + "1")
+        old_evidence = provenance.Rehearsals(self.api.get).load(RUN)
+        install = (self.trial, self.api.run, PACKAGE_REVISION)
+        rehearsals = Mock()
+        rehearsals.load.side_effect = {RUN: old_evidence, RUN + "1": install}.__getitem__
+        with self.assertRaisesRegex(ValueError, "upgrade run"):
+            provenance.check_publication(signed(self.proposed), candidate, key=KEY, rehearsals=rehearsals)
+
     def test_wrong_revision_checkout_attempt_missing_artifact_and_expiry_fail_closed(self):
         for mutate in (
             lambda g: g.plan.update(revision="b" * 40), lambda g: g.plan.update(attempt=0),

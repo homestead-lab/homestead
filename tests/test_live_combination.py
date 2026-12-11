@@ -1,5 +1,6 @@
 """The platform upgrade write must independently match the observed source and its signed route."""
 import copy
+import json
 import multiprocessing
 import tempfile
 import unittest
@@ -202,6 +203,98 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(LIVE._image_override({"image":{"tag":"custom"}}, defaults))
         self.assertTrue(LIVE._image_override({"global":{"systemDefaultRegistry":"somewhere.test"}}, {}))
         self.assertFalse(LIVE._image_override({"image":{"tag":"tested"}, "imagePullSecrets":["guest"]}, defaults))
+
+    def test_network_agent_and_init_images_match_the_daemonsets_in_the_deployed_helm_manifest(self):
+        for part, version in (("kube-vip", "0.11.2"), ("multus", "v4.3.118")):
+            index, chart = LIVE.PARTS.CHART_INDEX[part]
+            namespace = "custom-network"
+            annotations = {"meta.helm.sh/release-name": part, "meta.helm.sh/release-namespace": namespace}
+            pod = {"containers": [{"name": "agent", "image": "registry.example/agent:1.2"}],
+                   "initContainers": [{"name": "install-cni", "image": "registry.example/cni@sha256:" + "a" * 64}]}
+            ds = {"kind": "DaemonSet", "apiVersion":"apps/v1", "metadata":{"name": part}, "spec":{"template":{"spec": pod}}}
+            release = {"name": part, "namespace": namespace, "info": {"status": "deployed"},
+                       "chart": {"metadata": {"name": chart, "version": version}},
+                       "manifest": "---\n# Source: chart/config.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: config}\n"
+                       + "---\n# Source: chart/daemonset.yaml\n" + LIVE.YAML.dump(ds)}
+            live = copy.deepcopy(ds)
+            live["metadata"].update(namespace=namespace, generation=2, annotations=annotations)
+            live["status"] = {"observedGeneration":2,"numberReady":3,"desiredNumberScheduled":3,"updatedNumberScheduled":3}
+            entry = {"spec":{"chart":chart, "repo":index.rsplit("/", 1)[0], "targetNamespace":namespace, "version":version}}
+            def match(workloads, record):
+                with mock.patch.object(LIVE.HELM, "decode", return_value=record):
+                    return LIVE._helm(lambda _: {"items":[{"metadata":{"labels":{"version":"4"}}}]}, part, workloads, entry)
+            with self.subTest(part=part):
+                self.assertEqual(version, match([live], release))
+                # The container runtime can expand Docker Hub's implicit registry and official library.
+                for short, full in (("busybox:1.36","docker.io/library/busybox:1.36"),
+                                    ("rancher/multus:v4","docker.io/rancher/multus:v4")):
+                    normalized = copy.deepcopy(live)
+                    normalized["spec"]["template"]["spec"]["containers"][0]["image"] = full
+                    equivalent = release | {"manifest": release["manifest"].replace("registry.example/agent:1.2", short)}
+                    self.assertEqual(version, match([normalized], equivalent))
+                    normalized["spec"]["template"]["spec"]["containers"][0]["image"] = full.replace("docker.io/", "quay.io/")
+                    with self.assertRaisesRegex(ValueError, "container images"):
+                        match([normalized], equivalent)
+                for kind in ("containers", "initContainers"):
+                    drift = copy.deepcopy(live)
+                    drift["spec"]["template"]["spec"][kind][0]["image"] = "registry.example/different:1.2"
+                    with self.assertRaisesRegex(ValueError, "container images"):
+                        match([drift], release)
+                missing = copy.deepcopy(live)
+                del missing["spec"]["template"]["spec"]["initContainers"]
+                with self.assertRaisesRegex(ValueError, "container images"):
+                    match([missing], release)
+                for manifest in ("", release["manifest"] + "\n" + release["manifest"], json.dumps(ds | {
+                        "metadata": {"name":part,"namespace":"different"}})):
+                    with self.assertRaisesRegex(ValueError, "deployed chart"):
+                        match([live], release | {"manifest": manifest})
+                extra = copy.deepcopy(live)
+                extra["metadata"]["name"] += "-cni"
+                with self.assertRaisesRegex(ValueError, "deployed chart"):
+                    match([live, extra], release)
+
+    def test_upstream_manifest_and_packaged_helm_operator_require_the_observed_release_and_ready_deployment(self):
+        for part, name, ver, field, group, path in (
+                ("kubevirt", "virt-operator", "v1.10.0", "observedKubeVirtVersion", "kubevirt.io", "v1/kubevirts"),
+                ("cdi", "cdi-operator", "v1.66.1", "observedVersion", "cdi.kubevirt.io", "v1beta1/cdis")):
+            self.api["/apis"]["groups"] = [{"name":group}, {"name":"helm.cattle.io"}]
+            release_name = "homestead-" + part
+            cr = {"metadata":{"name":part}, "spec":{}, "status":{"phase":"Deployed",field:ver}}
+            if part == "kubevirt":
+                cr["metadata"]["namespace"] = part
+            dep = {"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":name,"namespace":part,"generation":2},
+                   "spec":{"replicas":2,"template":{"spec":{"containers":[{"name":name,"image":f"quay.io/kubevirt/{name}:{ver}"}]}}},
+                   "status":{"replicas":2,"readyReplicas":2,"availableReplicas":2,"updatedReplicas":2,"observedGeneration":2}}
+            charts = self.api["/apis/helm.cattle.io/v1/namespaces/kube-system/helmcharts"] = {"items":[]}
+            self.api["/apis/" + group + "/" + path] = {"items":[cr]}
+            self.api[f"/apis/apps/v1/namespaces/{part}/deployments/{name}"] = dep
+            with self.subTest(part=part):
+                self.assertEqual(ver, self.spec()["parts"][part])
+                operator = dep["spec"]["template"]["spec"]["containers"][0]
+                for image in (f"example.org/{name}:{ver}", f"quay.io/kubevirt/{name}:v1.0.1",
+                              f"quay.io/kubevirt/{name}@sha256:" + "a" * 64):
+                    with mock.patch.dict(operator, image=image), self.assertRaisesRegex(ValueError, "upstream release"):
+                        self.spec()
+                for bad in ({"readyReplicas":1},{"updatedReplicas":1},{"observedGeneration":1}):
+                    with mock.patch.dict(dep["status"], bad), self.assertRaisesRegex(ValueError, "deployment to be ready"):
+                        self.spec()
+                with mock.patch.dict(dep["metadata"],labels={"app.kubernetes.io/managed-by":"unknown"}), self.assertRaisesRegex(ValueError, "owner"):
+                    self.spec()
+                chart = {"metadata":{"name":release_name},"spec":{"chartContent":"encoded", "targetNamespace":"kube-system"}}
+                charts["items"].append(chart)
+                for obj in (cr, dep):
+                    obj["metadata"]["annotations"] = {"meta.helm.sh/release-name":release_name,
+                                                      "meta.helm.sh/release-namespace":"kube-system"}
+                self.api[f"/api/v1/namespaces/kube-system/secrets?labelSelector=owner%3Dhelm%2Cname%3D{release_name}"] = {
+                    "items":[{"metadata":{"labels":{"version":"1"}}}]}
+                release = {"name":release_name,"namespace":"kube-system","info":{"status":"deployed"},
+                           "chart":{"metadata":{"name":part,"version":ver[1:],"appVersion":ver}}, "manifest":json.dumps(dep)}
+                with mock.patch.object(LIVE.HELM,"decode",return_value=release):
+                    self.assertEqual(ver, self.spec()["parts"][part])
+                    with mock.patch.dict(release["chart"]["metadata"], appVersion="v1.0.1"), self.assertRaisesRegex(ValueError, "Helm release"):
+                        self.spec()
+                    with mock.patch.dict(cr["metadata"]["annotations"], {"meta.helm.sh/release-name":"other"}), self.assertRaisesRegex(ValueError, "Helm owner"):
+                        self.spec()
 
     def test_image_release_label_must_match_the_actual_build(self):
         with mock.patch.dict(LIVE.os.environ, {"HOMESTEAD_VERSION":"0.0.0"}):

@@ -73,13 +73,13 @@ class InstallerCombinationTests(unittest.TestCase):
         self.assertIn("HS_VERSION_POLICY=custom", output)
         self.assertNotIn("bootstrap-k3s.sh server", output)
 
-    def installer_fixture(self):
+    def installer_fixture(self, host=HOST):
         # A disposable release uses the test key and known host facts. The actual
         # shell, signature check, combination selector and bootstrap arguments run.
         with tempfile.TemporaryDirectory() as tmp:
             sources = dict(bundle.SOURCES)
             for name, old, new in (("homestead_catalog_signature.py", signature.PUBLIC_KEY, self.public),
-                                   ("__main__.py", "host = observed_host(document)", "host = " + repr(HOST))):
+                                   ("__main__.py", "host = observed_host(document)", "host = " + repr(host))):
                 path = Path(tmp) / name
                 path.write_text(sources[name].read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
                 sources[name] = path
@@ -87,6 +87,42 @@ class InstallerCombinationTests(unittest.TestCase):
                 before, rest = SCRIPT.read_text(encoding="utf-8").split(bundle.START)
                 _, after = rest.split(bundle.END)
                 return before + bundle.START + bundle.bundle() + bundle.END + after
+
+    def test_kernel_package_probe_requires_installed_package_and_completed_boot(self):
+        installed = subprocess.CompletedProcess([], 0, "installed 7.0.0-44.44.1")
+        with mock.patch.object(Path, "exists", return_value=False), mock.patch.object(subprocess, "run", return_value=installed) as query:
+            self.assertEqual("7.0.0-44.44.1", selector.running_package(HOST["kernel"]))
+            self.assertEqual("linux-image-" + HOST["kernel"], query.call_args.args[0][-1])
+            query.return_value = subprocess.CompletedProcess([], 0, "config-files 7.0.0-44.44.1")
+            self.assertEqual("", selector.running_package(HOST["kernel"]))
+            query.side_effect = FileNotFoundError()
+            self.assertEqual("", selector.running_package(HOST["kernel"]))
+        with mock.patch.object(Path, "exists", return_value=True), mock.patch.object(subprocess, "run") as query:
+            self.assertEqual("", selector.running_package(HOST["kernel"]))
+            query.assert_not_called()
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_offline_guest_preflight_checks_exact_kernel_revision_for_single_and_ha(self):
+        version = "7.0.0-44.44.1"
+        for topology in ("single-node", combinations.HA):
+            row = dict(self.row, topology=topology, kernel_package_version=version)
+            row["id"] = combinations.identity(row)
+            self.doc = {"generated": self.doc["generated"], combinations.section(topology): [row]}
+            self.sign()
+            env = dict(ENV, HS_TOPOLOGY=topology, HS_COMBINATION_ID=row["id"], HS_VALIDATED_CATALOG=str(self.path))
+            for revision in (version, "7.0.0-44.44.2", ""):
+                with self.subTest(topology=topology, revision=revision):
+                    script = self.installer_fixture(dict(HOST, kernel_package_version=revision))
+                    code, output = run(["--check-combination"], env, tested=True, script_text=script)
+                    if revision == version:
+                        self.assertEqual(0, code, output)
+                        self.assertIn(row["id"], output)
+                    else:
+                        self.assertNotEqual(0, code, output)
+                        self.assertIn("No signed tested combination", output)
+                        self.assertNotIn("bootstrap-k3s.sh server", output)
+            # The wizard and discovery can enumerate this row before a guest supplies its observed revision.
+            self.assertEqual(row, combinations.latest_install(self.doc, PINS, HOST, topology, DEFAULT_VERSION))
 
     @unittest.skipUnless(SH, "POSIX shell required")
     def test_trusted_release_passes_all_seven_pins_to_bootstrap(self):

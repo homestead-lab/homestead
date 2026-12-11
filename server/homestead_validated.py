@@ -358,7 +358,7 @@ def save_settings(body):
     else:
         chosen = next((pair for pair in POLICIES.values() if pair == body), None)
     if not chosen:
-        raise ValueError("Choose one update policy for the host kernel and platform together: Validated only or Custom.")
+        raise ValueError("Choose one update policy for the kernel and platform. Select Validated only or Custom.")
     with POLICY_LOCK:
         SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
     return {**summary(), "settings": chosen}
@@ -433,7 +433,7 @@ def kernel_alert(node, facts, href):
             "title": f"{node} runs kernel {found['kernel']}, which breaks {affects}",
             "resolved": f"{node} no longer runs kernel {found['kernel']}",
             "body": f"{found.get('reason') or 'Homestead found this kernel breaks something.'}.{fix} "
-                    f"Boot an earlier kernel, or wait for a fixed one.", "href": href,
+                    "Open this host’s operating system settings to review its recovery options.", "href": href,
             "signals": {"bad_kernel": 1}}
 
 

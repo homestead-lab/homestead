@@ -152,55 +152,36 @@ is upgraded with Harvester.
 
 ## Validated versions
 
-Under **Settings → Updates → Which versions to install**, **Tested combinations**
-is the default for platform updates. Homestead compares the versions running on
-the cluster, its add-ons, host kernels and settings, topology, and Homestead release
-against its signed test catalogue. An offered upgrade has a passing in-place test
-from the matching combination to the new one. **Passed upgrade test** opens that run.
-If a host's details are unreadable or no matching upgrade has passed yet, the update waits.
+In **Settings → Updates**, **Validated only** applies to the host kernel and the
+managed platform together. The installed combination shows the versions, host
+settings, Homestead release and cluster layout. **Browse tested combinations**
+shows the signed results and links to the passing CI runs.
 
-The **Helm** page links to this review for platform chart versions. The chart
-editor still accepts supported scheduling, resource and component settings.
+The installer selects a passing combination for the chosen components and host.
+On an existing cluster, Homestead offers a platform update when CI has rehearsed
+that change from the installed combination. At **Apply**, it reads the cluster
+again. A changed version or withdrawn result sends the administrator back to
+review. Missing evidence holds that update. Other eligible OS fixes can proceed.
 
-An administrator can choose **Custom versions** to offer releases without that
-upgrade evidence. Known-bad versions remain held and the normal component
-upgrade checks still apply. Clusters from earlier releases start on **Tested
-combinations** until an administrator explicitly selects custom updates.
+For a three-server kernel upgrade, CI changes one server at a time. It verifies
+that the two surviving servers can commit and read a Kubernetes object, checks
+the running kernel package after reboot and reads the original files from both
+Longhorn volumes. The signed result names both kernel revisions. The host
+update review shows which servers will move. The existing restart, drain,
+volume-health and canary checks still apply.
 
-**Host kernels** has a separate choice. Host kernels are validated on Ubuntu 26.04 only; on other systems kernel
-updates work as before. The **Host OS** section of each host shows its running
-kernel's status, and a host running a kernel the list marks as broken raises an
-alert. Offline, Homestead uses the copy of the list built into its release, and
-a list older than 30 days is marked out of date.
+The **Helm** page links to the same review for managed chart upgrades. An
+administrator can select **Custom** to allow platform upgrades without matching
+combination evidence and let the host package manager choose kernels. Homestead
+still checks known-bad platform releases. Existing installations keep an explicit
+custom choice covering both host and platform. Mixed preferences migrate to
+**Validated only**.
 
-Some broken versions have a workaround that Homestead applies itself, and the
-list names the first release that does. From that release on, the version
-counts as validated on a host once the workaround is in place there. The host
-shows **validated with Homestead's fix**, and the version can be installed.
-Kernel 7.0.0-43 on Ubuntu 26.04 breaks KubeVirt VMs unless the AppArmor
-setting `kernel.apparmor_restrict_unprivileged_unconfined` is 0. Homestead sets
-it on hosts that run VMs from 2.8.335 on, so from that release 7.0.0-43 counts
-as validated there. An earlier release still treats it as broken.
-
-A version that breaks only VMs counts as validated on a host that runs none.
-A host runs VMs when KubeVirt schedules VMs there. Such a host shows
-**validated: no VMs here**, raises no alert, and can install the version. A host
-whose VM status Homestead could not read counts as running VMs.
-
-On Ubuntu 26.04 with host kernels on **Validated kernels**, once the list
-has validated a kernel for that release:
-
-- Homestead holds the packages that bring in new kernels (`linux-generic` and
-  the other kernel meta packages), `apparmor` and `linux-firmware` with
-  `apt-mark hold`, so that unattended-upgrades and plain upgrades leave them.
-  A hold made by a person is left as it is.
-- A host update Homestead runs first installs the newest validated kernel by its
-  exact version. Earlier kernels stay installed as the fallback.
-- A host running a kernel the list marks as broken shows **Boot** with the newest
-  validated kernel it has, in its **Host OS** section. Homestead sets GRUB's
-  default to that kernel, then opens the host's normal restart review.
-
-Choosing **Newest** for host kernels lets go of the holds Homestead made.
+The **Host OS** section also reports known kernel issues and workarounds. For
+example, on Ubuntu 26.04 the AppArmor setting
+`kernel.apparmor_restrict_unprivileged_unconfined` affects KubeVirt on kernel
+7.0.0-43. A rolling upgrade requires evidence for the whole combination, even
+when CI has tested a kernel separately.
 
 ## Homestead updates
 

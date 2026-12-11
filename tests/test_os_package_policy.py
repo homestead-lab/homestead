@@ -15,6 +15,19 @@ import homestead_os_package_policy as policy
 
 
 class Commands(unittest.TestCase):
+    def test_a_missing_edge_is_only_a_hold_with_an_observed_newer_image(self):
+        reason = {"reason":"No signed upgrade."}
+        def seen(names):
+            facts = {"package_manager":"apt", "kernel":"7.0.0-44-generic", "updates":[{"name":name} for name in names]}
+            return policy.kernel_observation(facts, reason)
+        self.assertEqual(reason, seen(["curl","linux-headers-7.0.0-45-generic","linux-image-7.0.0-43-generic",
+                                      "linux-image-7.0.0-48-lowlatency","linux-image-7.0.0-44-generic","linux-image-generic"]))
+        target = seen(["linux-image-7.0.0-45-generic","linux-image-unsigned-7.0.0-100-generic:amd64"])
+        self.assertEqual(("7.0.0-44-generic","7.0.0-100-generic"), (target["from"],target["pending_kernel"]))
+        self.assertEqual(reason,policy.kernel_observation({"package_manager":"dnf","updates":[{"name":"kernel-headers.x86_64"}]},reason))
+        self.assertEqual("kernel-core.x86_64", policy.kernel_observation({"package_manager":"dnf","updates":[{"name":"kernel-core.x86_64"}]},reason)["pending_package"])
+        self.assertEqual({},policy.kernel_observation({},{}))
+
     def test_custom_preserves_existing_manager_commands(self):
         for manager, command in policy.UPGRADE.items():
             self.assertEqual(command, policy.upgrade_command(manager, validated=False))
@@ -22,7 +35,8 @@ class Commands(unittest.TestCase):
             policy.upgrade_command("other", validated=True)
 
     def test_dnf_filter_is_part_of_the_actual_transaction(self):
-        self.assertEqual(["dnf", "-y", "--exclude=kernel", "--exclude=kernel-*", "upgrade", "--refresh"],
+        self.assertEqual(["dnf", "-y", "--exclude=kernel", "--exclude=kernel-*", "--exclude=rke2",
+                          "--exclude=rke2-*", "--exclude=k3s", "upgrade", "--refresh"],
                          shlex.split(policy.upgrade_command("dnf", validated=True)))
         self.assertTrue(policy.kernel_package("dnf", "kernel-core.x86_64"))
         self.assertTrue(policy.kernel_package("zypper", "kernel-default"))

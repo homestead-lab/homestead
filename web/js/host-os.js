@@ -42,16 +42,34 @@ function hostOsKernelStatus(k) {
 
 /* Boot the last validated kernel: GRUB is pointed at it here, and the
    restart is the host's normal restart review. */
-window.hostOsBootValidated = async (node, kernel) => {
-  if (!(await ask(`${node} boots on ${kernel}, the newest validated kernel it has, at its next restart. The restart review opens next.`,
-    { title: "Boot the last validated kernel", ok: `Boot ${kernel}` }))) return;
+window.hostOsBootValidated = async (node, kernel, mode) => {
+  const evidence = mode === "custom" ? "Individual kernel results allow this version on this host. There is no signed recovery test for this combination."
+    : "A signed upgrade test covers the change from the running kernel to this installed kernel.";
+  if (!(await ask(`Select ${kernel} for ${node}’s next boot? ${evidence} The restart review opens next.`,
+    { title: "Select kernel for next boot", ok: `Select ${kernel}` }))) return;
   try {
     const r = await api("/api/node/kernel/boot-validated", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ node }) });
+      body: JSON.stringify({node, kernel, mode}) });
     toast(r.detail, "ok");
     window.nodePowerReview(node, "reboot");
   } catch (e) { toast(e.message, "bad"); }
 };
+
+function hostKernelRecovery(node, facts) {
+  if (facts.kernel_status?.status !== "bad") return "";
+  const mode = facts.kernel_status.mode === "any" ? "custom" : facts.kernel_status.mode;
+  const target = facts.kernel_fallback, custom = facts.custom_kernel_fallback;
+  const bootMenu = "For manual recovery, open the host console during restart and select a previously working kernel from the boot menu.";
+  if (target && (mode === "custom" || (mode === "validated" && target === facts.kernel_update?.kernel))) {
+    const message = mode === "custom" ? `Custom mode permits selecting ${esc(target)} based on individual kernel results.`
+      : `A signed upgrade test covers ${esc(facts.kernel)} → ${esc(target)}.`;
+    return UI.section("Kernel recovery", UI.lead(message) + UI.button(`Select ${target} for next boot…`,
+      `hostOsBootValidated(${jsArg(node)}, ${jsArg(target)}, ${jsArg(mode)})`, {kind:"pri", attrs:'data-need="admin"'}));
+  }
+  const manual = mode === "validated" && custom ? `${esc(custom)} is installed. Individual kernel results allow it on this host. To select it, choose Custom in Settings › Updates, then return to this host. Custom changes the cluster’s kernel and platform update policy.` : "";
+  return UI.callout("warn", "Kernel recovery", `${mode === "validated" ? "There is no signed recovery path to an installed kernel for this combination. " : ""}${manual}
+    ${bootMenu}${manual ? UI.actions(UI.button("Review update policy", "closeModal();openOperation('/settings?tab=updates#validatedVersionsCard')", {attrs:'data-need="admin"'})) : ""}`);
+}
 
 function hostOsBody(node, f) {
   if (!f) return `${UI.lead("Not read yet. The leading Homestead reads each host within ten minutes of starting, then every six hours.")}
@@ -76,11 +94,9 @@ function hostOsBody(node, f) {
       ${updates.length > 300 ? `<span class="dim xs">and ${updates.length - 300} more</span>` : ""}</div>`) : "";
   const lists = f.lists_at ? ` · package lists from ${hostOsAge(f.lists_at)}` : "";
   const last = f.last_upgrade?.at ? ` · last update ${f.last_upgrade.ok ? "installed" : "failed"} ${hostOsAge(f.last_upgrade.at)}` : "";
-  return `${facts}${list}
+  return `${facts}${list}${hostKernelRecovery(node, f)}
     <div class="dim xs" style="margin-top:8px">Read ${hostOsAge(f.at)}${lists}${last}</div>
     ${UI.actions([
-      f.kernel_status?.status === "bad" && f.kernel_fallback ? UI.button(`Boot ${f.kernel_fallback}…`,
-        `hostOsBootValidated(${jsArg(node)}, ${jsArg(f.kernel_fallback)})`, { kind: "pri", attrs: 'data-need="admin"' }) : "",
       f.reboot ? UI.button("Restart host…", `nodeActions(${jsArg(node)})`, { attrs: 'data-need="admin"' }) : "",
       UI.button("Check now", `hostOsCheck(${jsArg(node)})`, { id: "hosCheck", attrs: 'data-need="admin"' }),
       // The OS updates review: it holds automatic updates and refuses while a run is on.
@@ -460,7 +476,7 @@ window.osUpdatesReviewPicked = () => osUpdatesReview(osUpdatesTicked());
    likely, and what the restart checks say today, before anything starts. A
    restart they would refuse is not offered here: that host would restart before
    it has installed. It installs, it waits, and its row then offers Restart…. */
-const OSU_REVIEW_TITLE = nodes => nodes.length === 1 ? `Update ${nodes[0]}` : `Update ${osuHosts(nodes.length)}`;
+const OSU_REVIEW_TITLE = nodes => nodes === null ? "Review every host" : nodes.length === 1 ? `Update ${nodes[0]}` : `Update ${osuHosts(nodes.length)}`;
 const OSU_REVIEW_LOADING = '<div id="osuReviewLoading" class="empty"><span class="spin2"></span> checking the hosts</div>';
 /* One notice per dialog: a lone host's verdict is the notice, while several
    hosts', or one under "can't start", are plain lines. The verdict answers
@@ -506,7 +522,9 @@ function osUpdatesReviewHost(h, several, plain) {
     : "Only if an update asks for one";
   return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : h.kernel_update?.kernel ? "Tested kernel update" : "Up to date"], ["Restart", restart],
       h.homestead_here ? ["Homestead's leader", `${UI.chip("runs on this host", "info")} <span class="dim xs">A restart can stop this page from responding for a few minutes, but the update continues.${several ? " It is updated last." : ""}</span>`] : null])}
-    ${h.kernel_update?.reason ? UI.callout("warn", "Kernel held", esc(h.kernel_update.reason) + " Other OS fixes can proceed.") : ""}
+    ${h.kernel_update?.reason ? UI.callout(h.kernel_update.pending_package ? "warn" : "info",
+      h.kernel_update.pending_package ? "Kernel held" : "No tested upgrade available",
+      [esc(h.kernel_update.pending_package || ""), esc(h.kernel_update.reason), "Other OS fixes can proceed."].filter(Boolean).join(" ")) : ""}
     ${count ? UI.more(`The ${count} update${count === 1 ? "" : "s"}`, `<div class="hos-updates">${h.updates.slice(0, 300).map(u => UI.chip(u.name, u.security ? "warn" : "neutral")).join("")}</div>`, false, `osu-${h.node}`) : ""}
     ${several ? `<div class="osu-verdict">${osUpdatesVerdict(h, plain)}</div>` : ""}
     ${h.unclean_restart ? `<p class="small dim">${esc(h.unclean_restart)}</p>` : ""}`;
@@ -543,8 +561,17 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
   // Reading again from the review itself redraws it, not another dialog on top.
   loading: nodes => { osuRestartChosen = $("#osu_review_go") ? $("#osu_review_restart")?.value || null : null; if ($("#osu_review_go")) { $("#osu_review_go").disabled = true; $("#mbody").innerHTML = OSU_REVIEW_LOADING; } else childModal(OSU_REVIEW_TITLE(nodes), OSU_REVIEW_LOADING, true); },
   live: () => !!$("#osuReviewLoading") || !!$("#osu_review_go"),
-  preview: async nodes => {
+  preview: async requested => {
+    let nodes = requested;
+    if (requested === null) {
+      const inventory = await api("/api/nodes");
+      if (!Array.isArray(inventory) || !inventory.length || inventory.some(h => !h?.name)) throw Error("The full host list could not be read. Refresh Hosts and try again.");
+      nodes = inventory.map(h => h.name);
+    }
     const review = await api(`/api/os-updates/preview?${new URLSearchParams(nodes.map(node => ["node", node]))}`);
+    if (requested === null && (review.hosts.length !== nodes.length || !nodes.every(n => review.hosts.some(h => h.node === n && h.at)))) {
+      throw Error("Package information is missing for one or more hosts. Use Check now under Host updates, then review every host again.");
+    }
     if (review.hosts.some(h => h.kernel_update?.kernel && typeof combinationReview === "function"
       && !combinationReview(h.kernel_update.source_id, h.kernel_update.target_id, h.kernel_update.run))) {
       STATE.data.validated = await api("/api/updates/validated");
@@ -631,17 +658,7 @@ window.osUpdatesSave = async () => {
     osUpdatesCardPaint();
   } catch (e) { toast(e.message, "bad"); }
 };
-window.osUpdatesStart = async () => {
-  if (!(await ask("Update every host now, one at a time? Each host installs its waiting updates. A host whose update needs a restart is drained and restarted before the next host is updated. Apps and VMs move off each host while it restarts. If the checks refuse a host's restart, it keeps its updates and waits for an admin.",
-    { title: "Update every host", ok: "Update every host" }))) return;
-  try {
-    const r = await api("/api/os-updates/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    if (r.operation && window.noteOperation) noteOperation(r.operation);
-    toast(r.detail, "ok");
-    osUpdates();
-    osUpdatesCardPaint();
-  } catch (e) { toast(e.message, "bad"); }
-};
+window.osUpdatesStart = () => osUpdatesReview(null);
 window.osUpdatesStop = async () => {
   try {
     const r = await api("/api/os-updates/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

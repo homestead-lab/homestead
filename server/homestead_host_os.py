@@ -367,10 +367,12 @@ def report(node=None):
     for name, facts in state.items():
         if node is None or name == node:
             facts = current(facts, boots.get(name, ""))
-            offer = offers.get(name, {})
+            offer = PACKAGE_POLICY.kernel_observation(facts, offers.get(name, {}))
             facts = PACKAGE_POLICY.inventory(facts, validated=validated, offer=offer)
-            rows[name] = {**facts, "summary": summary(facts), "kernel_status": VALIDATED.kernel_status(facts),
-                          "kernel_update": offer, "kernel_fallback": KERNEL_HOLD.fallback(facts, offer)}
+            status = VALIDATED.kernel_status(facts)
+            rows[name] = {**facts, "summary": summary(facts), "kernel_status": status,
+                          "kernel_update": offer, "kernel_fallback": KERNEL_HOLD.fallback(facts, offer),
+                          "custom_kernel_fallback": KERNEL_HOLD.custom_fallback(facts) if status.get("status") == "bad" else ""}
     return {"applies": applies(p), "hosts": rows, "every_s": EVERY, "checking": checking()}
 
 
@@ -515,7 +517,10 @@ def _launch_upgrade(node, facts, ref):
         raise ValueError(f"{node} has no package manager Homestead knows (apt, dnf or zypper)")
     if facts.get("upgrading"):
         raise ValueError(f"{node} is installing updates already")
-    validated = VALIDATED.settings()["host"] == "validated"
+    policy = VALIDATED.settings()["host"]
+    if ref and ref.get("reviewed_policy", policy) != policy:
+        raise ValueError("The update policy changed since review. Review the host update again.")
+    validated = policy == "validated"
     command = PACKAGE_POLICY.upgrade_command(manager, validated=validated)
     offer = KERNEL_COMBINATION.updates([node], live=True).get(node, {}) if validated and KERNEL_HOLD.applies(facts) else {}
     if ref is not None and "reviewed_kernel" in ref and ref["reviewed_kernel"] != KERNEL_COMBINATION.reviewed_ids(offer):
@@ -528,9 +533,13 @@ def _launch_upgrade(node, facts, ref):
     # This launch's own id goes into the result, so a result left by an
     # earlier install is never read as this one's (upgrade_state(run=)).
     run = secrets.token_hex(6)
-    unit = f"( {command} ) > {LOG} 2>&1; echo {run} $? > {STATUS}"
-    script = (f"mkdir -p {os.path.dirname(STATUS)} && rm -f {STATUS} && "
-              f"systemd-run --unit={UNIT} --collect --quiet sh -c {shlex.quote(unit)} && echo STARTED")
+    unit = 'trap \'rm -f -- "$0"\' EXIT\n' + f"( {command} ) > {LOG} 2>&1; echo {run} $? > {STATUS}"
+    # systemd expands dollar signs in ExecStart arguments. Pass only a private
+    # script path, so the host shell receives the exact package policy reviewed.
+    script = (f"umask 077 && mkdir -p {os.path.dirname(STATUS)} && rm -f {STATUS} && "
+              f"job=$(mktemp {STATUS}.{run}.XXXXXX) && "
+              f"printf '%s\\n' {shlex.quote(unit)} > \"$job\" && "
+              f"if systemd-run --unit={UNIT} --collect --quiet sh \"$job\"; then echo STARTED; else rm -f \"$job\"; fi")
     what = _title(node, facts)
     lease = hostrun.hold(node, what, seconds=UPGRADE_HOLD)
     try:
@@ -584,7 +593,7 @@ def upgrade_state(node, run=None):
 def upgrade_start(node, ops, reviewed_kernel=None):
     """Install every waiting update on node, detached on the host, as a job."""
     facts = read(node)
-    held = {"reviewed_kernel": reviewed_kernel} if reviewed_kernel is not None else {}
+    held = {"reviewed_kernel": reviewed_kernel, "reviewed_policy": "validated"} if reviewed_kernel is not None else {}
     try:
         manager = upgrade_begin(node, facts, held)
     except OPS.HostOutput as error:
@@ -707,7 +716,10 @@ def check_now(body):
 
 def upgrade_now(body):
     node = _host(body)
-    return {"ok": True, "operation": upgrade_start(node, OPS, body.get("reviewed_kernel")),
+    reviewed = body.get("reviewed_kernel")
+    if reviewed is None and VALIDATED.settings()["host"] == "validated":
+        reviewed = {}
+    return {"ok": True, "operation": upgrade_start(node, OPS, reviewed),
             "detail": f"Installing updates on {node}. Follow it under Jobs."}
 
 

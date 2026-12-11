@@ -116,6 +116,8 @@ class StateTests(unittest.TestCase):
     def setUp(self):
         keep_bound(self, HOST_OS)
         self.data = tempfile.mkdtemp()
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
         self.nodes = {"items": [{"metadata": {"name": "node-1"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}
 
     def bind(self, host, platform=None):
@@ -225,14 +227,15 @@ class StateTests(unittest.TestCase):
         import shlex
         host = Host(lambda script: "STARTED\n" if "systemd-run" in script else UBUNTU)
         self.bind(host)
-        command = "apt-get -o 'APT::Get::Assume-Yes=true' upgrade"
+        command = "apt-get -o 'APT::Get::Assume-Yes=true' upgrade && echo \"${host_local}\""
         with mock.patch.object(HOST_OS.PACKAGE_POLICY, "upgrade_command", return_value=command):
             ref = {}
             HOST_OS.upgrade_begin("node-1", ref=ref)
         launch = next(s for s in host.scripts if "systemd-run" in s)
-        inner = launch.split(" --quiet sh -c ", 1)[1].rsplit(" && echo STARTED", 1)[0]
-        self.assertEqual([f"( {command} ) > {HOST_OS.LOG} 2>&1; echo {ref['run']} $? > {HOST_OS.STATUS}"],
+        inner = launch.split("printf '%s\\n' ", 1)[1].split(' > "$job" && ', 1)[0]
+        self.assertEqual(['trap \'rm -f -- "$0"\' EXIT\n' + f"( {command} ) > {HOST_OS.LOG} 2>&1; echo {ref['run']} $? > {HOST_OS.STATUS}"],
                          shlex.split(inner))
+        self.assertIn('--quiet sh "$job"', launch)
 
     def test_updates_hold_the_host_until_the_job_ends(self):
         host = Host(lambda script: "STARTED\n" if "systemd-run" in script else UBUNTU)

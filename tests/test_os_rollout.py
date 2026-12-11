@@ -524,6 +524,8 @@ class RolloutTests(unittest.TestCase):
                          [step["m"] for step in item["history"] if step.get("output")], "once, however often it is asked")
 
     def test_updates_that_did_not_start_say_so_and_the_hosts_lines_go_to_the_jobs_log(self):
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
         class Host:   # the host helper, as homestead_host_os runs it: the launch printed an error, not STARTED
             def hold(self, node, what, seconds=60, holder=""):
                 return "lease/1"

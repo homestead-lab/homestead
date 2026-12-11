@@ -326,17 +326,17 @@ function combinationDescription(spec) {
   return [layout, `${spec.host.os === "ubuntu" ? "Ubuntu" : spec.host.os} ${spec.host.release} ${spec.host.arch}`, `Homestead ${spec.homestead}`].map(esc).join(" · ");
 }
 
-function combinationVersions(spec, after) {
+function combinationVersions(spec, after, observed = false) {
   if (!spec) return "";
   const pinned = row => ({kernel:row.host.kernel, ...(row.kernel_package_version ? {kernel_package:row.kernel_package_version} : {}), ...row.parts});
   const versions = pinned(spec), next = after && pinned(after);
   const pairs = Object.entries(versions);
   const pins = after ? UI.table(["Component", "Installed", "After update"].map(label => ({label})),
     pairs.map(([part, version]) => [esc(combinationLabel(part)), esc(version),
-      next[part] === version ? esc(version) : `<strong class="ok">${esc(next[part])}</strong>`]))
+      next[part] === version ? esc(version) : `<strong class="combination-change">${esc(next[part])}</strong>`]))
     : UI.facts(pairs.map(([part, version]) => [combinationLabel(part), `<span class="mono">${esc(version)}</span>`]), {icons:false});
   const settings = Object.entries(spec.host.sysctls || {}).map(([key, value]) => `<code>${esc(key)} = ${esc(value)}</code>`).join(" · ");
-  return `<p class="small dim">${combinationDescription(after || spec)}</p>${pins}${settings ? `<p class="small combination-settings">Required host settings · ${settings}</p>` : ""}`;
+  return `<p class="small dim">${combinationDescription(after || spec)}</p>${pins}${settings ? `<p class="small combination-settings">${observed ? "Observed" : "Required"} host settings · ${settings}</p>` : ""}`;
 }
 
 function combinationCatalogue(rows, sourceId, all = false) {
@@ -372,7 +372,8 @@ function combinationReview(sourceId, targetId, run) {
   const from = catalogue.find(r => r.id === sourceId), to = catalogue.find(r => r.id === targetId);
   const edge = to && [...to.upgrades_from, ...(to.kernel_upgrades_from || [])].find(e => e.id === sourceId && e.run === run);
   if (!from || !edge) return "";
-  return UI.section("Resulting combination", combinationVersions(edge.from_version ? {...from,kernel_package_version:edge.from_version} : from, to), UI.chip("Tested upgrade", "ok"))
+  const baseline = edge.from_version ? {...from, kernel_package_version:edge.from_version} : from;
+  return UI.section("Resulting combination", combinationVersions(baseline, to), UI.chip("Tested upgrade", "ok"))
     + UI.section("What CI verified", `<p class="small">CI installed this combination and tested the upgrade from the versions shown. It checked VM startup, networking and reads from the original volumes after restart.</p>
       <p class="small">${platformRunLink(run, "View upgrade test")} · ${platformRunLink(to.install_run, "View install and restart test")}</p>`)
     + UI.callout("info", "", "Homestead checks the cluster again before starting. If its versions or required settings have changed, review the new combination.");
@@ -414,6 +415,7 @@ window.validatedVersionsSave = async policy => {
   try {
     await api("/api/updates/validated/settings", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({policy}) });
+    if (typeof HOST_OS !== "undefined") HOST_OS.cache = {};
     if (policy === "custom") closeModal();
     toast("Update policy saved", "ok");
     clusterComponentsPaint(true);
@@ -442,17 +444,19 @@ function componentsCard(r, settings = false) {
     const kernelRows = Object.entries(hostUpdates?.hosts || {}).filter(([, h]) => h.kernel_update?.kernel || h.kernel_update?.reason);
     const kernelGroups = new Map();
     for (const [name, {kernel_update:update}] of kernelRows) {
-      const key = JSON.stringify([update.from, update.kernel, update.version, update.reason, update.source_id, update.target_id]);
+      const key = JSON.stringify([update.from, update.kernel, update.version, update.reason, update.pending_package, update.source_id, update.target_id]);
       if (!kernelGroups.has(key)) kernelGroups.set(key, {update, names:[]});
       kernelGroups.get(key).names.push(name);
     }
     const kernels = [...kernelGroups.values()].map(({update, names}) => `<div class="release-row"><div><b>Host kernel</b>
-      ${update.from && update.kernel ? `<span class="mono">${esc(update.from)} → ${esc(update.kernel)}</span>` : ""}
+      ${update.from && (update.kernel || update.pending_kernel) ? `<span class="mono">${esc(update.from)} → ${esc(update.kernel || update.pending_kernel)}</span>`
+        : update.pending_package ? `<span class="mono">${esc(update.pending_package)}</span>` : ""}
       <div class="dim small">${esc(names.join(", "))} · ${update.reason ? `${esc(update.reason)} Other OS fixes can proceed.` : "Roll one host at a time."}</div></div>
-      ${update.reason ? UI.chip("Kernel held", "warn") : UI.button("Review kernel update", `osUpdatesReview(${JSON.stringify(names)})`, {attrs:'data-need="admin"'})}</div>`).join("");
+      ${update.reason ? (update.pending_package ? UI.chip("Kernel held", "warn") : UI.chip("No tested upgrade available", "neutral"))
+        : UI.button("Review kernel update", `osUpdatesReview(${JSON.stringify(names)})`, {attrs:'data-need="admin"'})}</div>`).join("");
     const details = rows.filter(c => !updates.includes(c));
     return UI.settingsCard(UI.moduleHeader("Installed combination", "", installed.run ? UI.chip("Tested together", "ok") : UI.chip("No matching test", "neutral"))
-      + combinationVersions(spec)
+      + combinationVersions(spec, null, true)
       + (installed.run ? platformRunLink(installed.run, "View passing install and restart test") : UI.lead(esc(installed.reason || "Installed combination evidence is unavailable.")))
       + UI.section("Available updates", (updates.length || kernels ? `<div class="release-list">${updates.map(componentRow).join("")}${kernels}</div>`
         : UI.lead(hostUpdates ? "No kernel or platform updates reported." : "No platform updates reported."))

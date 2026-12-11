@@ -191,8 +191,8 @@ def available_host(document, host):
     return True
 
 
-def latest_install(document, parts, host, topology, homestead, *, channel=None):
-    """Pick the most recently promoted compatible install. Never mix versions from different rows."""
+def latest_install(document, parts, host, topology, homestead, *, channel=None, kernel_package_version=None):
+    """An installer supplies its observed revision (empty if unknown). Profile planners omit it."""
     def release_matches(version):
         if homestead is not None:
             return version == homestead
@@ -200,7 +200,8 @@ def latest_install(document, parts, host, topology, homestead, *, channel=None):
 
     matches = (row for row in reversed(rows(document))
                if set(row["parts"]) == set(parts) and row["topology"] == topology and release_matches(row["homestead"])
-               and host_matches(row["host"], host) and available(document, row))
+               and host_matches(row["host"], host) and available(document, row)
+               and (kernel_package_version is None or row.get("kernel_package_version", kernel_package_version) == kernel_package_version))
     if homestead is not None:
         return next(matches, None)
     # Older releases are rehearsed too. A later test of an older release cannot roll back the channel.

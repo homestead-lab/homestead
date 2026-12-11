@@ -127,6 +127,9 @@ class UpgradeLaunchTests(Base):
             observe.assert_called_with(["node-a"], live=True)
             with self.assertRaisesRegex(ValueError, "changed since review"):
                 HOST_OS.upgrade_begin("node-a", FACTS, {"reviewed_kernel": {"target_id": "old"}})
+            VALIDATED.save_settings({"policy": "custom"})
+            with self.assertRaisesRegex(ValueError, "policy changed"):
+                HOST_OS.upgrade_begin("node-a", FACTS, {"reviewed_policy": "validated", "reviewed_kernel": {}})
             self.assertEqual(1, len(sent))
         launched = sent[-1]
         refresh, kernel, upgrade = (launched.index(part) for part in
@@ -167,6 +170,15 @@ class HoldTests(Base):
         self.assertIn("apt-mark unhold linux-generic", self.host.scripts[-1])
         self.assertNotIn("linux-firmware", self.host.scripts[-1])
 
+    def test_older_homestead_hold_releases_only_owned_non_kernel_packages(self):
+        self.listing()
+        KERNEL.SHARED.write_json(KERNEL._path(), {"node-a": {"packages": ["linux-generic", "apparmor"], "at": T}})
+        self.host.answer = "HELD linux-generic"
+        KERNEL.tick({"node-a": {**FACTS, "held": ["linux-generic", "apparmor", "linux-firmware"]}}, now=T + 10)
+        self.assertIn("unhold apparmor", self.host.scripts[-1])
+        self.assertNotIn("linux-firmware", self.host.scripts[-1])
+        self.assertEqual(["linux-generic"], KERNEL._load()["node-a"]["packages"])
+
     def test_unsupported_ubuntu_holds_kernel_and_other_managers_skip_apt(self):
         self.listing(VALIDATED_38)
         KERNEL.tick({"a": {**FACTS, "version": "24.04"}, "b": {**FACTS, "package_manager": "dnf"}}, now=T + 10)
@@ -188,15 +200,16 @@ class BootTests(Base):
         VALIDATED.save_settings({"policy": "custom"})
         with mock.patch.object(HOST_OS, "read", lambda node: FACTS):
             self.host.answer = "SET gnulinux-7.0.0-38-generic-advanced-1234"
-            self.assertEqual("7.0.0-38-generic", KERNEL.boot_validated({"node": "node-a"})["kernel"])
+            choice = {"node": "node-a", "mode": "custom", "kernel": "7.0.0-38-generic"}
+            self.assertEqual("7.0.0-38-generic", KERNEL.boot_validated(choice)["kernel"])
             self.assertIn("gnulinux-7.0.0-38-generic-advanced-", self.host.scripts[-1])
             for answer, words in (("NOGRUB", "does not boot with GRUB"), ("NOENTRY", "no entry"), ("", "could not set")):
                 self.host.answer = answer
                 with self.subTest(answer=answer), self.assertRaisesRegex(ValueError, words):
-                    KERNEL.boot_validated({"node": "node-a"})
+                    KERNEL.boot_validated(choice)
         with mock.patch.object(HOST_OS, "read", lambda node: {**FACTS, "kernel": "7.0.0-38-generic"}):
-            with self.assertRaisesRegex(ValueError, "already runs"):
-                KERNEL.boot_validated({"node": "node-a"})
+            with self.assertRaisesRegex(ValueError, "no eligible alternative"):
+                KERNEL.boot_validated(choice)
 
     def test_the_host_read_lists_installed_kernels_and_holds(self):
         facts = HOST_OS.parse("KINST linux-image-7.0.0-38-generic=7.0.0-38.38 linux-headers-7.0.0-38-generic=7.0.0-38.38 \n"

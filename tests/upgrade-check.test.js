@@ -68,13 +68,16 @@ test("a Settings kernel offer groups hosts and an empty Custom offer cannot crea
   const install = {spec:{parts:{k3s:"v1"},topology:"three-server-ha",homestead:"2.9.1",
     host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-44",sysctls:{}}},reason:"No signed test matches."};
   const offer = {kernel:"7.0.0-45",from:"7.0.0-44",source_id:"a",target_id:"b",version:"45.1"};
-  const hosts = {one:{kernel_update:offer}, two:{kernel_update:offer}, three:{kernel_update:{reason:"No signed kernel upgrade."}}};
+  const hosts = {one:{kernel_update:offer}, two:{kernel_update:offer}, three:{kernel_update:{reason:"No signed kernel upgrade.",pending_package:"linux-image-7.0.0-45-generic"}},
+    four:{kernel_update:{reason:"No signed kernel upgrade."}}};
   run("STATE.data.kernelUpdates = " + JSON.stringify({hosts}));
   const html = card({components:[],installed_combination:install}, true);
   assert.match(html,/No matching test/);
   assert.match(html,/Roll one host at a time/);
   assert.match(html,/osUpdatesReview\(\[&#34;one&#34;,&#34;two&#34;\]\)|osUpdatesReview\(\[&quot;one&quot;,&quot;two&quot;\]\)/);
   assert.match(html,/Kernel held/);
+  assert.match(html,/No tested upgrade available/);
+  assert.equal((html.match(/Kernel held/g)||[]).length,1);
   run("STATE.data.kernelUpdates = {hosts:{one:{kernel_update:{}}}}");
   assert.doesNotMatch(card({components:[],installed_combination:install}, true), /Review kernel update|Kernel held/);
 });
