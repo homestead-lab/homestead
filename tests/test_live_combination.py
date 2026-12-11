@@ -72,6 +72,7 @@ class AdmissionTests(Store):
         self.enterContext(mock.patch.object(VALIDATED, "settings", return_value={"platform":"validated", "host":"validated"}))
         self.source = entry(parts={"k3s":"v1.31.12+k3s1", "longhorn":"v1.8.1"})
         self.dest = entry(parts={**self.source["parts"], "longhorn":"v1.8.2"}, parents=[self.source])
+        self.review = {"source_id": self.source["id"], "target_id": self.dest["id"]}
         self.answer = signed(newer(combinations=[self.source, self.dest]))
         VALIDATED.tick(now=T)
 
@@ -83,8 +84,15 @@ class AdmissionTests(Store):
             row = self.row()
             self.assertEqual(self.dest["id"], row["tested_upgrade"]["combination"])
             self.assertEqual("v1.8.2", row["next"])
-            self.assertEqual("v1.8.2", COMPONENTS.upgrade("longhorn", "v1.8.2")["to"])
+            self.assertEqual("v1.8.2", COMPONENTS.upgrade("longhorn", "v1.8.2", self.review)["to"])
             self.assertEqual([False, True], [call.args[0] for call in host.call_args_list])
+
+    def test_stale_or_missing_review_cannot_apply(self):
+        with mock.patch.object(LIVE, "current", return_value=self.source):
+            for stale in ({}, self.review | {"source_id": "old"}, self.review | {"target_id": "old"}):
+                with self.subTest(stale=stale), self.assertRaisesRegex(ValueError, "differs from the review"):
+                    COMPONENTS.upgrade("longhorn", "v1.8.2", stale)
+        self.assertFalse(self.cluster.helm_calls)
 
     def test_changed_inventory_between_read_and_write_blocks_helm_even_with_ack(self):
         changed = {**self.source, "parts": {**self.source["parts"], "macvtap":"v0.13.2"}}
@@ -107,11 +115,11 @@ class AdmissionTests(Store):
         with mock.patch.object(LIVE, "current", return_value=self.source), mock.patch.object(
                 COMPONENTS.OPS, "start", side_effect=OSError("operation disk full")):
             with self.assertRaisesRegex(OSError, "operation disk full"):
-                COMPONENTS._upgrade_route(SimpleNamespace(body={"component":"longhorn", "to":"v1.8.2"}))
+                COMPONENTS._upgrade_route(SimpleNamespace(body={"component":"longhorn", "to":"v1.8.2", **self.review}))
         self.assertEqual([], self.cluster.helm_calls)
 
     def test_lost_dispatch_reply_has_one_durable_job_and_second_request_never_resends(self):
-        request = SimpleNamespace(body={"component":"longhorn", "to":"v1.8.2"})
+        request = SimpleNamespace(body={"component":"longhorn", "to":"v1.8.2", **self.review})
         def remember(*args, unless):
             self.assertEqual(("platform-upgrade",), unless)
             self.cluster.jobs.append({"kind": args[0], "id":"one", "status":"queued", "ref": args[4]})

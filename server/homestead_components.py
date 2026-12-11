@@ -410,9 +410,10 @@ def report(force=False, *, live=False):
                     row["steps_left"] = bool(target and row["newest"] and target != row["newest"])
                     if target and mode != "custom":
                         destination = VALIDATED.COMBINATIONS.transition(combinations, matching, key, target)
-                        sources = {r["id"] for r in VALIDATED.COMBINATIONS.rows(combinations) if r["parts"] == matching["parts"]}
+                        sources = {r["id"] for r in VALIDATED.COMBINATIONS.rows(combinations)
+                                   if VALIDATED.COMBINATIONS.matches_installed(combinations, r, matching)}
                         edge = next(e for e in destination["upgrades_from"] if e["id"] in sources)
-                        row["tested_upgrade"] = {"combination": destination["id"], "run": edge["run"]}
+                        row["tested_upgrade"] = {"source_id": edge["id"], "combination": destination["id"], "run": edge["run"]}
                     if key in NOTES and (target or row["newest"]):
                         row["notes_url"] = NOTES[key].format(target or row["newest"])
     pairs = UPGRADE_CHECK.annotate(rows, kube)
@@ -427,6 +428,8 @@ def report(force=False, *, live=False):
                 "No signed combination has been published for this cluster.")
     installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"]} if match else
                     {"reason": unavailable or no_match})
+    if spec:
+        installation["spec"] = spec
     return {"distribution": distribution, "harvester": bool(p.get("harvester")), "components": rows, "pairs": pairs,
             "installed_combination": installation,
             "checked": max((entry["at"] for entry in _releases.values()), default=0)}
@@ -452,6 +455,11 @@ def upgrade(component, target, options=None, reserve=None):
     """Start moving a component on to its next version. Only that version:
     skipping a minor is what these projects warn against."""
     found = _component(component)
+    proof = found.get("tested_upgrade") or {}
+    if proof or any(k in (options or {}) for k in ("source_id", "target_id")):
+        if (not proof or (options or {}).get("source_id") != proof["source_id"]
+                or (options or {}).get("target_id") != proof["combination"]):
+            raise ValueError("The tested combination differs from the review. Review the upgrade again.")
     if target != found["next"]:
         raise ValueError(f"{found['name']} goes from {found['installed']} to {found['next']} next, so "
                          f"{target} would skip a step")

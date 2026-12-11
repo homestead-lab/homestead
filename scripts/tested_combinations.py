@@ -47,12 +47,36 @@ def parent(document, target):
 def transition(source, target):
     supported(source)
     supported(target)
+    if combinations.kernel_pair(source, target):
+        return "kernel"
     if (spec(source) | {"parts": target["parts"]}) != spec(target) or source["parts"].keys() != target["parts"].keys():
         raise ValueError("in-place rehearsals require identical host, topology, Homestead and installed component names")
     changed = [key for key, old in source["parts"].items() if target["parts"][key] != old]
     if len(changed) != 1 or components.parse(target["parts"][changed[0]]) <= components.parse(source["parts"][changed[0]]):
         raise ValueError("a successor must advance exactly one component of its approved baseline")
     return changed[0]
+
+
+def kernel_plan(document, trial):
+    source, target, pin = trial["source"], trial["target"], trial["kernel"]
+    before, after = pin.get("from_version"), pin.get("to_version")
+    if (set(trial) != {"source", "target", "kernel"} or set(source) != set(combinations.FIELDS)
+            or set(target) != set(combinations.FIELDS) or set(pin) != {"from_version", "to_version"} or transition(source, target) != "kernel"
+            or not all(combinations.valid_kernel_package_version(v) for v in (before, after))):
+        raise ValueError("a kernel trial requires exact source and target revisions and one newer ABI")
+    entries = {row["id"]: row for row in combinations.rows(document)}
+    src = entries.get(combinations.identity(source))
+    dst = entries.get(combinations.identity(target))
+    if (not src or not combinations.available(document, src)
+            or src.get("kernel_package_version", before) != before or not combinations.available_host(document, target["host"])):
+        raise ValueError("the signed kernel rehearsal source or destination is no longer eligible")
+    if dst:
+        if (dst.get("withdrawn") or dst.get("kernel_package_version") != after
+                or any(e["id"] == src["id"] for e in dst.get("kernel_upgrades_from", []))):
+            raise ValueError("destination has different kernel evidence, is withdrawn, or already has this edge")
+    elif parent(document, target):
+        raise ValueError("the target kernel profile requires a platform upgrade first")
+    return trial
 
 
 def plan(document, target):
@@ -71,7 +95,7 @@ def plan(document, target):
     return {"source": spec(source) if source else None, "target": target}
 
 
-def proof_trial(fixture, profile=None):
+def proof_trial(fixture, profile=None, kernel_packages=None):
     source = json.loads(fixture.read_text(encoding="utf-8"))
     update = source.pop("update")
     if profile and profile != "auto":
@@ -80,6 +104,14 @@ def proof_trial(fixture, profile=None):
             raise ValueError("the explicit proof fixture must pin the selected distribution")
     source["homestead"] = homestead_version.VERSION
     target = copy.deepcopy(source)
+    if kernel_packages is not None:
+        choices = sorted((p for p in kernel_packages if candidates.KERNEL.fullmatch(p)), key=candidates._numbers)
+        if len(choices) < 2:
+            raise ValueError("the kernel proof needs two published Ubuntu ABIs")
+        before, after = choices[-2:]
+        source["host"]["kernel"] = before.removeprefix("linux-image-")
+        target["host"]["kernel"] = after.removeprefix("linux-image-")
+        return {"source": source, "target": target, "kernel": {"from_version": kernel_packages[before], "to_version": kernel_packages[after]}}
     target["parts"].update(update)
     transition(source, target)
     return {"source": source, "target": target}
@@ -108,9 +140,11 @@ def homestead_releases(fetch, token):
     return [v for releases in channels.values() for v in sorted(set(releases), key=candidates._numbers, reverse=True)[:2]]
 
 
-def environments(fetch, token):
+def environments(fetch, token, package_index=None):
     releases = homestead_releases(fetch, token)
     packages = candidates.host_packages(fetch)
+    if package_index is not None:
+        package_index.update(packages)
     kernels = sorted((p.removeprefix("linux-image-") for p in packages if candidates.KERNEL.fullmatch(p)),
                      key=candidates._numbers, reverse=True)[:2]
     if not releases or not kernels:
@@ -131,21 +165,53 @@ def available_versions(document, distro, fetch, token):
     return result
 
 
-def candidates_for_profile(document, envs, topology, versions, turn):
-    """Try real successor edges and fresh environments in alternating slots; preserve the last good stack."""
+def kernel_neighbors(document, envs, baselines, recorded, packages):
+    """Boot each approved stack on a published neighboring ABI, keeping every other pin and setting."""
+    # The release feed repeats each ABI for different Homestead releases and AppArmor settings.
+    hosts = dict.fromkeys((h["os"], h["release"], h["arch"], h["kernel"]) for _, h in envs)
+    neighbors = {}
+    for src in baselines:
+        host = src["host"]
+        for os_name, release, arch, kernel in hosts:
+            if (os_name, release, arch) != (host["os"], host["release"], host["arch"]) or kernel == host["kernel"]:
+                continue
+            target = spec(src) | {"host": host | {"kernel": kernel}}
+            key = combinations.identity(target)
+            if not combinations.available_host(document, target["host"]):
+                continue
+            before = packages.get("linux-image-" + host["kernel"])
+            after = packages.get("linux-image-" + kernel)
+            if before and after and combinations.kernel_pair(src, target):
+                trial = {"source": spec(src), "target": target, "kernel": {"from_version": before, "to_version": after}}
+                try:
+                    kernel_plan(document, trial)
+                except ValueError:
+                    continue
+                neighbors.setdefault(key, []).append(trial)
+            elif key not in recorded and key not in neighbors and not parent(document, target):
+                neighbors[key] = [plan(document, target)]
+    return neighbors
+
+
+def candidates_for_profile(document, envs, topology, versions, turn, packages=None):
+    """Give kernel neighbors, platform successors and new environments separate daily slots."""
     records = combinations.rows(document)
     recorded = {r["id"] for r in records}
-    approved = []
+    baselines = []
     for row in reversed(records):
-        if row["topology"] != topology or row["parts"].keys() != versions.keys() or parent(document, row) != row:
+        if (row["topology"] != topology or row["parts"].keys() != versions.keys() or row.get("withdrawn")
+                or not combinations.installed_record(document, row)):
             continue
         try:
             supported(row)
         except ValueError:
             continue
-        approved.append(row)
+        baselines.append(row)
+    neighbors = kernel_neighbors(document, envs, baselines, recorded, packages or {})
     upgrades = []
-    for src in approved:
+    for src in baselines:
+        if parent(document, src) != src:
+            continue
         for key, current in sorted(src["parts"].items()):
             upcoming = components.next_step(current, versions[key])
             if upcoming:
@@ -175,30 +241,35 @@ def candidates_for_profile(document, envs, topology, versions, turn):
         # The signed bad-kernel entry can allow the exact workaround in the later host variant.
         if not combinations.available_host(document, host):
             continue
-        options = [base | {"parts": pins} for pins in seeds if combinations.identity(base | {"parts": pins}) not in recorded]
+        options = []
+        for pins in seeds:
+            target = base | {"parts": pins}
+            key = combinations.identity(target)
+            if key not in recorded and key not in neighbors:
+                options.append(target)
         if options:
             fresh.append(options)
-    if upgrades and (not fresh or turn % 2 == 0):
-        slot = turn // 2 if fresh else turn
-        target = upgrades[slot % len(upgrades)]
-        return plan(document, target)
-    if fresh:
-        slot = turn // 2 if upgrades else turn
-        # Alternate environment and pin variations; don't let a failed newest stack occupy every slot.
-        options = fresh[slot % len(fresh)]
-        return plan(document, options[(slot // len(fresh) + slot % len(fresh)) % len(options)])
-    return None
+    lanes = [lane for lane in (list(neighbors.values()), [[t] for t in upgrades], fresh) if lane]
+    if not lanes:
+        return None
+    slot, lane_number = divmod(turn, len(lanes))
+    lane = lanes[lane_number]
+    cycle, index = divmod(slot, len(lane))
+    options = lane[index]
+    pick = options[(cycle + index) % len(options)]
+    return pick if "target" in pick else plan(document, pick)
 
 
 def discover(document, fetch=candidates._get, token="", day=None, profile="auto"):
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal() if day is None else day
     profiles = list(PROFILES) if profile == "auto" else [profile]
     turn, offset = divmod(day, len(profiles))
-    envs = environments(fetch, token)
+    packages = {}
+    envs = environments(fetch, token, packages)
     for name in profiles[offset:] + profiles[:offset]:
         distro, topology = PROFILES[name]
         versions = available_versions(document, distro, fetch, token)
-        trial = candidates_for_profile(document, envs, topology, versions, turn)
+        trial = candidates_for_profile(document, envs, topology, versions, turn, packages)
         if trial:
             return trial
     return None
@@ -206,6 +277,40 @@ def discover(document, fetch=candidates._get, token="", day=None, profile="auto"
 
 def markers(value):
     return isinstance(value, dict) and all(value.get(mode, {}).get("verified") is True for mode in ("rwo", "rwx"))
+
+
+def kernel_package_version(receipts):
+    """Return the revision observed for the running kernel on every guest, or None for legacy receipts."""
+    if not any("kernel_packages" in g for r in receipts for g in r["guests"].values()):
+        if any("kernel" in r["trial"] for r in receipts):
+            raise ValueError("kernel trials require observed source and target package revisions")
+        return None
+    versions = set()
+    for receipt in receipts:
+        ha = receipt["trial"]["target"]["topology"] == combinations.HA
+        for prefix in RESTARTS:
+            guest = receipt["guests"][prefix]
+            observed = guest.get("kernel_packages")
+            stages = ("before", "after", "after_restart")
+            if not isinstance(observed, dict) or observed.keys() != set(stages):
+                raise ValueError("Kernel package evidence is missing for a rehearsal stage.")
+            for stage in stages:
+                machines = {r["address"] for r in guest["nodes_" + stage]} if ha else {"single-node"}
+                packages = observed[stage]
+                if (not isinstance(packages, dict) or packages.keys() != machines
+                        or not all(combinations.valid_kernel_package_version(v) for v in packages.values())):
+                    raise ValueError("Each rehearsal machine must report its installed kernel package revision.")
+                pin = receipt["trial"].get("kernel")
+                if pin:
+                    before = receipt["phase"] == "upgrade" and stage == "before"
+                    if set(packages.values()) != {pin["from_version" if before else "to_version"]}:
+                        raise ValueError("observed kernel packages differ from the planned exact revisions")
+                    if before:
+                        continue
+                versions.update(packages.values())
+    if len(versions) != 1:
+        raise ValueError("The rehearsal machines or phases ran different kernel package revisions.")
+    return versions.pop()
 
 
 def verify_ha(guest, initial, target, prefix):
@@ -235,6 +340,68 @@ def verify_ha(guest, initial, target, prefix):
         raise ValueError("Longhorn disk pressure must be observed on all three HA servers")
 
 
+def verify_roll(guest, trial):
+    src, dst, pins = trial["source"], trial["target"], trial.get("kernel", {})
+    ha = dst["topology"] == combinations.HA
+    keys = {r["address"] for r in guest["nodes_before"]} if ha else {"single-node"}
+    steps = guest.get("kernel_roll")
+    if not isinstance(steps, list) or len(steps) != len(keys):
+        raise ValueError("each host needs one kernel reboot")
+    done, boots, previous, volume_ids = set(), set(), None, None
+    for step in steps:
+        node, left, right = step.get("node"), step.get("before"), step.get("after")
+        if (node not in keys - done or not isinstance(left, dict) or not isinstance(right, dict)
+                or set(left) != keys or set(right) != keys or (previous is not None and left != previous)):
+            raise ValueError("the rolling kernel rehearsal skipped a host or lost continuity")
+        for k in keys:
+            old, new = left[k], right[k]
+            if not all(old.get(i) and old[i] == new.get(i) for i in ("uid", "machine_id")):
+                raise ValueError("a rolling kernel host changed identity")
+            for state, upgraded in ((old, k in done), (new, k in done or k == node)):
+                expected = dst if upgraded else src
+                if (state.get("ready") is not True or not state.get("boot_id") or state.get("host") != expected["host"]
+                        or state.get("package") != pins.get("to_version" if upgraded else "from_version")):
+                    raise ValueError("rolling reboot observations differ from the exact running kernel or host")
+            if k == node:
+                if new["boot_id"] == old["boot_id"] or new["boot_id"] in boots | {v["boot_id"] for v in left.values()}:
+                    raise ValueError("the selected kernel host must complete a new boot")
+            elif old != new:
+                raise ValueError("an untouched peer restarted or changed during the rolling upgrade")
+        for field in ("uid", "machine_id", "boot_id"):
+            if len({s[field] for s in right.values()}) != len(keys) or len({s[field] for s in left.values()}) != len(keys):
+                raise ValueError("rolling reboot evidence repeats a host identity")
+        boots.update(s["boot_id"] for group in (left, right) for s in group.values())
+        if ha:
+            quorum = step.get("quorum") or {}
+            if ({quorum.get("writer"), quorum.get("reader")} != keys - {node} or quorum.get("offline") != node
+                    or not quorum.get("uid") or not quorum.get("nonce") or quorum["nonce"] != quorum.get("read_nonce")):
+                raise ValueError("both surviving HA peers must commit and read a quorum write while the selected server is down")
+        if not markers(step.get("volumes")):
+            raise ValueError("both original workloads must read their files before proceeding")
+        for stage in ("storage_before", "storage_after"):
+            storage = step.get(stage)
+            if not isinstance(storage, dict) or set(storage) != {"rwo", "rwx"}:
+                raise ValueError("both original volumes need verified healthy replicas")
+            for data in storage.values():
+                copies, desired = data.get("copies"), data.get("desired")
+                names = {r["name"] for r in guest["nodes_before"]} if ha else None
+                if (not data.get("uid") or not isinstance(copies, list) or type(desired) is not int
+                        or len(set(copies)) != len(copies) or len(copies) != desired or desired < (2 if ha else 1)
+                        or (names is not None and not set(copies) <= names)):
+                    raise ValueError("both volumes need all desired independent healthy copies")
+            identities = {mode: data["uid"] for mode, data in storage.items()}
+            if len(set(identities.values())) != 2 or (volume_ids and identities != volume_ids):
+                raise ValueError("original volumes changed between rolling kernel steps")
+            volume_ids = identities
+        previous = right
+        done.add(node)
+    if ha:
+        for snapshots, stage in ((steps[0]["before"], "nodes_before"), (steps[-1]["after"], "nodes_after")):
+            for r in guest[stage]:
+                if any(r[k] != snapshots[r["address"]][k] for k in ("uid", "machine_id", "boot_id")):
+                    raise ValueError("rolling identities differ from the observed HA installation")
+
+
 def validate_receipt(receipt, trial, phase, run, revision):
     target, source = trial["target"], trial["source"]
     if (receipt.get("trial") != trial or receipt.get("phase") != phase or receipt.get("run") != run
@@ -249,11 +416,14 @@ def validate_receipt(receipt, trial, phase, run, revision):
         if target["topology"] == combinations.HA:
             verify_ha(g, source if phase == "upgrade" else target, target, prefix)
         if phase == "upgrade":
-            changed, = [p for p in source["parts"] if source["parts"][p] != target["parts"][p]]
+            changed = transition(source, target)
             edge = g.get("operation", {})
-            if (not edge.get("id") or edge.get("status") != "succeeded" or edge.get("component") != changed
-                    or edge.get("from") != source["parts"][changed] or edge.get("to") != target["parts"][changed]
-                    or not all(markers(g.get(stage)) for stage in ("before_upgrade", "after_upgrade", "after_upgrade_restart"))):
+            if changed == "kernel":
+                verify_roll(g, trial)
+            elif (not edge.get("id") or edge.get("status") != "succeeded" or edge.get("component") != changed
+                    or edge.get("from") != source["parts"][changed] or edge.get("to") != target["parts"][changed]):
+                raise ValueError("the exact in-place product upgrade must succeed")
+            if not all(markers(g.get(stage)) for stage in ("before_upgrade", "after_upgrade", "after_upgrade_restart")):
                 raise ValueError("the exact in-place product upgrade and original volume reads must succeed")
         rows = g.get("checks", [])
         needed = {reboot}
@@ -267,6 +437,7 @@ def validate_receipt(receipt, trial, phase, run, revision):
         if (len(checks) != len(rows) or not needed <= checks.keys() or any(r.get("passed") is not True for r in rows)
                 or not markers(checks[reboot].get("before_restart")) or not markers(checks[reboot].get("volumes"))):
             raise ValueError("all workload checks and original RWO/RWX markers must pass")
+    kernel_package_version([receipt])
 
 
 def record(document, trial, receipts, run, revision):
@@ -274,7 +445,8 @@ def record(document, trial, receipts, run, revision):
         raise ValueError("record requires a GitHub Actions run and its checked-out revision")
     if any(r.get("build") != "release" for r in receipts):
         raise ValueError("only published releases can certify a combination")
-    if trial != plan(document, trial["target"]):
+    is_kernel = "kernel" in trial
+    if trial != (kernel_plan(document, trial) if is_kernel else plan(document, trial["target"])):
         raise ValueError("the approved baseline changed; rehearse against its replacement")
     required = {"fresh", "upgrade"} if trial["source"] else {"fresh"}
     if len(receipts) != len(required) or {r.get("phase") for r in receipts} != required:
@@ -283,14 +455,23 @@ def record(document, trial, receipts, run, revision):
         validate_receipt(receipt, trial, receipt["phase"], run, revision)
     result = copy.deepcopy(document)
     target = trial["target"]
-    edge = [{"id": combinations.identity(trial["source"]), "run": run}] if trial["source"] else []
+    edge = [{"id": combinations.identity(trial["source"]), "run": run}] if trial["source"] and not is_kernel else []
     now = datetime.datetime.now(datetime.timezone.utc)
     row = {**target, "id": combinations.identity(target), "install_run": run, "tested": now.date().isoformat(),
            "upgrades_from": edge}
-    previous = combinations.last_promotion(document, target)
-    if previous:
-        row["supersedes"] = previous["id"]
-    result.setdefault(combinations.section(target["topology"]), []).append(row)
+    version = kernel_package_version(receipts)
+    if version is not None:
+        row["kernel_package_version"] = version
+    existing = next((r for r in combinations.rows(result) if r["id"] == row["id"]), None)
+    if existing:
+        row = existing
+    else:
+        previous = combinations.last_promotion(document, target)
+        if previous:
+            row["supersedes"] = previous["id"]
+        result.setdefault(combinations.section(target["topology"]), []).append(row)
+    if is_kernel:
+        row.setdefault("kernel_upgrades_from", []).append({"id": combinations.identity(trial["source"]), "run": run, **trial["kernel"]})
     result["generated"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     result.pop("signature", None)
     return combinations.check(result, signing=True)
@@ -303,15 +484,20 @@ def main():
     parser.add_argument("--data", type=pathlib.Path, default=DATA)
     parser.add_argument("--receipts", type=pathlib.Path)
     parser.add_argument("--proof-fixture", type=pathlib.Path, help="read-only pull request trial, never recorded")
+    parser.add_argument("--kernel-proof", action="store_true", help="rehearse two published Ubuntu ABIs with the checkout fixture")
     args = parser.parse_args()
     document = json.loads(args.data.read_text(encoding="utf-8"))
     combinations.check(document)
     if args.command == "plan":
         explicit = os.getenv("COMBINATION", "").strip()
         if args.proof_fixture:
-            trial = proof_trial(args.proof_fixture, args.profile)
+            trial = proof_trial(args.proof_fixture, args.profile, candidates.host_packages() if args.kernel_proof else None)
         else:
-            trial = plan(document, json.loads(explicit)) if explicit else discover(document, token=os.getenv("GH_TOKEN", ""), profile=args.profile)
+            if explicit:
+                request = json.loads(explicit)
+                trial = kernel_plan(document, request) if "kernel" in request else plan(document, request)
+            else:
+                trial = discover(document, token=os.getenv("GH_TOKEN", ""), profile=args.profile)
         print(json.dumps(trial, separators=(",", ":")))
     else:
         trial = json.loads(os.environ["TRIAL"])

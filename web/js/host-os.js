@@ -253,6 +253,11 @@ window.osUpdatesCardPaint = async signal => {
     const r = await api("/api/os-updates", signal ? { signal } : undefined);
     if (UI.pollCancelled(signal) || $("#settingsHostUpdates") !== card) return UI.pollCancelled(signal) || !$("#settingsHostUpdates") ? false : undefined;
     const following = !!(r.applies && r.checking?.running);
+    if (typeof componentsCard === "function") {
+      STATE.data.kernelUpdates = r;
+      STATE.data.kernelUpdateError = false;
+      if (STATE.data.components && $("#settingsComponents")) $("#settingsComponents").outerHTML = componentsCard(STATE.data.components, true);
+    }
     if (!signal) osUpdatesCheckFollow(following);
     if (!r.applies) { card.innerHTML = header("") + osUpdatesUnavailableHtml(); return false; }
     const s = r.settings || {}, schedule = s.schedule || {};
@@ -282,6 +287,11 @@ window.osUpdatesCardPaint = async signal => {
   } catch (e) {
     if (UI.pollCancelled(signal) || $("#settingsHostUpdates") !== card) return UI.pollCancelled(signal) || !$("#settingsHostUpdates") ? false : undefined;
     osUpdatesCheckFollow(false);
+    if (typeof componentsCard === "function") {
+      STATE.data.kernelUpdates = null;
+      STATE.data.kernelUpdateError = true;
+      if (STATE.data.components && $("#settingsComponents")) $("#settingsComponents").outerHTML = componentsCard(STATE.data.components, true);
+    }
     card.innerHTML = header(UI.button("Try again", "osUpdatesCardPaint()")) + UI.callout("bad", "The host update status could not be read.", esc(e.message));
     return false;
   }
@@ -491,22 +501,32 @@ function osUpdatesVerdict(h, plain) {
 function osUpdatesReviewHost(h, several, plain) {
   const count = h.updates.length;
   const restart = h.reboot ? `${UI.chip("needed", "warn")} <span class="dim xs">${esc(h.reboot_for || "to finish an update")}</span>`
+    : h.kernel_update?.kernel ? `${UI.chip("needed", "warn")} <span class="dim xs">to start the tested kernel</span>`
     : h.updates.some(u => HOS_KERNEL.test(u.name)) ? `${UI.chip("likely", "warn")} <span class="dim xs">a kernel update is in the list</span>`
     : "Only if an update asks for one";
-  return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : "Up to date"], ["Restart", restart],
+  return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : h.kernel_update?.kernel ? "Tested kernel update" : "Up to date"], ["Restart", restart],
       h.homestead_here ? ["Homestead's leader", `${UI.chip("runs on this host", "info")} <span class="dim xs">A restart can stop this page from responding for a few minutes, but the update continues.${several ? " It is updated last." : ""}</span>`] : null])}
+    ${h.kernel_update?.reason ? UI.callout("warn", "Kernel held", esc(h.kernel_update.reason) + " Other OS fixes can proceed.") : ""}
     ${count ? UI.more(`The ${count} update${count === 1 ? "" : "s"}`, `<div class="hos-updates">${h.updates.slice(0, 300).map(u => UI.chip(u.name, u.security ? "warn" : "neutral")).join("")}</div>`, false, `osu-${h.node}`) : ""}
     ${several ? `<div class="osu-verdict">${osUpdatesVerdict(h, plain)}</div>` : ""}
     ${h.unclean_restart ? `<p class="small dim">${esc(h.unclean_restart)}</p>` : ""}`;
 }
+function kernelUpdateReview(update) {
+  const proof = typeof combinationReview === "function" ? combinationReview(update.source_id, update.target_id, update.run) : "";
+  return proof || UI.section("Host kernel", UI.facts([["Installed", esc(update.from)], ["After update", esc(update.kernel)],
+    ["Package version", esc(update.version)]]) + (typeof platformRunLink === "function" ? platformRunLink(update.run, "View rolling kernel upgrade test") : ""));
+}
 function osUpdatesReviewHtml(review, restart) {
   const names = review.hosts.map(h => h.node), several = names.length > 1;
   const others = "The other hosts' automatic updates wait until this finishes.";
+  const kernels = [...new Map(review.hosts.filter(h => h.kernel_update?.kernel).map(h =>
+    [JSON.stringify([h.kernel_update.source_id,h.kernel_update.target_id]), h.kernel_update])).values()];
   return `<div class="ui-stack">
     ${review.blocked ? UI.callout("bad", "This cannot start now.", esc(review.blocked)) : ""}
     ${UI.lead(several
       ? `Install what is waiting on ${osuHosts(names.length)}, one at a time: ${names.map(n => `<b>${esc(n)}</b>`).join(", then ")}. A failure stops the run. ${others}`
       : `Install what is waiting on <b>${esc(names[0])}</b>. ${others}`)}
+    ${kernels.map(kernelUpdateReview).join("")}
     ${review.hosts.map(h => several ? UI.section(h.node, osUpdatesReviewHost(h, true, true)) : osUpdatesReviewHost(h, false, !!review.blocked)).join("")}
     <div class="f"><label for="osu_review_restart">After installing</label><select id="osu_review_restart" onchange="osUpdatesReviewRestart()">
       <option value="when-needed"${restart === "when-needed" ? " selected" : ""}>Restart ${several ? "a host" : "it"} if an update needs one, drained first</option>
@@ -523,7 +543,17 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
   // Reading again from the review itself redraws it, not another dialog on top.
   loading: nodes => { osuRestartChosen = $("#osu_review_go") ? $("#osu_review_restart")?.value || null : null; if ($("#osu_review_go")) { $("#osu_review_go").disabled = true; $("#mbody").innerHTML = OSU_REVIEW_LOADING; } else childModal(OSU_REVIEW_TITLE(nodes), OSU_REVIEW_LOADING, true); },
   live: () => !!$("#osuReviewLoading") || !!$("#osu_review_go"),
-  preview: nodes => api(`/api/os-updates/preview?${new URLSearchParams(nodes.map(node => ["node", node]))}`),
+  preview: async nodes => {
+    const review = await api(`/api/os-updates/preview?${new URLSearchParams(nodes.map(node => ["node", node]))}`);
+    if (review.hosts.some(h => h.kernel_update?.kernel && typeof combinationReview === "function"
+      && !combinationReview(h.kernel_update.source_id, h.kernel_update.target_id, h.kernel_update.run))) {
+      STATE.data.validated = await api("/api/updates/validated");
+      if (review.hosts.some(h => h.kernel_update?.kernel && !combinationReview(h.kernel_update.source_id, h.kernel_update.target_id, h.kernel_update.run))) {
+        throw Error("The signed kernel upgrade has changed. Check host updates again.");
+      }
+    }
+    return review;
+  },
   render: review => {
     $("#mbody").innerHTML = osUpdatesReviewHtml(review, osuRestartChosen || review.restart_policy);
     if (window.applyRole) applyRole();

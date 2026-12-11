@@ -15,6 +15,8 @@ import homestead_host_os as HOST_OS
 import homestead_kernel_hold as KERNEL
 import homestead_validated as VALIDATED
 from rebind import keep_bound
+from test_combinations import entry
+import homestead_kernel_combination as EDGES
 
 SECRET = bytes(range(32))
 T = 1_800_000_000
@@ -57,42 +59,53 @@ class Base(unittest.TestCase):
 
 
 class InstallTests(Base):
-    def test_a_bad_kernel_this_release_copes_with_counts_as_validated(self):
-        fixed_43 = {"package": "linux-image-7.0.0-43-generic", "version": "7.0.0-43.43", "status": "bad", "affects": ["kubevirt"],
-                    "fixed_in": "2.8.335-dev.14", "workaround": {"sysctl": {"kernel.apparmor_restrict_unprivileged_unconfined": "0"}}}
-        self.listing(VALIDATED_38, fixed_43)
-        with mock.patch.object(VALIDATED.RELEASE_VERSION, "VERSION", "2.8.335"):
-            self.assertEqual("7.0.0-43-generic", KERNEL.fallback(FACTS))
-        with mock.patch.object(VALIDATED.RELEASE_VERSION, "VERSION", "2.8.334"):
-            self.assertEqual("7.0.0-38-generic", KERNEL.fallback(FACTS), "an earlier release falls back past it")
-            self.assertEqual("7.0.0-43-generic", KERNEL.fallback({**FACTS, "runs_vms": False}),
-                             "it breaks only VMs, and this host runs none")
+    def setUp(self):
+        super().setUp()
+        self.source = entry(topology="three-server-ha")
+        self.dest = entry(topology="three-server-ha", host={**self.source["host"], "kernel": "7.0.0-45-generic"})
+        self.dest["kernel_package_version"] = "7.0.0-45.45"
+        self.edge = {"id": self.source["id"], "from_version": "7.0.0-44.44", "to_version": "7.0.0-45.45",
+                     "run": self.dest["install_run"]}
+        self.dest["kernel_upgrades_from"] = [self.edge]
+        self.doc = {"ha_combinations": [self.source, self.dest]}
+        self.hosts = dict.fromkeys(("one", "two", "three"), ("7.0.0-44-generic", "7.0.0-44.44"))
 
-    def test_an_update_installs_the_newest_validated_kernel_by_its_exact_version(self):
-        self.listing(VALIDATED_38, VALIDATED_45)
-        command = KERNEL.install_command(FACTS)
-        self.assertIn("install linux-image-7.0.0-45-generic=7.0.0-45.45 linux-modules-7.0.0-45-generic=7.0.0-45.45", command)
-        self.assertIn("linux-headers-7.0.0-45-generic=7.0.0-45.45", command, "headers too, as the host has some")
+    def offer(self, **changed):
+        return EDGES.offer(self.doc, self.source | changed, self.hosts, "one")
 
-    def test_nothing_extra_when_installed_off_the_tier_or_on_any_version(self):
+    def test_signed_rolling_edge_covers_exact_versions_during_the_rollout(self):
+        for others in ((), ("two",), ("two", "three")):
+            for name in others:
+                self.hosts[name] = ("7.0.0-45-generic", "7.0.0-45.45")
+            self.assertEqual(self.dest["id"], self.offer()["target_id"])
+        self.hosts["three"] = ("7.0.0-45-generic", "7.0.0-45.99")
+        self.assertIn("reason", self.offer())
+
+    def test_no_offer_for_standalone_result_fresh_only_or_changed_cluster(self):
+        self.assertIn("reason", self.offer(parts=self.source["parts"] | {"cdi": "v1.67.0"}))
+        self.assertIn("reason", self.offer(topology="single-node"))
+        self.assertIn("reason", self.offer(homestead="2.9.1-dev.99"))
+        self.assertIn("reason", self.offer(host=self.source["host"] | {"sysctls": {}}))
+        self.dest["withdrawn"] = True
+        self.assertIn("reason", self.offer())
+        del self.dest["withdrawn"], self.dest["kernel_upgrades_from"]
+        self.assertIn("reason", self.offer())
         self.listing(VALIDATED_45)
-        self.assertEqual("", KERNEL.install_command({**FACTS, "version": "24.04"}))
-        installed = {**FACTS, "kernels": FACTS["kernels"] + ["linux-image-7.0.0-45-generic=7.0.0-45.45"]}
-        self.assertEqual("", KERNEL.install_command(installed), "7.0.0-45 is installed already")
-        VALIDATED.save_settings({"platform": "validated", "host": "any"})
-        self.assertEqual("", KERNEL.install_command(FACTS))
-
-    def test_the_fallback_is_the_newest_validated_kernel_installed(self):
-        self.listing(VALIDATED_38, VALIDATED_45)
-        self.assertEqual("7.0.0-38-generic", KERNEL.fallback(FACTS))
-
-    def test_no_fallback_without_a_validated_kernel_installed(self):
-        self.listing(VALIDATED_45)
+        self.assertIn("reason", EDGES.updates(["one"], live=True)["one"])
         self.assertEqual("", KERNEL.fallback(FACTS))
+
+    def test_stages_only_the_pinned_kernel_and_selects_its_boot_entry(self):
+        command = KERNEL.install_command(FACTS, self.offer())
+        self.assertIn("install linux-image-7.0.0-45-generic=7.0.0-45.45 linux-modules-7.0.0-45-generic=7.0.0-45.45", command)
+        self.assertIn("linux-headers-7.0.0-45-generic=7.0.0-45.45", command)
+        self.assertIn("update-grub", command)
+        self.assertIn("homestead-kernel-restart", command)
+        self.assertEqual(0, subprocess.run(["sh", "-n"], input=command, text=True).returncode)
+        self.assertEqual("", KERNEL.install_command(FACTS, {}))
 
 
 class UpgradeLaunchTests(Base):
-    def test_the_host_s_update_installs_the_kernel_after_refreshing_and_before_upgrading(self):
+    def test_the_host_s_update_installs_the_kernel_after_refreshing_and_after_the_filtered_upgrade(self):
         self.listing(VALIDATED_45)
         sent = []
 
@@ -108,13 +121,19 @@ class UpgradeLaunchTests(Base):
                 return "STARTED", ""
         keep_bound(self, HOST_OS)
         HOST_OS.hostrun = Runner()
-        HOST_OS.upgrade_begin("node-a", facts={**FACTS, "updates": [{"name": "curl"}]})
+        offer = {"kernel": "7.0.0-45-generic", "version": "7.0.0-45.45", "source_id": "s", "target_id": "t"}
+        with mock.patch.object(EDGES, "updates", return_value={"node-a": offer}) as observe, mock.patch.object(HOST_OS.OPS, "stored", return_value=[]):
+            HOST_OS.upgrade_begin("node-a", facts={**FACTS, "updates": [{"name": "curl"}]})
+            observe.assert_called_with(["node-a"], live=True)
+            with self.assertRaisesRegex(ValueError, "changed since review"):
+                HOST_OS.upgrade_begin("node-a", FACTS, {"reviewed_kernel": {"target_id": "old"}})
+            self.assertEqual(1, len(sent))
         launched = sent[-1]
         refresh, kernel, upgrade = (launched.index(part) for part in
                                     ("apt-get -o DPkg::Lock::Timeout=300 update", "linux-image-7.0.0-45-generic=7.0.0-45.45",
                                      "upgrade --with-new-pkgs"))
         self.assertLess(refresh, kernel)
-        self.assertLess(kernel, upgrade)
+        self.assertLess(upgrade, kernel)
 
 
 class HoldTests(Base):
@@ -125,33 +144,33 @@ class HoldTests(Base):
         self.assertIn("apt-mark hold", self.host.scripts[-1])
         KERNEL.tick({"node-a": FACTS}, now=T + 20)
         self.assertEqual(1, len(self.host.scripts), "no newer read: no command")
-        read = {**FACTS, "at": T + 30, "held": ["linux-generic", "linux-image-generic", "apparmor"]}
+        read = {**FACTS, "kernel_filter": True, "at": T + 30, "held": ["linux-generic", "linux-image-generic", "apparmor"]}
         KERNEL.tick({"node-a": read}, now=T + 40)
         self.assertEqual(1, len(self.host.scripts), "all still held")
         read = {**FACTS, "at": T + 50, "held": ["apparmor"]}
         KERNEL.tick({"node-a": read}, now=T + 60)
         self.assertEqual(2, len(self.host.scripts), "a hold went missing: held again")
 
-    def test_nothing_is_held_until_the_list_has_validated_a_kernel_here(self):
+    def test_kernel_is_held_even_before_the_first_signed_combination(self):
         self.listing()
-        self.assertEqual({}, KERNEL.tick({"node-a": FACTS}, now=T + 10))
-        self.assertEqual([], self.host.scripts)
+        self.assertIn("node-a", KERNEL.tick({"node-a": FACTS}, now=T + 10))
+        self.assertIn("Package-Blacklist", self.host.scripts[-1])
 
     def test_any_version_lets_go_of_only_homestead_s_holds(self):
         self.listing(VALIDATED_38)
         before = {**FACTS, "held": ["linux-firmware"]}       # a person's own hold
         self.host.answer = "HELD linux-generic linux-firmware"
         KERNEL.tick({"node-a": before}, now=T + 10)
-        VALIDATED.save_settings({"platform": "validated", "host": "any"})
+        VALIDATED.save_settings({"policy": "custom"})
         self.host.answer = "RELEASED"
         self.assertEqual({"node-a": "released linux-generic"}, KERNEL.tick({"node-a": before}, now=T + 20))
         self.assertIn("apt-mark unhold linux-generic", self.host.scripts[-1])
         self.assertNotIn("linux-firmware", self.host.scripts[-1])
 
-    def test_off_the_tier_and_off_apt_nothing_happens(self):
+    def test_unsupported_ubuntu_holds_kernel_and_other_managers_skip_apt(self):
         self.listing(VALIDATED_38)
         KERNEL.tick({"a": {**FACTS, "version": "24.04"}, "b": {**FACTS, "package_manager": "dnf"}}, now=T + 10)
-        self.assertEqual([], self.host.scripts)
+        self.assertEqual(1, len(self.host.scripts))
 
     def test_the_scripts_are_valid_shell(self):
         for script in (KERNEL._hold_script(), KERNEL._release_script(["linux-generic"]),
@@ -166,7 +185,8 @@ class HoldTests(Base):
 class BootTests(Base):
     def test_boot_points_grub_at_the_fallback_and_says_what_failed(self):
         self.listing(VALIDATED_38)
-        with mock.patch.object(HOST_OS, "stored", lambda node: FACTS):
+        VALIDATED.save_settings({"policy": "custom"})
+        with mock.patch.object(HOST_OS, "read", lambda node: FACTS):
             self.host.answer = "SET gnulinux-7.0.0-38-generic-advanced-1234"
             self.assertEqual("7.0.0-38-generic", KERNEL.boot_validated({"node": "node-a"})["kernel"])
             self.assertIn("gnulinux-7.0.0-38-generic-advanced-", self.host.scripts[-1])
@@ -174,7 +194,7 @@ class BootTests(Base):
                 self.host.answer = answer
                 with self.subTest(answer=answer), self.assertRaisesRegex(ValueError, words):
                     KERNEL.boot_validated({"node": "node-a"})
-        with mock.patch.object(HOST_OS, "stored", lambda node: {**FACTS, "kernel": "7.0.0-38-generic"}):
+        with mock.patch.object(HOST_OS, "read", lambda node: {**FACTS, "kernel": "7.0.0-38-generic"}):
             with self.assertRaisesRegex(ValueError, "already runs"):
                 KERNEL.boot_validated({"node": "node-a"})
 

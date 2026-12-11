@@ -37,6 +37,8 @@ import urllib.error
 import homestead_alerts as ALERTS
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_history as HISTORY
+import homestead_kernel_combination as KERNEL_COMBINATION
+import homestead_os_package_policy as PACKAGE_POLICY
 import homestead_lhcapacity as LHCAP
 import homestead_os_canary as CANARY
 import homestead_operations as OPS
@@ -249,7 +251,7 @@ def _busy_host(name):
     return ""
 
 
-def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues=""):
+def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues="", reviewed_kernels=None):
     """Begin a rollout over every Ready host, or the hosts in only, all or
     none. restart ("when-needed" or "never") is this run's own answer, over the
     settings. Returns it. A run whose job can't be made does not start: what was
@@ -298,6 +300,8 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
                    "held_hosts": ready}
         if restart:
             rollout["restart"] = restart
+        if reviewed_kernels is not None:
+            rollout["reviewed_kernels"] = reviewed_kernels
         if canary and credit > 0:
             rollout["canary_credit"] = int(min(credit, CANARY.SOAK))
         if continues:
@@ -597,8 +601,12 @@ def step(state, now=None):
             _left_installing(state, name, now)
             _result(rollout, False, f"an earlier install is still running, so left alone. See {host_os.LOG} there")
             return True
+        if "reviewed_kernels" in rollout:
+            node["reviewed_kernel"] = rollout["reviewed_kernels"].get(name, {})
+        candidate = KERNEL_COMBINATION.updates([name]).get(name, {})
+        facts = PACKAGE_POLICY.inventory(facts, validated=bool(candidate), offer=candidate)
         node.update(updates=len(facts.get("updates") or []), security=facts.get("security", 0))
-        if node["updates"]:
+        if node["updates"] or candidate.get("kernel") or node.get("reviewed_kernel"):
             host_os.upgrade_begin(name, facts, node)
             rollout["phase"], node["since"] = "installing", now
             rollout["message"] = f"Installing {node['updates']} update{'s' if node['updates'] != 1 else ''} on {name}"
@@ -706,6 +714,13 @@ def step(state, now=None):
         item = operation(node.get("op")) or {}
         status = item.get("status")
         if status == "succeeded":
+            staged = node.get("staged_kernel")
+            if staged:
+                facts = host_os.read(name)
+                if (facts.get("kernel"), facts.get("kernel_package_version")) != (staged["kernel"], staged["version"]):
+                    _result(rollout, False, f"{name} restarted on a different kernel than the tested package {staged['version']}")
+                    rollout["stop"], rollout["failed"] = True, True
+                    return True
             _uncordon(rollout)
             node["restarted"] = True
             _result(rollout, True, "updates installed and restarted")
@@ -1056,8 +1071,10 @@ def preview(names):
     except Exception:
         lone = []   # the alert says it too
     hosts = []
+    offers = KERNEL_COMBINATION.updates(names)
     for name in sorted(names, key=lambda name: (name == own, name)):
         facts = host_os.stored(name) or {}
+        facts = PACKAGE_POLICY.inventory(facts, validated=name in offers, offer=offers.get(name))
         ready = name in nodes and _ready(nodes[name])
         refusal, may_clear, reasons, unread = "", False, [], ""
         if ready:
@@ -1069,6 +1086,7 @@ def preview(names):
             except Exception as error:
                 unread = str(error)[:200]
         hosts.append({"node": name, "ready": ready, "updates": facts.get("updates") or [], "security": facts.get("security", 0),
+                      "kernel_update": offers.get(name, {}),
                       "reboot": bool(facts.get("reboot")), "reboot_for": facts.get("reboot_for") or "", "at": facts.get("at"),
                       "homestead_here": name == own, "restart_refusal": refusal, "restart_may_clear": may_clear, "restart_unread": unread,
                       "restart_reasons": reasons,
@@ -1079,7 +1097,8 @@ def preview(names):
         or next((h["busy"] for h in hosts if h["busy"]), "")
     # Not who answered: with two replicas, that and the order differ between requests.
     agreed = [[h["node"], sorted(u.get("name", "") for u in h["updates"]), h["security"], h["reboot"],
-               h["restart_refusal"], h["restart_may_clear"], bool(h["restart_unread"]), h["busy"]] for h in sorted(hosts, key=lambda h: h["node"])]
+               h["restart_refusal"], h["restart_may_clear"], bool(h["restart_unread"]), h["busy"],
+               KERNEL_COMBINATION.reviewed_ids(h["kernel_update"])] for h in sorted(hosts, key=lambda h: h["node"])]
     token = hashlib.sha256(json.dumps([agreed, config["reboot"], config["single_copy"], blocked]).encode()).hexdigest()
     return {"hosts": hosts, "restart_policy": config["reboot"], "single_copy": config["single_copy"], "blocked": blocked,
             "review_token": token}
@@ -1099,7 +1118,8 @@ def start_asked(body=None):
         raise ValueError(review["blocked"])
     if body.get("review_token") != review["review_token"]:
         return ROUTER.Reply(409, {"error": "Something changed since this was reviewed. Review it again.", "preview": review})
-    rollout = start("asked-hosts", only=names, restart=body.get("restart"))
+    reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
+    rollout = start("asked-hosts", only=names, restart=body.get("restart"), reviewed_kernels=reviewed)
     which = rollout["nodes"][0] if len(rollout["nodes"]) == 1 else f"{len(rollout['nodes'])} hosts"
     return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
             "detail": f"Updating {which}. Follow it under Jobs."}
@@ -1168,8 +1188,9 @@ def continue_asked(body=None):
     if body.get("review_token") != review["review_token"] or body.get("continues") != review["continues"]:
         return ROUTER.Reply(409, {"error": "Something changed since this was reviewed. Review it again.", "preview": review})
     names = [h["node"] for h in review["hosts"]]
+    reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
     rollout = start("asked-hosts", only=names, restart=body.get("restart"), canary=review["canary"],
-                    credit=review["credit_s"], continues=review["continues"])
+                    credit=review["credit_s"], continues=review["continues"], reviewed_kernels=reviewed)
     return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
             "detail": f"Continuing the update with {review['canary']}. Follow it under Jobs."}
 

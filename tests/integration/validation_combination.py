@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import validation_ha as ha
 import validation_checkout
 import validation_checks as checks
+import validation_kernel_roll as rolling
 import validation_platform as platform
 import validation_vm as vm
 
@@ -71,6 +72,19 @@ def verify_stack(guest, desired, members=None, evidence=None):
     return dict(seen)
 
 
+def kernel_packages(guest, selection, members=None):
+    """Check the package for the running ABI against the exact archive pin on every machine."""
+    result = {}
+    for machine in members or [guest]:
+        installed = machine.ssh(
+            '''dpkg-query -W -f='${db:Status-Status} ${Package}=${Version}' "linux-image-$(uname -r)"'''
+        ).strip()
+        if installed != "installed " + selection:
+            raise ValueError(f"The running kernel package is {installed!r}, expected installed {selection}.")
+        result[machine.address if members else "single-node"] = installed.rsplit("=", 1)[1]
+    return result
+
+
 # The setup code, generated password and session cookie stay inside the disposable VM.
 # The caller sees only the HTTP result. Store the cookie in an owner-only guest file.
 CLIENT = '''
@@ -111,7 +125,7 @@ def apply_upgrade(guest, source, target):
     part = combos.transition(source, target)
     row_id = platform.PARTS.REGISTRY[part].row
     api(guest, "/api/auth/setup", {})
-    api(guest, "/api/updates/validated/settings", {"platform": "custom", "host": "validated"})
+    api(guest, "/api/updates/validated/settings", {"platform": "custom", "host": "any"})
     report = api(guest, "/api/cluster/components?force=1")
     row, = [r for r in report["components"] if r["id"] == row_id]
     wanted = target["parts"][part]
@@ -142,8 +156,14 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
                        installer_ref=None if checkout else "v" + initial["homestead"], join=(guest.address, token, storage_path))
     def verify(desired, stage):
         if members:
-            return verify_stack(guest, desired, members, receipt.setdefault("nodes_" + stage, []))
-        return verify_stack(guest, desired)
+            seen = verify_stack(guest, desired, members, receipt.setdefault("nodes_" + stage, []))
+        else:
+            seen = verify_stack(guest, desired)
+        expected = kernel
+        if "kernel" in trial and (phase != "upgrade" or stage != "before"):
+            expected = "linux-image-" + target["host"]["kernel"] + "=" + trial["kernel"]["to_version"]
+        receipt.setdefault("kernel_packages", {})[stage] = kernel_packages(guest, expected, members)
+        return seen
     image = checkout[0] if checkout else "ghcr.io/homestead-lab/homestead:" + initial["homestead"]
     deployed = guest.kubectl("-n lab get deployment homestead "
                              "-o jsonpath='{.spec.template.spec.containers[?(@.name==\"homestead\")].image}'")
@@ -153,9 +173,13 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
     receipt["before"] = verify(initial, "before")
     marker = uuid.uuid4().hex
     if phase == "upgrade":
-        checks.seed(guest, marker, "edge")
+        storage_class = rolling.ha_storage_class(guest) if members and "kernel" in trial else "longhorn"
+        checks.seed(guest, marker, "edge", storage_class)
         checks.read_holders(guest, marker, "edge", receipt.setdefault("before_upgrade", {}))
-        receipt["operation"] = apply_upgrade(guest, initial, target)
+        if "kernel" in trial:
+            rolling.run(guest, members, trial, marker, receipt.setdefault("kernel_roll", []), host_info, kernel_packages)
+        else:
+            receipt["operation"] = apply_upgrade(guest, initial, target)
         checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade", {}))
     receipt["after"] = verify(target, "after")
     rows = receipt.setdefault("checks", [])
@@ -184,13 +208,18 @@ def run(trial, phase, work, *, checkout=False):
         if not trial["source"]:
             raise ValueError("a seed cannot have an upgrade rehearsal")
         combos.transition(trial["source"], target)
-    host = target["host"]
+    host = trial["source"]["host"] if phase == "upgrade" else target["host"]
     package = "linux-image-" + host["kernel"]
     version = candidates.host_packages().get(package)
     if not version:
         raise ValueError(f"{package} is unavailable from the tested Ubuntu archive")
+    if "kernel" in trial:
+        expected = trial["kernel"]["from_version" if phase == "upgrade" else "to_version"]
+        if version != expected or combos.transition(trial["source"], target) != "kernel":
+            raise ValueError("kernel trial does not match the available archive revision and baseline")
     args = SimpleNamespace(release="resolute", kernel=package + "=" + version,
-                           sysctl=[f"{k}={v}" for k, v in host["sysctls"].items()])
+                           sysctl=[f"{k}={v}" for k, v in host["sysctls"].items()],
+                           boot_selection=rolling.boot_selection(host["kernel"]) if "kernel" in trial else "")
     result = {"trial": trial, "phase": phase, "build": "checkout" if checkout else "release",
               "run": os.environ["RUN_URL"], "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "revision": os.environ["TEST_REVISION"], "guests": {}}

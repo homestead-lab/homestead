@@ -83,6 +83,18 @@ class ShapeTests(unittest.TestCase):
 
 
 class FetchTests(Store):
+    def test_settings_browse_only_lists_eligible_combinations_with_valid_signatures(self):
+        row = {"topology": "single-node", "homestead": "2.9.1", "parts":{"k3s":"v1.37.3+k3s1"},
+               "host":{"os":"ubuntu", "release":"26.04","arch":"amd64","kernel":"7.0.0-44-generic",
+                       "sysctls":{"kernel.apparmor_restrict_unprivileged_unconfined":"0"}},
+               "tested":"2026-12-11","install_run":"https://github.com/homestead-lab/homestead/actions/runs/42",
+               "upgrades_from":[]}
+        row["id"] = VALIDATED.COMBINATIONS.identity(row)
+        for wrapped, accepted in ((signed(newer(combinations=[row])), [row]), (newer(combinations=[row]), []),
+                                  (signed(newer(combinations=[{**row,"withdrawn":True}])), [])):
+            with mock.patch.object(VALIDATED, "current", return_value=(wrapped,"built-in")):
+                self.assertEqual(accepted, VALIDATED.summary()["combinations"])
+
     def test_a_newer_signed_list_is_kept_and_used(self):
         self.answer = signed(newer(platform={"k3s": [{"version": "v1.37.1+k3s1", "status": "validated"}]}))
         self.assertIn("downloaded", VALIDATED.tick(now=T))
@@ -171,25 +183,35 @@ class StatusTests(Store):
 
 
 class SettingsTests(Store):
-    def test_default_platform_policy_holds_legacy_automatic_any_and_preserves_host_choice(self):
+    def test_old_installation_history_does_not_enable_custom_updates(self):
         self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         VALIDATED.DATA_DIR = folder.name
         Path(folder.name, "history.json").write_text("{}")
-        self.assertEqual({"platform": "validated", "host": "any"}, VALIDATED.settings())
+        self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
         Path(folder.name, "history.json").unlink()
-        self.assertEqual({"platform": "validated", "host": "any"}, VALIDATED.settings(), "recorded on first read, so it holds")
+        self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
 
     def test_saved_choices_are_checked(self):
-        VALIDATED.save_settings({"platform": "custom", "host": "validated"})
-        self.assertEqual({"platform": "custom", "host": "validated"}, VALIDATED.settings())
-        with self.assertRaisesRegex(ValueError, "validated or any"):
-            VALIDATED.save_settings({"platform": "newest", "host": "any"})
+        VALIDATED.save_settings({"policy": "custom"})
+        self.assertEqual({"platform": "custom", "host": "any"}, VALIDATED.settings())
+        for body in ({"platform": "custom", "host": "validated"}, {"policy": "newest"}, {"policy": []},
+                     {"policy": "custom", "host": "validated"}, None):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "one update policy"):
+                VALIDATED.save_settings(body)
+        VALIDATED.save_settings({"policy": "validated"})
+        self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
 
     def test_saved_legacy_any_is_not_an_explicit_custom_opt_out(self):
-        Path(VALIDATED.DATA_DIR, "validated-versions-settings.json").write_text('{"platform":"any","host":"any"}')
-        self.assertEqual({"platform":"validated","host":"any"}, VALIDATED.settings())
+        for old in ({"platform":"any","host":"any"}, {"platform":"validated","host":"any"},
+                    {"platform":"custom","host":"validated"}, {"host":"any"}):
+            with self.subTest(old=old):
+                Path(VALIDATED.DATA_DIR, "validated-versions-settings.json").write_text(json.dumps(old))
+                self.assertEqual({"platform":"validated","host":"validated"}, VALIDATED.settings())
+                self.assertEqual(VALIDATED.POLICIES["validated"], json.loads(Path(VALIDATED._settings_path()).read_text()))
+        Path(VALIDATED.DATA_DIR, "validated-versions-settings.json").write_text('{"platform":"custom","host":"any"}')
+        self.assertEqual({"platform":"custom","host":"any"}, VALIDATED.settings())
 
 
 def _parse(version):

@@ -520,7 +520,8 @@
       fetched: null, error: "", first_tier: ["ubuntu-26.04-amd64", "ubuntu-26.04-arm64"],
       platform_results: {"k3s": [], "RKE2": [], "Longhorn": [], "KubeVirt": [], "CDI": [], "Multus": [], "kube-vip": [], "macvtap": []},
       settings: { platform: "validated", host: "validated", ...(window.__demoValidated || {}) } }),
-    "/api/updates/validated/settings": (url, init) => ({ settings: (window.__demoValidated = JSON.parse(init.body)) }),
+    "/api/updates/validated/settings": (url, init) => ({ settings: (window.__demoValidated = JSON.parse(init.body).policy === "custom"
+      ? {platform:"custom", host:"any"} : {platform:"validated", host:"validated"}) }),
     "/api/node/kernel/boot-validated": (url, init) => ({ ok: true, node: JSON.parse(init.body).node, kernel: "7.0.0-38-generic",
       detail: `${JSON.parse(init.body).node} boots on 7.0.0-38-generic at its next restart. Restart it now to switch.` }),
     "/api/cluster/components": () => {

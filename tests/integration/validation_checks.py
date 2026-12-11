@@ -39,10 +39,12 @@ def mount(guest, name, claims, command, readonly=True, deployment=False):
 CLAIMS = ["smoke-rwo", "smoke-rwx"]
 
 
-def seed(guest, marker, prefix="smoke"):
+def seed(guest, marker, prefix="smoke", storage_class="longhorn"):
     claims = [prefix + "-rwo", prefix + "-rwx"]
     for name, mode in zip(claims, ["ReadWriteOnce", "ReadWriteMany"]):
-        resource(guest, claim(name, mode))
+        pvc = claim(name, mode)
+        pvc["spec"]["storageClassName"] = storage_class
+        resource(guest, pvc)
     writer = prefix + "-seed"
     mount(guest, writer, claims,
           f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)

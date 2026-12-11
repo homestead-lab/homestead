@@ -94,12 +94,14 @@ class Rehearsals:
         if trial["source"] is not None:
             trials.transition(trial["source"], trial["target"])
             phases.append("upgrade")
+        receipts = []
         for phase in phases:
             proof = artifact(f"combination-receipt-{attempt}-{phase}", "combination-receipt.json")
             if proof.get("build") != "release" or proof.get("attempt") != attempt:
                 raise ValueError("A checkout build or another run attempt cannot attest a release.")
             trials.validate_receipt(proof, trial, phase, url, revision)
-        result = trial, run
+            receipts.append(proof)
+        result = trial, run, trials.kernel_package_version(receipts)
         self.verified[url] = result
         return result
 
@@ -133,10 +135,12 @@ def check_history(old, before, after, rehearsals):
         restored = prev.get("withdrawn") and not row.get("withdrawn")
         if restored and prev["install_run"] == row["install_run"]:
             raise ValueError("Restoring a withdrawn recommendation requires new install evidence.")
-        if any(row[k] != prev.get(k) for k in ("install_run", "tested")):
-            trial, run = rehearsals.load(row["install_run"])
+        if any(row.get(k) != prev.get(k) for k in ("install_run", "tested", "kernel_package_version")):
+            trial, run, kernel_version = rehearsals.load(row["install_run"])
             if trial["target"] != trials.spec(row) or not run["created_at"][:10] <= row["tested"] <= run["updated_at"][:10]:
                 raise ValueError("The install run did not rehearse this dated, exact combination.")
+            if row.get("kernel_package_version") != kernel_version:
+                raise ValueError("The kernel package revision does not match the release rehearsal evidence.")
             if restored and run["created_at"] < old["generated"]:
                 raise ValueError("A withdrawn recommendation must be rehearsed after withdrawal.")
         old_edges = {e["id"]: e["run"] for e in prev.get("upgrades_from", [])}
@@ -146,10 +150,22 @@ def check_history(old, before, after, rehearsals):
         for parent, url in edges.items():
             if old_edges.get(parent) == url:
                 continue
-            trial, _ = rehearsals.load(url)
+            trial, _, revision = rehearsals.load(url)
             if (trial["target"] != trials.spec(row) or not trial["source"]
-                    or trials.combinations.identity(trial["source"]) != parent):
+                    or trials.combinations.identity(trial["source"]) != parent
+                    or ("kernel_package_version" in row and row["kernel_package_version"] != revision)):
                 raise ValueError("The upgrade run did not exercise the claimed source and destination.")
+        prior = {e["id"]: e for e in prev.get("kernel_upgrades_from", [])}
+        kernel_edges = {e["id"]: e for e in row.get("kernel_upgrades_from", [])}
+        if prior.keys() - kernel_edges.keys():
+            raise ValueError("Publishing would erase a signed kernel path.")
+        for source, edge in kernel_edges.items():
+            if prior.get(source) == edge:
+                continue
+            trial, _, revision = rehearsals.load(edge["run"])
+            if (trial["target"] != trials.spec(row) or not trial["source"] or trials.combinations.identity(trial["source"]) != source
+                    or trial.get("kernel") != {k: edge[k] for k in ("from_version", "to_version")} or revision != edge["to_version"]):
+                raise ValueError("The rehearsal did not prove the claimed rolling kernel upgrade.")
 
 
 if __name__ == "__main__":

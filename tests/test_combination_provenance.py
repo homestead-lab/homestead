@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from unittest.mock import Mock
 
-from test_tested_combinations import FIXTURE, REVISION, RUN, ci, promote, receipt
+from test_tested_combinations import FIXTURE, PACKAGE_REVISION, REVISION, RUN, ci, promote, receipt, with_kernel_evidence
 
 import combination_provenance as provenance
 import homestead_ed25519 as ed25519
@@ -104,6 +104,19 @@ class CombinationProvenanceTests(unittest.TestCase):
             github.run[item] = value
             with self.subTest(item=item), self.assertRaises(ValueError):
                 self.check(self.seed, self.proposed, github)
+
+    def test_kernel_package_claim_replays_original_artifacts_even_when_only_that_field_changes(self):
+        proposed = copy.deepcopy(self.proposed)
+        proposed["generated"] = "2099-01-01T00:00:00Z"
+        proposed["combinations"][-1]["kernel_package_version"] = PACKAGE_REVISION
+        with self.assertRaisesRegex(ValueError, "kernel package"):
+            self.check(self.proposed, proposed)
+        for number in (11, 12):
+            with_kernel_evidence(self.api.entries[number][1])
+        self.check(self.proposed, proposed)
+        with_kernel_evidence(self.api.entries[12][1], PACKAGE_REVISION + ".2")
+        with self.assertRaisesRegex(ValueError, "different kernel package"):
+            self.check(self.proposed, proposed)
 
     def test_wrong_revision_checkout_attempt_missing_artifact_and_expiry_fail_closed(self):
         for mutate in (

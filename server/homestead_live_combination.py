@@ -16,6 +16,13 @@ APPARMOR = "kernel.apparmor_restrict_unprivileged_unconfined"
 HOST_IDENTITY = r"""set -eu
 . /etc/os-release
 printf '%s\n' "$ID" "$VERSION_ID" "$(uname -m)" "$(uname -r)" "$(cat /proc/sys/kernel/random/boot_id)"
+if command -v dpkg-query >/dev/null; then
+  printf 'KPKG %s\n' "$(dpkg-query -W -f='${Version}' "linux-image-$(uname -r)" 2>/dev/null)"
+fi
+if [ -e /run/homestead-kernel-restart ] || systemctl is-active --quiet homestead-os-upgrade ||
+   grep -Eq '^linux-(image|modules)-' /run/reboot-required.pkgs 2>/dev/null; then
+  echo KERNEL_CHANGE_PENDING
+fi
 """
 
 
@@ -39,17 +46,24 @@ def host_reader(live=False, document=None):
         if live:
             out, _ = HOST_OS.hostrun.run(name, HOST_IDENTITY + sysctl_script(document or {}), timeout=30)
             os_id, release, arch, kernel, boot, *lines = out.strip().splitlines()
-            sysctls = HOST_OS.parse("\n".join(lines))["sysctl"]
+            facts = HOST_OS.parse("\n".join(lines))
+            sysctls = facts["sysctl"]
+            pending = "KERNEL_CHANGE_PENDING" in lines
         else:
             facts = saved.get(name) or {}
             os_id, release, arch, kernel, boot = (facts.get(k) for k in ("id", "version", "arch", "kernel", "boot_id"))
             sysctls = facts.get("sysctl") or {}
+            pending = bool(facts.get("upgrading") or facts.get("kernel_pending") or
+                           re.search(r"\blinux-(?:image|modules)-", facts.get("reboot_for", "")))
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(arch, arch)
         if (not all([os_id, release, arch, kernel, boot]) or boot != info.get("bootID")
                 or kernel != info.get("kernelVersion") or arch != info.get("architecture")
                 or os_id == "ubuntu" and sysctls.get(APPARMOR) not in ("0", "1")):
             raise ValueError(f"Refresh Host OS for {name} to identify its current boot, kernel and settings.")
-        return {"os": os_id, "release": release, "arch": arch, "kernel": kernel, "sysctls": sysctls}
+        if pending:
+            raise ValueError(f"Finish the host update and restart {name} before changing the kernel or platform.")
+        return {"os": os_id, "release": release, "arch": arch, "kernel": kernel, "sysctls": sysctls,
+                "kernel_package_version": facts.get("kernel_package_version", "")}
     return observe
 
 
@@ -114,19 +128,27 @@ def _helm(read, part, agents, chart):
     raise ValueError(f"Waiting for a deployed {registered.label} chart and its running agents.")
 
 
-def current(read, network_parts, host_facts):
+def current(read, network_parts, host_facts, *, kernel_hosts=None):
     if os.environ.get("HOMESTEAD_VERSION", VERSION.VERSION) != VERSION.VERSION:
         raise ValueError("This Homestead build reports a different release than its source.")
     nodes = KUBE.items("/api/v1/nodes", read=read)
     components = {}
     host = None
+    revisions = set()
     for node in nodes:
         name = node["metadata"]["name"]
         status = node["status"]
         info = status["nodeInfo"]
         if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
             raise ValueError(f"{name} must be Ready to verify its running versions.")
-        observed_host = host_facts(name, info)
+        observed_host = dict(host_facts(name, info))
+        revision = observed_host.pop("kernel_package_version", "")
+        revisions.add(revision)
+        if kernel_hosts is not None:
+            # Keep each actual kernel for the rolling-edge check. Every other
+            # attribute and the entire platform must still agree across nodes.
+            kernel_hosts[name] = (observed_host["kernel"], revision)
+            observed_host["kernel"] = ""
         if not host:
             host = observed_host
         elif observed_host != host:
@@ -198,5 +220,7 @@ def current(read, network_parts, host_facts):
     topology = COMBINATIONS.layout(len(nodes), sum(server_keys <= n["metadata"].get("labels", {}).keys() for n in nodes))
     if not topology:
         raise ValueError("No tests cover this number of hosts and control-plane roles.")
-    return {"parts": components, "host": host, "topology": topology,
-            "homestead": VERSION.VERSION}
+    if kernel_hosts is None and len(revisions) != 1:
+        raise ValueError("Hosts run different kernel package revisions.")
+    return {"parts": components, "host": host, "topology": topology, "homestead": VERSION.VERSION,
+            "kernel_package_version": revisions.pop() if len(revisions) == 1 else ""}

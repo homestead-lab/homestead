@@ -103,7 +103,7 @@ class Guest:
         raise RuntimeError(f"{what} did not happen within {seconds // 60} minutes; last seen: {last}")
 
 
-def boot(work, release, kernel, sysctls, base, console, network=None):
+def boot(work, release, kernel, sysctls, base, console, network=None, boot_selection=""):
     """The cloud image, a cloud-init seed, and QEMU started with KVM."""
     if not base.exists():
         log(f"downloading the {release} cloud image")
@@ -122,7 +122,7 @@ def boot(work, release, kernel, sysctls, base, console, network=None):
         abi = package[len("linux-image-"):]
         runcmd += [f"apt-get update -qq",
                    f"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq {package}={version} linux-modules-{abi}={version}",
-                   "touch /var/lib/cloud/candidate-installed", "reboot"]
+                   (boot_selection + " && " if boot_selection else "") + "touch /var/lib/cloud/candidate-installed", "reboot"]
     user_data = "#cloud-config\n" + json.dumps({
         "users": [{"name": "ubuntu", "sudo": "ALL=(ALL) NOPASSWD:ALL", "shell": "/bin/bash",
                    "ssh_authorized_keys": [key.with_suffix(".pub").read_text().strip()]}],
@@ -312,7 +312,7 @@ def fresh_guest(work, args, prefix):
     console = work / ("console.log" if prefix == "smoke" else "pressure-console.log")
     with tempfile.TemporaryDirectory(prefix=prefix + "-", dir=work) as tmp:
         qemu, guest = boot(pathlib.Path(tmp), args.release, args.kernel, args.sysctl,
-                           work / f"{args.release}.img", console)
+                           work / f"{args.release}.img", console, boot_selection=getattr(args, "boot_selection", ""))
         try:
             guest.wait_ssh(900)
             yield guest

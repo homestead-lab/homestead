@@ -21,15 +21,38 @@ const check = (verdict, findings) => ({ to: "v1.37.1+k3s1", verdict, findings, c
 const row = c => ({ id: "cluster", name: "k3s", installed: "v1.36.4+k3s1", newest: "v1.37.1+k3s1", next: "v1.37.1+k3s1",
   behind: true, how: "suc", ...c });
 
-test("the Updates settings require an explicit custom platform choice independent of host kernels", async () => {
+test("the Updates settings use one policy and confirm custom before enabling it", async () => {
   const run = page();
   run("globalThis.card = {}; $ = () => card; globalThis.api = async () => ({settings:{platform:'validated',host:'any'},generated:'2026-12-10',source:'built-in'})");
   await run("validatedVersionsPaint()");
   const html = run("card.innerHTML");
-  assert.match(html, /name="vv_platform" value="validated" checked/);
-  assert.match(html, /name="vv_host" value="any" checked/);
-  assert.match(html, /Custom versions/);
-  assert.doesNotMatch(html, /name="vv_platform" value="custom" checked/);
+  assert.match(html, /aria-pressed="true"[^>]*>Validated only/);
+  assert.match(html, /aria-pressed="false"[^>]*>Custom/);
+  assert.doesNotMatch(html, /name="vv_host"|Newest kernels/);
+  run('globalThis.modal = (_, html) => card.innerHTML = html; api = () => { throw Error("Custom saved before confirmation") }; chooseVersionPolicy("custom")');
+  assert.match(run("card.innerHTML"), /Keep validated only/);
+  assert.match(run("card.innerHTML"), /Allow custom versions/);
+  assert.match(run("card.innerHTML"), /interrupt apps, VMs or storage/);
+});
+
+test("catalogue distinguishes identical component versions on different kernels and only lists outgoing signed tests", () => {
+  const run = page(), link = "https://github.com/homestead-lab/homestead/actions/runs/1234";
+  const base = {id:"old", tested:"2026-12-11", install_run:link, homestead:"2.9.1", topology:"three-server-ha",
+    parts:{k3s:"v1", "kube-vip":"0.11.1"}, host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-44",sysctls:{"kernel.example":"0"}},
+    upgrades_from:[]};
+  const next = {...base,id:"new",parts:{...base.parts,"kube-vip":"0.11.2"},upgrades_from:[{id:"old",run:link}]};
+  const other = {...base,id:"other",host:{...base.host,kernel:"7.0.0-45"}};
+  run("STATE.data.validated = " + JSON.stringify({combinations:[base, next, other]}));
+  const browse = run("combinationCatalogue"), review = run("combinationReview");
+  const html = browse([base,next,other],"old");
+  assert.match(html,/Three k3s servers/);
+  assert.match(html,/kernel.example = 0/);
+  assert.match(html,/Passed upgrade test/);
+  assert.match(browse([base,next,other],"other"),/No signed upgrade results/);
+  assert.match(review("old","new",link),/Installed[\s\S]+After update[\s\S]+0.11.1[\s\S]+0.11.2/);
+  assert.equal(review("other","new",link),"");
+  assert.equal(review("old","new",link + "5"),"");
+  assert.doesNotMatch(browse([]),/Signed combination|Tested together/);
 });
 
 test("a component row links to the upgrade run or explains why the route is held", () => {
@@ -38,6 +61,29 @@ test("a component row links to the upgrade run or explains why the route is held
   const held = reason(row({next:"",versions_note:"No tested upgrade path matches this cluster.",held:[{version:"v1.37.1",status:"untested"}]}));
   assert.match(held, /No tested upgrade path/);
   assert.doesNotMatch(held, /not tested yet/);
+});
+
+test("a Settings kernel offer groups hosts and an empty Custom offer cannot create an action", () => {
+  const run = page(), card = run("componentsCard");
+  const install = {spec:{parts:{k3s:"v1"},topology:"three-server-ha",homestead:"2.9.1",
+    host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-44",sysctls:{}}},reason:"No signed test matches."};
+  const offer = {kernel:"7.0.0-45",from:"7.0.0-44",source_id:"a",target_id:"b",version:"45.1"};
+  const hosts = {one:{kernel_update:offer}, two:{kernel_update:offer}, three:{kernel_update:{reason:"No signed kernel upgrade."}}};
+  run("STATE.data.kernelUpdates = " + JSON.stringify({hosts}));
+  const html = card({components:[],installed_combination:install}, true);
+  assert.match(html,/No matching test/);
+  assert.match(html,/Roll one host at a time/);
+  assert.match(html,/osUpdatesReview\(\[&#34;one&#34;,&#34;two&#34;\]\)|osUpdatesReview\(\[&quot;one&quot;,&quot;two&quot;\]\)/);
+  assert.match(html,/Kernel held/);
+  run("STATE.data.kernelUpdates = {hosts:{one:{kernel_update:{}}}}");
+  assert.doesNotMatch(card({components:[],installed_combination:install}, true), /Review kernel update|Kernel held/);
+});
+
+test("the upgrade sends the exact source and target IDs from the review", async () => {
+  const run = page();
+  run('globalThis.sent = []; globalThis.api = async (path, opts) => {if(opts) sent.push(JSON.parse(opts.body)); return {components:[]}}; globalThis.toast = () => {}');
+  await run('componentUpgradeGo("cdi", "v1.67.0", {source_id:"source",target_id:"destination"})');
+  assert.deepEqual(JSON.parse(run("JSON.stringify(sent)")), [{component:"cdi",to:"v1.67.0",source_id:"source",target_id:"destination"}]);
 });
 
 test("test details distinguish recorded, mixed and missing versions", () => {

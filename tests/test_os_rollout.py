@@ -129,6 +129,16 @@ class RolloutTests(unittest.TestCase):
         ROLLOUT.register(ops)
         return ops.RESOLVERS["os-rollout"](item)
 
+    def test_review_of_kernel_only_host_shows_the_exact_signed_package(self):
+        self.hosts.facts["node-1"] = {**facts(["linux-generic", "linux-image-7.0.0-55-generic"]), "package_manager": "apt"}
+        candidate = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": candidate}):
+            host = ROLLOUT.preview(["node-1"])["hosts"][0]
+            self.assertEqual(["linux-image-7.0.0-49-generic"], [r["name"] for r in host["updates"]])
+            self.assertEqual(candidate, host["kernel_update"])
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": {"reason": "waiting"}}):
+            self.assertEqual([], ROLLOUT.preview(["node-1"])["hosts"][0]["updates"])
+
     def run_until_done(self, limit=60, on_step=None):
         for _ in range(limit):
             ROLLOUT.tick(now=1000)

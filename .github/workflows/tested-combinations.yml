@@ -20,7 +20,7 @@ on:
         default: auto
         options: [auto, k3s-single, k3s-ha3, rke2-single]
       combination:
-        description: "Optional exact JSON spec for a reviewed initial profile or a one-component successor"
+        description: "Optional exact install spec or kernel trial with source, target and kernel package revisions"
         type: string
         required: false
 
@@ -61,7 +61,7 @@ jobs:
             echo 'No eligible new install or upgrade was found for this run.' >> "$GITHUB_STEP_SUMMARY"
             echo 'phases=[]' >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            echo 'phases=["fresh","upgrade","upgrade-kube-vip","fresh-ha3"]' >> "$GITHUB_OUTPUT"
+            echo 'phases=["fresh","upgrade","upgrade-kube-vip","fresh-ha3","rolling-kernel-ha3"]' >> "$GITHUB_OUTPUT"
           elif jq -e '.source != null' <<< "$trial" >/dev/null; then
             echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
           else
@@ -70,9 +70,10 @@ jobs:
 
           if [[ "$trial" != null ]]; then
             caption=$(jq -r '. as $t | .target as $to |
-              (if .source == null then ($to.parts | keys[] | select(. == "k3s" or . == "rke2"))
+              (if .kernel then "kernel"
+               elif .source == null then ($to.parts | keys[] | select(. == "k3s" or . == "rke2"))
                else ($to.parts | keys[] | select($t.source.parts[.] != $to.parts[.])) end) as $part |
-              "\($part) \($to.parts[$part]) · \($to.topology) · Homestead \($to.homestead)"' <<< "$trial")
+              "\($part) \($to.parts[$part] // $to.host.kernel) · \($to.topology) · Homestead \($to.homestead)"' <<< "$trial")
             echo "caption=$caption" >> "$GITHUB_OUTPUT"
           fi
 
@@ -108,7 +109,7 @@ jobs:
           ref: ${{ needs.discover.outputs.revision }}
           persist-credentials: false
       - name: Prepare space for the three-host cluster
-        if: matrix.phase == 'fresh-ha3' || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha'
+        if: endsWith(matrix.phase, '-ha3') || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha'
         run: |
           # These SDKs are preinstalled in the disposable GitHub-hosted image.
           sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
@@ -125,7 +126,7 @@ jobs:
             sudo systemctl start libvirtd
           fi
         env:
-          HA: ${{ matrix.phase == 'fresh-ha3' || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha' }}
+          HA: ${{ endsWith(matrix.phase, '-ha3') || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha' }}
       - name: Verify observed versions, workloads and original files through restart
         env:
           TRIAL: ${{ needs.discover.outputs.trial }}
@@ -141,6 +142,9 @@ jobs:
               fixture="$RUNNER_TEMP/kube-vip-upgrade.json"
               jq '.update = {"kube-vip":"0.11.2"}' tests/integration/combination-proof.json > "$fixture"
               TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture "$fixture")
+              PHASE=upgrade
+            elif [[ "$PHASE" == rolling-kernel-ha3 ]]; then
+              TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture tests/integration/combination-proof.json --profile k3s-ha3 --kernel-proof)
               PHASE=upgrade
             elif [[ "$PHASE" == fresh-ha3 ]]; then
               TRIAL=$(python3 scripts/tested_combinations.py plan --proof-fixture tests/integration/combination-proof.json --profile k3s-ha3)
