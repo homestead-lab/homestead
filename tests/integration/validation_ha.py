@@ -56,6 +56,16 @@ def cluster(work, args, prefix):
         yield guests
 
 
+def storage_path(leader):
+    query = "-n longhorn-system get settings.longhorn.io default-data-path -o jsonpath='{.value}'"
+    leader.kubectl("-n longhorn-system wait --for=create settings.longhorn.io/default-data-path --timeout=300s",
+                   timeout=320)
+    path = leader.kubectl(query).strip()
+    if path not in ("/mnt/longhorn-os", "/var/lib/longhorn"):
+        raise ValueError("The first server did not report a storage folder supported by the join installer.")
+    return path
+
+
 def members(guests, desired, host_info):
     leader = guests[0]
     nodes = json.loads(leader.kubectl("get nodes -o json"))["items"]

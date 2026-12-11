@@ -243,5 +243,21 @@ class TestedCombinationTests(unittest.TestCase):
             runner.vm.install(guest, "", installer_ref="main")
 
 
+    def test_ha_join_uses_the_storage_setting_of_the_first_server(self):
+        leader, peer = Mock(), Mock()
+        for folder in ("/mnt/longhorn-os", "/var/lib/longhorn"):
+            leader.kubectl.return_value = folder
+            path = runner.ha.storage_path(leader)
+            self.assertIn("default-data-path", leader.kubectl.call_args.args[0])
+            runner.vm.install(peer, "", installer_ref="v2.9.1-dev.23", join=("192.0.2.11", "join-token", path))
+            command = peer.ssh.call_args.args[0]
+            self.assertIn("HS_LONGHORN_DATA_PATH=" + folder, command)
+            self.assertNotIn("join-token", command)
+            self.assertEqual("join-token\n", peer.ssh.call_args.kwargs["input_text"])
+        leader.kubectl.return_value = ""
+        with self.assertRaisesRegex(ValueError, "storage folder"):
+            runner.ha.storage_path(leader)
+
+
 if __name__ == "__main__":
     unittest.main()

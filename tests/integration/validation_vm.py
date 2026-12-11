@@ -191,8 +191,9 @@ def install(guest, kernel, pin="", homestead="", host_package="", checkout=None,
             source = INSTALLER.replace("/main/", f"/{installer_ref}/")
         guest.ssh(f"curl --retry 3 -fsSL {source} -o {installer}")
     if join:
-        server, token = join
+        server, token, storage_path = join
         env = env.replace("HS_ROLE=new", "HS_ROLE=server") + " HS_SERVER=" + shlex.quote(server)
+        env += " HS_LONGHORN_DATA_PATH=" + shlex.quote(storage_path)
         guest.ssh(f'read -r token && sudo env HS_TOKEN="$token" {env} sh {installer} > /tmp/install.log 2>&1',
                   input_text=token + "\n", timeout=3600)
         return
