@@ -459,11 +459,10 @@ def upgrade(component, target, options=None, reserve=None):
     if target != found["next"]:
         raise ValueError(f"{found['name']} goes from {found['installed']} to {found['next']} next, so "
                          f"{target} would skip a step")
-    return _dispatch_component(found, target, options, reserve)
+    return _dispatch_component(component, found, target, options, reserve)
 
 
-def _dispatch_component(found, target, options, reserve):
-    component = found["id"]
+def _dispatch_component(component, found, target, options, reserve):
     # Outside what the project supports, or a known break: the review shows
     # why, and goes ahead only with its tick (the table can be out of date).
     if (found.get("check") or {}).get("verdict") == "blocked" and (options or {}).get("accept_check") is not True:
@@ -590,7 +589,7 @@ def dispatch_reviewed_step(operation_id):
                 raise ValueError("The reviewed move changed before dispatch.")
             return _reserve_upgrade(result, move_id=operation_id, move_step=ref["idx"])
         try:
-            return _dispatch_component(found, step["to"], options, reserve)
+            return _dispatch_component(found["id"], found, step["to"], options, reserve)
         finally:
             homestead_routes.forget("components", "helm", "platform")
 

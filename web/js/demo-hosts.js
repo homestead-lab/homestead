@@ -571,6 +571,9 @@
             how: "helmchart", phase: "Deployed", note: "",
             held: [{ version: "v1.6.1", status: "bad", reason: "VMs with a TPM do not start" }], versions_note: "1 newer version not yet validated" }] : [])] };
     },
+    "/api/cluster/components/path": {status:"unavailable", reason:"This demo cluster has no matching tested combination.", steps:[], target_id:null},
+    "/api/cluster/components/move/preview": () => { throw Error("Select a tested destination before reviewing a move."); },
+    "/api/cluster/components/move/start": () => { throw Error("A reviewed move is required."); },
     "/api/cluster/components/manage-operator": {ok:true, detail:"Homestead operator upgrades enabled"},
     "/api/cluster/components/upgrade": { ok: true, component: "cluster", name: "k3s", from: "v1.31.4+k3s1", to: "v1.31.12+k3s1",
       detail: "Installing Rancher's system-upgrade-controller first; then the servers move to v1.31.12+k3s1 one at a time, and the agents after them" },

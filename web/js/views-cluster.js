@@ -369,7 +369,7 @@ window.showCombinationPath = async (target = "") => {
   modal("Move to a tested set", '<p id="comboPathLoading">Reading installed versions…</p>');
   const loading = $("#comboPathLoading");
   try {
-    const path = await api("/api/cluster/components/path" + (target ? "?target=" + encodeURIComponent(target) : ""));
+    const path = await api("/api/cluster/components/path?target=" + encodeURIComponent(target));
     if (!loading || $("#comboPathLoading") !== loading || !modalIsOpen()) return;
     const steps = (path.steps || []).map(s => `<li><strong>${esc(combinationLabel(s.part))}</strong> ${esc(s.from)} → ${esc(s.to)} · ${s.combination ? "Tested together" : "Untested combination"}
       ${s.combination ? "" : `<details><summary>Versions CI would need to test</summary>${combinationVersions(s.spec)}</details>`}</li>`);
