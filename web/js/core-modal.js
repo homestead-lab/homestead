@@ -4,7 +4,6 @@
    is dismissed or a newer failure replaces it, so a person who looked away
    still sees why; anything else politely, for a few seconds. */
 function toast(msg, kind = "") {
-  liftToasts();
   const box = $("#toast");
   if (kind === "bad") [...box.children].filter(old => old.dataset.stays).forEach(old => old.remove());
   const d = document.createElement("div");
@@ -32,6 +31,7 @@ function toast(msg, kind = "") {
     setTimeout(() => d.remove(), 4200);
   }
   box.appendChild(d);
+  liftToasts();
 }
 /* Toasts and the job tray share the bottom-right corner, so toasts stand on
    top of the tray - however tall it is, open or closed - rather than over it. */
@@ -39,6 +39,17 @@ function liftToasts() {
   const tray = $("#jobTray");
   const height = tray && !tray.classList.contains("hidden") ? tray.getBoundingClientRect().height : 0;
   document.documentElement.style.setProperty("--tray-lift", height ? `${Math.ceil(height) + 8}px` : "4px");
+  const box = $("#toast");
+  if (!box?.childElementCount) return;
+  // A sheet on a phone can fill the screen. Keep the active footer and
+  // its shortcut clear, even when a notification arrived before the sheet.
+  const footer = $("#modal:not(.hidden)") && [...document.querySelectorAll("#mbody .ui-actions")].reverse()
+    .find(el => el.getClientRects().length && !el.closest(".ui-callout"));
+  const edge = footer && footer.getBoundingClientRect();
+  const lift = edge && edge.top > 0 && edge.top < window.innerHeight
+    && edge.bottom > window.innerHeight - box.getBoundingClientRect().height - 18
+    && edge.right >= box.getBoundingClientRect().left ? Math.max(footer.offsetHeight, window.innerHeight - edge.top) : 0;
+  box.style.setProperty("--dialog-lift", Math.ceil(lift) + "px");
 }
 if (window.ResizeObserver && $("#jobTray")) {
   new ResizeObserver(liftToasts).observe($("#jobTray"));
@@ -214,12 +225,21 @@ if (typeof MutationObserver === "function" && typeof requestAnimationFrame === "
     pending = true;
     requestAnimationFrame(() => {
       pending = false;
-      if (modalIsOpen()) syncDialogRequirement(body);
+      if (modalIsOpen()) {
+        syncDialogRequirement(body);
+        if ($("#toast")?.childElementCount) liftToasts();
+      }
     });
   };
   new MutationObserver(refresh).observe(body, {childList:true, subtree:true, attributes:true,
     attributeFilter:["disabled", "hidden", "class", "aria-invalid", "data-review-state", "data-review-ack", "required", "aria-busy"]});
   for (const event of ["input", "change", "toggle"]) body.addEventListener(event, refresh, true);
+  window.addEventListener("resize", refresh);
+  // The opening animation scales the box, so measure again at its final size.
+  body.closest(".modalbox")?.addEventListener("animationend", event => {
+    if (event.target === event.currentTarget) refresh();
+  });
+  if (window.ResizeObserver && $("#toast")) new ResizeObserver(liftToasts).observe($("#toast"));
 }
 
 /* Focus in a dialog (#486): opening one moves focus into it - its first

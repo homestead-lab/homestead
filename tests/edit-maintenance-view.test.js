@@ -358,7 +358,11 @@ test('each app and VM may move or wait for the host, and the choice is sent', as
   assert.match(t.html(), /stops and waits[^]*it cannot live-migrate/);
   assert.match(t.html(), /&lt;web&gt;/);
   assert.doesNotMatch(t.html(), /id="pw_allow"/);
+  assert.match(t.html(), /2 move · 1 stop until this host returns/);
   t.fields['#pw_hold_0']={value:'wait'};
+  t.fields['#pw_impact']={};
+  t.c.window.nodePowerChoices();
+  assert.equal(t.fields['#pw_impact'].textContent, '1 move · 2 stop until this host returns');
   await t.c.window.nodePower('host1','reboot');
   assert.deepEqual(t.sent[0].body.choices, {'Deployment/lab/plex':'wait'});
 });

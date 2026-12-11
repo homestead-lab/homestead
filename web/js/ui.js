@@ -281,7 +281,7 @@ const UI = (() => {
   /* [[label, valueHtml, icon?], ...] - values are HTML so they can carry chips.
      icons: false leaves the icons out, for the few tiles under a details
      sidebar's section heading, where the heading already says what they are. */
-  const facts = (pairs, { icons = true } = {}) => `<dl class="ui-facts${icons ? "" : " plain"}">${pairs.filter(Boolean).map(([label, valueHtml, chosen]) =>
+  const facts = (pairs, { rows = false, icons = !rows } = {}) => `<dl class="ui-facts${icons ? "" : " plain"}${rows ? " ui-fact-rows" : ""}">${pairs.filter(Boolean).map(([label, valueHtml, chosen]) =>
     `<div><dt>${icons ? factIconSvg(label, chosen) : ""}${text(label)}</dt><dd>${valueHtml}</dd></div>`).join("")}</dl>`;
 
   /* The summary line (design.md "What needs a person is in the summary line"):
@@ -950,12 +950,15 @@ const UI = (() => {
     const primary = p && !(blocked && (shape === "review" || shape === "confirm"))
       ? button(p.label, p.onclick, { kind: p.danger ? "danger" : "pri", id: p.id || "", disabled: !!p.disabled, attrs: p.attrs || "" }) : "";
     const asks = spec.ack && !blocked && (shape === "review" || shape === "confirm");
+    const stopped = blocked && (shape === "review" || shape === "confirm");
+    const findings = issues.length ? notices(issues, title, {actions:spec.issueActions || "", blocked:stopped}) : "";
     return `<div class="ui-dialog ui-dialog-${shape} ui-stack">`
       + subjectHtml(spec.subject)
+      + (stopped ? findings : "")
       + (spec.lead ? lead(spec.lead) : "")
       + (spec.steps ? track(spec.steps.list || [], spec.steps.current ?? 0, { ...(spec.progress || {}), unit: spec.steps.unit || "Step" }) : "")
       + (spec.progress && !spec.steps ? progress(spec.progress.value ?? null, spec.progress) : "")
-      + (issues.length ? notices(issues, title, { actions: spec.issueActions || "", blocked: blocked && (shape === "review" || shape === "confirm") }) : "")
+      + (stopped ? "" : findings)
       + (spec.body || "")
       + detailsHtml(spec.details)
       + (asks ? ack(spec.ack.id, spec.ack.sentence, { onchange: spec.ack.onchange || "" }) : "")

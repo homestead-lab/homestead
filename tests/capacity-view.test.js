@@ -59,7 +59,7 @@ test("a VM blocked only by memory says so in one line, and its routine notes wai
     candidates: [{ name: "k3s-test", eligible: false, reasons: ["memory request exceeds remaining scheduler capacity"], allocatable_gb: 30.6, reserved_gb: 22.4 }] });
   const notice = between(html, 'class="ui-callout bad"', "<section");
   assert.match(notice, /Cannot start/);
-  assert.match(notice, /ui-notice-first[^>]*>No host has enough memory left for it\. It reserves 23\.08 GiB\./);
+  assert.match(notice, /ui-notice-first[^>]*>No host has 23\.08 GiB of memory available\. Free memory or reduce the requested amount\./);
   assert.doesNotMatch(notice, /LAN network|state is kept|Power requests|no ready host|no scheduling order|spread rules|vm-launcher-estimate/);
   assert.match(html, /<h4>Hosts<\/h4>/, "no host has room, so not Hosts with room");
   assert.match(html, /not enough memory: 8\.2 of 30\.6 GiB is left, and it reserves 23\.08 GiB/);

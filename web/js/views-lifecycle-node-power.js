@@ -116,6 +116,15 @@ const nodePowerBlockersTicked = plan => {
   const ticked = new Set(nodePowerTickedIds());
   return rows.every(b => ticked.has(b.id));
 };
+function powerImpact(actions) {
+  const waits = actions.filter(v => v === "wait").length, moves = actions.filter(v => v === "move").length;
+  const other = actions.length - waits - moves;
+  return [moves && `${moves} move`, waits && `${waits} stop until this host returns`, other && `${other} need attention`].filter(Boolean).join(" · ");
+}
+window.nodePowerChoices = () => {
+  const line = $("#pw_impact");
+  if (line) line.textContent = powerImpact(window.__nodePowerPlan.hold.map((h,i) => $("#pw_hold_" + i)?.value || h.default));
+};
 window.nodePowerReady = () => {
   const button = $("#pw_execute");
   const plan = window.__nodePowerPlan;
@@ -200,29 +209,31 @@ const NODE_POWER = UI.reviewFlow({
     ? `<b>${esc(node)}</b> ${action === "reboot" ? "restarts" : "turns off"} without moving apps or VMs first. Services on this host will stop.`
     : `Apps and VMs move or stop until <b>${esc(node)}</b> returns.`;
   const summary = [
-    UI.lead(lead),
-    UI.facts([["On the host", `${plan.pods} app cop${plan.pods === 1 ? "y" : "ies"} · ${plan.vms?.length || 0} VM${plan.vms?.length === 1 ? "" : "s"}`],
-      hold.length ? ["Moves", String(hold.filter(h => h.default === "move").length)] : null,
-      hold.length ? ["Waits for the host", String(hold.filter(h => h.default === "wait").length)] : null,
-      drainBlockers.length ? ["Risks", UI.chip(`${drainBlockers.length} to review`, "warn")] : null,
-      volumes.length ? ["Copies on other hosts", volumes.some(v => v.risk === "unavailable") ? UI.chip("none for some", "bad")
-        : volumes.some(v => v.risk === "single-copy") ? UI.chip("one for some", "warn") : UI.chip("yes", "ok")] : null]),
+    plan.ready ? UI.lead(lead) : "",
     plan.blockers?.length
       ? UI.notices([...plan.blockers.map(b => ["bad", b]), ...concerns.map(w => ["warn", w])],
           action === "reboot" ? "Restart blocked" : "Shutdown blocked", {blocked:true})
         + (overridable ? `<label class="switch" data-need="admin"><input type="checkbox" onchange="if (this.checked) nodePowerReview(${jsq(node)},${jsq(action)},true)">
             Review a forced ${esc(action === "reboot" ? "restart" : "shutdown")} without moving apps or VMs first</label>` : "")
       : concerns.length ? UI.callout(forced ? "bad" : "warn", forced ? "Effects of forcing" : "Check before continuing", `<ul class="ui-list">${concerns.map(c => `<li>${esc(c)}</li>`).join("")}</ul>`) : "",
-    UI.more("After the request", "Progress is shown in Recent jobs. " + (outage || forced ? "Check the apps, VMs and storage when the host is back." : plan.cordoned ? "The host will continue to refuse new apps." : "The host takes new apps again when it is back with its volumes.")),
+    UI.facts([
+      hold.length ? ["Apps and VMs", `<span id="pw_impact">${powerImpact(hold.map(h => h.default))}</span>`]
+        : ["On this host", `${plan.pods} app cop${plan.pods === 1 ? "y" : "ies"} · ${plan.vms?.length || 0} VM${plan.vms?.length === 1 ? "" : "s"}`],
+      volumes.length ? ["Storage", volumes.some(v => v.risk === "unavailable") ? UI.chip("Some volumes will be unavailable", "bad")
+        : volumes.some(v => v.risk === "single-copy") ? UI.chip("Some volumes will have only one copy", "warn")
+        : "Other hosts have healthy copies"] : null,
+      plan.ready ? ["On return", outage || forced ? "Check apps, VMs and storage." : plan.cordoned
+        ? "The host will continue to refuse new apps." : "The host accepts new apps once storage is ready."] : null,
+    ], {rows:true}),
   ].join("");
   const apps = plan.hold ? (hold.length
       ? `<p class="ui-help">${outage ? "Nothing can move off the only host. Each app stops cleanly and starts again afterwards."
-          : "Move starts it on another host now. Wait stops it and starts it on this host again afterwards, for apps tied to this host."}</p>`
+          : "Choose which apps move and which wait for this host to return."}</p>`
         + UI.table([{ label: "App or VM" }, { label: "While the host is down" }], hold.map((h, i) => [
           `<span class="mono">${esc(h.ns)}/${esc(h.name)}</span> <span class="sub">${h.kind === "VirtualMachine" ? "VM" : esc(h.kind)}${h.here > 1 ? ` · ${h.here} copies` : ""}</span>`,
           !h.options.length ? UI.chip(h.why || "stop it manually", "bad")
           : h.options.length === 1 ? `${UI.chip(h.options[0] === "wait" ? "stops and waits" : h.kind === "VirtualMachine" ? "moves while running" : "moves", h.options[0] === "wait" ? "warn" : "ok")}${h.why ? ` <span class="sub">${esc(h.why)}</span>` : ""}`
-          : `<select id="pw_hold_${i}" data-hold="${esc(h.id)}" aria-label="${esc(h.ns)}/${esc(h.name)} while the host is down">
+          : `<select id="pw_hold_${i}" data-hold="${esc(h.id)}" onchange="nodePowerChoices()" aria-label="${esc(h.ns)}/${esc(h.name)} while the host is down">
               <option value="move" ${h.default === "move" ? "selected" : ""}>${h.kind === "VirtualMachine" ? "Move while running" : "Move"} to ${esc(h.hosts.length === 1 ? h.hosts[0] : "another host")}</option>
               <option value="wait" ${h.default === "wait" ? "selected" : ""}>Stop and wait for this host</option></select>`]))
       : `<div class="ui-empty">No apps or VMs run on this host.</div>`)
@@ -234,14 +245,14 @@ const NODE_POWER = UI.reviewFlow({
     ? UI.table([{ label: "Volume" }, { label: "Copies" }], volumes.map(v => [`<span class="mono">${esc(v.claim)}</span>`, UI.chip(...(risk[v.risk] || risk.resync))]))
     : `<div class="ui-empty">No volume copies were found on this host.</div>`;
   // A removable row's button opens its own review (nodePowerRemoveOrphans).
-  const blockersHtml = `<p class="ui-help">Apps may fail to move. Resolve or accept each risk.</p>`
-    + drainBlockers.map((b, i) => `<div>${UI.ack(`pw_blocker_${i}`, b.what, { onchange: "nodePowerReady()", attrs: `data-drain-ack="${esc(b.id)}"` })}
+  const blockersHtml = plan.ready ? `<p class="ui-help">Apps may fail to move. Resolve or accept each risk.</p>` : "";
+  const risks = blockersHtml + drainBlockers.map((b, i) => `<div>${plan.ready ? UI.ack(`pw_blocker_${i}`, b.what, { onchange: "nodePowerReady()", attrs: `data-drain-ack="${esc(b.id)}"` }) : esc(b.what)}
       ${UI.more("Resolution", `${esc(b.why)} ${esc(b.fix)}`, false, `pw_blocker_fix_${i}`)}${!b.can_remove ? ""
         : can("admin") ? UI.button("Remove leftover records", `nodePowerRemoveOrphans(${i})`, { id: `pw_blocker_remove_${i}`, attrs: `data-drain-blocker="${esc(b.id)}"` })
         : `<p class="ui-help">An admin can remove these leftover records here.</p>`}</div>`).join("");
   const sections = [
     { key: "summary", title: "Summary", html: summary },
-    drainBlockers.length ? { key: "drain", title: `Risks to review · ${drainBlockers.length}`, html: blockersHtml } : null,
+    drainBlockers.length ? { key: "drain", title: `Risks to review · ${drainBlockers.length}`, html: risks } : null,
     { key: "apps", title: `${plan.hold ? "Apps and VMs" : "What goes down"} · ${plan.hold ? hold.length : workloads.length}`, html: apps },
     { key: "volumes", title: `Volume copies · ${volumes.length}`, html: copies },
     budgets.length ? { key: "budgets", title: `Interruption limits · ${budgets.length}`, html: UI.table([{ label: "Pod" }, { label: "Budget" }], budgets.map(b => [`<span class="mono">${esc(b.pod)}</span>`,
@@ -251,12 +262,12 @@ const NODE_POWER = UI.reviewFlow({
   ];
   // The confirmation stays in view whichever section is open.
   const confirm = plan.ready ? [
-    UI.typedConfirm({ id: "pw_confirm", expect: node, oninput: "nodePowerReady()" }),
     outage ? UI.ack("pw_outage", action === "reboot"
       ? "Restart anyway. The whole cluster, including Homestead, is offline until the host returns."
       : "Shut down anyway. The whole cluster stays offline until the host is turned on manually.", {onchange:"nodePowerReady()"}) : "",
     !outage && (plan.hold ? strandedMove : plan.stranded?.length) ? UI.ack("pw_allow", `Leave ${plan.stranded.length === 1 ? "1 app or VM" : `${plan.stranded.length} apps and VMs`} offline`, {onchange:"nodePowerReady()"}) : "",
     plan.requires_data_ack ? UI.ack("pw_data", "Continue despite the risk to volume copies", {onchange:"nodePowerReady()"}) : "",
+    UI.typedConfirm({ id: "pw_confirm", expect: node, oninput: "nodePowerReady()" }),
   ].join("") : "";
   childModal(`${forced ? `Forced ${verb.toLowerCase()}` : verb} · ${node}`, UI.sectionForm("hostPower", sections,
     plan.ready ? UI.button(`${forced ? "Force " + verb.toLowerCase() : verb + " host"}`, `nodePower(${jsArg(node)},${jsArg(action)})`, { kind: "danger", id: "pw_execute", disabled: true }) : "",
@@ -417,6 +428,6 @@ window.nodePowerFollow = (id, intro = "", initial = null) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  nodePowerDrainBlockers, nodePowerTickedIds, nodePowerBlockersTicked, orphanReview, NODE_POWER, NODE_POWER_FOLLOW, nodePowerSteps,
+  nodePowerDrainBlockers, nodePowerTickedIds, nodePowerBlockersTicked, powerImpact, orphanReview, NODE_POWER, NODE_POWER_FOLLOW, nodePowerSteps,
   nodePowerProgressMarkup
 };

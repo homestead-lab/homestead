@@ -76,6 +76,11 @@ try {
     const shortcut = sized.locator("#mbody .dialog-requirement");
     await shortcut.waitFor();
     assert.match(await shortcut.innerText(), /Risks/);
+    await sized.evaluate(() => toast("A background check failed", "bad"));
+    const banner = await sized.locator("#toast [role=alert]").boundingBox();
+    const footer = await sized.locator("#mbody .stepper-foot").boundingBox();
+    assert.ok(banner.y + banner.height <= footer.y || banner.x >= footer.x + footer.width
+      || banner.y >= footer.y + footer.height, "a notification leaves the dialog actions visible");
     await shortcut.press("Enter");
     const consent = sized.locator("#testConsent");
     await consent.waitFor();

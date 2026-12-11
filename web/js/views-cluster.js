@@ -597,8 +597,7 @@ function componentsCard(r, settings = false) {
 }
 
 const COMPONENT_EFFECT = {
-  cluster: (c, to) => `Each host restarts on ${to} in turn, servers first. Its apps wait or move in the meantime.
-    On a single-host cluster, everything, including Homestead, is unavailable for a minute or two.`,
+  cluster: () => "Hosts restart one at a time, servers first. Apps move or wait. On a single host, all services including Homestead go offline for 1–2 minutes.",
   longhorn: (c, to) => `Upgrade Longhorn to ${to} after checking its V2 volumes and host requirements.`,
   kubevirt: (c, to) => `KubeVirt's operator rolls out ${to}. Running VMs keep running, and use the new version when they restart or move.`,
   cdi: (c, to) => `CDI's operator rolls out ${to}. Disk imports in progress may restart.`,
@@ -826,10 +825,11 @@ const PAIR_STATUS = { supported: ["Supported", "ok"], eol: ["Kubernetes past end
 
 const checkSource = url => url ? `<a class="btn sm" href="${safeHref(url)}" target="_blank" rel="noopener noreferrer">${icon("ext")}Source</a>` : "";
 
-function componentCheckList(r) {
+function componentCheckList(r, summarized = new Set()) {
   const rank = {block:0, warn:1, unknown:2};
   const rows = [...(r.findings || [])].sort((a,b) => (rank[a.level] ?? 3) - (rank[b.level] ?? 3)).map(f => { const [label, tone] = CHECK_LEVEL[f.level] || CHECK_LEVEL.unknown;
-    return { tone, label, title: f.title, detail: f.detail, actionsHtml: checkSource(f.source) }; });
+    return { tone, label, title: summarized.has(f) ? f.detail || label : f.title,
+      detail: summarized.has(f) ? "" : f.detail, actionsHtml: checkSource(f.source) }; });
   return `${rows.length ? UI.insightList(rows) : `<p class="dim small">Homestead's table says nothing about ${esc(r.to)}.</p>`}
     <p class="dim xs">Compatibility guidance reviewed on ${esc(r.checked)}.
       ${UI.button("Homestead test results", "openOperation('/settings?tab=updates#validatedVersionsCard')", {size:"sm"})}</p>`;
@@ -858,7 +858,12 @@ function componentCheckSection(r, {allowConfirmation = true, onchange = "$('#cmp
   if (!r) return "";
   const risk = r.verdict === "blocked";
   const summary = r.findings?.length && (risk || r.verdict === "check") ? "" : componentVerdict(r);
-  return UI.section(risk ? "Compatibility risk" : "Before upgrading", summary + componentCheckList(r))
+  const urgent = (r.findings || []).filter(f => ["block","warn","unknown"].includes(f.level));
+  const visible = urgent.sort((a,b) => Number(b.level === "block") - Number(a.level === "block"))
+    .map(f => `<li>${esc(f.title)}</li>`).join("");
+  return UI.section(risk ? "Compatibility risk" : "Compatibility", summary
+    + (visible ? `<ul class="compatibility-summary">${visible}</ul>` : "")
+    + UI.more("Test results and sources", componentCheckList(r, new Set(urgent))))
     + (risk && allowConfirmation ? UI.ack("cmp_check_ack", "Continue with this update despite the compatibility risk.", {onchange}) : "");
 }
 

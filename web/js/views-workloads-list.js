@@ -544,7 +544,7 @@ function noRoomLine(plan) {
   const hosts = plan.candidates || [];
   if (!hosts.length || hosts.some(host => host.eligible)) return "";
   return hosts.every(host => (host.reasons || []).some(reason => HOST_MEMORY.test(reason)))
-    ? `No host has enough memory left for it. It reserves ${plan.pod_request_gb ?? "?"} GiB.` : "";
+    ? `No host has ${plan.pod_request_gb == null ? "enough memory" : plan.pod_request_gb + " GiB of memory"} available. Free memory or reduce the requested amount.` : "";
 }
 window.capacityHostTable = capacityHostTable;
 
