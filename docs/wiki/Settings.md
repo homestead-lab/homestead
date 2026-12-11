@@ -126,9 +126,10 @@ Ready or now runs Homestead's leader is not used: the host with the fewest apps
 goes first, and the review says why. Once the first host is updated and
 restarted, the run waits, checking that the host is Ready, that Longhorn's
 manager, KubeVirt's handler and the node probe on it are Ready, and that
-nothing on it keeps crashing. **Wait before the other hosts** sets how long: 1,
-6, 12, 24 or 48 hours, 24 by default. A run keeps the wait it started with. If
-those checks keep passing and no new degraded or critical alert is raised in
+nothing on it keeps crashing. **Wait before the other hosts** sets how long: no
+wait, or 1, 6, 12, 24 or 48 hours, 24 by default. With **No wait** the other
+hosts follow as soon as the first host passes those checks, still one at a
+time. A run keeps the wait it started with. If those checks keep passing and no new degraded or critical alert is raised in
 that time, the other hosts follow, one at a time. If a check fails, the run
 stops and the other hosts keep what they run.
 

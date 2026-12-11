@@ -66,9 +66,9 @@ class SettingsTests(Choosing):
         self.assertEqual(("", 24), (self.save()["canary"], self.save()["soak_h"]), "left out: automatic and a day")
 
     def test_only_the_offered_waits_are_taken(self):
-        for wait in (1, 6, 12, 24, 48):
+        for wait in (0, 1, 6, 12, 24, 48):
             self.assertEqual(wait, self.save(soak_h=wait)["soak_h"])
-        for wait in (0, 5, 72, "6", True, None, 6.5):
+        for wait in (-1, 5, 72, "6", "0", True, False, None, 6.5):
             with self.assertRaisesRegex(ValueError, "1, 6, 12, 24 or 48"):
                 self.save(soak_h=wait)
 
@@ -270,6 +270,30 @@ class WaitTests(Choosing):
                              "results": [{"node": "node-c", "ok": True, "updates": 1, "restarted": True}]}}
         ROLLOUT.step(state, now=T)
         self.assertEqual("node-c is the canary: the other hosts follow after 6 hours of it passing", state["rollout"]["message"])
+
+    def test_no_wait_is_kept_and_snapshot_as_no_wait(self):
+        self.save(soak_h=0)
+        self.assertEqual(0, ROLLOUT.settings()["soak_h"], "kept as no wait, not a day")
+        self.assertEqual(0, ROLLOUT.start("asked")["soak_s"])
+
+    def test_with_no_wait_the_others_follow_once_the_first_host_passes(self):
+        state = {"rollout": {"id": "os-2", "status": "running", "phase": "next", "index": 1, "nodes": ["node-c", "node-a"],
+                             "canary": "node-c", "soak_s": 0, "node": {}, "stop": False,
+                             "results": [{"node": "node-c", "ok": True, "updates": 1, "restarted": True}]}}
+        ROLLOUT.step(state, now=T)
+        self.assertEqual(0, state["rollout"]["soak"]["wait"], "not a day")
+        self.assertEqual("node-c is the canary: the other hosts follow once it passes its checks", state["rollout"]["message"])
+        self.assertEqual(("go", "node-c passed its checks as the canary"), self.look(state["rollout"]["soak"], 0))
+
+    def test_no_wait_still_stops_on_a_failed_check(self):
+        with mock.patch.object(CANARY, "checks", return_value="node-c is not Ready"):
+            verdict, words = CANARY.watch({"name": "node-c", "since": T, "wait": 0}, now=T)
+        self.assertEqual("stop", verdict)
+        self.assertIn("node-c is not Ready", words)
+
+    def test_a_run_saved_without_a_wait_keeps_a_day(self):
+        self.assertEqual(CANARY.SOAK, CANARY.wait_of({"name": "node-c", "since": T}))
+        self.assertEqual(0, CANARY.wait_of({"name": "node-c", "since": T, "wait": 0}))
 
     def test_an_hour_is_enough_when_that_is_the_wait(self):
         verdict, words = self.look({"name": "node-c", "since": T, "wait": HOUR}, HOUR)

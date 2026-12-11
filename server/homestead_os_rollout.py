@@ -169,7 +169,7 @@ def save_settings(cfg):
             raise ValueError(f"{canary} is not a host of this cluster. Choose another host.")
     soak = cfg.get("soak_h", DEFAULTS["soak_h"])
     if isinstance(soak, bool) or not isinstance(soak, int) or soak not in CANARY.WAITS:
-        raise ValueError("the wait before the other hosts is 1, 6, 12, 24 or 48 hours")
+        raise ValueError("the wait before the other hosts is none, or 1, 6, 12, 24 or 48 hours")
     kept = {"schedule": {"enabled": bool(schedule.get("enabled")), "days": days or ["sun"], "hour": hour,
                          "tz": str(schedule.get("tz") or "")[:64], "offset_min": max(-900, min(900, offset))},
             "reboot": cfg.get("reboot", "when-needed"), "single_copy": bool(cfg.get("single_copy")),
@@ -244,7 +244,8 @@ def _first_host(names, own, wanted, nodes, source=SAVED_FIRST, scope=None):
 
 def _soak_s(config):
     """The settings' wait before the other hosts, in seconds."""
-    return int(config.get("soak_h") or DEFAULTS["soak_h"]) * 3600
+    soak = config.get("soak_h")
+    return int(DEFAULTS["soak_h"] if soak is None else soak) * 3600
 # Jobs across the cluster that a smaller run waits for, as they restart or stop hosts.
 CLUSTER_JOBS = ("cluster-shutdown", "platform-upgrade", "harvester-upgrade", "k3s-cluster")
 
@@ -640,14 +641,15 @@ def step(state, now=None):
             rollout["phase"], rollout["soak"] = "canary", {"name": rollout["canary"], "since": now}
             # The run's own wait: a setting changed since does not change it. A run saved
             # before #1652 has none, and its canary keeps a day (homestead_os_canary.wait_of).
-            if rollout.get("soak_s"):
+            if rollout.get("soak_s") is not None:
                 rollout["soak"]["wait"] = int(rollout["soak_s"])
             wait = CANARY.wait_of(rollout["soak"])
             if rollout.get("canary_credit") and not first.get("updates") and not first.get("restarted"):
                 # A continued run whose first host already runs its updates: the
                 # time it has run counts. Alerts still count from now.
                 rollout["soak"]["credit"] = rollout["canary_credit"]
-            rollout["message"] = f"{rollout['canary']} is the canary: the other hosts follow after {CANARY.span(wait)} of it passing"
+            rollout["message"] = (f"{rollout['canary']} is the canary: the other hosts follow "
+                                  + (f"after {CANARY.span(wait)} of it passing" if wait else "once it passes its checks"))
             return True
         if rollout.get("stop") or rollout["index"] >= len(rollout["nodes"]):
             return _finish(state, rollout, now)
@@ -854,8 +856,8 @@ def _finish(state, rollout, now):
                  f"then its check stopped the update. {why[:1].upper()}{why[1:]}"]
     elif rollout.get("canary_unrestarted"):
         words = [f"{rollout['canary']} was updated first but not restarted, so the update stopped there and the other "
-                 f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates for "
-                 f"{CANARY.span(rollout.get('soak_s') or CANARY.SOAK)}"]
+                 f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates"
+                 + (f" for {CANARY.span(wait)}" if (wait := CANARY.wait_s(rollout.get('soak_s'))) else " and passed its checks")]
     if waiting:
         # Why the first was not restarted - the review's reason - so the job
         # says what to fix, not only who waits.
@@ -1070,7 +1072,7 @@ def alert_facts():
         return []    # its job was dismissed
     canary, left = rollout["canary"], [n for n in rollout["nodes"][rollout.get("index") or 0:] if n != rollout["canary"]]
     why = (f"{canary} was updated but not restarted" if rollout.get("canary_unrestarted")
-           else f"{canary}'s check found a problem during its {'day' if (rollout.get('soak_s') or CANARY.SOAK) == CANARY.SOAK else 'wait'}")
+           else f"{canary}'s check found a problem during its {'day' if CANARY.wait_s(rollout.get('soak_s')) == CANARY.SOAK else 'wait'}")
     return [{"key": f"os-update-stopped:{rollout.get('id')}", "category": "degraded", "severity": "degraded",
              "title": "An OS update stopped after its first host",
              "resolved": "The stopped OS update no longer needs attention",
@@ -1276,7 +1278,7 @@ def continue_preview(now=None):
         raise ValueError(NOTHING_TO_CONTINUE)
     canary = rollout["canary"]
     rest = [name for name in rollout["nodes"][rollout.get("index") or 0:] if name != canary]
-    soak = int(rollout.get("soak_s") or CANARY.SOAK)
+    soak = int(CANARY.wait_s(rollout.get("soak_s")))
     review = preview([canary] + rest, first=canary, source="the stopped update's first host", soak=soak)
     first = review["first_host"]["name"] or canary
     review.update(canary=first, credit_s=_credit(canary, now or time.time(), soak) if first == canary else 0,

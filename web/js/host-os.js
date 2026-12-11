@@ -365,15 +365,17 @@ window.osUpdates = async (child = false) => {
 /* The first host of an update of several hosts and how long the others wait
    for it (#1652). The host running Homestead's leader is never offered; a saved
    host that cannot go first now stays shown, so saving does not drop it unseen. */
-const OSU_WAITS = [1, 6, 12, 24, 48];
+const OSU_WAITS = [0, 1, 6, 12, 24, 48];
+// A run's wait in seconds: its own (0 is no wait), or a day for one saved before #1652.
+const osuWait = s => (typeof s === "number" && s >= 0 ? s : 24 * 3600);
 function osUpdatesFirstHostFields(s, choices) {
-  const saved = s.canary || "", wait = s.soak_h || 24;
+  const saved = s.canary || "", wait = s.soak_h ?? 24;
   const hosts = choices.map(name => `<option value="${esc(name)}"${name === saved ? " selected" : ""}>${esc(name)}</option>`).join("")
     + (saved && !choices.includes(saved) ? `<option value="${esc(saved)}" selected>${esc(saved)} (cannot go first now)</option>` : "");
   return `<div class="f"><label for="osu_canary">First host ${tip("In an update of several hosts, this host is updated first. The other hosts follow once it has passed its checks for the wait below. The host running Homestead's leader never goes first, and Automatic takes the host with the fewest apps.")}</label>
       <select id="osu_canary"><option value=""${saved ? "" : " selected"}>Automatic (fewest apps)</option>${hosts}</select></div>
     <div class="f"><label for="osu_soak">Wait before the other hosts</label><select id="osu_soak">${OSU_WAITS.map(h =>
-      `<option value="${h}"${h === wait ? " selected" : ""}>${h} h</option>`).join("")}</select></div>`;
+      `<option value="${h}"${h === wait ? " selected" : ""}>${h ? `${h} h` : "No wait"}</option>`).join("")}</select></div>`;
 }
 const osUpdatesRunning = r => r.rollout && r.rollout.status === "running" ? r.rollout : null;
 const osuHosts = n => `${n} host${n === 1 ? "" : "s"}`;
@@ -425,12 +427,13 @@ function osUpdatesContinueHtml(review) {
   const first = review.hosts.find(h => h.node === review.canary) || review.hosts[0];
   const rest = review.hosts.filter(h => h !== first).map(h => h.node);
   // The stopped run's own wait; a day for one saved before it could be chosen (#1652).
-  const wait = review.soak_s || 24 * 3600, left = Math.max(0, wait - (review.credit_s || 0));
+  const wait = osuWait(review.soak_s), left = Math.max(0, wait - (review.credit_s || 0));
   const span = wait === 24 * 3600 ? "a day" : osuSpan(wait);
   // With restarts set to never, the run restarts nothing: neither said nor held.
   const restarts = first.reboot && review.restart_policy !== "never";
   const restart = restarts ? "restarts it first, then " : "";
-  const watch = !left ? `checks it once more, as it has already run its updates for ${span},`
+  const watch = !wait ? "checks it once more,"
+    : !left ? `checks it once more, as it has already run its updates for ${span},`
     : review.credit_s ? `watches it for ${osuSpan(left)} more, as it has already run its updates for ${osuSpan(review.credit_s)},`
     : `watches it for ${span},`;
   const others = review.hosts.filter(h => h !== first);
@@ -558,8 +561,8 @@ const osuOrder = (review, first) => {
 function osUpdatesReviewFirstHtml(review, picked) {
   const first = review.first_host || {}, choices = first.choices || [];
   if (review.hosts.length < 2 || !choices.length) return "";
-  const wait = review.soak_s || 24 * 3600;
-  return `<div class="f"><label for="osu_review_first">First host ${tip(`The other hosts follow once it has passed its checks for ${wait === 24 * 3600 ? "a day" : osuSpan(wait)}. This choice is for this update only.`)}</label>
+  const wait = osuWait(review.soak_s);
+  return `<div class="f"><label for="osu_review_first">First host ${tip(`The other hosts follow once it has passed its checks${!wait ? "" : ` for ${wait === 24 * 3600 ? "a day" : osuSpan(wait)}`}. This choice is for this update only.`)}</label>
       <select id="osu_review_first" onchange="osUpdatesReviewFirst()"><option value=""${picked ? "" : " selected"}>Automatic (fewest apps): ${esc(first.auto || "")}</option>${
       choices.map(n => `<option value="${esc(n)}"${n === picked ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
       ${first.fallback ? `<p class="small dim">${esc(first.fallback)}</p>` : ""}</div>`;
@@ -688,7 +691,7 @@ function osUpdatesFollow(run) {
 window.osUpdatesWindow = () => { $("#osu_window").hidden = !$("#osu_on").checked; };
 window.osUpdatesSave = async () => {
   const body = { manage: $("#osu_manage").value, reboot: $("#osu_reboot").value, single_copy: $("#osu_single").checked,
-    canary: $("#osu_canary")?.value || "", soak_h: +($("#osu_soak")?.value || 24),
+    canary: $("#osu_canary")?.value || "", soak_h: +($("#osu_soak")?.value ?? 24),
     schedule: { enabled: $("#osu_on").checked, hour: +$("#osu_hour").value,
       days: [...document.querySelectorAll(".osu-days input:checked")].map(x => x.value),
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "", offset_min: -new Date().getTimezoneOffset() } };

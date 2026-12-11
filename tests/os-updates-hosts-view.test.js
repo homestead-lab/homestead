@@ -676,7 +676,7 @@ test("the settings offer a first host, never the leader's, and the wait before t
   assert.deepEqual(options(select(t.html(), "osu_canary")),
     [["", false, "Automatic (fewest apps)"], ["node-b", false, "node-b"], ["node-c", true, "node-c"]]);
   assert.deepEqual(options(select(t.html(), "osu_soak")),
-    [["1", false, "1 h"], ["6", true, "6 h"], ["12", false, "12 h"], ["24", false, "24 h"], ["48", false, "48 h"]]);
+    [["0", false, "No wait"], ["1", false, "1 h"], ["6", true, "6 h"], ["12", false, "12 h"], ["24", false, "24 h"], ["48", false, "48 h"]]);
   assert.match(t.html(), /<label for="osu_canary">First host/);
   assert.match(t.html(), /<label for="osu_soak">Wait before the other hosts/);
   assert.ok(t.reads.includes("/api/os-updates?choices=1"), "the settings ask for the hosts they may offer");
@@ -699,6 +699,15 @@ test("saving sends the first host and the wait", async () => {
     "#osu_on": { checked: false }, "#osu_hour": { value: "3" }, "#osu_canary": { value: "node-b" }, "#osu_soak": { value: "12" } });
   await t.c.window.osUpdatesSave();
   assert.deepEqual([t.sent[0].canary, t.sent[0].soak_h], ["node-b", 12]);
+});
+
+test("no wait is shown as saved and sent as 0, not a day", async () => {
+  const t = await opened({ state: { canary_choices: ["node-b"], settings: { ...SETTINGS, soak_h: 0 } } });
+  assert.deepEqual(options(select(t.html(), "osu_soak")).find(o => o[1]), ["0", true, "No wait"]);
+  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_single": { checked: false },
+    "#osu_on": { checked: false }, "#osu_hour": { value: "3" }, "#osu_canary": { value: "" }, "#osu_soak": { value: "0" } });
+  await t.c.window.osUpdatesSave();
+  assert.strictEqual(t.sent[0].soak_h, 0);
 });
 
 const firstHost = (extra = {}) => ({ name: "node-b", chosen: "node-b", auto: "node-c", fallback: "", choices: ["node-b", "node-c"], ...extra });
@@ -748,4 +757,7 @@ test("continuing counts the stopped run's own wait", async () => {
   assert.match(day, /watches it for a day/, "a run saved before the wait could be chosen");
   const six = t.c.osUpdatesContinueHtml({ ...preview(three()), canary: "node-b", credit_s: 0, soak_s: 6 * 3600, stopped: "" });
   assert.match(six, /watches it for 6 h,/);
+  const none = t.c.osUpdatesContinueHtml({ ...preview(three()), canary: "node-b", credit_s: 0, soak_s: 0, stopped: "" });
+  assert.match(none, /checks it once more, and then/, "no wait is not read as a day");
+  assert.doesNotMatch(none, /a day|already run its updates/);
 });
