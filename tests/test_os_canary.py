@@ -137,6 +137,26 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(["An OS update stopped after its first host"], [f["title"] for f in facts])
         self.assertIn("b was updated but not restarted, so a was not updated. Continue the update", facts[0]["body"])
 
+    def test_with_no_wait_a_stopped_run_never_speaks_of_a_day(self):
+        # #1652, No wait (soak_s 0): a 0 must not read as a run saved before the wait (a day).
+        state = self.rollout(soak_s=0, results=[{"node": "b", "ok": True, "restarted": False, "restart_needed": True,
+                                                  "note": "updates installed, but the restart was not done: a pod is stuck"}])
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}):
+            ROLLOUT.step(state, now=T)
+            ROLLOUT.step(state, now=T + 60)
+        self.assertIn("They follow only once b has run its updates and passed its checks", state["rollout"]["message"])
+        self.assertNotIn("a day", state["rollout"]["message"])
+        failed = self.rollout(soak_s=0)
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}):
+            ROLLOUT.step(failed, now=T)
+            with mock.patch.object(CANARY, "watch", lambda soak, now: ("stop", "the canary failed its checks: b is not Ready")):
+                ROLLOUT.step(failed, now=T + 60)
+            ROLLOUT.step(failed, now=T + 120)
+        with mock.patch.object(ROLLOUT, "_load", lambda: failed), \
+                mock.patch.object(ROLLOUT.OPS, "stored", lambda: [{"id": "op-1", "kind": "os-rollout", "ref": {"rollout": "os-1"}}]):
+            facts = ROLLOUT.alert_facts()
+        self.assertIn("b's check found a problem during its wait", facts[0]["body"])
+
     def test_a_run_that_does_not_restart_hosts_still_soaks_its_canary(self):
         state = self.rollout(restart="never", results=[{"node": "b", "ok": True, "restart_needed": True,
                                                         "note": "Updates installed. " + ROLLOUT.NEEDS_RESTART}])
