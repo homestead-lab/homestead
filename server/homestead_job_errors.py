@@ -112,6 +112,7 @@ KEEPS_GUARDS = {
     "set-restart": "a pod and its volume are being moved to another host",
     "share-remove": "a share and its data are being removed",
     "snapshot-delete": "a snapshot is being removed",
+    "restart-prep": "volume copies are being prepared for a restart",
     "snapshot-revert": "a volume is being put back to a snapshot",
     "unraid-vm-import": "data is being copied into a disk",
     "vm-create": "a VM and its disks are being made",
@@ -171,6 +172,7 @@ DEADLINES = {
     "share-remove": ("homestead_shares", "removal_progress", 1200),
     "smart-test": ("homestead_smart", "_progress", 600),  # once the drive no longer says the test runs
     "snapshot-delete": ("homestead_snapshot_delete", "TIMEOUT"),
+    "restart-prep": ("homestead_restart_prep", "TIMEOUT"),
     "snapshot-revert": ("homestead_revert", "WAIT"),  # one limit per phase
     "unraid-vm-import": ("homestead_unraid_vms", "FINISH_LIMIT"),  # and READY_LIMIT
     "volume-copy-move": ("homestead_copy_move", "status", 3600),  # plus 120 s a GiB

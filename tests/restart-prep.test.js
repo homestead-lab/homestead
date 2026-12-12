@@ -1,0 +1,65 @@
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict");
+const fs = require("node:fs"), vm = require("node:vm");
+
+function demo() {
+  const nodes = {}, requests = [];
+  const volume = {claim:"app", node:"host", volume:"data", namespace:"lab", token:"version",
+    actions:["check","snapshot"], head:5*2**30, unchecked:3*2**30, margin:17*2**30, total:1};
+  const plan = {node:"host",volumes:[volume, {claim:"private<disk>",actions:[],reason:"Excluded by policy."}]};
+  const c = { console, esc:s=>String(s).replaceAll("<","&lt;"), jsArg:JSON.stringify, document:{addEventListener(){}},
+    $:s=>nodes[s], childModal:()=>{nodes["#prep_list"]={};}, pushModal(){},
+    modal:(title,html)=>{nodes["#prep_review"]={innerHTML:html}; nodes["#prep_start"]={};},
+    api:async (url,opts)=>{requests.push([url,opts]);return opts ? {operation:{id:"queued"}} : plan;} };
+  c.window=c;
+  vm.createContext(c);
+  for (const file of ["ui","restart-prep"]) vm.runInContext(fs.readFileSync("web/js/"+file+".js","utf8"),c);
+  return {c,nodes,requests,plan};
+}
+
+test("snapshot requires consent and double clicks submit one scoped job",async()=>{
+  const {c,nodes,requests}=demo();
+  await c.restartPrep("host");
+  assert.match(nodes["#prep_list"].innerHTML,/private&lt;disk>/);
+  c.reviewPrep(0,"snapshot");
+  assert.match(nodes["#prep_review"].innerHTML,/one-time|keep this snapshot/);
+  await c.submitPrep();
+  assert.equal(requests.length,1);
+  nodes["#prep_allow"]={checked:true};
+  await Promise.all([c.submitPrep(),c.submitPrep()]);
+  assert.equal(requests.length,2);
+  assert.equal(requests[1][0],"/api/lh/restart-prep");
+  assert.deepEqual(JSON.parse(requests[1][1].body),{node:"host",volume:"data",action:"snapshot",token:"version",create_snapshot:true});
+  assert.match(nodes["#prep_review"].innerHTML,/View job/);
+});
+
+test("excluded volumes have no action and checks do not authorize a new snapshot",async()=>{
+  const {c,nodes,requests}=demo();
+  await c.restartPrep("host");
+  c.reviewPrep(1,"snapshot");
+  assert.equal(nodes["#prep_review"],undefined);
+  c.reviewPrep(0,"check");
+  await c.submitPrep();
+  assert.equal(JSON.parse(requests[1][1].body).create_snapshot,false);
+});
+
+test("a late answer cannot overwrite a different dialog",async()=>{
+  const {c,nodes,plan}=demo();
+  let finish;
+  c.api=()=>new Promise(resolve=>{finish=resolve;});
+  const loading=c.restartPrep("host");
+  nodes["#prep_list"]={innerHTML:"another host"};
+  finish(plan);
+  await loading;
+  assert.equal(nodes["#prep_list"].innerHTML,"another host");
+});
+
+test("a running check links to its job and cannot start a second check",async()=>{
+  const {c,nodes,plan}=demo();
+  plan.active={title:"Checking disk",message:"Still checking",id:"abc"};
+  await c.restartPrep("host");
+  assert.match(nodes["#prep_list"].innerHTML,/View job/);
+  assert.doesNotMatch(nodes["#prep_list"].innerHTML,/Take one snapshot/);
+  c.reviewPrep(0,"snapshot");
+  assert.equal(nodes["#prep_review"],undefined);
+});

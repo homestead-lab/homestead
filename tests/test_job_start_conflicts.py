@@ -42,8 +42,8 @@ def reference_conflict(items, kind, ref, resource):
                                     (i.get("ref", {}).get("namespace"), i.get("ref", {}).get("name")) ==
                                     (ref.get("namespace"), ref.get("name")) for i in items):
         return "This batch of k3s VMs is already running. Check its job before trying again."
-    if kind in ("snapshot-delete", "snapshot-revert") and any(
-            i.get("kind") in ("snapshot-delete", "snapshot-revert") and i.get("status") not in TERMINAL
+    if kind in ("snapshot-delete", "snapshot-revert", "restart-prep") and any(
+            i.get("kind") in ("snapshot-delete", "snapshot-revert", "restart-prep") and i.get("status") not in TERMINAL
             and i.get("ref", {}).get("volume") == ref.get("volume") for i in items):
         return "A snapshot task is already running on this volume. Check its job first."
     if kind == "reclass" and any(i.get("kind") == "reclass" and
@@ -65,7 +65,7 @@ def conflict(items, kind, ref, resource):
     return rule(items, kind, ref, resource) if rule else ""
 
 
-RULED = ["node-power", "set-restart", "k3s-cluster", "snapshot-delete", "snapshot-revert", "reclass"]
+RULED = ["node-power", "set-restart", "k3s-cluster", "snapshot-delete", "snapshot-revert", "restart-prep", "reclass"]
 # Every kind with a rule, receipt kinds a reclass is checked against, and one no registry knows.
 KIND_NAMES = RULED + ["vm-power", "workload-copy", "workload-rename", "import-create", "no-such-kind"]
 ONE = {"node": "node-a", "ns": "lab", "namespace": "lab", "name": "web", "volume": "vol-a", "claim": "data",
