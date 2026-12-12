@@ -253,7 +253,8 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
         vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, fixture,
                  **({"members": members, "pressure_nodes": receipt.setdefault("pressure_nodes", [])} if members else {})))
         rows[-1].update(before_restart=before, volumes=after)
-        if phase == "upgrade" and not fixture.get("pressure_control", {}).get("blocked"):
+        # Do not spend a second ten-minute window on upgrade files before restoring the floor.
+        if phase == "upgrade" and (prefix != "pressure" or rows[-1]["passed"]):
             checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade_restart", {}), **marker_options)
         observe_stage(guest, trial, phase, "after_restart", receipt, kernel, members)
 
@@ -321,9 +322,10 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
                     record_recovery(guest, work, prefix, row, fixture, is_ha, members)
                 if fixture.get("pressure_control", {}).get("relieved"):
                     observe_stage(guest, trial, phase, "after_relief", row, args.kernel, members)
-                    if phase == "upgrade":
-                        checks.read_holders(guest, fixture["marker"], "edge", row.setdefault("after_upgrade_relief", {}),
-                                            pressure_control=fixture["marker_control"])
+                if (phase == "upgrade" and prefix == "pressure" and "after_upgrade_restart" not in row
+                        and any(c["check"] == "pressure-relief" for c in row["checks"])):
+                    checks.read_holders(guest, fixture["marker"], "edge", row.setdefault("after_upgrade_relief", {}),
+                                        pressure_control=fixture["marker_control"])
                 if fixture["marker_control"].get("marker_mismatch") is True:
                     raise ValueError("A workload reader observed different original file contents")
         except Exception as error:

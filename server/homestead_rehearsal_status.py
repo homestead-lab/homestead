@@ -100,6 +100,8 @@ def _runs(fetch):
                     or not re.fullmatch("[0-9a-f]{40}", r["head_sha"])
                     or any((r.get(k) or {}).get("full_name") != REPO for k in ("repository", "head_repository"))):
                 raise ValueError("GitHub returned a different release workflow or repository.")
+            if event == "workflow_dispatch" and r.get("display_title") == "Rolling kernel preview (diagnostic only)":
+                continue
             runs.append(r)
     return sorted(runs, key=lambda r: r["id"], reverse=True)
 

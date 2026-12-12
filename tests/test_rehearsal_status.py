@@ -12,6 +12,17 @@ import rehearsal_diagnostic as diagnostic
 
 
 class StatusTests(unittest.TestCase):
+    def test_diagnostic_preview_does_not_replace_a_release_result(self):
+        def fetch(path):
+            if "event=schedule" in path:
+                return {"workflow_runs": []}
+            repo = {"full_name": status.REPO}
+            run = dict(path=status.WORKFLOW, event="workflow_dispatch", head_branch="dev", status="completed",
+                       run_attempt=1, head_sha="f"*40, repository=repo, head_repository=repo)
+            return {"workflow_runs": [dict(run, id=43, display_title="Rolling kernel preview (diagnostic only)"),
+                                      dict(run, id=42, display_title="Rehearse tested platform combinations")]}
+        self.assertEqual([42], [r["id"] for r in status._runs(fetch)])
+
     def test_wrapper_is_skipped_and_only_known_failed_checks_reach_settings(self):
         def fetch(path):
             if "/workflows/" in path:

@@ -90,11 +90,18 @@ class PressureCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checkout build"):
             runner.run({}, "fresh", None, qualification=True)
 
+    def test_failed_release_restores_floor_before_waiting_for_upgrade_files(self):
+        self._failed_restart({})
+
     def test_failed_control_records_target_identity_and_leaves_under_pressure_upgrade_files_unverified(self):
+        self._failed_restart({"pressure_control": {}})
+
+    def _failed_restart(self, fixture):
         trial = ci.proof_trial(FIXTURE)
-        row, fixture = {}, {"pressure_control": {}}
+        row = {}
         def reboot(guest, marker, prefix, after, before, state):
-            state["pressure_control"]["blocked"] = {"floor": "99"}
+            if "pressure_control" in state:
+                state["pressure_control"]["blocked"] = {"floor": "99"}
             raise RuntimeError("original markers unavailable after the power cut")
         with patch.object(runner.vm, "install"), patch.object(runner, "wait_for_deployment"), \
                 patch.object(runner, "verify_stack", side_effect=lambda g, desired: desired), \

@@ -1,4 +1,5 @@
 name: Rehearse tested platform combinations
+run-name: ${{ inputs.mode == 'kernel-preview' && 'Rolling kernel preview (diagnostic only)' || 'Rehearse tested platform combinations' }}
 
 on:
   pull_request:
@@ -23,11 +24,11 @@ on:
         default: auto
         options: [auto, k3s-single, k3s-ha3, rke2-single]
       combination:
-        description: "Exact install spec, or source_id and target_id for a separately tested transition"
+        description: "Install spec, source_id and target_id for a transition, or complete source and target sets for a kernel preview"
         type: string
         required: false
       mode:
-        description: "Test a complete installation or an optional transition between tested installations"
+        description: "Select a test. A kernel preview cannot add a tested set or approve an update."
         type: choice
         options: [auto, install, transition, kernel-preview]
         default: auto
@@ -36,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('qualify-validator-{0}', github.ref) || 'tested-combinations-catalogue' }}
+  group: ${{ inputs.mode == 'kernel-preview' && format('kernel-preview-{0}', github.run_id) || github.event_name == 'pull_request' && format('qualify-validator-{0}', github.ref) || 'tested-combinations-catalogue' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
