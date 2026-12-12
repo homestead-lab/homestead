@@ -54,6 +54,28 @@ class KernelRollTests(unittest.TestCase):
         self.document = {"ha_combinations": [source]}
         self.receipts = [proof(self.trial, phase) for phase in ("fresh", "upgrade")]
 
+    def test_preview_needs_no_signed_source_but_cannot_publish_even_with_one(self):
+        request = dict(source=self.src, target=self.dst)
+        trial = ci.kernel_preview({}, request, PACKAGES)
+        preview = proof(trial, "upgrade")
+        del preview["guests"]["pressure"]
+        ci.validate_preview(preview, trial, "upgrade", RUN, REVISION)
+        with self.assertRaises(ValueError):
+            ci.record(self.document, trial, [preview], RUN, REVISION)
+        with self.assertRaises(ValueError):
+            ci.trial_phases(trial)
+        preview["guests"]["smoke"]["kernel_roll"].pop()
+        with self.assertRaises(ValueError):
+            ci.validate_preview(preview, trial, "upgrade", RUN, REVISION)
+        for invalid in (dict(source=self.dst, target=self.src), dict(request, target=self.dst | {"homestead": "1.2.3"})):
+            with self.assertRaises(ValueError):
+                ci.kernel_preview({}, invalid, PACKAGES)
+        with self.assertRaises(ValueError):
+            ci.kernel_preview({}, request, {})
+        self.document["ha_combinations"][0]["withdrawn"] = True
+        with self.assertRaises(ValueError):
+            ci.kernel_preview(self.document, request, PACKAGES)
+
     def test_discover_publish_and_resolve_only_the_proven_path(self):
         versions = {p: [v] for p, v in self.src["parts"].items()}
         static = ci.candidates_for_profile(self.document, [(self.dst["homestead"], self.dst["host"])], ci.combinations.HA,
@@ -155,6 +177,25 @@ class KernelRollTests(unittest.TestCase):
             with self.subTest(mutation=mutation), patch.object(runner.rolling.uuid, "uuid4", return_value=Mock(hex="random")), \
                     self.assertRaisesRegex(ValueError, "did not agree"):
                 runner.rolling.witness(machines, "node1")
+
+    def test_first_storage_read_retries_api_disconnect_without_skipping_any_copy(self):
+        import json
+        from unittest.mock import patch
+        guest = runner.vm.Guest(None, None)
+        volume = json.dumps({"metadata": {"uid": "original"}, "spec": {"numberOfReplicas": 2},
+                             "status": {"robustness": "healthy"}})
+        engines = json.dumps({"items": [{"spec": {}, "status": {"currentState": "running",
+                              "replicaModeMap": {"a": "RW", "b": "RW"}}}]})
+        replicas = json.dumps({"items": [{"metadata": {"name": n}, "spec": {"nodeID": n},
+                                         "status": {"currentState": "running"}} for n in ("a", "b")]})
+        replies = [RuntimeError("connection refused")] + ["pv", volume, engines, replicas] * 2
+        with patch.object(guest, "kubectl", side_effect=replies) as query, patch.object(runner.vm.time, "sleep"):
+            checked = runner.rolling.volumes(guest, True)
+        self.assertEqual(query.call_args_list[0], query.call_args_list[1])
+        self.assertEqual({"rwo", "rwx"}, set(checked))
+        self.assertTrue(all(row["copies"] == ["a", "b"] for row in checked.values()))
+        with patch.object(guest, "kubectl", return_value=""), self.assertRaisesRegex(ValueError, "no bound volume"):
+            runner.rolling.volumes(guest, True)
 
     def test_failed_storage_reads_stop_the_runner_before_upgrading_the_next_host(self):
         from unittest.mock import patch

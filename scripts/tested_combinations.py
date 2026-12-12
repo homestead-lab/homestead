@@ -60,6 +60,38 @@ def transition(source, target):
     return changed[0]
 
 
+def kernel_preview(document, request, packages):
+    """Exercise an unsigned HA baseline without granting install or upgrade evidence."""
+    if set(request) != {"source", "target"}:
+        raise ValueError("A kernel preview needs exactly two complete sets")
+    source, target = request["source"], request["target"]
+    versions = []
+    for item in (source, target):
+        supported(item)
+        if set(item) != set(combinations.FIELDS) or item["topology"] != combinations.HA:
+            raise ValueError("A kernel preview requires three servers")
+        previous = next((r for r in combinations.rows(document) if r["id"] == combinations.identity(item)), None)
+        version = packages.get("linux-image-" + item["host"]["kernel"])
+        if not combinations.available(document, previous or item) or not combinations.valid_kernel_package_version(version):
+            raise ValueError("A preview requires eligible releases and available kernel packages")
+        versions.append(version)
+    if transition(source, target) != "kernel":
+        raise ValueError("Change only the kernel in a preview")
+    return dict(request, kind="kernel-preview", kernel=dict(from_version=versions[0], to_version=versions[1]))
+
+
+def validate_preview(receipt, trial, phase, run, revision):
+    """Check ordinary release workloads and every reboot. Never eligible for record()."""
+    if (trial.get("kind") != "kernel-preview" or receipt.get("build") != "release" or phase != "upgrade"
+            or trial["target"]["topology"] != combinations.HA or transition(trial["source"], trial["target"]) != "kernel"):
+        raise ValueError("Expected a three-server kernel preview")
+    _receipt_identity(receipt, trial, phase, run, revision, ("smoke",))
+    guest = receipt["guests"]["smoke"]
+    _guest_stages(guest, trial, phase, "smoke")
+    _guest_checks(guest, trial["target"], "smoke")
+    kernel_package_version([receipt], ("smoke",))
+
+
 def kernel_plan(document, trial):
     source, target, pin = trial["source"], trial["target"], trial["kernel"]
     before, after = pin.get("from_version"), pin.get("to_version")
@@ -666,7 +698,7 @@ def main():
     parser.add_argument("--receipts", type=pathlib.Path)
     parser.add_argument("--proof-fixture", type=pathlib.Path, help="read-only pull request trial, never recorded")
     parser.add_argument("--kernel-proof", action="store_true", help="rehearse two published Ubuntu ABIs with the checkout fixture")
-    parser.add_argument("--mode", choices=("auto", "install", "transition"), default="install")
+    parser.add_argument("--mode", choices=("auto", "install", "transition", "kernel-preview"), default="install")
     args = parser.parse_args()
     document = json.loads(args.data.read_text(encoding="utf-8"))
     combinations.check(document)
@@ -692,7 +724,11 @@ def main():
         if args.proof_fixture:
             trial = proof_trial(args.proof_fixture, args.profile, candidates.host_packages() if args.kernel_proof else None)
         else:
-            if explicit:
+            if args.mode == "kernel-preview":
+                if not explicit:
+                    parser.error("Supply source and target sets to preview a kernel upgrade")
+                trial = kernel_preview(document, json.loads(explicit), candidates.host_packages())
+            elif explicit:
                 request = json.loads(explicit)
                 if args.mode == "transition":
                     if set(request) != {"source_id", "target_id"}:

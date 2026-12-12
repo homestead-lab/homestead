@@ -407,6 +407,17 @@ class CandidateSmokeTests(unittest.TestCase):
         self.assertFalse(evidence["rwo"]["verified"])
         self.assertTrue(evidence["rwx"]["verified"])
 
+    def test_wrong_contents_cannot_be_overwritten_by_a_retry_without_a_control(self):
+        guest, evidence = Mock(), {}
+        def twice(what, probe, timeout):
+            self.assertIsNot(probe(), True)
+            self.assertIsNot(probe(), True)
+        guest.wait.side_effect = twice
+        guest.kubectl.side_effect = ["different-0", "original-1", "original-0"]
+        checks.read_holders(guest, "original", "edge", evidence)
+        self.assertEqual("marker contents differ", evidence["rwo"]["detail"])
+        self.assertEqual(2, guest.kubectl.call_count)
+
     def test_reboot_requires_longhorn_to_report_disk_pressure(self):
         guest = Mock()
         guest.wait.side_effect = lambda what, check, timeout: self.assertTrue(check())

@@ -58,17 +58,21 @@ def seed(guest, marker, prefix="smoke", storage_class="longhorn"):
 def read_holders(guest, marker, prefix, evidence=None, *, pressure_control=None):
     """A blocked RWX mount cannot keep the RWO reader from reporting its own result."""
     seen = {} if evidence is None else evidence
+    mismatched = set()
 
     def read():
         for i, mode in enumerate(("rwo", "rwx")):
-            if seen.get(mode, {}).get("verified"):
+            # A later retry may recover a mount, but cannot undo a read of the wrong file.
+            if mode in mismatched or seen.get(mode, {}).get("verified"):
                 continue
             reader = f"{prefix}-{mode}-reader"
             try:
                 value = guest.kubectl(f"exec deployment/{reader} -- cat /mnt/0/mark", timeout=20)
                 verified = value.splitlines() == [f"{marker}-{i}"]
-                if pressure_control is not None and not verified:
-                    pressure_control["marker_mismatch"] = True
+                if not verified:
+                    mismatched.add(mode)
+                    if pressure_control is not None:
+                        pressure_control["marker_mismatch"] = True
                 seen[mode] = {"reader": reader, "verified": verified,
                               "detail": "original marker matched" if verified else "marker contents differ"}
             except (RuntimeError, subprocess.TimeoutExpired) as error:
