@@ -94,14 +94,15 @@ if (typeof window === "object") window.volumeNeedsOnly = on => { STATE.volNeeds 
 function volumeCopyDots(x) {
   if (x.copies === null) return `<span class="dim xs" data-tip="${esc(volumeCopiesTip(x))}">Unknown</span>`;
   const copies = x.copies || [], short = x.copies_short;
+  if (!copies.length && !short) return `<span class="dim xs" data-tip="${esc(volumeCopiesTip(x))}">No copies listed</span>`;
   // A detached volume short of copies says how many are whole; Longhorn may list none.
   const want = Math.max(+x.replicas || 0, copies.length, short?.wanted || 0), whole = short ? short.whole : null;
   const dots = Array.from({ length: want }, (_, i) => {
     const c = copies[i];
-    const kind = whole !== null ? (i < whole ? "ok" : "missing") : !c && copies.length ? "missing" : !c ? "ok" : c.healthy ? "ok" : "warn";
+    const kind = whole !== null ? (i < whole ? "ok" : "missing") : !c ? "missing" : c.healthy ? "ok" : "warn";
     return `<i class="copydot ${kind}"></i>`;
   }).join("");
-  const label = whole !== null ? `${whole} of ${want} copies whole` : copies.length ? `${copies.filter(c => c.healthy).length} of ${want} copies whole` : `${want} cop${want === 1 ? "y" : "ies"}`;
+  const label = `${whole ?? copies.filter(c => c.healthy).length} of ${want} copies whole`;
   return `<span class="copydots" role="img" tabindex="0" aria-label="${esc(label)}" data-card="volume-copies|${esc(volumeKey(x))}">${dots}</span>`;
 }
 
