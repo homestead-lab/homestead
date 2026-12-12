@@ -29,7 +29,7 @@ on:
       mode:
         description: "Test a complete installation or an optional transition between tested installations"
         type: choice
-        options: [auto, install, transition]
+        options: [auto, install, transition, kernel-preview]
         default: auto
 
 permissions:
@@ -74,7 +74,7 @@ jobs:
             echo 'phases=[]' >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             echo "phases=$(jq -c keys <<< "$controls")" >> "$GITHUB_OUTPUT"
-          elif jq -e '.kind == "transition"' <<< "$trial" >/dev/null; then
+          elif jq -e '.kind == "transition" or .kind == "kernel-preview"' <<< "$trial" >/dev/null; then
             echo 'phases=["upgrade"]' >> "$GITHUB_OUTPUT"
           elif jq -e '.source != null' <<< "$trial" >/dev/null; then
             echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
@@ -92,6 +92,7 @@ jobs:
             if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
               jq -r '(.kind // "combined") as $kind | .target as $t |
                 "### " + (if $kind == "install" then "Fresh install of a complete platform set"
+                          elif $kind == "kernel-preview" then "Rolling kernel preview only · no pressure test or catalogue approval"
                           elif $kind == "transition" then "Optional upgrade between tested installations"
                           else "Combined installation and upgrade rehearsal" end) +
                 "\n\n" + $t.topology + " · Homestead " + $t.homestead + " · " + $t.host.os + " " + $t.host.release +
@@ -188,7 +189,7 @@ jobs:
             ${{ runner.temp }}/rehearsal/*console.log
           if-no-files-found: warn
       - name: Keep the small release receipt separately from the diagnostic logs
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && inputs.mode != 'kernel-preview'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: combination-receipt-${{ github.run_attempt }}-${{ matrix.phase }}
@@ -230,7 +231,7 @@ jobs:
 
   propose:
     needs: [discover, rehearse]
-    if: needs.rehearse.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
+    if: inputs.mode != 'kernel-preview' && needs.rehearse.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
     runs-on: ubuntu-latest
     permissions:
       contents: write

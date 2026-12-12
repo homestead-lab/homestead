@@ -54,6 +54,28 @@ class KernelRollTests(unittest.TestCase):
         self.document = {"ha_combinations": [source]}
         self.receipts = [proof(self.trial, phase) for phase in ("fresh", "upgrade")]
 
+    def test_preview_needs_no_signed_source_but_cannot_publish_even_with_one(self):
+        request = dict(source=self.src, target=self.dst)
+        trial = ci.kernel_preview({}, request, PACKAGES)
+        preview = proof(trial, "upgrade")
+        del preview["guests"]["pressure"]
+        ci.validate_preview(preview, trial, "upgrade", RUN, REVISION)
+        with self.assertRaises(ValueError):
+            ci.record(self.document, trial, [preview], RUN, REVISION)
+        with self.assertRaises(ValueError):
+            ci.trial_phases(trial)
+        preview["guests"]["smoke"]["kernel_roll"].pop()
+        with self.assertRaises(ValueError):
+            ci.validate_preview(preview, trial, "upgrade", RUN, REVISION)
+        for invalid in (dict(source=self.dst, target=self.src), dict(request, target=self.dst | {"homestead": "1.2.3"})):
+            with self.assertRaises(ValueError):
+                ci.kernel_preview({}, invalid, PACKAGES)
+        with self.assertRaises(ValueError):
+            ci.kernel_preview({}, request, {})
+        self.document["ha_combinations"][0]["withdrawn"] = True
+        with self.assertRaises(ValueError):
+            ci.kernel_preview(self.document, request, PACKAGES)
+
     def test_discover_publish_and_resolve_only_the_proven_path(self):
         versions = {p: [v] for p, v in self.src["parts"].items()}
         static = ci.candidates_for_profile(self.document, [(self.dst["homestead"], self.dst["host"])], ci.combinations.HA,

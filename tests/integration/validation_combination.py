@@ -295,7 +295,7 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
             raise ValueError("kernel trial does not match the available archive revision and baseline")
     args = SimpleNamespace(release="resolute", kernel=package + "=" + version,
                            sysctl=[f"{k}={v}" for k, v in host["sysctls"].items()],
-                           boot_selection=rolling.boot_selection(host["kernel"]) if "kernel" in trial else "")
+                           boot_selection=rolling.boot_selection(host["kernel"]))
     result = {"trial": trial, "phase": phase, "build": "checkout" if checkout else "release",
               "run": os.environ["RUN_URL"], "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "revision": os.environ["TEST_REVISION"], "guests": {}}
@@ -303,18 +303,17 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
     image = validation_checkout.build(work, target["homestead"]) if checkout else None
     if qualification:
         result["control"] = qualification
-    for prefix in (("smoke",) if qualification == "ordinary" else combos.RESTARTS):
+    preview = trial.get("kind") == "kernel-preview"
+    for prefix in (("smoke",) if qualification == "ordinary" or preview else combos.RESTARTS):
         row = result["guests"][prefix] = {}
         try:
             is_ha = target['topology'] == combos.combinations.HA
             with (ha.cluster if is_ha else vm.fresh_guest)(work, args, prefix) as group:
                 guest = group[0] if is_ha else group
-                fixture = {}
+                fixture = {"marker_control": {}}
                 members = group if is_ha else None
-                if qualification:
-                    fixture["marker_control"] = {}
-                    if prefix == "pressure":
-                        fixture["pressure_control"] = row["pressure_control"] = fixture["marker_control"]
+                if qualification and prefix == "pressure":
+                    fixture["pressure_control"] = row["pressure_control"] = fixture["marker_control"]
                 try:
                     run_guest(guest, trial, phase, prefix, row, args.kernel, image,
                               members=members, fixture=fixture)
@@ -325,13 +324,15 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
                     if phase == "upgrade":
                         checks.read_holders(guest, fixture["marker"], "edge", row.setdefault("after_upgrade_relief", {}),
                                             pressure_control=fixture["marker_control"])
-                if qualification and fixture["marker_control"].get("marker_mismatch") is True:
+                if fixture["marker_control"].get("marker_mismatch") is True:
                     raise ValueError("A workload reader observed different original file contents")
         except Exception as error:
             row["error"] = str(error)[-1500:]
             vm.log(f"{prefix} trial failed: {row['error']}")
         (work / "combination-receipt.json").write_text(json.dumps(result, indent=2))
-    if qualification:
+    if preview:
+        combos.validate_preview(result, trial, phase, result["run"], result["revision"])
+    elif qualification:
         verdict = combos.qualify_checkout(result, trial, phase, result["run"], result["revision"], qualification)
         vm.log(f"PR validator qualification: {verdict}")
     else:
