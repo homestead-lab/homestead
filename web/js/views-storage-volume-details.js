@@ -189,8 +189,9 @@ function volumeProblemNotice(x, problem) {
   if (!problem.headline) return UI.callout(problem.tone, problem.chip, esc(problem.line));
   const failure = x.rebuild_failure, retry = x.rebuild;
   const progress = retry && !retry.error ? `<div>Current attempt ${+retry.pct || 0}%</div>` : "";
-  return UI.callout(problem.tone, problem.headline, progress + esc(failure.advice)
-    + UI.more("Latest error", esc(retry?.error || failure.reason)));
+  const summary = failure.technical_detail && !retry?.error ? esc(failure.reason) + " " : "";
+  return UI.callout(problem.tone, problem.headline, progress + summary + esc(failure.advice)
+    + UI.more("Latest error", esc(retry?.error || failure.technical_detail || failure.reason)));
 }
 
 function volumeOverview(name) {
