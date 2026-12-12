@@ -354,9 +354,19 @@ function combinationVersions(spec, after, observed = false) {
 
 function combinationEligibility(row, installed) {
   const spec = installed?.spec;
-  if (!spec) return "Check your installed versions before planning a move.";
+  if (!spec) return esc(installed?.reason || "Check your installed versions before planning a move.");
   if (row.id === installed.id) return "You are running this set.";
-  if (row.homestead !== spec.homestead) return `This test covers Homestead ${esc(row.homestead)}. You are running ${esc(spec.homestead)}.`;
+  if (row.homestead !== spec.homestead) {
+    const sameStack = row.topology === spec.topology && row.kernel_package_version
+      && row.kernel_package_version === spec.kernel_package_version
+      && ["os","release","arch","kernel"].every(k => row.host[k] === spec.host[k])
+      && Object.entries(row.host.sysctls || {}).every(([k,v]) => spec.host.sysctls?.[k] === v)
+      && Object.keys(row.parts).length === Object.keys(spec.parts).length
+      && Object.entries(row.parts).every(([k,v]) => spec.parts[k] === v);
+    return sameStack
+      ? `The installed kernel and platform match. Tested on Homestead ${esc(row.homestead)}. This release (${esc(spec.homestead)}) still needs a test.`
+      : `This test covers Homestead ${esc(row.homestead)}. You are running ${esc(spec.homestead)}.`;
+  }
   if (row.topology !== spec.topology) return "This test used a different host layout.";
   if (!row.kernel_package_version) return "This older test did not record the exact kernel package required for a move.";
   if (row.kernel_package_version !== spec.kernel_package_version || ["os","release","arch","kernel"].some(k => row.host[k] !== spec.host[k])
@@ -364,6 +374,8 @@ function combinationEligibility(row, installed) {
     return "This test requires a different host configuration or kernel package.";
   if (Object.keys(row.parts).sort().join() !== Object.keys(spec.parts).sort().join())
     return "This test used a different selection of platform components.";
+  const older = Object.keys(row.parts).filter(k => upgradeNewer(spec.parts[k], row.parts[k]));
+  if (older.length) return `This set would downgrade ${older.map(k => esc(combinationLabel(k))).join(", ")}. Only forward updates are supported.`;
   return "";
 }
 
@@ -443,6 +455,10 @@ function combinationMoveStatus(installed, job) {
       {className:"combo-notice", actions:UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
   }
   const route = installed.move;
+  if (installed.restart_node) {
+    const review = window.can?.("admin") ? UI.button("Review restart", `nodePowerReview(${jsArg(installed.restart_node)},"reboot")`, {attrs:'data-need="admin"'}) : "";
+    return UI.callout("warn", "Version check paused", esc(installed.reason), {actions:review});
+  }
   if (route?.status === "separate-review" || (!installed.run && route?.status === "unavailable"))
     return UI.callout("info", route.status === "separate-review" ? "Separate review needed" : "Why platform updates are on hold",
       esc(route.reason), {className:"combo-notice"});
@@ -660,11 +676,15 @@ function componentsCard(r, settings = false) {
       ${update.reason ? (update.pending_package ? UI.chip("Kernel held", "warn") : UI.chip("No tested upgrade available", "neutral"))
         : UI.button("Review kernel update", `osUpdatesReview(${JSON.stringify(names)})`, {attrs:'data-need="admin"'})}</div>`).join("");
     const details = rows.filter(c => !updates.includes(c));
-    return UI.settingsCard(UI.moduleHeader("Installed combination", "", installed.run ? UI.chip("Tested together", "ok") : UI.chip("No matching test", "neutral"))
+    const status = installed.run ? UI.chip("Tested together", "ok")
+      : UI.chip(spec ? "No matching test" : "Check incomplete", "neutral");
+    const updateRows = updates.map(c => c.versions_note && c.versions_note === installed.reason && !c.next
+      ? componentRow({...c, versions_note: c.newest ? `${c.newest} held` : "Update held"}) : componentRow(c));
+    return UI.settingsCard(UI.moduleHeader("Installed combination", "", status)
       + `<div id="combinationMoveStatus">${combinationMoveStatus(installed, move)}</div>`
       + combinationVersions(spec, null, true)
       + (installed.run ? platformRunLink(installed.run, "View install and app tests") : "")
-      + UI.section("Available updates", (updates.length || kernels ? `<div class="release-list">${updates.map(componentRow).join("")}${kernels}</div>`
+      + UI.section("Available updates", (updates.length || kernels ? `<div class="release-list">${updateRows.join("")}${kernels}</div>`
         : UI.lead(hostUpdates ? "No kernel or platform updates reported." : "No platform updates reported."))
         + failedChecks + (STATE.data.kernelUpdateError ? UI.lead("Host update status could not be read.") : ""),
         UI.button("Check now", "clusterComponentsPaint(true);osUpdatesCardPaint()"))
@@ -873,7 +893,9 @@ function upgradeProgress(up) {
 
 /* Whether a Harvester version is newer than the one running: v1.5.1 > 1.5.0. */
 function upgradeNewer(version, current) {
-  const parts = v => String(v).replace(/^v/, "").split(/[.-]/).map(x => parseInt(x, 10) || 0);
+  // The distribution build is significant, as in homestead_combinations.parse_version.
+  const parts = v => String(v).trim().replace(/^v/, "").replace(/\+(?:k3s|rke2r)(\d+)$/, ".$1")
+    .split(/[.-]/).map(x => parseInt(x, 10) || 0);
   const a = parts(version), b = parts(current);
   for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
   return false;

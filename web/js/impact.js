@@ -28,11 +28,20 @@ function impactApp(r, node = "") {
 window.nodeIfDown = async (node, back = null) => {
   window.__ifDownBack = back;
   modal(`If it goes down · ${node}`, '<div class="empty"><span class="spin2"></span> Working it out…</div>', true);
+  const revision = window.dialogRevision;
   let p;
   try { p = await api(`/api/nodes/impact?node=${encodeURIComponent(node)}`); }
-  catch (e) { $("#mbody").innerHTML = UI.callout("bad", "It could not be worked out", esc(e.message)) + UI.actions(ifDownClose()); return; }
+  catch (e) {
+    if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.callout("bad", "Host check failed", esc(e.message)) + UI.actions(ifDownClose());
+    return;
+  }
+  if (revision !== window.dialogRevision) return;
   const c = p.counts, by = o => p.apps.filter(r => r.outcome === o);
-  const section = (title, rows, html) => rows.length ? UI.section(title, `<div class="impact-list">${html}</div>`) : "";
+  const section = (title, rows, html, optional = false) => {
+    if (!rows.length) return "";
+    const list = `<div class="impact-list">${html}</div>`;
+    return optional ? UI.more(`${title} · ${rows.length}`, list) : UI.section(title, list);
+  };
   const chips = [c.stops && UI.chip(`${c.stops} stop`, "bad"), c.waits && UI.chip(`${c.waits} wait`, "warn"),
     c.unknown && UI.chip(`${c.unknown} unknown`, "neutral"),
     c.moves && UI.chip(`${c.moves} move`, "ok"), c.at_risk && UI.chip(`${c.at_risk} volume${c.at_risk === 1 ? "" : "s"} at risk`, "bad"),
@@ -40,23 +49,23 @@ window.nodeIfDown = async (node, back = null) => {
     c.at_risk === null && UI.chip("volume risk unknown", "neutral"),
     c.fewer_copies && UI.chip(`${c.fewer_copies} with fewer copies`, "warn"), c.addresses && UI.chip(`${c.addresses} address${c.addresses === 1 ? "" : "es"} move`, "info")].filter(Boolean);
   $("#mbody").innerHTML = `<div class="ui-stack">
-    ${UI.lead(esc(`What happens to what runs here if it stops answering. That is a failure, or a reboot without moving things first. ${p.others_ready.length ? `${p.others_ready.length} other host${p.others_ready.length === 1 ? " is" : "s are"} ready to take work.` : "No other host is ready."}`))}
+    ${!p.others_ready.length ? UI.callout("warn", "No other host is ready.") : ""}
     ${chips.length ? `<div class="row impact-chips">${chips.join("")}</div>`
       // With something unread, "nothing here" would be a guess: the line below says what.
       : (p.unread || []).length ? "" : '<div class="ui-empty">Nothing of yours runs here, and no volume keeps a copy here.</div>'}
     ${(p.unread || []).length ? `<div class="dim xs">Couldn't read ${esc(p.unread.join(", "))}, so this may not be all of it.</div>` : ""}
-    ${section("Stops until it is back", by("stops"), by("stops").map(r => impactApp(r, node)).join(""))}
+    ${section("Stops until the host returns", by("stops"), by("stops").map(r => impactApp(r, node)).join(""))}
     ${section("Waits", by("waits"), by("waits").map(r => impactApp(r, node)).join(""))}
     ${section("Couldn't be checked", by("unknown"), by("unknown").map(r => impactApp(r, node)).join(""))}
-    ${section("Moves to another host", by("moves"), by("moves").map(r => impactApp(r, node)).join(""))}
     ${section("Volumes", [...p.at_risk, ...p.fewer_copies],
       p.at_risk.map(v => `<div class="impact-row"><div class="impact-text"><b>${esc(v.name)}</b><span class="dim xs">${esc(v.namespace)}</span>
-        <span class="small">Its only healthy copy is here: unavailable until the host is back, and lost if its disk is.</span></div>${UI.chip("at risk", "bad", { size: "slim" })}</div>`).join("")
+        <span class="small">Only healthy copy. Disk failure would lose this volume.</span></div>${UI.chip("at risk", "bad", { size: "slim" })}</div>`).join("")
       + p.fewer_copies.map(v => `<div class="impact-row"><div class="impact-text"><b>${esc(v.name)}</b><span class="dim xs">${esc(v.namespace)}</span>
-        <span class="small">Carries on with ${v.left} of ${v.wanted} cop${v.wanted === 1 ? "y" : "ies"} until Longhorn rebuilds one.</span></div>${UI.chip("fewer copies", "warn", { size: "slim" })}</div>`).join(""))}
-    ${section("Addresses", p.addresses, p.addresses.map(a => `<div class="impact-row"><div class="impact-text"><b class="mono">${esc(a.ip)}</b>
-        <span class="small">Moves to another host within seconds${a.services?.length ? `. Used by ${esc(a.services.slice(0, 3).join(", "))}` : ""}.</span></div></div>`).join(""))}
+        <span class="small">Available with ${v.left} of ${v.wanted} cop${v.wanted === 1 ? "y" : "ies"}.</span></div>${UI.chip("fewer copies", "warn", { size: "slim" })}</div>`).join(""))}
     <div id="ifDownRoom" data-node="${esc(node)}"></div>
+    ${section("Moves to another host", by("moves"), by("moves").map(r => impactApp(r, node)).join(""), true)}
+    ${section("Addresses that move", p.addresses, p.addresses.map(a => `<div class="impact-row"><div class="impact-text"><b class="mono">${esc(a.ip)}</b>
+        <span class="small">Moves to another host within seconds${a.services?.length ? `. Used by ${esc(a.services.slice(0, 3).join(", "))}` : ""}.</span></div></div>`).join(""), true)}
     ${UI.more("How this is worked out", "<p>Where each app could go comes from the same checks as moving it: the hardware and devices it uses, its placement rules, and a copy of each of its Longhorn volumes on another host. When it goes comes from its failover setting. A StatefulSet's pod is never started elsewhere while the old one might still run: it waits until it is deleted, by hand or by Longhorn's Pods on a failed host setting. A VM with a device passed through stays with it. It is a forecast: Kubernetes decides at the time, with what is free then.</p>")}
     ${UI.actions(ifDownClose())}</div>`;
   window.applyRole?.();   // hides what this role may not use (data-need)
@@ -90,11 +99,11 @@ async function ifDownRoom(node) {
     const f = (all.hosts || []).find(h => h.node === node);
     // Another host's preview may have opened while this one loaded.
     const now = $("#ifDownRoom");
-    if (f && now && now.dataset.node === node) now.innerHTML = UI.section(`Room on the other hosts · ${capacityVerdict(f.verdict)[1]}`, capacityRoomHtml(f));
+    if (f && now === host && now.dataset.node === node) now.innerHTML = UI.more(`Room on the other hosts · ${capacityVerdict(f.verdict)[1]}`, capacityRoomHtml(f));
   } catch (e) {
     // The rest of the preview stands, and this part says it could not be worked out (#620).
     const now = $("#ifDownRoom");
-    if (now && now.dataset.node === node) now.innerHTML = UI.section("Room on the other hosts", UI.callout("warn", "The room on the other hosts could not be worked out", esc(e.message)));
+    if (now === host && now.dataset.node === node) now.innerHTML = UI.section("Room on the other hosts", UI.callout("warn", "The room on the other hosts could not be worked out", esc(e.message)));
   }
 }
 window.capacityRoomHtml = capacityRoomHtml;

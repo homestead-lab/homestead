@@ -40,7 +40,7 @@ test("the links come from the answer, through safeHref", () => {
 
 test("an image without labels says so", () => {
   const {ctx} = setup();
-  assert.match(render(ctx, [image()]), /does not say where its source or release notes are/);
+  assert.match(render(ctx, [image()]), /No source or release notes provided/);
 });
 
 test("env is shown by name only", () => {
@@ -50,7 +50,7 @@ test("env is shown by name only", () => {
   assert.match(html, /New default setting.*<code>AUTH<\/code>/s);
   assert.match(html, /Default setting removed.*<code>LEGACY<\/code>/s);
   assert.match(html, /Default changed.*<code>DB<\/code> <code>TZ<\/code>.*value changed/s);
-  assert.match(html, /The app sets <code>TZ<\/code> itself, so its own values still apply/);
+  assert.match(html, /App overrides kept for <code>TZ<\/code>/);
   assert.doesNotMatch(html, /<code>[A-Z]+=/);
 });
 
@@ -74,7 +74,7 @@ test("the app's own user wins, and the page says so", () => {
 
 test("nothing changed", () => {
   const {ctx} = setup();
-  assert.match(render(ctx, [image()]), /Same ports, volumes and settings as the version running now/);
+  assert.match(render(ctx, [image()]), /Ports, volumes and settings unchanged/);
 });
 
 test("an image that could not be read, and an app the last check did not cover", () => {

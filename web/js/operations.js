@@ -369,7 +369,7 @@ window.resumeOperation = async id => {
 const STORAGE_RECOVERY = UI.reviewFlow({
   loading: () => {
     window.__reclassTimer?.stop?.(); window.__reclassWatchToken = null;
-    modal("Review storage move", '<div id="storageRecoveryContent"><div class="empty"><span class="spin2"></span>Checking this move…</div></div>', true, "operation-review");
+    modal("Review storage move", '<div id="storageRecoveryContent" class="ui-stack"><div class="empty"><span class="spin2"></span>Checking this move…</div></div>', true, "operation-review");
   },
   live: () => !!$("#storageRecoveryContent"),
   preview: async id => {
@@ -394,29 +394,29 @@ const STORAGE_RECOVERY = UI.reviewFlow({
       copy:"Continue copying and checking the data. The apps and VMs stay stopped during the copy.",
       cutover:"Switch to the checked copy. Restarting the apps and VMs has its own capacity review.",
       restart:"Restart the apps and VMs on the copied volume after new capacity checks. The original data is kept."};
-    const rollbackAck = "Roll back. Restart on the original volume, and keep the copy under Volumes as an old copy to remove later.";
+    const rollbackAck = "Restart on the original volume. Keep the replacement as an old copy.";
     const labels = {continue:p.awaiting_cutover ? "Pause writes and switch" : "Continue move", retry:"Retry step", finish:"Finish move", rollback:"Roll back to original", pause:"Pause move"};
     const issues = p.blockers.length ? p.blockers : p.warnings;
     const writeNames = {accepted:"Confirmed",intent:"No receipt",uncertain:"Response lost",unverified:"Unverified receipt",refused:"Rejected"};
     const lead = action === "continue" ? leads[p.phase] || "Continue from the confirmed steps after new safety checks." :
-      action === "retry" ? "Retry the paused step with new safety checks and a new time limit. Nothing whose outcome is unknown is sent again." :
-      action === "finish" ? "The copy has been checked. Finishing the move switches to the copied volume and starts the apps and VMs on it, after new capacity checks. The original data is kept." :
-      action === "rollback" ? "This move cannot continue as it is. Rolling it back starts what it stopped again on the original volume, which was never released. The copy is kept." :
+      action === "retry" ? "Recheck safety and retry the paused step. Unconfirmed actions will not repeat." :
+      action === "finish" ? "Check capacity, switch to the verified copy and restart apps and VMs. The original data stays." :
+      action === "rollback" ? "The move is blocked. Restart on the original volume and keep the copy." :
       action === "pause" ? "Pause the next steps without deleting data or rolling back. A copy that is already running can still finish." :
       "This move must be checked before it can continue. Its apps, VMs and data have been left in place.";
-    host.innerHTML = UI.lead(lead + (rollback ? " It can also be rolled back, which starts what it stopped again on the original volume. That volume was never released, and the copy is kept." : "")) +
+    host.innerHTML = UI.lead(lead) +
       (issues.length ? UI.callout(p.blockers.length ? "bad" : "warn", p.blockers.length ? "Needs attention" : "Check before continuing", `<ul>${issues.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`) : "") +
       UI.facts([["Volume",esc(p.claim)],["Stage",esc(phases[p.phase] || p.phase)],["Storage",`${esc(p.from_class || "—")} → ${esc(p.to_class || "—")}`],
         ...(p.status === "failed" && p.can_rollback === false && p.rollback?.blockers?.length ? [["Roll back",esc(p.rollback.blockers.join(" "))]] : [])]) +
-      UI.section("Current position", `<p>${esc(p.message || "Waiting for the next step")}</p>`) +
+      `<p class="ui-help">${esc(p.message || "Waiting for the next step")}</p>` +
       UI.more("Apps, VMs and kept resources", UI.table([{label:"App or VM"},{label:"Type"}], (p.workloads || []).map(c=>[esc(c.name),esc(c.kind)])) +
         UI.table([{label:"Resource"},{label:"Last request"},{label:"Now"}], p.resources.map(r=>[esc(r.resource?.name || "—"),esc(writeNames[r.receipt] || r.receipt),esc(r.relationship)]))) +
       (action ? UI.ack("storageRecoveryAck", action === "pause" ? "Pause the move. A copy that is already running still finishes." :
-        action === "rollback" ? rollbackAck : p.awaiting_cutover ? "Pause the listed writers for final verification and cutover" : "Continue despite the warnings", {onchange:"storageRecoveryReady()"}) : "") +
-      (rollback ? UI.ack("storageRecoveryRollbackAck", rollbackAck, {onchange:"storageRecoveryReady()"}) : "") +
+        action === "rollback" ? rollbackAck : p.awaiting_cutover ? "Pause writes, verify and switch" : issues.length ? "Continue despite the warnings" : "Proceed with this step", {onchange:"storageRecoveryReady()"}) : "") +
+      (rollback ? UI.more("Roll back to the original volume", UI.ack("storageRecoveryRollbackAck", rollbackAck, {onchange:"storageRecoveryReady()"}) +
+        UI.button(labels.rollback, "storageRecoveryApply('rollback')", {id:"storageRecoveryRollback",disabled:true})) : "") +
       UI.actions(UI.cancel("Close") + UI.button("Refresh review", `storageRecoveryReview(${jsArg(id)})`) +
-        (rollback ? UI.button(labels.rollback, "storageRecoveryApply('rollback')", {id:"storageRecoveryRollback",disabled:true}) : "") +
-        (action ? UI.button(labels[action], "storageRecoveryApply()", {kind:"pri",id:"storageRecoveryApply",disabled:true}) : ""));
+        (action ? UI.button(labels[action], "storageRecoveryApply()", {kind:"pri",id:"storageRecoveryApply",disabled:true,attrs:'data-review-ack="storageRecoveryAck"'}) : ""));
   },
   failed: error => {
     const host = $("#storageRecoveryContent");
@@ -626,14 +626,14 @@ window.hostGoneReview = async id => {
     HOST_GONE = {id, ...review};
     $("#mbody").innerHTML = UI.lead(p.blocked
         ? `This job is tied to <b>${esc(p.node)}</b>. Homestead checks that the host has been removed before the job can be ended.`
-        : `This job cannot finish because <b>${esc(p.node)}</b> was removed. Ending it keeps its record and releases blocked tasks.`) +
+        : `This job cannot finish because <b>${esc(p.node)}</b> was removed. Its history stays.`) +
       UI.callout(p.blocked ? "bad" : "warn", p.blocked ? "Cannot end this job" : "Effect on the host",
         p.blocked ? (p.blockers || []).map(esc).join("<br>") : (p.warnings || []).map(esc).join("<br>")) +
-      UI.section("What may remain on the machine", hostGoneList(p.left_on_host)) +
+      UI.section("On the removed host", hostGoneList(p.left_on_host)) +
       ((p.left_in_cluster || []).length ? UI.section("Left in the cluster", hostGoneList(p.left_in_cluster)) : "") +
-      UI.section("Released when it ends", hostGoneList(p.released)) +
+      UI.more("Tasks this will unblock", hostGoneList(p.released)) +
       (!p.blocked ? UI.typedConfirm({ id: "hostGoneName", expect: p.confirm, oninput: "hostGoneReady()" }) +
-        UI.ack("hostGoneAck", "The lists were checked, and the job can be ended", {onchange:"hostGoneReady()"}) : "") +
+        UI.ack("hostGoneAck", "I checked what will remain.", {onchange:"hostGoneReady()"}) : "") +
       UI.actions(UI.cancel("Keep the job") + UI.button("End job", "hostGoneResolve()", {kind:"danger", id:"hostGoneApply", disabled:true}));
     if ($(".modalbox")) $(".modalbox").scrollTop = 0;
   } catch (error) {

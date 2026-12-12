@@ -199,7 +199,7 @@ test("one host's review says what installs and what the checks say today", async
   assert.match(html, /2 waiting/);
   assert.match(html, /1 security/);
   assert.match(html, /likely/, "a kernel update is in the list");
-  assert.match(html, /it can go ahead/);
+  assert.match(html, /Restart checks passed/);
   assert.match(button(html, "osu_review_go"), /Update node-a|osUpdatesReviewedApply/);
   assert.match(html, />Update node-a</);
   assert.doesNotMatch(html, /Homestead runs|runs on this host/);
@@ -208,7 +208,7 @@ test("one host's review says what installs and what the checks say today", async
 test("a restart the checks would refuse: the review offers no restart, and says the row will", async () => {
   const t = await reviewed(preview([previewHost("node-a", { restart_refusal: "Something would keep this host from draining: 3 orphan records." })]));
   const html = t.html();
-  assert.match(html, /With this choice the updates install, but Homestead will not restart node-a by itself\./);
+  assert.match(html, /Manual restart required if prompted on node-a\./);
   assert.doesNotMatch(html, /today/);
   // An older server sends no parts: its one sentence, as before.
   assert.match(html, /3 orphan records\./);
@@ -223,11 +223,11 @@ test("a restart the checks would refuse: the review offers no restart, and says 
 test("what may clear by itself says it may wait first, not that it won't restart", async () => {
   const hosts = [previewHost("node-a", { restart_refusal: "Something would keep this host from draining: engines still listed", restart_may_clear: true })];
   const t = await reviewed(preview(hosts));
-  assert.match(t.html(), /With this choice the updates install, and if node-a needs a restart, Homestead may wait up to 15 minutes first\./);
+  assert.match(t.html(), /A restart on node-a may wait up to 15 minutes\./);
   assert.match(t.html(), /engines still listed/);
   assert.doesNotMatch(t.html(), /will not restart/);
   const several = await reviewed(preview([...hosts, previewHost("node-b")]));
-  assert.match(several.html(), /may wait up to 15 minutes first/);
+  assert.match(several.html(), /may wait up to 15 minutes/);
 });
 
 test("a window that may still run says so; one that was lost says skipped", async () => {
@@ -244,7 +244,7 @@ test("checks that could not be read are not called a refusal", async () => {
   const t = await reviewed(preview([previewHost("node-a", { restart_unread: "no route to host" })]));
   assert.match(t.html(), /could not be read/);
   assert.match(t.html(), /no route to host/);
-  assert.doesNotMatch(t.html(), /it can go ahead|will not do it by itself/);
+  assert.doesNotMatch(t.html(), /Restart checks passed|will not do it by itself/);
 });
 
 test("Homestead's own host is allowed, with the note", async () => {
@@ -252,8 +252,8 @@ test("Homestead's own host is allowed, with the note", async () => {
   assert.match(one.html(), /runs on this host/);
   // #1319: it marks the leader's host, so it says so; another copy's host is not marked.
   assert.match(one.html(), /Homestead(&#39;|&#x27;|')s leader/);
-  assert.match(one.html(), /stop this page from responding for a few minutes/);
-  assert.match(one.html(), /the update continues/);
+  assert.match(one.html(), /This page may go offline briefly during restart/);
+  assert.match(one.html(), /Updates continue/);
   assert.doesNotMatch(one.html(), /It is updated last/);
   assert.doesNotMatch(button(one.html(), "osu_review_go"), /\bdisabled\b/);
   const two = await reviewed(preview([previewHost("node-b"), previewHost("node-a", { homestead_here: true })]));
@@ -282,7 +282,7 @@ test("several hosts: one review, each with its count and verdict, in the order t
   assert.match(html, /<h4>node-b<\/h4>/);
   assert.match(html, /<h4>node-a<\/h4>/);
   assert.match(html, /2 waiting/);
-  assert.match(html, /it can go ahead/);
+  assert.match(html, /Restart checks passed/);
   assert.match(html, /Some workloads have no other host to run on/);
   assert.match(html, />Update 2 hosts</);
   assert.equal((html.match(/id="osu_review_restart"/g) || []).length, 1, "one choice for the run");
@@ -560,7 +560,7 @@ const closedText = html => words(html.replace(/<div class="ui-callout-body">[\s\
 test("one host: the verdict answers the choice, under it, a line per reason, and the next step", async () => {
   const t = await reviewed(preview([previewHost("node-a", { restart_refusal: REFUSAL, restart_reasons: REASONS })]));
   const html = t.html();
-  const title = "With this choice the updates install, but Homestead will not restart node-a by itself.";
+  const title = "Manual restart required if prompted on node-a.";
   assert.ok(html.indexOf('id="osu_review_restart"') < html.indexOf(title), "under After installing");
   assert.ok(html.indexOf(title) < html.indexOf('id="osu_review_go"'), "before the button");
   assert.equal((html.match(/class="osu-verdict"/g) || []).length, 1);
@@ -568,7 +568,7 @@ test("one host: the verdict answers the choice, under it, a line per reason, and
   const verdict = verdictOf(html);
   // Closed, the bar: the title, how many reasons, the first one's count, and the next step.
   const closed = closedText(verdict);
-  assert.match(closed, /With this choice the updates install, but Homestead will not restart node-a by itself\./);
+  assert.match(closed, /Manual restart required if prompted on node-a\./);
   assert.match(verdict, /aria-label="3 concerns"/);
   assert.match(closed, /2 Longhorn orphan records keep this host from draining\./);
   assert.match(closed, /After the updates install, press Restart host… on this host's row to review and restart it\./);
@@ -602,14 +602,14 @@ test("several hosts: each host's verdict stays in its own section, the reasons b
   const html = t.html();
   assert.equal((html.match(/class="ui-callout /g) || []).length, 0);
   const a = between(html, "<h4>node-a</h4>", 'id="osu_review_restart"');
-  assert.match(closedText(a), /will not restart node-a by itself\./);
+  assert.match(closedText(a), /Manual restart required if prompted on node-a\./);
   assert.match(a, /<summary>The 3 reasons, and what to do<\/summary>/);
   assert.equal((a.match(/<li class="osu-reason">/g) || []).length, 3);
   assert.match(words(a), /5 volumes have their only healthy copy on this host\. Turn on "Restart a host/);
   assert.match(words(a), /After the updates install, press Restart host… on this host's row to review and restart it\./);
   assert.doesNotMatch(closedText(a), /5 volumes|apps\/uploads|After the updates install/, "behind More: the review stays short");
   const b = between(html, "<h4>node-b</h4>", "<h4>node-a</h4>");
-  assert.match(b, /it can go ahead/);
+  assert.match(b, /Restart checks passed/);
   assert.doesNotMatch(b, /osu-reason/);
 });
 
@@ -618,7 +618,7 @@ test("reasons that may clear by themselves: the may-wait title, its lines, and w
     names: ["node-a's Longhorn instance-manager still lists engine vol-x-e-0, which no longer runs on node-a"], clears: "This may clear by itself within minutes." }];
   const t = await reviewed(preview([previewHost("node-a", { restart_refusal: "Something would keep this host from draining: engines", restart_may_clear: true, restart_reasons: reasons })]));
   const shown = words(verdictOf(t.html()));
-  assert.match(shown, /With this choice the updates install, and if node-a needs a restart, Homestead may wait up to 15 minutes first\./);
+  assert.match(shown, /A restart on node-a may wait up to 15 minutes\./);
   assert.match(shown, /still lists engines that run on another host\. This may clear by itself within minutes\./);
   assert.match(shown, /This can clear by itself\. If it does not, press Restart host… on this host's row after the updates install\./);
   assert.doesNotMatch(shown, /will not restart/);
@@ -648,7 +648,7 @@ test("a drain blocker's rows are sentences each, not a list joined by commas", a
 test("several hosts from an older server: each host's one sentence behind More", async () => {
   const t = await reviewed(preview([previewHost("node-b"), previewHost("node-a", { restart_refusal: "some workloads have no other host to run on" })]));
   const a = between(t.html(), "<h4>node-a</h4>", 'id="osu_review_restart"');
-  assert.match(closedText(a), /will not restart node-a by itself\./);
+  assert.match(closedText(a), /Manual restart required if prompted on node-a\./);
   assert.match(a, /<summary>Why, and what to do<\/summary>/);
   assert.match(words(a), /Some workloads have no other host to run on\. After the updates install, press Restart host…/);
   assert.equal((t.html().match(/class="ui-callout /g) || []).length, 0);
@@ -660,7 +660,7 @@ test("one host while the run can't start: the verdict is plain lines under the c
   assert.equal((html.match(/class="ui-callout /g) || []).length, 1, "only the block");
   const verdict = verdictOf(html);
   assert.ok(html.indexOf('id="osu_review_restart"') < html.indexOf('<div class="osu-verdict">'));
-  assert.match(closedText(verdict), /With this choice the updates install, but Homestead will not restart node-a by itself\./);
+  assert.match(closedText(verdict), /Manual restart required if prompted on node-a\./);
   assert.match(verdict, /<summary>The 3 reasons, and what to do<\/summary>/);
   assert.match(button(html, "osu_review_go"), /\bdisabled\b/);
 });

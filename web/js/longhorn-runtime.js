@@ -5,8 +5,8 @@ function runtimeReset(){runtimeTimer?.stop();runtimeTimer=null;runtimeApproval=n
 function runtimeScope(plan,retire=false){
   return UI.facts([
     ['Host',esc(plan.node)],['Selected logical volume',`<span class="mono">${esc(plan.device)}</span>`],
-    ['LV size',esc(diskV2GiB(plan.size_bytes))],['Runtime files',esc(diskV2GiB(plan.runtime_bytes))]
-  ])+diskV2Region(plan,{label:retire?'Retire files':'Move runtime',summary:retire?'Remove only the archived runtime files. The LV and its filesystem stay.':'Copy runtime to the OS filesystem. The LV and its files stay.'})+
+    ['Volume size',esc(diskV2GiB(plan.size_bytes))],['Runtime files',esc(diskV2GiB(plan.runtime_bytes))]
+  ])+diskV2Region(plan,{label:retire?'Retire files':'Move runtime',summary:retire?'Remove only archived runtime files. Keep the volume and filesystem.':'The original volume and files stay in place.'})+
   UI.more('Locations and what stays',UI.facts([
     ['Runtime destination on OS',`<span class="disk-v2-identity mono">${esc(plan.destination)}</span>`],
     ['Original LV retained at',`<span class="disk-v2-identity mono">${esc(plan.retained)}</span>`]
@@ -27,9 +27,9 @@ window.runtimeMoveOpen=async(node,disk)=>{
     if(sequence!==runtimeSequence||$('#runtimeReview')!==host||$('#modal')?.classList.contains('hidden'))return;
     if(plan.operation)return runtimeMoveWatch(plan.operation.id);
     runtimeApproval={node,disk,request_id:plan.request_id,capacity_token:plan.capacity_token};
-    host.innerHTML=UI.lead('Move Longhorn’s runtime files to the OS filesystem. The logical volume is kept until the copy is verified.')+
+    host.innerHTML=UI.lead('Move Longhorn’s runtime files to the system disk.')+
       UI.steps([{title:'Move runtime'},{title:'Retire original files'},{title:'Review V2'}],0)+
-      UI.callout('warn','Two maintenance restarts','The first moves the runtime. After a second review, the next removes the archived originals. A single-host cluster is down for each one.')+
+      UI.callout('warn','Two maintenance restarts','Single-host clusters go offline twice. The second restart removes originals after a separate review.')+
       runtimeScope(plan)+`<p class="ui-help">${esc(diskV2GiB(plan.runtime_bytes*2))} for runtime and archive · ${esc(diskV2GiB(plan.available_bytes))} free on OS</p>`+UI.meter({now:plan.runtime_bytes*200/plan.available_bytes,label:'Runtime and archive as a share of OS free space'})+
       UI.more('Safety and recovery','<p class="ui-help">Move or remove every volume copy and backing image first. The host checks the copy before Kubernetes starts, and if anything is uncertain, it stops and keeps both. Recovery steps are saved with the record. Do not change LVM, mounts or Longhorn disks until it ends.</p>')+
       UI.ack('runtimeConfirm','Prepare the move. The host is restarted separately.',{onchange:"$('#runtimeStart').disabled=!this.checked"})+

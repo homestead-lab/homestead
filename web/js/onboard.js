@@ -18,25 +18,25 @@ function guideScreens(g) {
   // Each screen's answer in a few words; the why is on hover (design.md, Verbosity budget).
   const role = g.management_count < 3
     ? `<b>Default Role</b> ${tip(`This cluster has ${g.management_count} management host${g.management_count === 1 ? "" : "s"}. Harvester makes new hosts management hosts until there are three.`)}`
-    : `<b>Default Role</b>. It joins as a worker. ${tip("With three management hosts already, a new host joins as a worker. Choosing Worker Role does the same.")}`;
+    : `<b>Default Role</b> (worker) ${tip("With three management hosts already, a new host joins as a worker. Choosing Worker Role does the same.")}`;
   const rows = [
     ["Installation mode", "<b>Join an existing Harvester cluster</b>"],
     ["Node role", role],
-    ["Password", "The <span class=\"mono\">rancher</span> password for SSH and the console."],
-    ["Installation disk", "An SSD of 240 GiB or more. <b>It is erased.</b>"],
-    ["Data disk", `A second disk, if it has one ${tip("For VM and volume data. On a single-disk machine, leave it as the installation disk.")}`],
-    ["Persistent size", "The default (150 GiB)."],
-    ["Hostname", g.hostname ? `${guideCopy(g.hostname)} <span class="dim xs">- the next free name</span>`
+    ["Password", "<span class=\"mono\">rancher</span> login (SSH and console)"],
+    ["Installation disk", "SSD, 240 GiB minimum. <b>Erased during installation.</b>"],
+    ["Data disk", `Second disk if available ${tip("For VM and volume data. On a single-disk machine, leave it as the installation disk.")}`],
+    ["Persistent size", "Default (150 GiB)"],
+    ["Hostname", g.hostname ? `${guideCopy(g.hostname)}`
       : "A unique lowercase name."],
-    ["Management network", `The network card on the LAN, active-backup, MTU 1500 ${tip("The installer shows which network cards have a link. Add a second card for a bond if two are connected. VLAN: none, unless the other hosts use one. IPv4: DHCP with a reservation on the router, or Static with an address outside the DHCP range.")}`],
-    ["DNS servers", "The router's address, for a static address."],
+    ["Management network", `LAN adapter, active-backup, MTU 1500 ${tip("The installer shows which network cards have a link. Add a second card for a bond if two are connected. VLAN: none, unless the other hosts use one. IPv4: DHCP with a reservation on the router, or Static with an address outside the DHCP range.")}`],
+    ["DNS servers", "Router address for static IP"],
     ["Management address", g.vip ? `${guideCopy(g.vip)} <span class="dim xs">(this cluster's virtual IP)</span>` : "This cluster's virtual IP (Homestead could not read it)."],
-    ["Cluster token", "The token from step 2."],
+    ["Cluster token", "From step 2"],
     ["NTP servers", g.ntp.length ? guideCopy(g.ntp.join(",")) : "The default."],
     ["Proxy address", g.proxy ? guideCopy(g.proxy) : "Empty."],
     ["SSH keys", "Optional: <span class=\"mono\">https://github.com/&lt;user&gt;.keys</span>."],
     ["Remote config URL", "Empty."],
-    ["Confirm", "Install. It takes 10-20 minutes, then reboots and joins."],
+    ["Confirm", "Reboots and joins in 10–20 minutes."],
   ];
   return `<div class="guide-screens">${rows.map(([screen, answer]) =>
     `<div class="guide-screen"><span>${screen}</span><div>${answer}</div></div>`).join("")}</div>`;
@@ -67,12 +67,12 @@ window.clusterOnboarding = async () => {
       <p class="dim xs">Copy the value after <span class="mono">token:</span>. Anyone with it can join a machine to this cluster,
         so keep it out of chats and notes.${g.token_host ? "" : ` Management hosts: ${esc(g.nodes.filter(n => n.management).map(n => n.name).join(", ") || "none found")}.`}</p></section>
     <section class="guide-step"><h4><span>3</span>Answer the installer</h4>
-      <p class="dim xs">In the order Harvester asks. Some releases ask for the password or role one screen earlier.</p>
+      <p class="dim xs">Screen order varies by release.</p>
       ${guideScreens(g)}</section>
     <section class="guide-step"><h4><span>4</span>Watch it join</h4><div id="guideWatch"></div></section>`;
   const sections = [...document.querySelectorAll("#mbody .guide-step")];
   const steps = sections.map(section => ({title:section.querySelector("h4").textContent.replace(/^\d+/, "").trim(), html:section.innerHTML.replace(/<h4>[\s\S]*?<\/h4>/, "")}));
-  $("#mbody").innerHTML = UI.lead("Use the Harvester installer on the new host to join this cluster.") + stepper("host_join", steps, UI.button("View hosts", "closeModal();go('nodes')", {kind:"pri"}));
+  $("#mbody").innerHTML = stepper("host_join", steps, UI.button("View hosts", "closeModal();go('nodes')", {kind:"pri"}));
   guideWatch();
 };
 

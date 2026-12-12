@@ -84,7 +84,7 @@
           blockers:held?[]:running?["Pause the move before rolling it back."]:["An API request has no confirmed outcome. Inspect its Kubernetes audit trail and retained resources; this screen cannot safely retry or adopt it."]},
         message:uncertain?"The response to the copy job request was lost.":held?"Copy volume created. Review current capacity before starting the copy.":"Copying and checking data; the original remains protected.",
         blockers:uncertain?["The copy request has no confirmed outcome. Inspect the Kubernetes audit trail and retained resources; this screen cannot safely retry it."]:[],
-        warnings:["This review does not delete data. Continuing may restart workloads and never rolls back or repeats an uncertain request.",...(held?["Projected RAM on lab-node-2 is above its configured warning threshold."]:[])],
+        warnings:["Apps and VMs may restart. Data stays in place. Homestead will not repeat a request with an unknown outcome.",...(held?["Projected RAM on lab-node-2 is above its configured warning threshold."]:[])],
         workloads:[{kind:"Deployment",name:"paperless"}],
         resources:[{resource:{kind:"Deployment",name:"paperless"},receipt:"accepted",relationship:"same identity"},
           {resource:{kind:"PersistentVolumeClaim",name:"paperless-data-reclass"},receipt:"accepted",relationship:"same identity"},

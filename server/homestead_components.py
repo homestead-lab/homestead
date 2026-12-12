@@ -422,10 +422,12 @@ def report(force=False, *, live=False):
     catalog, _ = VALIDATED.current()
     mode = VALIDATED.settings()["platform"]
     combinations = VALIDATED.combination_catalog() if not live or mode != "custom" else {}
-    spec, unavailable = None, ""
+    spec, unavailable, restart_node = None, "", None
     if combinations and VALIDATED.COMBINATIONS.rows(combinations):
         try:
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
+        except LIVE_COMBINATION.HostUpdatePending as error:
+            unavailable, restart_node = str(error), error.restart_node
         except Exception as error:
             unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
     move_versions = {}
@@ -464,6 +466,8 @@ def report(force=False, *, live=False):
                 "No signed combination has been published for this cluster.")
     installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"]} if match else
                     {"reason": unavailable or no_match})
+    if restart_node:
+        installation["restart_node"] = restart_node
     if spec:
         installation["spec"] = spec
         if not live and mode == "validated":

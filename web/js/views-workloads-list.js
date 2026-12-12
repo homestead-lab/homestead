@@ -481,13 +481,13 @@ function capacityHosts(candidates, { unavailable = "Current memory use unavailab
   const eligible = candidates.filter(x => x.eligible);
   const rejected = candidates.filter(x => !x.eligible);
   const memory = host => {
-    if (!host.metrics_available || host.projected_percent === null || host.projected_percent === undefined) return `<span class="ui-help">${esc(unavailable)}</span>`;
+    if (!host.metrics_available || ![host.projected_percent,host.projected_gb,host.capacity_gb,host.used_gb].every(Number.isFinite) || host.capacity_gb <= 0) return `<span class="ui-help">${esc(unavailable)}</span>`;
     const now = host.capacity_gb ? host.used_gb / host.capacity_gb * 100 : 0;
     return `${UI.meter({ now, after: host.projected_percent, label: `${host.name} memory` })}
       <span class="sub">${esc(host.projected_gb)} of ${esc(host.capacity_gb)} GiB after start · ${esc(host.projected_percent)}%</span>`;
   };
-  const about = host => `<span class="mono">${esc(host.name)}</span><span class="sub">${host.metrics_available ? `Memory in use ${esc(host.used_gb)} GiB` : esc(unavailable)}${host.reservations_known
-    ? ` · ${esc(reserved)}: ${esc(host.reserved_gb)} of ${esc(host.allocatable_gb)} GiB memory · ${esc(host.reserved_cpu_percent)}% CPU`
+  const about = host => `<span class="mono">${esc(host.name)}</span><span class="sub">${host.metrics_available && Number.isFinite(host.used_gb) ? `Memory in use ${esc(host.used_gb)} GiB` : esc(unavailable)}${host.reservations_known && Number.isFinite(host.reserved_gb)
+    ? ` · ${esc(reserved)}: ${esc(host.reserved_gb)}${Number.isFinite(host.allocatable_gb) ? ` of ${esc(host.allocatable_gb)}` : ""} GiB memory${Number.isFinite(host.reserved_cpu_percent) ? ` · ${esc(host.reserved_cpu_percent)}% CPU` : ""}`
     : " · Reservations unavailable."}</span>`;
   const status = host => (placement.resident === host.name ? UI.chip("Current host", "info")
     : placement.pinned === host.name ? UI.chip("Required", "info")

@@ -1153,7 +1153,7 @@ window.uvmImport = async (source, id) => {
     ${UI.field("Network card", `<select id="uvm_nic" onchange="uvmPicture()">${["virtio", "e1000e", "e1000", "rtl8139"].map(m => `<option ${m === vm.nic.nic_model ? "selected" : ""}>${m}</option>`).join("")}</select>`,
       { tipHtml: tip(`The same as on ${kind}. VirtIO needs its driver in the guest system. Windows has it if it used VirtIO on ${kind}.`) })}`;
   const behind = [...vm.dropped.map(d => `<p><b>${esc(d.what)}</b> ${esc(d.detail)}: ${esc(d.reason)}.</p>`), ...vm.notes.map(n => `<p>${esc(n)}.</p>`)];
-  modal(`Import VM · ${name}`, UI.lead(`From ${esc(source)}. It is created stopped once its disks are copied; the ${kind} VM is not changed.`)
+  modal(`Import VM · ${name}`, UI.lead(`Copy from ${esc(source)}. New VM stopped. ${kind} source unchanged.`)
     + '<div id="uvm_picture"></div><div id="uvm_room"></div>'
     + stepper("uvm_steps", [{ title: "Settings", html: settings }, { title: "Disks", html: disks }, { title: "Network", html: network }],
       '<button class="btn pri" data-need="admin" id="uvm_go" onclick="uvmStart()">Import</button>')

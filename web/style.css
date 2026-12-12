@@ -3735,6 +3735,20 @@ html[data-motion="off"] .meter>span,html[data-motion="off"] .ui-bar i{transition
 #mbody :is(#rc_plan,#cm_body){display:grid;min-width:0;grid-template-columns:minmax(0,1fr);gap:16px}
 #mbody .ui-more>summary{font-size:13px;font-weight:550;line-height:1.4;overflow-wrap:anywhere}
 #mbody .ui-more+.ui-more{border-top:1px solid var(--line)}
+/* Grid spacing already separates these groups. Keep adjacent disclosures together. */
+#mbody .ui-stack>:is(.ui-lead,.ui-help,.ui-facts,.ui-ack,.ui-typed,.ui-callout,.ui-section,.ui-more){margin-block:0}
+#mbody .ui-stack>.ui-more+.ui-more{margin-top:-12px}
+#mbody :not(.ui-stack)>:is(.ui-facts,.ui-callout)+:is(.ui-section,.ui-facts,.ui-callout,.ui-typed){margin-top:14px}
+#mbody .ui-stack>.ui-actions{margin-top:0}
+#mbody .ui-notice-head{overflow-wrap:anywhere}
+#mbody .ui-notice-line{row-gap:4px}
+#mbody .ui-ack+button#storageRecoveryRollback{margin-block:8px}
+#mbody #diskInventory>.ui-more>summary{color:var(--tx);font-weight:650;min-height:48px}
+#mbody .impact-text>.ui-chip{justify-self:start}
+@media(max-width:560px){
+  #mbody .ui-stack{row-gap:12px}
+  #mbody .ui-stack>.ui-section+.ui-section{padding-top:12px}
+}
 #mbody :is(.ui-more,.ui-ack)+.ui-ack{margin-top:0}
 #mbody .dialog-rail-notice{display:grid;gap:12px}
 #mbody .dialog-rail-notice:empty{display:none}

@@ -35,7 +35,7 @@ test("a review says what it acts on first, then the sentence, then the button na
 test("its warnings are one summary bar that counts them and opens to each in full", () => {
   const html = update({ issues: [["warn", "Recreate stops all old pods before replacements start; all containers in this workload will be unavailable during the restart"], ["warn", "Projected RAM is high"]] });
   assert.equal((html.match(/class="ui-callout /g) || []).length, 1);
-  assert.match(html, /ui-callout warn[\s\S]*<summary><span class="ui-notice-line"><b class="ui-notice-head">2 things to check<\/b><span class="ui-notice-first">Recreate stops all old pods before replacements start\.<\/span>/);
+  assert.match(html, /ui-callout warn[\s\S]*<summary><span class="ui-notice-line"><b class="ui-notice-head">2 warnings<\/b><span class="ui-notice-first">Recreate stops all old pods before replacements start\.<\/span>/);
   assert.match(html, /<li class="ui-issue"><span class="ui-issue-short">Recreate stops all old pods before replacements start\.<\/span><span class="ui-issue-more"> All containers/);
 });
 

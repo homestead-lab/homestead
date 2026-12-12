@@ -9,10 +9,10 @@ const TASK_ICON = {
 /* Ready-made protection: the jobs a sensible policy needs, made in one go.
    A plan's jobs are ordinary jobs afterwards, edited or deleted one by one. */
 const PROTECT_PLANS = [
-  { id: "snapshots", title: "Snapshots", blurb: "Quick to roll back to, but stored on the volume, so they are lost with it.",
+  { id: "snapshots", title: "Snapshots", blurb: "Losing the volume also loses its snapshots.",
     jobs: [{ name: "hourly-snapshot", task: "snapshot", cron: "0 * * * *", retain: 24, concurrency: 2 },
       { name: "daily-snapshot", task: "snapshot", cron: "0 2 * * *", retain: 7, concurrency: 2 }] },
-  { id: "backups", title: "Snapshots and backups", blurb: "Backups are stored on the backup target, so they survive the loss of the cluster.",
+  { id: "backups", title: "Snapshots and backups", blurb: "Backups survive cluster loss if stored elsewhere.",
     needsTarget: true,
     jobs: [{ name: "daily-snapshot", task: "snapshot", cron: "0 2 * * *", retain: 7, concurrency: 2 },
       { name: "daily-backup", task: "backup", cron: "30 2 * * *", retain: 14, concurrency: 1 },
@@ -399,10 +399,10 @@ function planList(group, chosen) {
 window.lhPlans = (group = "default") => {
   if (STATE.data?.lh?.jobs_unread) return toast("Longhorn's schedules could not be read, so a plan could replace an existing schedule without warning. Reload to try again.", "warn");
   const d = STATE.data.lh || { groups: ["default"], jobs: [] };
-  modal("Protection plans", `${UI.lead("A plan sets up the schedules for a policy. They can be edited or deleted afterwards like any other schedule.")}
+  modal("Protection plans", `${UI.lead("Choose schedules for a volume group. Schedules can change later.")}
     <div class="f"><label>Volumes it protects</label><select id="lp_group" onchange="lhPlanGroup()">${(d.groups || ["default"]).map(g =>
       `<option value="${esc(g)}" ${g === group ? "selected" : ""}>${esc(g)}${g === "default" ? " - volumes with no other group" : ""}</option>`).join("")}</select>
-      <div class="dim xs" style="margin-top:6px">For a group of its own, <a class="linkish" onclick="lhGroup()">make the group</a> first.</div></div>
+      <div class="dim xs" style="margin-top:6px"><a class="linkish" onclick="lhGroup()">Create a group</a></div></div>
     <div class="plan-list" id="lp_list">${planList(group, "snapshots")}</div>
     ${UI.actions(`<button class="btn pri" onclick="lhPlanApply()">Set up plan</button><button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>`)}`, true);
 };
@@ -650,7 +650,7 @@ function snapshotCleanupHtml(p, snaps = []) {
   const pct = p.percent;
   return `<div class="note snapshot-cleanup"><div class="between"><b>Current merge ${pct == null ? "in progress" : `${+pct}%`}</b>${UI.chip("Merging / purging", "warn")}</div>
     ${pct == null ? '<span class="spin2"></span>' : `<div class="meter" role="progressbar" aria-label="Longhorn volume cleanup" aria-valuenow="${+pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(0, Math.min(100, +pct))}%"></span></div>`}
-    <p class="small">Progress of the slowest copy in this Longhorn purge.</p></div>` + queue;
+    <p class="small">Progress for this merge on the slowest copy.</p></div>` + queue;
 }
 /* A poll (#983), every 4 s: none in a hidden tab, and closing the dialog cancels its reads. */
 async function refreshSnapshotDialog(token, vol, label) {
@@ -692,7 +692,7 @@ window.lhSnaps = async (vol, label) => {
     if (token !== SNAPSHOT_REFRESH || $("#mtitle").textContent !== "Snapshots · " + label || $("#modal").classList.contains("hidden")) return;
     // One lead, then the timeline; the volume's actions sit in the footer,
     // the main one on the right and the rest in its ⋯ (#501).
-    $("#mbody").innerHTML = `${UI.lead("Oldest first. Any snapshot or backup can be restored or browsed.")}
+    $("#mbody").innerHTML = `${UI.lead("Oldest first. Select a recovery point to see available actions.")}
       <div id="snapshot_live" data-token="${token}"><div class="sec">Snapshots (${snaps.length})</div>${snapshotTimeline(snaps, vol, label)}</div>
       ${bks.unread ? `<div class="sec">Backups</div>${UI.callout("warn", "This volume's backups could not be read", esc(bks.unread))}`
         : `<div class="sec">Backups (${bks.length})</div>
@@ -708,7 +708,8 @@ window.lhSnaps = async (vol, label) => {
         { label: "Refresh", icon: "refresh", run: `lhSnaps(${jsq(vol)},${jsq(label)})` }], { shown: 1, label: `More for ${label}` }), UI.cancel("Close"))}`;
     if (window.applyRole) window.applyRole();
     refreshSnapshotDialog(token, vol, label);
-  } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhSnaps(${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
+  } catch (e) { if (token !== SNAPSHOT_REFRESH || $("#mtitle").textContent !== "Snapshots · " + label || $("#modal").classList.contains("hidden")) return;
+    $("#mbody").innerHTML = UI.error(e, { retry: `lhSnaps(${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
 };
 function backupTable(bks, vol, label) {
   return `<div class="card flat pad0"><div class="tblwrap"><table data-sort="backups" class="tbl stack">

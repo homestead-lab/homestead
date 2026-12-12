@@ -494,8 +494,8 @@ function osUpdatesReasonNames(r) {
 }
 function osUpdatesVerdict(h, plain) {
   if (h.restart_refusal && !h.restart_unread) {
-    const title = h.restart_may_clear ? `With this choice the updates install, and if ${h.node} needs a restart, Homestead may wait up to 15 minutes first.`
-      : `With this choice the updates install, but Homestead will not restart ${h.node} by itself.`;
+    const title = h.restart_may_clear ? `A restart on ${h.node} may wait up to 15 minutes.`
+      : `Manual restart required if prompted on ${h.node}.`;
     const reasons = (h.restart_reasons || []).filter(r => r && r.text);
     // Plain text: UI.notices and the lines below escape it.
     const lines = reasons.length ? reasons.map(r => ({ short: r.text, more: [r.clears, osUpdatesReasonNames(r)].filter(Boolean).join(" ") }))
@@ -511,7 +511,7 @@ function osUpdatesVerdict(h, plain) {
       false, `osu-why-${h.node}`)}`;
   }
   const [kind, title, body] = h.restart_unread ? ["warn", "The restart checks could not be read.", `${esc(h.restart_unread)} The updates still install, and a restart is checked when it is due.`]
-    : ["info", "If this host needs a restart, it can go ahead.", plain ? "" : "It is drained, restarted, and uncordoned once it is ready with healthy volumes."];
+    : ["info", "Restart checks passed.", plain ? "" : "It is drained, restarted, and uncordoned once it is ready with healthy volumes."];
   return plain ? `<p class="small"><b>${esc(title)}</b>${body ? ` ${body}` : ""}</p>` : UI.callout(kind, title, body);
 }
 function osUpdatesReviewHost(h, several, plain) {
@@ -521,7 +521,7 @@ function osUpdatesReviewHost(h, several, plain) {
     : h.updates.some(u => HOS_KERNEL.test(u.name)) ? `${UI.chip("likely", "warn")} <span class="dim xs">a kernel update is in the list</span>`
     : "Only if an update asks for one";
   return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : h.kernel_update?.kernel ? "Tested kernel update" : "Up to date"], ["Restart", restart],
-      h.homestead_here ? ["Homestead's leader", `${UI.chip("runs on this host", "info")} <span class="dim xs">A restart can stop this page from responding for a few minutes, but the update continues.${several ? " It is updated last." : ""}</span>`] : null])}
+      h.homestead_here ? ["Homestead's leader", `${UI.chip("runs on this host", "info")} <span class="dim xs">This page may go offline briefly during restart. Updates continue.${several ? " It is updated last." : ""}</span>`] : null])}
     ${h.kernel_update?.reason ? UI.callout(h.kernel_update.pending_package ? "warn" : "info",
       h.kernel_update.pending_package ? "Kernel held" : "No tested upgrade available",
       [esc(h.kernel_update.pending_package || ""), esc(h.kernel_update.reason), "Other OS fixes can proceed."].filter(Boolean).join(" ")) : ""}
@@ -540,8 +540,8 @@ function osUpdatesReviewHtml(review, restart) {
   return `<div class="ui-stack">
     ${review.blocked ? UI.callout("bad", "This cannot start now.", esc(review.blocked)) : ""}
     ${UI.lead(several
-      ? `Install what is waiting on ${osuHosts(names.length)}, one at a time: ${names.map(n => `<b>${esc(n)}</b>`).join(", then ")}. A failure stops the run. ${others}`
-      : `Install what is waiting on <b>${esc(names[0])}</b>. ${others}`)}
+      ? `Update ${names.map(n => `<b>${esc(n)}</b>`).join(", then ")} one at a time. Stop on failure. ${others}`
+      : `Update <b>${esc(names[0])}</b>. ${others}`)}
     ${kernels.map(kernelUpdateReview).join("")}
     ${review.hosts.map(h => several ? UI.section(h.node, osUpdatesReviewHost(h, true, true)) : osUpdatesReviewHost(h, false, !!review.blocked)).join("")}
     <div class="f"><label for="osu_review_restart">After installing</label><select id="osu_review_restart" onchange="osUpdatesReviewRestart()">
