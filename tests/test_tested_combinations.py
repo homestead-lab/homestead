@@ -371,12 +371,45 @@ class TestedCombinationTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "30 minutes.*ServiceUnavailable"):
             runner.wait_for_deployment(guest, image)
 
-    def test_verify_runtime_identity_and_real_release_installer(self):
+    def test_two_ready_replicas_are_accepted_when_both_were_requested(self):
+        svc = Mock()
+        app = {"spec": {"replicas": 2, "template": {"spec": {"containers": [{"name": "homestead", "image": "im"}]}}},
+               "status": {"readyReplicas": 2}}
+        svc.kubectl.return_value = json.dumps(app)
+        svc.wait.side_effect = lambda what, probe, timeout: self.assertIs(probe(), True)
+        runner.wait_for_deployment(svc, "im")
+
+    def test_pod_selection_ignores_handoff_jobs_stale_owners_and_unready_replicas(self):
+        svc = Mock()
+        def item(kind, name, owner=None, image="im", ready="True"):
+            ref = [{"controller": True, "kind": owner[0], "uid": owner[1]}] if owner else []
+            spec = {"containers": [{"name": "homestead", "image": image}]}
+            return {"kind": kind, "metadata": {"name": name, "uid": name, "ownerReferences": ref},
+                    "spec": {"template": {"spec": spec}} if kind == "Deployment" else spec,
+                    "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": ready}]}}
+        owner = ("ReplicaSet", "current")
+        rows = [item("Deployment", "homestead"), item("ReplicaSet", "current", ("Deployment", "homestead")),
+                item("ReplicaSet", "old", ("Deployment", "other")),
+                item("Pod", "homestead-handoff", ("Job", "handoff")), item("Pod", "stale", ("ReplicaSet", "old")),
+                item("Pod", "starting", owner, ready="False"), item("Pod", "wrong", owner, image="previous")]
+        ending = item("Pod", "ending", owner)
+        ending["metadata"]["deletionTimestamp"] = "2026-12-12T01:00:00Z"
+        rows.append(ending)
+        svc.kubectl.return_value = json.dumps({"items": rows})
+        with self.assertRaisesRegex(RuntimeError, "ready Homestead pod"):
+            runner.vm.homestead_pod(svc)
+        svc.kubectl.return_value = json.dumps({"items": rows + [item("Pod", "right", owner)]})
+        self.assertEqual("pod/right", runner.vm.homestead_pod(svc))
+
+    @patch.object(runner.vm, "homestead_pod", return_value="pod/active")
+    def test_verify_runtime_identity_and_real_release_installer(self, select_pod):
         svc = Mock(rke2=False)
         svc.ssh.side_effect = ["ubuntu\n26.04\n", "amd64\n", "7.0.0-44-generic\n", "0\n"]
         svc.kubectl.side_effect = [json.dumps({"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}), " ".join([self.target["homestead"]] * 2)]
         with patch.object(runner.platform, "inventory", return_value=self.target["parts"]):
             self.assertEqual(self.target, runner.observed(svc, self.target))
+        select_pod.assert_called_once_with(svc)
+        self.assertIn("exec pod/active -c homestead", svc.kubectl.call_args.args[0])
         svc.ssh.side_effect = ["ubuntu\n26.04\n", "amd64", "7.0.0-44-generic", "0"]
         svc.kubectl.side_effect = [json.dumps({"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}),
                                    self.target["homestead"] + " dev"]

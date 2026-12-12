@@ -53,7 +53,7 @@ def observed(guest, desired, members=None, evidence=None):
         if len(nodes) != 1 or not any(c["type"] == "Ready" and c["status"] == "True" for c in nodes[0]["status"]["conditions"]):
             raise ValueError("the cluster did not report one ready node")
         host = host_info(guest, desired)
-    versions = guest.kubectl("-n lab exec deployment/homestead -c homestead -- python3 -c "
+    versions = guest.kubectl(f"-n lab exec {vm.homestead_pod(guest)} -c homestead -- python3 -c "
                              + shlex.quote("import os,sys;sys.path.insert(0,'/srv');import homestead_version as v;"
                                            "print(v.VERSION, os.environ.get('HOMESTEAD_VERSION', ''))")).split()
     if len(versions) != 2 or versions[0] != versions[1]:
@@ -190,7 +190,8 @@ def wait_for_deployment(guest, image):
         if deployed != [image]:
             raise ValueError(f"the guest deployment does not use the requested Homestead image {image}: {deployed}")
         count = deployment.get("status", {}).get("readyReplicas", 0)
-        return True if count == 1 else f"Homestead reports {count} ready replicas"
+        desired = deployment["spec"].get("replicas", 1)
+        return True if count == desired and desired > 0 else f"Homestead reports {count} of {desired} ready replicas"
     guest.wait("the requested Homestead deployment to be Ready", ready, 1800)
 
 
