@@ -112,7 +112,7 @@ function volumeSnapshotBadge(x) {
   const label = known ? `${count} snapshot${count === 1 ? "" : "s"} ready` : "Snapshot count unavailable";
   const title = volumeTitle(x);
   return `<button type="button" class="vol-snaps${known && count ? "" : " quiet"}"
-    aria-label="Open snapshots for ${esc(title)}. ${label}" aria-haspopup="dialog"
+    aria-label="Open snapshots for ${esc(title)}. ${label}" aria-haspopup="dialog" data-unit="${count === 1 ? "snapshot" : "snapshots"}"
     data-tip="${label} · Open snapshots" onclick="lhSnaps(${jsq(x.name)},${jsq(title)})">${icon("snapshot")}${known ? count : "—"}</button>`;
 }
 
