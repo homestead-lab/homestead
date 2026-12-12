@@ -38,6 +38,11 @@ test("past releases keep their evidence without offering a downgrade or granting
     host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-38-generic",sysctls:{}}, parts:{"kube-vip":"0.11.2"}};
   assert.match(eligibility({...spec,id:"test",homestead:"2.9.1-dev.26"},{spec}), /kernel and platform match.*still needs a test/);
   assert.match(eligibility({...spec,id:"test",parts:{"kube-vip":"0.11.1"}},{spec}), /downgrade kube-vip/);
+  for (const [key, prefix] of [["k3s", "v1.37.3+k3s"], ["rke2", "v1.37.3+rke2r"]]) {
+    const version = n => ({...spec,parts:{[key]:prefix+n}});
+    assert.match(eligibility({...version(2),id:"test"}, {spec:version(10)}), /downgrade/);
+    assert.equal(eligibility({...version(10),id:"test"}, {spec:version(2)}), "");
+  }
 });
 
 test("a move through a missing test shows the CI versions and offers no apply action", async () => {

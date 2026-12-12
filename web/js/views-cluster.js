@@ -893,7 +893,9 @@ function upgradeProgress(up) {
 
 /* Whether a Harvester version is newer than the one running: v1.5.1 > 1.5.0. */
 function upgradeNewer(version, current) {
-  const parts = v => String(v).replace(/^v/, "").split(/[.-]/).map(x => parseInt(x, 10) || 0);
+  // The distribution build is significant, as in homestead_combinations.parse_version.
+  const parts = v => String(v).trim().replace(/^v/, "").replace(/\+(?:k3s|rke2r)(\d+)$/, ".$1")
+    .split(/[.-]/).map(x => parseInt(x, 10) || 0);
   const a = parts(version), b = parts(current);
   for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
   return false;
