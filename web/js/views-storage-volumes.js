@@ -17,7 +17,7 @@ function volumeCopiesTip(x) {
   if (x.copies === null) return "The locations of this volume's copies could not be read from Longhorn";
   const copies = x.copies || [], want = +x.replicas || 0;
   const where = copies.map(c => `${c.node} · ${c.disk}${c.healthy ? (c.detached ? " (stopped because the volume is detached)" : "") : ` (${c.state || "not running"})`}`).join(", ");
-  if (!copies.length) return want === 1 ? "This volume has one copy. If its host or disk fails, the volume is unavailable until they are back" : `${want} copies`;
+  if (!copies.length) return `Requested ${want} ${want === 1 ? "copy" : "copies"}. Longhorn has not listed any locations yet.`;
   const hosts = new Set(copies.map(c => c.node)).size;
   if (copies.length < want) return `${copies.length} of ${want} copies are placed (${where}). The others are waiting for a suitable host or disk, and the health column gives the reason. Each copy needs its own host unless the storage class allows copies on different disks of one host.`;
   if (want === 1) return `One copy, on ${where}. If that disk or host fails, the volume is unavailable until it is back.`;

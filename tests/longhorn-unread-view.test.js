@@ -14,7 +14,10 @@ test("a volume whose copies Longhorn couldn't read says copies unknown, not one 
   assert.match(context.volumeCopyDots(x), />Unknown</);
   assert.match(context.volumeCopiesTip(x), /could not be read/);
   assert.doesNotMatch(context.volumeCopiesTip(x), /^2 copies$/);
-  assert.match(context.volumeCopyDots({ ...x, copies: [] }), /aria-label="2 copies"/, "no copies listed yet is not a missing copy");
+  const empty = context.volumeCopyDots({ ...x, copies: [] });
+  assert.match(empty, /No copies listed/);
+  assert.doesNotMatch(empty, /copydot ok/);
+  assert.match(context.volumeCopiesTip({ ...x, copies: [] }), /Requested 2 copies/);
 });
 
 test("an unknown verdict that says why shows the reason on the pill, on every page", () => {

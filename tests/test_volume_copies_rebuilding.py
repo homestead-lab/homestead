@@ -35,6 +35,28 @@ def copies(replicas, engines=None, engines_fail=False):
 
 
 class RebuildingCopyTests(unittest.TestCase):
+    def test_a_running_copy_missing_from_the_live_engine_is_not_a_surviving_copy(self):
+        replicas = [replica("old", "v", "a"), replica("good", "v", "b")]
+        for mode in ({}, {"old": "ERR"}):
+            rows = copies(replicas, [engine("v", {"good": "RW", **mode}), engine("other", {"old": "RW"})])["v"]
+            self.assertEqual([False, True], [row["whole"] for row in rows])
+            self.assertEqual([False, True], [row["healthy"] for row in rows])
+            self.assertEqual("not in use by Longhorn", rows[0]["state"])
+            self.assertFalse(rows[0]["rebuilding"])
+
+    def test_an_engine_being_deleted_cannot_supply_a_missing_read_write_copy(self):
+        old = engine("v", {"old": "RW"})
+        old["metadata"]["deletionTimestamp"] = "2026-12-12T02:00:00Z"
+        rows = copies([replica("old", "v", "a")], [old, engine("v", {"old": "WO"})])["v"]
+        self.assertFalse(rows[0]["whole"])
+        self.assertTrue(rows[0]["rebuilding"])
+
+    def test_a_read_write_copy_on_either_live_engine_counts_once(self):
+        for modes in (("RW", "WO"), ("WO", "RW")):
+            rows = copies([replica("one", "v", "a")], [engine("v", {"one": m}) for m in modes])["v"]
+            self.assertTrue(rows[0]["healthy"])
+            self.assertFalse(rows[0]["rebuilding"])
+
     def test_a_copy_the_engine_has_write_only_is_rebuilding_not_healthy(self):
         got = copies([replica("nas-r-1", "nas", "node-a"), replica("nas-r-2", "nas", "node-b")],
                      [engine("nas", {"nas-r-1": "RW", "nas-r-2": "WO"})])

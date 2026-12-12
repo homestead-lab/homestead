@@ -116,6 +116,14 @@ test("the volume summary, copies row and overview carry the diagnosis ahead of r
   assert.doesNotMatch(c.volumeCopiesCell(row), /Current attempt/);
 });
 
+test("a cleanup conflict keeps the engine log behind the error disclosure", () => {
+  const c = page(), row = volume("archive", { rebuild_failure: { headline: "Rebuild failed", count: 1,
+    reason: "Snapshot cleanup was running.", advice: "Wait for cleanup.", technical_detail: "volume-snap-123.img <raw>" } });
+  c.STATE.data.vols = [row];
+  assert.doesNotMatch(c.volumeProblem(row).line, /volume-snap/);
+  assert.match(c.volumeOverview(row.name), /Snapshot cleanup was running[\s\S]*Latest error[\s\S]*volume-snap-123.img &lt;raw/);
+});
+
 test("the Copies cell says under the dots what is missing or how far a rebuild is", () => {
   const c = page();
   assert.doesNotMatch(c.volumeCopiesCell(volume("web")), /ui-reason/);

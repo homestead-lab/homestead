@@ -18,6 +18,7 @@ import homestead_copy_holds as COPY_HOLDS
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
 import homestead_lhrebuild as LHREBUILD
+import homestead_whole_copy as WHOLE
 import homestead_nodes as NODES
 import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_rebuild_pause as REBUILD_PAUSE
@@ -465,14 +466,17 @@ def volume_copies(faulted=(), recovery=None):
                     tags[uuid] = disk.get("tags") or []
     except Exception:
         pass
-    # A copy being rebuilt runs too, so its state alone reads as healthy: the
-    # engine has it write-only (WO) until the rebuild is done.
+    # A retry can leave a running process that the active engine no longer
+    # uses. Apply the restart review's copy check whenever we have an engine.
     try:
-        modes = {name: mode for e in kget(f"{base}/engines").get("items", [])
-                 if (e.get("status") or {}).get("currentState") == "running"
-                 for name, mode in ((e.get("status") or {}).get("replicaModeMap") or {}).items()}
+        engines = kget(f"{base}/engines").get("items", [])
     except Exception:
-        modes = {}
+        engines = []
+    active = {}
+    for e in engines:
+        if ((e.get("status") or {}).get("currentState") == "running"
+                and not (e.get("metadata") or {}).get("deletionTimestamp")):
+            active.setdefault((e.get("spec") or {}).get("volumeName"), []).append(e)
     out = {}
     # A volume with no running copy is detached. Its copies are stopped, not
     # lost: Longhorn counts one that was healthy and has not failed as whole,
@@ -483,20 +487,24 @@ def volume_copies(faulted=(), recovery=None):
         spec, status = r.get("spec") or {}, r.get("status") or {}
         if not spec.get("volumeName"):
             continue
-        detached = spec["volumeName"] not in attached
+        live = active.get(spec["volumeName"], [])
+        detached = not live and spec["volumeName"] not in attached
         path = (spec.get("diskPath") or "").rstrip("/")
         disk_tags = tags.get(spec.get("diskID"), [])
         os_disk = "os" in disk_tags or path in ("/var/lib/longhorn", "/var/lib/harvester/defaultdisk")
         label = ("OS disk" if os_disk else path.rsplit("/", 1)[-1] if path.startswith("/mnt/") else path) or "?"
-        rebuilding = modes.get((r.get("metadata") or {}).get("name")) == "WO"
+        name = (r.get("metadata") or {}).get("name")
+        whole = (WHOLE.whole_copy(r, live, detached_ok=False) if live else LHREBUILD.whole(r))
+        rebuilding = not whole and any((e["status"].get("replicaModeMap") or {}).get(name) == "WO" for e in live)
+        running = status.get("currentState") == "running"
+        unused = bool(live) and running and not whole and not rebuilding
         out.setdefault(spec["volumeName"], []).append({
             "node": spec.get("nodeID", ""), "path": path, "disk": label, "os": os_disk,
-            "healthy": not spec.get("failedAt") and not rebuilding and (status.get("currentState") == "running"
-                                                                         or detached and bool(spec.get("healthyAt"))),
+            "healthy": whole and (running or detached),
             "detached": detached,
-            "whole": LHREBUILD.whole(r) and not rebuilding,
+            "whole": whole,
             "rebuilding": rebuilding,
-            "state": "rebuilding" if rebuilding else
+            "state": "rebuilding" if rebuilding else "not in use by Longhorn" if unused else
                      status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
     for rows in out.values():
         rows.sort(key=lambda c: (c["node"], c["disk"]))
