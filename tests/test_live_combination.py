@@ -234,6 +234,11 @@ class InventoryTests(unittest.TestCase):
                     LIVE.host_reader()("n1", info)
                 self.assertEqual(pending.exception.restart_node, node)
                 self.assertEqual("restart" in str(pending.exception), not updating)
+                if not updating:
+                    self.assertIn("Kernel 7.0.0-43-generic is pending on n1", str(pending.exception))
+                    self.assertIn("Compatibility after restart is unconfirmed", str(pending.exception))
+        multiple = "linux-image-7.0.0-43-generic linux-image-7.0.0-48-generic"
+        self.assertIn("A kernel change", str(LIVE.HostUpdatePending("n1", False, multiple)))
 
     def test_unready_or_unknown_host_refuses_comparison(self):
         self.nodes[0]["status"]["conditions"][0]["status"] = "Unknown"

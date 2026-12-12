@@ -20,7 +20,7 @@ const finding = (level, title) => ({ level, title, detail: `${title}, in detail`
 
 test("a pending restart appears once with an admin review, never a direct restart", () => {
   const run = page(), card = run("componentsCard");
-  const reason = "k3s-1 needs a restart before Homestead can check the running versions.";
+  const reason = "Kernel 7.0.0-43-generic is pending on k3s-1. Compatibility after restart is unconfirmed.";
   const report = {installed_combination:{reason, restart_node:"k3s-1"}, components:[
     {name:"CDI",id:"cdi",installed:"v1.66.1",newest:"v1.67.0",behind:true,versions_note:reason}]};
   run("globalThis.can = () => true");

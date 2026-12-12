@@ -46,10 +46,12 @@ def sysctl_script(document):
 
 
 class HostUpdatePending(ValueError):
-    def __init__(self, node, updating):
+    def __init__(self, node, updating, packages=""):
         self.restart_node = None if updating else node
+        images = set(re.findall(r"\blinux-image-(?:unsigned-)?(\d+\.\d+\.\d+-\d+-[a-z0-9-]+)", packages or ""))
+        change = f"Kernel {next(iter(images))}" if len(images) == 1 else "A kernel change"
         super().__init__(f"Wait for the update on {node} to finish." if updating else
-                         f"{node} needs a restart before Homestead can check the running versions.")
+                         f"{change} is pending on {node}. Compatibility after restart is unconfirmed.")
 
 
 def host_reader(live=False, document=None):
@@ -76,7 +78,7 @@ def host_reader(live=False, document=None):
                 or os_id == "ubuntu" and sysctls.get(APPARMOR) not in ("0", "1")):
             raise ValueError(f"Refresh Host OS for {name} to identify its current boot, kernel and settings.")
         if updating or pending:
-            raise HostUpdatePending(name, updating)
+            raise HostUpdatePending(name, updating, facts.get("reboot_for"))
         return {"os": os_id, "release": release, "arch": arch, "kernel": kernel, "sysctls": sysctls,
                 "kernel_package_version": facts.get("kernel_package_version", "")}
     return observe
