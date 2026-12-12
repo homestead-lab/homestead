@@ -31,7 +31,10 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.d = Path(self.dir.name)
-        keep_bound(self, HK)
+        # A tidy also publishes its result. Never read or overwrite the real
+        # leader's state, or inherit another test's result on writable systems.
+        keep_bound(self, HK, HK.LEADER_STATE.SHARED)
+        HK.LEADER_STATE.SHARED.bind(self.enterContext(tempfile.TemporaryDirectory()))
         HK.bind(self.dir.name)
         HK._last.update(at=0, result=None)
         self.addCleanup(HK._last.update, at=0, result=None)
