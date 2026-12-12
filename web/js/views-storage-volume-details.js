@@ -105,6 +105,17 @@ function volumeCopyDots(x) {
   return `<span class="copydots" role="img" tabindex="0" aria-label="${esc(label)}" data-card="volume-copies|${esc(volumeKey(x))}">${dots}</span>`;
 }
 
+function volumeSnapshotBadge(x) {
+  const count = x.ready_snapshot_count;
+  if (count === undefined) return ""; // Older servers have no count.
+  const known = Number.isSafeInteger(count) && count >= 0;
+  const label = known ? `${count} snapshot${count === 1 ? "" : "s"} ready` : "Snapshot count unavailable";
+  const title = volumeTitle(x);
+  return `<button type="button" class="vol-snaps${known && count ? "" : " quiet"}"
+    aria-label="Open snapshots for ${esc(title)}. ${label}" aria-haspopup="dialog"
+    data-tip="${label} · Open snapshots" onclick="lhSnaps(${jsq(x.name)},${jsq(title)})">${icon("snapshot")}${known ? count : "—"}</button>`;
+}
+
 /* The row's Copies cell: the dots, then a short line when a copy is missing,
    being rebuilt or restored. Its hover card gives Longhorn's reason. */
 function volumeCopiesCell(x) {
@@ -114,7 +125,8 @@ function volumeCopiesCell(x) {
   if (x.rebuild_failure && doing && !x.restore) {
     note = `${esc(problem.note)}<div>Current attempt ${+busy.pct || 0}%</div>${volumeProgressBar(busy.pct)}`;
   }
-  return `${volumeCopyDots(x)}${note ? UI.reason(note, { under: true, card: `volume-health|${volumeKey(x)}` }) : ""}${volumeCleanupCell(x)}`;
+  const status = `<div class="vol-protection">${volumeCopyDots(x)}${volumeSnapshotBadge(x)}</div>`;
+  return `${status}${note ? UI.reason(note, { under: true, card: `volume-health|${volumeKey(x)}` }) : ""}${volumeCleanupCell(x)}`;
 }
 
 function volumeCleanupCell(x) {
@@ -371,7 +383,7 @@ if (typeof HOVER_CARDS === "object") {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  volumeKey, volumeByName, volumeTitle, accessWords, gibPerDay, reasonSentence, volumeProblem, GIB_FORMAT, gibText, volumeSummary, volumeCopyDots,
+  volumeKey, volumeByName, volumeTitle, accessWords, gibPerDay, reasonSentence, volumeProblem, GIB_FORMAT, gibText, volumeSummary, volumeCopyDots, volumeSnapshotBadge,
   volumeCopiesCell, volumeCleanupCell, volumeProtectRead, newestFirst, dayText, volumeSpace, volumeCopyTiles, volumeProtection, volumeProblemNotice, volumeOverview, volumeSnapshotsTab,
   volumeBackupList, volumeActivityTab, volumeSettingsTab,
 };

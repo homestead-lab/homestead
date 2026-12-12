@@ -1155,6 +1155,15 @@ html[data-theme="light"] #net_editor .net-access-choice:has(input:checked),html[
 .voltable tr.vol-problem.bad>td:first-child{box-shadow:inset 3px 0 0 var(--crit)}
 .voltable tr.vol-problem.warn>td:first-child{box-shadow:inset 3px 0 0 var(--med)}
 .copydots{display:inline-flex;gap:4px;align-items:center;padding:3px 0}
+.vol-protection{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.vol-protection .copydots{min-width:35px}
+.vol-snaps{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:24px;min-width:42px;
+  padding:2px 8px;border-radius:999px;border:1px solid transparent;background:var(--tone-link-bg);color:var(--tone-link);
+  font:inherit;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1;cursor:pointer}
+.vol-snaps .btnicon{width:16px;height:16px;margin:0}
+.vol-snaps.quiet{background:transparent;color:var(--mut);border-color:var(--line)}
+.vol-snaps:is(:hover,:focus-visible){color:var(--tone-link);border-color:var(--tone-link-line);background:var(--tone-link-bg)}
+@media(pointer:coarse){.vol-snaps{min-height:32px;min-width:48px}}
 .copydot{width:9px;height:9px;border-radius:50%;background:var(--ok)}
 .copydot.warn{background:var(--med)}
 .copydot.missing{background:transparent;box-shadow:inset 0 0 0 1.5px var(--med)}
@@ -1791,6 +1800,7 @@ html[data-theme="light"] .compose-editor{background:#fff}
      so the name keeps the actions company and nothing else joins them. */
   .voltable tr::after{content:"";flex:1 1 100%;order:2;height:0}
   .voltable td[data-label="Copies"]{order:3;flex-wrap:wrap}
+  .vol-protection .copydots{min-width:0}
   .voltable td[data-label="Last used"]{order:4}
   .voltable td[data-label="Attached to"]{order:5;flex:0 1 auto;flex-wrap:wrap}
   .voltable .ui-reason.under{margin:0;max-width:none}

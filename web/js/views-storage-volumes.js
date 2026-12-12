@@ -163,7 +163,12 @@ function volumeProgressWatch() {
       if (!row) continue;
       const usage = row.querySelector("td.volusage"), copies = row.querySelector("td.volcopies");
       if (usage) usage.innerHTML = volumeUsageCell(x);
-      if (copies) copies.innerHTML = volumeCopiesCell(x);
+      if (copies) {
+        const restore = document.activeElement && copies.contains(document.activeElement)
+          && [".vol-snaps", ".copydots", ".vol-open"].find(s => document.activeElement.matches(s));
+        copies.innerHTML = volumeCopiesCell(x);
+        if (restore) copies.querySelector(restore)?.focus({ preventScroll: true });
+      }
       // Rebuild copy comes and goes with the copies; an open ⋯ is left alone.
       const actions = row.querySelector("td.volactions");
       if (actions && !actions.querySelector("details[open]")) actions.innerHTML = volumeActions(x);
