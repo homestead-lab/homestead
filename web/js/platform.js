@@ -375,9 +375,9 @@ window.addonInstall = async key => {
    cannot read, since it is a file on the server, not in the API. */
 /* What each role does, and its command (homestead_platform.join_guide). */
 const JOIN_ROLES = [
-  ["app", "App host", "Runs apps and holds storage."],
-  ["control-plane", "App host + control plane", "Also votes on the cluster state. Three voting hosts survive one failure."],
-  ["tiebreaker", "Tiebreaker (votes only)", "Only votes. It runs no apps and stores no data, so a Raspberry Pi is enough."],
+  ["app", "App host", "Runs apps and stores data."],
+  ["control-plane", "App host + control plane", "Also votes. Three voters tolerate one failure."],
+  ["tiebreaker", "Tiebreaker (votes only)", "No apps or storage."],
 ];
 const INSTALLER = "https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/install.sh";
 function joinCommandHtml(g, role) {
@@ -405,12 +405,12 @@ function joinLonghornHtml(g, role) {
   if (role === "tiebreaker") return `<p class="dim small">Not needed. A tiebreaker runs no apps and stores no data.</p>`;
   const wiki = `https://github.com/homestead-lab/homestead/wiki/Installing-on-${g.distribution === "rke2" ? "RKE2" : "k3s"}#if-something-is-stuck`;
   const storage = `<details><summary>Storage setting for the installer</summary>`
-    + (g.storage_path ? `<p class="dim small">The installer may ask for this cluster's Longhorn data folder. Enter exactly this one.</p>${guideCopy(g.storage_path)}`
+    + (g.storage_path ? `<p class="dim small">Enter exactly this one if asked.</p>${guideCopy(g.storage_path)}`
       + (g.storage_supported ? "" : `<p class="dim small">The installer cannot prepare a custom folder, so set it up manually.</p>`)
       : `<p class="dim small">The storage folder could not be read. If the installer asks for it, check it on an existing server rather than guessing.</p>`)
     + `</details>`;
   return guideCopy(g.longhorn)
-    + `<p class="dim xs">Every host that runs apps needs these, even one that stores no volume copies. If Longhorn's pods keep restarting, see the wiki's <a class="linkish" href="${wiki}" target="_blank" rel="noopener">If something is stuck</a>.</p>` + storage;
+    + `<p class="dim xs">Every host that runs apps needs these. If Longhorn's pods keep restarting, see the wiki's <a class="linkish" href="${wiki}" target="_blank" rel="noopener">If something is stuck</a>.</p>` + storage;
 }
 window.joinLonghornHtml = joinLonghornHtml;
 window.platformJoinRole = role => {
@@ -423,24 +423,30 @@ window.platformJoinGuide = async (role = "app") => {
   // The role radios choose what the guide shows; nothing here is saved, so
   // closing it never asks about unsaved changes.
   window.__modalGuard = () => "";
+  const revision = window.dialogRevision;
   let g;
-  try { g = await api("/api/platform/join"); } catch (e) { $("#mbody").innerHTML = `${UI.callout("bad", "", `${esc(e.message)}`)}`; return; }
+  try { g = await api("/api/platform/join"); }
+  catch (e) {
+    if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.callout("bad", "Join steps unavailable", esc(e.message));
+    return;
+  }
+  if (revision !== window.dialogRevision) return;
   STATE.data.joinGuide = g;
   const k3s = g.distribution === "k3s";
   if (!["k3s", "rke2"].includes(g.distribution)) {
     $("#mbody").innerHTML = `<p class="muted small">Homestead could not identify this cluster's distribution from its hosts, so it cannot show the steps to join. Use the installer that set up the cluster.</p>`;
     return;
   }
-  $("#mbody").innerHTML = `<p class="muted small">Run these as root on the new machine. It joins with this cluster's release, <b>${k3s ? "k3s" : "RKE2"} v${esc(g.version)}</b>.</p>
+  $("#mbody").innerHTML = `<p class="muted small">Join with <b>${k3s ? "k3s" : "RKE2"} v${esc(g.version)}</b>.</p>
     <section class="guide-step"><h4><span>1</span>Read the join token</h4>
-      <p>It is stored on the server${g.server ? ` at <span class="mono">${esc(g.server)}</span>` : ""}.</p>
+      <p>Run on ${g.server ? `<span class="mono">${esc(g.server)}</span>` : "an existing server"}.</p>
       ${guideCopy(`sudo cat ${g.token_file}`)}
-      <p class="dim xs">Keep it private, because it lets any machine join the cluster.</p></section>
-    <section class="guide-step"><h4><span>2</span>Role</h4>
+      <p class="dim xs">Keep this token private. Anyone with it can join.</p></section>
+    <section class="guide-step"><h4><span>2</span>Role</h4><p>Run the remaining commands as root on the new host.</p>
       <div class="answer-modes">${JOIN_ROLES.map(([value, label, help]) => `<label class="answer-mode"><input type="radio" name="joinRole" value="${value}"${value === role ? " checked" : ""}
         onchange="platformJoinRole(this.value)"><span><b>${esc(label)}</b><span class="dim small">${esc(help)}</span></span></label>`).join("")}</div></section>
     <section class="guide-step"><h4><span>3</span>Install Longhorn's host packages</h4><div id="joinLonghorn">${joinLonghornHtml(g, role)}</div></section>
     <section class="guide-step"><h4><span>4</span>Join the cluster</h4><div id="joinCmd">${joinCommandHtml(g, role)}</div></section>
-    <section class="guide-step"><h4><span>5</span>Check that it joined</h4><p class="dim small">It appears under Hosts within two minutes, and is ready once its network is up.</p>
+    <section class="guide-step"><h4><span>5</span>Check that it joined</h4><p class="dim small">Look for Ready under Hosts within two minutes.</p>
       <div>${UI.button("View hosts", "closeModal();go('nodes')", { kind: "pri" })}</div></section>`;
 };

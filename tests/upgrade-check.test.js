@@ -18,6 +18,28 @@ function page() {
 }
 const finding = (level, title) => ({ level, title, detail: `${title}, in detail`, source: "https://example.com/source" });
 
+test("a pending restart appears once with an admin review, never a direct restart", () => {
+  const run = page(), card = run("componentsCard");
+  const reason = "k3s-1 needs a restart before Homestead can check the running versions.";
+  const report = {installed_combination:{reason, restart_node:"k3s-1"}, components:[
+    {name:"CDI",id:"cdi",installed:"v1.66.1",newest:"v1.67.0",behind:true,versions_note:reason}]};
+  run("globalThis.can = () => true");
+  const html = card(report, true);
+  assert.equal(html.split(reason).length, 2);
+  assert.match(html, /Check incomplete[\s\S]+nodePowerReview[\s\S]+Review restart[\s\S]+v1.67.0 held/);
+  assert.doesNotMatch(html, /No matching test|nodePowerRun/);
+  run("globalThis.can = () => false");
+  assert.doesNotMatch(card(report,true), /nodePowerReview/);
+});
+
+test("past releases keep their evidence without offering a downgrade or granting approval", () => {
+  const run = page(), eligibility = run("combinationEligibility");
+  const spec = {homestead:"2.9.1-dev.27", topology:"three-server-ha", kernel_package_version:"7.0.0-38.38",
+    host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-38-generic",sysctls:{}}, parts:{"kube-vip":"0.11.2"}};
+  assert.match(eligibility({...spec,id:"test",homestead:"2.9.1-dev.26"},{spec}), /kernel and platform match.*still needs a test/);
+  assert.match(eligibility({...spec,id:"test",parts:{"kube-vip":"0.11.1"}},{spec}), /downgrade kube-vip/);
+});
+
 test("a move through a missing test shows the CI versions and offers no apply action", async () => {
   const run = page();
   const spec = {homestead:"2.9.1", topology:"single-node", parts:{cdi:"v1.67.0"}, host:{kernel:"7.0.0-44-generic",sysctls:{}}};

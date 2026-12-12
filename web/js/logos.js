@@ -49,7 +49,7 @@ function logoTilesHtml(tiles, chosen, onpick) {
   if (!tiles.length) return '<div class="empty">Nothing in the app store matches. Try another name, or paste a URL.</div>';
   return `<div class="logo-tiles" role="listbox" aria-label="Logos">${tiles.map((t, i) => `<button type="button" role="option"
     class="logo-tile${i === chosen ? " on" : ""}" aria-selected="${i === chosen}"${logoMatchOf(t.match)[2] ? ` title="${esc(logoMatchOf(t.match)[2])}"` : ""} onclick="${onpick}(${i})">
-    ${appAvatar(t.name, t.icon, t.os ? "av-logo os-logo" : "av-logo", { remote: true })}<span class="logo-name">${esc(t.name)}</span>${logoMatchTag(t.match, { tipped: false })}</button>`).join("")}</div>`;
+    ${appAvatar(t.name, t.icon, t.os ? "av-logo os-logo" : "av-logo", { remote: true })}<span class="logo-name">${esc(t.name)}</span>${t.match === "os" ? "" : logoMatchTag(t.match, { tipped: false })}</button>`).join("")}</div>`;
 }
 
 async function logoLoad(q, paintTo, onpick) {

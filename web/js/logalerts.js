@@ -42,7 +42,7 @@ function logAlertBars(counts, threshold, window = 1, { h = 64, now = null } = {}
   const label = `Matching lines per minute over the last hour. ${over} minute${over === 1 ? "" : "s"} over ${threshold}${unread ? `, and ${unread} minute${unread === 1 ? "" : "s"} not read` : ""}.`;
   return `<svg class="la-bars" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">
     ${bars}<line x1="0" x2="${w}" y1="${y(threshold).toFixed(1)}" y2="${y(threshold).toFixed(1)}" class="la-limit"/></svg>
-    <div class="la-axis dim xs"><span>1 hour ago</span><span>more than ${threshold} ${window === 1 ? "a minute" : `in ${window} minutes`}</span><span>now</span></div>`;
+    <div class="la-axis dim xs"><span>1 hour ago</span><span>Threshold ${threshold}</span><span>now</span></div>`;
 }
 
 /* What stopped the last count, if anything: a rule not counted is never shown as quiet. */

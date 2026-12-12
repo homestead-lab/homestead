@@ -224,6 +224,17 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             LIVE.current(denied, COMPONENTS.NETWORK_PARTS, lambda *_: self.host)
 
+    def test_active_install_blocks_review_without_suggesting_a_restart(self):
+        facts = dict(id="ubuntu", version="26.04", arch="amd64", kernel="7.0.0-38-generic", boot_id="first",
+                     sysctl={LIVE.APPARMOR: "0"}, reboot_for="linux-image-7.0.0-43-generic")
+        info = dict(bootID="first", kernelVersion=facts["kernel"], architecture="amd64")
+        for updating, node in ((True, None), (False, "n1")):
+            with mock.patch.object(LIVE.HOST_OS, "facts_by_host", return_value={"n1": dict(facts, upgrading=updating)}):
+                with self.assertRaises(LIVE.HostUpdatePending) as pending:
+                    LIVE.host_reader()("n1", info)
+                self.assertEqual(pending.exception.restart_node, node)
+                self.assertEqual("restart" in str(pending.exception), not updating)
+
     def test_unready_or_unknown_host_refuses_comparison(self):
         self.nodes[0]["status"]["conditions"][0]["status"] = "Unknown"
         with self.assertRaisesRegex(ValueError, "must be Ready"):

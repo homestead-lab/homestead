@@ -74,10 +74,10 @@ function appFormPlacement(prefix, p, w, nodes, containers, { startsHtml = "", mi
   const id = name => `${prefix}_${name}`, names = (containers || []).map(c => c.name);
   return `<section class="placement card flat" id="${id("placement")}" data-prefix="${prefix}">
     <div class="sec" style="margin-top:0">Placement</div>
-    <div class="place-level"><div class="place-title">Containers in this pod</div>
+    <div class="place-level"><div class="place-title">Containers</div>
       <div class="dim small" id="${id("pod_containers")}">${names.length > 1 ? `${names.map(n => UI.chip(n, "neutral")).join(" ")} always run together on one host. To run one apart, make it an app of its own.`
-        : `${UI.chip(names[0] || w.name || "This app", "neutral")} is this pod's only container.`}</div></div>
-    <div class="place-level"><div class="place-title">Copies of this app</div>
+        : `${UI.chip(names[0] || w.name || "This app", "neutral")}`}</div></div>
+    <div class="place-level"><div class="place-title">Availability</div>
       <div class="place-grid">
         <div class="f"><label>Copies ${tip("How many copies of this app run at once. Kubernetes calls them replicas. Most home apps need one. Volume copies in Longhorn are separate.")}</label><input type="number" id="${id("rep")}" value="${w.start_replicas ?? w.replicas ?? 1}" min="${minCopies}" max="5" ${w.autostart === false ? "disabled" : ""}></div>
         <div class="f"><label>Spread copies ${tip("Puts this app's copies on different hosts, so losing one host does not take every copy. Only matters with more than one copy.")}</label>

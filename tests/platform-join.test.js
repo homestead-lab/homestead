@@ -18,6 +18,20 @@ function setup(guide = GUIDE) {
   return { ctx, fields };
 }
 
+test("join token belongs to the server and late responses leave the next dialog alone", async () => {
+  const t = setup(), body = t.fields["#mbody"];
+  await t.ctx.platformJoinGuide();
+  assert.match(body.innerHTML, /Run on .*192\.0\.2\.5[^]*node-token[^]*as root on the new host/);
+  for (const fails of [false, true]) {
+    t.ctx.api = async () => { if (fails) throw Error("offline"); return GUIDE; };
+    const read = t.ctx.platformJoinGuide();
+    t.ctx.dialogRevision = (t.ctx.dialogRevision || 0) + 1;
+    body.innerHTML = "new draft";
+    await read;
+    assert.equal(body.innerHTML, "new draft");
+  }
+});
+
 test("the guide opens on an app host when no role is asked for", async () => {
   const t = setup();
   await t.ctx.platformJoinGuide();

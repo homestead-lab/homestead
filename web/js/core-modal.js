@@ -55,7 +55,9 @@ if (window.ResizeObserver && $("#jobTray")) {
   new ResizeObserver(liftToasts).observe($("#jobTray"));
   new MutationObserver(liftToasts).observe($("#jobTray"), { attributes: true, attributeFilter: ["class"] });
 }
+// Late reads must not overwrite a different dialog, including a reopened copy.
 function modal(t, h, wide, contextClass = "") {
+  window.dialogRevision = (window.dialogRevision || 0) + 1;
   const opening = !modalIsOpen(), retitled = $("#mtitle").textContent !== t;
   if (opening) MODAL_OPENER = document.activeElement;
   if (contextClass !== "volume-files" && window.fileManagerDismiss) window.fileManagerDismiss();
@@ -203,7 +205,8 @@ function dialogOutline(body) {
 
   // Keep each explanation with its field. Replace scattered More buttons
   // with one switch only when several paragraphs have supporting copy.
-  const explanations = [...body.querySelectorAll(".ui-prose-more")];
+  const explanations = [...body.querySelectorAll(".ui-prose-more")].filter(button =>
+    shown(button.parentElement) && !button.closest("details:not([open])"));
   let help = tools.querySelector("button");
   if (explanations.length > 1) {
     if (!help) {
@@ -262,9 +265,11 @@ function dialogRequirement(body, action) {
   const consent = first('input[type="checkbox"]:not(:checked):not(:disabled)', el =>
     action.dataset.reviewAck ? el.id === action.dataset.reviewAck
       : el.hasAttribute("data-required-ack") || (el.closest(".ui-ack") && el.hasAttribute("onchange")));
-  if (consent) return [consent, "Review confirmation"];
   const typed = first("input[data-typed-expect]:not(:disabled)", el =>
     (!el.dataset.typedButton || el.dataset.typedButton === action.id) && el.value.trim() !== el.dataset.typedExpect);
+  // Follow the form in reading order when both confirmations are required.
+  if (consent && (!typed || (consent.compareDocumentPosition(typed) & Node.DOCUMENT_POSITION_FOLLOWING)))
+    return [consent, "Review confirmation"];
   if (typed) return [typed, typed.value ? "Check confirmation text" : "Enter confirmation"];
   return problem ? [problem, "Review issue"] : null;
 }
@@ -276,8 +281,11 @@ function syncDialogRequirement(body) {
       button.closest(".ui-actions") === footer && !button.closest(".hidden, [hidden], [data-dialog-dismiss]")
       && button.getClientRects().length && (!button.dataset.need || !window.can || can(button.dataset.need)));
     const requirement = action?.disabled && dialogRequirement(body, action);
+    const box = body.closest(".modalbox");
     let link = footer.querySelector(":scope > .dialog-requirement");
-    if (!requirement) {
+    // Keep shortcuts for hidden sections and long forms. Avoid a second prompt beside an already visible field.
+    if (!requirement || (box && box.scrollHeight <= box.clientHeight && requirement[0].getClientRects().length
+        && !requirement[0].closest("details:not([open]), .stepper-pane[hidden]") && !requirement[0].querySelector("details:not([open])"))) {
       link?.remove();
       continue;
     }
@@ -547,6 +555,7 @@ async function dismissModal() {
   closeModal();
 }
 function closeModal(updateRoute = true) {
+  window.dialogRevision = (window.dialogRevision || 0) + 1;
   if (window.fileManagerDismiss) window.fileManagerDismiss();
   if (window.snapshotFilesDismiss) window.snapshotFilesDismiss();
   if (window.selfDataClose) window.selfDataClose();

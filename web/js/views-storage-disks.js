@@ -126,21 +126,30 @@ window.nodeDisksPaint = async node => {
 /* Every node's disks in one place, from Volumes or Settings. */
 window.lhDisks = async () => {
   modal("Disks", '<div class="empty"><span class="spin2"></span>Reading every host</div>', true);
+  const revision = window.dialogRevision;
   try {
     const inv = await loadDisks(true);
-    $("#mbody").innerHTML = `<p class="dim small" style="margin-top:0">${inv.harvester
-      ? "Harvester lists each host's disks. Adding a disk lets Harvester format it and give it to Longhorn, as its own dashboard does."
-      : "Longhorn stores data in folders where a disk is mounted, or on a raw device for the V2 engine."}</p>
-      ${Object.entries(inv.nodes).map(([node, disks]) => `<div class="sec">${esc(node)}</div>${nodeTagsLine(node, inv)}${diskRowsHtml(node, disks, inv.harvester)}`).join("")
-        || '<div class="empty small">No host has reported its disks yet.</div>'}`;
+    if (revision !== window.dialogRevision) return;
+    const entries = Object.entries(inv.nodes);
+    const attention = disks => disks.filter(d => d.v2_preparation || d.longhorn.some(x => !x.ready || x.evicting || x.problem || x.missing)).length;
+    const anyProblems = entries.some(([,disks]) => attention(disks));
+    const hosts = entries.map(([node, disks], index) => {
+      const problems = attention(disks);
+      const summary = node + " · " + disks.length + (disks.length === 1 ? " disk" : " disks")
+        + (problems ? " · " + problems + (problems === 1 ? " needs attention" : " need attention") : "");
+      return UI.more(summary, nodeTagsLine(node, inv) + diskRowsHtml(node, disks, inv.harvester),
+        problems > 0 || (!anyProblems && index === 0), "disks-" + node);
+    }).join("");
+    $("#mbody").innerHTML = '<div id="diskInventory">' + (inv.harvester ? UI.lead("Adding a disk lets Harvester format it for Longhorn.") : "")
+      + (hosts || '<div class="empty small">No host has reported its disks yet.</div>') + '</div>';
     window.__disksModal = true;
     if (window.applyRole) applyRole();
-  } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: "lhDisks()", dialog: true }); }
+  } catch (e) { if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.error(e, { retry: "lhDisks()", dialog: true }); }
 };
 
 function disksRepaint(node) {
   if ($("#nodeDisks")) nodeDisksPaint(node);
-  else if (window.__disksModal && !$("#modal").classList.contains("hidden")) lhDisks();
+  else if ($("#diskInventory") && !$("#modal").classList.contains("hidden")) lhDisks();
 }
 
 window.diskAction = async (action, node, disk, value) => {

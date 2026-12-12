@@ -245,7 +245,7 @@ const NODE_POWER = UI.reviewFlow({
     ? UI.table([{ label: "Volume" }, { label: "Copies" }], volumes.map(v => [`<span class="mono">${esc(v.claim)}</span>`, UI.chip(...(risk[v.risk] || risk.resync))]))
     : `<div class="ui-empty">No volume copies were found on this host.</div>`;
   // A removable row's button opens its own review (nodePowerRemoveOrphans).
-  const blockersHtml = plan.ready ? `<p class="ui-help">Apps may fail to move. Resolve or accept each risk.</p>` : "";
+  const blockersHtml = plan.ready ? `<p class="ui-help">Apps may stop. Review each risk.</p>` : "";
   const risks = blockersHtml + drainBlockers.map((b, i) => `<div>${plan.ready ? UI.ack(`pw_blocker_${i}`, b.what, { onchange: "nodePowerReady()", attrs: `data-drain-ack="${esc(b.id)}"` }) : esc(b.what)}
       ${UI.more("Resolution", `${esc(b.why)} ${esc(b.fix)}`, false, `pw_blocker_fix_${i}`)}${!b.can_remove ? ""
         : can("admin") ? UI.button("Remove leftover records", `nodePowerRemoveOrphans(${i})`, { id: `pw_blocker_remove_${i}`, attrs: `data-drain-blocker="${esc(b.id)}"` })

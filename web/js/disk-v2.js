@@ -25,12 +25,12 @@ function diskV2Region(plan, scope={}) {
       <span>${esc(diskV2GiB(row.size_bytes))}</span><b>${esc(label(row))}</b>
     </div>`+(children.length?`<div class="disk-v2-layout-children">${children.some(r=>r.kind==='lvm')?'<p class="ui-help">Logical volumes share this '+(row.kind==='disk'?'disk':'partition')+': the order below is not their position on it.</p>':''}${children.map(r=>rows(r,depth+1)).join('')}</div>`:'');
   }
-  return `<div class="disk-v2-layout" aria-label="${esc(scope.label?'Disk layout and maintenance scope':'Disk layout and erase scope')}">
+  return `<p class="ui-help">${scope.summary?esc(scope.summary):`Erase all contents of <strong>${esc(plan.device)}</strong> (${esc(plan.mountpoint||'dedicated Longhorn filesystem')}). Keep its size and boundary.`}</p>` +
+    UI.more("Disk layout · "+root.path, `<div class="disk-v2-layout" aria-label="${esc(scope.label?'Disk layout and maintenance scope':'Disk layout and erase scope')}">
     <div class="sec">${esc(root.path)} · ${esc(diskV2GiB(root.size_bytes))}</div>
     <div class="pmap" role="img" aria-label="${esc(scope.label?'Physical partitions. The list identifies the selected logical volume and the regions to keep.':'Physical partitions. The list below identifies the contents to erase and the regions to keep.')}">${bar}</div>
     ${directLogical.length?rows(root):physical.map(row=>rows(row)).join('')}
-    <p class="ui-help">${scope.summary?esc(scope.summary):`Erase all contents of <strong>${esc(plan.device)}</strong> (${esc(plan.mountpoint||'dedicated Longhorn filesystem')}). Keep its size and boundary.`}</p>
-  </div>`+(scope.label?'':UI.more('Device identity and checks',UI.facts([['Stable device',`<span class="disk-v2-identity mono">${esc(plan.stable_device||plan.device)}</span>`],['Disk access','AIO. Linux keeps control of the physical disk.']])+ '<p class="ui-help">System files, shared mounts or leftover replica files stop it. Other partitions and logical volumes are kept.</p>'));
+  </div>`)+(scope.label?'':UI.more('Device identity and checks',UI.facts([['Stable device',`<span class="disk-v2-identity mono">${esc(plan.stable_device||plan.device)}</span>`],['Disk access','Linux controls the disk (AIO).']])+ '<p class="ui-help">Homestead checks for system files and shared mounts, then unmounts the filesystem and removes its startup entry.</p>'));
 }
 const diskV2Post = (path, body) => api(`/api/disks/v2/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 function diskV2Reset() {
@@ -124,9 +124,9 @@ window.diskV2EraseReview = async id => {
     const plan=await diskV2Post('prepare-review',{id});
     if(sequence!==diskV2Sequence || !$('#diskV2Status') || $('#modal')?.classList.contains('hidden')) return;
     diskV2Approval=plan;
-    childModal('Erase and prepare device',UI.head({kind:plan.region_kind==='lvm'?'Logical volume':plan.region_kind==='part'?'Partition':'Device',name:plan.device,where:plan.node})+UI.lead(`Its V1 replicas have moved off. Check the device, then erase it for V2.`) +
+    childModal('Erase and prepare device',UI.head({kind:plan.region_kind==='lvm'?'Logical volume':plan.region_kind==='part'?'Partition':'Device',name:plan.device,where:plan.node})+UI.lead(`All V1 copies have moved to other disks.`) +
       UI.facts([['Host',esc(plan.node)],[plan.region_kind==='lvm'?'Logical volume':plan.region_kind==='part'?'Partition':'Device',`<span class="mono">${esc(plan.device)}</span>`],['Size',esc(diskV2GiB(plan.size_bytes))],['Result','Longhorn V2 block disk']]) +
-      UI.callout('warn','The filesystem will be erased','It is unmounted, dropped from fstab and wiped, then added to V2. Leftover files stop it.') +
+      UI.callout('warn','The filesystem will be erased','Other partitions and volumes are kept. Leftover files block erasure.') +
       diskV2Region(plan) + UI.typedConfirm({ id: 'diskV2Device', expect: plan.device, oninput: 'diskV2EraseReady()' }) +
       UI.ack('diskV2EraseConfirm','Erase it and use it for V2',{onchange:'diskV2EraseReady()'}) +
       UI.actions(UI.button('Back to task',`diskV2Watch(${jsArg(id)})`, { attrs: 'data-dialog-dismiss="true"' }) +UI.button('Erase and prepare','diskV2Erase()',{kind:'danger',id:'diskV2Erase',disabled:true,attrs:'data-need="admin"'})),true,'disk-v2');
