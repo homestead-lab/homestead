@@ -251,6 +251,8 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
     Longhorn marks such a volume's copy failed and salvages it only from a
     disk that takes copies, so the volume never comes back on its own
     (November 2026: Homestead's own data, on a disk under 25% free).
+    After a simultaneous outage even multiple copies may all be refused.
+    Report that risk separately, only with explicit pressure on every disk.
     own_claims: "namespace/name" of the claims Homestead's own pod mounts."""
     disks = {}
     for node in lhnodes or []:
@@ -260,6 +262,7 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
             takes = (cond.get("status") == "True" and spec.get("allowScheduling", True)
                      and ((spec.get("disks") or {}).get(disk) or {}).get("allowScheduling", True))
             disks[(name, state.get("diskUUID") or "")] = {
+                "pressure": cond.get("status") == "False" and cond.get("reason") == "DiskPressure",
                 "takes": bool(takes), "reason": cond.get("reason") or ("" if spec.get("allowScheduling", True) else "host"),
                 "path": ((spec.get("disks") or {}).get(disk) or {}).get("path") or disk,
                 "available": int(state.get("storageAvailable") or 0), "maximum": int(state.get("storageMaximum") or 0)}
@@ -272,13 +275,21 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
     for volume in volumes or []:
         name = (volume.get("metadata") or {}).get("name", "")
         whole = copies.get(name) or []
-        if len(whole) != 1:
-            continue   # none is detached-copies' alert; two or more can salvage from each other
+        if not whole or (len(whole) > 1 and (volume.get("status") or {}).get("robustness") == "faulted"):
+            continue  # Already faulted volumes have a separate recovery alert.
+        k8s = (volume.get("status") or {}).get("kubernetesStatus") or {}
+        claim = "/".join(x for x in (k8s.get("namespace"), k8s.get("pvcName")) if x) or name
+        if len(whole) > 1:
+            keys = {(s.get("nodeID"), s.get("diskID")) for s in whole}
+            if all(host and uid and disks.get((host, uid), {}).get("pressure") for host, uid in keys):
+                locations = [{"node": host, "path": disks[host, uid]["path"],
+                              "available": disks[host, uid]["available"]} for host, uid in sorted(keys)]
+                out.append({"volume": name, "claim": claim, "own": claim in set(own_claims or ()),
+                            "pressured_disks": locations, "copies": len(whole)})
+            continue
         disk = disks.get((whole[0].get("nodeID") or "", whole[0].get("diskID") or ""))
         if not disk or disk["takes"]:
             continue
-        k8s = (volume.get("status") or {}).get("kubernetesStatus") or {}
-        claim = "/".join(x for x in (k8s.get("namespace"), k8s.get("pvcName")) if x) or name
         out.append({"volume": name, "claim": claim, "own": claim in set(own_claims or ()),
                     "node": whole[0].get("nodeID") or "", "path": whole[0].get("diskPath") or disk["path"],
                     "reason": disk["reason"], "available": disk["available"], "maximum": disk["maximum"]})
@@ -376,13 +387,20 @@ def unclean_restart_warning(rows, node):
     """For a review that restarts node: the volumes there that would not
     come back on their own if it stopped without a drain, or ""."""
     names = [("Homestead's own data" if row["own"] else row["claim"]) for row in rows or [] if row.get("node") == node]
+    shared = [row["claim"] for row in rows or [] if any(d["node"] == node for d in row.get("pressured_disks", []))]
+    outage = ""
+    if shared:
+        claims = ", ".join(shared[:4]) + (f" and {len(shared) - 4} more" if len(shared) > 4 else "")
+        outage = (f"Every copy of {claims} is on a disk low on space. If all copies go offline together, "
+                  "recovery may wait for free space. Keep the other hosts online.")
     if not names:
-        return ""
+        return outage
     shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
     return (f"If {node} stops without a drain, for example in a power cut, {len(names)} volume"
             f"{'s' if len(names) != 1 else ''} would not come back on {'their' if len(names) != 1 else 'its'} own: {shown}. "
             f"{'Their only copies are' if len(names) != 1 else 'Its only copy is'} on a disk here that takes no new copies. "
-            "Free space on the disk, or move the copies with Move copies on Volumes, before restarting.")
+            "Free space on the disk, or move the copies with Move copies on Volumes, before restarting."
+            + (" " + outage if outage else ""))
 
 
 def salvage_alert_facts(state):
@@ -391,6 +409,19 @@ def salvage_alert_facts(state):
     facts = []
     minimal = state.get("minimal", 25)
     for row in state.get("rows") or []:
+        if row.get("pressured_disks"):
+            disks = ", ".join(f"{d['node']} {d['path']} ({d['available'] / 1024 ** 3:.1f} GiB free)"
+                              for d in row["pressured_disks"])
+            count = "both" if row["copies"] == 2 else f"all {row['copies']}"
+            floor = f"Longhorn requires {minimal}% free. " if minimal is not None else ""
+            facts.append({"signals": {"blocked": 1}, "key": f"salvage-blocked:{row['volume']}", "category": "degraded",
+                          "severity": "critical" if row["own"] else "degraded",
+                          "title": f"Low disk space affects all copies of {row['claim']}",
+                          "body": (f"If {count} copies go offline together, recovery may stall. {floor}"
+                                   f"Free space on at least one affected disk or move a copy to another disk. {disks}."),
+                          "resolved": f"Disk space no longer puts every copy of {row['claim']} at risk",
+                          "href": "/volumes?find=" + row["claim"].split("/")[-1]})
+            continue
         if row.get("pressure_recovery"):
             facts.append({"signals": {"blocked": 1}, "key": f"salvage-blocked:{row['volume']}", "category": "degraded",
                           "severity": "critical", "title": f"Disk space is blocking recovery of {row['claim']}",
