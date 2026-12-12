@@ -178,6 +178,25 @@ class KernelRollTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "did not agree"):
                 runner.rolling.witness(machines, "node1")
 
+    def test_first_storage_read_retries_api_disconnect_without_skipping_any_copy(self):
+        import json
+        from unittest.mock import patch
+        guest = runner.vm.Guest(None, None)
+        volume = json.dumps({"metadata": {"uid": "original"}, "spec": {"numberOfReplicas": 2},
+                             "status": {"robustness": "healthy"}})
+        engines = json.dumps({"items": [{"spec": {}, "status": {"currentState": "running",
+                              "replicaModeMap": {"a": "RW", "b": "RW"}}}]})
+        replicas = json.dumps({"items": [{"metadata": {"name": n}, "spec": {"nodeID": n},
+                                         "status": {"currentState": "running"}} for n in ("a", "b")]})
+        replies = [RuntimeError("connection refused")] + ["pv", volume, engines, replicas] * 2
+        with patch.object(guest, "kubectl", side_effect=replies) as query, patch.object(runner.vm.time, "sleep"):
+            checked = runner.rolling.volumes(guest, True)
+        self.assertEqual(query.call_args_list[0], query.call_args_list[1])
+        self.assertEqual({"rwo", "rwx"}, set(checked))
+        self.assertTrue(all(row["copies"] == ["a", "b"] for row in checked.values()))
+        with patch.object(guest, "kubectl", return_value=""), self.assertRaisesRegex(ValueError, "no bound volume"):
+            runner.rolling.volumes(guest, True)
+
     def test_failed_storage_reads_stop_the_runner_before_upgrading_the_next_host(self):
         from unittest.mock import patch
         members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
