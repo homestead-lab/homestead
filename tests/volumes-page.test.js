@@ -126,6 +126,19 @@ test("the Copies cell says under the dots what is missing or how far a rebuild i
   assert.match(c.volumeUsageCell(volume("cam")), /forecast-tag[\s\S]*Full in about 9 days/);
 });
 
+test("ready snapshot counts open the right history beside the copy dots and keep progress visible", () => {
+  const c = page(), row = volume("db", { ready_snapshot_count: 1, snapshot_cleanup: { active: true, percent: 42 } });
+  const html = c.volumeCopiesCell(row);
+  assert.match(html, /copydots[\s\S]*class="vol-snaps"[\s\S]*Open snapshots for db\. 1 snapshot ready/);
+  assert.match(html, /onclick="lhSnaps\(&quot;pvc-db&quot;,&quot;db&quot;\)"><svg data-icon="snapshot"><\/svg>1<\/button>[\s\S]*Current merge 42%/);
+  const badge = n => c.volumeCopiesCell(volume("db", { ready_snapshot_count: n, copies: null }));
+  assert.match(badge(102), /102 snapshots ready/);
+  assert.match(badge(0), /0 snapshots ready[\s\S]*<\/svg>0<\/button>/);
+  assert.match(badge(null), /Snapshot count unavailable[\s\S]*<\/svg>—<\/button>/);
+  assert.doesNotMatch(badge(undefined), /vol-snaps/);
+  assert.doesNotMatch(badge("<b>bad"), /<b>bad/);
+});
+
 test("an external snapshot merge appears beside a rebuild and opens the snapshot monitor", () => {
   const c = page();
   const db = volume("db", { rebuild: { pct: 63, replicas: 1 }, snapshot_cleanup: { active: true, percent: 42 } });
