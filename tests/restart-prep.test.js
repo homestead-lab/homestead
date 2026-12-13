@@ -43,6 +43,33 @@ test("excluded volumes have no action and checks do not authorize a new snapshot
   assert.equal(JSON.parse(requests[1][1].body).create_snapshot,false);
 });
 
+test("rolling review scopes consent to eligible shared volumes and never re-snapshots a prepared volume", async()=>{
+  const {c,nodes,requests,plan}=demo();
+  plan.node=["b","host"];
+  plan.volumes.push({...plan.volumes[0],node:"b",volume:"old",saved:["restart-1"]});
+  await c.restartPrep(["b","host"]);
+  assert.equal(requests[0][0],"/api/lh/restart-prep?node=b&node=host");
+  c.reviewPrepQueue(true);
+  assert.match(nodes["#prep_review"].innerHTML,/keep 1 one-time snapshot/);
+  await c.submitPrep();
+  assert.equal(requests.length,1);
+  nodes["#prep_allow"]={checked:true};
+  await c.submitPrep();
+  const body=JSON.parse(requests[1][1].body);
+  assert.equal(body.create_snapshot,true);
+  assert.deepEqual(body.items.map(i=>[i.volume,i.node,i.action]),[["data","host","snapshot"],["old","b","check"]]);
+});
+
+test("the existing-only queue never authorizes creating a snapshot",async()=>{
+  const {c,requests}=demo();
+  await c.restartPrep("host");
+  c.reviewPrepQueue(false);
+  await c.submitPrep();
+  const body=JSON.parse(requests[1][1].body);
+  assert.equal(body.create_snapshot,false);
+  assert.deepEqual(body.items.map(i=>i.action),["check"]);
+});
+
 test("a late answer cannot overwrite a different dialog",async()=>{
   const {c,nodes,plan}=demo();
   let finish;
