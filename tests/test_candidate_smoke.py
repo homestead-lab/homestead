@@ -92,6 +92,33 @@ class CandidateSmokeTests(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                 platform.check_registration("future-network", spec)
 
+    def test_pressure_inventory_waits_for_missing_versions_without_combining_samples(self):
+        expected = {"k3s": "v1.37.3+k3s1", "cdi": "v1.67.0", "kubevirt": "v1.10.0"}
+        guest = Mock()
+        def wait(what, probe, seconds):
+            self.assertEqual(300, seconds)
+            self.assertIn("kubevirt", probe())
+            self.assertIn("cdi", probe())
+            self.assertIs(probe(), True)
+        guest.wait.side_effect = wait
+        samples = [{"cdi": expected["cdi"]}, {"kubevirt": expected["kubevirt"]}, expected.copy()]
+        with patch.object(platform, "inventory", side_effect=samples):
+            self.assertIs(samples[-1], platform.pressure_inventory(guest, expected))
+
+    def test_pressure_inventory_preserves_partial_conflicting_and_extra_versions(self):
+        expected = {"k3s": "v1.37.3+k3s1", "cdi": "v1.67.0"}
+        for seen in ({"k3s": expected["k3s"]}, {"cdi": "v1.66.1"}, expected | {"multus": "4.3.214"}):
+            guest = Mock()
+            def wait(what, probe, seconds):
+                if seen == {"k3s": expected["k3s"]}:
+                    self.assertIn("cdi", probe())
+                    raise RuntimeError("deadline")
+                self.assertIs(probe(), True)
+            guest.wait.side_effect = wait
+            with self.subTest(seen=seen), patch.object(platform, "inventory", return_value=seen) as read:
+                self.assertEqual(seen, platform.pressure_inventory(guest, expected))
+                read.assert_called_once_with(guest)
+
     def test_platform_input_pins_a_specific_stable_version(self):
         self.assertEqual("HS_MULTUS_VERSION=4.3.214", platform.pin("multus=4.3.214"))
         for value in ("unknown=v1.2.3", "cdi=latest", "kubevirt=v1.2.3;false",
