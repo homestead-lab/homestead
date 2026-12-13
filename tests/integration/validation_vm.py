@@ -454,14 +454,22 @@ def homestead_pod(guest):
     images = [c["image"] for c in app["spec"]["template"]["spec"]["containers"] if c["name"] == "homestead"]
     replicas = {r["metadata"]["uid"] for r in resources("ReplicaSet")
                 if owned(r, "Deployment", {app["metadata"]["uid"]})}
+    pending = []
     for pod in resources("Pod"):
+        if not owned(pod, "ReplicaSet", replicas):
+            continue
         status = pod.get("status", {})
-        if (owned(pod, "ReplicaSet", replicas) and status.get("phase") == "Running"
+        if (status.get("phase") == "Running"
                 and any(c["type"] == "Ready" and c["status"] == "True" for c in status.get("conditions", []))
                 and len(images) == 1 and any(c["name"] == "homestead" and c["image"] == images[0]
                                               for c in pod["spec"]["containers"])):
             return shlex.quote("pod/" + pod["metadata"]["name"])
-    raise RuntimeError("Waiting for a ready Homestead pod owned by the current deployment")
+        reasons = [c["state"]["waiting"].get("reason", "waiting")
+                   for c in status.get("containerStatuses", []) if "waiting" in c.get("state", {})]
+        phase = status.get("phase", "unknown")
+        pending.append(f"{pod['metadata']['name']} {phase} {' '.join(reasons)}".strip())
+    detail = ", ".join(pending) or "no active pods owned by the deployment"
+    raise RuntimeError("Waiting for a ready Homestead pod owned by the current deployment: " + detail)
 
 
 def observe_pr_restart(guest, sysctls):
