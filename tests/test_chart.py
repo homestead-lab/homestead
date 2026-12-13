@@ -72,6 +72,19 @@ class ChartTests(unittest.TestCase):
         deployment = render_chart.files(render_chart.version())["templates/homestead.yaml"]
         self.assertIn("- name: HOMESTEAD_HELM_RELEASE\n              value: {{ .Release.Name | quote }}", deployment)
 
+    def test_an_upgrade_keeps_what_homestead_changed_on_itself(self):
+        """Redundancy sets replicas and strategy, a data move switches the claim;
+        Helm would set every rendered field back at the next upgrade. The chart
+        reads the running Deployment and renders its values instead. helm is not
+        in the test image: the upgrade itself was checked on a throwaway k3s."""
+        deployment = render_chart.files(render_chart.version())["templates/homestead.yaml"]
+        self.assertIn('(lookup "apps/v1" "Deployment" .Release.Namespace "homestead")', deployment)
+        self.assertIn("  replicas: {{ $replicas }}\n", deployment)
+        self.assertNotIn("  replicas: 1\n", deployment)
+        self.assertIn("toYaml $strategy", deployment)
+        self.assertIn("claimName: {{ $claim }}", deployment)
+        self.assertNotIn('claimName: {{ .Values.persistence.existingClaim | default "homestead-data" }}', deployment)
+
 
 if __name__ == "__main__":
     unittest.main()

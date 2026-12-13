@@ -33,6 +33,8 @@ persistence:
   storageClass: ""
   accessMode: ReadWriteOnce
   size: 2Gi
+  # A claim of your own for the data, used at install. Once Homestead runs,
+  # an upgrade keeps the claim it is using, which a data move may have changed.
   existingClaim: ""
 
 # The class new volumes default to on the Deploy and Import pages. Empty: the

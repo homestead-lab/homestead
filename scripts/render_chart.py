@@ -94,6 +94,8 @@ persistence:
   storageClass: ""
   accessMode: ReadWriteOnce
   size: 2Gi
+  # A claim of your own for the data, used at install. Once Homestead runs,
+  # an upgrade keeps the claim it is using, which a data move may have changed.
   existingClaim: ""
 
 # The class new volumes default to on the Deploy and Import pages. Empty: the
@@ -210,7 +212,26 @@ metadata:
 """
 
 HOMESTEAD = """{{- $image := include "homestead.image" . }}
-{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+{{- /*
+Homestead changes its own Deployment: Redundancy sets the replicas and the
+strategy, and a data move switches the data claim. Helm sets every field the
+chart renders back to the chart's value at the next upgrade, which would undo
+a data move and drop to one copy. So once Homestead runs, the chart keeps
+what the running Deployment has; persistence.existingClaim picks the claim at
+install. Without a cluster to read (helm template, Argo CD) lookup finds
+nothing and the chart's own values apply, as before.
+*/}}
+{{- $live := dig "spec" dict (lookup "apps/v1" "Deployment" .Release.Namespace "homestead") }}
+{{- $replicas := int (dig "replicas" 1 $live) }}
+{{- if lt $replicas 1 }}{{ $replicas = 1 }}{{ end }}
+{{- $strategy := dig "strategy" dict $live }}
+{{- $claim := .Values.persistence.existingClaim | default "homestead-data" }}
+{{- range (dig "template" "spec" "volumes" (list) $live) }}
+{{- if and (eq (dig "name" "" .) "data") (dig "persistentVolumeClaim" "claimName" "" .) }}
+{{- $claim = dig "persistentVolumeClaim" "claimName" "" . }}
+{{- end }}
+{{- end }}
+{{- if and .Values.persistence.enabled (eq $claim "homestead-data") }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -241,10 +262,14 @@ metadata:
   annotations:
     homestead.io/update-sources: {{ printf "{\\"homestead\\":\\"%s\\"}" $image | squote }}
 spec:
-  replicas: 1
+  replicas: {{ $replicas }}
   strategy:
+    {{- if $strategy }}
+    {{- toYaml $strategy | nindent 4 }}
+    {{- else }}
     # One pod mounts the data volume at a time; see deploy/deploy.yaml.
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       app: homestead
@@ -354,7 +379,7 @@ spec:
           emptyDir: {}
           {{- else }}
           persistentVolumeClaim:
-            claimName: {{ .Values.persistence.existingClaim | default "homestead-data" }}
+            claimName: {{ $claim }}
           {{- end }}
 ---
 apiVersion: v1

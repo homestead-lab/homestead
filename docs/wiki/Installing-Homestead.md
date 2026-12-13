@@ -255,6 +255,21 @@ upgrade can fail) and the old image repository comes back. Check first with
 there is kept. If a HelmChart controller or GitOps manages the release, update
 its desired version/values there instead of competing with the controller.
 
+The chart keeps what Homestead changed on itself: the number of copies and how
+they are replaced (Redundancy), and the volume its data lives on after a data
+move. It reads them from the running Homestead, so an upgrade does not put
+them back. `persistence.existingClaim` picks the volume at install only. A
+tool that renders the chart without reading the cluster (Argo CD, or `helm
+template`) gets the chart's own values instead: one copy, and the volume
+`homestead-data` or `persistence.existingClaim`.
+
+So after a data move, set `persistence.existingClaim` to the new volume if
+Argo CD applies the chart, and before a `helm rollback` to a revision from
+before the move: a rollback reapplies that revision as it was rendered then,
+with the old volume. Previews that do not read the cluster (`helm diff`, or
+`--dry-run` without `=server`) show the old volume too; the upgrade itself
+keeps the new one.
+
 After updating, check the installed version, **Permissions**, and Homestead's
 ready status. From v2.8.167, host power control defaults on but still requires an
 administrator's impact review and passes no safety blocker automatically. An
