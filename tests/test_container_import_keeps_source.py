@@ -12,6 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 import homestead_imports as imports
 import homestead_container_import as CONTAINER_IMPORT
+import homestead_deploy_manifests as MANIFESTS
+# Importing server binds the modules (the storage classes included), so it
+# happens here, before setUpModule's fakes, never in the middle of the file.
+import server
 from fixtures_source import source
 from fakes.storage_classes import storage_classes
 from rebind import keep_bound
@@ -274,6 +278,26 @@ class SingleFileCopyTests(_Importing):
         with self.assertRaisesRegex(ValueError, "single file"):
             self.run_import(mappings=[{"remote_path": "/mnt/user/appdata/app/config.yml",
                                        "mount_path": "/app/config.yml", "file": True, "copy": False}])
+
+
+class FsGroupPolicyTests(unittest.TestCase):
+    """15-8: the group is handed over once, not walked at every start."""
+
+    def setUp(self):
+        self.features = server.HW.features
+        server.HW.features = lambda: []
+
+    def tearDown(self):
+        server.HW.features = self.features
+
+    def test_a_pod_given_a_group_changes_ownership_only_when_the_volume_root_differs(self):
+        deployment, _ = MANIFESTS.build_deployment({
+            "name": "plex", "workload_name": "plex", "container_name": "plex", "image": "plex:1",
+            "namespace": "lab", "fs_group": 100,
+            "volumes": [{"path": "/config", "source": "plex-appdata", "type": "pvc"}]})
+
+        security = deployment["spec"]["template"]["spec"]["securityContext"]
+        self.assertEqual((100, "OnRootMismatch"), (security["fsGroup"], security["fsGroupChangePolicy"]))
 
 
 if __name__ == "__main__":
