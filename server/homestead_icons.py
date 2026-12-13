@@ -26,7 +26,6 @@ import http.client
 import time
 import tempfile
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 import homestead_shared as SHARED
 import homestead_routes as ROUTER
@@ -103,11 +102,6 @@ def _public_target(url):
     return parsed, addresses
 
 
-def _validate_public_url(url):
-    _public_target(url)
-    return url
-
-
 class _PinnedConnection(http.client.HTTPConnection):
     """No second DNS lookup, environmental proxy, or unverified TLS peer."""
     def __init__(self, parsed, addresses, timeout):
@@ -133,12 +127,6 @@ class _PinnedConnection(http.client.HTTPConnection):
                 if time.monotonic() >= deadline:
                     break
         raise OSError("logo host could not be reached") from last
-
-
-class _SafeRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _validate_public_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _sniff_mime(data):
