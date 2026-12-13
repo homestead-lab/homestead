@@ -616,16 +616,25 @@ def _close_exec(sock):
     POD_EXEC.close(sock)
 
 
+ENDED = "The connection to the volume's helper ended before it finished."
+STALLED = "Nothing arrived from the volume's helper for 5 minutes."
+
+
 def _stdout(sock, errors):
     """Yield what the command writes, as it writes it; stderr is gathered.
-    Raises when the command ends unsuccessfully."""
+    Returns only when Kubernetes says the command succeeded (its channel-3
+    status, which v4.channel.k8s.io always sends). A stream that ends any
+    other way - closed, cut, or silent for five minutes - raises, so a copy,
+    move or download cut off between two files is never taken as whole."""
     while True:
         try:
             _, opcode, payload = read_frame(sock, require_mask=False, max_size=MAX_CHUNK * 4)
+        except TimeoutError:
+            raise ValueError(STALLED) from None
         except (EOFError, OSError):
-            return
+            raise ValueError(ENDED) from None
         if opcode == 0x8:
-            return
+            raise ValueError(ENDED)
         if not payload:
             continue
         channel, data = payload[0], payload[1:]
@@ -819,6 +828,7 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
     """reader_argv, when given, is what writes the tar instead of the source
     helper's tar (a restore's snapshot reader, which is not a files helper)."""
     reader = writer = None
+    copied = False
     try:
         reader = _open_exec(src_ns, src_pod, reader_argv or _tar_argv(sources))
         writer = _open_exec(dst_ns, dst_pod, ["sh", "-c", f"cd {_quote(_full(folder))} && tar -xpf -"], stdin=True)
@@ -835,6 +845,7 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
         received = bytearray()
         for _ in _stdout(writer, received):
             pass
+        copied = True
         if job["move"]:
             targets = " ".join(_quote(_full(p)) for p in sources)
             out, err = _sh(src_ns, src_pod, f"rm -rf -- {targets} && printf removed", timeout=600)
@@ -842,12 +853,23 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
                 raise ValueError(f"copied, but the originals could not be removed: {err[:200]}")
         job["status"] = "done"
     except Exception as error:
-        job["status"], job["error"] = "failed", str(error)[:300]
+        why = str(error)[:300]
+        job["status"], job["error"] = "failed", why if copied or reader_argv else _unconfirmed(job, why)
     finally:
         for sock in (reader, writer):
             if sock:
                 _close_exec(sock)
         job["finished"] = time.time()
+
+
+def _unconfirmed(job, why):
+    """A copy between volumes that did not end as confirmed: why, then what
+    is where. A Move never removes its originals then."""
+    why = why.rstrip(".") + "."
+    if job["move"]:
+        return (f"{why} The originals were kept because the copy could not be confirmed. "
+                f"What was copied is on {job['to']}. Check it, then delete it or copy again.")
+    return f"{why} The copy could not be confirmed. Check what arrived on {job['to']}."
 
 
 def transfer_status(job_id):
