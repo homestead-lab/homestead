@@ -30,6 +30,11 @@ RUN apk upgrade --no-cache \
     && chown -R homestead:homestead /data
 
 COPY --chown=homestead:homestead server/*.py /srv/
+# Compiled once here, so a start does not compile every module again: the image
+# writes none at runtime (PYTHONDONTWRITEBYTECODE). About 1.9 s down to 0.5 s per
+# start on two cores (#1749). Only /srv's own modules (-l): the probe and console
+# scripts are read as text and sent elsewhere.
+RUN python -m compileall -q -l /srv
 COPY --chown=homestead:homestead scripts/host-console.py scripts/install-console.sh /srv/host-console/
 # The licence and the notices for what the image carries travel with it.
 COPY --chown=homestead:homestead LICENSE THIRD_PARTY_NOTICES.md /srv/

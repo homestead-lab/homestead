@@ -60,5 +60,18 @@ class ImageContentTests(unittest.TestCase):
         self.assertTrue((ROOT / "server" / "probe" / "smart.py").exists())
 
 
+    def test_the_image_carries_homesteads_modules_compiled(self):
+        """The image writes no bytecode at runtime (PYTHONDONTWRITEBYTECODE), so
+        without compiled files every start compiles every module again: about
+        1.9 s against 0.5 s on two cores (#1749). They are compiled after the
+        server modules are copied, and before the image drops to its own user."""
+        lines = [line.strip() for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()]
+        copied = next(i for i, line in enumerate(lines) if re.match(r"COPY (?:--\S+ )*server/\*\.py /srv/$", line))
+        compiled = [i for i, line in enumerate(lines) if re.fullmatch(r"RUN python -m compileall -q -l /srv", line)]
+        user = next(i for i, line in enumerate(lines) if line.startswith("USER "))
+        self.assertEqual(1, len(compiled), "one compileall of /srv's own modules")
+        self.assertTrue(copied < compiled[0] < user, (copied, compiled, user))
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", "\n".join(lines))
+
 if __name__ == "__main__":
     unittest.main()
