@@ -167,7 +167,6 @@ class CordonTest(unittest.TestCase):
         kube = self.kube(node(cordoned=True, cordoned_by="node-power:j1"))
         self.job("j1", "node-power")
         self.job("j9", "host-os")["title"] = "Update n1"
-        self.assertEqual("Update n1", CORDON.busy_with("n1", "j1"))
         out = CORDON.release("n1", "node-power", "j1")
         self.assertEqual(CORDON.Outcome(False, "n1", "still held by Update n1"), out)
         self.assertTrue(cordoned(kube))
@@ -176,14 +175,18 @@ class CordonTest(unittest.TestCase):
         self.assertTrue(CORDON.release("n1", "node-power", "j1").done)
         self.assertFalse(cordoned(kube))
 
-    def test_busy_with(self):
+    def test_a_cluster_upgrade_holds_every_host_but_other_kinds_and_hosts_do_not(self):
         self.jobs[:] = [{"id": "own", "kind": "host-os", "status": "running", "ref": {"node": "n1"}},
                         {"id": "x", "kind": "vm-power", "status": "running", "ref": {"node": "n1"}},
-                        {"id": "y", "kind": "host-bond", "status": "running", "ref": {"node": "n2"}}]
-        self.assertEqual("", CORDON.busy_with("n1", "own"))
-        self.jobs.append({"id": "z", "kind": "platform-upgrade", "title": "Upgrade k3s", "status": "running",
-                          "ref": {"component": "cluster"}})
-        self.assertEqual("Upgrade k3s", CORDON.busy_with("n1", "own"))
+                        {"id": "y", "kind": "host-bond", "status": "running", "ref": {"node": "n2"}},
+                        {"id": "z", "kind": "platform-upgrade", "title": "Upgrade k3s", "status": "running",
+                         "ref": {"component": "cluster"}}]
+        kube = self.kube(node(cordoned=True, cordoned_by="host-os:own"))
+        self.assertEqual(CORDON.Outcome(False, "n1", "still held by Upgrade k3s"), CORDON.release("n1", "host-os", "own"))
+        self.assertTrue(cordoned(kube))
+        self.jobs[-1]["status"] = "succeeded"
+        self.assertEqual(CORDON.Outcome(True, "n1", "uncordoned"), CORDON.release("n1", "host-os", "own"))
+        self.assertFalse(cordoned(kube))
 
     def test_a_rollouts_node_power_job_gives_its_host_back(self):
         # os-rollout cordons nothing itself: the node-power job it runs holds the host.
@@ -243,12 +246,6 @@ class CordonTest(unittest.TestCase):
             self.assertFalse(CORDON.release("n1", "host-os", "j1").done)
         self.assertEqual([], kube.writes)
         self.assertTrue(cordoned(kube))
-
-    def test_an_unreadable_job_list_counts_as_busy(self):
-        def broken():
-            raise OSError("store damaged")
-        with mock.patch.object(CORDON.OPS, "stored", broken):
-            self.assertTrue(CORDON.busy_with("n1", "own"))
 
     # Left for a person (person:<job id>) ---------------------------------------
 

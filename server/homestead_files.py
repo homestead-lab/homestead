@@ -330,7 +330,6 @@ def cleanup(now=None):
 # --------------------------------------------------------------------- exec
 # Every command runs through homestead_pod_exec: one deadline for the whole
 # run (ExecTimeout, with what it printed), output cut at 4 MiB, exit code kept.
-ExecRefused = POD_EXEC.ExecRefused
 
 
 def _exec(namespace, pod, argv, stdin=b"", timeout=30, container="files"):

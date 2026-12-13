@@ -92,16 +92,6 @@ def annotation_of(meta, suffix, default=""):
     return read((meta or {}).get("annotations", {}) or {}, suffix, default)
 
 
-def write_annotation(meta, suffix, value):
-    """Set an annotation, or clear it with None."""
-    annotations = meta.setdefault("annotations", {})
-    if value is None:
-        annotations.pop(key(suffix), None)
-    else:
-        annotations[key(suffix)] = value
-    return annotations
-
-
 def nodeprobe_pods(namespace):
     """The probe DaemonSet's pods."""
     try:
