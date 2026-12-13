@@ -79,7 +79,7 @@ class ChownTests(unittest.TestCase):
         self.assertEqual(["POST", "DELETE", "POST"], [m for m, _, _ in self.sent])
 
 
-class ShellTests(unittest.TestCase):
+class ShellFixture(unittest.TestCase):
     NODE_A = "worker-pool-production-eu-central-zone-a-instance-0001"
     NODE_B = "worker-pool-production-eu-central-zone-a-instance-0002"
 
@@ -104,6 +104,8 @@ class ShellTests(unittest.TestCase):
         SHELL.bind(get, send, "lab")
         SHELL._sessions.clear()
 
+
+class ShellTests(ShellFixture):
     def test_two_nodes_that_start_the_same_get_shells_of_their_own(self):
         a = SHELL.open_shell(self.NODE_A, sleep=lambda s: None)
         b = SHELL.open_shell(self.NODE_B, sleep=lambda s: None)
@@ -121,7 +123,7 @@ class ShellTests(unittest.TestCase):
         self.assertIn(name, self.pods, "closing B's session never removes A's shell")
 
 
-class ShellCloseTests(ShellTests):
+class ShellCloseTests(ShellFixture):
     def test_closing_still_finishes_when_the_pod_cannot_be_read(self):
         SHELL.open_shell(self.NODE_A, sleep=lambda s: None)
         SHELL.session_started(self.NODE_A)
@@ -130,7 +132,7 @@ class ShellCloseTests(ShellTests):
         SHELL.session_ended(self.NODE_A)   # must not raise in the terminal's close path
 
 
-class DiskIdTests(unittest.TestCase):
+class DiskFixture(unittest.TestCase):
     A = "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_2TB_S6B0NL0W123456A"
     B = "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_2TB_S6B0NL0W654321B"
 
@@ -160,6 +162,8 @@ class DiskIdTests(unittest.TestCase):
         for p in self.patches:
             p.stop()
 
+
+class DiskIdTests(DiskFixture):
     def test_two_drives_of_one_model_get_disks_of_their_own(self):
         DISKS.add({"node": "node1", "path": self.A, "engine": "v2"})
         DISKS.add({"node": "node1", "path": self.B, "engine": "v2"})
@@ -228,7 +232,7 @@ class LanNetworkTests(unittest.TestCase):
         self.assertNotIn(self.path(old), self.objects)
 
 
-class DiskKeyClashTests(DiskIdTests):
+class DiskKeyClashTests(DiskFixture):
     def test_two_folders_whose_keys_clash_are_both_added(self):
         DISKS.add({"node": "node1", "path": "/mnt/disk_2"})
         DISKS.add({"node": "node1", "path": "/mnt/disk-2"})

@@ -173,7 +173,7 @@ if __name__ == "__main__":
 
 # Only a script or stylesheet naming the running version is kept for good; the
 # page never is, and a weak or repeated validator still counts.
-class VersionedCacheTests(StaticFileTests):
+class VersionedCacheTests(Served):
 
     def test_the_page_is_never_kept_for_good_whatever_its_query(self):
         for path in ("/?v=9.9.9", "/?v=1", "/storage?v=x"):

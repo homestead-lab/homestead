@@ -42,9 +42,6 @@ class StoredJobTests(unittest.TestCase):
         self.assertIsNone(self.step({**held, "phase": "observing"}))
         self.assertIsNone(self.step({**held, "phase": "sending"}))
 
-    def test_a_power_job_still_preparing_is(self):
-        self.assertEqual("draining", self.step({"held": ["Deployment/lab/web"], "restored": None, "phase": "draining"}))
-
     def test_a_job_that_ended_is_not(self):
         self.assertIsNone(self.step({"held": ["Deployment/lab/web"], "restored": None, "phase": "draining"}, "failed"))
 

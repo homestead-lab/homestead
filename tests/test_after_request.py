@@ -155,7 +155,7 @@ class HookPoint(unittest.TestCase):
         self.assertEqual([("/private", "ada"), ("/public", None)], [(p, u) for p, _, _, u in Recording.seen])
 
 
-class ThroughServer(unittest.TestCase):
+class ServerFixture(unittest.TestCase):
     """server.H on a real socket: what a hook sees of sign-in, setup, a password
     change and a new API key."""
 
@@ -200,6 +200,8 @@ class ThroughServer(unittest.TestCase):
     def hook(self, fields=()):
         self.ROUTES.after(lambda request, status, ms: self.seen.append((request, status, ms)), fields=fields)
 
+
+class ThroughServer(ServerFixture):
     def test_no_secret_reaches_a_hook_by_default(self):                 # addition 1
         self.check_no_secret_reaches_a_hook()
 
@@ -433,13 +435,8 @@ class DeclaredNotes(unittest.TestCase):
         self.assertEqual({}, self.ROUTES._take_notes())
 
 
-class NotesThroughServer(ThroughServer):
+class NotesThroughServer(ServerFixture):
     """Notes reach the hooks' thread, only the declared ones, and never the next request."""
-
-    def run(self, result=None):         # only this class's tests, not ThroughServer's again
-        if not self._testMethodName.startswith("test_notes"):
-            return result
-        return super().run(result)
 
     def noting(self, declared=("to",)):
         self.ROUTES.after(lambda request, status, ms, notes=None: self.seen.append((request.path, notes)),

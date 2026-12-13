@@ -741,7 +741,7 @@ class LadderWriteTests(unittest.TestCase):
         self.assertIn("lab/ha", [s["id"] for s in out["skipped"]])
 
 
-class ProtectTests(unittest.TestCase):
+class ProtectFixture(unittest.TestCase):
     def setUp(self):
         keep_bindings(self)
         self.addCleanup(lambda: P._LADDER.update(at=0, value=None))
@@ -771,6 +771,8 @@ class ProtectTests(unittest.TestCase):
     def app(self, priority, ns="lab"):
         self.pods.append({"metadata": {"namespace": ns}, "spec": {"priority": priority}})
 
+
+class ProtectTests(ProtectFixture):
     def test_protect_reads_the_pod_list_once_for_a_page_and_the_guard(self):
         # #980: the guard listed every pod each minute on its own. Before: one
         # list per cycle (5 cycles, 5 lists). Now it shares the Cluster page's
@@ -900,7 +902,7 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual("Flux", payload["priority_owner"])
 
 
-class ReviewFixTests(ProtectTests):
+class ReviewFixTests(ProtectFixture):
     """The final review's findings (#429)."""
     LONGHORN = [pc("longhorn-critical", 1_000_000_000), pc("system-cluster-critical", 2_000_000_000),
                 pc("homestead-critical", 1000), pc("homestead-low", -1000, never=True)]
