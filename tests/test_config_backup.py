@@ -204,5 +204,119 @@ class ConfigBackupTests(unittest.TestCase):
             config.inspect({"hello": "world"}, "correct horse")
 
 
+
+class Store:
+    """A setting a module keeps itself (a file on the data volume, say), as a
+    part's piece: export, check and apply, over a plain value."""
+    def __init__(self, value, refuse=None, fail_apply=False):
+        self.value, self.refuse, self.fail_apply, self.applied = value, refuse, fail_apply, []
+
+    def piece(self, name):
+        return {"name": name, "export": lambda: self.value, "check": self.check, "apply": self.apply}
+
+    def check(self, saved):
+        if saved == self.refuse:
+            raise ValueError(f"{saved} is not a value this release accepts")
+        return {"checked": saved}
+
+    def apply(self, checked):
+        self.applied.append(checked)
+        if self.fail_apply and checked.get("checked") != self.value:
+            raise OSError("disk full")
+        self.value = checked["checked"]
+
+
+class ModulePartTests(unittest.TestCase):
+    """Parts kept by their own module, beside the ConfigMap and Secret parts."""
+    def setUp(self):
+        self.kube = self.enterContext(Kube())
+        ROUTES._clear_notes()
+        self.addCleanup(ROUTES._clear_notes)
+        keep_bound(self, config)
+        self.hook, self.rules, self.trim = Store({"url": "https://example.com/hook"}), Store(["rule a"]), Store(None)
+        self.restored = []
+        self.bind()
+        self.kube.add({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "homestead-settings", "namespace": "lab"},
+                       "data": {"settings.json": '{"site_name":"Loft rack"}'}})
+
+    def bind(self):
+        parts = [
+            {"id": "settings", "label": "Settings", "objects": [("configmaps", "lab", "homestead-settings")]},
+            {"id": "alerts", "label": "Alerts", "pieces": [self.hook.piece("webhook"), self.rules.piece("rules")]},
+            {"id": "trim", "label": "Weekly trim", "pieces": [self.trim.piece("trim")]},
+            {"id": "target", "label": "Backup target", "default": False, "backup_default": False,
+             "caution": "holds keys", "pieces": [Store({"url": "s3://bucket@region"}).piece("target")]},
+        ]
+        config.bind(K.kget, K.ksend, "2.8.212", parts, after_restore=self.restored.extend)
+
+    def test_a_module_part_is_present_when_its_module_has_something_set(self):
+        parts = {p["id"]: p for p in config.parts()}
+        self.assertTrue(parts["alerts"]["present"])
+        self.assertFalse(parts["trim"]["present"], "nothing set: nothing to back up")
+        self.assertTrue(parts["settings"]["backup_default"])
+        self.assertFalse(parts["target"]["backup_default"], "left out of a backup unless ticked")
+        self.assertFalse(parts["target"]["default"])
+
+    def test_a_module_part_comes_back_as_it_was_backed_up(self):
+        doc = config.backup(["settings", "alerts"], "correct horse")
+        self.hook.value, self.rules.value = {"url": "https://example.com/other"}, []
+        rows = {r["id"]: r["state"] for r in config.inspect(doc, "correct horse")["parts"]}
+        self.assertEqual({"settings": "same", "alerts": "differs"}, rows)
+        result = config.restore(doc, "correct horse", ["alerts"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(["alerts"], result["restored"])
+        self.assertEqual({"url": "https://example.com/hook"}, self.hook.value)
+        self.assertEqual(["rule a"], self.rules.value)
+        self.assertEqual(["alerts"], self.restored)
+
+    def test_the_contents_of_a_module_part_are_sealed_like_the_rest(self):
+        doc = config.backup(["alerts"], "correct horse")
+        self.assertNotIn("example.com/hook", json.dumps(doc))
+
+    def test_a_value_this_release_refuses_stops_the_restore_before_anything_is_written(self):
+        self.rules.value = ["rule from a newer release"]
+        doc = config.backup(["settings", "alerts"], "correct horse")
+        self.rules.refuse = ["rule from a newer release"]
+        self.rules.value, self.hook.value = [], {"url": "https://example.com/other"}
+        self.kube.add({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "homestead-settings", "namespace": "lab"},
+                       "data": {"settings.json": '{"site_name":"Changed"}'}})
+        with self.assertRaises(ValueError) as caught:
+            config.restore(doc, "correct horse", ["settings", "alerts"])
+        self.assertIn("Alerts", str(caught.exception))
+        self.assertIn("not a value this release accepts", str(caught.exception))
+        self.assertIn("Nothing was restored", str(caught.exception))
+        self.assertEqual([], self.hook.applied + self.rules.applied)
+        self.assertFalse([w for w in self.kube.writes if w[0] != "GET"], "the settings part was not written either")
+        self.assertEqual([], self.restored)
+
+    def test_a_part_that_fails_half_way_is_put_back_as_it_was(self):
+        doc = config.backup(["alerts"], "correct horse")
+        self.hook.value, self.rules.value = {"url": "https://example.com/other"}, ["rule b"]
+        self.rules.fail_apply = True
+        result = config.restore(doc, "correct horse", ["alerts"])
+        self.assertFalse(result["ok"])
+        self.assertEqual([("alerts", "failed")], [(r["id"], r["state"]) for r in result["parts"]])
+        self.assertIn("disk full", result["parts"][0]["detail"])
+        self.assertIn("as it was", result["parts"][0]["detail"])
+        self.assertEqual({"url": "https://example.com/other"}, self.hook.value, "the webhook written first is put back")
+        self.assertEqual(["rule b"], self.rules.value)
+
+    def test_a_piece_the_backup_did_not_hold_is_left_as_it_is(self):
+        doc = config.backup(["trim"], "correct horse")
+        self.trim.value = {"enabled": False}
+        result = config.restore(doc, "correct horse", ["trim"])
+        self.assertEqual(["Weekly trim"], result["skipped"])
+        self.assertEqual({"enabled": False}, self.trim.value)
+        self.assertEqual([], self.trim.applied)
+
+    def test_a_part_a_backup_made_by_an_older_release_lacks_is_skipped(self):
+        doc = config.backup(["settings"], "correct horse")
+        rows = {r["id"]: r for r in config.inspect(doc, "correct horse")["parts"]}
+        self.assertEqual({"settings"}, set(rows))
+        result = config.restore(doc, "correct horse", ["settings", "alerts"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(["Alerts"], result["skipped"])
+
+
 if __name__ == "__main__":
     unittest.main()

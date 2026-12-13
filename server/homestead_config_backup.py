@@ -1,9 +1,12 @@
 """Homestead's own configuration, backed up to a file and restored from one.
 
-A backup is the ConfigMaps and Secrets that hold what people set up in
-Homestead - its settings, users, VIPs, IP addresses, shares and the rest -
-grouped into parts, so a restore can bring back some parts and leave others.
-It is not the workloads or their data: those have volume backups.
+A backup is what people set up in Homestead - its settings, users, VIPs, IP
+addresses, shares, alerts, the UPS and the rest - grouped into parts, so a
+restore can bring back some parts and leave others. Most parts are
+ConfigMaps and Secrets; a setting a module keeps itself (a file on the data
+volume, a key beside a module's own state) is a part's piece, which that
+module reads, checks and writes. It is not the workloads or their data:
+those have volume backups, nor Homestead's own records (jobs, alert history).
 
 The file carries password hashes and keys, so it is always encrypted with a
 passphrase the person chooses and Homestead does not keep. The standard
@@ -45,7 +48,19 @@ PARTS = []
 
 def bind(_kget, _ksend, version, parts, site=None, after_restore=None):
     """parts: [{"id", "label", "detail", "objects": [(kind, namespace, name)],
-    "caution": text shown when chosen for a restore, "default": bool}]."""
+    "pieces": [{"name", "export", "check", "apply", "prepare"?, "put_back"?, "clear"?}],
+    "caution": text shown when chosen for a restore, "default": bool (chosen
+    for a restore), "backup_default": bool (chosen for a backup)}].
+
+    A piece: export() is the setting as kept now, None when nothing is set;
+    check(saved) is that value checked and in the shape apply() writes, or
+    ValueError naming what this release does not accept; prepare(value), if
+    any, is what a restore changes on the way in (a rule that must be turned
+    on by hand comes back off); apply(value) writes it. A failed restore puts
+    back what export() read before anything was written: put_back(before,
+    applied) if the piece has one, else apply(check(before)), or clear() where
+    nothing was set. Every piece of every chosen part is checked, and what is
+    kept now read, before anything is written."""
     global kget, ksend, VERSION, PARTS, _site, _after_restore
     kget, ksend, VERSION, PARTS = _kget, _ksend, version, list(parts)
     _site = site or (lambda: "")
@@ -66,18 +81,40 @@ def _read(kind, namespace, name):
     return {"data": found.get("data") or {}, "binaryData": found.get("binaryData") or {}}
 
 
+def _objects(part):
+    return part.get("objects") or []
+
+
+def _pieces(part):
+    return part.get("pieces") or []
+
+
+def _held(part):
+    """What the part holds now, as a backup saves it: [{"kind", "name", "namespace", "object"}]."""
+    held = [{"kind": kind, "name": name, "namespace": namespace, "object": _read(kind, namespace, name)}
+            for kind, namespace, name in _objects(part)]
+    return held + [{"kind": "piece", "name": piece["name"], "namespace": "", "object": piece["export"]()}
+                   for piece in _pieces(part)]
+
+
 def parts():
     """The parts, and whether this Homestead has anything in each."""
     out = []
     for p in PARTS:
         present = 0
-        for kind, namespace, name in p["objects"]:
+        for kind, namespace, name in _objects(p):
             try:
                 present += 1 if _read(kind, namespace, name) else 0
             except Exception:
                 pass
+        for piece in _pieces(p):
+            try:
+                present += 0 if piece["export"]() is None else 1
+            except Exception:
+                pass
         out.append({"id": p["id"], "label": p["label"], "detail": p.get("detail", ""),
-                    "caution": p.get("caution", ""), "default": p.get("default", True), "present": present > 0})
+                    "caution": p.get("caution", ""), "default": p.get("default", True),
+                    "backup_default": p.get("backup_default", True), "present": present > 0})
     return out
 
 
@@ -145,11 +182,11 @@ def unseal(doc, passphrase):
 # ------------------------------------------------------------------ backup
 def backup(part_ids, passphrase):
     """The chosen parts as a sealed file (a dict, to be saved as JSON)."""
-    chosen = [_part(i) for i in (part_ids or [p["id"] for p in PARTS])]
+    # No parts named: those a backup takes unless told (never the backup target's keys).
+    chosen = [_part(i) for i in (part_ids or [p["id"] for p in PARTS if p.get("backup_default", True)])]
     payload = {}
     for p in chosen:
-        payload[p["id"]] = [{"kind": kind, "name": name, "namespace": namespace,
-                             "object": _read(kind, namespace, name)} for kind, namespace, name in p["objects"]]
+        payload[p["id"]] = _held(p)
     meta = {"homestead": VERSION, "site": str(_site() or ""), "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "parts": [{"id": p["id"], "label": p["label"]} for p in chosen]}
     return seal(payload, passphrase, meta)
@@ -167,10 +204,18 @@ def inspect(doc, passphrase):
             rows.append({"id": entry["id"], "label": entry.get("label", entry["id"]), "state": "unknown",
                          "detail": "this Homestead does not know this part", "restorable": False})
             continue
-        held = [o for o in saved if o.get("object")]
-        current = [_read(kind, ns, name) for kind, ns, name in part["objects"]]
-        now = {name: obj for (kind, ns, name), obj in zip(part["objects"], current)}
-        same = all((now.get(o["name"]) or {}).get("data") == o["object"].get("data") for o in held)
+        held = [o for o in saved if (o["object"] is not None if o.get("kind") == "piece" else o.get("object"))]
+        try:
+            now = {(o["kind"] == "piece", o["name"]): o["object"] for o in _held(part)}
+        except Exception:
+            # What is kept here cannot be read now: the backup's copy differs from it as far as anyone can tell.
+            rows.append({"id": part["id"], "label": part["label"], "detail": part.get("detail", ""),
+                         "caution": part.get("caution", ""), "default": part.get("default", True),
+                         "state": "differs" if held else "empty", "restorable": bool(held)})
+            continue
+        same = all(
+            now.get((True, o["name"])) == o["object"] if o.get("kind") == "piece"
+            else (now.get((False, o["name"])) or {}).get("data") == o["object"].get("data") for o in held)
         state = "empty" if not held else "same" if same else "differs"
         rows.append({"id": part["id"], "label": part["label"], "detail": part.get("detail", ""),
                      "caution": part.get("caution", ""), "default": part.get("default", True),
@@ -215,28 +260,40 @@ def restore(doc, passphrase, part_ids):
     A write that fails stops the restore there: the parts are written one
     after another and some depend on others (users with roles, IP addresses
     with virtual IPs). The answer lists every chosen part as restored,
-    skipped, failed or not started, with ok false, so the page can show what
-    changed. The caches are cleared for every part written, the failed one
-    too, since it may be partly written."""
+    skipped, refused, failed or not started, with ok false, so the page can
+    show what changed. The caches are cleared for every part written, the
+    failed one too, since it may be partly written.
+
+    A part refused for something it depends on here (the alert log, the
+    volumes Longhorn has) is not written, and the others go ahead. A part
+    whose copy here cannot be read is written anyway, since a restore is how
+    a damaged store is repaired; the answer says it could not have been put
+    back had its write failed."""
     if not part_ids:
         raise ValueError("choose at least one part to restore")
     payload = unseal(doc, passphrase)
     chosen = [_part(i) for i in part_ids]
-    done, skipped, rows, failed = [], [], [], None
+    checked = _check_pieces(chosen, payload)
+    done, skipped, rows, failed, refused, unread = [], [], [], None, [], []
     for part in chosen:
         row = {"id": part["id"], "label": part["label"]}
         rows.append(row)
         if failed:
             row.update(state="not_started", detail="")
             continue
-        saved = {o["name"]: o for o in payload.get(part["id"], []) if o.get("object")}
-        if not saved:
+        plan = checked[part["id"]]
+        if plan["refused"]:
+            refused.append(part["label"])
+            row.update(state="refused", detail=f"Not restored: {plan['refused'].rstrip('.')}. The other parts went ahead.")
+            continue
+        saved = {o["name"]: o for o in payload.get(part["id"], []) if o.get("kind") != "piece" and o.get("object")}
+        if not saved and not plan["pieces"]:
             skipped.append(part["label"])
             row.update(state="skipped", detail="")
             continue
         current = ""
         try:
-            for kind, namespace, name in part["objects"]:
+            for kind, namespace, name in _objects(part):
                 if name in saved:
                     current = name
                     _write(kind, namespace, name, saved[name]["object"])
@@ -246,8 +303,20 @@ def restore(doc, passphrase, part_ids):
                 "Writing this part failed, so it may be partly restored. "
                 f"Restore it again from the same backup. Error from {current}: {_error_text(error)}"))
             continue
+        if plan["pieces"]:
+            error, undone = _apply_pieces(plan["pieces"])
+            if error:
+                failed = part
+                row.update(state="failed", detail=(
+                    ("Writing this part failed, and it was put back as it was. " if undone else
+                     "Writing this part failed, so it may be partly restored. ")
+                    + (UNREAD_NOTE if plan["unread"] else "")
+                    + f"Restore it again from the same backup. Error: {_error_text(error)}"))
+                continue
         done.append(part["id"])
-        row.update(state="restored", detail="")
+        row.update(state="restored", detail=UNREAD_NOTE.strip() if plan["unread"] else "")
+        if plan["unread"]:
+            unread.append(part["label"])
     after_error = ""
     try:
         _after_restore(done + ([failed["id"]] if failed else []))
@@ -261,16 +330,93 @@ def restore(doc, passphrase, part_ids):
         detail = f"The restore stopped at {failed['label']}, which may be partly restored."
     else:
         detail = ((f"restored {labels(done)}" if done else "nothing to restore")
-                  + (f"; the backup held nothing for {', '.join(skipped)}" if skipped else ""))
-    if after_error and not failed:
+                  + (f"; the backup held nothing for {', '.join(skipped)}" if skipped else "")
+                  + (f"; not restored: {', '.join(refused)}" if refused else "")
+                  + (f"; {', '.join(unread)} could not be read here first, so had a write failed it could not"
+                     " have been put back" if unread else ""))
+    if (after_error or refused) and not failed:
         # Read as the notice's first sentence: a capital and a full stop.
         detail = detail[0].upper() + detail[1:] + "."
-    ok = not failed and not after_error
+    ok = not failed and not after_error and not refused
     if not ok:
         # Answered 200 so the page can show the rows; the audit line still
         # says the request did not succeed.
         AUDIT_LOG.note(outcome="error")
     return {"ok": ok, "restored": done, "skipped": skipped, "parts": rows, "detail": detail + after_error}
+
+
+# Said of a part whose copy here could not be read before it was written.
+UNREAD_NOTE = "The copy here could not be read first, so this part could not have been put back. "
+UNREAD = object()       # what a piece held here, when it could not be read
+
+
+def _check_pieces(chosen, payload):
+    """{part id: {"pieces": [(piece, value to apply, what is kept now)],
+    "refused": reason or "", "unread": bool}} for the chosen parts, before
+    anything is written. A saved value this release does not accept is a
+    ValueError and nothing is restored. A part whose restore-only step
+    refuses (something it depends on here cannot be read) is refused alone,
+    with the reason. A copy here that cannot be read is UNREAD: the part is
+    still written, and cannot be put back."""
+    out = {}
+    for part in chosen:
+        saved = {o["name"]: o["object"] for o in payload.get(part["id"], [])
+                 if o.get("kind") == "piece" and o.get("object") is not None}
+        plan = out[part["id"]] = {"pieces": [], "refused": "", "unread": False}
+        for piece in _pieces(part):
+            if piece["name"] not in saved:
+                continue
+            try:
+                value = piece["check"](saved[piece["name"]])
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                raise ValueError(f"{part['label']} in this backup holds a setting this Homestead does not accept: "
+                                 f"{str(error) or type(error).__name__}. Nothing was restored.") from None
+            try:
+                before = piece["export"]()
+            except Exception:
+                before, plan["unread"] = UNREAD, True
+            plan["pieces"].append((piece, value, before))
+        for index, (piece, value, before) in enumerate(plan["pieces"]):
+            if piece.get("prepare") and not plan["refused"]:
+                try:
+                    plan["pieces"][index] = (piece, piece["prepare"](value), before)
+                except Exception as error:
+                    plan["refused"] = str(error) or type(error).__name__
+    return out
+
+
+def _apply_pieces(checked):
+    """Write each piece; when one fails, put back it and those written
+    before it, as they were read before the restore wrote anything.
+    (error or None, whether all was put back)."""
+    written = []
+    for piece, value, before in checked:
+        written.append((piece, value, before))
+        try:
+            piece["apply"](value)
+        except Exception as error:
+            return error, _put_back(written)
+    return None, True
+
+
+def _put_back(written):
+    undone = True
+    for piece, applied, before in reversed(written):
+        if before is UNREAD:
+            undone = False
+            continue
+        try:
+            if piece.get("put_back"):
+                piece["put_back"](before, applied)
+            elif before is not None:
+                piece["apply"](piece["check"](before))
+            elif piece.get("clear"):
+                piece["clear"]()
+            else:
+                undone = False
+        except Exception:
+            undone = False
+    return undone
 
 
 # Its routes and who may use them (homestead_routes.py).
