@@ -200,6 +200,22 @@ class HostWork(unittest.TestCase):
         self.assertEqual([True], asked)
         self.assertNotIn("retried", ROLLOUT._load()["rollout"]["node"], "a mark for the call only")
 
+    def test_start_compares_the_review_with_a_fresh_kernel_offer(self):
+        # The Hosts page and the dialog may show an offer up to a minute old; Start
+        # must not agree to it when the fresh one differs (409, review again).
+        self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
+        self.hosts.facts["node-2"] = {**facts(["linux-image-7.0.0-55-generic"]), "package_manager": "apt"}
+        kept = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
+        now = {**kept, "target_id": "c"}
+
+        def updates(names, live=False, fresh=False):
+            return {name: dict(now if (live or fresh) else kept) for name in names}
+        self.enterContext(mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", side_effect=updates))
+        token = ROLLOUT.preview(["node-2"])["review_token"]
+        answer = ROLLOUT.start_asked({"nodes": ["node-2"], "review_token": token})
+        self.assertEqual(409, getattr(answer, "code", None))
+        self.assertNotIn("rollout", ROLLOUT._load(), "nothing started")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -798,7 +798,7 @@ def step(state, now=None):
             return True
         if "reviewed_kernels" in rollout:
             node["reviewed_kernel"] = rollout["reviewed_kernels"].get(name, {})
-        candidate = KERNEL_COMBINATION.updates([name]).get(name, {})
+        candidate = KERNEL_COMBINATION.updates([name], fresh=True).get(name, {})
         facts = PACKAGE_POLICY.inventory(facts, validated=bool(candidate), offer=candidate)
         node.update(updates=len(facts.get("updates") or []), security=facts.get("security", 0))
         if node["updates"] or candidate.get("kernel") or node.get("reviewed_kernel"):
@@ -1486,7 +1486,7 @@ def _chosen(names):
     return list(dict.fromkeys(names))
 
 
-def preview(names, first=None, source=SAVED_FIRST, soak=None):
+def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False):
     """What an update of these hosts would do, for its review, and what the
     restart checks would say today. Read only. Hosts in the order they would
     run. blocked says why it can't start now; restart_refusal only means that
@@ -1495,7 +1495,8 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
     agreeing to, not the time anything was read; the reasons are not in it, as
     the words already are. first_host is the host that would go first (first,
     else the settings', else automatic; _first_host), and soak_s how long the
-    others wait for it (soak, else the settings')."""
+    others wait for it (soak, else the settings'). fresh: the kernel offer worked
+    out now, not the last minute's, for a Start or Continue that compares tokens."""
     names = _chosen(names)
     p = platform(30) or {}
     if p.get("harvester") or p.get("distribution") not in ("k3s", "rke2"):
@@ -1508,7 +1509,7 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
     except Exception:
         lone = []   # the alert says it too
     hosts = []
-    offers = KERNEL_COMBINATION.updates(names)
+    offers = KERNEL_COMBINATION.updates(names, fresh=fresh)
     for name in sorted(names, key=lambda name: (name == own, name)):
         facts = host_os.stored(name) or {}
         offer = PACKAGE_POLICY.kernel_observation(facts, offers.get(name, {}))
@@ -1571,7 +1572,7 @@ def start_asked(body=None):
                 "detail": f"Updating {len(rollout['nodes'])} hosts one at a time. Follow it under Jobs."}
     names = _chosen(body["nodes"])
     answer = _one_copy_answer(body)
-    review = preview(names)
+    review = preview(names, fresh=True)
     if review["blocked"]:
         raise ValueError(review["blocked"])
     if body.get("review_token") != review["review_token"]:
@@ -1658,7 +1659,7 @@ def _credit(name, now, limit=CANARY.SOAK):
     return int(min(limit, max(0, now - since)))
 
 
-def continue_preview(now=None):
+def continue_preview(now=None, fresh=False):
     """What continuing the stopped run would do, read now: its first host and the
     hosts it left alone, each with what its restart checks say today (preview),
     and how long the first host has already run its updates (credit_s). It keeps
@@ -1670,7 +1671,7 @@ def continue_preview(now=None):
     canary = rollout["canary"]
     rest = [name for name in rollout["nodes"][rollout.get("index") or 0:] if name != canary]
     soak = int(CANARY.wait_s(rollout.get("soak_s")))
-    review = preview([canary] + rest, first=canary, source="the stopped update's first host", soak=soak)
+    review = preview([canary] + rest, first=canary, source="the stopped update's first host", soak=soak, fresh=fresh)
     first = review["first_host"]["name"] or canary
     review.update(canary=first, credit_s=_credit(canary, now or time.time(), soak) if first == canary else 0,
                   stopped=rollout.get("message") or "", continues=rollout.get("id"))
@@ -1683,7 +1684,7 @@ def continue_asked(body=None):
     left alone. A review that no longer holds is refused (409) with a fresh one."""
     body = body or {}
     answer = _one_copy_answer(body)
-    review = continue_preview()
+    review = continue_preview(fresh=True)
     if review["blocked"]:
         raise ValueError(review["blocked"])
     if body.get("review_token") != review["review_token"] or body.get("continues") != review["continues"]:

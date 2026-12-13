@@ -1,4 +1,8 @@
 """Find the signed kernel upgrade that every host in this cluster can complete."""
+import copy
+import os
+import time
+
 import homestead_combinations as COMBINATIONS
 import homestead_validated as VALIDATED
 
@@ -27,12 +31,48 @@ def offer(document, spec, hosts, name):
     return {"no_match": True, "reason": "No signed kernel upgrade matches the versions running on these hosts."}
 
 
-def updates(names, *, live=False, restarting=None):
-    import homestead_components as COMPONENTS
-    import homestead_live_combination as LIVE
+# The offer from stored host facts, {key: (at, offers)}: the OS updates dialog polls
+# every 3 s and every Hosts page build asks, and each answer is 8 to 14 cluster reads.
+# Kept OFFER_KEEP seconds for the same hosts, list and stored facts. A live offer
+# (an install about to start) is never kept.
+_OFFERS = {}
+OFFER_KEEP = 60
+
+
+def _stored_facts_stamp():
+    import homestead_host_os as HOST_OS
+    try:
+        found = os.stat(HOST_OS._path())
+    except OSError:
+        return None
+    return found.st_ino, found.st_mtime_ns, found.st_size
+
+
+def updates(names, *, live=False, fresh=False, restarting=None):
+    """{name: offer}. fresh: worked out now, not from the last minute's (a run's
+    step, which acts on it; Start and Continue), and kept for the next look.
+    restarting: the host about to restart (#1773), read live and never kept."""
     if not names or VALIDATED.settings()["host"] != "validated":
         return {}
     document = VALIDATED.combination_catalog()
+    if live or restarting or not any(row.get("kernel_upgrades_from") for row in COMBINATIONS.rows(document)):
+        return _updates(names, document, live, restarting)
+    key = (tuple(sorted(set(names))), document.get("generated"), document.get("signature"), _stored_facts_stamp())
+    now = time.monotonic()
+    kept = _OFFERS.get(key)
+    if not fresh and kept and 0 <= now - kept[0] < OFFER_KEEP:
+        return copy.deepcopy(kept[1])
+    # A fresh look is kept too: after a Start that found the review stale (409),
+    # the review asked again shows the fresh offer, not the minute-old one.
+    offers = _updates(names, document, live)
+    _OFFERS.clear()
+    _OFFERS[key] = (now, copy.deepcopy(offers))
+    return offers
+
+
+def _updates(names, document, live, restarting=None):
+    import homestead_components as COMPONENTS
+    import homestead_live_combination as LIVE
     if any(row.get("kernel_upgrades_from") for row in COMBINATIONS.rows(document)):
         try:
             hosts = {}

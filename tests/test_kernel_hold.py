@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -155,6 +156,60 @@ class UpgradeLaunchTests(Base):
                                      "upgrade --with-new-pkgs"))
         self.assertLess(refresh, kernel)
         self.assertLess(upgrade, kernel)
+
+
+class OfferCacheTests(Base):
+    """The kernel offer, from the stored host facts, is worked out at most once a
+    minute for the same list and the same facts (#1743): the OS updates dialog
+    polls every 3 s and every Hosts page build asks, and each time is 8 to 14
+    cluster reads once the list has kernel upgrades. The install itself still
+    asks live, every time."""
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(HOST_OS, "DATA_DIR", VALIDATED.DATA_DIR))
+        HOST_OS._save({"one": FACTS})
+        document = {"generated": "2030-01-01T00:00:00Z", "ha_combinations": [{"kernel_upgrades_from": [{}]}]}
+        self.enterContext(mock.patch.object(VALIDATED, "combination_catalog", return_value=document))
+        import homestead_live_combination as LIVE
+        self.reads = self.enterContext(mock.patch.object(LIVE, "current", side_effect=ValueError("no cluster here")))
+        self.clock = 1000.0
+        self.enterContext(mock.patch.object(EDGES, "time", SimpleNamespace(monotonic=lambda: self.clock), create=True))
+        self.addCleanup(lambda: getattr(EDGES, "_OFFERS", {}).clear())
+
+    def test_the_offer_is_worked_out_once_a_minute(self):
+        first = EDGES.updates(["one"])
+        self.assertIn("Cannot verify the installed combination", first["one"]["reason"])
+        self.clock += 59
+        self.assertEqual(first, EDGES.updates(["one"]))
+        self.assertEqual(1, self.reads.call_count)
+        self.clock += 2
+        EDGES.updates(["one"])
+        self.assertEqual(2, self.reads.call_count)
+
+    def test_new_host_facts_or_other_hosts_are_worked_out_again(self):
+        EDGES.updates(["one"])
+        EDGES.updates(["one", "two"])
+        self.assertEqual(2, self.reads.call_count)
+        HOST_OS._save({"one": {**FACTS, "at": T + 99}})
+        EDGES.updates(["one"])
+        self.assertEqual(3, self.reads.call_count)
+
+    def test_a_fresh_offer_is_what_the_next_look_shows(self):
+        # After Start's fresh look found the review stale (409), the dialog asks again
+        # with a plain look: it must show the fresh offer, not the minute-old one.
+        self.reads.side_effect = [ValueError("first answer"), ValueError("fresh answer")]
+        self.assertIn("first answer", EDGES.updates(["one"])["one"]["reason"])
+        self.assertIn("fresh answer", EDGES.updates(["one"], fresh=True)["one"]["reason"])
+        self.assertIn("fresh answer", EDGES.updates(["one"])["one"]["reason"])
+        self.assertEqual(2, self.reads.call_count)
+
+    def test_a_live_or_fresh_look_always_reads_and_a_live_one_is_not_remembered(self):
+        EDGES.updates(["one"])
+        EDGES.updates(["one"], live=True)
+        EDGES.updates(["one"], live=True)
+        EDGES.updates(["one"], fresh=True)
+        EDGES.updates(["one"], fresh=True)
+        self.assertEqual(5, self.reads.call_count)
 
 
 class HoldTests(Base):
