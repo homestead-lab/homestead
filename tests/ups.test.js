@@ -466,7 +466,8 @@ test("the card: a shutdown cancelled by an admin, a record that cannot be read, 
   ({ ctx } = load());
   html = ctx.upsClusterCardHtml({ ...SET, status: { state: "mains", read_at: 1000, flags: ["LB", "OL"],
     rule: { on: true, phase: "idle", runtime_held: true, lb_on_mains: true } } }, 1000);
-  assert.match(html, /The UPS runtime limit is above what the UPS reports on mains\./);
+  assert.match(html, /On mains, the UPS reported less runtime than the runtime limit\. This happens while the battery recharges after a power cut/);
+  assert.match(html, /The runtime trigger is off until the UPS reports clearly more than the limit on mains\./);
   assert.match(html, /The UPS reports low battery while on mains\. The battery may need replacing\./);
   assert.doesNotMatch(html, /any power cut/);
   assert.match(html, /Status words: LB OL/);

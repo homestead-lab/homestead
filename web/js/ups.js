@@ -85,11 +85,11 @@ function upsRuleNotice(s, now) {
 }
 
 /* The rule's warnings that hold while on mains too (homestead_ups_rule.facts
-   raises them as alerts): a runtime limit the UPS no longer meets, and low
+   raises them as alerts): a runtime limit the UPS does not meet on mains now, and low
    battery reported on mains. Fixed words, the same as the alerts'. */
 function upsRuleWarnings(r) {
   if (!r?.on) return "";
-  return (r.runtime_held ? '<p class="dim small">The UPS runtime limit is above what the UPS reports on mains. The runtime trigger is off until the limit is saved again.</p>' : "") +
+  return (r.runtime_held ? '<p class="dim small">On mains, the UPS reported less runtime than the runtime limit. This happens while the battery recharges after a power cut, or with an ageing battery. The runtime trigger is off until the UPS reports clearly more than the limit on mains.</p>' : "") +
     (r.lb_on_mains ? '<p class="dim small">The UPS reports low battery while on mains. The battery may need replacing.</p>' : "");
 }
 

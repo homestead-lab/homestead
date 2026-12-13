@@ -31,8 +31,11 @@ Every doubt resolves to not starting:
 - only the time and runtime limits start it, each after READINGS readings in
   a row; low battery (LB) and a forced shutdown (FSD) never do, as a UPS
   reports them with too little battery left for the shutdown; the runtime limit is off by default, needs RUNTIME_AFTER seconds
-  counted first, and is held when the UPS reports less runtime on mains than
-  the limit (until the limit is saved again);
+  counted first, and is held when the UPS reports on mains no more runtime
+  than the limit (a battery that recharges after a cut, or an ageing one),
+  until a fresh mains reading reports clearly more than the limit
+  (_clearly_more: RUNTIME_MARGIN or RUNTIME_MARGIN_PART of it, whichever is
+  more) or the limit is saved again;
 - a review that is not ready starts nothing, raises an alert with a count of
   what blocks it, and is tried again every REVIEW_EVERY seconds; it is never
   forced;
@@ -113,8 +116,9 @@ HOLD_WORDS = {
     "error": "The UPS shutdown rule failed this round",
 }
 CANCELLED_SHUTDOWN = "An admin cancelled the cluster shutdown of this power cut"
-RUNTIME_HELD_WORDS = ("The UPS runtime limit is above what the UPS reports on mains. "
-                      "The runtime trigger is off until the limit is saved again.")
+RUNTIME_HELD_WORDS = ("On mains, the UPS reported less runtime than the runtime limit. This happens while the battery "
+                      "recharges after a power cut, or with an ageing battery. The runtime trigger is off until the UPS "
+                      "reports clearly more than the limit on mains.")
 LB_ON_MAINS_WORDS = "The UPS reports low battery while on mains. The battery may need replacing."
 IDLE = UPS.RULE_IDLE
 # This copy's memory of readings: how many in a row, the last one's monotonic
@@ -461,9 +465,14 @@ def decide(seen, rule, countdown, memory, mono, new_id):
     if not on:                          # nothing counts while the rule is off or unreadable
         memory = dict(FORGOTTEN)
     # The runtime limit held: the UPS reports, on mains, no more runtime than
-    # the limit. Set here, kept in the record through every cut, ended by a save.
-    runtime_held = bool((countdown or {}).get("runtime_held")) or (
-        fresh and state == "mains" and on and bool(below) and runtime is not None and below >= runtime)
+    # the limit. Set here, kept in the record through every cut, ended by a
+    # fresh mains reading above the limit (a battery that has recharged) or a save.
+    # It ends only clearly above the limit (_clearly_more), so an estimate that moves with the load does not
+    # set and end it reading by reading.
+    on_mains = fresh and state == "mains" and on and bool(below) and runtime is not None
+    recharged = on_mains and _clearly_more(runtime, below)
+    runtime_held = (bool((countdown or {}).get("runtime_held")) and not recharged) or (
+        on_mains and below >= runtime)
 
     def view(phase, hold="", reason="", left=None, record=None):
         record = record or {}
@@ -1086,8 +1095,8 @@ def facts(status, now):
                     "href": "/system/cluster#clusterUps"})
     if view.get("on") and view.get("runtime_held"):
         out.append({"key": "ups:runtime-limit-held", "category": "degraded", "severity": "degraded",
-                    "title": "The UPS runtime limit is above the runtime on mains",
-                    "resolved": "The UPS runtime limit was saved again",
+                    "title": "The UPS runtime trigger is off for now",
+                    "resolved": "The UPS runtime trigger is on again",
                     "body": RUNTIME_HELD_WORDS, "href": "/system/cluster#clusterUps"})
     if view.get("on") and view.get("lb_on_mains"):
         out.append({"key": "ups:low-battery-on-mains", "category": "degraded", "severity": "degraded",

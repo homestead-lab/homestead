@@ -1528,11 +1528,11 @@ class DecideReview2(unittest.TestCase):
                             memory={**memory, "streak": 5, "low": 5, "last": 90.0})
         self.assertEqual((view["phase"], view["reason"]), ("start", "On battery for 5 minutes"))
 
-    def test_a_mains_runtime_above_the_limit_sets_nothing_and_never_clears_a_hold(self):
+    def test_a_mains_runtime_above_the_limit_sets_nothing_and_ends_a_hold(self):
         view, record, _ = decide(seen("mains", ("OL",), runtime=1800.0), countdown={})
         self.assertEqual((view["runtime_held"], record), (False, {}))
         view, record, _ = decide(seen("mains", ("OL",), runtime=1800.0), countdown={"runtime_held": True})
-        self.assertEqual((view["runtime_held"], record), (True, {"runtime_held": True}), "only a save clears it")
+        self.assertEqual((view["runtime_held"], record), (False, {}), "the battery has recharged: the hold ends")
         for state in ("off", "unread"):
             self.assertEqual(decide(seen(state, (), fresh=False), countdown={"runtime_held": True})[1],
                              {"runtime_held": True}, state)
@@ -1654,8 +1654,7 @@ class Review2(unittest.TestCase):
         self.assertTrue(status["rule"]["runtime_held"])
         self.assertEqual(self.stored(kube), {"runtime_held": True})
         [fact] = self.facts("ups:runtime-limit-held", 1_000_000)
-        self.assertEqual(fact["body"], "The UPS runtime limit is above what the UPS reports on mains. "
-                                       "The runtime trigger is off until the limit is saved again.")
+        self.assertEqual(fact["body"], RULE.RUNTIME_HELD_WORDS)
         writes = len(kube.writes)
         self.step(10.0, status="OL", runtime=600)
         self.assertEqual(len(kube.writes), writes, "no write while nothing changes")
@@ -2328,3 +2327,87 @@ class PowerCutEnd(unittest.TestCase):
         for mono in (400.0, 410.0, 420.0):
             self.step(mono, status="OL")
         self.assertEqual(self.stored(kube), {})
+
+
+RT = {"on": True, "after_minutes": 30, "runtime_below_minutes": 10}
+
+
+class RuntimeHold(unittest.TestCase):
+    """The runtime hold ends by itself when a later fresh mains reading
+    reports more runtime than the limit (deep sweep 22-1)."""
+
+    setUp = Stepped.setUp
+    kube, step, stored, starts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts
+
+    def held_facts(self, now):
+        return [f for f in UPS.alert_facts(now=now) if f.get("key") == "ups:runtime-limit-held"]
+
+    def test_decide_ends_the_hold_on_a_fresh_mains_reading_above_the_limit_only(self):
+        held = {"runtime_held": True}
+        cases = [  # (reading, what is left of the hold)
+            (seen("mains", ("OL",), runtime=661.0), False),             # a minute above the 10-minute limit
+            (seen("mains", ("OL", "CHRG"), runtime=1500.0), False),
+            (seen("mains", ("OL",), runtime=660.0), True),              # not clearly above it yet
+            (seen("mains", ("OL",), runtime=601.0), True),
+            (seen("mains", ("OL",), runtime=600.0), True),              # at the limit is not above it
+            (seen("mains", ("OL",), runtime=None), True),               # no runtime: nothing known
+            (seen("mains", ("OL",), runtime=1500.0, fresh=False), True),  # a late reading proves nothing
+            (seen("battery", ("OB",), runtime=1500.0), True),
+            (seen("unreachable", (), fresh=False), True),
+        ]
+        for s, left in cases:
+            view, record, _ = RULE.decide(s, RT, held, mem(), 100.0, "new")
+            self.assertEqual((view["runtime_held"], bool(record.get("runtime_held"))), (left, left), s)
+        # Rule off: the hold is left as stored (a save ends it).
+        view, record, _ = RULE.decide(seen("mains", ("OL",), runtime=1500.0), {**RT, "on": False}, held, mem(), 100.0,
+                                      "new")
+        self.assertTrue(record.get("runtime_held"))
+
+    def test_the_margin_is_a_tenth_of_a_long_limit(self):
+        long = {**RT, "runtime_below_minutes": 30}         # 1800 s: a tenth is 180 s, more than a minute
+        for runtime, left in ((1980.0, True), (1981.0, False)):
+            view, _, _ = RULE.decide(seen("mains", ("OL",), runtime=runtime), long, {"runtime_held": True}, mem(),
+                                     100.0, "new")
+            self.assertEqual(view["runtime_held"], left, runtime)
+
+    def test_a_runtime_hovering_at_the_limit_does_not_end_the_hold_reading_by_reading(self):
+        kube = self.kube(rule=RT)
+        self.step(0.0, status="OL", runtime=590)
+        writes = len(kube.writes)
+        for n, runtime in enumerate((610, 595, 640, 600, 655, 598), start=1):
+            self.assertTrue(self.step(10.0 * n, status="OL", runtime=runtime)["rule"]["runtime_held"], runtime)
+        self.assertEqual(len(kube.writes), writes, "no write while it hovers")
+
+    def test_a_deep_cut_holds_the_runtime_trigger_until_the_battery_recharges_and_the_next_cut_works(self):
+        kube = self.kube(rule=RT)
+        # The cut: little runtime left, so the runtime trigger starts the shutdown at a minute.
+        for mono in range(0, 70, 10):
+            self.step(float(mono), runtime=580)
+        self.assertEqual(self.starts(), 1)
+        outage = self.stored(kube)["outage"]
+        self.stub.journal = {"phase": "released", "origin": {"by": "ups", "outage": outage}}
+        self.stub.committed = True          # it ran to its power handover; the hosts are back
+        # Power is back; the battery recharges, so the UPS reports little runtime on mains.
+        for mono in (1000.0, 1010.0, 1020.0):
+            status = self.step(mono, status="OL CHRG", runtime=240)
+        self.assertEqual(self.stored(kube), {"runtime_held": True})
+        self.assertTrue(status["rule"]["runtime_held"])
+        [fact] = self.held_facts(1_000_000 + 1020)
+        self.assertEqual(fact["title"], "The UPS runtime trigger is off for now")
+        self.assertEqual(fact["body"], "On mains, the UPS reported less runtime than the runtime limit. This happens "
+                                       "while the battery recharges after a power cut, or with an ageing battery. "
+                                       "The runtime trigger is off until the UPS reports clearly more than the limit "
+                                       "on mains.")
+        for mono in range(1030, 1300, 10):  # still recharging
+            self.step(float(mono), status="OL CHRG", runtime=420)
+        self.assertEqual(self.stored(kube), {"runtime_held": True})
+        # Recharged: more than the limit on mains ends the hold, with no save.
+        status = self.step(1300.0, status="OL", runtime=1500)
+        self.assertFalse(status["rule"]["runtime_held"])
+        self.assertEqual(self.stored(kube), {})
+        self.assertEqual(self.held_facts(1_001_300), [])
+        # The next cut: the runtime trigger works again.
+        for mono in range(2000, 2070, 10):
+            self.step(float(mono), runtime=580)
+        self.assertEqual(self.starts(), 2)
+        self.assertIn("runtime", self.audit.call_args.args[0]["detail"])
