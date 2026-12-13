@@ -256,8 +256,10 @@ def environments(fetch, token, package_index=None):
                      key=candidates._numbers, reverse=True)[:2]
     if not releases or not kernels:
         raise ValueError("No published Homestead release or supported Ubuntu kernel is available for discovery.")
+    # Use the PR fixture's QEMU-compatible setting for the first latest-stack
+    # attempt. Keep the Ubuntu default as a distinct, independently tested set.
     return [(release, {"os": "ubuntu", "release": "26.04", "arch": "amd64", "kernel": kernel, "sysctls": {APPARMOR: flag}})
-            for flag in ("1", "0") for kernel in kernels for release in releases]
+            for flag in ("0", "1") for kernel in kernels for release in releases]
 
 
 def available_versions(document, distro, fetch, token):

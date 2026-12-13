@@ -12,7 +12,18 @@ from contextlib import contextmanager
 
 
 def resource(guest, obj):
-    guest.kubectl("apply -f - <<'MANIFEST'\n" + json.dumps(obj) + "\nMANIFEST")
+    manifest = " -f - <<'MANIFEST'\n" + json.dumps(obj) + "\nMANIFEST"
+    # A ready API can still lose contact with Longhorn's admission webhook.
+    # Reapply only the identical named object. Completion and restored data
+    # are checked separately by backup_restore.
+    if (obj["apiVersion"] == "longhorn.io/v1beta2" and obj["kind"] in {"Snapshot", "Backup", "Volume"}
+            and obj["metadata"].get("name")):
+        def apply():
+            guest.kubectl("apply --request-timeout=30s" + manifest, timeout=45)
+            return True
+        wait_ready_api(guest, "Longhorn admission for " + obj["metadata"]["name"], apply)
+    else:
+        guest.kubectl("apply" + manifest)
 
 
 def claim(name, mode="ReadWriteOnce"):

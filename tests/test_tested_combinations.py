@@ -213,6 +213,21 @@ class TestedCombinationTests(unittest.TestCase):
         self.assertEqual({"2.8.0", "2.7.1", "2.9.0-dev.10", "2.9.0-dev.2"}, {r for r, _ in envs})
         self.assertEqual({"7.0.0-45-generic", "7.0.0-44-generic"}, {h["kernel"] for _, h in envs})
         self.assertEqual({"0", "1"}, {h["sysctls"][ci.APPARMOR] for _, h in envs})
+        self.assertEqual("0", envs[0][1]["sysctls"][ci.APPARMOR])
+
+    def test_ha_reports_a_changed_host_setting_separately_from_a_kubelet_mismatch(self):
+        members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
+        node = {"metadata": {"name": "node-1", "labels": {"node-role.kubernetes.io/control-plane": "",
+                                                         "node-role.kubernetes.io/etcd": ""}},
+                "status": {"addresses": [{"type": "InternalIP", "address": members[0].address}],
+                           "conditions": [{"type": "Ready", "status": "True"}],
+                           "nodeInfo": {"machineID": "machine", "bootID": "boot",
+                                        "kubeletVersion": self.source["parts"]["k3s"]}}}
+        members[0].kubectl.return_value = json.dumps({"items": [node] * 3})
+        members[0].ssh.return_value = "machine boot"
+        host = self.source["host"] | {"sysctls": {ci.APPARMOR: "1"}}
+        with self.assertRaisesRegex(RuntimeError, "node-1 host mismatch: sysctls expected .*observed .*1"):
+            runner.ha.members(members, self.source, Mock(return_value=host))
 
     def test_ha_requires_three_independent_servers_after_both_restarts(self):
         source = copy.deepcopy(self.source)

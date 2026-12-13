@@ -85,9 +85,14 @@ def members(guests, desired, host_info):
         info = status["nodeInfo"]
         machine, boot = guest.ssh("cat /etc/machine-id /proc/sys/kernel/random/boot_id").split()
         host = host_info(guest, desired)
-        if (machine != info["machineID"] or boot != info["bootID"] or host != desired["host"]
-                or info["kubeletVersion"] != desired["parts"]["k3s"]):
-            raise RuntimeError(f"{meta['name']} has not reported the expected host and kubelet")
+        if machine != info["machineID"] or boot != info["bootID"]:
+            raise RuntimeError(f"{meta['name']} has not reported its current machine and boot IDs")
+        if host != desired["host"]:
+            changed = [f"{key} expected {desired['host'].get(key)}, observed {host.get(key)}"
+                       for key in sorted(host.keys() | desired["host"].keys()) if host.get(key) != desired["host"].get(key)]
+            raise RuntimeError(f"{meta['name']} host mismatch: " + ", ".join(changed))
+        if info["kubeletVersion"] != desired["parts"]["k3s"]:
+            raise RuntimeError(f"{meta['name']} expected kubelet {desired['parts']['k3s']}, observed {info['kubeletVersion']}")
         result.append({"name": meta["name"], "uid": meta["uid"], "address": addr, "host": host,
                        "role": "server", "ready": True, "machine_id": machine, "boot_id": boot,
                        "kubelet": info["kubeletVersion"]})

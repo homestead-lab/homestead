@@ -17,6 +17,22 @@ import validation_platform as platform
 
 
 class CandidateSmokeTests(unittest.TestCase):
+    def test_backup_admission_retry_keeps_the_same_object_and_fails_on_rejection(self):
+        guest = validation_vm.Guest(None, None)
+        for kind in ("Snapshot", "Backup", "Volume"):
+            obj = {"apiVersion": "longhorn.io/v1beta2", "kind": kind,
+                   "metadata": {"name": "smoke", "namespace": "longhorn-system"}}
+            timeout = RuntimeError('failed calling webhook "validator.longhorn.io": context deadline exceeded')
+            with self.subTest(kind=kind), patch.object(validation_vm.time, "sleep"), \
+                    patch.object(guest, "kubectl", side_effect=["ok", timeout, "ok", "created"]) as calls:
+                checks.resource(guest, obj)
+                self.assertEqual(calls.call_args_list[1], calls.call_args_list[3])
+                self.assertIn(json.dumps(obj), calls.call_args_list[3].args[0])
+            with patch.object(guest, "kubectl", side_effect=["ok", RuntimeError("admission denied")]) as calls, \
+                    self.assertRaisesRegex(ValueError, "admission denied"):
+                checks.resource(guest, obj)
+            self.assertEqual(2, calls.call_count)
+
     def test_restore_waits_for_the_external_backup_inventory_then_reads_a_separate_volume(self):
         guest = Mock()
         source = "pvc-source"
