@@ -41,7 +41,7 @@ NODE_DOWN_VALUES = ("do-nothing", "delete-statefulset-pod", "delete-deployment-p
 # Longhorn's default, do-nothing, keeps a down node's pods - and with them
 # every volume one node mounts at a time - until a person deletes them: an app
 # set to move starts on another host and waits there for its volume for as
-# long as the host is down. Homestead sets the policy once (ensure_node_down);
+# long as the host is down. Homestead sets the policy once (ensure_recovery_defaults);
 # the mark on the setting keeps a later choice, do-nothing included, as it is.
 NODE_DOWN_RELEASE = "delete-both-statefulset-and-deployment-pod"
 NODE_DOWN_MARK = "homestead.io/node-down-set"
@@ -151,11 +151,6 @@ def _settle_default(name, longhorns, ours, mark, read, send):
     body = {"metadata": {"annotations": {mark: "1"}}, **({"value": ours} if change else {})}
     send("PATCH", f"{LH}/settings/{name}", body, ctype="application/merge-patch+json")
     return change
-
-
-def ensure_node_down(read=None, send=None):
-    """Once per cluster: a failed host lets go of its volumes (NODE_DOWN_RELEASE)."""
-    return _settle_default(NODE_DOWN, ("do-nothing",), NODE_DOWN_RELEASE, NODE_DOWN_MARK, read or kget, send or ksend)
 
 
 def ensure_recovery_defaults(read=None, send=None):

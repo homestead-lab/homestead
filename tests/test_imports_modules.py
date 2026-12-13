@@ -39,7 +39,7 @@ class ImportsModuleTests(unittest.TestCase):
             done = subprocess.run([sys.executable, "-c", f"import {name}, homestead_imports as I, "
                                    "homestead_container_import as C, homestead_image_cache as IC, "
                                    "homestead_scheduled_jobs as S, homestead_vm_create as V; "
-                                   "C.import_container; IC.image_cache; S.list_jobs; V.create_vm; I.ROUTES"],
+                                   "C.import_container; IC.image_cache; S.list_jobs; V.prepare_vm; I.ROUTES"],
                                   cwd=SERVER, capture_output=True, text=True)
             self.assertEqual(0, done.returncode, f"importing {name} first: {done.stderr}")
 
@@ -55,13 +55,6 @@ class ImportsModuleTests(unittest.TestCase):
                            for node in ast.walk(fn) if isinstance(node, ast.Name)
                            and isinstance(node.ctx, ast.Load) and node.id in REPLACED})
             self.assertEqual([], bare, f"{part.__name__} reads these directly, so replacing them on homestead_imports misses it")
-
-    def test_create_vm_uses_the_prepare_and_commit_set_on_homestead_vm_create(self):
-        with mock.patch.object(VM_CREATE, "prepare_vm", return_value="prepared") as prepare, \
-                mock.patch.object(VM_CREATE, "commit_vm", return_value={"ok": True}) as commit:
-            self.assertEqual({"ok": True}, VM_CREATE.create_vm({"name": "vm"}, {"kubevirt": True}, "fast"))
-        prepare.assert_called_once_with({"name": "vm"}, {"kubevirt": True}, "fast")
-        commit.assert_called_once_with("prepared")
 
     def test_an_image_scan_records_its_start_in_the_state_on_homestead_image_cache(self):
         started = [0.0]

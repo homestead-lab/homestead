@@ -28,7 +28,7 @@ class Settle:
 class EnsureTests(unittest.TestCase):
     def run_it(self, item=None, error=None):
         s = Settle(item, error)
-        return LHCAP.ensure_node_down(s.read, s.send), s.sent
+        return LHCAP._settle_default(*LHCAP.RECOVERY_DEFAULTS[0], s.read, s.send), s.sent
 
     def test_longhorns_default_becomes_release_and_is_marked(self):
         for item in ({"value": "do-nothing"}, {"value": "", "default": "do-nothing"}, {}):

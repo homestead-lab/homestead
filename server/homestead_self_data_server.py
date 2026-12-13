@@ -305,10 +305,6 @@ def preview_self_data_move(body, actor):
         raise SELF_DATA_FENCE.Held("The data move review is unavailable. Nothing was changed. Check access to the cluster and whether the volumes are ready.") from None
 
 
-def move_homestead_data(storage_class):
-    raise SELF_DATA_FENCE.Held("The live-copy mover was retired. Open Settings to prepare and confirm a verified data move.")
-
-
 def _data_move_status(item):
     # Old jobs lack pre-write receipts and a quiesced-copy proof. Reading one
     # after an upgrade must not silently switch claims or report safe success.

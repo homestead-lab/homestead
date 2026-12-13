@@ -133,8 +133,8 @@ class VmDiskImportTests(unittest.TestCase):
         disk_path = "/apis/cdi.kubevirt.io/v1beta1/namespaces/lab/datavolumes/server-disk"
         self.objects[disk_path] = {"status": {"phase": "Succeeded"}}
         self.objects["/apis/kubevirt.io/v1/virtualmachines"] = {"items": []}
-        result = VM_CREATE.create_vm({"name": "server", "namespace": "lab",
-                                    "disk_import": "server-disk", "password": ""})
+        result = VM_CREATE.commit_vm(VM_CREATE.prepare_vm({"name": "server", "namespace": "lab",
+                                                             "disk_import": "server-disk", "password": ""}))
         vm = self.sent[-1][2]
         self.assertEqual("server-disk", result["datavolume"])
         self.assertNotIn("dataVolumeTemplates", vm["spec"])
@@ -147,7 +147,7 @@ class VmDiskImportTests(unittest.TestCase):
         disk_path = "/apis/cdi.kubevirt.io/v1beta1/namespaces/lab/datavolumes/server-disk"
         self.objects[disk_path] = {"status": {"phase": "ImportInProgress"}}
         with self.assertRaisesRegex(ValueError, "not ready"):
-            VM_CREATE.create_vm({"name": "server", "disk_import": "server-disk"})
+            VM_CREATE.commit_vm(VM_CREATE.prepare_vm({"name": "server", "disk_import": "server-disk"}))
         self.objects[disk_path]["status"]["phase"] = "Succeeded"
         self.objects["/apis/kubevirt.io/v1/virtualmachines"] = {"items": [{
             "metadata": {"namespace": "lab", "name": "existing"},
@@ -155,7 +155,7 @@ class VmDiskImportTests(unittest.TestCase):
                 {"name": "root", "dataVolume": {"name": "server-disk"}}]}}},
         }]}
         with self.assertRaisesRegex(ValueError, "already attached"):
-            VM_CREATE.create_vm({"name": "server", "disk_import": "server-disk"})
+            VM_CREATE.commit_vm(VM_CREATE.prepare_vm({"name": "server", "disk_import": "server-disk"}))
 
 
 if __name__ == "__main__":

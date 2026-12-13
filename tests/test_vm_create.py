@@ -41,7 +41,7 @@ class VmCreateTests(unittest.TestCase):
 
     def create(self, platform, sc="", **cfg):
         cfg = {"name": "web", "password": "a-long-password", **cfg}
-        return VM_CREATE.create_vm(cfg, platform, sc)
+        return VM_CREATE.commit_vm(VM_CREATE.prepare_vm(cfg, platform, sc))
 
     def test_a_vm_can_ask_for_its_console_to_be_kept_and_others_do_not(self):
         self.create(HARVESTER, "harvester-longhorn", log_console=True)
