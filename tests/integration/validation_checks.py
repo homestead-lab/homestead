@@ -287,8 +287,14 @@ def backup_restore(guest, marker):
     resource(guest, {"apiVersion": api, "kind": "Volume", "metadata": {**meta, "name": "smoke-restored"},
                      "spec": {"fromBackup": backup["url"], "size": backup["volumeSize"], "numberOfReplicas": 1,
                               "frontend": "blockdev", "dataEngine": "v1"}})
-    wait_for(guest, ns + " volumes.longhorn.io/smoke-restored", "status.state", "detached", 900)
-    wait_for(guest, ns + " volumes.longhorn.io/smoke-restored", "status.restoreRequired", "false", 900)
+    # A watch can be disconnected during API recovery. Re-read both conditions
+    # together without ever repeating the restore or skipping the file check.
+    def restored_volume():
+        result = json.loads(guest.kubectl(ns + " get volumes.longhorn.io/smoke-restored -o json --request-timeout=10s", timeout=20))
+        status = result.get("status", {})
+        return (not result["metadata"].get("deletionTimestamp") and result["spec"]["fromBackup"] == backup["url"]
+                and status.get("state") == "detached" and status.get("restoreRequired") is False)
+    wait_ready_api(guest, "the restored backup to be detached and complete", restored_volume, seconds=900)
     restored = claim("smoke-restored")
     restored["spec"]["volumeName"] = "smoke-restored"
     resource(guest, {"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "smoke-restored"},

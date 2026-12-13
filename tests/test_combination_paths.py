@@ -28,6 +28,18 @@ class PathTests(unittest.TestCase):
         doc = {"static_combinations": rows, "platform": known_bad or {}}
         return paths.plan(doc, self.live, self.versions, next_step, target and target["id"])
 
+    def test_conditional_result_cannot_be_crossed_as_an_untested_step(self):
+        self.live["topology"] = C.HA
+        self.versions["cdi"].append("v1.68.0")
+        middle = self.record({"cdi":"v1.67.0"})
+        dest = self.record({"cdi":"v1.68.0"})
+        self.assertEqual("needs-tests", self.plan([dest])["status"])
+        for key in ("tested", "upgrades_from"):
+            middle.pop(key)
+        middle.update(id=C.conditional_id(middle), blocked_volumes=["rwx"], recovery_seconds=129)
+        doc = {C.STATIC:[dest], C.CONDITIONAL:[middle]}
+        self.assertEqual("unavailable", paths.plan(doc, self.live, self.versions, next_step)["status"])
+
     def test_direct_from_an_unpublished_source_matches_existing_admission(self):
         dest = self.record({"cdi": "v1.67.0"})
         result = self.plan([dest])
