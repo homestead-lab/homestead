@@ -678,6 +678,14 @@ def storage_helper_admission(item, manifest):
     return copy_admission(manifest)
 
 
+def _restore_resumable(item):
+    """Why a failed volume restore cannot carry on, or "" (RESUMABLE's contract)."""
+    if item.get("ref", {}).get("restore_config"):
+        return ""
+    return ("This restore started before Homestead kept its settings, so it cannot carry on. "
+            "Restore the volume again.")
+
+
 def register(ops):
     """The storage jobs whose resolvers live here (#622); cancelling a failed
     copy tidies up after it. The Kubernetes client and the copy admission are
@@ -685,7 +693,7 @@ def register(ops):
     patches one is the one used. The reclass canceller replaces the one
     homestead_cancel registers, so this runs after it."""
     ops.RESOLVERS["volume-restore"] = _restore_then_tidy
-    ops.RESUMABLE["volume-restore"] = lambda item: not bool(item.get("ref", {}).get("restore_config"))
+    ops.RESUMABLE["volume-restore"] = _restore_resumable
     ops.RESOLVERS["restructure"] = COPY_JOB.legacy_status
     ops.CLEANUPS.update((COPY_JOB.KIND, "restructure"))
     ops.RESOLVERS[COPY_JOB.KIND] = lambda item: COPY_JOB.resolve(item, KUBE.kget, KUBE.ksend, ops, copy_admission)

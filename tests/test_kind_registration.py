@@ -261,6 +261,33 @@ class LastKindTests(unittest.TestCase):
         self.assertTrue(restore({"ref": {}}))
         self.assertFalse(restore({"ref": {"restore_config": {"x": 1}}}))
 
+    def test_a_volume_restore_that_cannot_carry_on_says_why(self):
+        # resume() raises what the check returns, so it is a sentence, never True.
+        import tempfile
+        import homestead_operations as OPS
+        from fakes.job_store import put
+        restore = self.registered("storage").RESUMABLE["volume-restore"]
+        self.assertEqual("", restore({"ref": {"restore_config": {"x": 1}}}))
+        with tempfile.TemporaryDirectory() as folder:
+            saved = OPS.DATA_DIR, dict(OPS.RESUMABLE)
+            OPS.DATA_DIR = folder
+            OPS.RESUMABLE["volume-restore"] = restore
+            try:
+                op = OPS.start("volume-restore", "Restore example-data", {"kind": "PersistentVolumeClaim",
+                               "name": "example-data", "namespace": "lab"}, "/volumes", {})
+                items = OPS.stored()
+                items[-1].update(status="failed", finished_at=OPS._now())
+                put(OPS, items)
+                listed = next(o for o in OPS.list_operations() if o["id"] == op["id"])
+                self.assertFalse(listed["resumable"])
+                with self.assertRaises(ValueError) as refused:
+                    OPS.resume(op["id"])
+                self.assertEqual("This restore started before Homestead kept its settings, so it cannot carry on. "
+                                 "Restore the volume again.", str(refused.exception))
+            finally:
+                OPS.DATA_DIR = saved[0]
+                OPS.RESUMABLE.clear(); OPS.RESUMABLE.update(saved[1])
+
     def test_they_pass_what_server_py_passed(self):
         s, ops = self.server, self.registered("storage", "cluster", "self-data")
         item, read, send = {"id": "j1", "kind": "x", "ref": {}}, mock.Mock(), mock.Mock()
