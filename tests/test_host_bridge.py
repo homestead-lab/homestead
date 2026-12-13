@@ -220,6 +220,35 @@ class HostLeaseTests(unittest.TestCase):
         self.assertIn("Other changes on k3s can start", run(item, {}))
         self.assertEqual([("k3s", "this-replica/1")], host.let_go_of)
 
+    def test_an_interface_a_vms_lan_network_uses_is_not_moved(self):
+        # In a VM the kernel refused it ("Device or resource busy") and the
+        # host had no address for the whole 240 s, until its rollback (#1703).
+        nad = {"metadata": {"namespace": "default", "name": "lan-vms",
+                            "annotations": {"k8s.v1.cni.cncf.io/resourceName": "macvtap.network.kubevirt.io/enp1s0"}},
+               "spec": {"config": '{"type": "macvtap"}'}}
+        launcher = {"metadata": {"namespace": "default", "name": "virt-launcher-web-x1", "labels": {"kubevirt.io/domain": "web"},
+                                 "annotations": {"k8s.v1.cni.cncf.io/networks": '[{"name": "lan-vms", "namespace": "default"}]'}},
+                    "spec": {"nodeName": "k3s"}, "status": {"phase": "Running"}}
+        host = Host(self.GOOD)
+        BRIDGE.bind(host, lambda path: {"items": [nad]} if "network-attachment" in path else
+                    {"items": [launcher]} if "/pods" in path else {"items": [{}]}, lambda *a, **k: None)
+        with self.assertRaisesRegex(ValueError, "k3s: enp1s0 carries the LAN network of VM default/web on k3s. "
+                                                "The kernel cannot put enp1s0 in br0 while they use it"):
+            BRIDGE.start("k3s", Ops())
+        self.assertEqual([], host.changes)
+        self.assertEqual([], host.holds)
+
+    def test_a_macvlan_with_no_master_counts_on_the_interface_moved(self):
+        nad = {"metadata": {"namespace": "media", "name": "plain"}, "spec": {"config": '{"type": "macvlan"}'}}
+        app = {"metadata": {"namespace": "media", "name": "player-1", "annotations": {"k8s.v1.cni.cncf.io/networks": "plain"}},
+               "spec": {"nodeName": "k3s"}, "status": {"phase": "Running"}}
+        host = Host(self.GOOD)
+        BRIDGE.bind(host, lambda path: {"items": [nad]} if "network-attachment" in path else
+                    {"items": [app]} if "/pods" in path else {"items": [{}]}, lambda *a, **k: None)
+        with self.assertRaisesRegex(ValueError, "k3s: enp1s0 carries the LAN network of app media/player-1 on k3s"):
+            BRIDGE.start("k3s", Ops())
+        self.assertEqual([], host.changes)
+
     def test_another_change_on_the_host_refuses_the_move_before_anything_changes(self):
         host = Host(self.GOOD, held_by="Install 3 updates on k3s")
         self.bind(host)

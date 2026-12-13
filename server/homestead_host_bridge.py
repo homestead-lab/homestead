@@ -31,6 +31,7 @@ import time
 
 import homestead_host_bonds as HOST_BONDS
 import homestead_host_network_job as NETWORK_JOB
+import homestead_nic_riders as RIDERS
 import homestead_operations as OPS
 import homestead_pod_exec as POD_EXEC
 import homestead_routes as ROUTER
@@ -255,7 +256,15 @@ def look(node):
             facts["problem"] = f"Homestead could not check the other hosts' network changes: {str(error)[:200]}"
         else:
             facts["problem"] = next(iter(NETWORK_JOB.guard_refusals(node, *guard)), "")
+    if not facts["problem"]:
+        facts["problem"] = _riders(node, facts)
     return facts
+
+
+def _riders(node, facts):
+    """Why the interface cannot go into the bridge: VMs or apps whose LAN
+    network uses it on this host (#1703), or ""."""
+    return next(iter(RIDERS.refusals(kget, node, [facts["interface"]], BRIDGE, facts["interface"])), "")
 
 
 def start(node, ops, busy=None, servers_ready=None):
@@ -266,7 +275,7 @@ def start(node, ops, busy=None, servers_ready=None):
     restarts k3s or RKE2 there, as a bond does, so it waits for the same:
     one host at a time, and the other servers Ready."""
     facts = inspect(node)
-    reason = facts["problem"] or next(iter(NETWORK_JOB.guard_refusals(node, busy, servers_ready)), "")
+    reason = facts["problem"] or next(iter(NETWORK_JOB.guard_refusals(node, busy, servers_ready)), "") or _riders(node, facts)
     if reason:
         raise ValueError(f"{node}: {reason}")
     stamp = time.strftime("%Y%m%d-%H%M%S")

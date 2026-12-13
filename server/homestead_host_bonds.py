@@ -46,6 +46,7 @@ import homestead_host_network_job as NETWORK_JOB
 import homestead_hostrun as HOSTRUN
 import homestead_kube as KUBE
 import homestead_names as NAMES
+import homestead_nic_riders as RIDERS
 import homestead_operations as OPS
 import homestead_pod_exec as POD_EXEC
 import homestead_routes as ROUTER
@@ -274,12 +275,14 @@ def _params(mode, primary):
     return params
 
 
-def plan(node, req, facts, busy=None, servers_ready=None):
+def plan(node, req, facts, busy=None, servers_ready=None, riding=None):
     """What a change writes, and what stands in its way. Writes nothing.
 
     req: {action: create | change | remove, members, mode, primary, allow_down, lacp_confirmed}
     busy: another host's network change in progress (its title), or "".
     servers_ready: (ready, total[, down by their clock]) of the cluster's other servers, or None.
+    riding: riding(interfaces, into) -> refusals for the VMs and apps whose LAN
+    networks use them (homestead_nic_riders.refusals, bound to the host), or None.
     """
     shape = describe(facts)
     action = str(req.get("action") or ("change" if shape["bond"] else "create"))
@@ -351,6 +354,14 @@ def plan(node, req, facts, busy=None, servers_ready=None):
         if len(speeds) > 1:
             warnings.append(f"The NICs run at different speeds ({', '.join(f'{s} Mb/s' for s in sorted(speeds))}). "
                             "The bond is as fast as the one carrying traffic.")
+    recreate = (action == "remove" or action == "change" and mode != (shape["mode"] or mode)
+                or action == "create" and bool(facts.get("bond_empty")))
+    if riding:
+        # A NIC carrying a VM's macvtap or an app's macvlan cannot be enslaved,
+        # and a bond deleted takes the devices on it away (#1703).
+        refusals += riding([m for m in members if m not in current] if action != "remove" else [], "a bond")
+        if recreate and action != "create":
+            refusals += riding([shape["bond"]], None)
     primary = str(req.get("primary") or (shape["carrier_nic"] if action == "create" else "") or
                   (members[0] if members else ""))
     if mode == "active-backup" and primary and primary not in members:
@@ -373,8 +384,7 @@ def plan(node, req, facts, busy=None, servers_ready=None):
             # just before netplan makes it again, in the same detached step.
             # Going back to one NIC deletes it too: netplan leaves a bond it no
             # longer names in place, empty, and the next bond would be refused.
-            "recreate": action == "remove" or action == "change" and mode != (shape["mode"] or mode)
-                        or action == "create" and bool(facts.get("bond_empty"))}
+            "recreate": recreate}
     after = (shape["bridge"] or (keep if action == "remove" else bond))
     out = {"node": node, "action": action, "shape": shape, "bond": bond, "members": members, "mode": mode, "primary": primary,
            "keep": keep, "address": facts.get("address", ""), "carries_on": after, "renamed": renamed,
@@ -532,10 +542,18 @@ def summary(node, facts):
             "modes": list(MODES), "rollback_seconds": ROLLBACK_SECONDS}
 
 
+def riding_on(node, facts=None):
+    """plan()'s riding, for node: from Homestead's own LAN networks and pods.
+    facts (inspect's) say the default route's interface, which a macvlan
+    with no master sits on."""
+    default = (facts or {}).get("iface", "")
+    return lambda interfaces, into: RIDERS.refusals(kget, node, interfaces, into, default)
+
+
 def start(node, req, ops, busy=None, servers_ready=None):
     """Look again, review again, change, and hand the rest to a job. Admin only."""
     facts = inspect(node)
-    p = plan(node, req, facts, busy, servers_ready)
+    p = plan(node, req, facts, busy, servers_ready, riding_on(node, facts))
     if p["refusals"]:
         raise ValueError(f"{node}: {p['refusals'][0]}")
     if req.get("digest") and req["digest"] != p["digest"]:
@@ -591,8 +609,11 @@ class _Spec(NETWORK_JOB.Spec):
                 "GATEWAY": "the gateway answering"}
 
     def also_waiting(self, ref, lines):
-        bonded = ref["action"] == "remove" or all(f"IN {m}" in lines for m in ref["members"])
-        return [] if bonded else ["every member in " + ref["bond"]]
+        missing = [] if ref["action"] == "remove" else [m for m in ref["members"] if f"IN {m}" not in lines]
+        if "ADDR" in lines:
+            # Up on the bond without them: said if the host then puts itself back.
+            ref["not_joined"] = missing
+        return ["every member in " + ref["bond"]] if missing else []
 
     def host_gave_up(self, ref, words):
         if "LACPFAILED" not in words:
@@ -616,8 +637,14 @@ class _Spec(NETWORK_JOB.Spec):
         return ref["carries_on"]
 
     def never_up(self, ref):
+        kept = f"The configuration tried is kept in {ref['backup']} beside the old one"
+        if ref.get("not_joined"):
+            # The kernel refuses a NIC that carries macvtap or macvlan devices (#1703).
+            return (f"{ref['node']} came up with {ref['address']} on {ref['carries_on']}, but {', '.join(ref['not_joined'])} "
+                    f"never joined {ref['bond']}, so {ref['node']} put its old network back by itself. One possible cause: a VM's "
+                    f"or app's LAN network uses {'them' if len(ref['not_joined']) > 1 else 'it'}, and the kernel does not put such a NIC in a bond. {kept}")
         return (f"{ref['node']} did not come up with {ref['address']} on {ref['carries_on']}, so it put its old "
-                f"network back by itself. The configuration tried is kept in {ref['backup']} beside the old one")
+                f"network back by itself. {kept}")
 
     def confirming(self, ref):
         return f"{ref['node']} is up; confirming"
@@ -768,7 +795,8 @@ def review(body):
     """What a bond change would write, and what refuses it, before anything is sent."""
     node = _host(body)
     busy, servers = network_guard(node)
-    found = plan(node, body, inspect(node), busy, servers)
+    facts = inspect(node)
+    found = plan(node, body, facts, busy, servers, riding_on(node, facts))
     found.pop("spec", None)
     return found
 

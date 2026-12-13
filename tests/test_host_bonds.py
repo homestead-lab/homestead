@@ -414,6 +414,87 @@ class HostLeaseTests(unittest.TestCase):
         self.assertFalse(ops.started)
 
 
+class LanNetworksOnTheNicTests(unittest.TestCase):
+    """A NIC that a VM's macvtap or an app's macvlan network uses on this host
+    cannot join a bond: in a VM the kernel refused it ("Device or resource
+    busy"), networkd left it down, and the apps on it, and the host with no
+    other member with link, were off the LAN until the rollback. Review refuses
+    it from Homestead's own records, naming what to move (#1703)."""
+
+    LAN = {"apiVersion": "k8s.cni.cncf.io/v1", "kind": "NetworkAttachmentDefinition",
+           "metadata": {"namespace": "media", "name": "lan"},
+           "spec": {"config": json.dumps({"type": "macvlan", "master": "enp1s0", "mode": "bridge"})}}
+
+    def setUp(self):
+        keep_bound(self, BONDS)
+        self.nads, self.pods = [self.LAN], [{"metadata": {"namespace": "media", "name": "player-1",
+                                                          "annotations": {"k8s.v1.cni.cncf.io/networks": "lan"}},
+                                             "spec": {"nodeName": "h1"}, "status": {"phase": "Running"}}]
+
+        def kget(path):
+            if path.startswith("/apis/k8s.cni.cncf.io/"):
+                return {"items": self.nads}
+            if path.startswith("/api/v1/pods"):
+                return {"items": [p for p in self.pods if path.endswith("%3D" + p["spec"]["nodeName"])]}
+            return {"items": [{}, {}]}
+        BONDS.bind(None, kget, lambda verb, path, *a, **k: None)
+
+    def test_a_bond_over_a_nic_an_app_uses_is_refused_before_anything_changes(self):
+        host = Host(facts(), "")
+        BONDS.hostrun = host
+        with self.assertRaisesRegex(ValueError, "h1: enp1s0 carries the LAN network of app media/player-1 on h1. "
+                                                "The kernel cannot put enp1s0 in a bond while they use it"):
+            BONDS.start("h1", {"members": ["enp2s0"]}, Ops())
+        self.assertEqual([], host.changes)
+
+    def test_a_macvlan_with_no_master_counts_on_the_nic_with_the_default_route(self):
+        self.nads = [dict(self.LAN, spec={"config": json.dumps({"type": "macvlan", "mode": "bridge"})})]
+        BONDS.hostrun = Host(facts(), "")
+        with self.assertRaisesRegex(ValueError, "h1: enp1s0 carries the LAN network of app media/player-1 on h1"):
+            BONDS.start("h1", {"members": ["enp2s0"]}, Ops())
+
+    def test_the_same_nic_on_another_host_is_not_refused(self):
+        self.pods[0]["spec"]["nodeName"] = "h2"
+        BONDS.hostrun = Host(facts(), "")
+        self.assertEqual([], BONDS.plan("h1", {"members": ["enp2s0"]}, facts(), riding=BONDS.riding_on("h1"))["refusals"])
+
+    def test_only_the_nics_that_join_are_checked_and_a_bond_deleted_is_checked_itself(self):
+        self.LAN = dict(self.LAN, spec={"config": json.dumps({"type": "macvlan", "master": "bond0"})})
+        self.nads = [self.LAN]
+        bonded = PlanTests.bonded(None)
+        # enp1s0 is in bond0 already: nothing rides it. Adding enp3s0 keeps bond0.
+        self.assertEqual([], BONDS.plan("h1", {"action": "change", "members": ["enp1s0", "enp2s0", "enp3s0"]}, bonded,
+                                        riding=BONDS.riding_on("h1"))["refusals"])
+        for req in ({"action": "remove", "keep": "enp1s0"},
+                    {"action": "change", "members": ["enp1s0", "enp2s0"], "mode": "802.3ad", "lacp_confirmed": True}):
+            with self.subTest(action=req["action"]):
+                said = " ".join(BONDS.plan("h1", req, bonded, riding=BONDS.riding_on("h1"))["refusals"])
+                self.assertIn("bond0 carries the LAN network of app media/player-1 on h1. The change deletes bond0 and "
+                              "creates it again", said)
+
+    def test_records_that_cannot_be_read_refuse_the_bond(self):
+        def broken(path):
+            raise OSError("the API server did not answer")
+        BONDS.kget = broken
+        said = " ".join(BONDS.plan("h1", {"members": ["enp2s0"]}, facts(), riding=BONDS.riding_on("h1"))["refusals"])
+        self.assertIn("Homestead could not check which VMs and apps on h1 use enp1s0, enp2s0", said)
+
+    def test_a_member_that_never_joined_is_named_when_the_host_puts_itself_back(self):
+        host = Host(facts(), "ADDR\nROUTE\nGATEWAY\nIN enp2s0\nARMED\nEND\n")
+        BONDS.hostrun = host
+        self.nads = []
+        ops = Ops()
+        BONDS.start("h1", {"members": ["enp2s0"]}, ops)
+        ref = ops.started[0][2]
+        self.assertIn("every member in bond0", BONDS.status({"ref": ref}, now=ref["since"] + 30)[2])
+        host.check = ""     # put back by its timer, then silent
+        status, _, message = BONDS.status({"ref": ref}, now=ref["since"] + BONDS.ROLLBACK_SECONDS + 61)
+        self.assertEqual("failed", status)
+        self.assertIn(f"h1 came up with 192.0.2.12/24 on bond0, but enp1s0 never joined bond0, so h1 put its old network "
+                      "back by itself. One possible cause: a VM's or app's LAN network uses it, and the kernel does not put such a "
+                      "NIC in a bond.", message)
+
+
 class TimedOutStartTests(unittest.TestCase):
     """A change script still running at its limit may be mid-change: the job
     keeps the host held and needs attention, rather than letting go."""
