@@ -601,11 +601,13 @@ class WhatDropsTheKeptPagesTests(unittest.TestCase):
         self.assertTrue(self.dropped("helm"))
 
     def test_a_pop_of_the_addresses_under_the_cache_s_lock_does_not_hang(self):
-        # The VIP loop pops "network" holding the cache's lock (a plain Lock):
-        # a pop listener must not take it again. A lock of the test's own, so
-        # a hang here leaves the real one free.
+        # The VIP loop pops "network" holding the cache's lock: a pop listener
+        # must not take it again. The pop itself takes it (a write moves the
+        # key's generation on, #1734), so the lock is re-entrant. A lock of the
+        # test's own, of the same kind, so a hang here leaves the real one free.
         import threading
-        self.enterContext(mock.patch.object(CACHE, "_lock", threading.Lock()))
+        self.assertIsInstance(CACHE._lock, type(threading.RLock()))
+        self.enterContext(mock.patch.object(CACHE, "_lock", threading.RLock()))
         self.keep("network", "flow2")
 
         def vip_loop():
