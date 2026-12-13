@@ -84,6 +84,13 @@ test("test cluster failures keep recovery details visible and escape profile and
   const status = page()("rehearsalStatus");
   const latest = {outcome:"failure",date:"2026-12-11",run:"javascript:bad",reasons:["<profile> — Low disk space. Both files verified after 2m 28s. <script>"]};
   const result = status({latest});
+  const normal_profile = {topology:"three-server-ha",homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1",longhorn:"v1.13.0"},
+    host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},kernel_package_version:"7.0.0-48.48"};
+  const mixed = status({latest:{...latest,outcome:"failure",normal_profile}});
+  assert.match(mixed,/Apps and restart with enough space[\s\S]*Passed[\s\S]*low disk space[\s\S]*Failed/);
+  assert.match(mixed,/Versions in this test[\s\S]*7.0.0-48.48[\s\S]*v1.13.0/);
+  assert.doesNotMatch(mixed,/Plan a move|Apply update/);
+  assert.doesNotMatch(result,/Apps and restart with enough space/);
   assert.match(result,/Did not pass[\s\S]*separate test cluster[\s\S]*Low disk space\.<\/div><div>Both files verified after 2m 28s/);
   assert.doesNotMatch(result,/<profile>|<script>|javascript:bad/);
   assert.match(status({latest:{...latest,outcome:"success",reasons:[]}}), /Passed/);

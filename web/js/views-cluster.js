@@ -313,6 +313,7 @@ function rehearsalStatus(status) {
   const unavailable = status.unavailable ? '<p class="dim xs">Could not refresh rehearsal results from GitHub.</p>' : "";
   if (!last) return unavailable;
   const passed = last.outcome === "success";
+  const normal = last.outcome === "failure" && last.normal_profile;
   const reasons = (last.reasons || []).map(reason => {
     // Keep the test profile separate from the failure and any subsequent recovery.
     const split = reason.indexOf(" — ");
@@ -322,7 +323,11 @@ function rehearsalStatus(status) {
   }).join("");
   return `<div class="combo-test">
     <div class="combo-line"><strong>Latest Homestead test</strong>${UI.chip(passed ? "Passed" : "Did not pass", passed ? "ok" : "warn")}</div>
-    <div class="combo-hint">This ran on a separate test cluster. Only signed results can enable updates.</div>
+    ${normal ? `<div class="combo-line"><span>Apps and restart with enough space</span>${UI.chip("Passed", "ok")}</div>
+      <div class="combo-line"><span>Restart with low disk space</span>${UI.chip("Failed", "warn")}</div>
+      ${UI.more("Versions in this test", combinationVersions(normal))}
+      <div class="combo-hint">This test ran on a separate cluster. It cannot qualify this set for updates.</div>`
+      : '<div class="combo-hint">This ran on a separate test cluster. Only signed results can enable updates.</div>'}
     ${reasons ? `<ul>${reasons}</ul>` : ""}
     <div class="combo-line combo-hint"><span>${icon("clock")}${esc(last.date.slice(0, 10))}</span>${platformRunLink(last.run, "View test run")}</div>
     ${unavailable}</div>`;

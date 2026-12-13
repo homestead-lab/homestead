@@ -5,7 +5,29 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "server"))
-from homestead_rehearsal_status import CHECKS, recovery_explanation
+from homestead_rehearsal_status import CHECKS, recovery_explanation, workload_profile
+
+
+def normal_result(receipt):
+    """Describe a verified normal boot on a failed install. Never issue an attestation."""
+    if (receipt.get("phase") != "fresh" or receipt.get("build") != "release"
+            or "control" in receipt or "pressure/disk-pressure-restart" not in failed_checks(receipt)):
+        return None
+    import tested_combinations as ci
+    try:
+        trial = receipt["trial"]
+        if trial.get("kind") != "install" or trial.get("source") is not None:
+            return None
+        target, guest = trial["target"], receipt["guests"]["smoke"]
+        ci.supported(target)
+        ci._guest_stages(guest, trial, "fresh", "smoke")
+        ci._guest_checks(guest, target, "smoke")
+        version = ci.kernel_package_version([receipt], prefixes=("smoke",))
+        if not version or version != trial["kernel_package_version"]:
+            return None
+        return workload_profile({**target, "kernel_package_version": version})
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
 
 
 def failed_checks(receipt):
@@ -53,6 +75,12 @@ if __name__ == "__main__":
     path = pathlib.Path(sys.argv[1])
     if path.is_file() and path.stat().st_size <= 2 << 20:
         receipt = json.loads(path.read_bytes())
+        if profile := normal_result(receipt):
+            print("::notice title=Homestead workload checks::" + json.dumps(profile, separators=(",", ":")))
+            if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a", encoding="utf-8") as out:
+                    print("Workloads and restart passed under normal disk conditions. The low-space restart failed. "
+                          "This set remains ineligible for validated updates.", file=out)
         if code := recovery_code(receipt):
             print(f"::notice title=Homestead volume recovery::{code}")
             if summary := os.getenv("GITHUB_STEP_SUMMARY"):
