@@ -139,6 +139,8 @@ def preview(body):
             plan = {**pin, "created": now, "expires": now + PREVIEW_SECONDS}
             ref = {"plan": plan, "key": key, "checksum": _digest(plan), "stage": "review", "idx": 0}
             title = "Conditional platform update" if "disks" in pin else "Move to a tested combination"
+            if "rolling_run" in target:
+                title = "Validated update with a storage warning"
             job = OPS.start(KIND, title, {"kind": "Cluster", "name": "Platform"},
                             "/settings?tab=updates#settingsComponents", ref, "Waiting for approval of these exact steps.")
             return {**plan, "id": job["id"], "checksum": ref["checksum"]}
@@ -230,6 +232,8 @@ def resolve(item):
                 ref.update(idx=index + 1, stage="ready")
                 if ref["idx"] == len(plan["steps"]):
                     ref["stage"] = "complete"
+                    if "rolling_run" in plan["target_pin"]:
+                        return "succeeded", 100, "Validated update complete. Health checks passed. Keep free space on every disk."
                     if "disks" in plan:
                         return "succeeded", 100, "Conditional update complete. Health checks passed. Keep free space on every disk."
                     return "succeeded", 100, "The cluster matches the tested destination. The final health checks passed."
@@ -295,6 +299,9 @@ def job_view(item, out):
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
     if "disks" in ref.get("plan", {}):
         out["move"]["conditional"] = True
+        if ref["plan"]["target_pin"].get("rolling_run"):
+            out["move"]["validated_with_warning"] = True
+            out["move"]["steps"][-1]["tested"] = True
 
 
 def register(ops):

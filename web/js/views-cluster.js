@@ -387,8 +387,13 @@ function combinationCatalogue(rows, sourceId, all = false) {
     }));
   const select = relevant.length > 1 ? `<label class="f">Tested combination<select onchange="browseTestedCombinations(this.value, ${all})">${[...relevant].reverse().map(r =>
     `<option value="${esc(r.id)}" ${r.id === selected.id ? "selected" : ""}>${combinationDescription(r)} · ${esc(r.host.kernel)} · ${esc(r.tested)} · ${esc(r.id.slice(0,8))}</option>`).join("")}</select></label>` : "";
-  const action = hold ? `<div class="combo-safety">${icon("info")}<div>${hold}</div></div>`
-    : STATE.data.validated?.settings?.platform === "validated" ? UI.button("Plan a move to this set", `showCombinationPath(${jsArg(selected.id)})`, {kind:"pri"}) : "";
+  const warning = !!selected.rolling_run;
+  const action = hold ? `<div class="combo-safety">${icon("info")}<div>${esc(hold)}</div></div>`
+    : STATE.data.validated?.settings?.platform === "validated" ? warning
+      ? UI.button("Review update and disk space", `reviewCombinationMove(${jsArg(selected.id)})`, {kind:"pri",attrs:'data-need="admin"'})
+      : UI.button("Plan a move to this set", `showCombinationPath(${jsArg(selected.id)})`, {kind:"pri"}) : "";
+  if (warning) return select + UI.section("Compatibility", storageWarning(selected) + action + combinationVersions(selected),
+    UI.chip("Validated", "ok")) + (relevant.length < rows.length ? UI.button("Show all tested combinations", `browseTestedCombinations(${jsArg(selected.id)}, true)`) : "");
   return select + UI.section("Installation and app tests", action + combinationVersions(selected)
       + `<div class="combo-line combo-hint"><span>${icon("check")}Passed ${esc(selected.tested)}</span>${platformRunLink(selected.install_run, "View install and app tests")}</div>`,
     UI.chip("Tested together", "ok")) + UI.more(`Tested upgrades from this set · ${links.length}`, links.length
@@ -397,13 +402,13 @@ function combinationCatalogue(rows, sourceId, all = false) {
     + (relevant.length < rows.length ? UI.button("Show all tested combinations", `browseTestedCombinations(${jsArg(selected.id)}, true)`) : "");
 }
 
-function combinationPlanSteps(steps, conditional = false) {
+function combinationPlanSteps(steps, conditional = false, validated = false) {
   return `<div class="combo-timeline">${UI.steps(steps.map((step, i) => {
     const key = ["k3s", "rke2"].includes(step.part) ? "cluster" : step.part;
     const impact = COMPONENT_EFFECT[key]?.({}, step.to);
     return {
       title: combinationLabel(step.part),
-      asideHtml: conditional && i === steps.length - 1 ? UI.chip("Conditional", "warn")
+      asideHtml: conditional && i === steps.length - 1 ? UI.chip(validated ? "Validated · storage warning" : "Conditional", "warn")
         : step.combination ? UI.chip("Tested together", "ok") : UI.chip("Untested combination", "warn"),
       detailHtml: `<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
         + (impact ? `<div class="combo-impact">${esc(impact)}</div>` : "")
@@ -442,10 +447,25 @@ function conditionalResult(row) {
   return `App tests passed. Low disk space left ${row.blocked_volumes.length === 2 ? "both test volumes" : "one test volume"} offline after restart. Both files were verified ${Math.floor(time/60)}m ${time%60}s after space was restored.`;
 }
 
+function storageWarning(row, extra = "", action = "") {
+  const time = Number(row.recovery_seconds);
+  const affected = row.blocked_volumes.length === 2 ? "Both volumes stayed" : "One volume stayed";
+  return UI.callout("warn", "Low disk space can delay recovery",
+    `<div>${affected} offline during the low-space test. Both files were verified ${Math.floor(time/60)}m ${time%60}s after space was restored.</div>`
+    + extra + UI.more("Test results", UI.lead("Apps and rolling restarts passed on three hosts. The low-space restart failed.")
+      + `<div class="combo-line">${platformRunLink(row.install_run, "Install and low-space test")}${platformRunLink(row.rolling_run, "Rolling restart test")}</div>`),
+    {className:"combo-notice", actions:action});
+}
+
 function conditionalOffer(installed) {
   const item = installed?.conditional?.[0];
   if (!item) return "";
   const row = item.target;
+  if (row.rolling_run) {
+    const review = item.disk_count && !item.reason ? UI.button("Review update", `reviewCombinationMove(${jsArg(row.id)})`, {attrs:'data-need="admin"'}) : "";
+    return UI.section("Validated update", storageWarning(row,
+      `<div>${esc(item.reason || `All ${item.disk_count} storage disks have enough space.`)}</div>` + UI.more("Versions", combinationVersions(row)), review));
+  }
   const action = item.disk_count && !item.reason ? UI.button("Review conditional update", `reviewCombinationMove(${jsArg(row.id)})`, {attrs:'data-need="admin"'}) : "";
   return UI.callout("warn", "Conditional set", `<div>${esc(conditionalResult(row))}</div>
     <div>${esc(item.reason || `All ${item.disk_count} storage disks have enough space now.`)}</div>
@@ -457,13 +477,14 @@ function combinationMoveStatus(installed, job) {
   if (job) {
     const {phase, completed, steps} = job.move;
     const step = steps[completed];
-    const title = phase === "paused" ? "Move paused" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
+    const title = phase === "paused" ? "Move paused" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
     const progress = step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
       `<div class="combo-current">${progress}</div><div>${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
       {className:"combo-notice", actions:UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
   }
   const route = installed.move;
+  if (route?.status === "unavailable" && installed.conditional?.[0]?.target?.rolling_run) return "";
   if (route?.status === "separate-review" || (!installed.run && route?.status === "unavailable"))
     return UI.callout("info", route.status === "separate-review" ? "Separate review needed" : "Why platform updates are on hold",
       esc(route.reason), {className:"combo-notice"});
@@ -501,7 +522,8 @@ window.reviewCombinationMove = async targetId => {
     const hasUntested = untested > 0;
     const conditional = !!plan.disks?.length;
     const gib = n => (n / 2 ** 30).toFixed(1) + " GiB";
-    const diskReview = conditional ? UI.callout("warn","Volumes could stay offline after a restart",esc(conditionalResult(plan.target_pin)))
+    const validated = !!plan.target_pin?.rolling_run;
+    const diskReview = conditional ? (validated ? storageWarning(plan.target_pin) : UI.callout("warn","Volumes could stay offline after a restart",esc(conditionalResult(plan.target_pin))))
       + UI.more(`All ${plan.disks.length} disks have enough space`, UI.facts(plan.disks.map(d => [d.name, esc(gib(d.free) + " free · " + gib(d.minimum) + " required")]), {rows:true})
         + UI.lead("Each disk needs at least 10 GiB or 5% of its size above its reserve, whichever is greater. Homestead rechecks before each step.")) : "";
     const diskConsent = conditional ? UI.ack("comboDiskConsent", "Accept the low-space restart risk for this update only.", {onchange:"moveConsentChanged()"}) : "";
@@ -513,10 +535,10 @@ window.reviewCombinationMove = async targetId => {
     const expires = plan.expires ? `<span>${icon("clock")}Review expires at ${esc(fmtClock(plan.expires * 1000))}</span>` : "";
     const notice = hasUntested ? UI.callout("warn", `${untested} untested ${untested === 1 ? "step" : "steps"}`,
       "An untested step could interrupt services.", {className:"combo-notice"}) : "";
-    const evidence = platformRunLink(plan.target_pin?.install_run, "View final test");
-    modal(conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${diskReview}${notice}
+    const evidence = validated ? "" : platformRunLink(plan.target_pin?.install_run, "View final test");
+    modal(validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${diskReview}${notice}
       <div class="combo-line"><strong>Update order · ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}</strong>${evidence}</div>
-      ${combinationPlanSteps(plan.steps, conditional)}
+      ${combinationPlanSteps(plan.steps, conditional, validated)}
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
       ${diskConsent}${consent}
@@ -701,10 +723,11 @@ function componentsCard(r, settings = false) {
       ${update.reason ? (update.pending_package ? UI.chip("Kernel held", "warn") : UI.chip("No tested upgrade available", "neutral"))
         : UI.button("Review kernel update", `osUpdatesReview(${JSON.stringify(names)})`, {attrs:'data-need="admin"'})}</div>`).join("");
     const details = rows.filter(c => !updates.includes(c));
-    return UI.settingsCard(UI.moduleHeader("Installed combination", "", installed.run ? UI.chip("Tested together", "ok") : UI.chip("No matching test", "neutral"))
+    return UI.settingsCard(UI.moduleHeader("Installed combination", "", installed.run ? UI.chip(installed.storage_warning ? "Validated" : "Tested together", "ok") : UI.chip("No matching test", "neutral"))
+      + (installed.storage_warning ? storageWarning(installed.storage_warning) : "")
       + `<div id="combinationMoveStatus">${combinationMoveStatus(installed, move)}${move ? "" : conditionalOffer(installed)}</div>`
       + combinationVersions(spec, null, true)
-      + (installed.run ? platformRunLink(installed.run, "View install and app tests") : "")
+      + (installed.run && !installed.storage_warning ? platformRunLink(installed.run, "View install and app tests") : "")
       + UI.section("Available updates", (updates.length || kernels ? `<div class="release-list">${updates.map(componentRow).join("")}${kernels}</div>`
         : UI.lead(hostUpdates ? "No kernel or platform updates reported." : "No platform updates reported."))
         + failedChecks + (STATE.data.kernelUpdateError ? UI.lead("Host update status could not be read.") : ""),

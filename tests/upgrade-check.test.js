@@ -98,6 +98,26 @@ test("test cluster failures keep recovery details visible and escape profile and
   assert.match(status({latest:{...latest,outcome:"success",reasons:[]}}), /Passed/);
 });
 
+test("validated sets keep the storage failure, both test links and a guarded review", () => {
+  const run = page();
+  const target = {id:"guarded", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},
+    kernel_package_version:"7.0.0-48.48",homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1"},blocked_volumes:["rwx"],recovery_seconds:129,
+    install_run:"https://github.com/homestead-lab/homestead/actions/runs/42",rolling_run:"https://github.com/homestead-lab/homestead/actions/runs/43",
+    upgrades_from:[], tested:"2026-12-13"};
+  const installed = {spec:target,move:{status:"unavailable",reason:"No tests"},conditional:[{target,disk_count:3}]};
+  const offer = run("conditionalOffer")(installed);
+  assert.match(offer,/Validated update/);
+  assert.match(offer,/Low disk space[\s\S]*2m 9s/);
+  assert.match(offer,/runs\/42[\s\S]*runs\/43/);
+  assert.match(offer,/Review update/);
+  assert.equal(run("combinationMoveStatus")(installed), "");
+  run(`STATE.data.components = {installed_combination:${JSON.stringify(installed)}}; STATE.data.validated = {settings:{platform:"validated"}}`);
+  const html = run("combinationCatalogue")([target]);
+  assert.match(html,/Validated/);
+  assert.match(html,/reviewCombinationMove/);
+  assert.doesNotMatch(html,/showCombinationPath|Conditional set/);
+});
+
 test("conditional updates show recovery evidence and need their own consent", async () => {
   const run = page();
   const target = {id:"conditional", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},

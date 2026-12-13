@@ -6,21 +6,38 @@ LH = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/"
 GIB = 1024 ** 3
 
 
-def scoped(document, target_id):
-    """Expose this destination to one route search. Never extend the shared catalogue."""
-    row = next((r for r in C.check_conditional(document) if r["id"] == target_id), None)
-    if not row:
-        return document
+def _eligible(document, row, history):
     if not C.available(document, row):
-        raise ValueError("This conditional set has been withdrawn or includes a blocked version.")
-    for old in [*C.rows(document), *C.check_conditional(document)]:
+        raise ValueError("This set has been withdrawn or includes a blocked version.")
+    for old in history:
         if (old.get("withdrawn") and row["parts"] == old["parts"] and row["topology"] == old["topology"]
                 and old.get("kernel_package_version", row["kernel_package_version"]) == row["kernel_package_version"]
                 and C.host_matches(old["host"], row["host"])):
             raise ValueError("This platform set has been withdrawn.")
     if C.installed_record(document, row):
         raise ValueError("A fully tested result is available. Review that set instead.")
-    return {**document, C.STATIC: [*document.get(C.STATIC, []), row]}
+
+
+def scoped(document, target_id):
+    """Expose this destination to one route search. Never extend the shared catalogue."""
+    failures = C.check_conditional(document)
+    row = next((r for r in failures if r["id"] == target_id), None)
+    if not row:
+        return document
+    _eligible(document, row, [*C.rows(document), *failures])
+    target = next((r for r in C.warning_rows(document) if r["id"] == target_id), row)
+    return {**document, C.STATIC: [*document.get(C.STATIC, []), target]}
+
+
+def validated(document):
+    """Public display only. Respect the same withdrawals as the review path."""
+    history = [*C.rows(document), *C.check_conditional(document)]
+    for row in C.warning_rows(document):
+        try:
+            _eligible(document, row, history)
+        except ValueError:
+            continue
+        yield row
 
 
 def headroom(read, previous=None):
@@ -78,19 +95,26 @@ def headroom(read, previous=None):
 
 def offers(document, observed, versions, read, planner, blocker):
     candidates = []
-    for row in reversed(C.check_conditional(document)):
+    warnings = {r["id"]: r for r in C.warning_rows(document)}
+    failures = C.check_conditional(document)
+    history = [*C.rows(document), *failures]
+    for row in sorted(reversed(failures), key=lambda r: r["id"] not in warnings):
         if not C.available(document, row) or row["topology"] != observed["topology"] or row["parts"].keys() != observed["parts"].keys():
             continue
         try:
-            doc = scoped(document, row["id"])
+            _eligible(document, row, history)
         except ValueError:
             continue
+        row = warnings.get(row["id"], row)
         item = {"target": row}
         if not C.host_matches(row["host"], observed["host"]) or row["kernel_package_version"] != observed.get("kernel_package_version"):
             item["reason"] = "Requires matching host settings and kernel package " + row["kernel_package_version"] + "."
         elif observed["parts"] == row["parts"]:
+            if "rolling_run" in row:
+                continue  # The installed card already shows this warning.
             item["reason"] = "You are running this conditional set. Keep free space on every storage disk."
         else:
+            doc = {**document, C.STATIC: [*document.get(C.STATIC, []), row]}
             result = planner(doc, observed, versions, row["id"])
             if not result["steps"]:
                 item["reason"] = result["reason"]

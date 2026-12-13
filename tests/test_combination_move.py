@@ -212,7 +212,7 @@ class MoveTests(Store):
             self.assertEqual("paused", self.next(draft["id"])["phase"])
         self.assertFalse(self.submitted)
 
-    def conditional_plan(self):
+    def conditional_plan(self, validated=False):
         from test_conditional_combinations import inventory
         data = inventory()
         self.enterContext(patch.object(COMPONENTS, "kget", side_effect=data.__getitem__))
@@ -223,14 +223,19 @@ class MoveTests(Store):
         self.target.pop("tested")
         self.target.update(blocked_volumes=["rwx"], recovery_seconds=121)
         self.target["id"] = M.COMBINATIONS.conditional_id(self.target)
-        document = signed(newer(conditional_combinations=[self.target]))
+        extra = {}
+        if validated:
+            extra["validated_with_storage_warning"] = [dict(id=self.target["id"], tested="2026-12-13",
+                rolling_run=self.target["install_run"] + "1", rolling_homestead=self.target["homestead"])]
+        document = signed(newer(conditional_combinations=[self.target], **extra))
         self.enterContext(patch.object(POLICY, "current", return_value=(document, "downloaded")))
         draft = self.review()
+        self.assertEqual(validated, bool(draft["target_pin"].get("rolling_run")))
         self.assertEqual(len(draft["disks"]), 3)
         return data, dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True)
 
     def test_conditional_consent_and_disk_checks_survive_until_dispatch(self):
-        data, body = self.conditional_plan()
+        data, body = self.conditional_plan(validated=True)
         with self.assertRaisesRegex(ValueError, "low disk space"):
             self.call("start", body)
         body["accept_disk_risk"] = True

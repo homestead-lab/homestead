@@ -39,8 +39,10 @@ class Rehearsals:
     def get(self, path):
         return json.loads(self.fetch(path))
 
-    def load(self, url, *, conditional=False):
-        if (url, conditional) in self.verified:
+    def load(self, url, *, conditional=False, warning=None):
+        if warning is not None and conditional:
+            raise ValueError("The rolling and low-space results must come from separate runs")
+        if warning is None and (url, conditional) in self.verified:
             return self.verified[url, conditional]
         if not trials.combinations.RUN.fullmatch(url):
             raise ValueError("The evidence must be a Homestead Actions run.")
@@ -91,6 +93,12 @@ class Rehearsals:
                 raise ValueError("The scheduled rehearsal checkout is not part of dev.")
         trial = plan["trial"]
         trials.supported(trial["target"])
+        if warning is not None:
+            row, date = warning
+            proof = artifact(f"combination-diagnostics-{attempt}-upgrade", "combination-receipt.json", diagnostics=True)
+            if proof.get("attempt") != attempt or not run["created_at"][:10] <= date <= run["updated_at"][:10]:
+                raise ValueError("The rolling test date or attempt differs from the trusted run")
+            return trials.rolling_evidence(row, proof, trial, url, revision, date)
         if conditional:
             proof = artifact(f"combination-diagnostics-{attempt}-fresh", "combination-receipt.json", diagnostics=True)
             if proof.get("attempt") != attempt:
@@ -143,6 +151,15 @@ def check_publication(old, new, *, key=None, rehearsals=None):
     for row in current[len(previous):]:
         if source.load(row["install_run"], conditional=True) != row:
             raise ValueError("Conditional result does not match the failed rehearsal and recovery")
+    section = trials.combinations.WARNINGS
+    history, proposed = old.get(section, []), new.get(section, [])
+    if proposed[:len(history)] != history:
+        raise ValueError("Cannot rewrite signed rolling results or remove low-space warnings")
+    for evidence in proposed[len(history):]:
+        row = next(r for r in current if r["id"] == evidence["id"])
+        if (not trials.combinations.available(new, row)
+                or source.load(evidence["rolling_run"], warning=(row, evidence["tested"])) != evidence):
+            raise ValueError("Expected a matching, successful three-host rolling test")
 
 
 def check_history(old, before, after, rehearsals):

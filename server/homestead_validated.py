@@ -206,6 +206,7 @@ def combination_catalog():
 
 def summary(now=None):
     """What Settings shows about the list."""
+    import homestead_conditional as guarded
     now = time.time() if now is None else now
     document, source = current()
     state = _load_state()
@@ -214,7 +215,7 @@ def summary(now=None):
             "age_days": int(age // 86400), "signed": bool(PUBLIC_KEY), "fetched": state.get("fetched"),
             "error": state.get("error", ""), "first_tier": BUNDLED.FIRST_TIER,
             "rehearsal": REHEARSAL_STATUS.summary(_dir()),
-            "combinations": [row for row in COMBINATIONS.rows(document)
+            "combinations": [row for row in [*COMBINATIONS.rows(document), *guarded.validated(document)]
                              if COMBINATIONS.available(document, row)] if verify(document) else [],
             "platform_results": {label: (document.get(PARTS.section(part)) or {}).get(part, [])
                                  for part, label in PART_NAMES.items()}}

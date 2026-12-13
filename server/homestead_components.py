@@ -458,6 +458,10 @@ def report(force=False, *, live=False):
                         row["notes_url"] = NOTES[key].format(target or row["newest"])
     pairs = UPGRADE_CHECK.annotate(rows, kube)
     match = VALIDATED.COMBINATIONS.installed_record(combinations, spec)
+    if not match and spec and combinations.get(VALIDATED.COMBINATIONS.WARNINGS):
+        import homestead_conditional as guarded
+        match = next((r for r in guarded.validated(combinations)
+                      if VALIDATED.COMBINATIONS.matches_installed(combinations, r, spec)), None)
     kernel_changed = spec and any(r["parts"] == spec["parts"] and r["topology"] == spec["topology"]
                                   and r["host"]["kernel"] != spec["host"]["kernel"]
                                   and VALIDATED.COMBINATIONS.host_matches({**r["host"], "kernel": spec["host"]["kernel"]}, spec["host"])
@@ -468,6 +472,8 @@ def report(force=False, *, live=False):
     installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"],
                      "tested_with": match["homestead"]} if match else
                     {"reason": unavailable or no_match})
+    if match and "rolling_run" in match:
+        installation["storage_warning"] = match
     if spec:
         installation["spec"] = spec
         if not live and mode == "validated":

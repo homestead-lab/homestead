@@ -81,7 +81,7 @@ def kernel_preview(document, request, packages):
 
 
 def validate_preview(receipt, trial, phase, run, revision):
-    """Check ordinary release workloads and every reboot. Never eligible for record()."""
+    """Check ordinary release workloads and every reboot. Never eligible for an upgrade edge."""
     if (trial.get("kind") != "kernel-preview" or receipt.get("build") != "release" or phase != "upgrade"
             or trial["target"]["topology"] != combinations.HA or transition(trial["source"], trial["target"]) != "kernel"):
         raise ValueError("Expected a three-server kernel preview")
@@ -384,8 +384,40 @@ def discover(document, fetch=candidates._get, token="", day=None, profile="auto"
     return None
 
 
+def warning_trial(document, turn):
+    """Pair a signed low-space recovery with independent rolling evidence. Never create an upgrade edge."""
+    proven = {r["id"] for r in combinations.warning_rows(document)}
+    pending = [r for r in reversed(combinations.check_conditional(document)) if r["id"] not in proven
+               and combinations.available(document, r) and not combinations.installed_record(document, r)]
+    if not pending:
+        return None
+    packages = candidates.host_packages()
+    kernels = sorted((k for k in packages if candidates.KERNEL.fullmatch(k)),
+                     key=lambda k: tuple(map(int, re.findall(r"\d+", k))), reverse=True)
+    start = turn % len(pending)
+    for row in pending[start:] + pending[:start]:
+        target = spec(row)
+        if packages.get("linux-image-" + target["host"]["kernel"]) != row["kernel_package_version"]:
+            continue
+        for name in kernels:
+            source = dict(target, host=dict(target["host"], kernel=name.removeprefix("linux-image-")))
+            if not combinations.kernel_pair(source, target):
+                continue
+            try:
+                trial = kernel_preview(document, dict(source=source, target=target), packages)
+            except ValueError:
+                continue
+            return dict(trial, warning_id=row["id"])
+    return None
+
+
 def scheduled_trial(document, mode, today, token, profile):
     """The main-branch timer dispatches dev once a day without specifying a mode."""
+    # Leave the other daily slots and the weekly transition slot available even if a roll keeps failing.
+    if mode == "auto" and profile in ("auto", "k3s-ha3") and today.weekday() in (1, 4):
+        trial = warning_trial(document, today.toordinal() // 7 * 2 + int(today.weekday() == 4))
+        if trial:
+            return trial
     if mode == "transition" or (mode == "auto" and today.weekday() == 6):
         trial = optional_transition(document, today.toordinal(), profile)
         if trial or mode == "transition":
@@ -733,6 +765,30 @@ def record(document, trial, receipts, run, revision):
     return combinations.check(result, signing=True)
 
 
+def rolling_evidence(row, receipt, trial, run, revision, tested):
+    """A preview only proves the rolling half of a guarded compatibility verdict."""
+    validate_preview(receipt, trial, "upgrade", run, revision)
+    target = trial["target"]
+    if ("control" in receipt or run == row["install_run"] or trial.get("warning_id", row["id"]) != row["id"]
+            or combinations.platform_identity(target, trial["kernel"]["to_version"]) !=
+               combinations.platform_identity(row, row["kernel_package_version"])
+            or any(not str(s.get("homestead_pod", "")).startswith("pod/homestead-")
+                   for s in receipt["guests"]["smoke"]["kernel_roll"])):
+        raise ValueError("Rolling evidence must verify the same platform and Homestead readiness after every restart")
+    return dict(id=row["id"], rolling_run=run, tested=tested, rolling_homestead=target["homestead"])
+
+
+def append_warning(document, evidence):
+    result = copy.deepcopy(document)
+    row = next((r for r in combinations.check_conditional(result) if r["id"] == evidence["id"]), None)
+    if not row or not combinations.available(result, row) or combinations.installed_record(result, row):
+        raise ValueError("No eligible signed low-space result matches the rolling test")
+    result.setdefault(combinations.WARNINGS, []).append(evidence)
+    result["generated"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result.pop("signature", None)
+    return combinations.check(result, signing=True)
+
+
 def append_conditional(document, row):
     result = copy.deepcopy(document)
     if not combinations.available(result, row) or combinations.installed_record(result, row):
@@ -808,6 +864,13 @@ def main():
                 raise ValueError("A conditional result needs the exact failed installation receipt.")
             row = conditional_record(receipts[0], trial, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
             result = append_conditional(document, row)
+        elif trial.get("warning_id"):
+            if len(receipts) != 1 or receipts[0].get("attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"]):
+                raise ValueError("Expected the current rolling rehearsal")
+            row = next(r for r in combinations.check_conditional(document) if r["id"] == trial["warning_id"])
+            evidence = rolling_evidence(row, receipts[0], trial, os.environ["RUN_URL"], os.environ["TEST_REVISION"],
+                                        datetime.datetime.now(datetime.timezone.utc).date().isoformat())
+            result = append_warning(document, evidence)
         else:
             result = record(document, trial, receipts, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
         args.data.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
