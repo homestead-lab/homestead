@@ -89,8 +89,42 @@ class WhatTheTableSays(unittest.TestCase):
     def test_every_module_route_and_policy_entry_is_listed(self):
         import homestead_route_policy as POLICY
         import homestead_routes as ROUTES
+        wrong = set(RR._wrong_method(ROUTES.table()))
         for method, path in [*ROUTES.table(), *POLICY.POLICY]:
-            self.assertIn(("route", method, path), self.rows)
+            if (method, path) not in wrong:
+                self.assertIn(("route", method, path), self.rows)
+
+    def test_every_listed_method_and_path_is_answered(self):
+        """A policy row for a method no route serves is not a route (#1744:
+        127 of them were listed as if they were). Every row is a module route,
+        one of server.py's own `p == "..."` branches, or a path server.py
+        answers for any method (MCP, code prefixes, public paths)."""
+        import inspect
+        import re
+        import homestead_routes as ROUTES
+        table = ROUTES.table()
+        own = {("GET", path) for path in re.findall(r'if p == "(/api/[^"]+)"', inspect.getsource(server.H.do_GET))}
+        self.assertTrue(own, "server.py's own GET branches were not found")
+        unanswered = sorted((method, path) for (method, path), (_, where, _) in RR._routes().items()
+                            if where != "server.py" and not where.startswith("server.py ")
+                            and (method, path) not in table and (method, path) not in own)
+        self.assertEqual([], unanswered)
+
+    def test_the_wrong_method_line_counts_the_rows_left_out(self):
+        import homestead_routes as ROUTES
+        table = ROUTES.table()
+        self.assertTrue(RR._wrong_method(table), "the wrong-method rows this leaves out were not found")
+        self.assertIn(f"for the {len(RR._wrong_method(table))} method-and-path pairs", RR.render())
+
+    def test_a_branch_server_py_answers_stays_listed_beside_a_module_route(self):
+        """If a module serves another method of a console's path, the console
+        GET is still a route, not a wrong-method row."""
+        import homestead_routes as ROUTES
+        method, path = sorted(RR.server_py_own())[0]
+        table = {**ROUTES.table(), ("POST", path): ROUTES.table()[next(iter(ROUTES.table()))]}
+        with mock.patch.object(ROUTES, "table", return_value=table):
+            self.assertNotIn((method, path), RR._wrong_method(table))
+            self.assertIn((method, path), RR._routes())
 
     def test_a_route_the_guard_lets_through_unsigned_says_public(self):
         self.assertEqual("public", self.rows[("route", "POST", "/api/auth/login")][0])
