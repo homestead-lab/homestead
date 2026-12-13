@@ -72,6 +72,7 @@ Two pushes are timed, and a person asks for each: the [summary push](#summary-pu
 | Audit log | `audit.jsonl` on the data volume filled 10 MiB in under an hour (read from the files, so any copy's writes count); clears once a fill is slow again, or a day after the fast one | Recurrence after confirmed recovery |
 | Certificate expiry | A TLS Secret, webhook CA, cert-manager Certificate or the API server's certificate expires within 21 days (warning) or 7 days (critical), or has expired; a cert-manager renewal more than a day overdue. One that renews itself (cert-manager, or an operator's short-lived CA such as KubeVirt's and CDI's) alerts only once it has expired. Checked about hourly on the leader; a source that could not be read keeps its alerts | Inside 7 days, inside a day, expired |
 | API key expiry | Homestead API keys made to last over 30 days expire within 21 days: one alert for all of them, with no key names or owners | Inside 7 days, inside a day |
+| Alert checks | One or more of the checks above raised an error on every look for 10 minutes (a fault, or a permission missing after an upgrade): one warning, "Homestead cannot check some alerts", names them; their own alerts keep their last known state. Each failing check is also logged, the first time and then at most hourly. A component that is not installed (no Longhorn, say) is not a failure | Clears when every check reads again |
 
 SMART findings for the same drive are combined, retaining every reason and the
 highest severity. Drive identity uses its reported serial when available; without

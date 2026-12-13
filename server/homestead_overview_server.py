@@ -331,10 +331,7 @@ def _alert_sources():
     keep, _looked[0] = min(KEPT_SECONDS, now - _looked[0]) + 0.001, now
 
     def take(name, fn):
-        try:
-            results[name] = fn()
-        except Exception:
-            results[name] = None
+        ALERTS.read_source(results, name, fn, now)
 
     take("health", lambda: ALERTS.health_facts(MODULE_ROUTES.page("ov", get_overview)))
     take("longhorn", lambda: ALERTS.longhorn_facts(MODULE_ROUTES.page("ov", get_overview)))
@@ -374,6 +371,8 @@ def _alert_sources():
     take("audit", AUDIT_LOG.alert_facts)
     take("platform", lambda: ALERTS.upgrade_facts(UPGRADES.report(
         cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version))))
+    # Last: which of the sources above has failed for a while (#1732).
+    take("alert-sources", lambda: ALERTS.source_facts(now))
     # Twice a day whether or not anyone is looking - the Containers header and
     # the update notifications both read the result.
     if time.time() - _last_update_scan[0] > UPDATE_SCAN_EVERY:
@@ -457,6 +456,8 @@ def _alerts_loop():
             except Exception as error:
                 beat("alerts", LOOK_SECONDS, error, leader_only=True)
                 print(f"alerts: {str(error)[:160]}", flush=True)
+        else:
+            ALERTS.forget_sources()
         time.sleep(LOOK_SECONDS)
 
 

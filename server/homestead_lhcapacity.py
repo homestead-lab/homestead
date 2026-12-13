@@ -366,7 +366,9 @@ def salvage_status():
         own = _own_claims()
     except Exception:
         own = []   # unread: every volume still gets its warning
-    volumes, replicas, nodes = [KUBE.items(f"{LH}/{kind}", read=kget) for kind in ("volumes", "replicas", "nodes")]
+    # A cluster without Longhorn has nothing to salvage: an empty answer, not a failed read (#1732).
+    volumes, replicas, nodes = [KUBE.items(f"{LH}/{kind}", optional_group="longhorn.io", read=kget)
+                                for kind in ("volumes", "replicas", "nodes")]
     rows = salvage_blocked(volumes, replicas, nodes, own)
     faulted = [v for v in volumes if (v.get("status") or {}).get("robustness") == "faulted"]
     minimal = _int(_setting(MINIMAL, None), None) if rows or faulted else None
@@ -491,7 +493,8 @@ def capacity(cfg=None):
     cfg = cfg or settings()
     over, minimal = cfg["over_provisioning"], cfg["minimal_available"]
     nodes = []
-    for node in kget(f"{LH}/nodes").get("items", []):
+    # No Longhorn installed: no disks, rather than a read that fails for ever (#1732).
+    for node in KUBE.items(f"{LH}/nodes", optional_group="longhorn.io", read=kget):
         spec, status = node.get("spec") or {}, node.get("status") or {}
         node_ok = spec.get("allowScheduling", True) is not False
         disks = []

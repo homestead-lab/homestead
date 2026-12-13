@@ -795,6 +795,53 @@ def read_failure(error):
     return f"the read failed ({plain_error(text)})"
 
 
+# An alert source that raises on every look holds its alerts as last known;
+# this long of it is news of its own, and the log says so from the first one (#1732).
+SOURCE_QUIET = 600
+SOURCE_LOG_EVERY = 3600
+_source_failures = {}       # name -> {"since", "logged", "error"}, on the leader
+
+
+def read_source(results, name, fn, now=None):
+    """results[name] = fn(), or None when it raised: that source's alerts are
+    held, not cleared. Its first failure is logged, then at most hourly."""
+    now = time.time() if now is None else now
+    try:
+        results[name] = fn()
+    except Exception as error:
+        results[name] = None
+        seen = _source_failures.setdefault(name, {"since": now, "logged": 0})
+        seen["error"] = f"{type(error).__name__}: {str(error)[:160]}"
+        if now - seen["logged"] >= SOURCE_LOG_EVERY:
+            seen["logged"] = now
+            print(f"alerts: could not check {name} ({seen['error']}); its alerts keep their last known state",
+                  flush=True)
+    else:
+        if _source_failures.pop(name, None) is not None:
+            print(f"alerts: {name} can be checked again", flush=True)
+
+
+def forget_sources():
+    """A copy that stops being leader forgets when its sources began failing:
+    leader again, it counts the 10 minutes from its own first look."""
+    _source_failures.clear()
+
+
+def source_facts(now=None):
+    """One alert naming every source that has failed for SOURCE_QUIET."""
+    now = time.time() if now is None else now
+    names = sorted(n for n, seen in _source_failures.items() if now - seen["since"] >= SOURCE_QUIET)
+    if not names:
+        return []
+    return [{"key": "alert-sources:unreadable", "category": "degraded", "severity": "degraded",
+             "title": "Homestead cannot check some alerts",
+             "resolved": "Homestead can check all its alerts again",
+             "body": (f"Homestead has not been able to check {', '.join(names)} for at least {SOURCE_QUIET // 60} "
+                      f"minutes: {_source_failures[names[0]].get('error', 'the check failed')}. Their alerts keep "
+                      "their last known state until they can be checked again; Homestead's log has the details."),
+             "signals": {"condition": 1}, "href": "/"}]
+
+
 def longhorn_facts(overview):
     """Longhorn installed but its volumes not read: raised after LONGHORN_QUIET.
     It says what is known: the read failed, with its error. Longhorn itself
