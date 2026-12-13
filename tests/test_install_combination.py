@@ -163,6 +163,20 @@ class InstallerCombinationTests(unittest.TestCase):
         self.assertIn("differs from the tested version", output)
 
     @unittest.skipUnless(SH, "POSIX shell required")
+    def test_exact_platform_proof_preserves_requested_release(self):
+        revision = "7.0.0-44.44.1"
+        self.row["kernel_package_version"] = revision
+        self.sign()
+        script = self.installer_fixture(dict(HOST, kernel_package_version=revision))
+        env = dict(ENV, HOMESTEAD_REF="", HS_VERSION="", HS_VALIDATED_CATALOG=str(self.path))
+        for pin in ("", "3.0.1"):
+            code, output = run(["--dry-run", "--skip-checks"], dict(env, HS_VERSION=pin), tested=True,
+                               script_text=script.replace("HOMESTEAD_REF:-v" + DEFAULT_VERSION, "HOMESTEAD_REF:-v3.0.0"))
+            self.assertEqual(code, 0, output)
+            self.assertIn("--homestead-version " + (pin or "3.0.0"), output)
+            self.assertIn(self.row["id"], output)
+
+    @unittest.skipUnless(SH, "POSIX shell required")
     def test_unpinned_installer_uses_attested_homestead_from_its_channel(self):
         rows = []
         for version in ("2.8.7", "2.8.9", "2.9.0-dev.2"):

@@ -194,7 +194,7 @@ def _nodes():
 
 RUNNING = "An OS update is already running. It must end first."
 # Jobs across the cluster that a smaller run waits for, as they restart or stop hosts.
-CLUSTER_JOBS = ("cluster-shutdown", "platform-upgrade", "harvester-upgrade", "k3s-cluster")
+CLUSTER_JOBS = ("cluster-shutdown", "platform-upgrade", "harvester-upgrade", "k3s-cluster", "restart-prep")
 
 
 def _rebalancing():
@@ -703,7 +703,10 @@ def step(state, now=None):
                 # read or Longhorn may answer soon: wait rather than leave this
                 # host for a person. Once a tick: the review is many reads.
                 node["attempts"] -= 1
-                rollout["message"] = (f"Restarting {name} is waiting for volume copies to finish rebuilding" if copies
+                elapsed = int((now - node["copies_since"]) // 60)
+                rollout["message"] = (f"{name} is waiting for volume copies to finish rebuilding. "
+                                      f"{elapsed} of {COPIES_WAIT // 60} minutes elapsed. If copies are still missing, "
+                                      "this host will stay online and need a manual restart." if copies
                                       else f"Restarting {name} is waiting up to 15 minutes ({str(error)[:160]})")
                 return False
             # Refused by the review, or stopped before power was sent: the

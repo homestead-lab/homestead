@@ -389,6 +389,8 @@ test("Update every host submits only the explicit host list with its reviewed to
   const t = await opened({inventory:[{name:"node-a"},{name:"node-b"}], previews:preview([previewHost("node-a"),previewHost("node-b")])});
   await t.c.window.osUpdatesStart();
   assert.match(t.html(), /one at a time/);
+  assert.match(t.html(), /Prepare storage for faster restarts/);
+  assert.match(t.html(), /restartPrep\(\[&quot;node-a&quot;,&quot;node-b&quot;\]\)/);
   assert.equal(t.sent.length, 0);
   await reviewGo(t);
   assert.deepEqual(t.sent,[{nodes:["node-a","node-b"],restart:"when-needed",review_token:"tok"}]);

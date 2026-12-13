@@ -48,6 +48,11 @@ def targets(kind, ref, resource=None):
                 handle(row.get("csi_handle"))
     elif kind in ("snapshot-delete", "snapshot-revert", "restart-prep"):
         claim(ref.get("claim")); handle(ref.get("volume"))
+        if kind == "restart-prep":
+            for row in ref.get("pending", []):
+                handle(row["volume"])
+                if row.get("claim") and row.get("namespace"):
+                    result.add(("claim", row["namespace"], row["claim"]))
     elif kind == "restore-swap":
         # Restore into an app (#743): both claims and the app's volume, while it runs.
         claim(ref.get("old_claim")); claim(ref.get("new_claim")); handle(ref.get("old_volume"))
@@ -111,6 +116,9 @@ def _holds_v2(kind, ref):
 
 
 def require_clear(items, kind, ref, resource=None):
+    if kind in ("node-power", "cluster-shutdown", "os-rollout") and any(
+            i.get("kind") == "restart-prep" and unresolved(i) for i in items):
+        raise ValueError("Storage preparation is running. Check its progress in Jobs before restarting hosts.")
     for item in items:
         if item.get('kind') != 'longhorn-v2-cleanup' or not unresolved(item): continue
         row = next((r for r in item['ref'].get('nodes', []) if r['node'] == ref.get('node')), None)

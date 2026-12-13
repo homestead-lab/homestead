@@ -86,13 +86,15 @@ def _installation(cfg, setup, kubevirt, count, version):
     default_image = not cfg.get("image_id") and (cfg.get("image_url") or UBUNTU) == UBUNTU
     for row in reversed(COMBINATIONS.rows(document)):
         host = row["host"]
-        if set(row["parts"]) != parts or row["topology"] != topology or row["homestead"] != VERSION:
+        if set(row["parts"]) != parts or row["topology"] != topology:
             continue
         if default_image and (host["os"], host["release"], host["arch"]) != ("ubuntu", "26.04", "amd64"):
             continue
         if version and row["parts"]["k3s"] != version:
             continue
-        if COMBINATIONS.latest_install(document, parts, host, topology, VERSION) != row:
+        # Each guest verifies this exact record and its own package before installing.
+        if COMBINATIONS.latest_install(document, parts, host, topology, VERSION,
+                                       kernel_package_version=row.get("kernel_package_version")) != row:
             continue
         return {"version_policy": mode, "k3s_version": row["parts"]["k3s"], "combination": {
             "id": row["id"], "install_run": row["install_run"], "parts": row["parts"], "host": host,

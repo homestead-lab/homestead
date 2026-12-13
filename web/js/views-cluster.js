@@ -361,7 +361,6 @@ function combinationEligibility(row, installed) {
   const spec = installed?.spec;
   if (!spec) return "Check your installed versions before planning a move.";
   if (row.id === installed.id) return "You are running this set.";
-  if (row.homestead !== spec.homestead) return `This test covers Homestead ${esc(row.homestead)}. You are running ${esc(spec.homestead)}.`;
   if (row.topology !== spec.topology) return "This test used a different host layout.";
   if (!row.kernel_package_version) return "This older test did not record the exact kernel package required for a move.";
   if (row.kernel_package_version !== spec.kernel_package_version || ["os","release","arch","kernel"].some(k => row.host[k] !== spec.host[k])
@@ -374,7 +373,7 @@ function combinationEligibility(row, installed) {
 
 function combinationCatalogue(rows, sourceId, all = false) {
   const source = rows.find(r => r.id === sourceId);
-  const relevant = source && !all ? rows.filter(r => r.topology === source.topology && r.homestead === source.homestead
+  const relevant = source && !all ? rows.filter(r => r.topology === source.topology
     && ["os","release","arch"].every(k => r.host[k] === source.host[k]) && ("k3s" in r.parts) === ("k3s" in source.parts)) : rows;
   const installed = STATE.data.components?.installed_combination;
   const selected = relevant.find(r => r.id === sourceId) || relevant.find(r => r.id === installed?.move?.target_id) || relevant.at(-1);
@@ -682,7 +681,7 @@ function componentsCard(r, settings = false) {
         : "Upgrades go one minor version at a time, as each project supports."}`, `${pill}
         <button class="btn sm" onclick="clusterComponentsPaint(true)">${icon("refresh")}Check now</button>`)}
     ${!r.harvester && r.installed_combination ? `<p class="small">${r.installed_combination.run
-      ? `Tested together on ${esc(r.installed_combination.tested)}. ${platformRunLink(r.installed_combination.run, "View install and app tests")}`
+      ? `Tested together on ${esc(r.installed_combination.tested)}${r.installed_combination.tested_with ? " using Homestead " + esc(r.installed_combination.tested_with) : ""}. ${platformRunLink(r.installed_combination.run, "View install and app tests")}`
       : esc(r.installed_combination.reason)}</p>` : ""}
     ${failedChecks}<div class="release-list">${rows.map(componentRow).join("") || '<div class="dim small">Nothing to report.</div>'}</div>
     ${componentPairsLine(r.pairs)}

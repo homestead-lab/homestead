@@ -808,6 +808,8 @@ Browsers allow neither on a plain-HTTP address; see
 
 The daily rehearsal chooses a published Homestead release, an Ubuntu kernel and exact versions of its managed components. It rotates between one-server k3s, three-server k3s with embedded etcd, and one-server RKE2. A new installation must run workloads and read back its original volumes after both an ordinary power cut and a power cut under disk pressure. On three-server k3s, all three servers must return with their original identities.
 
+The test record shows which Homestead release ran the checks. Updating Homestead alone keeps the platform result when the kernel package, operating system, architecture, required settings, host layout and all platform versions still match. Older records without an exact kernel package apply only to the Homestead release that ran the test.
+
 CI can publish a passing fresh installation independently of the paths that reach it. It samples current releases and sets that differ by one component, and maintainers can request an exact set. Separate upgrade rehearsals can add evidence for a particular move. A maintainer reviews the evidence before a passing combination appears in the signed list.
 
 Settings → Updates shows the latest completed rehearsal and links to its checks. When apps and a normal restart pass but the low-space restart fails, expand **Versions in this test** to see the exact platform and kernel. The result does not enable updates. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.

@@ -4565,6 +4565,12 @@ html[data-motion="off"] .details-panel{transition:none}
 .prep-volume p{color:var(--mut);line-height:1.45;margin:8px 0 0}
 .prep-volume .prep-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .prep-volume .prep-controls:empty{display:none}
+.prep-options{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.prep-options .btn{min-height:44px;flex:1 1 200px;white-space:normal}
+.prep-queue{list-style:none;margin:12px 0;padding:0;max-height:32vh;overflow:auto}
+.prep-queue li{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line2)}
+.prep-queue strong{overflow-wrap:anywhere}
+.prep-queue span{color:var(--mut);font-size:13px}
 #prep_review .ui-ack{margin-top:12px}
 .prep-volume .prep-controls button{min-height:38px}
 @media(max-width:530px){.prep-volume .prep-controls button{flex:1 1 130px;min-height:44px}}

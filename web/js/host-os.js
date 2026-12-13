@@ -540,9 +540,10 @@ function osUpdatesReviewHtml(review, restart) {
   return `<div class="ui-stack">
     ${review.blocked ? UI.callout("bad", "This cannot start now.", esc(review.blocked)) : ""}
     ${UI.lead(several
-      ? `Install what is waiting on ${osuHosts(names.length)}, one at a time: ${names.map(n => `<b>${esc(n)}</b>`).join(", then ")}. A failure stops the run. ${others}`
+      ? `Update ${names.map(n => `<b>${esc(n)}</b>`).join(", then ")}, one at a time. A failure stops the run. Other hosts pause automatic updates.`
       : `Install what is waiting on <b>${esc(names[0])}</b>. ${others}`)}
     ${kernels.map(kernelUpdateReview).join("")}
+    ${several ? UI.button("Prepare storage for faster restarts", `restartPrep(${JSON.stringify(names)})`, {attrs:'data-need="admin"'}) : ""}
     ${review.hosts.map(h => several ? UI.section(h.node, osUpdatesReviewHost(h, true, true)) : osUpdatesReviewHost(h, false, !!review.blocked)).join("")}
     <div class="f"><label for="osu_review_restart">After installing</label><select id="osu_review_restart" onchange="osUpdatesReviewRestart()">
       <option value="when-needed"${restart === "when-needed" ? " selected" : ""}>Restart ${several ? "a host" : "it"} if an update needs one, drained first</option>
