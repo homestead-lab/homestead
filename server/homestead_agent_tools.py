@@ -435,6 +435,16 @@ def _post(path, fields):
     return run
 
 
+def _failed_is_error(run):
+    """A route that answers ok: false (it changed nothing) as an error the agent sees (#1709)."""
+    def checked(args, ctx):
+        answer = run(args, ctx)
+        if isinstance(answer, dict) and answer.get("ok") is False:
+            raise ToolError(str(answer.get("error") or "nothing was changed")[:600], answer)
+        return answer
+    return checked
+
+
 # --- destructive: (summary for the person, body for the route)
 def _plan_delete_container(args, ctx):
     ns, name = _name(args.get("namespace"), "namespace"), _name(args.get("name"), "name")
@@ -1220,7 +1230,8 @@ TOOLS = [
     Tool("assign_backups", "Put volumes in a backup group or job", "storage:manage", CHANGE,
          "Adds volumes to (or, with enabled false, takes them out of) a group or a job.",
          {"volumes": {"type": "array", "items": S}, "name": S, "kind": {"type": "string", "enum": ["group", "job"]}, "enabled": B},
-         ["volumes", "name"], run=_post("/api/lh/assign", {"volumes": "volumes", "name": "name", "kind": "kind", "enabled": "enabled"})),
+         ["volumes", "name"], run=_failed_is_error(_post("/api/lh/assign", {"volumes": "volumes", "name": "name", "kind": "kind",
+                                                                             "enabled": "enabled"}))),
     Tool("delete_backup_group", "Delete a backup group", "storage:manage", DESTRUCTIVE,
          "Asks to delete a backup group; its volumes stop being backed up by its jobs. A person must approve it.",
          {"name": S}, ["name"], plan=_plan_named("Delete the backup group {name}", {"name": "name"}),

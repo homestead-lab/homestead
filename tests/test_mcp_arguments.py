@@ -146,6 +146,17 @@ class NullIsRefused(Refusing):
                      "volumes[1] must be text, not null")
 
 
+class EmptyResultsAreFailures(Base):
+    def test_a_backup_group_change_that_changed_no_volume_is_an_error(self):
+        """#1709: every volume failed and the agent was told ok."""
+        answer = {"ok": False, "updated": [], "failed": ["pvc-gone: not found"],
+                  "error": "No volume was changed. pvc-gone: not found"}
+        with mock.patch.object(TOOLS, "call", return_value=answer):
+            result = self.call("assign_backups", {"volumes": ["pvc-gone"], "name": "cameras"}, STORAGE)
+        self.assertTrue(result["isError"])
+        self.assertIn("No volume was changed. pvc-gone", result["content"][0]["text"])
+
+
 class EverySchemaIsChecked(unittest.TestCase):
     def test_every_tool_uses_only_what_the_check_understands(self):
         """A keyword the check does not know would leave that argument unchecked."""
