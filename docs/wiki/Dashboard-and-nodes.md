@@ -99,16 +99,44 @@ through disruption budgets, restarted, and uncordoned once it is Ready and its
 Longhorn volumes are healthy. Only then is the next host touched.
 
 - A restart the review refuses - running VMs, the cluster's only etcd member,
-  a volume whose only healthy copy is on that host (unless the settings accept
-  that), or anything that would keep the host from draining - is skipped: the
+  a volume whose only healthy copy is on that host, a volume that keeps one
+  copy, apps that keep data on the host, or anything that would keep the host from
+  draining - is skipped: the
   host keeps its updates and is listed as needing a restart, with the reason,
-  and the run goes on. The review's **Before draining** ticks are a person's
+  and the run goes on. An update never restarts a host that holds a volume's
+  only healthy copy, as that volume would be offline until the host is back.
+  The review's **Before draining** ticks are a person's
   to make, so a host with one waits, in **Update every host** and the weekly
   window too. Its row then offers **Restart…**, which opens the Host actions
   review.
-- What may clear by itself gets up to 15 minutes first, as copies rebuilding do:
-  a check that could not read, engines Longhorn still lists on a host they have
-  left, and orphan records being removed.
+- **One-copy restarts.** On a cluster whose volumes keep two copies, restarting
+  a host leaves each of its volumes on one healthy copy, on another host, until
+  the host is back and Longhorn rebuilds the other. The volumes stay available.
+  With the setting **Restart a host when every volume keeps a healthy copy on
+  another host** off, the review of an update asks first: **Allow this time**,
+  or **Always allow**, which turns the setting on. The setting is under
+  **Settings** on the OS updates card. A run with nobody there, such as the
+  weekly window, installs that host's updates, skips its restart and goes on to
+  the other hosts. The first host of a run is no exception: it counts as done,
+  and the other hosts follow without the wait. The run ends with "*host* needs a restart: allow one-copy restarts
+  under Settings on the OS updates card, or restart it from Host actions", and
+  raises an alert that links to OS updates. There, **Allow this time…** and
+  **Always allow…** open the review of those hosts with that answer chosen.
+- **Apps that keep data on the host.** Such an app is away while its host
+  restarts. The setting **Restart hosts with apps that keep data on the host**,
+  under **Settings** on the OS updates card, lets an update restart that host.
+  With it off, the run skips the restart and its note names the setting.
+- A copy rebuilding is waited for until it has finished, up to 4 hours, and
+  the run says which volume and how far it has got. The hosts restarted before
+  leave their copies rebuilding, so the next host waits for them. A volume with
+  fewer healthy copies than it wants gets up to 15 minutes for Longhorn to start
+  rebuilding. A volume that wants more copies than there are hosts to store
+  them never gets them, so that is not waited for: it is judged by the healthy
+  copies a restart leaves on other hosts, like any other volume. Nothing else
+  about copies is waited for: when nothing can change, the run decides at once.
+- What may clear by itself gets up to 15 minutes first: a check that could not
+  read, engines Longhorn still lists on a host they have left, and orphan
+  records being removed.
 - A failed install stops the run before the next host.
 - **Stop after this host** finishes the host in hand first. A host waiting for its
   restart isn't restarted: the run ends at once, and that host keeps what it
