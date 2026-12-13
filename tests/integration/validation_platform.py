@@ -126,6 +126,29 @@ def inventory(guest):
     return result
 
 
+def pressure_inventory(guest, expected):
+    """The pressure guest skips the ordinary workloads, so its add-ons can still be starting."""
+    latest = None
+
+    def ready():
+        nonlocal latest
+        latest = inventory(guest)
+        # Only wait for missing observations. A conflicting version or extra
+        # component is evidence of a different stack and must reach the caller.
+        if not (latest.items() < expected.items()):
+            return True
+        return "waiting for " + ", ".join(sorted(expected.keys() - latest.keys()))
+
+    try:
+        guest.wait("the pressure guest's platform inventory", ready, 300)
+    except RuntimeError:
+        # Preserve the partial inventory for the comparison and still run the
+        # pressure test. Never fill gaps from the ordinary guest.
+        if latest is None or not (latest.items() < expected.items()):
+            raise
+    return latest
+
+
 def environment(guest, sysctls):
     """Read the running guest, including any workaround the trial asked it to apply."""
     kernel, architecture, os_name = guest.ssh(

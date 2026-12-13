@@ -131,9 +131,11 @@ def record(paths, now=None, expected=None, data=None):
                 ready = True
             inventories = {row["check"]: row for row in checks
                            if row["check"] in ("platform-inventory", "platform-inventory-pressure")}
-            if not failed:
-                if set(inventories) != {"platform-inventory", "platform-inventory-pressure"}:
-                    raise ValueError("platform result needs the observed combination from both guests")
+            if not failed and len(inventories) != 2:
+                raise ValueError("platform result needs the observed combination from both guests")
+            if len(inventories) == 2:
+                # A failed restart on a different stack cannot establish that
+                # the candidate is bad, just as a pass could not validate it.
                 ordinary, pressure = inventories["platform-inventory"], inventories["platform-inventory-pressure"]
                 if any(not ordinary.get(key) or ordinary[key] != pressure.get(key)
                        for key in ("installed_with", "test_environment")):

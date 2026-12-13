@@ -490,13 +490,14 @@ def run(args):
                         network_trial(results, guest, part)
                     smoke(guest, marker, results, stores, observe_apparmor=pr_smoke)
                 if args.platform:
-                    versions = platform_checks.inventory(guest)
+                    first = next((row for row in results if row["check"] == "platform-inventory"), {})
+                    versions = (platform_checks.pressure_inventory(guest, first["installed_with"])
+                                if prefix == "pressure" and first.get("installed_with") else platform_checks.inventory(guest))
                     environment = platform_checks.environment(guest, args.sysctl)
                     name = "platform-inventory" if prefix == "smoke" else "platform-inventory-pressure"
                     results.append({"check": name, "passed": versions.get(part) == version,
                                     "installed_with": versions, "test_environment": environment})
                     if prefix == "pressure":
-                        first = next((row for row in results if row["check"] == "platform-inventory"), {})
                         if first.get("installed_with") != versions or first.get("test_environment") != environment:
                             results[-1].update(passed=False, inconclusive=True,
                                                detail="The two guests did not report the same platform and host versions.")
