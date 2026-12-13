@@ -28,6 +28,7 @@ import homestead_leader as LEADER
 import homestead_lhrebuild as LHREBUILD
 import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_lifecycle as LC
+import homestead_heartbeats as HEARTBEATS
 import homestead_move as MOVE
 import homestead_move_source as MOVE_SOURCE
 import homestead_names as NAMES
@@ -217,6 +218,7 @@ def _jobs_loop():
     It beats each round, so a stalled loop or a hung resolver shows in health,
     and starts a round as soon as this replica becomes leader."""
     LEADER.when_leading(OPS.advance_soon)
+    HEARTBEATS.begin("jobs")
     OPS.run_jobs(LEADER.is_leader,
                  beat=lambda error=None: beat("jobs", OPS.JOBS_BEAT_EVERY, error, leader_only=True))
 
