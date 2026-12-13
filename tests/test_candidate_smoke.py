@@ -190,18 +190,23 @@ class CandidateSmokeTests(unittest.TestCase):
         guest = Mock()
         annotation = "k8s.v1.cni.cncf.io/network-status"
         observations = iter([{}, {annotation: json.dumps([{"default": True, "ips": ["10.42.0.9"]}])}])
+        attempts = iter([False, True])
         def kubectl(command, **kwargs):
+            if "raw=/readyz" in command:
+                return "ok"
+            if "--for=create ds/multus" in command and not next(attempts):
+                raise RuntimeError("connection refused")
             if command.startswith("get pod/multus-startup-probe"):
                 return json.dumps({"metadata": {"annotations": next(observations)}})
         guest.kubectl.side_effect = kubectl
-        def wait(what, probe, seconds):
+        def wait(what, probe, seconds, **kwargs):
             self.assertNotEqual(True, probe(), "the pre-Multus pod must not pass")
             self.assertTrue(probe())
         guest.wait.side_effect = wait
         platform._wait_multus(guest)
         commands = [call.args[0] for call in guest.kubectl.call_args_list]
-        self.assertIn("--for=create ds/multus", commands[0])
-        self.assertIn("rollout status ds/multus", commands[1])
+        self.assertEqual(2, sum("--for=create ds/multus" in cmd for cmd in commands))
+        self.assertIn("rollout status ds/multus", commands[4])
         self.assertEqual(2, sum(command.startswith("delete pod/multus-startup-probe") for command in commands))
         self.assertEqual(2, sum(command.startswith("apply -f") for command in commands))
 
@@ -472,6 +477,8 @@ class CandidateSmokeTests(unittest.TestCase):
             checks.seed(guest, "test")
         commands = [c.args[0] for c in guest.kubectl.call_args_list]
         deleted = next(i for i,c in enumerate(commands) if c.startswith("delete pod smoke-seed"))
+        self.assertTrue(any("wait pod/smoke-seed " in c and "=Succeeded" in c and "--timeout=1200s" in c
+                            for c in commands[:deleted]))
         reader = next(i for i,c in enumerate(commands) if "smoke-rwo-reader" in c)
         for pv in ("pvc-a", "pvc-b"):
             wait = next(i for i,c in enumerate(commands) if f"volumes.longhorn.io/{pv}" in c and "=detached" in c)
