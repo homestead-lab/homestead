@@ -368,6 +368,28 @@ that level first. Device tests are never sent. When more than 10 alerts arrive
 at once, the first 10 are sent and one more call says how many were left out.
 Calls go out one after another, in order, with `User-Agent: Homestead alerts`.
 
+A call that does not go through (no answer, a timeout, a server error, a rate
+limit, or an address or token the service does not take yet: 401, 403, 404)
+is tried again on later rounds, at 1, 2, 4 and 8 minutes and then every 10,
+for up to an hour after its alert was raised; at most 50 calls wait, and when
+more pile up the oldest are dropped first. Newer alerts wait behind them, so
+the order holds. Turning the webhook off, on again or to a new address starts
+afresh: calls that waited for the one before are dropped, never sent to the
+new address. A call the service refuses for what it is (400, 405, 411,
+413, 414, 415 or 422) is dropped at once. Dropped calls are counted on the
+card's last-call line, each with its reason: refused, not sent within an hour,
+or more than 50 waiting. An alert counts as sent only once its call went
+through, so a clear follows only an alert the service has; an alert that
+clears while its own call is still waiting sends neither. Delivery is at
+least once: a call that timed out after the service took it is sent again,
+and so can a call in flight while another copy of Homestead becomes the
+leader. Generic JSON carries `key` and `at`, so a receiver can drop repeats.
+While calls have been tried and failed for 10 minutes, the bell says **The
+alert webhook is not taking alerts**, with the last error and how many wait;
+that alert is never sent to the webhook itself, and it clears at the next
+call that goes through, once nothing is left to try, or when the webhook is
+turned off.
+
 | Format | What is sent |
 | --- | --- |
 | Generic JSON (the default) | A POST of JSON: `event` (`alert`), `phase` (raised, worsened or resolved), `severity`, `category`, `key`, `title`, `body`, `href`, `at`, and `title: body` as `text`, `content` and `message` |

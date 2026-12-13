@@ -357,6 +357,7 @@ def _alert_sources():
     take("cronjobs", lambda: CRONJOBS.cronjob_alert_facts(keep))
     take("outage", lambda: OUTAGE.alert_facts())
     take("outage-lan", OUTAGE_CARRY.alert_facts)
+    take("alert-webhook", ALERT_WEBHOOK.alert_facts)
     take("starts-after", lambda: START_ORDER.alert_facts(cached("wl", 5, WORKLOADS.get_workloads)))
     take("housekeeping", lambda: HOUSEKEEPING.alert_facts(cached("housekeeping", 60, HOUSEKEEPING.report)))
     take("forecast", lambda: FORECAST.alert_facts(FORECAST.report()))
@@ -388,13 +389,14 @@ def _alert_sources():
 
 def push_alerts(fresh):
     """Wakes every device that wants one of these alerts, and belongs to a user
-    still here; and sends them to the alert webhook, if one is set (#741)."""
-    if not fresh:
-        return None
+    still here; and sends them to the alert webhook, if one is set (#741). The
+    webhook hears every round, new alerts or not, to try again what it could not send (#1732)."""
     try:
-        ALERT_WEBHOOK.deliver(fresh)
+        ALERT_WEBHOOK.deliver(fresh or [])
     except Exception as error:
         print(f"alert webhook: {str(error)[:160]}", flush=True)
+    if not fresh:
+        return None
     users = {u["name"] for u in AUTH.list_users()}
     urgent = any(e["severity"] == "critical" and e["phase"] in ("raised", "worsened") for e in fresh)
     visible = {user: ALERTS.for_user(fresh, user) for user in users}
