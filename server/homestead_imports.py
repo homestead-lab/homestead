@@ -361,11 +361,13 @@ def _shm_mb(size):
 
 def _tmpfs_mb(options):
     """The size a tmpfs mount was given, in MiB, or 0 when it was not."""
-    match = re.search(r"size=(\d+)([kmg]?)", str(options or "").lower())
+    # A percentage is of the source host's memory, so it is left unknown and
+    # the form offers its default size.
+    match = re.search(r"size=(\d+(?:\.\d+)?)([kmgt]?)(?=,|$)", str(options or "").lower())
     if not match:
         return 0
-    amount, unit = int(match.group(1)), match.group(2)
-    scale = {"": 1 / 1024 ** 2, "k": 1 / 1024, "m": 1, "g": 1024}[unit]
+    amount, unit = float(match.group(1)), match.group(2)
+    scale = {"": 1 / 1024 ** 2, "k": 1 / 1024, "m": 1, "g": 1024, "t": 1024 ** 2}[unit]
     return max(1, int(amount * scale))
 
 

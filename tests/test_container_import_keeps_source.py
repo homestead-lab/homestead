@@ -300,5 +300,20 @@ class FsGroupPolicyTests(unittest.TestCase):
         self.assertEqual((100, "OnRootMismatch"), (security["fsGroup"], security["fsGroupChangePolicy"]))
 
 
+class TmpfsSizeTests(_Inspecting):
+    """15-14: a tmpfs size Docker accepts is not read as 1 MiB."""
+
+    def sizes(self, **tmpfs):
+        cfg = self.inspect(docker_inspect(host={"Tmpfs": tmpfs}))
+        return {m["path"]: m["size_mb"] for m in cfg["mounts"] if m["type"] == "tmpfs"}
+
+    def test_terabytes_and_decimals_are_read(self):
+        self.assertEqual({"/a": 1024 * 1024, "/b": 1536},
+                         self.sizes(**{"/a": "rw,size=1t", "/b": "size=1.5g"}))
+
+    def test_a_percentage_is_unknown_so_the_default_applies(self):
+        self.assertEqual({"/tmp/cache": 0}, self.sizes(**{"/tmp/cache": "rw,size=50%"}))
+
+
 if __name__ == "__main__":
     unittest.main()
