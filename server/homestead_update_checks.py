@@ -14,6 +14,7 @@ import time
 import urllib.error
 
 import homestead_forced as FORCED
+import homestead_topology as TOPOLOGY
 
 
 def _pod_digest(pods, container):
@@ -30,9 +31,9 @@ def _pod_digest(pods, container):
     return ""
 def _matching_pods(dep, pods):
     ns = dep["metadata"]["namespace"]
-    labels = dep["spec"].get("selector", {}).get("matchLabels", {})
+    selector = dep["spec"].get("selector") or {}
     return [p for p in pods if p["metadata"].get("namespace") == ns and
-            all(p["metadata"].get("labels", {}).get(k) == v for k, v in labels.items())]
+            TOPOLOGY.owns(selector, p["metadata"].get("labels") or {})]
 def _last_known(ns, name, container):
     """What the last scan found for this container, kept while the registry
     asks Homestead to slow down."""

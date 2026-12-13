@@ -176,5 +176,26 @@ class UpdateCounts(unittest.TestCase):
         self.assertEqual(1, report["updates"])
 
 
+class SelectorExpressionsInChecks(CheckTests):
+    """An expressions-only selector matched every pod in the namespace, so the
+    running digest could come from another app's container of the same name."""
+
+    def test_the_running_digest_comes_from_the_apps_own_pod(self):
+        dep = deployment("example/app:1.0.0", selector={"matchExpressions": [
+            {"key": "app", "operator": "In", "values": ["demo"]}, {"key": "canary", "operator": "DoesNotExist"}]})
+        other = pod({"app": "other"}, digest=REBUILT, name="other-1")
+        canary = pod({"app": "demo", "canary": "yes"}, digest=REBUILT, name="demo-canary")
+        result = self.check("example/app:1.0.0", ["1.0.0"], remote=RUNNING, dep=dep,
+                            pods=[other, canary, pod({"app": "demo"})])
+        self.assertEqual(RUNNING, result["images"][0]["current_digest"])
+        self.assertFalse(result["available"])
+
+    def test_an_empty_selector_owns_no_pods(self):
+        dep = deployment("example/app:1.0.0", selector={})
+        result = self.check("example/app:1.0.0", ["1.0.0"], dep=dep, pods=[pod({"app": "other"}, digest=REBUILT)])
+        self.assertEqual("", result["images"][0]["current_digest"])
+        self.assertTrue(result["images"][0].get("unchecked"), "nothing of its own runs yet")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,20 @@ def selected(selector, labels):
     return True
 
 
+def owns(selector, labels):
+    """Whether a workload's selector picks a pod with these labels: its
+    matchLabels and matchExpressions both. Unlike a Kubernetes selector, an
+    empty one picks nothing here: a Deployment always has one, and reading
+    none as "every pod" gave an app every pod in its namespace."""
+    selector = selector or {}
+    if not (selector.get("matchLabels") or selector.get("matchExpressions")):
+        return False
+    try:
+        return selected(selector, labels or {})
+    except Unknown:
+        return False
+
+
 def terms(pod, kind):
     return (((pod.get("spec") or {}).get("affinity") or {}).get(kind) or {}).get(REQUIRED) or []
 
