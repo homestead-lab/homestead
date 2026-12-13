@@ -107,12 +107,12 @@ test("validated sets keep the storage failure, both test links and a guarded rev
   const installed = {spec:target,move:{status:"unavailable",reason:"No tests"},conditional:[{target,disk_count:3}]};
   const offer = run("conditionalOffer")(installed);
   assert.match(offer,/Validated update/);
-  assert.match(offer,/Your cluster[\s\S]*Enough space/);
+  assert.match(offer,/This cluster[\s\S]*Enough space/);
   assert.match(offer,/<details[^>]*data-disclosure="test-guarded">\s*<summary>Homestead test results[\s\S]*separate three-host cluster[\s\S]*simulated low disk space[\s\S]*2m 9s/);
-  assert.doesNotMatch(offer,/ui-callout warn|Your cluster needs more/);
+  assert.doesNotMatch(offer,/ui-callout warn|This cluster needs more/);
   const local = run("localDiskStatus");
   assert.equal(local(null),"");
-  assert.match(local({state:"low",reason:"disk3 needs 5 GiB more free space."}),/ui-callout warn[\s\S]*Your cluster[\s\S]*disk3 needs 5 GiB/);
+  assert.match(local({state:"low",reason:"disk3 needs 5 GiB more free space."}),/ui-callout warn[\s\S]*This cluster[\s\S]*disk3 needs 5 GiB/);
   assert.doesNotMatch(local({state:"unknown",reason:"No readings"}),/ui-callout warn|Enough space|needs more disk space/);
   assert.match(offer,/runs\/42[\s\S]*runs\/43/);
   assert.match(offer,/Review update/);

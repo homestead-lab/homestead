@@ -816,9 +816,9 @@ CI can publish a passing fresh installation independently of the paths that reac
 
 Settings → Updates shows the latest completed rehearsal and links to its checks. When apps and a normal restart pass but the low-space restart fails, expand **Versions in this test** to see the exact platform and kernel. The report alone cannot enable updates. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
 
-### Your disk space and Homestead test results
+### Disk space on this cluster and Homestead test results
 
-**Your cluster** uses your hosts’ storage readings. A low-space warning identifies a host reporting disk pressure or a disk that needs more space. If a reading is missing, Homestead holds the update until it can verify the disks.
+**This cluster** uses your hosts’ storage readings. A low-space warning identifies a host reporting disk pressure or a disk that needs more space. If a reading is missing, Homestead holds the update until it can verify the disks.
 
 Expand **Homestead test results** to see the simulated low-space test and its recovery time. These timings describe Homestead’s test cluster. A set that failed this test can still qualify as **Validated** if it passed normal operation, recovered both original files once space was available, and passed a separate three-host rolling restart test. Each host must return with Homestead running, the original files intact and all copies healthy.
 

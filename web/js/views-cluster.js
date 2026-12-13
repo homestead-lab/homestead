@@ -462,11 +462,11 @@ function storageEvidence(row) {
 
 function localDiskStatus(check) {
   if (!check) return "";
-  if (check.state === "low") return UI.callout("warn", "Your cluster needs more disk space",
+  if (check.state === "low") return UI.callout("warn", "This cluster needs more disk space",
     esc(check.reason) + " Volumes could stay offline after a restart.", {className:"combo-notice"});
-  if (check.state !== "ready") return UI.callout("info", "Could not verify your cluster’s storage",
+  if (check.state !== "ready") return UI.callout("info", "Could not verify storage on this cluster",
     esc(check.reason || "Check storage before updating."), {className:"combo-notice"});
-  return `<div class="combo-line"><span>Your cluster · ${esc(check.count)} ${check.count === 1 ? "disk" : "disks"}</span>${UI.chip("Enough space", "ok")}</div>`;
+  return `<div class="combo-line"><span>This cluster · ${esc(check.count)} ${check.count === 1 ? "disk" : "disks"}</span>${UI.chip("Enough space", "ok")}</div>`;
 }
 
 function conditionalOffer(installed) {
@@ -534,12 +534,12 @@ window.reviewCombinationMove = async targetId => {
     const gib = n => (n / 2 ** 30).toFixed(1) + " GiB";
     const shared = !!plan.target_pin?.tested_topology;
     const validated = !!plan.target_pin?.rolling_run || shared;
-    const diskReview = conditional ? (shared ? UI.lead("Homestead tested these versions on three hosts. Restarting your only host interrupts its services.") : "")
+    const diskReview = conditional ? (shared ? UI.lead("Homestead tested these versions on three hosts. Restarting the only host interrupts its services.") : "")
       + localDiskStatus({state:"ready",count:plan.disks.length})
-      + UI.more("Your disk space", UI.facts(plan.disks.map(d => [d.name, esc(gib(d.free) + " free · " + gib(d.minimum) + " required")]), {rows:true})
+      + UI.more("Disk space on this cluster", UI.facts(plan.disks.map(d => [d.name, esc(gib(d.free) + " free · " + gib(d.minimum) + " required")]), {rows:true})
         + UI.lead("Each disk needs at least 10 GiB or 5% of its size above its reserve, whichever is greater. Homestead rechecks before each step."))
       + storageEvidence(plan.target_pin) : "";
-    const diskConsent = conditional ? UI.ack("comboDiskConsent", "I understand that volumes may stay offline after a restart if disk space runs low.", {onchange:"moveConsentChanged()"}) : "";
+    const diskConsent = conditional ? UI.ack("comboDiskConsent", "Accept the risk of volumes staying offline if disk space runs low.", {onchange:"moveConsentChanged()"}) : "";
     const consent = hasUntested ? UI.ack("comboMoveConsent",
       `Allow ${untested === 1 ? "this untested step" : "these untested steps"} for this move only.`,
       {onchange:"moveConsentChanged()"}) : "";
