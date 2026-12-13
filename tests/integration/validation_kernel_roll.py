@@ -75,11 +75,14 @@ def ha_storage_class(leader):
 def volumes(leader, ha):
     result = {}
     for mode in ("rwo", "rwx"):
-        pv = leader.kubectl(f"get pvc edge-{mode} -o jsonpath='{{.spec.volumeName}}'").strip()
-        if not pv:
-            raise ValueError(f"edge-{mode} has no bound volume")
         ns = "-n longhorn-system get "
         def ready():
+            # The first API read can race a leader election after a reboot.
+            # Use the same bounded wait as the remaining storage checks.
+            pv = leader.kubectl(f"get pvc edge-{mode} --request-timeout=10s -o jsonpath='{{.spec.volumeName}}'",
+                                timeout=20).strip()
+            if not pv:
+                raise ValueError(f"edge-{mode} has no bound volume")
             volume = json.loads(leader.kubectl(ns + "volumes.longhorn.io " + shlex.quote(pv) + " -o json"))
             selector = " -l longhornvolume=" + shlex.quote(pv) + " -o json"
             engines = json.loads(leader.kubectl(ns + "engines.longhorn.io" + selector))["items"]
