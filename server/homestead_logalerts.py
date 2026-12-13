@@ -8,9 +8,10 @@ by the leader).
 What shapes it:
 - **Counts, never lines, never the query.** An alert carries the rule's
   name, its apps and a number. A log line can hold a password or a token,
-  and so can a search for one; an alert's title and body go to alerts.json
-  (kept in config backups), to every subscribed device's lock screen and to
-  the bell. A name that repeats the query is refused for the same reason.
+  and so can a search for one; an alert's title and body go to alerts.json,
+  to every subscribed device's lock screen and to the bell, and the rule
+  itself to configuration backups (homestead_config_parts). A name that
+  repeats the query is refused for the same reason.
 - **Its own thread, leader only.** The worker reads once a minute; the
   shared alert loop only takes its last facts (alert_facts), so a slow read
   or a slow expression never holds up any other alert source.

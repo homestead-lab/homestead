@@ -93,8 +93,14 @@ def _held(part):
     """What the part holds now, as a backup saves it: [{"kind", "name", "namespace", "object"}]."""
     held = [{"kind": kind, "name": name, "namespace": namespace, "object": _read(kind, namespace, name)}
             for kind, namespace, name in _objects(part)]
-    return held + [{"kind": "piece", "name": piece["name"], "namespace": "", "object": piece["export"]()}
-                   for piece in _pieces(part)]
+    for piece in _pieces(part):
+        try:
+            value = piece["export"]()
+        except Exception as error:
+            raise ValueError(f"{part['label']} could not be read, so no backup was made. "
+                             f"Untick it to back up the rest. Error: {_error_text(error)}") from None
+        held.append({"kind": "piece", "name": piece["name"], "namespace": "", "object": value})
+    return held
 
 
 def parts():
