@@ -325,6 +325,16 @@ def _watchdog_facts():
     return PROBE.watchdog_alert_facts(temps)
 
 
+# The alert look runs every 20 s. The Harvester version changes only with an
+# upgrade, whose own page forgets it at once (homestead_upgrades); kept 15 s
+# it was read again on every look, and on any other platform that was a
+# failing settings read and a list of every host (#1734).
+VERSION_SECONDS = 300
+# The held-volumes alert lists every attachment, host and volume: every
+# other look is soon enough for an alert that waits 60 s to raise.
+HELD_SECONDS = 30
+
+
 def _alert_sources():
     """What each source sees now; None where it could not look."""
     results = {}
@@ -340,11 +350,15 @@ def _alert_sources():
     take("longhorn", lambda: ALERTS.longhorn_facts(MODULE_ROUTES.page("ov", get_overview)))
     take("jobs", lambda: ALERTS.job_facts(OPS.snapshot()))
     take("self-loops", LOOP_HEALTH.alert_facts)
-    take("joins", lambda: ALERTS.join_facts(kget("/api/v1/nodes").get("items", [])))
+    # One list of the hosts for the look's own readers (#1734): read once, and
+    # never an old copy (a failed read is None for each, as before).
+    nodes = CACHE.fresh(lambda: cached("alert-look-nodes", 15, lambda: KUBE.items("/api/v1/nodes", read=kget)))
+    take("joins", lambda: ALERTS.join_facts(nodes()))
     take("addresses", lambda: VIPS.alert_facts(cached("network", keep, INV.inventory).get("addresses")))
     take("capacity", lambda: LHCAP.alert_facts(MODULE_ROUTES.page("lhcap", LHCAP.status, 15)))
     take("detached-copies", lambda: LHREBUILD.alert_facts(cached("lhrebuild", 30, LHREBUILD.status)))
-    take("held-volumes", lambda: LHCAP.held_alert_facts(LHCAP.held_status()))
+    take("held-volumes", lambda: LHCAP.held_alert_facts(CACHE.fresh(lambda: cached(
+        "held-volumes", HELD_SECONDS, lambda: LHCAP.held_status(nodes=nodes())))()))
     take("self-data-grow", SELF_DATA_GROW.alert_facts)
     take("self-data-placement", lambda: SELF_PLACEMENT.alert_facts(cached("self-data-placement", 60, SELF_PLACEMENT.status)))
     take("salvage-blocked", lambda: LHCAP.salvage_alert_facts(cached("salvage-blocked", 60, LHCAP.salvage_status)))
@@ -375,7 +389,7 @@ def _alert_sources():
     take("shared-locks", SHARED.alert_facts)
     take("audit", AUDIT_LOG.alert_facts)
     take("platform", lambda: ALERTS.upgrade_facts(UPGRADES.report(
-        cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version))))
+        cached(CLUSTER.VERSION_KEY, VERSION_SECONDS, CLUSTER.harvester_version))))
     # Last: which of the sources above has failed for a while (#1732).
     take("alert-sources", lambda: ALERTS.source_facts(now))
     # Twice a day whether or not anyone is looking - the Containers header and
@@ -426,7 +440,7 @@ def _settle_node_down():
     global _next_share_hosts_check
     if _node_down_settled[0] or time.monotonic() < _next_share_hosts_check:
         return
-    if cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version):
+    if cached(CLUSTER.VERSION_KEY, VERSION_SECONDS, CLUSTER.harvester_version):
         _node_down_settled[0] = True
         return
     results = LHCAP.ensure_recovery_defaults()
