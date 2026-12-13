@@ -6,6 +6,7 @@ import time
 import homestead_components as COMPONENTS
 import homestead_combination_paths as PATHS
 import homestead_combinations as COMBINATIONS
+import homestead_conditional as CONDITIONAL
 import homestead_operations as OPS
 import homestead_validated as POLICY
 import homestead_validation_parts as PARTS
@@ -46,6 +47,7 @@ def _live(target_id):
     doc = POLICY.combination_catalog()
     if not doc:
         raise ValueError("The signed catalogue is unavailable.")
+    doc = CONDITIONAL.scoped(doc, target_id)
     target = next((r for r in COMBINATIONS.rows(doc) if r["id"] == target_id), None)
     if not target:
         raise ValueError("The reviewed target is no longer in the signed catalogue.")
@@ -90,6 +92,8 @@ def _check_live(ref, index):
     if target != plan["target_pin"] or remaining != plan["steps"][index:]:
         raise ValueError("The signed destination or remaining steps changed. Open a new review.")
     _health(observed, plan["health"])
+    if "disks" in plan:
+        CONDITIONAL.headroom(COMPONENTS.kget, plan["disks"])
 
 
 def recheck_current(ref):
@@ -122,6 +126,8 @@ def preview(body):
         evidence = _health(observed)
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
+        if "blocked_volumes" in target:
+            pin["disks"] = CONDITIONAL.headroom(COMPONENTS.kget)
         key = _digest(pin)
         now = int(time.time())
         with OPS.transaction() as txn:
@@ -132,13 +138,14 @@ def preview(body):
                     return {**_review(ref), "id": item["id"], "checksum": ref["checksum"]}
             plan = {**pin, "created": now, "expires": now + PREVIEW_SECONDS}
             ref = {"plan": plan, "key": key, "checksum": _digest(plan), "stage": "review", "idx": 0}
-            job = OPS.start(KIND, "Move to a tested combination", {"kind": "Cluster", "name": "Platform"},
+            title = "Conditional platform update" if "disks" in pin else "Move to a tested combination"
+            job = OPS.start(KIND, title, {"kind": "Cluster", "name": "Platform"},
                             "/settings?tab=updates#settingsComponents", ref, "Waiting for approval of these exact steps.")
             return {**plan, "id": job["id"], "checksum": ref["checksum"]}
 
 
 def start(body):
-    if set(body) - {"id", "checksum", "confirm", "accept_untested"}:
+    if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk"}:
         raise ValueError("Start accepts only the stored review and its confirmations. Open a new review to change the plan.")
     with POLICY.POLICY_LOCK:
         current = _job(OPS.stored(), body.get("id"))
@@ -147,6 +154,8 @@ def start(body):
         if (body.get("checksum") != ref["checksum"] or body.get("confirm") is not True
                 or (plan["untested"] and body.get("accept_untested") is not True)):
             raise ValueError("Confirm the exact move and explicitly accept every untested intermediate combination.")
+        if "disks" in plan and body.get("accept_disk_risk") is not True:
+            raise ValueError("Confirm that a restart with low disk space could leave volumes offline.")
         if ref.get("approved"):
             return _public(current)
         if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
@@ -159,6 +168,7 @@ def start(body):
                 raise ValueError("This review changed or expired. Open a new review.")
             POLICY.require_idle_platform(txn.items, OPS.TERMINAL)
             item["ref"].update(approved=True, accept_untested=body.get("accept_untested") is True,
+                               accept_disk_risk=body.get("accept_disk_risk") is True,
                                deadline=int(time.time()) + plan["run_seconds"], platform_part=KIND, stage="ready")
             OPS._finish(item, "running", 0, "Approved. Checking health before the first step.")
             txn.save()
@@ -173,6 +183,7 @@ def authorized_step(operation_id, *, pending_child_id=None):
     plan = _review(ref)
     if (item["status"] != "running" or item.get("cancel_request") or ref.get("approved") is not True
             or ref.get("platform_part") != KIND or (plan["untested"] and ref.get("accept_untested") is not True)
+            or ("disks" in plan and ref.get("accept_disk_risk") is not True)
             or time.time() >= ref.get("deadline", 0) or not 0 <= ref["idx"] < len(plan["steps"])):
         raise ValueError("The move no longer authorizes this step.")
     children = _children(items, item)
@@ -219,6 +230,8 @@ def resolve(item):
                 ref.update(idx=index + 1, stage="ready")
                 if ref["idx"] == len(plan["steps"]):
                     ref["stage"] = "complete"
+                    if "disks" in plan:
+                        return "succeeded", 100, "Conditional update complete. Health checks passed. Keep free space on every disk."
                     return "succeeded", 100, "The cluster matches the tested destination. The final health checks passed."
                 return "running", int(100 * ref["idx"] / len(plan["steps"])), "Step completed and health checks passed."
             if stage != "ready":
@@ -279,7 +292,9 @@ def job_view(item, out):
     steps = ref.get("plan", {}).get("steps", [])
     out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
                    "steps": [{"name": PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
-                              "tested": bool(s["combination"])} for s in steps]}
+                              "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
+    if "disks" in ref.get("plan", {}):
+        out["move"]["conditional"] = True
 
 
 def register(ops):

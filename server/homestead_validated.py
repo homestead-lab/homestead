@@ -201,7 +201,7 @@ def tick(now=None):
 def combination_catalog():
     """Only a signed list can authorize a combined install or upgrade, including offline."""
     document, _ = current()
-    return document if COMBINATIONS.rows(document) and verify(document) else {}
+    return document if (COMBINATIONS.rows(document) or document.get(COMBINATIONS.CONDITIONAL)) and verify(document) else {}
 
 
 def summary(now=None):

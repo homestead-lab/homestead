@@ -98,6 +98,25 @@ test("test cluster failures keep recovery details visible and escape profile and
   assert.match(status({latest:{...latest,outcome:"success",reasons:[]}}), /Passed/);
 });
 
+test("conditional updates show recovery evidence and need their own consent", async () => {
+  const run = page();
+  const target = {id:"conditional", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},
+    homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1"},blocked_volumes:["rwx"],recovery_seconds:121};
+  const offer = run("conditionalOffer");
+  assert.match(offer({conditional:[{target,disk_count:6}]}), /Conditional set[\s\S]*2m 1s[\s\S]*Review conditional update/);
+  const held = offer({conditional:[{target,reason:"Need 20 GiB more space."}]});
+  assert.match(held,/Need 20 GiB/);
+  assert.doesNotMatch(held,/Review conditional update/);
+  run(`globalThis.result = {}; globalThis.disk = {checked:false}; globalThis.button = {};
+    globalThis.sent = []; $ = id => id === "#comboMoveResult" ? result : disk;
+    api = async (path, options) => { sent.push(JSON.parse(options.body)); return {operation:"conditional"} };
+    toast = () => {}; closeModal = () => {}; clusterComponentsPaint = () => {};`);
+  await run('startCombinationMove(button,"move","hash",false,true)');
+  assert.equal(run("sent.length"), 0);
+  await run('disk.checked=true; startCombinationMove(button,"move","hash",false,true)');
+  assert.equal(run("sent[0].accept_disk_risk"), true);
+});
+
 test("starting a move with an untested step requires consent tied to the reviewed plan", async () => {
   const run = page();
   run(`globalThis.result = {}; globalThis.consent = {checked:false}; globalThis.button = {};

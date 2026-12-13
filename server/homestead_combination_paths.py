@@ -84,6 +84,13 @@ def plan(document, observed, versions, next_step, target_id=None):
             withdrawn.add(state)
         elif row.get("kernel_package_version") == revision and C.available(document, row):
             signed[state] = row  # transition() prefers the last matching available record.
+    # A low-space failure is not a missing test. Never cross one under the
+    # generic consent for untested steps. Only an explicitly scoped target
+    # or an independently passing full result can be in the signed graph.
+    for row in C.check_conditional(document):
+        if (row["parts"].keys() == observed["parts"].keys() and row["topology"] == observed["topology"]
+                and row["kernel_package_version"] == revision and C.host_matches(row["host"], observed["host"])):
+            withdrawn.add(tuple(row["parts"][name] for name in names))
     if len(signed) + len(withdrawn) > MAX_ROWS:
         return _result("unavailable", "The catalogue exceeds the route search limit.")
     current = signed.get(start)
