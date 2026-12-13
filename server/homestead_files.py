@@ -30,6 +30,7 @@ from homestead_console import read_frame
 import homestead_pod_exec as POD_EXEC
 import homestead_names as NAMES
 import homestead_routes as ROUTER
+import homestead_transfer_jobs as JOBS
 
 kget = ksend = None
 API = None
@@ -239,7 +240,7 @@ def close_session(namespace, pvc, wait=20, sleep=time.sleep):
     namespace, pvc = _name(namespace, "namespace"), _name(pvc, "volume name")
     if pvc.startswith("homestead-snapshot-files-"):
         raise PermissionError("Close snapshot copies through their snapshot browser")
-    if (namespace, pvc) in BUSY_CLAIMS:
+    if _busy(namespace, pvc):
         return {"ok": True, "stopped": False, "busy": True}
     pod = pod_name(pvc)
     _stop_old_helper(namespace, pvc)
@@ -292,6 +293,12 @@ def cleanup(now=None):
     now = time.time() if now is None else now
     selector = urllib.parse.quote(NAMES.key("task") + "=files")
     pods = kget(f"/api/v1/pods?labelSelector={selector}").get("items", [])
+    try:
+        busy, unknown = JOBS.busy_claims(now) | BUSY_CLAIMS, False
+    except JOBS.Unknown:
+        # Which helpers other copies' jobs use is not known: none is removed
+        # until the job file reads again.
+        busy, unknown = BUSY_CLAIMS, True
     removed = []
     for pod in pods:
         meta, spec = pod.get("metadata", {}), pod.get("spec", {})
@@ -316,6 +323,10 @@ def cleanup(now=None):
             seen = 0
         idle = bool(seen) and now - seen >= IDLE_SECONDS
         if not terminal and not idle and now - created < max(1, deadline):
+            continue
+        # A copy, move or restore through it, in any copy of Homestead, keeps
+        # it: a Move's removal step touches nothing for up to ten minutes.
+        if not terminal and (unknown or (namespace, claim) in busy):
             continue
         preconditions = {"uid": meta["uid"]}
         if meta.get("resourceVersion"):
@@ -790,11 +801,23 @@ def upload(namespace, pvc, path, name, data, offset=0, final=False, token=""):
 
 
 # Copies and moves between two volumes run in the background: the helper of
-# one sends a tar, the other's unpacks it. Progress is what has passed.
+# one sends a tar, the other's unpacks it. Progress is what has passed. Each
+# job is in this copy's memory and, for the other copies of Homestead, in
+# homestead_transfer_jobs on the data volume.
 _JOBS, _JOBS_LOCK = {}, threading.Lock()
-# Claims a restore is writing into (homestead_snapshot_restore): closing the
-# file manager leaves their helper running until the restore ends.
+# Claims a copy, move or restore in this copy is using: closing the file
+# manager leaves their helpers running until it ends. Other copies' jobs
+# count through homestead_transfer_jobs.
 BUSY_CLAIMS = set()
+
+
+def _busy(namespace, pvc):
+    if (namespace, pvc) in BUSY_CLAIMS:
+        return True
+    try:
+        return (namespace, pvc) in JOBS.busy_claims()
+    except JOBS.Unknown:
+        return True
 
 
 def transfer(source, target, paths, move=False):
@@ -816,12 +839,32 @@ def transfer(source, target, paths, move=False):
     if clash.strip():
         raise ValueError(f"{clash.decode('utf-8', 'replace').split()[0]} is already there")
     job = {"id": secrets.token_hex(8), "status": "running", "bytes": 0, "error": "", "move": bool(move),
-           "from": f"{src_pvc}", "to": f"{dst_pvc}", "names": names, "started": time.time()}
+           "from": f"{src_pvc}", "to": f"{dst_pvc}", "names": names, "started": time.time(),
+           "uses": JOBS.uses(claims=[(src_ns, src_pvc), (dst_ns, dst_pvc)])}
+    claims = {(src_ns, src_pvc), (dst_ns, dst_pvc)}
     with _JOBS_LOCK:
         _JOBS[job["id"]] = job
-    threading.Thread(target=_transfer, args=(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder),
+        BUSY_CLAIMS.update(claims)
+    JOBS.put(job)
+    threading.Thread(target=_run_transfer, args=(job, claims, src_ns, src_pod, sources, dst_ns, dst_pod, folder),
                      name="files-transfer", daemon=True).start()
-    return {"ok": True, "job": dict(job)}
+    return {"ok": True, "job": _shown(job)}
+
+
+def _run_transfer(job, claims, *args):
+    """A copy between volumes; its helpers are kept until it ends."""
+    try:
+        with JOBS.running(job):
+            _transfer(job, *args)
+    finally:
+        with _JOBS_LOCK:
+            running = {claim for other in _JOBS.values() if other is not job and other.get("status") == "running"
+                       for claim in map(tuple, (other.get("uses") or {}).get("claims", []))}
+            BUSY_CLAIMS.difference_update(claims - running)
+
+
+def _shown(job):
+    return {key: value for key, value in job.items() if key != "uses"}
 
 
 def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_argv=None, touch_source=True):
@@ -931,9 +974,13 @@ def transfer_status(job_id):
         for key in [k for k, v in _JOBS.items() if v.get("finished") and time.time() - v["finished"] > 3600]:
             del _JOBS[key]
         job = _JOBS.get(str(job_id or ""))
+    if job:
+        return _shown(job)
+    # Started in another copy of Homestead: as that copy last saved it.
+    job = JOBS.get(job_id)
     if not job:
         raise ValueError("that copy is no longer known here")
-    return dict(job)
+    return job
 
 
 # Its routes and who may use them (homestead_routes.py): a volume's files

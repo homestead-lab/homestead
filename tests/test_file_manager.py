@@ -5,6 +5,7 @@ import base64
 import io
 import sys
 import tarfile
+import tempfile
 import time
 import unittest
 import zipfile
@@ -14,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_files as files
 import homestead_route_policy as POLICY
+import homestead_shared as SHARED
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rebind import keep_bound
 
@@ -38,7 +40,9 @@ class Base(unittest.TestCase):
         self.helper = Helper()
         patches = [mock.patch.object(files, "_sh", side_effect=self.helper.sh),
                    mock.patch.object(files, "open_session", return_value={"namespace": "lab", "pod": "homestead-files-data"}),
-                   mock.patch.object(files, "_touch", return_value=True)]
+                   mock.patch.object(files, "_touch", return_value=True),
+                   # The job file other copies of Homestead read (homestead_transfer_jobs).
+                   mock.patch.object(SHARED, "DIR", self.enterContext(tempfile.TemporaryDirectory()))]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -188,6 +192,8 @@ class Transfers(Base):
         self.assertEqual("running", answer["job"]["status"])
         self.assertEqual(1, len(started))
         self.assertEqual(answer["job"]["id"], files.transfer_status(answer["job"]["id"])["id"])
+        files._JOBS.clear()
+        files.BUSY_CLAIMS.clear()
 
 
 class Sessions(unittest.TestCase):

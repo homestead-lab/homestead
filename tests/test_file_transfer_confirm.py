@@ -18,6 +18,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_files as files
 import homestead_pod_exec as POD_EXEC
+import homestead_shared as SHARED
+
+REAL_THREAD = files.threading.Thread
 
 
 def server_frame(channel, data, opcode=0x2):
@@ -95,13 +98,22 @@ class Exec(unittest.TestCase):
             mock.patch.object(files, "_exec", side_effect=self.exec),
             mock.patch.object(files.POD_EXEC, "connect", side_effect=lambda *a, **k: self.socks.pop(0)),
             mock.patch.object(files.threading, "Thread", side_effect=self.thread),
+            mock.patch.object(SHARED, "DIR", self.store()),
         ]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
+    def store(self):
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return folder.name
+
     @staticmethod
     def thread(target, args=(), name="", daemon=True):
+        if name != "files-transfer":     # the job's heartbeat stays a real thread
+            return REAL_THREAD(target=target, args=args, name=name, daemon=daemon)
         return mock.Mock(start=lambda: target(*args))
 
     def sh(self, namespace, pod, script, stdin=b"", timeout=30):

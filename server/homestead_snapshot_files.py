@@ -19,6 +19,7 @@ import homestead_csi_restore as CSI
 import homestead_files as FILES
 import homestead_pod_exec as POD_EXEC
 import homestead_pod_resources as RESOURCES
+import homestead_transfer_jobs as JOBS
 
 PREFIX = "homestead-snapshot-files-"
 LABEL = "homestead.io/snapshot-files"
@@ -29,8 +30,10 @@ kget = ksend = image = None
 system_namespaces = set()
 SC = "/apis/storage.k8s.io/v1/storageclasses/"
 _lock = threading.RLock()
-# Sessions restores are copying from (homestead_snapshot_restore), counted:
-# cleanup leaves them, and a close waits, until the last restore ends.
+# Sessions restores in this copy are copying from (homestead_snapshot_restore),
+# counted: cleanup leaves them, and a close waits, until the last restore
+# ends. Restores in other copies of Homestead count through
+# homestead_transfer_jobs.
 ACTIVE_RESTORES = collections.Counter()
 CLOSE_AFTER_RESTORE = set()
 
@@ -327,20 +330,57 @@ def _delete(path, obj, owner_uid=None, version=False):
     CSI._delete(path, obj, version=version)
 
 
+def _mark_closing(record, paths):
+    if not record["metadata"]["annotations"].get("homestead.io/closing"):
+        ksend("PATCH", paths[0], {"metadata": {"resourceVersion": record["metadata"]["resourceVersion"],
+              "annotations": {"homestead.io/closing": "true"}}}, ctype="application/merge-patch+json")
+
+
+def _mark_closing_for_later(namespace, name):
+    """A close while another copy of Homestead restores from the session:
+    marked closing, so the leader's clean-up closes it once that restore has
+    ended. A conflict (the record changed) is tried once more; a mark that
+    cannot be made is said in the log, and the session then closes when it
+    expires."""
+    for _ in range(2):
+        record = _record(namespace, name)
+        if record is None:
+            return
+        try:
+            _mark_closing(record, _paths(namespace, name))
+            return
+        except urllib.error.HTTPError as error:
+            if error.code != 409:
+                break
+        except Exception:
+            break
+    print(f"snapshot browser {namespace}/{name}: it could not be marked closing while another copy of "
+          "Homestead restores from it, so it closes when it expires", flush=True)
+
+
 @serialized
 def close(namespace, name):
     if ACTIVE_RESTORES[(namespace, name)]:
-        # Removing the copy now would cut a restore off mid-file; the
-        # restore closes the session when it ends.
+        # Removing the copy now would cut a restore off mid-file. The restore
+        # runs in this copy, which closes the session when it ends. Nothing is
+        # marked: a mark would let another copy's clean-up close it at once
+        # when the job file on the data volume cannot be read.
         CLOSE_AFTER_RESTORE.add((namespace, name))
+        return {"state": "closing"}
+    try:
+        elsewhere = (namespace, name) in JOBS.busy_sessions()
+    except JOBS.Unknown:
+        # Whether a restore in another copy reads from it is not known.
+        elsewhere = True
+    if elsewhere:
+        # The restore runs in another copy of Homestead.
+        _mark_closing_for_later(namespace, name)
         return {"state": "closing"}
     record = _record(namespace, name)
     if record is None:
         return {"state": "closed"}
     paths = _paths(namespace, name)
-    if not record["metadata"]["annotations"].get("homestead.io/closing"):
-        ksend("PATCH", paths[0], {"metadata": {"resourceVersion": record["metadata"]["resourceVersion"],
-              "annotations": {"homestead.io/closing": "true"}}}, ctype="application/merge-patch+json")
+    _mark_closing(record, paths)
     pod = KUBE.get_optional(paths[3], read=kget)
     if pod:
         _delete(paths[3], pod)
@@ -373,10 +413,17 @@ def cleanup():
     if KUBE.get_optional(CSI.API, read=kget) is None:
         return
     errors = []
+    try:
+        elsewhere = JOBS.busy_sessions()
+    except JOBS.Unknown:
+        # Which sessions restores in other copies read from is not known:
+        # none is closed until the job file reads again.
+        return
     for record in _items(f"{CSI.API}/volumesnapshotcontents?labelSelector={LABEL}%3Dtrue"):
         if not _owned(record):
             continue
-        if ACTIVE_RESTORES[(record["spec"]["volumeSnapshotRef"].get("namespace"), record["metadata"]["name"])]:
+        key = (record["spec"]["volumeSnapshotRef"].get("namespace"), record["metadata"]["name"])
+        if ACTIVE_RESTORES[key] or key in elsewhere:
             continue
         try:
             annotations = record["metadata"].get("annotations", {})

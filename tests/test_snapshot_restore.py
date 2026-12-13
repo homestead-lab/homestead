@@ -20,9 +20,12 @@ import homestead_leader as LEADER
 import homestead_snapshot_files as S
 import homestead_snapshot_restore as R
 import homestead_route_policy as POLICY
+import homestead_shared as SHARED
+import homestead_transfer_jobs as JOBS
 
 NAME = S.PREFIX + 'a' * 24
 LAUNCH = R._launch   # the real one: setUp stands a recorder in for it
+REAL_THREAD = threading.Thread
 
 
 class RestoreTests(unittest.TestCase):
@@ -51,6 +54,8 @@ class RestoreTests(unittest.TestCase):
             mock.patch.object(R.SNAP, 'ksend', K.ksend),
             mock.patch.object(LEADER, 'IDENTITY', 'homestead-a'),
             mock.patch.object(R, 'RENEW_EVERY', 0.01, create=True),
+            # The job file other copies of Homestead read (homestead_transfer_jobs).
+            mock.patch.object(SHARED, 'DIR', self.enterContext(tempfile.TemporaryDirectory())),
         ]
         self.kube = Kube()
         self.kube.__enter__()
@@ -62,6 +67,7 @@ class RestoreTests(unittest.TestCase):
         self.addCleanup(S.ACTIVE_RESTORES.clear)
         self.addCleanup(S.CLOSE_AFTER_RESTORE.clear)
         self.addCleanup(R.FILES.BUSY_CLAIMS.clear)
+        self.addCleanup(R.FILES._JOBS.clear)
         self.other_copy = []   # holds as_another_copy set aside
         self.threads_before = set(threading.enumerate())
         self.addCleanup(self.stop_renewing)
@@ -211,7 +217,7 @@ class RestoreTests(unittest.TestCase):
         token = R.restore_plan(self.body())['review_token']
         R.restore(self.body(review_token=token))
         self.assertIn(('lab', 'data'), R.FILES.BUSY_CLAIMS)
-        with mock.patch.object(S, '_record', side_effect=AssertionError('nothing is removed yet')):
+        with mock.patch.object(S, '_delete', side_effect=AssertionError('nothing is removed yet')):
             self.assertEqual('closing', S.close('lab', NAME)['state'])
         with mock.patch.object(S, 'close') as close:
             R._finished(self.launched[0][0], 'lab', 'data', 'lab', NAME)
@@ -244,8 +250,92 @@ class RestoreTests(unittest.TestCase):
             R._HOLDERS.clear()
         R._RUNNING.clear()
         R.FILES.BUSY_CLAIMS.clear()
+        R.FILES._JOBS.clear()
         S.ACTIVE_RESTORES.clear()
         LEADER.IDENTITY = 'homestead-b'
+
+    def test_a_restore_in_another_copy_of_homestead_is_polled_here(self):
+        token = R.restore_plan(self.body())['review_token']
+        job = R.restore(self.body(review_token=token)).body['job']
+        self.assertNotIn('uses', job)
+        self.as_another_copy()
+        shown = R.FILES.transfer_status(job['id'])
+        self.assertEqual(('running', job['title']), (shown['status'], shown['title']))
+
+    def test_closing_in_another_copy_during_a_restore_leaves_the_session_and_the_helper(self):
+        token = R.restore_plan(self.body())['review_token']
+        R.restore(self.body(review_token=token))
+        self.as_another_copy()
+        record = {'metadata': {'name': NAME, 'resourceVersion': '7', 'annotations': {}}}
+        sent = []
+        with mock.patch.object(S, '_record', return_value=record), \
+                mock.patch.object(S, 'ksend', side_effect=lambda *a, **k: sent.append(a)), \
+                mock.patch.object(S, '_delete', side_effect=AssertionError('the restore is cut off')):
+            self.assertEqual('closing', S.close('lab', NAME)['state'])
+        # Marked closing, so the leader's cleanup closes it once the restore ends.
+        self.assertEqual([('PATCH', S._paths('lab', NAME)[0])], [a[:2] for a in sent])
+        self.assertEqual('true', sent[0][2]['metadata']['annotations']['homestead.io/closing'])
+        self.assertTrue(R.FILES.close_session('lab', 'data')['busy'])
+
+    def closing_with(self, ksend):
+        record = {'metadata': {'name': NAME, 'resourceVersion': '7', 'annotations': {}}}
+        sent = []
+
+        def send(*a, **k):
+            sent.append(a)
+            return ksend(len(sent))
+        with mock.patch.object(S, '_record', return_value=record), mock.patch.object(S, 'ksend', side_effect=send), \
+                mock.patch.object(S, '_delete', side_effect=AssertionError('the restore is cut off')):
+            self.assertEqual('closing', S.close('lab', NAME)['state'])
+        return sent
+
+    def test_closing_on_the_restores_own_copy_marks_nothing(self):
+        # Review of #1700 (M1): with the job file unreadable, a mark would let
+        # another copy's clean-up close the session mid-restore.
+        token = R.restore_plan(self.body())['review_token']
+        R.restore(self.body(review_token=token))
+        self.assertEqual([], self.closing_with(lambda n: {}))
+        self.assertIn(('lab', NAME), S.CLOSE_AFTER_RESTORE)
+
+    def test_a_mark_that_meets_a_conflict_is_tried_once_more(self):
+        # Review of #1700 (N2).
+        import urllib.error
+        token = R.restore_plan(self.body())['review_token']
+        R.restore(self.body(review_token=token))
+        self.as_another_copy()
+
+        def conflict_once(n):
+            if n == 1:
+                raise urllib.error.HTTPError('u', 409, 'Conflict', {}, None)
+            return {}
+        self.assertEqual(2, len(self.closing_with(conflict_once)))
+
+    def test_a_mark_that_cannot_be_made_still_answers_closing(self):
+        import urllib.error
+        token = R.restore_plan(self.body())['review_token']
+        R.restore(self.body(review_token=token))
+        self.as_another_copy()
+
+        def broken(n):
+            raise urllib.error.HTTPError('u', 500, 'Server Error', {}, None)
+        self.assertEqual(1, len(self.closing_with(broken)))
+
+    def test_the_end_of_a_restore_is_saved_before_it_frees_the_session(self):
+        token = R.restore_plan(self.body())['review_token']
+        R.restore(self.body(review_token=token))
+        job, namespace, session, dst_ns, dst_pod, folder, reader = self.launched[0]
+        seen = []
+
+        def close(ns, name):
+            # What another copy would see as the session is closed.
+            seen.append(((ns, name) in JOBS.busy_sessions(), R.FILES.transfer_status(job['id'])['status']))
+        with mock.patch.object(R.FILES, '_transfer', side_effect=lambda j, *a, **k: j.update(status='done', finished=time.time())), \
+                mock.patch.object(R.threading, 'Thread', side_effect=lambda target, name, daemon, **k:
+                                  mock.Mock(start=target) if name == 'snapshot-restore' else REAL_THREAD(target=target, name=name, daemon=daemon, **k)), \
+                mock.patch.object(S, 'close', side_effect=close):
+            S.CLOSE_AFTER_RESTORE.add(('lab', NAME))
+            LAUNCH(job, namespace, session, dst_ns, dst_pod, folder, reader)
+        self.assertEqual([(False, 'done')], seen)
 
     def test_a_restore_running_in_another_copy_of_homestead_is_409(self):
         token = R.restore_plan(self.body())['review_token']
@@ -433,6 +523,37 @@ class RestoreTests(unittest.TestCase):
 
 
 class CleanupTests(unittest.TestCase):
+    def test_the_leader_keeps_a_session_a_restore_in_another_copy_reads_from(self):
+        record = {'metadata': {'name': NAME, 'labels': {S.LABEL: 'true', 'app.kubernetes.io/managed-by': 'homestead'},
+                               'annotations': {'homestead.io/closing': 'true', 'homestead.io/expires': '1'}},
+                  'spec': {'volumeSnapshotRef': {'namespace': 'lab'}}}
+        job = {'id': 'r1', 'status': 'running', 'uses': JOBS.uses(claims=[('lab', 'data')], sessions=[('lab', NAME)])}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(SHARED, 'DIR', folder), \
+                mock.patch.object(S.KUBE, 'get_optional', return_value={}), mock.patch.object(S, '_items', return_value=[record]), \
+                mock.patch.object(S, 'close') as close:
+            JOBS.put(job)
+            S.cleanup()
+            close.assert_not_called()
+            JOBS.put(dict(job, status='done', finished=time.time()))
+            S.cleanup()
+            close.assert_called_once_with('lab', NAME)
+
+    def test_a_job_file_that_cannot_be_read_closes_no_session(self):
+        # Review of #1713: one failed read must not close a session a restore
+        # in another copy of Homestead reads from.
+        record = {'metadata': {'name': NAME, 'labels': {S.LABEL: 'true', 'app.kubernetes.io/managed-by': 'homestead'},
+                               'annotations': {'homestead.io/closing': 'true', 'homestead.io/expires': '1'}},
+                  'spec': {'volumeSnapshotRef': {'namespace': 'lab'}}}
+        job = {'id': 'r1', 'status': 'running', 'uses': JOBS.uses(claims=[('lab', 'data')], sessions=[('lab', NAME)])}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(SHARED, 'DIR', folder), \
+                mock.patch.dict(JOBS._unreadable, since=None), \
+                mock.patch.object(S.KUBE, 'get_optional', return_value={}), mock.patch.object(S, '_items', return_value=[record]), \
+                mock.patch.object(S, 'close') as close:
+            JOBS.put(job)
+            with mock.patch.object(SHARED, 'read_json', side_effect=SHARED.Unreadable('temporary read error')):
+                S.cleanup()
+            close.assert_not_called()
+
     def test_cleanup_keeps_a_session_while_its_restore_runs(self):
         record = {'metadata': {'name': NAME, 'labels': {S.LABEL: 'true', 'app.kubernetes.io/managed-by': 'homestead'},
                                'annotations': {'homestead.io/expires': '1'}},
