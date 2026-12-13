@@ -62,6 +62,33 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([], p["refusals"])
         self.assertEqual(("br0", False), (p["carries_on"], p["renamed"]))
 
+    def bridged_with_a_vm(self, bond=False):
+        """br0 over enp1s0 (or over bond0), with a VM's veth and tap on it (#1703)."""
+        bonds = {"bond0": {"interfaces": ["enp1s0", "enp2s0"], "parameters": {"mode": "active-backup"}}} if bond else {}
+        files = {"/etc/netplan/50-cloud-init.yaml": {"renderer": "", "cloud_init": False, "bonds": bonds,
+                 "bridges": {"br0": {"interfaces": ["bond0" if bond else "enp1s0"]}},
+                 "ethernets": {"enp1s0": {"match": {}, "set-name": "", "addressed": False}}}}
+        master = "bond0" if bond else "br0"
+        nics = [nic("enp1s0", master=master), nic("enp2s0", master="bond0" if bond else "")]
+        ports = ["bond0" if bond else "enp1s0", "tap0", "veth1a2b3c"]
+        kinds = {"bond0": "bond", "enp1s0": "nic", "tap0": "other", "veth1a2b3c": "other"}
+        return facts("bridge", "br0", nics, files, ports=sorted(ports), bridge_port_kinds=kinds)
+
+    def test_a_vms_veth_on_the_bridge_is_not_taken_for_the_bond(self):
+        shape = BONDS.describe(self.bridged_with_a_vm())
+        self.assertEqual(("bridge", "enp1s0", ""), (shape["shape"], shape["carrier_nic"], shape["bond"]))
+        p = BONDS.plan("h1", {"members": ["enp1s0", "enp2s0"]}, self.bridged_with_a_vm())
+        self.assertEqual([], p["refusals"])
+        self.assertEqual(("create", "br0"), (p["action"], p["carries_on"]))
+
+    def test_the_bond_under_the_bridge_is_found_beside_a_vms_veth(self):
+        shape = BONDS.describe(self.bridged_with_a_vm(bond=True))
+        self.assertEqual(("bridge-bond", "bond0", ["enp1s0", "enp2s0"]), (shape["shape"], shape["bond"], shape["members"]))
+        p = BONDS.plan("h1", {"action": "change", "members": ["enp1s0", "enp2s0"], "mode": "active-backup"},
+                       self.bridged_with_a_vm(bond=True))
+        self.assertEqual([], p["refusals"])
+        self.assertEqual("bond0", p["spec"]["bond"])
+
     def test_refusals(self):
         cases = [
             ({"members": []}, facts(), "two or more NICs"),

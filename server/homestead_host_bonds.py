@@ -140,13 +140,16 @@ if kind == "bond":
     b = f"/sys/class/net/{iface}/bonding"
     bond = {"mode": (read(b + "/mode") or "").split(" ")[0], "slaves": (read(b + "/slaves") or "").split(),
             "active": read(b + "/active_slave") or ""}
-under = []
+under, under_kinds = [], {}
 if kind == "bridge":
     under = sorted(os.listdir(f"/sys/class/net/{iface}/brif")) if os.path.isdir(f"/sys/class/net/{iface}/brif") else []
+    # A VM's or pod's veth or tap sits on the bridge too: only a bond or a NIC carries the host.
+    under_kinds = {p: "bond" if os.path.isdir(f"/sys/class/net/{p}/bonding") else
+                      "nic" if os.path.exists(f"/sys/class/net/{p}/device") else "other" for p in under}
 print("FACTS " + json.dumps({"iface": iface, "kind": kind, "address": address, "dhcp": dhcp, "gateway": gw,
                              "netplan": netplan == "1", "networkd": networkd == "1", "nm": nm == "1", "systemd_run": run == "1",
                              "pyyaml": pyyaml, "armed": armed == "1", "services": services.split(), "flannel_iface": flannel == "1",
-                             "nics": nics, "files": files, "bond": bond, "bridge_ports": under,
+                             "nics": nics, "files": files, "bond": bond, "bridge_ports": under, "bridge_port_kinds": under_kinds,
                              "bond_exists": os.path.exists("/sys/class/net/__BOND__"),
                              # Left behind, empty, when netplan stopped naming it.
                              "bond_empty": os.path.exists("/sys/class/net/__BOND__") and
@@ -206,16 +209,23 @@ def describe(facts):
     if kind == "nic":
         out.update(shape="nic", carrier_nic=iface, file=_where(facts, iface)[0])
     elif kind == "bridge":
-        ports = facts.get("bridge_ports") or []
-        bond = next((p for p in ports if p not in nics), "")
+        ports, kinds = facts.get("bridge_ports") or [], facts.get("bridge_port_kinds") or {}
+
+        def port_kind(port):
+            # A VM's or pod's veth or tap on the bridge carries nothing of the host's (#1703).
+            return kinds.get(port) or ("nic" if port in nics else "bond" if _where(facts, port)[1] == "bonds" else "other")
+
+        bonds = [p for p in ports if port_kind(p) == "bond"]
+        carriers = [p for p in ports if port_kind(p) == "nic"]
         out.update(bridge=iface, file=_where(facts, iface)[0])
-        if bond:
+        if len(bonds) == 1 and not carriers:
+            bond = bonds[0]
             path, section = _where(facts, bond)
             spec = ((facts.get("files") or {}).get(path, {}).get("bonds") or {}).get(bond) or {}
             out.update(shape="bridge-bond", bond=bond, members=list(spec.get("interfaces") or []),
                        mode=str((spec.get("parameters") or {}).get("mode") or "active-backup"))
-        elif len(ports) == 1:
-            out.update(shape="bridge", carrier_nic=ports[0])
+        elif len(carriers) == 1 and not bonds:
+            out.update(shape="bridge", carrier_nic=carriers[0])
         else:
             out.update(shape="other")
     elif kind == "bond":
