@@ -244,15 +244,64 @@ def image_layers(ref, arch="amd64", auths=None):
             for layer in manifest.get("layers") or [] if layer.get("digest")]
 def manifest_digest(ref, auths=None, force=False):
     return manifest_info(ref, auths, force)["digest"]
+# A tag list comes in pages, oldest tags first: Docker Hub and GHCR give 1,000
+# a page, Quay 100, each with a Link to the next. The newest versions are on
+# the last pages, so a list cut short is a failed read, never a shorter
+# answer. 50 pages is 50,000 tags at 1,000 a page, 5,000 at 100.
+TAG_PAGES = 50
+class _Unread:
+    """A tag list that could not be read in full, kept as long as a list is:
+    an image past the page cap or the deadline is not read again, all its
+    pages, at every check. Check images (force) asks again."""
+    def __init__(self, error):
+        self.kind = TimeoutError if isinstance(error, TimeoutError) else ValueError
+        self.text = str(error)
+def _next_tags_page(headers, parsed):
+    """The next page's path from a Link header, or None on the last page. Only
+    the same registry and repository is followed, so the request (and any
+    credentials) never goes elsewhere."""
+    links = headers.get_all("Link") if hasattr(headers, "get_all") else [headers.get("Link")]
+    for link in links or []:
+        for target in re.findall(r'<([^>]*)>\s*;[^,]*\brel="?next"?(?=[\s;,]|$)', link or ""):
+            url = urllib.parse.urlsplit(target)
+            if ((url.scheme or url.netloc) and (url.scheme != "https" or url.netloc.lower() != parsed["endpoint"].lower())) \
+                    or url.path != f"/v2/{parsed['repo']}/tags/list" or not url.query:
+                raise ValueError("The registry's tag list continues somewhere Homestead does not follow. "
+                                 "Newer versions cannot be found")
+            return "tags/list?" + url.query
+    return None
+def _all_tags(parsed, auths):
+    # One deadline for every page, as for one read.
+    deadline, path, tags, seen = time.monotonic() + READ_DEADLINE, "tags/list?n=1000", [], set()
+    for _ in range(TAG_PAGES):
+        seen.add(path)
+        body, headers = _registry_json(parsed, path, auths or {}, deadline=deadline)
+        tags.extend(json.loads(body.decode()).get("tags") or [])
+        path = _next_tags_page(headers or {}, parsed)
+        if not path:
+            return tags
+        if path in seen:
+            raise ValueError("The registry repeated a page of its tag list. "
+                             "Homestead stopped reading, so newer versions cannot be found")
+    raise ValueError(f"The image has too many tags to read. Homestead reads {TAG_PAGES} pages, "
+                     "so newer versions cannot be found")
 def registry_tags(ref, auths=None, force=False):
     parsed = parse_image(ref)
     key = "tags:" + parsed["base"]
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
     if cached and not force and time.time() - cached[0] < 900:
+        if isinstance(cached[1], _Unread):
+            raise cached[1].kind(cached[1].text)
         return cached[1]
-    body, _ = _registry_json(parsed, "tags/list?n=1000", auths or {})
-    tags = json.loads(body.decode()).get("tags") or []
+    try:
+        tags = _all_tags(parsed, auths)
+    except (ValueError, TimeoutError) as error:
+        # Cut short (page cap, deadline, a page elsewhere or repeated): kept as
+        # an outcome, not as a shorter list. A registry's HTTP error, a rate
+        # limit above all, is asked again at the next check.
+        _remember(key, _Unread(error))
+        raise
     _remember(key, tags)
     return tags
 def semver(tag):
