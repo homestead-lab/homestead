@@ -11,6 +11,7 @@ import homestead_host_bridge as BRIDGE
 import homestead_hostrun as HOSTRUN
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rebind import keep_bound
+import netplan_stand_in as STAND_IN
 
 try:
     import yaml
@@ -122,6 +123,56 @@ class ScriptTests(unittest.TestCase):
         self.assertLess(script.index("--unit=homestead-bridge-rollback"), script.index("--unit=homestead-bridge-apply"))
         self.assertIn(f"--on-active={BRIDGE.ROLLBACK_SECONDS}", script)
         self.assertNotIn("netplan apply\n", script.split("--unit=homestead-bridge-rollback")[0], "nothing applied before the rollback is armed")
+
+
+INSTALLER_NETPLAN = "network:\n  version: 2\n  ethernets:\n    enp1s0:\n      dhcp4: true\n"
+
+
+@unittest.skipIf(yaml is None and os.environ.get("CI", "").lower() not in ("true", "1"), "PyYAML is not installed here")
+class ConvertScriptOnAStandInTests(unittest.TestCase):
+    """The whole conversion script, run by sh against a stand-in root
+    (tests/netplan_stand_in.py): until its OK line, a failure leaves the old
+    netplan and nothing armed (#1703)."""
+
+    def convert(self, **failure):
+        script = BRIDGE.convert_script({"file": "/etc/netplan/00-installer-config.yaml", "netplan_id": "enp1s0",
+                                        "mac": "18:60:24:f5:e5:09"}, "1")
+        out, root = STAND_IN.run(script, {"00-installer-config.yaml": INSTALLER_NETPLAN}, **failure)
+        self.addCleanup(STAND_IN.clean, root)
+        return out, root
+
+    def test_a_good_conversion_arms_the_rollback_before_the_apply(self):
+        out, root = self.convert()
+        self.assertIn("OK ", out)
+        self.assertIn("br0", root.netplan()["00-installer-config.yaml"])
+        log = root.log()
+        self.assertLess(log.index("systemctl reset-failed homestead-bridge-rollback.service"), log.index("--unit=homestead-bridge-rollback"))
+        self.assertLess(log.index("--unit=homestead-bridge-rollback"), log.index("--unit=homestead-bridge-apply"))
+        self.assertTrue(all("--collect" in line for line in log.splitlines() if line.startswith("systemd-run")))
+        rollback = next(line for line in log.splitlines() if "--unit=homestead-bridge-rollback" in line)
+        self.assertIn(f"touch {root.path}{BRIDGE.ROLLED_BACK};", rollback)
+
+    def test_a_done_set_before_the_script_does_not_silence_a_failure(self):
+        out, root = self.convert(fail_unit="homestead-bridge-apply", env={"DONE": "1"})
+        self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
+        self.assertEqual({"00-installer-config.yaml": INSTALLER_NETPLAN}, root.netplan())
+
+    def test_old_files_that_cannot_be_put_back_are_still_reported(self):
+        out, root = self.convert(fail_unit="homestead-bridge-apply", fail_restore=True)
+        self.assertIn("ERR the change could not be scheduled; the old configuration could not be put back, so copy it "
+                      "back from " + root.path + "/var/lib/homestead/netplan-1 by hand", out)
+
+    def test_a_rollback_that_cannot_be_armed_leaves_the_old_netplan(self):
+        out, root = self.convert(fail_unit="homestead-bridge-rollback")
+        self.assertIn("ERR the rollback could not be set up; the old configuration is back", out)
+        self.assertEqual({"00-installer-config.yaml": INSTALLER_NETPLAN}, root.netplan())
+        self.assertNotIn("--unit=homestead-bridge-apply", root.log())
+
+    def test_an_apply_that_cannot_be_scheduled_disarms_the_rollback(self):
+        out, root = self.convert(fail_unit="homestead-bridge-apply")
+        self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
+        self.assertEqual({"00-installer-config.yaml": INSTALLER_NETPLAN}, root.netplan())
+        self.assertIn("systemctl stop homestead-bridge-rollback.timer", root.log())
 
 
 class Ops:

@@ -13,8 +13,9 @@ own network, so it is done carefully, one host at a time:
    routes and DHCP move to br0 in the same file, and br0 takes the
    interface's MAC address - and asks DHCP as that MAC - so the router hands
    out the same address. `netplan generate` must accept it. A rollback is
-   armed first as a systemd timer on the host (put the copies back, apply);
-   then the new configuration is applied, detached, a few seconds later;
+   armed as a systemd timer on the host (put the copies back, apply) before
+   the new configuration is applied, detached, a few seconds later; any
+   failure before that puts the copies back at once;
 3. check, from Homestead: the host's address is on br0, its default route
    leaves by br0, its gateway answers. Only then is the rollback disarmed. A
    host that never answers - the address changed, the route is gone - is put
@@ -44,6 +45,9 @@ RESTART_SECONDS = 600
 # ends: past the rollback and a k3s restart. The job lets go when it ends.
 HOLD_SECONDS = ROLLBACK_SECONDS + RESTART_SECONDS
 BACKUP_ROOT = "/var/lib/homestead"
+UNIT = "homestead-bridge-rollback"
+# Left by the rollback when it runs (as homestead_host_bonds.ROLLED_BACK).
+ROLLED_BACK = "/run/homestead-bridge-rolled-back"
 NAME = re.compile(r"[A-Za-z0-9_.:-]{1,15}")
 MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
@@ -169,10 +173,17 @@ def inspect(node):
 
 def convert_script(facts, stamp):
     backup = f"{BACKUP_ROOT}/netplan-{stamp}"
+    cloud = "/etc/cloud/cloud.cfg.d/99-homestead-bridge.cfg"
+    # Until the OK line, any failure stops what was armed and puts the old
+    # files back, so a host the job calls "not changed" is not (#1703). The
+    # apply comes last, after the rollback is armed.
     return f"""set -e
+DONE=
 [ -e /sys/class/net/{BRIDGE} ] && {{ echo "ERR the host has a {BRIDGE} already"; exit 1; }}
 mkdir -p {backup}
 cp -a /etc/netplan/. {backup}/
+WHY="the new configuration could not be written"
+trap 'if [ -z "$DONE" ]; then set +e; systemctl stop {UNIT}.timer 2>/dev/null; rm -f /etc/netplan/*.yaml; if cp -a {backup}/. /etc/netplan/; then BACK="the old configuration is back"; else BACK="the old configuration could not be put back, so copy it back from {backup} by hand"; fi; rm -f {cloud}; echo "ERR $WHY; $BACK"; fi' EXIT
 python3 - "{facts['file']}" "{facts['netplan_id']}" "{BRIDGE}" "{facts['mac']}" <<'PY'
 import os, sys, yaml
 path, key, bridge, mac = sys.argv[1:5]
@@ -199,15 +210,20 @@ PY
 # cloud-init may write its network file again at boot; it is told not to.
 if grep -qs cloud-init {facts['file']}; then
   mkdir -p /etc/cloud/cloud.cfg.d
-  echo "network: {{config: disabled}}" > /etc/cloud/cloud.cfg.d/99-homestead-bridge.cfg
+  echo "network: {{config: disabled}}" > {cloud}
 fi
 if ! netplan generate 2>/tmp/homestead-netplan.err; then
-  rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/
-  echo "ERR netplan did not accept the new configuration ($(head -c 200 /tmp/homestead-netplan.err)); the old one is back"
+  WHY="netplan did not accept the new configuration ($(head -c 200 /tmp/homestead-netplan.err))"
   exit 1
 fi
-systemd-run --unit=homestead-bridge-rollback --on-active={ROLLBACK_SECONDS} /bin/sh -c 'rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f /etc/cloud/cloud.cfg.d/99-homestead-bridge.cfg; netplan apply' >/dev/null
-systemd-run --unit=homestead-bridge-apply --on-active=3 /usr/sbin/netplan apply >/dev/null
+rm -f {ROLLED_BACK}
+# A unit of the same name left failed would refuse the new one.
+systemctl reset-failed {UNIT}.service {UNIT}.timer homestead-bridge-apply.service homestead-bridge-apply.timer 2>/dev/null || true
+WHY="the rollback could not be set up"
+systemd-run --collect --unit={UNIT} --on-active={ROLLBACK_SECONDS} /bin/sh -c 'touch {ROLLED_BACK}; rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f {cloud}; netplan apply' >/dev/null
+WHY="the change could not be scheduled"
+systemd-run --collect --unit=homestead-bridge-apply --on-active=3 /usr/sbin/netplan apply >/dev/null
+DONE=1
 echo "OK {backup}"
 """
 
@@ -220,11 +236,12 @@ ip -4 -o addr show dev $B 2>/dev/null | grep -q " {ip}/" && echo "ADDR"
 ip -4 route show default | grep -q "dev $B" && echo "ROUTE"
 GW=$(ip -4 route show default | awk '{{print $3; exit}}')
 [ -n "$GW" ] && ping -c 1 -W 2 "$GW" >/dev/null 2>&1 && echo "GATEWAY"
-systemctl is-active -q homestead-bridge-rollback.timer && echo "ARMED"
+systemctl is-active -q {UNIT}.timer && echo "ARMED"
+[ -f {ROLLED_BACK} ] && echo "ROLLEDBACK"
 echo END"""
 
 
-CONFIRM_SCRIPT = "systemctl stop homestead-bridge-rollback.timer && echo CONFIRMED"
+CONFIRM_SCRIPT = f"systemctl stop {UNIT}.timer && echo CONFIRMED"
 
 
 def look(node):

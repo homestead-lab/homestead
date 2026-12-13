@@ -4,6 +4,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_host_bonds as BONDS
 import homestead_hostrun as HOSTRUN
 from rebind import keep_bound
+import netplan_stand_in as STAND_IN
 
 try:
     import yaml
@@ -214,6 +215,74 @@ class EditTests(unittest.TestCase):
         removed = self.run_edit(doc, BONDS.plan("h1", {"action": "remove", "keep": "enp1s0"}, PlanTests.bonded(None))["spec"])
         self.assertNotIn("bonds", removed)
         self.assertEqual((True, "mac"), (removed["ethernets"]["enp1s0"]["dhcp4"], removed["ethernets"]["enp1s0"]["dhcp-identifier"]))
+
+
+CLOUD_INIT_NETPLAN = """network:
+  version: 2
+  ethernets:
+    enp1s0:
+      dhcp4: true
+      match: {macaddress: "52:54:00:00:00:01"}
+      set-name: enp1s0
+"""
+
+
+@unittest.skipIf(yaml is None and os.environ.get("CI", "").lower() not in ("true", "1"), "PyYAML is not installed")
+class ChangeScriptOnAStandInTests(unittest.TestCase):
+    """The whole change script, run by sh against a stand-in root with
+    netplan, systemd-run and systemctl as stubs (tests/netplan_stand_in.py).
+    Until its OK line, a failure leaves the host's netplan as it was, and
+    nothing armed: the job then says the host was not changed (#1703)."""
+
+    def run_change(self, **failure):
+        script = BONDS.change_script(BONDS.plan("h1", {"members": ["enp2s0"]}, facts())["spec"], "1")
+        out, root = STAND_IN.run(script, {"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, **failure)
+        self.addCleanup(STAND_IN.clean, root)
+        return out, root
+
+    def test_a_good_change_arms_the_rollback_before_the_apply_and_clears_failed_units_first(self):
+        out, root = self.run_change()
+        self.assertIn("OK /var/lib/homestead/netplan-1".replace("/var", root.path + "/var"), out)
+        self.assertIn("bond0", root.netplan()["50-cloud-init.yaml"])
+        log = root.log()
+        self.assertLess(log.index("systemctl reset-failed homestead-bond-rollback.service"), log.index("--unit=homestead-bond-rollback"))
+        self.assertLess(log.index("--unit=homestead-bond-rollback"), log.index("--unit=homestead-bond-apply"))
+        self.assertTrue(all("--collect" in line for line in log.splitlines() if line.startswith("systemd-run")))
+        self.assertNotIn("ERR", out)
+        # The rollback leaves a mark the job's check reads after a lost confirm.
+        rollback = next(line for line in log.splitlines() if "--unit=homestead-bond-rollback" in line)
+        self.assertIn(f"touch {root.path}{BONDS.ROLLED_BACK};", rollback)
+
+    def test_a_rollback_that_cannot_be_armed_leaves_the_old_netplan(self):
+        out, root = self.run_change(fail_unit="homestead-bond-rollback")
+        self.assertIn("ERR the rollback could not be set up; the old configuration is back", out)
+        self.assertNotIn("OK ", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+        self.assertFalse(root.exists("/etc/cloud/cloud.cfg.d/99-homestead-bond.cfg"))
+        self.assertNotIn("--unit=homestead-bond-apply", root.log(), "nothing is applied")
+
+    def test_an_apply_that_cannot_be_scheduled_disarms_the_rollback_and_leaves_the_old_netplan(self):
+        out, root = self.run_change(fail_unit="homestead-bond-apply")
+        self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+        self.assertIn("systemctl stop homestead-bond-rollback.timer", root.log(), "no rollback blip 4 minutes later")
+
+    def test_a_done_set_before_the_script_does_not_silence_a_failure(self):
+        out, root = self.run_change(fail_unit="homestead-bond-apply", env={"DONE": "1"})
+        self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+
+    def test_old_files_that_cannot_be_put_back_are_still_reported(self):
+        out, root = self.run_change(fail_unit="homestead-bond-apply", fail_restore=True)
+        self.assertIn("ERR the change could not be scheduled; the old configuration could not be put back, so copy it "
+                      "back from " + root.path + "/var/lib/homestead/netplan-1 by hand", out)
+        self.assertIn("systemctl stop homestead-bond-rollback.timer", root.log())
+
+    def test_netplan_refusing_the_new_files_says_why_and_puts_the_old_ones_back(self):
+        out, root = self.run_change(fail_generate=True)
+        self.assertIn("ERR netplan did not accept the new configuration (bad YAML", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+        self.assertNotIn("systemd-run", root.log())
 
 
 class Ops:

@@ -14,10 +14,11 @@ time:
    sent - a NIC in use elsewhere, one without link, the last member with link
    taken out, 802.3ad without the switch confirmed, another host mid-change,
    the other servers not all Ready;
-3. change: netplan's files are copied aside and a rollback is armed first, as
-   a systemd timer on the host (put the copies back, apply). The new files
-   must pass `netplan generate`; they are applied, detached, a few seconds
-   later;
+3. change: netplan's files are copied aside and the new ones written; they
+   must pass `netplan generate`. A rollback is armed, as a systemd timer on
+   the host (put the copies back, apply), before the new files are applied,
+   detached, a few seconds later. Any failure before that puts the copies
+   back at once;
 4. check, from Homestead: the address on the interface that carries it, the
    default route by it, the gateway answering, every member in the bond with
    link, and for 802.3ad the switch answering LACP. Only then is the rollback
@@ -71,6 +72,9 @@ LACP_UNIT = "homestead-bond-lacp"
 # answer LACP: an 802.3ad bond with no partner can carry nothing, so Homestead
 # may not reach the host to see it - the host checks for itself.
 LACP_FAILED = "/run/homestead-bond-lacp-failed"
+# Left by the rollback when it runs: after a confirm whose answer was lost,
+# the check tells a host that kept the change from one that put it back.
+ROLLED_BACK = "/run/homestead-bond-rolled-back"
 NAME = re.compile(r"[A-Za-z0-9_.:-]{1,15}")
 MODES = ("active-backup", "802.3ad", "balance-alb", "balance-tlb")
 
@@ -448,29 +452,43 @@ def change_script(spec, stamp):
     # 802.3ad: the host itself checks for a partner a minute after the change
     # and, with none, puts its old network back at once and says why.
     lacp_watch = "" if (spec.get("params") or {}).get("mode") != "802.3ad" else (
-        f"systemd-run --unit={LACP_UNIT} --on-active={3 + LACP_WAIT} /bin/sh -c '"
+        'WHY="the LACP check could not be set up"\n'
+        f"systemd-run --collect --unit={LACP_UNIT} --on-active={3 + LACP_WAIT} /bin/sh -c '"
         f"P=$(cat /sys/class/net/{spec['bond']}/bonding/ad_partner_mac 2>/dev/null); "
         f"if [ -z \"$P\" ] || [ \"$P\" = 00:00:00:00:00:00 ]; then touch {LACP_FAILED}; systemctl start {UNIT}.service; fi' >/dev/null\n")
     arg = json.dumps(spec).replace("'", "'\"'\"'")
+    cloud = "/etc/cloud/cloud.cfg.d/99-homestead-bond.cfg"
+    # Until the OK line, any failure - the edit, netplan generate, a unit that
+    # cannot be made - stops what was armed and puts the old files back, so a
+    # host the job calls "not changed" is not changed, even at its next boot (#1703).
+    # The apply comes last: once it is scheduled, the rollback and the LACP
+    # watch already are.
     return f"""set -e
+DONE=
 mkdir -p {backup}
 cp -a /etc/netplan/. {backup}/
+WHY="the new configuration could not be written"
+trap 'if [ -z "$DONE" ]; then set +e; systemctl stop {UNIT}.timer {LACP_UNIT}.timer 2>/dev/null; rm -f /etc/netplan/*.yaml; if cp -a {backup}/. /etc/netplan/; then BACK="the old configuration is back"; else BACK="the old configuration could not be put back, so copy it back from {backup} by hand"; fi; rm -f {cloud}; echo "ERR $WHY; $BACK"; fi' EXIT
 python3 - '{arg}' <<'PY'
 {EDIT}
 PY
 if grep -qs cloud-init /etc/netplan/*.yaml {backup}/*.yaml; then
   mkdir -p /etc/cloud/cloud.cfg.d
-  echo "network: {{config: disabled}}" > /etc/cloud/cloud.cfg.d/99-homestead-bond.cfg
+  echo "network: {{config: disabled}}" > {cloud}
 fi
 if ! netplan generate 2>/tmp/homestead-netplan.err; then
-  rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f /etc/cloud/cloud.cfg.d/99-homestead-bond.cfg
-  echo "ERR netplan did not accept the new configuration ($(head -c 200 /tmp/homestead-netplan.err)); the old one is back"
+  WHY="netplan did not accept the new configuration ($(head -c 200 /tmp/homestead-netplan.err))"
   exit 1
 fi
-rm -f {LACP_FAILED}
-systemd-run --unit={UNIT} --on-active={ROLLBACK_SECONDS} /bin/sh -c 'systemctl stop {UNIT}.timer {LACP_UNIT}.timer 2>/dev/null; rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f /etc/cloud/cloud.cfg.d/99-homestead-bond.cfg; ip link delete {spec["bond"]} 2>/dev/null; netplan apply' >/dev/null
-systemd-run --unit=homestead-bond-apply --on-active=3 /bin/sh -c '{f"ip link delete {spec['bond']} 2>/dev/null; " if spec.get("recreate") else ""}netplan apply' >/dev/null
-{lacp_watch}echo "OK {backup}"
+rm -f {LACP_FAILED} {ROLLED_BACK}
+# A unit of the same name left failed would refuse the new one.
+systemctl reset-failed {UNIT}.service {UNIT}.timer {LACP_UNIT}.service {LACP_UNIT}.timer homestead-bond-apply.service homestead-bond-apply.timer 2>/dev/null || true
+WHY="the rollback could not be set up"
+systemd-run --collect --unit={UNIT} --on-active={ROLLBACK_SECONDS} /bin/sh -c 'touch {ROLLED_BACK}; systemctl stop {UNIT}.timer {LACP_UNIT}.timer 2>/dev/null; rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f {cloud}; ip link delete {spec["bond"]} 2>/dev/null; netplan apply' >/dev/null
+{lacp_watch}WHY="the change could not be scheduled"
+systemd-run --collect --unit=homestead-bond-apply --on-active=3 /bin/sh -c '{f"ip link delete {spec['bond']} 2>/dev/null; " if spec.get("recreate") else ""}netplan apply' >/dev/null
+DONE=1
+echo "OK {backup}"
 """
 
 
@@ -490,6 +508,7 @@ GW=$(ip -4 route show default | awk '{{print $3; exit}}')
 {lacp}
 systemctl is-active -q {UNIT}.timer && echo "ARMED"
 [ -f {LACP_FAILED} ] && echo "LACPFAILED"
+[ -f {ROLLED_BACK} ] && echo "ROLLEDBACK"
 echo END"""
 
 
