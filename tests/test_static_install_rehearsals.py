@@ -67,6 +67,15 @@ class StaticRehearsals(unittest.TestCase):
         self.assertTrue(any(t["target"]["parts"]["cdi"] == previous["cdi"] for t in trials))
         self.assertTrue(all(t["source"] is None for t in trials))
 
+    def test_scheduler_skips_an_exact_platform_already_tested_with_another_release(self):
+        history = self.install(self.initial, self.source)
+        host = self.source["host"]
+        versions = {k: [v] for k, v in self.source["parts"].items()}
+        args = (history, [("3.0.0", host)], self.source["topology"], versions, 0)
+        package = "linux-image-" + host["kernel"]
+        self.assertIsNone(ci.candidates_for_profile(*args, {package: PACKAGE_REVISION}))
+        self.assertIsNotNone(ci.candidates_for_profile(*args, {package: PACKAGE_REVISION + ".1"}))
+
     def test_failed_or_partial_fresh_and_pr_receipts_cannot_publish(self):
         trial = ci.install_plan(self.initial, self.target, PACKAGE_REVISION)
         for change in (lambda r: r["guests"]["pressure"]["checks"][0].update(passed=False),

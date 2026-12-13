@@ -73,7 +73,7 @@ def release_request(ref, explicit_ref, requested):
     return pin or None, channel
 
 
-def selection(path, parts, topology, homestead, *, channel=None):
+def selection(path, parts, topology, homestead, *, channel=None, default_release=None):
     with open(path, "rb") as handle:
         raw = handle.read(LIMIT + 1)
     if len(raw) > LIMIT:
@@ -85,8 +85,12 @@ def selection(path, parts, topology, homestead, *, channel=None):
     COMBINATIONS.check(document)
     host = observed_host(document)
     revision = host.get("kernel_package_version", "")
-    match = COMBINATIONS.latest_install(document, parts, host, topology, homestead, channel=channel,
+    match = COMBINATIONS.latest_install(document, parts, host, topology, homestead or default_release, channel=channel,
                                         kernel_package_version=revision)
+    if not match and default_release and not homestead:
+        # Older attestations only qualify the release that ran the test.
+        match = COMBINATIONS.latest_install(document, parts, host, topology, None, channel=channel,
+                                            kernel_package_version=revision)
     if not match:
         raise ValueError(f"No signed tested combination matches {host['os']} {host['release']} "
                          f"{host['arch']}, kernel {host['kernel']} (package {revision or 'unconfirmed'}), "
@@ -99,9 +103,10 @@ if __name__ == "__main__":
     try:
         path, topology, ref, explicit_ref, requested, *parts = sys.argv[1:]
         pin, channel = release_request(ref, explicit_ref, requested)
-        row, generated = selection(path, parts, topology, pin, channel=channel)
+        default = ref.removeprefix("v") if ref not in ("main", "dev") else None
+        row, generated = selection(path, parts, topology, pin, channel=channel, default_release=default)
         print("Combination", row["id"])
-        print("Homestead", row["homestead"])
+        print("Homestead", pin or (default if default and row.get("kernel_package_version") else row["homestead"]))
         print("Catalogue", generated)
         print("Tested", row["tested"])
         print("Evidence", row["install_run"])

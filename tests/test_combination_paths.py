@@ -61,9 +61,13 @@ class PathTests(unittest.TestCase):
         self.assertEqual(("needs-tests", target["id"]), (result["status"], result["target_id"]))
         self.assertEqual("current", self.plan([current, target], current)["status"])
 
-    def test_other_release_and_legacy_kernel_evidence_explain_the_hold(self):
+    def test_other_release_uses_the_same_set_but_still_needs_the_kernel_build(self):
         other = self.record(homestead="2.9.1-dev.25")
-        self.assertIn(self.live["homestead"], self.plan([other])["reason"])
+        self.assertEqual("current", self.plan([other])["status"])
+        target = self.record({"cdi": "v1.67.0"}, homestead="2.9.0")
+        result = self.plan([target])
+        self.assertEqual(target["id"], result["target_id"])
+        self.assertEqual(self.live["homestead"], result["steps"][0]["spec"]["homestead"])
         legacy = self.record()
         del legacy["kernel_package_version"]
         self.assertIn(self.live["kernel_package_version"], self.plan([legacy])["reason"])
@@ -102,10 +106,10 @@ class PathTests(unittest.TestCase):
         withdrawn_longhorn = self.record({"longhorn": "v1.13.0"}, withdrawn=True)
         self.assertEqual("unavailable", self.plan([withdrawn, withdrawn_longhorn, bad, dest], dest, badlist)["status"])
 
-    def test_changed_host_membership_or_release_and_frozen_parts_are_unreachable(self):
+    def test_changed_host_membership_and_frozen_parts_are_unreachable(self):
         dest = self.record({"cdi": "v1.67.0"})
         for change in ({"host": {**dest["host"], "kernel": "7.0.0-45-generic"}}, {"host": {**dest["host"], "sysctls": {"kernel.example": "0"}}},
-                       {"homestead": "2.9.1-dev.25"}, {"kernel_package_version": "7.0.0-44.45"},
+                       {"kernel_package_version": "7.0.0-44.45"},
                        {"topology": "three-server-ha"}, {"parts": {**dest["parts"], "multus": "v4.3.118"}}):
             with self.subTest(change=change):
                 self.assertEqual("unavailable", self.plan([dest | change])["status"])

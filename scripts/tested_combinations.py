@@ -285,6 +285,8 @@ def available_versions(document, distro, fetch, token):
 def candidates_for_profile(document, envs, topology, versions, turn, packages):
     """Rotate bounded families of complete install sets. No transition is implied."""
     records = {r["id"]: r for r in combinations.rows(document)}
+    completed = {combinations.platform_identity(r, r["kernel_package_version"])
+                 for r in records.values() if r.get("kernel_package_version")}
     eligible = [r for r in reversed(list(records.values())) if r["topology"] == topology
                 and r["parts"].keys() == versions.keys() and combinations.available(document, r)]
     latest = {k: choices[0] for k, choices in versions.items()}
@@ -298,7 +300,7 @@ def candidates_for_profile(document, envs, topology, versions, turn, packages):
         for target in targets:
             key = combinations.identity(target)
             version = packages.get("linux-image-" + target["host"]["kernel"])
-            if key in seen or not version:
+            if key in seen or not version or combinations.platform_identity(target, version) in completed:
                 continue
             try:
                 candidate = install_plan(document, target, version)
