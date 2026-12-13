@@ -334,15 +334,25 @@ class CandidateSmokeTests(unittest.TestCase):
         guest.kubectl.side_effect = ["unavailable", "ok", RuntimeError("connection refused"), "ok", json.dumps({"items": []}),
                                      "ok", json.dumps({"items": [{"status":{"phase":"Deployed","observedKubeVirtVersion":"v1.10.0"}}]})]
         def wait(what, probe, limit, **_):
+            self.assertEqual(360, limit)
             if "KubeVirt" in what:
-                self.assertEqual(180, limit)
                 for _ in range(3):
                     self.assertIsNot(probe(), True)
+                    guest.ssh.assert_not_called()
             self.assertIs(probe(), True)
         guest.wait.side_effect = wait
         checks.console(guest)
         self.assertIn("virtctl-v1.10.0", guest.ssh.call_args_list[0].args[0])
         self.assertIn("assword:", guest.ssh.call_args_list[-1].args[0])
+
+    def test_an_unready_api_cannot_pass_the_console_check(self):
+        guest = validation_vm.Guest(None, None)
+        with patch.object(guest, "kubectl", side_effect=RuntimeError("readyz check failed")), \
+                patch.object(guest, "ssh") as console, patch.object(validation_vm.time, "sleep"), \
+                patch.object(validation_vm.time, "time", side_effect=[0, 0, 181, 361]), \
+                self.assertRaisesRegex(RuntimeError, "within 6 minutes.*readyz check failed"):
+            checks.console(guest)
+        console.assert_not_called()
 
     def test_readiness_never_substitutes_for_the_write_and_permanent_errors_fail(self):
         guest = Mock()

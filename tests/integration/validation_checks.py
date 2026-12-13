@@ -214,7 +214,7 @@ def read_markers(guest, pod, claims, markers):
     wait_for(guest, "pod/" + pod, "status.phase", "Succeeded")
 
 
-def wait_ready_api(guest, purpose, action):
+def wait_ready_api(guest, purpose, action, *, seconds=180):
     """Wait for an actually ready API, then retry only this read or idempotent prerequisite."""
     def attempt():
         if guest.kubectl("get --raw=/readyz --request-timeout=10s", timeout=20).strip() != "ok":
@@ -228,7 +228,7 @@ def wait_ready_api(guest, purpose, action):
                 raise ValueError(str(error)) from error
             return "Kubernetes API became unavailable during the request"
 
-    guest.wait(purpose, attempt, 180, every=5)
+    guest.wait(purpose, attempt, seconds, every=5)
 
 
 @contextmanager
@@ -317,7 +317,10 @@ def console(guest):
             return "waiting for one deployed KubeVirt installation"
         version = objects[0]["status"].get("observedKubeVirtVersion", "")
         return True if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version) else "waiting for the installed KubeVirt version"
-    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt)
+    # Readiness can lag VM startup on the nested HA guests. Give discovery
+    # the same window as console input. Both steps must pass independently.
+    console_window = 360
+    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt, seconds=console_window)
     cfg = "/etc/rancher/rke2/rke2.yaml" if guest.rke2 else "/etc/rancher/k3s/k3s.yaml"
     guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq expect "
               f"&& curl -fsSL --retry 3 https://github.com/kubevirt/kubevirt/releases/download/{version}/virtctl-{version}-linux-amd64 "
@@ -330,7 +333,7 @@ def console(guest):
     def answered():
         guest.ssh(script, timeout=200)
         return True
-    guest.wait("a response to input at the guest console", answered, 360)
+    guest.wait("a response to input at the guest console", answered, console_window)
 
 
 def telemetry(guest):
