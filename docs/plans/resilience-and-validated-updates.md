@@ -284,12 +284,23 @@ shows it beside a validated kernel.
 
 ### 5.5 Keeping the list current
 
-- A scheduled workflow (daily) reads new candidates: each validated distribution's
-  archive (kernel and the other risky host packages), the k3s and RKE2 release
-  channels, and the GitHub releases of Longhorn, KubeVirt and CDI.
-- Each new version is added as `untested`, and the harness runs it. A pass opens
-  a pull request to mark it `validated`. A failure opens an issue with the output
-  and marks it `bad`.
+- **Validate new versions** checks the latest eligible K3s stack on three
+  disposable Ubuntu servers. One job tests a fresh installation with normal
+  and low-space restarts. The other moves from the previous kernel to the
+  latest one, one server at a time. Both check AppArmor and firmware versions.
+- The daily check skips an unchanged set only when both jobs succeeded in the
+  last actual run on that branch. It compares both kernel package revisions,
+  platform versions, OS, architecture, kernel settings, layout and host packages.
+  A new Homestead tag alone does not invalidate the result. Missing history or
+  a failed run means retry. Use **Test even if the latest set already passed**
+  to repeat a run. Each job keeps its own observations in the run artifacts.
+- A low-space timeout remains visible. It can qualify for a conditional report
+  only after normal workloads pass and both original files are verified once
+  the reserve is restored. Daily reports cannot authorize an update.
+- **Rehearse tested platform combinations** independently tests catalogue
+  candidates, including other K3s combinations and the separate RKE2 rotation.
+  It proposes results for review. A storage warning needs a separate rolling
+  rehearsal before it can be offered to users.
 - A maintainer merges. The workflow then publishes the signed list as a release
   asset (`latest/download/validated-versions.json`), separately from Homestead
   releases, so a newly validated kernel does not need a Homestead release.
@@ -348,7 +359,7 @@ shows it beside a validated kernel.
 
 ## 8. Decisions
 
-The daily candidate job pushes its results to a review branch and places an
+The manual individual-version job on dev pushes its results to a review branch and places an
 **Open the results pull request against dev** link in the workflow summary.
 A maintainer follows the link, reviews the evidence and merges the results.
 A confirmed platform version gets a failed verdict when one of its own
@@ -372,7 +383,7 @@ Agreed on 2026-11-10.
 | 8 | Security fixes | **24-hour turnaround accepted**, and clusters that do not use the affected feature may take a version that failed only for that feature |
 
 
-Platform discovery follows stable k3s, RKE2, Longhorn, KubeVirt, CDI and macvtap releases and the Multus and kube-vip Helm chart indexes. The chart version identifies a networking candidate. Each daily candidate runs in its own disposable Ubuntu VM rehearsal. A passing platform entry requires the installed version from both reboot cases, the feature checks and independent reads of the original volume contents after each reboot. Multus passes traffic between two pods on a secondary network; kube-vip serves a guest-local test address; macvtap allocates the secondary tap device. Before grading macvtap, the guest installs the pinned Multus prerequisite, reads its deployed chart version and requires two pods to exchange packets on a secondary network. If that fails the macvtap result is inconclusive. Hardware passthrough and physical disks are outside this rehearsal. Harvester's bundled components follow Harvester's own upgrade process.
+Platform discovery follows stable k3s, RKE2, Longhorn, KubeVirt, CDI and macvtap releases and the Multus and kube-vip Helm chart indexes. The chart version identifies a networking candidate. In manual individual-version mode each candidate runs in its own disposable Ubuntu VM rehearsal. A passing platform entry requires the installed version from both reboot cases, the feature checks and independent reads of the original volume contents after each reboot. Multus passes traffic between two pods on a secondary network; kube-vip serves a guest-local test address; macvtap allocates the secondary tap device. Before grading macvtap, the guest installs the pinned Multus prerequisite, reads its deployed chart version and requires two pods to exchange packets on a secondary network. If that fails the macvtap result is inconclusive. Hardware passthrough and physical disks are outside this rehearsal. Harvester's bundled components follow Harvester's own upgrade process.
 
 Settings → Updates → Which versions to install → Platform test results lists each tested version and its run. New networking results use the signed `platform_addons` section, so older clients continue to verify and read their existing platform and kernel results. The daily workflow lives on the default branch. For a read-only rehearsal of a specific branch, dispatch **Validate versions** on that ref and set **platform**, for example `multus=4.3.214`. A dispatch produces run evidence; only the daily recording workflow proposes changes to the signed list.
 

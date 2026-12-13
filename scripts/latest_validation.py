@@ -32,6 +32,9 @@ def plan(document, fetch, token):
 def fingerprint(trials):
     # The app release is recorded in the receipts. It isn't a platform pin.
     roll = trials["upgrade"]
+    if trials["fresh"] != dict(kind="install", source=None, target=roll["target"],
+                               kernel_package_version=roll["kernel"]["to_version"]):
+        raise ValueError("Both jobs must test the same final set")
     key = [1, trials["packages"]]
     for side, version in (("source", "from_version"), ("target", "to_version")):
         key.append(ci.combinations.platform_identity(roll[side], roll["kernel"][version]))
@@ -44,7 +47,8 @@ def last_success(get, repo, branch, number, key):
     runs = get("workflows/validated-candidates.yml/runs?" + params)["workflow_runs"]
     for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
         if (run["run_number"] >= number or run["display_title"] != DAILY or run["head_branch"] != branch
-                or run["head_repository"]["full_name"] != repo or run["path"] != ".github/workflows/validated-candidates.yml"):
+                or (run.get("head_repository") or {}).get("full_name") != repo
+                or run["path"] != ".github/workflows/validated-candidates.yml"):
             continue
         if run["conclusion"] != "success":
             return None
@@ -79,6 +83,7 @@ def discover():
     roll = trials["upgrade"]
     target = roll["target"]
     summary(f"### {DAILY}\n\nUbuntu 26.04 amd64 · {roll['kernel']['from_version']} → {roll['kernel']['to_version']}\n\n"
+            + f"Test setting · `{ci.APPARMOR}={target['host']['sysctls'][ci.APPARMOR]}`\n\n"
             + " · ".join(f"{p} `{v}`" for p, v in (target["parts"] | trials["packages"]).items()) + "\n\n"
             + (f"Unchanged since [the last successful checks]({previous}). Skipping both clusters." if previous else
                f"Testing with Homestead {target['homestead']}. Catalogue approval is separate."))
