@@ -812,18 +812,6 @@ def edit_volume(cfg):
     return {"ok": True, "name": name, "detail": (f"{name}: " + ", ".join(done)) if done else f"{name} is unchanged"}
 
 
-def claims(namespace):
-    """A namespace's claims, for the pickers that choose one."""
-    items = kget(f"/api/v1/namespaces/{namespace}/persistentvolumeclaims")["items"]
-    return [{"name": i["metadata"]["name"],
-             "size": (i.get("status", {}).get("capacity", {}) or {}).get("storage") or
-                     i["spec"]["resources"]["requests"]["storage"],
-             "status": i.get("status", {}).get("phase", "Unknown"),
-             "access_modes": i.get("spec", {}).get("accessModes", []),
-             "storage_class": i.get("spec", {}).get("storageClassName", "")}
-            for i in items]
-
-
 def _reclass(request, step):
     """A storage class change, reviewed or started, through the journalled
     workflow; each step checks every Homestead copy can follow it."""
@@ -846,7 +834,6 @@ ROUTES = {
     ("GET", "/api/volumes/edit-options"): ("viewer", lambda request: volume_edit_options(
         _q(request, "ns", DEFAULT_NS), _q(request, "name"))),
     ("GET", "/api/storage"): ("viewer", lambda request: homestead_routes.page("stor", get_storage)),
-    ("GET", "/api/pvcs"): ("viewer", lambda request: claims(_q(request, "ns", DEFAULT_NS))),
     ("POST", "/api/volumes/create"): ("operator", lambda request: create_volume(request.body)),
     ("POST", "/api/volumes/edit"): ("operator", lambda request: edit_volume(request.body)),
     ("POST", "/api/volumes/reclass/plan"): ("operator", lambda request: _reclass(request, "plan")),

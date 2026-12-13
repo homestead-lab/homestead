@@ -61,7 +61,7 @@ class BootTests(unittest.TestCase):
         server.AUTH.review_signing_key.assert_called_once()
 
     def test_unsafe_get_routes_and_all_mutations_are_held_before_auth_or_dispatch(self):
-        for path, method in (("/api/operations", "GET"), ("/api/push/key", "GET"), ("/api/files/list", "GET"),
+        for path, method in (("/api/operations", "GET"), ("/api/push/key", "GET"), ("/api/files/entries", "GET"),
                              ("/api/settings", "GET"), ("/api/console", "GET"), ("/api/auth/login", "POST"),
                              ("/api/settings", "POST"), ("/api/workloads", "DELETE"), ("/healthz", "POST")):
             h, result = self.handler(path, method)

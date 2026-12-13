@@ -220,19 +220,6 @@
       return {ok:true, job:{id:'demo-restore', status:'done', bytes:4100, from:'snapshot daily-snapshot', to:'frigate-config',
         title:`Restore ${count} file${count === 1 ? '' : 's'} from snapshot daily-snapshot`}};
     },
-    "/api/files/list": url => {
-      const path = url.searchParams.get("path") || "";
-      if (path === "config") {
-        return { path: "config", truncated: false, pod: "homestead-files-frigate-config",
-          entries: [{ name: "config.yml", kind: "file", size: 4210, editable: true },
-            { name: "secrets.yaml", kind: "file", size: 180, editable: true }] };
-      }
-      return { path: "", truncated: false, pod: "homestead-files-frigate-config",
-        entries: [{ name: "config", kind: "dir", size: 0, editable: false },
-          { name: "clips", kind: "dir", size: 0, editable: false },
-          { name: "frigate.db", kind: "file", size: 5242880, editable: false },
-          { name: "notes.txt", kind: "file", size: 96, editable: true }] };
-    },
     "/api/files/read": url => ({ path: url.searchParams.get("path") || "notes.txt", size: 96,
       content: "detectors:\n  coral:\n    type: edgetpu\n\nmqtt:\n  host: mqtt\n" }),
     "/api/files/write": { ok: true, path: "config/config.yml", bytes: 96,

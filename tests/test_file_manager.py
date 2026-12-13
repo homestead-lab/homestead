@@ -258,7 +258,7 @@ class IdleCleanup(unittest.TestCase):
 
 class Routes(unittest.TestCase):
     def test_every_file_route_is_an_admins(self):
-        for method, action in (("GET", "entries"), ("GET", "download"), ("GET", "transfer"), ("GET", "list"),
+        for method, action in (("GET", "entries"), ("GET", "download"), ("GET", "transfer"),
                                ("GET", "read"), ("POST", "keepalive"), ("POST", "folder"), ("POST", "rename"),
                                ("POST", "delete"), ("POST", "mode"), ("POST", "owner"), ("POST", "upload"),
                                ("POST", "transfer"), ("POST", "write"), ("POST", "close")):

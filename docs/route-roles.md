@@ -177,7 +177,6 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | GET | `/api/files/entries` | admin |  | homestead_files |
 | POST | `/api/files/folder` | admin |  | homestead_files |
 | POST | `/api/files/keepalive` | admin |  | homestead_files |
-| GET | `/api/files/list` | admin |  | homestead_files |
 | POST | `/api/files/mode` | admin |  | homestead_files |
 | POST | `/api/files/owner` | admin |  | homestead_files |
 | GET | `/api/files/read` | admin |  | homestead_files |
@@ -542,7 +541,6 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/push/subscribe` | viewer |  | homestead_push |
 | POST | `/api/push/test` | viewer |  | homestead_overview_server |
 | POST | `/api/push/unsubscribe` | viewer |  | homestead_push |
-| GET | `/api/pvcs` | viewer |  | homestead_storage |
 | GET | `/api/quorum` | viewer |  | homestead_lifecycle |
 | GET | `/api/recovery` | viewer |  | homestead_recovery |
 | POST | `/api/recovery/resume` | admin |  | homestead_recovery |
@@ -719,7 +717,6 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/vm/store/keep` | admin |  | homestead_vmstore |
 | GET | `/api/vm/store/refresh` | admin |  | homestead_route_policy |
 | POST | `/api/vm/store/refresh` | admin |  | homestead_vmstore |
-| GET | `/api/vmimages` | viewer |  | homestead_imports |
 | GET | `/api/vms` | viewer |  | homestead_vms |
 | GET | `/api/vms/import-unraid` | admin |  | homestead_route_policy |
 | POST | `/api/vms/import-unraid` | admin |  | homestead_unraid_vms |

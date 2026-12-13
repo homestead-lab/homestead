@@ -893,8 +893,6 @@ ROUTES = {
     ("POST", "/api/files/transfer"): ("admin", lambda request: transfer(
         request.body.get("from") or {}, request.body.get("to") or {}, _b(request, "paths"), bool(_b(request, "move")))),
     ("GET", "/api/files/transfer"): ("admin", lambda request: transfer_status(_q(request, "id"))),
-    ("GET", "/api/files/list"): ("admin", lambda request: list_files(
-        _q(request, "namespace", "lab"), _q(request, "pvc"), _q(request, "path"))),
     ("GET", "/api/files/read"): ("admin", lambda request: read_file(
         _q(request, "namespace", "lab"), _q(request, "pvc"), _q(request, "path"))),
     ("POST", "/api/files/write"): ("admin", lambda request: _checked_write(request.body)),
