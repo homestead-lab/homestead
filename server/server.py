@@ -5,7 +5,7 @@ Pure Python stdlib: no pip install at runtime, so it starts even with no interne
 """
 import html, json, os, re, signal, ssl, sys, time, threading, urllib.request, urllib.parse, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import homestead_http as HTTP
+import homestead_http as HTTP, homestead_env as ENV
 import homestead_api_errors as API_ERRORS, homestead_request_errors as REQUEST_ERRORS
 import homestead_route_policy as ROUTE_POLICY
 import homestead_version as RELEASE
@@ -1736,7 +1736,7 @@ def finish_self_data_boot():
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8080"))
+    port = ENV.number("PORT", 8080, minimum=0, maximum=65535)  # 0: any free port (tests)
     http_server = HTTP.BoundedHTTPServer(("0.0.0.0", port), H)
     # First, and independent of everything that reads the data: a stale data
     # mount is mended only by a new pod.
