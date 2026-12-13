@@ -57,12 +57,28 @@ class UsageTests(unittest.TestCase):
         self.assertEqual((1, 2), (len(first), len(second)))
 
     def week(self, cpu_m=100, mem_mi=400, days=7, spikes=0, container="web"):
-        """A reading every five minutes for days, the last few of them spikes."""
+        """A reading every five minutes for days, the last few of them spikes.
+        Each round goes through record(); between rounds the series is handed
+        back from memory instead of the file (2,016 rewrites took 1.3-1.6 s per
+        test on CI, #1749), and the last round's save is then written for real."""
         per_day = DAY // usage.STEP
-        for i in range(days * per_day):
-            spike = i >= days * per_day - spikes
-            usage.record([("lab", "web", container, cpu_m * (8 if spike else 1), mem_mi * (2 if spike else 1))],
-                         now=NOW - days * DAY + i * usage.STEP)
+        saved = []
+
+        def load():
+            return saved[-1][1] if saved else real_load()
+
+        def save(path, value, **dump):
+            saved[:] = [(path, value, dump)]
+
+        real_load = usage._load
+        with mock.patch.object(usage, "_load", load), mock.patch.object(usage.SHARED, "write_json", save):
+            for i in range(days * per_day):
+                spike = i >= days * per_day - spikes
+                usage.record([("lab", "web", container, cpu_m * (8 if spike else 1), mem_mi * (2 if spike else 1))],
+                             now=NOW - days * DAY + i * usage.STEP)
+        if saved:
+            path, value, dump = saved[0]
+            usage.SHARED.write_json(path, value, **dump)
 
     def test_a_reading_is_kept_to_within_a_twentieth_either_way(self):
         for value in (1, 7.5, 100, 412, 4096):
