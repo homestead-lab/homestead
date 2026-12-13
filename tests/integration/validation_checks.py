@@ -11,17 +11,21 @@ import time
 from contextlib import contextmanager
 
 
+def backup_write(guest, name, command):
+    # A ready API can still lose contact with Longhorn's admission webhook.
+    # Only retry identical named applies and the fixed target merge patch.
+    # Completion and restored data are checked separately by backup_restore.
+    def submit():
+        guest.kubectl("--request-timeout=30s " + command, timeout=45)
+        return True
+    wait_ready_api(guest, "Longhorn admission for " + name, submit)
+
+
 def resource(guest, obj):
     manifest = " -f - <<'MANIFEST'\n" + json.dumps(obj) + "\nMANIFEST"
-    # A ready API can still lose contact with Longhorn's admission webhook.
-    # Reapply only the identical named object. Completion and restored data
-    # are checked separately by backup_restore.
     if (obj["apiVersion"] == "longhorn.io/v1beta2" and obj["kind"] in {"Snapshot", "Backup", "Volume"}
             and obj["metadata"].get("name")):
-        def apply():
-            guest.kubectl("apply --request-timeout=30s" + manifest, timeout=45)
-            return True
-        wait_ready_api(guest, "Longhorn admission for " + obj["metadata"]["name"], apply)
+        backup_write(guest, obj["metadata"]["name"], "apply" + manifest)
     else:
         guest.kubectl("apply" + manifest)
 
@@ -258,7 +262,8 @@ def backup_store(guest):
 
 def backup_restore(guest, marker):
     patch = json.dumps({"spec": {"backupTargetURL": "s3://validation@us-east-1/", "credentialSecret": "smoke-store", "pollInterval": "10s"}})
-    guest.kubectl("-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
+    backup_write(guest, "the default backup target",
+                 "-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
     wait_for(guest, "-n longhorn-system backuptargets.longhorn.io/default", "status.available", "true")
     volume = guest.kubectl("get pvc smoke-rwo -o jsonpath='{.spec.volumeName}'").strip()
     ns = "-n longhorn-system"

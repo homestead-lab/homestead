@@ -37,7 +37,15 @@ class CandidateSmokeTests(unittest.TestCase):
         guest = Mock()
         source = "pvc-source"
         backup = {"status":{"url":"s3://validation@us-east-1/?backup=smoke-backup&volume=pvc-source","volumeSize":"1073741824"}}
-        def kubectl(command):
+        target_writes = []
+        def kubectl(command, **options):
+            if "get --raw=/readyz" in command:
+                return "ok"
+            if "patch backuptargets.longhorn.io default" in command:
+                target_writes.append(command)
+                if len(target_writes) == 1:
+                    raise RuntimeError('failed calling webhook "mutator.longhorn.io": context deadline exceeded')
+                return "patched"
             if command.startswith("get pvc smoke-rwo"):
                 return source
             if "get backups.longhorn.io" in command:
@@ -50,12 +58,20 @@ class CandidateSmokeTests(unittest.TestCase):
         inventories = iter([[], [waiting], [{**published,"metadata":{"deletionTimestamp":"now"}}], [published]])
         guest.kubectl.side_effect = kubectl
         with patch.object(checks, "resource") as create, patch.object(checks, "wait_for"), patch.object(checks, "read_markers") as read:
-            def wait(what, probe, seconds):
+            def wait(what, probe, seconds, **options):
+                if "default backup target" in what:
+                    self.assertEqual(180, seconds)
+                    self.assertIsNot(probe(), True)
+                    self.assertIs(probe(), True)
+                    return
                 self.assertTrue("external backup inventory" in what and seconds > 0)
                 self.assertEqual([False,False,False,True], [probe() for _ in range(4)])
                 self.assertFalse(any(c.args[1]["kind"] == "Volume" for c in create.call_args_list))
             guest.wait.side_effect = wait
             checks.backup_restore(guest,"original")
+        self.assertEqual(2, len(target_writes))
+        self.assertEqual(target_writes[0], target_writes[1])
+        self.assertIn("--type=merge", target_writes[0])
         restored, = [c.args[1] for c in create.call_args_list if c.args[1]["kind"] == "Volume"]
         self.assertEqual(("smoke-restored", backup["status"]["url"]), (restored["metadata"]["name"],restored["spec"]["fromBackup"]))
         read.assert_called_once_with(guest, "smoke-restore-reader", ["smoke-restored"], ["original-0"])
