@@ -101,7 +101,7 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
             # can be behind, and read as a "new build" that is not (#380).
             current = (parse_image(deployed).get("digest") or running_digest
                        or ("" if wanted else ran.get(container["name"], "")))
-            candidate_tag = None
+            candidate_tag, tags_error = None, ""
             if own:
                 # What is installed: the newer of the tag recorded for this
                 # image and the version running. An update made outside this
@@ -119,9 +119,21 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                     # date" is not read as "no newer version".
                     item["not_followed"] = True
                 try:
-                    candidate_tag = newer_version(parsed["tag"], REGISTRY.registry_tags(source, auths, force))
-                except Exception:
-                    candidate_tag = None
+                    # Only a version has newer tags to find. A rolling tag
+                    # (latest, stable, 16) or one no rule follows is checked
+                    # by its new builds alone, so its tag list is not read:
+                    # its failure or rate limit would be one that changed nothing.
+                    candidate_tag = (newer_version(parsed["tag"], REGISTRY.registry_tags(source, auths, force))
+                                     if REGISTRY.version(parsed["tag"]) else None)
+                except urllib.error.HTTPError as error:
+                    if error.code == 429:
+                        raise           # put off, as a rate-limited manifest is (below)
+                    tags_error = ("The registry refused to list this image's tags" if error.code in (401, 403)
+                                  else f"The registry could not list this image's tags (HTTP {error.code})")
+                except Exception as error:
+                    said = str(error)[:160]
+                    # The tag list's own reasons are sentences already; anything else is named.
+                    tags_error = said if said[:1].isupper() else f"This image's tags could not be read: {said}"
             if candidate_tag:
                 candidate = parsed["base"] + ":" + candidate_tag
             elif not own and parsed["digest"] and _names_tag(source) and not semver(parsed["tag"]):
@@ -156,6 +168,10 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 # nothing here reads as "up to date", which is not what it means.
                 item["error"] = ("no release tag recorded for this image, so newer "
                                  "versions cannot be found — redeploy it from a tag")
+            if tags_error and not item["error"]:
+                # The tag list failed: a new build of this same tag was still
+                # looked for, but newer versions were not. Not "up to date".
+                item["error"] = tags_error.rstrip(". ") + ". Only new builds of this tag were checked."
         except urllib.error.HTTPError as error:
             if error.code == 429:
                 # Rate limited: a check still to come, not a broken image. What

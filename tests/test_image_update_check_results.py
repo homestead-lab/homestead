@@ -82,5 +82,61 @@ class TagShapeMark(CheckTests):
         self.assertEqual("16.5-alpine", result["images"][0]["candidate_tag"])
 
 
+def http_error(code):
+    return urllib.error.HTTPError("https://registry.example.com/v2/x/tags/list", code, "no", {"Retry-After": "0"}, None)
+
+
+class TagListFailures(CheckTests):
+    """A failed tag list was read as "no newer version", kept for 12 hours."""
+
+    def test_a_server_error_on_the_tag_list_is_a_failed_check_not_up_to_date(self):
+        result = self.check("nginx:1.27.0", http_error(503))
+        image = result["images"][0]
+        self.assertIn("HTTP 503", image["error"])
+        self.assertTrue(image["error"].endswith(". Only new builds of this tag were checked."), image["error"])
+        self.assertFalse(image["available"])
+        report = checks._summary([dict(result, homestead="")])
+        self.assertEqual(1, report["errors"], "counted under could not be checked")
+        self.assertEqual(0, report["rate_limited"])
+
+    def test_a_refused_tag_list_says_so(self):
+        for code in (401, 403):
+            image = self.check("nginx:1.27.0", http_error(code))["images"][0]
+            self.assertIn("refused", image["error"], code)
+
+    def test_an_unreadable_tag_list_says_why(self):
+        image = self.check("nginx:1.27.0", ValueError("The image has too many tags to read"))["images"][0]
+        self.assertIn("too many tags to read", image["error"])
+
+    def test_a_new_build_of_the_same_tag_is_still_found(self):
+        result = self.check("nginx:1.27.0", http_error(503), remote=REBUILT)
+        self.assertTrue(result["available"])
+        self.assertEqual(["nginx:1.27.0"], result["manifests"])
+        self.assertIn("HTTP 503", result["images"][0]["error"])
+
+    def test_a_rolling_tag_does_not_ask_for_the_tag_list_at_all(self):
+        # latest, stable, 16: only new builds of the tag count, so the list
+        # is never read, and its failure is neither an error nor a delay.
+        for tag in ("latest", "stable", "16", "16-alpine", "2023-12-01"):
+            for failure in (http_error(503), http_error(429)):
+                result = self.check(f"example/app:{tag}", failure, remote=REBUILT)
+                image = result["images"][0]
+                self.assertEqual("", image["error"], (tag, failure.code))
+                self.assertNotIn("rate_limited", image, (tag, failure.code))
+                self.assertTrue(result["available"], "the new build is still found")
+
+    def test_a_rate_limited_tag_list_is_a_check_put_off_with_the_last_answer(self):
+        last = {"workloads": [{"ns": "lab", "name": "demo", "images": [
+            {"container": "main", "available": True, "candidate_tag": "1.28.0", "candidate": "nginx:1.28.0"}]}]}
+        with mock.patch.dict(checks._LATEST, {"report": last}):
+            result = self.check("nginx:1.27.0", http_error(429))
+        image = result["images"][0]
+        self.assertEqual("", image["error"])
+        self.assertTrue(image["rate_limited"] and image["unchecked"] and image["stale"])
+        self.assertTrue(image["available"], "the update the last scan found stays")
+        report = checks._summary([dict(result, homestead="")])
+        self.assertEqual(checks.RETRY_RATE_LIMITED, checks._fresh_for(report))
+
+
 if __name__ == "__main__":
     unittest.main()
