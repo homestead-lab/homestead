@@ -492,3 +492,55 @@ test("the practice result says low battery on mains when it saw it", async () =>
   await t.ctx.upsPractiseRun();
   assert.match(t.shown.at(-1)[1], /The UPS reports low battery while on mains/);
 });
+
+test("a time limit the battery may not reach is warned about in the dialog, against a fresh mains reading only", async () => {
+  const warned = /The battery may run out before the time limit\. The UPS reports about 10 minutes of runtime on mains, and the limit is 30 minutes on battery\./;
+  const rule = { on: true, after_minutes: 30, runtime_below_minutes: 0 };
+  let [, html] = await dialog({ state: "mains", runtime: 600, read_at: 1 }, rule);
+  assert.match(html, warned);
+  [, html] = await dialog({ state: "mains", runtime: 600, read_at: 1 }, { ...rule, after_minutes: 9 });
+  assert.doesNotMatch(html, /may run out/);
+  for (const status of [{ state: "battery", runtime: 600, read_at: 1 }, { state: "mains", runtime: 600, read_at: 1, stale: true },
+    { state: "mains", runtime: null, read_at: 1 }]) {
+    [, html] = await dialog(status, rule);
+    assert.doesNotMatch(html, /may run out/, JSON.stringify(status));
+  }
+});
+
+test("the dialog's warning follows the minutes typed", () => {
+  const t = load(), box = { innerHTML: "" };
+  Object.assign(t.ctx, { $: sel => sel === "#ups_after_note" ? box : sel === "#ups_after" ? { value: "12" } : null });
+  t.ctx.STATE.data.ups = { ...SET, status: { state: "mains", runtime: 720, read_at: 1 } };
+  t.ctx.upsAfterNoteRefresh();
+  assert.match(box.innerHTML, /about 12 minutes of runtime on mains, and the limit is 12 minutes on battery\./);
+  t.ctx.$ = sel => sel === "#ups_after_note" ? box : sel === "#ups_after" ? { value: "11" } : null;
+  t.ctx.upsAfterNoteRefresh();
+  assert.equal(box.innerHTML, "");
+});
+
+test("a save the server warns about is saved and the warning is shown", async () => {
+  const t = load(), toasts = [];
+  let closed = 0;
+  Object.assign(t.ctx, { toast: (...a) => toasts.push(a), closeModal: () => { closed += 1; }, setTimeout: () => {},
+    $: sel => sel === "#ups_after" ? { value: "30" } : null,
+    api: async () => ({ ok: true, warning: "The battery may run out before the time limit. The UPS reports about 10 minutes of runtime on mains, and the limit is 30 minutes on battery." }) });
+  t.ctx.STATE.data.upsRule = { on: true, after_minutes: 5, runtime_below_minutes: 0 };
+  await t.ctx.upsRuleSave();
+  assert.equal(closed, 1);
+  assert.deepEqual(toasts, [["UPS rule saved. The battery may run out before the time limit. The UPS reports about 10 minutes of runtime on mains, and the limit is 30 minutes on battery.", "warn"]]);
+});
+
+test("editing the rule while the UPS is on battery says a changed limit restarts the count", async () => {
+  const on = { on: true, after_minutes: 5, runtime_below_minutes: 0 };
+  let [, html] = await dialog({ state: "battery", runtime: 720, read_at: 1 }, on);
+  assert.match(html, /The UPS is on battery now\. Saving a changed limit restarts this power cut's count from zero\./);
+  [, html] = await dialog({ state: "mains", runtime: 720, read_at: 1 }, on);
+  assert.doesNotMatch(html, /restarts this power cut's count/);
+  [, html] = await dialog({ state: "battery", runtime: 720, read_at: 1 });
+  assert.doesNotMatch(html, /restarts this power cut's count/, "a turn-on says its own line");
+});
+
+test("a one-minute limit is warned about in the singular", () => {
+  const { ctx } = load();
+  assert.match(ctx.upsTimeLimitWarning({ state: "mains", runtime: 50 }, 1), /about 1 minute of runtime on mains, and the limit is 1 minute on battery\.$/);
+});

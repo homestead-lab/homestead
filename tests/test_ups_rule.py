@@ -1426,6 +1426,31 @@ class Settings(unittest.TestCase):
                     RULE.save_rule({"on": True, "ack": True, "runtime_below_minutes": 5})
                 RULE.save_rule({"on": True, "ack": True, "runtime_below_minutes": 0})
 
+    def test_a_time_limit_the_battery_cannot_reach_is_saved_with_a_warning(self):
+        self.reading_now(runtime=600.0)         # 10 minutes on mains
+        with Kube(configmap(rule=None)):
+            got = RULE.save_rule({"on": True, "ack": True, "after_minutes": 30})
+            self.assertEqual(RULE.load_rule()["after_minutes"], 30, "saved all the same")
+            self.assertEqual(got["warning"], "The battery may run out before the time limit. The UPS reports about "
+                                             "10 minutes of runtime on mains, and the limit is 30 minutes on battery.")
+            self.assertEqual(RULE.save_rule({"after_minutes": 10})["warning"][:46],
+                             "The battery may run out before the time limit.", "not below it is warned too")
+            self.assertNotIn("warning", RULE.save_rule({"after_minutes": 9}))
+            self.assertNotIn("warning", RULE.save_rule({"on": False, "after_minutes": 30}), "an off rule starts nothing")
+
+    def test_a_one_minute_limit_is_warned_about_in_the_singular(self):
+        self.reading_now(runtime=50.0)
+        with Kube(configmap(rule=None)):
+            got = RULE.save_rule({"on": True, "ack": True, "after_minutes": 1})
+        self.assertTrue(got["warning"].endswith("about 1 minute of runtime on mains, and the limit is 1 minute on battery."))
+
+    def test_the_time_limit_warning_needs_a_fresh_mains_reading_with_a_runtime(self):
+        for state, runtime, age in (("battery", 600.0, 4), ("mains", 600.0, 600), ("mains", None, 4),
+                                    ("unreachable", None, 4)):
+            self.reading_now(state, runtime, age)
+            with Kube(configmap(rule=None)):
+                self.assertNotIn("warning", RULE.save_rule({"on": True, "ack": True, "after_minutes": 30}), state)
+
     def test_the_rule_route_says_only_what_failed_when_the_store_cannot_be_read(self):
         with Kube(configmap()) as kube:
             kube.fail(STORE, 500, times=5, method="GET")

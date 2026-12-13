@@ -358,7 +358,10 @@
         const body = JSON.parse(init.body || '{}');
         window.__demoUpsRule = {on:!!body.on, after_minutes:body.after_minutes ?? rule.after_minutes,
           runtime_below_minutes:body.runtime_below_minutes ?? rule.runtime_below_minutes};
-        return {ok:true, rule:window.__demoUpsRule};
+        // The demo UPS reports 40 minutes on mains: a time limit at or above it is saved with a warning.
+        const warning = window.__demoUpsRule.on && (window.__demoUps || 'mains') === 'mains' && window.__demoUpsRule.after_minutes * 60 >= 2400
+          ? `The battery may run out before the time limit. The UPS reports about 40 minutes of runtime on mains, and the limit is ${window.__demoUpsRule.after_minutes} minutes on battery.` : '';
+        return {ok:true, rule:window.__demoUpsRule, ...(warning ? {warning} : {})};
       }
       return rule;
     },

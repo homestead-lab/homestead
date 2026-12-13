@@ -253,6 +253,21 @@ def _check_runtime_limit(minutes):
                          "Set a lower limit, or 0 to turn it off.")
 
 
+def _time_limit_warning(minutes):
+    """A time limit the battery may not reach: said with the save, never
+    refused. Only the newest reading counts, and only a fresh mains one
+    with a runtime: on battery the runtime says how much is left, not how
+    much a full battery holds."""
+    status = UPS.shown_status()
+    if status.get("state") != "mains" or status.get("stale"):
+        return ""
+    runtime = usable_runtime(status.get("runtime"))
+    if runtime is None or minutes * 60 < runtime:
+        return ""
+    return (f"The battery may run out before the time limit. The UPS reports about {_about(runtime)} of runtime "
+            f"on mains, and the limit is {_about(minutes * 60)} on battery.")
+
+
 def _runtime_held():
     try:
         return bool(_countdown_of(KUBE.get_optional(UPS._store())).get("runtime_held"))
@@ -273,7 +288,8 @@ def _drop(keys):
 def save_rule(body):
     """POST /api/ups/rule (admin). Turning it on needs a UPS and the ticked
     box the dialog shows under the shutdown plan. A save ends a held runtime
-    limit (checked again here), and this copy's readings in a row."""
+    limit (checked again here), and this copy's readings in a row. A time
+    limit the UPS reports too little runtime for is saved, with a warning."""
     body = body if isinstance(body, dict) else {}
     try:
         current = load_rule()
@@ -304,7 +320,8 @@ def save_rule(body):
         _withdraw("The UPS shutdown rule was turned off",
                   "Homestead no longer runs the cluster shutdown by itself in a power cut.")
     UPS._wake.set()
-    return {"ok": True, "rule": new}
+    warning = _time_limit_warning(new["after_minutes"]) if new["on"] else ""
+    return {"ok": True, "rule": new, **({"warning": warning} if warning else {})}
 
 
 def turn_off_for_removal():

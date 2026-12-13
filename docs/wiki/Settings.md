@@ -752,14 +752,25 @@ Homestead runs and reaches the cluster and the NUT server, and that a UPS
 self-test counts as on battery. In a power cut the rule then starts the
 shutdown, with no person present:
 
-- after at least **N minutes on battery** (5; 1 to 120), counted only from
-  battery readings in a row;
+- after **N minutes on battery** (5; 1 to 120): real time from the first
+  battery reading, through failed reads, until three fresh mains readings in
+  a row end the power cut. A silence longer than the runtime the UPS last
+  reported on battery starts the count again when the UPS then reports clearly
+  more runtime than before, and always past that runtime plus 30 minutes
+  (with no runtime: past the time limit plus 30 minutes, so a battery that
+  lasts longer than that starts the shutdown late after a long silence). The
+  start itself needs a fresh battery reading, and two in a row after three
+  failed reads in a row. A
+  limit at or above the runtime the UPS reports on mains is saved, with a
+  warning;
 - when the UPS reports **less than M minutes of runtime**: off by default
   (0). It counts only after a minute on battery and on two readings in a row
   below the limit, so a short blip never meets it. The limit must be below
   the runtime the UPS reports on mains: one that reports 12 minutes cannot
-  have a limit of 15. When the UPS later reports less on mains than the
-  limit, the runtime trigger is held, with a warning, until the limit is
+  have a limit of 15. When the UPS later reports no more than the limit on
+  mains (as while the battery recharges after a power cut), the runtime
+  trigger is held, with a warning, until a mains reading reports more than
+  the limit by a minute or a tenth of it, whichever is more, or the limit is
   saved again. A UPS that reports no runtime (or 0) never meets it; editing
   the rule then keeps the saved limit.
 
@@ -770,7 +781,7 @@ A shutdown can take up to 30 minutes, all on battery, so the time limit must
 leave the battery enough for it. The Cluster page card shows the countdown,
 and the on-battery alert says when the cluster shutdown starts ("in about 4
 minutes"). **Cancel UPS shutdown** (admins) holds it for the rest of this
-power cut, until a fresh mains reading; **Remove UPS** forgets a cancel.
+power cut, until three fresh mains readings in a row; **Remove UPS** forgets a cancel.
 Turning the rule on during a power cut counts from then, unless this power
 cut's shutdown was already cancelled or started.
 **Practise UPS shutdown** (admins) runs the rule against a made-up power cut
