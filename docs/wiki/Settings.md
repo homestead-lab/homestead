@@ -814,6 +814,14 @@ CI can publish a passing fresh installation independently of the paths that reac
 
 Settings → Updates shows the latest completed rehearsal and links to its checks. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
 
+### Conditional updates
+
+On three k3s servers a **Conditional set** means the workload checks and normal restart passed, but one or both volumes stayed offline during the ten-minute low-space test. Both original files had to match after the normal reserve was restored. The signed record keeps the failed run and recovery time. The set is excluded from automatic updates, unattended installs and kernel approvals.
+
+Under **Validated only**, use **Review conditional update** to review a supported platform move on the same kernel package. Each Longhorn disk must be healthy, available and have extra space above its reserve. Homestead requires the larger of 10 GiB and 5% of disk capacity above the larger of the configured disk reservation and cluster free-space floor. It checks every disk before review, before starting and throughout the move. Missing readings, changed disks or low space stop the move.
+
+Confirm the low-space restart risk for this move only. Untested intermediate steps require a separate confirmation. Keep monitoring free space after the move. An unexpected restart with full disks could still leave volumes offline.
+
 Changes to the validator have their own release checks. CI installs the stack, upgrades it, and reboots three servers one at a time. During each reboot the other two must agree on a new write. Before the next reboot, both test volumes must have their original contents and all their copies.
 
-CI also checks that the validator can recognize a storage failure. If the files only become readable after disk pressure is relieved, that result can demonstrate a correct refusal. The combination stays off the signed list. A **Tested** label in Homestead always links to a passing rehearsal of the published versions.
+CI also checks that the validator can recognize a storage failure. A failed pressure check always excludes a combination from the fully tested list. A **Tested** label in Homestead always links to a passing rehearsal of the published versions.

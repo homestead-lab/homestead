@@ -1,0 +1,140 @@
+"""No automatic upgrade from a failed run. Only one signed, reviewed destination."""
+import copy
+import unittest
+
+from test_combination_provenance import Github, KEY, provenance, signed
+from test_rolling_kernel import PACKAGES, proof
+from test_tested_combinations import FIXTURE, REVISION, RUN, ci
+import homestead_conditional as policy
+
+
+def outcome():
+    path = ci.proof_trial(FIXTURE, "k3s-ha3", PACKAGES)
+    trial = ci.install_plan({}, path["target"], path["kernel"]["to_version"])
+    result = proof(path, "fresh")
+    result.update(trial=trial, attempt=1)
+    checks = result["guests"]["pressure"]["checks"]
+    readers = {k:dict(reader=f"pressure-{k}-reader", verified=True, detail="original marker matched")
+               for k in ("rwo", "rwx")}
+    checks[0].update(passed=False, seconds=810, before_restart=readers, volumes=copy.deepcopy(readers),
+                     detail="readers to verify their original volume markers did not happen within 10 minutes")
+    checks[0]["volumes"]["rwx"].update(verified=False, detail="container not found")
+    checks.append(dict(check="pressure-relief", passed=True, restored_free_space_floor="25",
+                       elapsed_seconds=129, volumes=readers))
+    return result
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        self.result = outcome()
+        self.trial = self.result["trial"]
+        self.row = ci.conditional_record(self.result, self.trial, RUN, REVISION)
+        self.before = signed({"generated":"2020-01-01T00:00:00Z"})
+        self.after = ci.append_conditional(self.before, self.row)
+        api = Github(self.trial, "2026-12-13")
+        api.run["conclusion"] = "failure"
+        api.add(20, "combination-diagnostics-1-fresh", "combination-receipt.json", self.result)
+        self.api = api
+
+    def verify(self, result):
+        provenance.check_publication(self.before, result, key=KEY, rehearsals=provenance.Rehearsals(self.api.get))
+
+    def test_signed_separately_and_no_install_offer(self):
+        self.verify(self.after)
+        self.assertFalse(ci.combinations.rows(self.after))
+        self.assertIsNone(ci.combinations.installed_record(self.after, self.row))
+        self.assertFalse(ci.combinations.latest_install(self.after, self.row["parts"], self.row["host"],
+                         self.row["topology"], self.row["homestead"], kernel_package_version=self.row["kernel_package_version"]))
+        with self.assertRaises(ValueError):
+            ci.validate_receipt(self.result, self.trial, "fresh", RUN, REVISION)
+        self.assertEqual([self.row], ci.combinations.rows(policy.scoped(self.after, self.row["id"])))
+        with self.assertRaises(ValueError):
+            ci.append_conditional(self.after, self.row)
+        with self.assertRaises(ValueError):
+            self.verify(dict(self.after, conditional_combinations=[dict(self.row, recovery_seconds=1)]))
+        self.api.run["head_branch"] = "untrusted"
+        with self.assertRaises(ValueError):
+            self.verify(self.after)
+
+    def test_cannot_erase_failure_or_reuse_its_run_as_a_pass(self):
+        self.before = signed(self.after)
+        newer = dict(self.after, generated="2099-01-01T00:00:00Z")
+        with self.assertRaises(ValueError):
+            self.verify(dict(newer, conditional_combinations=[]))
+        with self.assertRaises(ValueError):
+            self.verify(dict(newer, conditional_combinations=[dict(self.row, recovery_seconds=1)]))
+        self.verify(dict(newer, conditional_combinations=[dict(self.row, withdrawn=True)]))
+        with self.assertRaises(ValueError):
+            provenance.Rehearsals(self.api.get).load(RUN)
+
+    def test_no_action_until_all_disks_and_the_running_kernel_match(self):
+        data = inventory()
+        live = copy.deepcopy(self.row)
+        live["parts"]["cdi"] = "v1.66.0"
+        def offer():
+            result, = policy.offers(self.after, live, {}, data.__getitem__,
+                                    lambda *_: {"steps":[{"part":"cdi"}]}, lambda _: "")
+            return result
+        self.assertEqual(3, offer()["disk_count"])
+        data[policy.LH+"nodes"]["items"][1]["status"]["diskStatus"]["data"]["storageAvailable"] = 0
+        self.assertNotIn("disk_count", offer())
+        self.assertIn("more free space", offer()["reason"])
+        live["kernel_package_version"] += ".1"
+        self.assertIn("kernel package", offer()["reason"])
+
+    def test_reject_partial_or_different_failures(self):
+        for change in (lambda r: r.update(build="checkout"), lambda r:r.update(control="pressure"),
+                       lambda r:r["guests"]["smoke"]["checks"][0].update(passed=False),
+                       lambda r:r["guests"]["pressure"].update(pressure_nodes=[]),
+                       lambda r:r["guests"]["pressure"]["checks"][0].update(seconds=599),
+                       lambda r:r["guests"]["pressure"]["checks"][0]["volumes"]["rwx"].update(detail="marker contents differ"),
+                       lambda r:r["guests"]["pressure"]["checks"][1].update(restored_free_space_floor="99"),
+                       lambda r:r["guests"]["pressure"]["checks"][1]["volumes"]["rwo"].update(verified=False)):
+            broken = copy.deepcopy(self.result)
+            change(broken)
+            with self.assertRaises(ValueError):
+                ci.conditional_record(broken, self.trial, RUN, REVISION)
+
+
+def inventory():
+    hosts, storage = [], []
+    for name in ("one","two","three"):
+        meta = dict(name=name)
+        hosts.append(dict(metadata=meta,status=dict(conditions=[dict(type="Ready",status="True"),dict(type="DiskPressure",status="False")])))
+        config = dict(allowScheduling=True,storageReserved=0)
+        disk = dict(diskUUID=name,storageMaximum=100*policy.GIB,storageAvailable=35*policy.GIB,
+                    conditions=[dict(type="Ready",status="True"),dict(type="Schedulable",status="True")])
+        storage.append(dict(metadata=meta,spec=dict(allowScheduling=True,disks={"data":config}),status=dict(diskStatus={"data":disk})))
+    return {"/api/v1/nodes":dict(items=hosts),policy.LH+"nodes":dict(items=storage),
+            policy.LH+"settings/storage-minimal-available-percentage":dict(value="25")}
+
+
+class Headroom(unittest.TestCase):
+    def test_all_disks_including_unrelated_host_and_unknown_readings_block(self):
+        data = inventory()
+        baseline = policy.headroom(data.__getitem__)
+        self.assertEqual(3,len(baseline))
+        for changes in ({"storageAvailable":35*policy.GIB-1},{"storageAvailable":None},{"storageMaximum":0},
+                        {"diskUUID":"new"},{"conditions":[]},{"storageAvailable":True},
+                        {"storageMaximum":1000*policy.GIB,"storageAvailable":299*policy.GIB}):
+            changed = copy.deepcopy(data)
+            changed[policy.LH+"nodes"]["items"][-1]["status"]["diskStatus"]["data"].update(changes)
+            with self.assertRaises(ValueError):
+                policy.headroom(changed.__getitem__,baseline)
+        data[policy.LH+"nodes"]["items"].pop()
+        with self.assertRaises(ValueError):
+            policy.headroom(data.__getitem__)
+
+    def test_capacity_over_reserve_and_large_disks(self):
+        data = inventory()
+        first = data[policy.LH+"nodes"]["items"][0]
+        first["spec"]["disks"]["data"]["storageReserved"] = 40*policy.GIB
+        with self.assertRaisesRegex(ValueError, "15 GiB"):
+            policy.headroom(data.__getitem__)
+        first["status"]["diskStatus"]["data"]["storageAvailable"] = 51*policy.GIB
+        baseline = policy.headroom(data.__getitem__)
+        first["status"]["diskStatus"]["data"]["storageAvailable"] += policy.GIB
+        self.assertTrue(policy.headroom(data.__getitem__,baseline))
+        data["/api/v1/nodes"]["items"][0]["status"]["conditions"][1]["status"]="Unknown"
+        with self.assertRaises(ValueError):
+            policy.headroom(data.__getitem__)

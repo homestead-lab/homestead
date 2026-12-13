@@ -11,6 +11,7 @@ FIELDS = ("parts", "host", "topology", "homestead")
 # Existing clients only understand single-node and the old count-unspecified multi-node label.
 # Keep exact HA tests in their own signed section, which those clients safely ignore.
 STATIC = "static_combinations"
+CONDITIONAL = "conditional_combinations"  # Deliberately outside SECTIONS, including for older clients.
 HA = "three-server-ha"
 LAYOUTS = {"combinations": ("single-node", "multi-node"), "ha_combinations": (HA,), STATIC: ("single-node", HA)}
 SECTIONS = tuple(LAYOUTS)
@@ -144,8 +145,34 @@ def kernel_transition(document, current_spec, source_version, target_abi, target
                          for e in r.get("kernel_upgrades_from", []))), None)
 
 
+def conditional_id(spec):
+    return _digest([CONDITIONAL, identity(spec), spec["kernel_package_version"]])
+
+
+def check_conditional(document):
+    records = document.get(CONDITIONAL, [])
+    if not isinstance(records, list):
+        raise ValueError("Invalid list of conditional platform results")
+    seen = set()
+    for row in records:
+        required = {*FIELDS, "id", "install_run", "kernel_package_version", "recovery_seconds", "blocked_volumes"}
+        if not isinstance(row, dict) or set(row) - {"withdrawn"} != required:
+            raise ValueError("A conditional result requires the exact platform and recovery evidence")
+        check_spec(row)
+        if (row["topology"] != HA or "k3s" not in row["parts"] or "longhorn" not in row["parts"]
+                or not valid_kernel_package_version(row["kernel_package_version"])
+                or not RUN.fullmatch(str(row["install_run"])) or row["id"] != conditional_id(row) or row["id"] in seen
+                or type(row.get("withdrawn", False)) is not bool
+                or type(row["recovery_seconds"]) is not int or not 0 <= row["recovery_seconds"] <= 600
+                or row["blocked_volumes"] not in (["rwo"], ["rwx"], ["rwo", "rwx"])):
+            raise ValueError("Invalid or duplicate conditional platform result")
+        seen.add(row["id"])
+    return records
+
+
 def check(document, *, signing=False):
     """Preserve historical promotion order and validate independent full-set records and optional paths."""
+    check_conditional(document)
     for key in SECTIONS:
         records = document.get(key, [])
         if (not isinstance(records, list) or any(not isinstance(r, dict) or r.get("topology") not in LAYOUTS[key]

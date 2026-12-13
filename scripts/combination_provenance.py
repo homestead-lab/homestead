@@ -22,9 +22,9 @@ def api(path):
     return subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}"])
 
 
-def archive_json(raw, name):
+def archive_json(raw, name, *, diagnostics=False):
     with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
-        files = bundle.infolist()
+        files = [f for f in bundle.infolist() if not diagnostics or f.filename == name]
         if len(files) != 1 or files[0].filename != name or files[0].file_size > MAX_BYTES:
             raise ValueError(f"Expected a single bounded {name} in the Actions artifact.")
         return json.loads(bundle.read(files[0]))
@@ -39,9 +39,9 @@ class Rehearsals:
     def get(self, path):
         return json.loads(self.fetch(path))
 
-    def load(self, url):
-        if url in self.verified:
-            return self.verified[url]
+    def load(self, url, *, conditional=False):
+        if (url, conditional) in self.verified:
+            return self.verified[url, conditional]
         if not trials.combinations.RUN.fullmatch(url):
             raise ValueError("The evidence must be a Homestead Actions run.")
         run_id = int(url.rsplit("/", 1)[1])
@@ -55,7 +55,8 @@ class Rehearsals:
         if (run["id"] != run_id or run["workflow_id"] != self.workflow_id or run["path"] != WORKFLOW
                 or any(run[k]["full_name"] != REPO for k in ("repository", "head_repository"))
                 or event not in {("schedule", "main"), ("workflow_dispatch", "dev")}
-                or run["status"] != "completed" or run["conclusion"] != "success" or not SHA.fullmatch(run["head_sha"])):
+                or run["status"] != "completed" or run["conclusion"] != ("failure" if conditional else "success")
+                or not SHA.fullmatch(run["head_sha"])):
             raise ValueError(f"{url} is not a successful release rehearsal on a trusted branch.")
         attempt = run["run_attempt"]
         listing = self.get(f"actions/runs/{run_id}/artifacts?per_page=100")
@@ -63,7 +64,7 @@ class Rehearsals:
         if listing["total_count"] != len(artifacts):
             raise ValueError("Too many artifacts to identify the release evidence unambiguously.")
 
-        def artifact(name, entry):
+        def artifact(name, entry, *, diagnostics=False):
             matches = [a for a in artifacts if a["name"] == name]
             if len(matches) != 1 or matches[0]["expired"] or not 0 < matches[0]["size_in_bytes"] <= MAX_BYTES:
                 raise ValueError(f"Missing, expired or ambiguous release artifact {name} in {url}.")
@@ -75,7 +76,7 @@ class Rehearsals:
             raw = self.fetch(f"actions/artifacts/{int(item['id'])}/zip")
             if len(raw) > MAX_BYTES or item.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
                 raise ValueError("The downloaded evidence archive differs from the GitHub artifact digest.")
-            return archive_json(raw, entry)
+            return archive_json(raw, entry, diagnostics=diagnostics)
 
         plan = artifact(f"combination-plan-{attempt}", "plan.json")
         revision = plan["revision"]
@@ -90,6 +91,13 @@ class Rehearsals:
                 raise ValueError("The scheduled rehearsal checkout is not part of dev.")
         trial = plan["trial"]
         trials.supported(trial["target"])
+        if conditional:
+            proof = artifact(f"combination-diagnostics-{attempt}-fresh", "combination-receipt.json", diagnostics=True)
+            if proof.get("attempt") != attempt:
+                raise ValueError("Conditional evidence must come from the current run attempt")
+            row = trials.conditional_record(proof, trial, url, revision)
+            self.verified[url, conditional] = row
+            return row
         phases = trials.trial_phases(trial)
         if trial["source"] is not None:
             trials.transition(trial["source"], trial["target"])
@@ -101,7 +109,7 @@ class Rehearsals:
             trials.validate_receipt(proof, trial, phase, url, revision)
             receipts.append(proof)
         result = trial, run, trials.kernel_package_version(receipts)
-        self.verified[url] = result
+        self.verified[url, conditional] = result
         return result
 
 
@@ -122,8 +130,19 @@ def check_publication(old, new, *, key=None, rehearsals=None):
         raise ValueError("Publishing would replace the signed catalogue with an older or conflicting revision.")
     if version_identities(old) - version_identities(new):
         raise ValueError("Publishing would drop signed per-version results. Reconcile this branch with the published list.")
+    source = rehearsals or Rehearsals()
     for section in trials.combinations.SECTIONS:
-        check_history(old, old.get(section, []), new.get(section, []), rehearsals or Rehearsals())
+        check_history(old, old.get(section, []), new.get(section, []), source)
+    previous = trials.combinations.check_conditional(old)
+    current = trials.combinations.check_conditional(new)
+    if len(current) < len(previous):
+        raise ValueError("Cannot discard conditional failure history")
+    for before, after in zip(previous, current):
+        if after != before and after != dict(before, withdrawn=True):
+            raise ValueError("Conditional evidence can only be withdrawn")
+    for row in current[len(previous):]:
+        if source.load(row["install_run"], conditional=True) != row:
+            raise ValueError("Conditional result does not match the failed rehearsal and recovery")
 
 
 def check_history(old, before, after, rehearsals):

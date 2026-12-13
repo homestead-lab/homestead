@@ -286,7 +286,7 @@ def candidates_for_profile(document, envs, topology, versions, turn, packages):
     """Rotate bounded families of complete install sets. No transition is implied."""
     records = {r["id"]: r for r in combinations.rows(document)}
     completed = {combinations.platform_identity(r, r["kernel_package_version"])
-                 for r in records.values() if r.get("kernel_package_version")}
+                 for r in [*records.values(), *combinations.check_conditional(document)] if r.get("kernel_package_version")}
     eligible = [r for r in reversed(list(records.values())) if r["topology"] == topology
                 and r["parts"].keys() == versions.keys() and combinations.available(document, r)]
     latest = {k: choices[0] for k, choices in versions.items()}
@@ -578,6 +578,45 @@ def validate_receipt(receipt, trial, phase, run, revision):
         raise ValueError("The observed running kernel package differs from the pinned rehearsal revision")
 
 
+def conditional_record(receipt, trial, run, revision):
+    """A failed, trusted fresh HA run can prove normal operation and recovery only."""
+    _receipt_identity(receipt, trial, "fresh", run, revision)
+    target = trial["target"]
+    supported(target)
+    if (receipt.get("build") != "release" or "control" in receipt or target["topology"] != combinations.HA
+            or trial.get("kind") != "install" or trial.get("source") is not None
+            or set(trial) != {"source", "target", "kind", "kernel_package_version"}
+            or not combinations.valid_kernel_package_version(trial["kernel_package_version"])
+            or kernel_package_version([receipt]) != trial["kernel_package_version"]):
+        raise ValueError("A conditional result needs an exact three-server release install")
+    guests = receipt["guests"]
+    for prefix in RESTARTS:
+        _guest_stages(guests[prefix], trial, "fresh", prefix)
+    _guest_checks(guests["smoke"], target, "smoke")
+    checks = guests["pressure"]["checks"]
+    if len(checks) != 2 or any(c.get("blocked_by") for c in checks):
+        raise ValueError("The low-space restart must be the only failure")
+    reboot, relief = checks
+    if (reboot["check"] != "disk-pressure-restart" or reboot["passed"] is not False
+            or type(reboot.get("seconds")) is not int or reboot["seconds"] < 600
+            or not reboot["detail"].startswith("readers to verify their original volume markers did not happen within 10 minutes")
+            or relief["check"] != "pressure-relief" or relief["passed"] is not True
+            or not re.fullmatch(r"[0-9]{1,2}", str(relief.get("restored_free_space_floor")))
+            or int(relief["restored_free_space_floor"]) >= 99):
+        raise ValueError("Only a complete marker timeout followed by verified recovery can qualify")
+    qualification_pressure._readers(reboot["before_restart"], passed=True)
+    qualification_pressure._readers(reboot["volumes"], passed=False)
+    qualification_pressure._readers(relief["volumes"], passed=True)
+    blocked = sorted(k for k, v in reboot["volumes"].items() if not v["verified"])
+    if not blocked or any("container not found" not in reboot["volumes"][k]["detail"] for k in blocked):
+        raise ValueError("The original readers must be unavailable, never reporting changed data")
+    row = {**target, "kernel_package_version": trial["kernel_package_version"], "install_run": run,
+           "blocked_volumes": blocked, "recovery_seconds": relief["elapsed_seconds"]}
+    row["id"] = combinations.conditional_id(row)
+    combinations.check_conditional({combinations.CONDITIONAL: [row]})
+    return row
+
+
 def qualify_checkout(receipt, trial, phase, run, revision, control):
     """Check the PR validator controls. A pressure-control success is still a failed candidate."""
     prefixes = RESTARTS if control == "pressure" else ("smoke",)
@@ -694,9 +733,23 @@ def record(document, trial, receipts, run, revision):
     return combinations.check(result, signing=True)
 
 
+def append_conditional(document, row):
+    result = copy.deepcopy(document)
+    if not combinations.available(result, row) or combinations.installed_record(result, row):
+        raise ValueError("This set is blocked or already fully tested.")
+    rows = result.setdefault(combinations.CONDITIONAL, [])
+    signature = combinations.platform_identity(row, row["kernel_package_version"])
+    if any(combinations.platform_identity(r, r["kernel_package_version"]) == signature for r in rows):
+        raise ValueError("This conditional platform is already recorded.")
+    rows.append(row)
+    result["generated"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result.pop("signature", None)
+    return combinations.check(result, signing=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["plan", "record", "plan-controls", "qualify-controls"])
+    parser.add_argument("command", choices=["plan", "record", "record-conditional", "plan-controls", "qualify-controls"])
     parser.add_argument("--profile", choices=["auto", *PROFILES], default="auto", help="daily layout, or auto to rotate all supported layouts")
     parser.add_argument("--data", type=pathlib.Path, default=DATA)
     parser.add_argument("--receipts", type=pathlib.Path)
@@ -750,7 +803,13 @@ def main():
     else:
         trial = json.loads(os.environ["TRIAL"])
         receipts = [json.loads(p.read_text()) for p in args.receipts.rglob("combination-receipt.json")]
-        result = record(document, trial, receipts, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
+        if args.command == "record-conditional":
+            if len(receipts) != 1 or receipts[0].get("attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"]):
+                raise ValueError("A conditional result needs the exact failed installation receipt.")
+            row = conditional_record(receipts[0], trial, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
+            result = append_conditional(document, row)
+        else:
+            result = record(document, trial, receipts, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
         args.data.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 

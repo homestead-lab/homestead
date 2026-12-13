@@ -212,6 +212,55 @@ class MoveTests(Store):
             self.assertEqual("paused", self.next(draft["id"])["phase"])
         self.assertFalse(self.submitted)
 
+    def conditional_plan(self):
+        from test_conditional_combinations import inventory
+        data = inventory()
+        self.enterContext(patch.object(COMPONENTS, "kget", side_effect=data.__getitem__))
+        for spec in (self.live, self.target):
+            spec["topology"] = M.COMBINATIONS.HA
+            spec["parts"]["longhorn"] = "v1.13.0"
+        self.target.pop("upgrades_from")
+        self.target.pop("tested")
+        self.target.update(blocked_volumes=["rwx"], recovery_seconds=121)
+        self.target["id"] = M.COMBINATIONS.conditional_id(self.target)
+        document = signed(newer(conditional_combinations=[self.target]))
+        self.enterContext(patch.object(POLICY, "current", return_value=(document, "downloaded")))
+        draft = self.review()
+        self.assertEqual(len(draft["disks"]), 3)
+        return data, dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True)
+
+    def test_conditional_consent_and_disk_checks_survive_until_dispatch(self):
+        data, body = self.conditional_plan()
+        with self.assertRaisesRegex(ValueError, "low disk space"):
+            self.call("start", body)
+        body["accept_disk_risk"] = True
+        disk = data[M.CONDITIONAL.LH+"nodes"]["items"][1]["status"]["diskStatus"]["data"]
+        available = disk["storageAvailable"]
+        disk["storageAvailable"] = 0
+        with self.assertRaisesRegex(ValueError, "free space"):
+            self.call("start", body)
+        disk["storageAvailable"] = available
+        self.call("start", body)
+        disk["storageAvailable"] = 0
+        self.assertEqual("paused", self.next(body["id"])["phase"])
+        self.assertFalse(self.submitted)
+
+    def test_conditional_signed_move_is_scoped_to_one_approved_plan(self):
+        data, body = self.conditional_plan()
+        with self.assertRaisesRegex(ValueError, "untested"):
+            self.call("start", dict(body, accept_untested=False, accept_disk_risk=True))
+        self.call("start", dict(body, accept_disk_risk=True))
+        steps = next(j["ref"]["plan"]["steps"] for j in OPS.stored() if j["id"] == body["id"])
+        for step in steps:
+            result = self.next(body["id"])
+            self.assertEqual("waiting", result["phase"], result["message"])
+            self.settle(result["child"], step)
+            state = self.next(body["id"])
+        self.assertEqual("complete", state["phase"])
+        self.assertIn("Conditional", state["message"])
+        self.assertEqual(POLICY.POLICIES["validated"], POLICY.settings())
+        self.assertFalse(M.COMBINATIONS.rows(POLICY.combination_catalog()))
+
     def test_managed_move_does_not_accept_the_storage_modes_native_confirmation(self):
         self.live["parts"]["longhorn"] = "v1.12.0"
         self.target["parts"] = dict(self.live["parts"], longhorn="v1.13.0")
