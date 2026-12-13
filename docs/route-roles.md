@@ -755,8 +755,6 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/weekly-trim/leave-out` | admin |  | homestead_weekly_trim |
 | POST | `/api/weekly-trim/run` | operator |  | homestead_weekly_trim |
 | POST | `/api/weekly-trim/settings` | admin |  | homestead_weekly_trim |
-| GET | `/api/welcome` | viewer |  | homestead_setup |
-| POST | `/api/welcome/done` | admin |  | homestead_setup |
 | GET | `/api/workload` | viewer |  | homestead_workloads |
 | DELETE | `/api/workload/*` | operator |  | homestead_deploy_server |
 | POST | `/api/workload/primary-port` | operator |  | homestead_workloads |

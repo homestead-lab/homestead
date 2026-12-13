@@ -992,7 +992,7 @@ class CatalogueTests(unittest.TestCase):
                         "recovery after a failure is a person's judgement; restore_backup restores a backup"),
         **dict.fromkeys(("/api/image-updates/channel", "/api/restore-tests/settings", "/api/weekly-trim/settings",
                          "/api/volumes/previous/settings", "/api/portal", "/api/homestead/data/tidy",
-                         "/api/setup/https-check", "/api/setup/opened", "/api/welcome/done"),
+                         "/api/setup/https-check", "/api/setup/opened"),
                         "Homestead's own settings and setup guide, like /api/settings, are a person's"),
     }
 

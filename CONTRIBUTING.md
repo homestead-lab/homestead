@@ -147,7 +147,7 @@ bug fix starts with a test that fails without it.
   | `demo-move.js` | `move`, `fleet`, `objectstore`, `import`, `imports`, `sources` |
   | `demo-network.js` | `network`, `ipam`, `firewall` |
   | `demo-settings.js` | `settings`, `auth`, `setup`, `agents`, `config`, `mqtt`, `addons` |
-  | `demo-activity.js` | `operations`, `events`, `alerts`, `changes`, `timeline`, `logs`, `history`, `monitoring`, `flow`, `overview`, `welcome`, `onboard`, `diagnostics`, `expiry`, `audit`, `logalerts` |
+  | `demo-activity.js` | `operations`, `events`, `alerts`, `changes`, `timeline`, `logs`, `history`, `monitoring`, `flow`, `overview`, `onboard`, `diagnostics`, `expiry`, `audit`, `logalerts` |
 
   A sample several areas read (the hosts, the apps, the volumes) lives in
   `demo.js` and reaches the other files through `window.__homesteadDemo`,
