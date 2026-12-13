@@ -1,4 +1,4 @@
-import json, sys, unittest, urllib.error
+import copy, json, sys, unittest, urllib.error
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_networking as NET
@@ -69,6 +69,13 @@ class HostInterfaceFixture(VmNetworkFixture):
     def setUp(self):
         super().setUp()
         self.harvester = False
+        self.PROBES = copy.deepcopy(self.PROBES)
+
+    def bridge_everywhere(self):
+        """n2 moved into br0 too."""
+        self.PROBES["n2"]["interfaces"] = [{"name": "eth0", "kind": "nic", "master": ""},
+                                           {"name": "enp2s0", "kind": "nic", "master": "br0"},
+                                           {"name": "br0", "kind": "bridge", "master": ""}]
 
     def make(self, **cfg):
         VMNET.create_vm_network(dict({"name": "lan", "_probes": self.PROBES}, **cfg))
@@ -84,10 +91,12 @@ class HostInterfaceNetworkTests(HostInterfaceFixture):
         self.assertEqual(["n1", "n2"], options["interfaces"][0]["nodes"])
 
     def test_a_host_bridge_carries_vms_and_containers(self):
+        self.bridge_everywhere()
         config = self.make(interface="br0", vlan="30")
         self.assertEqual(("bridge", "br0", 30), (config["type"], config["bridge"], config["vlan"]))
 
     def test_a_nic_already_in_a_bridge_rides_the_bridge(self):
+        self.bridge_everywhere()
         self.assertEqual(("bridge", "br0"), (self.make(interface="enp2s0")["type"], self.make(interface="enp2s0")["bridge"]))
 
     def test_a_plain_nic_gives_containers_macvlan(self):
@@ -96,10 +105,24 @@ class HostInterfaceNetworkTests(HostInterfaceFixture):
         with self.assertRaisesRegex(ValueError, "no interface for VLAN 20. Add eth0.20 on eth0"):
             self.make(interface="eth0", vlan="20")
         self.PROBES["n1"]["interfaces"].append({"name": "eth0.20", "kind": "vlan", "master": ""})
-        try:
-            self.assertEqual("eth0.20", self.make(interface="eth0", vlan="20")["master"])
-        finally:
-            self.PROBES["n1"]["interfaces"].pop()
+        self.assertEqual("eth0.20", self.make(interface="eth0", vlan="20")["master"])
+
+    def test_a_bridge_only_some_hosts_have_is_refused_naming_the_others(self):
+        # The bridge plug-in made an empty br0 on n2 for a VM there: no LAN,
+        # and n2 could not be moved into br0 afterwards (#1703).
+        for interface in ("br0", "enp2s0"):
+            with self.subTest(interface=interface):
+                with self.assertRaisesRegex(ValueError, "br0 is only on n1. A VM or app on this network on n2 would get an "
+                                                        "empty br0 with no LAN. Move the network of n2 into br0 first"):
+                    self.make(interface=interface)
+        self.assertEqual([], self.sent)
+
+    def test_a_host_with_no_interface_reading_is_not_counted(self):
+        # An older probe, or one whose interface read failed, says nothing
+        # about br0: it neither refuses the bridge nor blanks the names (#1703).
+        self.bridge_everywhere()
+        self.PROBES["n3"] = {"cpu": 1}
+        self.assertEqual(("bridge", "br0"), (self.make(interface="br0")["type"], self.make(interface="br0")["bridge"]))
 
     def test_without_multus_it_says_how_to_install_it(self):
         self.multus = False

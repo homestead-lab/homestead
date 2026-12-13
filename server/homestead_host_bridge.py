@@ -65,7 +65,10 @@ if [ -n "$IF" ]; then
   ip -4 -o addr show dev "$IF" | awk '{print "ADDR " $4 " " ($0 ~ / dynamic / ? "dhcp" : "static")}'
   echo "GW $(ip -4 route show default | awk '{print $3; exit}')"
 fi
-[ -e /sys/class/net/__BR__ ] && echo "EXISTS"
+if [ -e /sys/class/net/__BR__ ]; then
+  P=$(ls /sys/class/net/__BR__/brif 2>/dev/null | tr '\n' ' ')
+  if [ -n "$P" ]; then echo "BRPORTS $P"; else echo "BREMPTY"; fi
+fi
 command -v netplan >/dev/null && echo "NETPLAN"
 systemctl is-active -q systemd-networkd && echo "NETWORKD"
 systemctl is-active -q NetworkManager && echo "NM"
@@ -128,6 +131,8 @@ def parse(out):
             facts["renderer"] = value
         elif key == "MASTER":
             facts["master"] = value
+        elif key == "BRPORTS":
+            facts["bridge_ports"] = [p for p in value.split() if NAME.fullmatch(p)]
         elif key:
             facts["flags"].add(key)
     return facts
@@ -147,7 +152,13 @@ def problem(facts):
     if "BOND" in flags or "WIRELESS" in flags or "PHYSICAL" not in flags:
         return f"{facts['interface']} is not a plain wired network interface, and Homestead converts only those"
     if "EXISTS" in flags:
-        return f"the host has a {BRIDGE} already"
+        return f"the host has a {BRIDGE} in /etc/netplan already"
+    if facts.get("bridge_ports"):
+        # Not netplan's (EXISTS is not set): one the bridge plug-in created for
+        # a VM or app on a LAN network on br0 that runs here (#1703).
+        return (f"the host has a {BRIDGE} already, which netplan does not set up, with {', '.join(facts['bridge_ports'])} "
+                f"in it. Move the VMs and apps on LAN networks on {BRIDGE} off this host, delete {BRIDGE} "
+                f"(ip link delete {BRIDGE}), then move the host into {BRIDGE}")
     if "ARMED" in flags:
         return "a conversion on this host is still waiting to be checked"
     if "NETPLAN" not in flags or "NETWORKD" not in flags or "NM" in flags or facts["renderer"] not in ("", "networkd"):
@@ -167,9 +178,23 @@ def inspect(node):
     out, err = hostrun.run(node, INSPECT_SCRIPT, timeout=60)
     facts = parse(out)
     reason = problem(facts) or ("" if out.strip() else (err or "the host did not answer")[:300])
+    if reason.startswith(f"the host has a {BRIDGE} already, which netplan does not set up"):
+        # Named by what is on it, when Homestead's records say.
+        try:
+            on = RIDERS.riders(kget, node, [BRIDGE]).get(BRIDGE)
+        except Exception:
+            on = None      # its ports are named instead
+        if on:
+            reason = (f"the host has a {BRIDGE} already, which netplan does not set up, with the LAN network of "
+                      f"{RIDERS.listed(on)} on it. Move them to another host or stop them, delete {BRIDGE} "
+                      f"(ip link delete {BRIDGE}), then move the host into {BRIDGE}")
     return {"node": node, "interface": facts["interface"], "mac": facts["mac"], "address": facts.get("primary", ""),
             "dhcp": facts["dhcp"], "gateway": facts["gateway"], "file": facts["defined"], "netplan_id": facts["netplan_id"],
-            "services": facts["services"], "bridge": BRIDGE, "problem": reason, "rollback_seconds": ROLLBACK_SECONDS}
+            "services": facts["services"], "bridge": BRIDGE, "problem": reason, "rollback_seconds": ROLLBACK_SECONDS,
+            # An empty br0 netplan does not set up, left by the bridge plug-in or
+            # by a rollback before #1703: the move deletes it first.
+            "replaces_empty_bridge": "BREMPTY" in facts["flags"] and "EXISTS" not in facts["flags"],
+            "bridge_ports": facts.get("bridge_ports") or []}
 
 
 def convert_script(facts, stamp):
@@ -178,9 +203,15 @@ def convert_script(facts, stamp):
     # Until the OK line, any failure stops what was armed and puts the old
     # files back, so a host the job calls "not changed" is not (#1703). The
     # apply comes last, after the rollback is armed.
+    # An empty br0 netplan does not set up is deleted when the review said so;
+    # any other is refused, as the review refuses it.
+    empty = (f'[ -z "$(ls /sys/class/net/{BRIDGE}/brif 2>/dev/null)" ] && ip link delete {BRIDGE} && ! [ -e /sys/class/net/{BRIDGE} ] && echo "REMOVED {BRIDGE}" || '
+             if facts.get("replace_empty") else "")
     return f"""set -e
 DONE=
-[ -e /sys/class/net/{BRIDGE} ] && {{ echo "ERR the host has a {BRIDGE} already"; exit 1; }}
+if [ -e /sys/class/net/{BRIDGE} ]; then
+  {empty}{{ echo "ERR the host has a {BRIDGE} already"; exit 1; }}
+fi
 mkdir -p {backup}
 cp -a /etc/netplan/. {backup}/
 WHY="the new configuration could not be written"
@@ -221,7 +252,7 @@ rm -f {ROLLED_BACK}
 # A unit of the same name left failed would refuse the new one.
 systemctl reset-failed {UNIT}.service {UNIT}.timer homestead-bridge-apply.service homestead-bridge-apply.timer 2>/dev/null || true
 WHY="the rollback could not be set up"
-systemd-run --collect --unit={UNIT} --on-active={ROLLBACK_SECONDS} /bin/sh -c 'touch {ROLLED_BACK}; rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f {cloud}; netplan apply' >/dev/null
+systemd-run --collect --unit={UNIT} --on-active={ROLLBACK_SECONDS} /bin/sh -c 'touch {ROLLED_BACK}; rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f {cloud}; ip link delete {BRIDGE} 2>/dev/null; netplan apply' >/dev/null
 WHY="the change could not be scheduled"
 systemd-run --collect --unit=homestead-bridge-apply --on-active=3 /usr/sbin/netplan apply >/dev/null
 DONE=1
@@ -284,8 +315,9 @@ def start(node, ops, busy=None, servers_ready=None):
     # and the network may yet roll back (#597).
     lease = hostrun.hold(node, what, seconds=HOLD_SECONDS)
     try:
-        out, err = hostrun.run(node, convert_script({"file": facts["file"], "netplan_id": facts["netplan_id"],
-                                                      "mac": facts["mac"]}, stamp), timeout=120, change=what, holder=lease)
+        out, err = hostrun.run(node, convert_script({"file": facts["file"], "netplan_id": facts["netplan_id"], "mac": facts["mac"],
+                                                      "replace_empty": facts["replaces_empty_bridge"]}, stamp),
+                               timeout=120, change=what, holder=lease)
     except POD_EXEC.ExecTimeout as error:
         ref = NETWORK_JOB.unconfirmed_ref(node, what, lease, error, time.time())
         return {**ops.start("host-bridge", what, {"kind": "Node", "name": node}, "/nodes", ref, NETWORK_JOB.unconfirmed(_SPEC, ref)),
@@ -297,7 +329,10 @@ def start(node, ops, busy=None, servers_ready=None):
     if not done:
         hostrun.let_go(node, lease)
         reason = next((line[4:] for line in out.splitlines() if line.startswith("ERR ")), "") or (err or out)[-300:]
-        raise ValueError(f"{node} was not changed: {reason}")
+        removed = f"REMOVED {BRIDGE}" in out.splitlines()
+        what = (f"{node} was not moved into {BRIDGE}: {reason}. Only the empty {BRIDGE}, which netplan did not set up, "
+                "was deleted; nothing else changed." if removed else f"{node} was not changed: {reason}")
+        raise ValueError(what)
     ref = {"node": node, "interface": facts["interface"], "address": facts["address"], "bridge": BRIDGE,
            "backup": done[3:], "stage": "applied", "since": time.time(), "services": facts["services"],
            "change": what, "lease": lease}

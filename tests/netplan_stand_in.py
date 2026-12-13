@@ -5,7 +5,8 @@ with sh against a stand-in root, as the host would, with no host touched (#1703)
 
 The script's absolute paths (/etc, /var/lib/homestead, /run, /tmp, /sys) are
 moved under a temporary root. netplan, systemd-run, systemctl and ip are stubs
-that append their arguments to <root>/log: systemd-run fails ("Unit ... already
+that append their arguments to <root>/log (ip link delete also removes the
+interface's folder): systemd-run fails ("Unit ... already
 exists") for the unit named fail_unit, netplan generate fails when
 fail_generate is set, and cp from the backup fails when fail_restore is set.
 env: more environment for the script, as an inherited DONE. root.netplan() reads /etc/netplan back, root.log() the
@@ -26,7 +27,8 @@ STUBS = {
                    '{ echo "Failed to start transient timer unit: Unit $FAIL_UNIT.timer already exists." >&2; exit 1; }; done\n'
                    'exit 0\n',
     "systemctl": 'echo "systemctl $*" >> "$ROOT/log"\nexit 0\n',
-    "ip": 'echo "ip $*" >> "$ROOT/log"\nexit 0\n',
+    "ip": 'echo "ip $*" >> "$ROOT/log"\n'
+          '[ "$1" = link ] && [ "$2" = delete ] && rm -rf "$ROOT/sys/class/net/$3"\nexit 0\n',
     "cp": '[ -n "$FAIL_RESTORE" ] && case "$2" in *var/lib/homestead*) echo "cp: cannot read $2" >&2; exit 1;; esac\n'
           'exec "$REAL_CP" "$@"\n',
 }

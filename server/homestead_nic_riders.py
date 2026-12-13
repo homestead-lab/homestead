@@ -45,6 +45,9 @@ def carrier(nad):
             continue
         if plugin.get("type") == "macvlan":
             return str(plugin.get("master") or DEFAULT_ROUTE)
+        if plugin.get("type") == "bridge":
+            # A veth of each pod on it: they keep a bridge netplan does not set up in use.
+            return str(plugin.get("bridge") or "")
         if plugin.get("type") == "macvtap":
             resource = str((meta.get("annotations") or {}).get("k8s.v1.cni.cncf.io/resourceName") or "")
             return resource[len(MACVTAP.RESOURCE_PREFIX):] if resource.startswith(MACVTAP.RESOURCE_PREFIX) else ""
@@ -96,7 +99,7 @@ def riders(kget, node, interfaces, default=""):
     return {iface: sorted(names) for iface, names in found.items()}
 
 
-def _listed(names):
+def listed(names):
     shown = ", ".join(names[:SHOWN])
     return shown + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
 
@@ -117,6 +120,6 @@ def refusals(kget, node, interfaces, into=None, default=""):
     why = ("The kernel cannot put {iface} in " + into + " while they use it, so they and the host would lose the "
            "network until the change is rolled back." if into else
            "The change deletes {iface} and creates it again, so they would lose their LAN network until they restart.")
-    return [f"{iface} carries the LAN network of {_listed(found[iface])} on {node}. {why.format(iface=iface)} "
+    return [f"{iface} carries the LAN network of {listed(found[iface])} on {node}. {why.format(iface=iface)} "
             "Move them to another host or stop them first"
             for iface in interfaces if found.get(iface)]

@@ -63,13 +63,47 @@ class LookTests(unittest.TestCase):
         self.assertEqual(("enp1s0", "192.0.2.109/24", True, ""), (facts["interface"], facts["primary"], facts["dhcp"], BRIDGE.problem(facts)))
 
     def test_what_is_not_converted(self):
-        cases = {"ISBRIDGE": "a bridge already", "BOND": "plain wired", "EXISTS": "br0 already", "NM": "systemd-networkd",
+        cases = {"ISBRIDGE": "a bridge already", "BOND": "plain wired", "EXISTS": "br0 in /etc/netplan already", "NM": "systemd-networkd",
                  "ARMED": "still waiting", "FLANNELIFACE": "flannel-iface"}
         for flag, words in cases.items():
             with self.subTest(flag=flag):
                 self.assertIn(words, BRIDGE.problem(BRIDGE.parse(K3S.replace("END", flag + "\nEND"))))
         self.assertIn("not set up in /etc/netplan", BRIDGE.problem(BRIDGE.parse(K3S.replace("DEFINED", "X"))))
         self.assertIn("did not finish", BRIDGE.problem(BRIDGE.parse(K3S.replace("END", ""))))
+
+
+class LeftoverBridgeTests(unittest.TestCase):
+    """A br0 netplan does not set up: made by the bridge plug-in for a VM on
+    a LAN network on br0 that ran here, or left by a rollback, which did not
+    delete it. Every later move was refused: "the host has a br0 already"
+    (#1703)."""
+
+    def setUp(self):
+        keep_bound(self, BRIDGE)
+
+    def look(self, lines, kget=lambda path: {"items": []}):
+        BRIDGE.bind(Host([(BRIDGE.INSPECT_SCRIPT, K3S.replace("END", lines + "\nEND"))]), kget, lambda *a, **k: None)
+        return BRIDGE.inspect("k3s")
+
+    def test_an_empty_one_is_replaced_and_review_says_so(self):
+        facts = self.look("BREMPTY")
+        self.assertEqual(("", True), (facts["problem"], facts["replaces_empty_bridge"]))
+        self.assertFalse(self.look("")["replaces_empty_bridge"])
+
+    def test_one_netplan_sets_up_is_refused(self):
+        facts = self.look("BREMPTY\nEXISTS")
+        self.assertEqual(("the host has a br0 in /etc/netplan already", False), (facts["problem"], facts["replaces_empty_bridge"]))
+
+    def test_one_with_ports_is_refused_naming_what_is_on_it(self):
+        self.assertIn("the host has a br0 already, which netplan does not set up, with veth1a2b, tap0 in it",
+                      self.look("BRPORTS veth1a2b tap0 ")["problem"])
+        nad = {"metadata": {"namespace": "default", "name": "lan-br"}, "spec": {"config": '{"type": "bridge", "bridge": "br0"}'}}
+        launcher = {"metadata": {"namespace": "default", "name": "virt-launcher-web-x1", "labels": {"kubevirt.io/domain": "web"},
+                                 "annotations": {"k8s.v1.cni.cncf.io/networks": "lan-br"}},
+                    "spec": {"nodeName": "k3s"}, "status": {"phase": "Running"}}
+        facts = self.look("BRPORTS veth1a2b", lambda path: {"items": [nad]} if "network-attachment" in path else {"items": [launcher]})
+        self.assertIn("the host has a br0 already, which netplan does not set up, with the LAN network of VM default/web on it. "
+                      "Move them to another host or stop them, delete br0", facts["problem"])
 
 
 # CI installs PyYAML (requirements-test.txt), so there a missing one fails rather than skips.
@@ -134,9 +168,9 @@ class ConvertScriptOnAStandInTests(unittest.TestCase):
     (tests/netplan_stand_in.py): until its OK line, a failure leaves the old
     netplan and nothing armed (#1703)."""
 
-    def convert(self, **failure):
+    def convert(self, replace_empty=False, **failure):
         script = BRIDGE.convert_script({"file": "/etc/netplan/00-installer-config.yaml", "netplan_id": "enp1s0",
-                                        "mac": "18:60:24:f5:e5:09"}, "1")
+                                        "mac": "18:60:24:f5:e5:09", "replace_empty": replace_empty}, "1")
         out, root = STAND_IN.run(script, {"00-installer-config.yaml": INSTALLER_NETPLAN}, **failure)
         self.addCleanup(STAND_IN.clean, root)
         return out, root
@@ -152,6 +186,24 @@ class ConvertScriptOnAStandInTests(unittest.TestCase):
         rollback = next(line for line in log.splitlines() if "--unit=homestead-bridge-rollback" in line)
         self.assertIn(f"touch {root.path}{BRIDGE.ROLLED_BACK};", rollback)
 
+    def test_the_rollback_deletes_the_br0_it_made(self):
+        # As the bond's deletes bond0: netplan apply with the old files left br0
+        # behind, empty, and every later move was refused (#1703).
+        _, root = self.convert()
+        rollback = next(line for line in root.log().splitlines() if "--unit=homestead-bridge-rollback" in line)
+        self.assertTrue(rollback.endswith("ip link delete br0 2>/dev/null; netplan apply"), rollback)
+
+    def test_an_empty_br0_the_review_saw_is_deleted_first(self):
+        out, root = self.convert(replace_empty=True, sys_net=("br0/brif",))
+        self.assertIn("OK ", out)
+        self.assertIn("ip link delete br0", root.log())
+        self.assertIn("br0", root.netplan()["00-installer-config.yaml"])
+
+    def test_a_later_failure_after_the_empty_br0_went_says_so(self):
+        out, root = self.convert(replace_empty=True, sys_net=("br0/brif",), fail_unit="homestead-bridge-apply")
+        self.assertIn("REMOVED br0", out)
+        self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
+
     def test_a_done_set_before_the_script_does_not_silence_a_failure(self):
         out, root = self.convert(fail_unit="homestead-bridge-apply", env={"DONE": "1"})
         self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
@@ -161,6 +213,14 @@ class ConvertScriptOnAStandInTests(unittest.TestCase):
         out, root = self.convert(fail_unit="homestead-bridge-apply", fail_restore=True)
         self.assertIn("ERR the change could not be scheduled; the old configuration could not be put back, so copy it "
                       "back from " + root.path + "/var/lib/homestead/netplan-1 by hand", out)
+
+    def test_a_br0_that_is_not_empty_or_not_reviewed_is_left_and_refused(self):
+        for replace_empty, ports in ((True, ("br0/brif/veth1a2b",)), (False, ("br0/brif",))):
+            with self.subTest(replace_empty=replace_empty):
+                out, root = self.convert(replace_empty=replace_empty, sys_net=ports)
+                self.assertIn("ERR the host has a br0 already", out)
+                self.assertNotIn("ip link delete", root.log())
+                self.assertEqual({"00-installer-config.yaml": INSTALLER_NETPLAN}, root.netplan())
 
     def test_a_rollback_that_cannot_be_armed_leaves_the_old_netplan(self):
         out, root = self.convert(fail_unit="homestead-bridge-rollback")
@@ -248,6 +308,15 @@ class HostLeaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "k3s: enp1s0 carries the LAN network of app media/player-1 on k3s"):
             BRIDGE.start("k3s", Ops())
         self.assertEqual([], host.changes)
+
+    def test_a_failure_after_an_empty_br0_was_deleted_says_only_that_changed(self):
+        host = Host([(BRIDGE.INSPECT_SCRIPT, K3S.replace("END", "BREMPTY\nEND")),
+                     ("python3 -", "REMOVED br0\nERR the change could not be scheduled; the old configuration is back\n")])
+        self.bind(host)
+        with self.assertRaisesRegex(ValueError, "^k3s was not moved into br0: the change could not be scheduled; the old "
+                                                "configuration is back. Only the empty br0, which netplan did not set up, "
+                                                "was deleted; nothing else changed.$"):
+            BRIDGE.start("k3s", Ops())
 
     def test_another_change_on_the_host_refuses_the_move_before_anything_changes(self):
         host = Host(self.GOOD, held_by="Install 3 updates on k3s")

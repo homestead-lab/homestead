@@ -877,6 +877,7 @@ window.nodeBridge = async node => {
     ${f.problem ? UI.callout("warn", "The network was not changed", `${esc(f.problem[0].toUpperCase() + f.problem.slice(1))}.`) + UI.actions(UI.cancel("Close")) : `
       <p class="small"><span class="mono">${esc(f.interface)}</span>'s address, routes and DNS move to a new bridge, <span class="mono">${esc(f.bridge)}</span>,
         which takes ${esc(f.interface)}'s MAC address${f.dhcp ? ", so the router\'s DHCP gives it the same address" : ""}.</p>
+      ${f.replaces_empty_bridge ? `<p class="small">The empty <span class="mono">${esc(f.bridge)}</span> on this host, which netplan does not set up, is deleted first.</p>` : ""}
       ${UI.callout("warn", `${node} drops off the network for a few seconds`,
         `The network settings are backed up first. If Homestead does not see ${esc(f.address)} on ${esc(f.bridge)}
          with the gateway responding, the host restores its old network automatically after ${Math.round(f.rollback_seconds / 60)} minutes.

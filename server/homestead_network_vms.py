@@ -86,6 +86,16 @@ def _host_network_config(cfg, options, name):
     if row.get("master") and known.get(row["master"], {}).get("kind") == "bridge":
         # The NIC is inside a bridge already: ride the bridge, as the host does.
         iface, row = row["master"], known[row["master"]]
+    # The bridge plug-in creates a missing bridge, empty, on any other host a
+    # VM or app on this network runs on: no LAN there, and that empty bridge
+    # then blocks moving the host into one (#1703). A host whose probe said
+    # nothing about its interfaces is not counted.
+    probed = sorted({node for r in known.values() for node in r.get("nodes") or []})
+    missing = [node for node in probed if node not in row["nodes"]] if row["kind"] == "bridge" and row.get("nodes") else []
+    if missing:
+        raise ValueError(f"{iface} is only on {', '.join(row['nodes'])}. A VM or app on this network on {', '.join(missing)} "
+                         f"would get an empty {iface} with no LAN. Move the network of {', '.join(missing)} into {iface} first, "
+                         "or choose an interface every host has.")
     if row["kind"] == "bridge":
         config = {"cniVersion": "0.3.1", "name": name, "type": "bridge", "bridge": iface, "promiscMode": True, "ipam": {}}
         if vlan:
