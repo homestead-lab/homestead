@@ -74,3 +74,32 @@ test("an app something else updates keeps its notice but is not offered for upda
   ] };
   assert.deepEqual(state.availableWorkloads(report).map(w => w.name), ["sonarr"]);
 });
+
+// Check images and the badge count the same way (#TBD-image-update-checks):
+// updates Flux or Argo CD make are said apart, never as "every image is up to date".
+const managed = by => ({ by, detected: true });
+const row = (name, extra = {}) => ({ ns: "lab", name, available: true, ...extra });
+
+test("Check images names the updates Flux or Argo CD make beside the ones offered here", () => {
+  const report = { errors: 0, workloads: [row("mine"), row("loki", { managed: managed("Flux") }), row("grafana", { managed: managed("Argo CD") })] };
+  assert.deepEqual(state.checkImagesMessage(report), { text: "1 update available, and 2 more updated in Flux or Argo CD", tone: "ok" });
+});
+
+test("only updates made elsewhere is not every image is up to date", () => {
+  const report = { errors: 0, workloads: [row("loki", { managed: managed("Flux") }), row("old", { available: false })] };
+  assert.deepEqual(state.checkImagesMessage(report), { text: "no updates to make here. 1 is updated in Flux", tone: "ok" });
+});
+
+test("the plain cases read as before", () => {
+  assert.deepEqual(state.checkImagesMessage({ errors: 0, workloads: [] }), { text: "every image is up to date", tone: "ok" });
+  assert.deepEqual(state.checkImagesMessage({ errors: 2, workloads: [row("mine"), row("b")] }),
+    { text: "2 updates available. 2 images could not be checked.", tone: "ok" });
+  assert.deepEqual(state.checkImagesMessage({ errors: 1, workloads: [] }),
+    { text: "no updates found; 1 image could not be checked", tone: "warn" });
+  assert.deepEqual(state.checkImagesMessage({ errors: 1, workloads: [row("loki", { managed: managed("Flux") })] }),
+    { text: "no updates to make here. 1 is updated in Flux. 1 image could not be checked.", tone: "warn" });
+});
+
+test("Homestead's own update is not an app's", () => {
+  assert.equal(state.checkImagesMessage({ errors: 0, workloads: [row("homestead", { homestead: "self" })] }).text, "every image is up to date");
+});

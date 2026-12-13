@@ -735,7 +735,7 @@
         current: ["frigate", "home-assistant", "paperless", "homestead-smb"][at % 4],
         started_at: 0, finished_at: 0, elapsed: at * 0.5 };
     },
-    "/api/image-updates": { checked_at: new Date().toISOString(), updates: 3, errors: 1, homestead: { updates: 1, errors: 0 },
+    "/api/image-updates": { checked_at: new Date().toISOString(), updates: 2, managed_updates: 1, errors: 1, homestead: { updates: 1, errors: 0 },
       policy: { policy: "approval_required", allows_install: true, reason: "Explicit operator approval is required before rollout." },
       workloads: [{ ns: "lab", name: "frigate", available: true, can_rollback: true,
         images: [{ container: "frigate", deployed: "ghcr.io/blakeblackshear/frigate:stable", candidate: "ghcr.io/blakeblackshear/frigate:stable", candidate_tag: "stable", remote_digest: "sha256:abc", available: true }] },

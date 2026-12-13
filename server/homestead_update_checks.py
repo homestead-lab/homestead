@@ -242,7 +242,8 @@ def scan(force=False, homestead_only=False):
                                       "images": [{"container": "", "available": False,
                                                   "error": str(error)[:180]}]})
                 _scan_note(done=len(workloads), current=dep["metadata"]["name"],
-                           updates=sum(1 for x in workloads if x["available"] and not x.get("homestead")))
+                           updates=sum(1 for x in workloads if x["available"] and not x.get("homestead")
+                                       and not x.get("managed")))
     finally:
         _scan_note(running=False, current="", finished_at=time.time())
     for item in workloads:
@@ -254,7 +255,11 @@ def _summary(workloads, checked_at=None, channel=None):
     own = [x for x in workloads if x["homestead"]]
     return {"channel": channel or U.CHANNEL(),
             "checked_at": checked_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "updates": sum(1 for x in apps if x["available"]),
+            # Updates Homestead offers. An app Flux, Argo CD or a mark says is
+            # updated elsewhere is counted apart, so the badge and Check images
+            # agree (the row keeps its "update in Flux" chip).
+            "updates": sum(1 for x in apps if x["available"] and not x.get("managed")),
+            "managed_updates": sum(1 for x in apps if x["available"] and x.get("managed")),
             # Checks a registry put off: the next quiet request tries again soon.
             "rate_limited": sum(1 for x in workloads for image in x["images"] if image.get("rate_limited")),
             "errors": sum(1 for x in apps for image in x["images"] if image.get("error")),

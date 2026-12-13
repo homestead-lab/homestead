@@ -138,5 +138,43 @@ class TagListFailures(CheckTests):
         self.assertEqual(checks.RETRY_RATE_LIMITED, checks._fresh_for(report))
 
 
+class UpdateCounts(unittest.TestCase):
+    """The badge said 1 while Check images said every image is up to date."""
+
+    def row(self, name, available, managed=None, homestead=""):
+        return {"ns": "lab", "name": name, "available": available, "homestead": homestead,
+                "managed": managed or {}, "images": [{"container": "main", "available": available, "error": ""}]}
+
+    def test_updates_count_what_homestead_offers_and_flux_or_argo_apart(self):
+        report = checks._summary([
+            self.row("mine", True),
+            self.row("flux-app", True, {"by": "Flux", "detected": True}),
+            self.row("argo-app", True, {"by": "Argo CD", "detected": True}),
+            self.row("quiet-flux", False, {"by": "Flux", "detected": True}),
+            self.row("homestead", True, homestead="self"),
+        ], channel="prod")
+        self.assertEqual(1, report["updates"])
+        self.assertEqual(2, report["managed_updates"])
+        self.assertEqual(1, report["homestead"]["updates"])
+
+    def test_scan_progress_counts_the_same_way(self):
+        rows = [self.row("mine", True), self.row("flux-app", True, {"by": "Flux", "detected": True})]
+        for row in rows:
+            row.pop("homestead")
+        def check(dep, pods, force, channel=None):
+            return next(r for r in rows if r["name"] == dep["metadata"]["name"])
+        deps = [{"metadata": {"namespace": "lab", "name": r["name"]}} for r in rows]
+        notes = []
+        with mock.patch.object(updates, "kget", lambda path: {"items": deps if "deployments" in path else []}, create=True), \
+                mock.patch.object(updates, "_managed_smb", lambda *a: False, create=True), \
+                mock.patch.object(updates, "PART", lambda ns, name: "", create=True), \
+                mock.patch.object(updates, "CHANNEL", lambda: "prod", create=True), \
+                mock.patch.object(checks, "_check_deployment", check), \
+                mock.patch.object(checks, "_scan_note", lambda **f: notes.append(f)):
+            report = checks.scan()
+        self.assertEqual(1, max(n.get("updates", 0) for n in notes))
+        self.assertEqual(1, report["updates"])
+
+
 if __name__ == "__main__":
     unittest.main()
