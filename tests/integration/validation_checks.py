@@ -317,23 +317,27 @@ def console(guest):
             return "waiting for one deployed KubeVirt installation"
         version = objects[0]["status"].get("observedKubeVirtVersion", "")
         return True if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version) else "waiting for the installed KubeVirt version"
-    # Readiness can lag VM startup on the nested HA guests. Give discovery
-    # the same window as console input. Both steps must pass independently.
-    console_window = 360
-    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt, seconds=console_window)
+    # Discovery, guest boot and console interaction have separate deadlines.
+    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt, seconds=360)
     cfg = "/etc/rancher/rke2/rke2.yaml" if guest.rke2 else "/etc/rancher/k3s/k3s.yaml"
     guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq expect "
               f"&& curl -fsSL --retry 3 https://github.com/kubevirt/kubevirt/releases/download/{version}/virtctl-{version}-linux-amd64 "
               "-o /tmp/smoke-virtctl && chmod +x /tmp/smoke-virtctl")
+    # The nested CirrOS kernel can still be enumerating PCI devices after
+    # six minutes on the shared runner. Stay connected while it boots. A boot
+    # message or an open socket alone never counts as a console response.
+    login_wait = 360
     script = ("expect <<'EXPECT'\nset timeout 60\n"
               f"spawn sudo /tmp/smoke-virtctl --kubeconfig {cfg} -n default console smoke-vm\n"
               'expect {\n  -re "Successfully connected to .* console" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              f'set timeout {login_wait}\n'
               'expect {\n  -re "login:" {send "smoke-probe\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              'set timeout 60\n'
               'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT')
     def answered():
-        guest.ssh(script, timeout=200)
+        guest.ssh(script, timeout=login_wait + 140)
         return True
-    guest.wait("a response to input at the guest console", answered, console_window)
+    guest.wait("a response to input at the guest console", answered, 1200)
 
 
 def telemetry(guest):

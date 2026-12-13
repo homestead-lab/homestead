@@ -334,7 +334,7 @@ class CandidateSmokeTests(unittest.TestCase):
         guest.kubectl.side_effect = ["unavailable", "ok", RuntimeError("connection refused"), "ok", json.dumps({"items": []}),
                                      "ok", json.dumps({"items": [{"status":{"phase":"Deployed","observedKubeVirtVersion":"v1.10.0"}}]})]
         def wait(what, probe, limit, **_):
-            self.assertEqual(360, limit)
+            self.assertEqual(360 if "KubeVirt" in what else 1200, limit)
             if "KubeVirt" in what:
                 for _ in range(3):
                     self.assertIsNot(probe(), True)
@@ -344,6 +344,20 @@ class CandidateSmokeTests(unittest.TestCase):
         checks.console(guest)
         self.assertIn("virtctl-v1.10.0", guest.ssh.call_args_list[0].args[0])
         self.assertIn("assword:", guest.ssh.call_args_list[-1].args[0])
+
+    def test_slow_boot_is_retried_but_never_counts_as_console_input(self):
+        guest = validation_vm.Guest(None, None)
+        discovery = json.dumps({"items":[{"status":{"phase":"Deployed","observedKubeVirtVersion":"v1.10.0"}}]})
+        with patch.object(guest, "kubectl", side_effect=["ok", discovery]), \
+                patch.object(guest, "ssh", side_effect=["", RuntimeError("booting PCI"), ""]) as ssh, \
+                patch.object(validation_vm.time, "sleep"), \
+                patch.object(validation_vm.time, "time", side_effect=[0, 0, 0, 0, 480]):
+            checks.console(guest)
+        self.assertEqual(ssh.call_count, 3)
+        script = ssh.call_args.args[0]
+        self.assertIn("set timeout 360", script)
+        self.assertLess(script.index("smoke-probe"), script.index("assword:"))
+        self.assertGreater(ssh.call_args.kwargs["timeout"], 480)
 
     def test_an_unready_api_cannot_pass_the_console_check(self):
         guest = validation_vm.Guest(None, None)
