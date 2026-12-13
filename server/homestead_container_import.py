@@ -370,6 +370,11 @@ def import_mappings(cfg, volumes=None):
         if mount in paths:
             raise ValueError(f"{mount} is mapped twice")
         paths.add(mount)
+        single_file = bool(item.get("file"))
+        if single_file and not copy:
+            # Kubernetes makes a missing subPath a directory, so the app would
+            # find a folder where its file was.
+            raise ValueError(f"{mount} is a single file on the source. Copy it or leave it out.")
         target = str(item.get("pvc") or "").strip() or names[0]
         folder = str(item.get("folder") or "").strip("/")
         # One host folder at two container paths (/media and /data for an
@@ -402,7 +407,8 @@ def import_mappings(cfg, volumes=None):
             raise ValueError(f"{mount} points at volume {claim}, which this import does not create")
         rows.append({"remote_path": remote, "mount_path": mount, "folder": folder,
                      "bytes": size if copy else 0, "pvc": claim, "medium": "", "size_mb": 0, "copy": copy,
-                     "exclude": _excludes(remote, requested, item.get("exclude")) if copy else []})
+                     "exclude": _excludes(remote, requested, item.get("exclude")) if copy and not single_file else [],
+                     **({"file": True} if single_file else {})})
     destinations = [(row["pvc"], row["folder"]) for row in rows
                     if not row.get("medium") and row.get("copy", True) and not row.get("same_as")]
     for index, (claim, folder) in enumerate(destinations):
@@ -411,6 +417,14 @@ def import_mappings(cfg, volumes=None):
                for other, target in destinations[index + 1:]):
             raise ValueError("The copy destinations overlap. Choose separate folders.")
     return rows
+
+
+def _sub_path(mapping):
+    """Where in the volume this mount points: its folder, or the file in it."""
+    if not mapping.get("file"):
+        return mapping["folder"]
+    name = mapping["remote_path"].rsplit("/", 1)[-1]
+    return f"{mapping['folder']}/{name}" if mapping["folder"] else name
 
 
 def _excludes(remote, requested, asked):
@@ -525,6 +539,13 @@ def prepare_import(cfg):
         steps.append("echo '==> checking the source folders exist'")
         steps.append("missing=$(" + I._ssh_script(src, remote_check) + ")")
         steps.append('if [ -n "$missing" ]; then echo "==> missing $missing"; exit 4; fi')
+        # A folder copied as a file, or a file as a folder, fails halfway
+        # through, after the volumes exist: check each is what was read.
+        kind_check = "; ".join(f"[ {'-f' if mapping.get('file') else '-d'} {shlex.quote(mapping['remote_path'])} ] "
+                               f"|| echo {shlex.quote(mapping['remote_path'])}" for mapping in copied)
+        steps.append("changed=$(" + I._ssh_script(src, kind_check) + ")")
+        steps.append('if [ -n "$changed" ]; then echo "==> error: A source is not the folder or file the import '
+                     'expected: $changed. Read the container again."; exit 4; fi')
     total = len(copied)
     # Measured up front, the copy can report bytes rather than folder counts.
     copied_rows = copied
@@ -549,7 +570,9 @@ def prepare_import(cfg):
         base = mount_of[mapping["pvc"]]
         target = (base + "/" + mapping["folder"]) if mapping["folder"] else base
         host = f"[{src['host']}]" if ":" in src["host"] else src["host"]
-        spec = shlex.quote(f"{src['user']}@{host}:{mapping['remote_path']}/")
+        # A folder's contents go into the target folder; a single file goes in
+        # as itself, so the app is given the file it had.
+        spec = shlex.quote(f"{src['user']}@{host}:{mapping['remote_path']}{'' if mapping.get('file') else '/'}")
         label = mapping["folder"] or (mapping["pvc"] if len(volumes) > 1 else "appdata")
         steps.append(f"mkdir -p {shlex.quote(target)}")
         weight = f" ({mapping['bytes']}B)" if mapping.get("bytes") else ""
@@ -642,7 +665,7 @@ def prepare_import(cfg):
                  "size_limit": f"{mapping['size_mb']}Mi"}
                 if mapping.get("medium") else
                 {"path": mapping["mount_path"], "source": mapping["pvc"], "type": "pvc",
-                 "sub_path": mapping["folder"]}
+                 "sub_path": _sub_path(mapping)}
                 for mapping in mappings],
             "fs_group": owner_gid,
             "gpu": bool(cfg.get("gpu")),

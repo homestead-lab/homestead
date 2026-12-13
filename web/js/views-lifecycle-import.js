@@ -404,7 +404,7 @@ function importMappingRows(cfg, src) {
       // tmpfs on the source is RAM, so there is nothing to copy and nowhere to
       // copy it from: it becomes a memory-backed scratch volume instead.
       ? { mount_path: mount.path, medium: "memory", size_mb: mount.size_mb || 1024, include: true }
-      : { remote_path: mount.source, mount_path: mount.path,
+      : { remote_path: mount.source, mount_path: mount.path, ...(mount.file ? { file: true } : {}),
           include: mount.source === cfg.remote_path || mount.source.startsWith(base + "/") });
   // cfg.remote_path is only worth adding when the host actually reported it.
   // A guessed one is a folder nobody has: it would be ticked, copied, and fail.
@@ -482,15 +482,17 @@ function importMappingRow(row = {}) {
         ? "Shared memory, as set with <code>--shm-size</code> on the source. Without it an app gets 64 MiB, which is not enough for apps that pass video frames or buffers between processes."
         : "This was a RAM disk (tmpfs) on the source, which starts empty each time. The app gets the same here, limited to this size and counted against the host's memory."}</div></div>`;
   }
-  return `<div class="im-map" data-pvc="${esc(row.pvc || "")}">
-    <div><label>Source folder on the host</label><input class="imm-remote" type="text" value="${esc(row.remote_path || "")}" placeholder="/mnt/user/appdata/app/config" oninput="imSyncMaps()"></div>
+  // A single file is copied as itself. Mounted empty it would become a folder,
+  // so it is copied or left out.
+  return `<div class="im-map" data-pvc="${esc(row.pvc || "")}"${row.file ? ' data-file="1"' : ""}>
+    <div><label>${row.file ? "Source file on the host" : "Source folder on the host"}</label><input class="imm-remote" type="text" value="${esc(row.remote_path || "")}" placeholder="/mnt/user/appdata/app/config" oninput="imSyncMaps()"></div>
     <div><label>Goes to volume</label><select class="imm-pvc" onchange="imSyncMaps()"></select></div>
     <div><label>Subfolder</label><input class="imm-folder" type="text" value="${esc(row.folder || "")}" placeholder="${esc(importFolderName(row.remote_path, row.mount_path))}" oninput="imSyncMaps()"></div>
     <div><label>Path inside the container</label><input class="imm-mount" type="text" value="${esc(row.mount_path || "")}" placeholder="/config"></div>
     <div><label>Contents ${tip("Copy copies the folder's files into the volume. Mount empty mounts the volume at this path without copying anything, for example for new recordings when the old ones are left behind. Leave out does not mount it.")}</label>
       <select class="imm-mode" onchange="imSyncMaps()">
         <option value="copy" ${row.include === false || row.copy === false ? "" : "selected"}>Copy</option>
-        <option value="empty" ${row.copy === false && row.include !== false ? "selected" : ""}>Mount empty</option>
+        ${row.file ? "" : `<option value="empty" ${row.copy === false && row.include !== false ? "selected" : ""}>Mount empty</option>`}
         <option value="skip" ${row.include === false ? "selected" : ""}>Leave out</option></select></div>
     <button class="iconbtn row-remove" type="button" title="Remove folder" onclick="this.closest('.im-map').remove();imSyncMaps()">×</button>
     <div class="dim xs imm-size" style="grid-column:1/-1;margin-top:-4px"></div></div>`;
@@ -702,6 +704,7 @@ window.importMappings = () => {
       const copy = imMode(row) === "copy";
       return { remote_path: remote, mount_path: $(".imm-mount", row).value.trim() || "/config",
         folder: $(".imm-folder", row).value.trim(), pvc: $(".imm-pvc", row)?.value || "", copy,
+        ...(row.dataset.file ? { file: true } : {}),
         exclude: copy ? all.filter(path => path.startsWith(remote + "/")).map(path => path.slice(remote.length)) : [],
         bytes: copy ? Number((STATE.data.importSizes || {})[remote]) || 0 : 0 };
     });

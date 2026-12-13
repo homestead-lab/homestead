@@ -83,6 +83,13 @@ function storageStep(maps, volumes) {
   return { ctx, mapRows, volumeRows };
 }
 
+test("the form sends a single-file row as a file", () => {
+  const { ctx } = storageStep([{ remote: "/mnt/user/appdata/app", mount: "/config", pvc: "app-appdata" },
+    { remote: "/mnt/user/appdata/app/config.yml", mount: "/app/config.yml", pvc: "app-appdata", file: true }], []);
+  assert.deepEqual(ctx.importMappings().map(row => [row.mount_path, !!row.file]),
+    [["/config", false], ["/app/config.yml", true]]);
+});
+
 test("a folder mounted at two paths is sized once for its volume", async () => {
   const gib = 1024 ** 3;
   const { ctx, volumeRows } = storageStep([
@@ -100,4 +107,20 @@ test("the capacity check counts a folder mounted at two paths once", () => {
     { remote_path: "/mnt/user/media", mount_path: "/data", bytes: 4, copy: true },
     { remote_path: "/mnt/user/other", mount_path: "/other", bytes: 2, copy: true }];
   assert.equal(ctx.importOncePerFolder(rows).reduce((sum, row) => sum + row.bytes, 0), 6);
+});
+
+test("a single-file mount is offered as a file to copy or leave out, never to mount empty", () => {
+  const { ctx } = lifecycle();
+  const rows = ctx.importMappingRows({ mounts: [
+    { source: "/mnt/user/appdata/app", path: "/config", type: "bind", file: false },
+    { source: "/mnt/user/appdata/app/config.yml", path: "/app/config.yml", type: "bind", file: true }] },
+    { base_path: "/mnt/user/appdata" });
+  assert.deepEqual(rows.map(row => [row.mount_path, !!row.file, row.include]),
+    [["/config", false, true], ["/app/config.yml", true, true]]);
+  const file = ctx.importMappingRow(rows[1]), folder = ctx.importMappingRow(rows[0]);
+  assert.match(file, /data-file="1"/);
+  assert.match(file, /Source file on the host/);
+  assert.doesNotMatch(file, /Mount empty/);
+  assert.match(folder, /Mount empty/);
+  assert.doesNotMatch(folder, /data-file/);
 });

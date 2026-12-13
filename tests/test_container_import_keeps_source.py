@@ -226,5 +226,55 @@ class SharedSourceTests(_Importing):
         self.assertEqual(2, self.script().count(":/mnt/user/appdata/media/"))
 
 
+class SingleFileInspectTests(_Inspecting):
+    """15-7: the inspect says which mounts are single files."""
+
+    def test_a_bind_mount_of_a_file_is_reported_as_a_file(self):
+        cfg = self.inspect(docker_inspect(mounts=[
+            {"Type": "bind", "Source": "/mnt/user/appdata/app", "Destination": "/config"},
+            {"Type": "bind", "Source": "/mnt/user/appdata/app/config.yml", "Destination": "/app/config.yml"}]),
+            extra=["FILE /mnt/user/appdata/app/config.yml"])
+
+        self.assertEqual({"/config": False, "/app/config.yml": True},
+                         {m["path"]: m["file"] for m in cfg["mounts"]})
+        self.assertIn("[ -f", self.script, "the source is asked, in the same connection")
+
+
+class SingleFileCopyTests(_Importing):
+    """15-7: a single file is copied as a file and mounted as that file."""
+
+    def test_a_file_is_copied_without_a_trailing_slash_and_mounted_as_the_file(self):
+        built = self.run_import(source_consistency="stopped", mappings=[
+            {"remote_path": "/mnt/user/appdata/app", "mount_path": "/config"},
+            {"remote_path": "/mnt/user/appdata/app/config.yml", "mount_path": "/app/config.yml", "file": True}])
+
+        mounts = {v["path"]: v["sub_path"] for v in built["volumes"]}
+        self.assertEqual("config.yml/config.yml", mounts["/app/config.yml"])
+        script = self.script()
+        self.assertIn(":/mnt/user/appdata/app/config.yml /appdata/config.yml/", script)
+        self.assertNotIn(":/mnt/user/appdata/app/config.yml/", script)
+
+    def test_a_lone_file_on_its_volume_is_mounted_by_its_name(self):
+        built = self.run_import(source_consistency="stopped", mappings=[
+            {"remote_path": "/mnt/user/appdata/app/config.yml", "mount_path": "/app/config.yml", "file": True}])
+
+        self.assertEqual("config.yml", built["volumes"][0]["sub_path"])
+
+    def test_the_copy_checks_each_source_is_still_a_file_or_a_folder_first(self):
+        self.run_import(source_consistency="stopped", mappings=[
+            {"remote_path": "/mnt/user/appdata/app", "mount_path": "/config"},
+            {"remote_path": "/mnt/user/appdata/app/config.yml", "mount_path": "/app/config.yml", "file": True}])
+
+        script = self.script()
+        self.assertIn("[ -d /mnt/user/appdata/app ]", script)
+        self.assertIn("[ -f /mnt/user/appdata/app/config.yml ]", script)
+        self.assertLess(script.index("[ -f /mnt/user/appdata/app/config.yml ]"), script.index("rsync -aH"))
+
+    def test_a_file_cannot_be_mounted_empty(self):
+        with self.assertRaisesRegex(ValueError, "single file"):
+            self.run_import(mappings=[{"remote_path": "/mnt/user/appdata/app/config.yml",
+                                       "mount_path": "/app/config.yml", "file": True, "copy": False}])
+
+
 if __name__ == "__main__":
     unittest.main()

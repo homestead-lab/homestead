@@ -45,7 +45,8 @@ or use consistent snapshot/backup paths; this is not live application migration.
    - **Leave out**.
 
    A folder mounted at two paths in the container is copied once and mounted at
-   both.
+   both. A single file mounted into the container is copied as that file and
+   mounted as it; it can be copied or left out, not mounted empty.
 
    A container that keeps nothing on disk is recognised as such: it imports
    with its image, ports and environment alone, and no volume is made.

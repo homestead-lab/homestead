@@ -410,8 +410,15 @@ def inspect_source_container(name, container):
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", container or ""):
         raise ValueError("invalid container name")
     src = _source(name)
+    # Docker does not say whether a bind mount is a file, and a file copied
+    # as a folder fails halfway through the copy. The host is asked in the
+    # same connection: one FILE line per bind source that is a single file.
+    quoted = shlex.quote(container)
     lines = run_probe(f"inspect-{name}", _ssh_script(
-        src, f"docker inspect {shlex.quote(container)} 2>/dev/null"), src)
+        src, f"docker inspect {quoted} 2>/dev/null || exit $?; echo; "
+             "docker inspect --format '{{range .Mounts}}{{if eq .Type \"bind\"}}{{println .Source}}{{end}}{{end}}' "
+             f"{quoted} 2>/dev/null | while IFS= read -r p; do [ -f \"$p\" ] && printf 'FILE %s\\n' \"$p\"; done; true"), src)
+    files = {line[5:] for line in lines if line.startswith("FILE /")}
     try:
         # Kubernetes combines a probe container's stdout and stderr.  SSH can
         # therefore put a host-key notice ahead of Docker's JSON on older
@@ -449,7 +456,7 @@ def inspect_source_container(name, container):
         ports.append({"container": int(num), "host": int(hp),
                       "protocol": (proto or "tcp").upper(), "expose": publish_all or spec in bindings})
     mounts = [{"source": m.get("Source", ""), "path": m.get("Destination", ""),
-               "type": m.get("Type", ""),
+               "type": m.get("Type", ""), "file": m.get("Type") == "bind" and m.get("Source") in files,
                "size_mb": _tmpfs_mb(m.get("Mode", "")) if m.get("Type") == "tmpfs" else 0}
               for m in item.get("Mounts", []) or [] if m.get("Destination")]
     # --tmpfs never appears in Mounts, only in HostConfig, and it is how
