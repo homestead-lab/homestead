@@ -105,7 +105,11 @@ def services_for(ns, app, deployments, services):
     [{"name", "ports": [TCP ports]}]. An ExternalName Service, one with no
     selector, or one that publishes pods before they are ready would answer
     at once, so they don't count. A headless Service resolves to the pods
-    themselves, so only a port that is its own target counts there."""
+    themselves, so only a port that is its own target counts there. The ones
+    that select only this app come first, so the default (found[0]) is its own
+    Service; a Service shared with other apps in the namespace comes after
+    them, never dropped, and each group keeps the list's order."""
+    import homestead_app_links as APP_LINKS  # in the function: it imports this module
     dep = next((d for d in deployments if _ref(d) == (ns, app)), None)
     if dep is None:
         return []
@@ -131,7 +135,10 @@ def services_for(ns, app, deployments, services):
                  and (not headless or p.get("targetPort") in (None, p["port"])
                       or (isinstance(p.get("targetPort"), str) and named.get(p["targetPort"]) == p["port"]))]
         if ports:
-            found.append({"name": _meta(svc).get("name", ""), "ports": ports})
+            found.append({"name": _meta(svc).get("name", ""), "ports": ports, "_shared": bool(APP_LINKS._owners(svc, deployments, (ns, app)))})
+    found.sort(key=lambda f: f["_shared"])
+    for f in found:
+        del f["_shared"]
     return found
 
 
