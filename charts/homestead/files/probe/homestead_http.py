@@ -5,7 +5,10 @@ at most four times as many connections open. An idle keep-alive connection
 holds no request slot. Upgraded consoles move to a smaller, separately bounded
 pool, so they cannot consume the ordinary request slots. When a limit is
 reached the client gets 503 with Retry-After, not a closed socket, and when
-most open connections are in use idle ones leave after BUSY_IDLE_SECONDS."""
+most open connections are in use idle ones leave after BUSY_IDLE_SECONDS.
+A GET of /healthz or /readyz that finds every ordinary slot busy takes one of
+PROBE_SLOTS kept for it, so liveness does not fail on a server that is only
+waiting."""
 import heapq
 import selectors
 import socket
@@ -22,6 +25,10 @@ BUSY_SHARE = 0.75       # share of max_open in use from which idle connections a
 HEADER_SECONDS = 15
 BODY_SECONDS = 30
 MAX_CONNECTIONS = 64
+# Kept for the kubelet's probes when every ordinary slot is busy (#1733): a
+# Homestead waiting on a slow API is not dead, and a restart would cut its work.
+PROBE_SLOTS = 4
+PROBE_PATHS = ("/healthz", "/readyz")
 MAX_CONSOLES = 16
 MAX_CONSOLES_PER_USER = 4
 MAX_CONSOLES_PER_TARGET = 2
@@ -124,6 +131,8 @@ class BoundedHTTPServer(ThreadingHTTPServer):
                  max_consoles=MAX_CONSOLES, max_consoles_per_user=MAX_CONSOLES_PER_USER,
                  max_consoles_per_target=MAX_CONSOLES_PER_TARGET, **kwargs):
         self._slots = threading.BoundedSemaphore(max_connections)
+        self._probe_slots = threading.BoundedSemaphore(PROBE_SLOTS)
+        self.probes_active = 0  # probes answered from PROBE_SLOTS
         self.max_open = max_open or 4 * max_connections
         self._count = threading.Lock()
         self.open = 0       # connections open, idle or not
@@ -187,6 +196,19 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         with self._count:
             self.active -= 1
         self._slots.release()
+
+    def take_probe_slot(self):
+        """One of PROBE_SLOTS, for a probe that found every ordinary slot busy."""
+        if not self._probe_slots.acquire(blocking=False):
+            return False
+        with self._count:
+            self.probes_active += 1
+        return True
+
+    def give_probe_slot(self):
+        with self._count:
+            self.probes_active -= 1
+        self._probe_slots.release()
 
     def take_console(self, user, target):
         """Move one validated upgrade into quotas separate from HTTP requests."""
@@ -260,6 +282,7 @@ class LimitedHandler(BaseHTTPRequestHandler):
     timeout = IDLE_SECONDS
     max_body = 4096
     _slot = False
+    _probe_slot = False
     _served = False
     after_request = None
     _status = _started = None
@@ -320,6 +343,9 @@ class LimitedHandler(BaseHTTPRequestHandler):
             if self._slot:
                 self._slot = False
                 self.server.give_slot()
+            if self._probe_slot:
+                self._probe_slot = False
+                self.server.give_probe_slot()
             if self._console:
                 console, self._console = self._console, None
                 self.server.give_console(*console)
@@ -334,6 +360,10 @@ class LimitedHandler(BaseHTTPRequestHandler):
         take = getattr(self.server, "take_slot", None)
         if take is None or take():
             self._slot = take is not None
+            return True
+        if (self.command == "GET" and urllib.parse.urlsplit(self.path).path in PROBE_PATHS
+                and getattr(self.server, "take_probe_slot", lambda: False)()):
+            self._probe_slot = True
             return True
         self.send_response(503)
         self.send_header("Retry-After", "1")
