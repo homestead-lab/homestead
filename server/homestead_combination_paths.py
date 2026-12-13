@@ -22,10 +22,6 @@ def _no_destination(records, observed, target_id):
     rows = [r for r in records if not r.get("withdrawn") and (not target_id or r["id"] == target_id)]
     if not rows:
         return "No matching set is available in the signed catalogue."
-    release = observed["homestead"]
-    rows = [r for r in rows if r["homestead"] == release]
-    if not rows:
-        return f"No tested set is published for Homestead {release}. Platform updates are held until a matching set passes."
     rows = [r for r in rows if r["topology"] == observed["topology"] and r["parts"].keys() == observed["parts"].keys()]
     if not rows:
         return "No tested set covers this host layout and the same installed components."
@@ -80,7 +76,7 @@ def plan(document, observed, versions, next_step, target_id=None):
     signed, withdrawn = {}, set()
     for row in records:
         if (row["parts"].keys() != observed["parts"].keys()
-                or row["topology"] != observed["topology"] or row["homestead"] != observed["homestead"]
+                or row["topology"] != observed["topology"]
                 or not C.host_matches(row["host"], observed["host"])):
             continue
         state = tuple(row["parts"][name] for name in names)

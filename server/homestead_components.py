@@ -455,14 +455,14 @@ def report(force=False, *, live=False):
     pairs = UPGRADE_CHECK.annotate(rows, kube)
     match = VALIDATED.COMBINATIONS.installed_record(combinations, spec)
     kernel_changed = spec and any(r["parts"] == spec["parts"] and r["topology"] == spec["topology"]
-                                  and r["homestead"] == spec["homestead"]
                                   and r["host"]["kernel"] != spec["host"]["kernel"]
                                   and VALIDATED.COMBINATIONS.host_matches({**r["host"], "kernel": spec["host"]["kernel"]}, spec["host"])
                                   for r in VALIDATED.COMBINATIONS.rows(combinations))
     no_match = (f"This platform combination has no signed test on kernel {spec['host']['kernel']}." if kernel_changed else
                 "No signed test matches this installed combination." if combinations else
                 "No signed combination has been published for this cluster.")
-    installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"]} if match else
+    installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"],
+                     "tested_with": match["homestead"]} if match else
                     {"reason": unavailable or no_match})
     if spec:
         installation["spec"] = spec

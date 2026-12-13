@@ -31,13 +31,15 @@ test("a move through a missing test shows the CI versions and offers no apply ac
   assert.doesNotMatch(run("rendered"), /Review first update|Apply update/);
 });
 
-test("a storage hold and a different Homestead release explain why a move cannot start", async () => {
+test("a move across Homestead releases requires the exact kernel package", async () => {
   const run = page();
   const spec = {homestead:"2.9.1-dev.26", topology:"three-server-ha", parts:{k3s:"v1.37.3+k3s1"}, host:{kernel:"7.0.0-44",sysctls:{}}};
   const installed = {spec,move:{status:"unavailable",reason:"No tested set is published for Homestead 2.9.1-dev.26."}};
   run(`STATE.data.components = {installed_combination:${JSON.stringify(installed)}}; STATE.data.validated = {settings:{platform:"validated"}}`);
   const catalogue = run("combinationCatalogue")([{...spec, homestead:"2.9.1-dev.24",id:"old",upgrades_from:[]}]);
-  assert.match(catalogue, /This test covers Homestead 2.9.1-dev.24. You are running 2.9.1-dev.26/);
+  assert.match(catalogue, /did not record the exact kernel package/);
+  const pinned = {...spec,kernel_package_version:"7.0.0-44.44"};
+  assert.equal(run("combinationEligibility")({...pinned, id:"new", homestead:"2.9.1-dev.24"}, {spec:pinned}), "");
   assert.doesNotMatch(catalogue, /Plan a move/);
   const status = run("combinationMoveStatus");
   assert.match(status(installed), /No tested set is published/);

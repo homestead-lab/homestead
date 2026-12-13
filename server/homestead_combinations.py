@@ -46,6 +46,19 @@ def _digest(body):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def platform_identity(spec, package):
+    """A workload test covers one exact platform. Keep the signed record ID
+    and reviewed inventory ID separate, including which app produced each."""
+    return _digest([spec["parts"], spec["host"], spec["topology"], package])
+
+
+def covers_release(row, release, package):
+    """Only evidence with the exact Ubuntu package can span app releases."""
+    return row["homestead"] == release or bool(
+        _match(r"\d+\.\d+\.\d+(?:-dev\.\d+)?", release)
+        and valid_kernel_package_version(package) and row.get("kernel_package_version") == package)
+
+
 def _match(pattern, value):
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
@@ -122,7 +135,7 @@ def kernel_transition(document, current_spec, source_version, target_abi, target
             or current_spec.get("kernel_package_version", source_version) != source_version):
         return None
     sources = {r["id"] for r in rows(document) if r["parts"] == current_spec.get("parts")
-               and r["homestead"] == current_spec.get("homestead") and r["topology"] == current_spec.get("topology")
+               and covers_release(r, current_spec.get("homestead"), source_version) and r["topology"] == current_spec.get("topology")
                and r.get("kernel_package_version", source_version) == source_version and host_matches(r["host"], current_spec.get("host"))
                and available(document, r)}
     return next((r for r in reversed(rows(document)) if r["host"]["kernel"] == target_abi
@@ -230,13 +243,13 @@ def available_host(document, host):
 def latest_install(document, parts, host, topology, homestead, *, channel=None, kernel_package_version=None):
     """An installer supplies its observed revision (empty if unknown). Profile planners omit it."""
     requested = frozenset(parts)
-    def release_matches(version):
+    def release_matches(row):
         if homestead is not None:
-            return version == homestead
-        return channel == ("dev" if "-dev." in version else "stable")
+            return covers_release(row, homestead, kernel_package_version)
+        return channel == ("dev" if "-dev." in row["homestead"] else "stable")
 
     matches = [row for row in reversed(rows(document))
-               if row["parts"].keys() == requested and row["topology"] == topology and release_matches(row["homestead"])
+               if row["parts"].keys() == requested and row["topology"] == topology and release_matches(row)
                and host_matches(row["host"], host) and available(document, row)
                and (kernel_package_version is None or row.get("kernel_package_version", kernel_package_version) == kernel_package_version)]
     if not matches:
@@ -268,7 +281,8 @@ def installed_record(document, spec):
 
 def matches_installed(document, row, spec):
     return bool(spec and row["parts"] == spec.get("parts") and row["topology"] == spec.get("topology")
-                and row["homestead"] == spec.get("homestead") and host_matches(row["host"], spec.get("host"))
+                and covers_release(row, spec.get("homestead"), spec.get("kernel_package_version"))
+                and host_matches(row["host"], spec.get("host"))
                 and ("kernel_package_version" not in row or row["kernel_package_version"] == spec.get("kernel_package_version"))
                 and available(document, row))
 
