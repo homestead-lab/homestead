@@ -184,6 +184,22 @@ class HostWork(unittest.TestCase):
         self.assertNotEqual("op-slow", rollout["node"].get("op"))
         self.assertTrue(rollout["node"].get("waiting"))
 
+    def test_an_os_update_step_asks_to_wait_for_a_platform_change(self):
+        # Homestead retries its own step: it waits rather than meet a request's bound
+        # (homestead_host_os.upgrade_begin, tests/test_policy_lock_busy.py).
+        asked = []
+        real = self.hosts.upgrade_begin
+
+        def upgrade_begin(name, facts=None, ref=None):
+            asked.append(bool((ref or {}).get("retried")))
+            return real(name, facts, ref)
+        self.hosts.upgrade_begin = upgrade_begin
+        self.hosts.codes["node-2"] = None
+        ROLLOUT.start("asked-hosts", only=["node-2"], now=1000)
+        ROLLOUT.tick(now=1000)
+        self.assertEqual([True], asked)
+        self.assertNotIn("retried", ROLLOUT._load()["rollout"]["node"], "a mark for the call only")
+
 
 if __name__ == "__main__":
     unittest.main()

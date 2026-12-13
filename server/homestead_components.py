@@ -1806,7 +1806,8 @@ ROUTES = {
 def _job_status(item):
     # Acquire locks in the same order as a new dispatch. A worker may have
     # observed the reserved job while its submitting request was still running.
-    with VALIDATED.POLICY_LOCK:
+    # The job's own resolver: it waits, a person's request is bounded.
+    with VALIDATED.POLICY_LOCK.waiting():
         with OPS.dispatch_guard():
             current = next((j for j in OPS.stored() if j["id"] == item["id"]), None)
             if current != item or item.get("cancel_request"):

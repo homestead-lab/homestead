@@ -325,6 +325,107 @@ class RolloutTests(unittest.TestCase):
         self.assertIn("One copy left.", host["restart_refusal"])
         self.assertEqual(["pending-kernel", "restart"], [row["kind"] for row in host["restart_reasons"]])
 
+    def test_a_moves_kernel_restart_waits_for_the_platform_lock_past_the_request_bound(self):
+        # The move's own restart step, not a person's request: a platform change
+        # holding the lock longer than the request bound is waited for (#1743).
+        import threading
+        import homestead_move_kernel as move
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED.POLICY_LOCK, "timeout", 0.3))
+        name = "node-2"
+        package = {"kernel":"7.0.0-48-generic", "version":"7.0.0-48.48"}
+        self.hosts.facts[name].update(id="ubuntu", version="26.04", arch="x86_64", package_manager="apt")
+        self.hosts.stage_move_kernel = HOST_OS.stage_move_kernel
+        self.enterContext(mock.patch.object(move, "authorize", return_value=package))
+        def launch(node, manager, command, title, ref):
+            ref["run"] = "reviewed"
+            self.hosts.facts[name].update(updates=[{"name":"linux-image-7.0.0-48-generic"}],
+                                          kernel_pending=True, boot_kernel=package["kernel"], kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+        self.enterContext(mock.patch.object(HOST_OS, "_launch_command", side_effect=launch))
+        ROLLOUT.start("asked-hosts", only=[name], restart="when-needed", reviewed_policy="validated",
+                      move={"move_id":"test","move_step":1})
+        state = ROLLOUT._load()
+        run = state["rollout"]
+        for phase in ("next","check","installing","restart"):
+            ROLLOUT.step(state)
+            self.assertEqual(phase, run["phase"], run)
+        taken, release = threading.Event(), threading.Event()
+        def hold():
+            with ROLLOUT.VALIDATED.POLICY_LOCK:
+                taken.set()
+                release.wait(10)
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        self.addCleanup(holder.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(taken.wait(5))
+        threading.Timer(0.8, release.set).start()
+        stepper = threading.Thread(target=ROLLOUT.step, args=(state,), daemon=True)
+        stepper.start()
+        stepper.join(5)
+        self.assertFalse(stepper.is_alive())
+        self.assertEqual("restarting", run["phase"], run)
+        self.assertEqual([name], self.restarts)
+
+    @own_history
+    def test_an_ordinary_restart_waits_for_the_platform_lock_past_the_request_bound(self):
+        # The run's own restart (#1773's check of the kernel policy), not a person's
+        # request: a platform change holding the lock longer than the bound is waited for.
+        import threading
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED.POLICY_LOCK, "timeout", 0.3))
+        state = self.restart_state()
+        taken, release = threading.Event(), threading.Event()
+        def hold():
+            with ROLLOUT.VALIDATED.POLICY_LOCK:
+                taken.set()
+                release.wait(10)
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        self.addCleanup(holder.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(taken.wait(5))
+        threading.Timer(0.8, release.set).start()
+        with mock.patch.object(ROLLOUT.VALIDATED, "settings", return_value={"host": "validated"}):
+            stepper = threading.Thread(target=ROLLOUT.step, args=(state,), daemon=True)
+            stepper.start()
+            stepper.join(5)
+        self.assertFalse(stepper.is_alive())
+        self.assertEqual(["node-2"], self.restarts, state["rollout"])
+
+    @own_history
+    def test_an_ordinary_restart_meeting_another_copys_platform_change_waits_and_restarts_nothing(self):
+        # Another copy of Homestead holds the policy file: the restart's check times
+        # out after its bound, the host waits and is tried again, and nothing restarts.
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED.POLICY_LOCK, "timeout", 0.3))
+        other = ROLLOUT.SHARED.SharedLock("platform-update-policy", strict=True, directory=ROLLOUT.VALIDATED._dir)
+        state = self.restart_state()
+        with other, mock.patch.object(ROLLOUT.VALIDATED, "settings", return_value={"host": "validated"}):
+            ROLLOUT.step(state, now=1000)
+        node = state["rollout"]["node"]
+        self.assertEqual([], self.restarts)
+        self.assertTrue(node.get("waiting"))
+        self.assertEqual("restart", state["rollout"]["phase"])
+        self.assertIn("Another platform or kernel change is running", state["rollout"]["message"])
+        self.assertNotIn("Kubernetes API", state["rollout"]["message"])
+
+    @own_history
+    def test_a_stop_that_came_while_a_moves_restart_waited_is_seen_before_the_restart(self):
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self._move_kernel_run()
+        state = ROLLOUT._load()
+        run = state["rollout"]
+        for phase in ("next", "check", "installing", "restart"):
+            ROLLOUT.step(state)
+            self.assertEqual(phase, run["phase"], run)
+        ROLLOUT._save(state)
+        stopped = ROLLOUT._load()
+        stopped["rollout"]["stop"] = True    # a Stop saved while the step waited for the lock
+        ROLLOUT._save(stopped)
+        ROLLOUT.step(state)
+        self.assertEqual([], self.restarts)
+
     def test_a_pending_kernel_is_never_asked_the_one_copy_question(self):
         # Allow this time / Always allow must not be offered on a host whose
         # restart could start a kernel nobody verified (#1773 with #1696).

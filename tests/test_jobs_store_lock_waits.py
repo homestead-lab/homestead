@@ -156,11 +156,12 @@ class ThreadWaitTests(unittest.TestCase):
         self.assertIn("busy", str(caught.exception))
 
     def test_any_other_strict_lock_held_by_another_thread_is_still_waited_for(self):
-        """Only the job store's wait is bounded: a policy change held across a
-        component's dispatch still waits for it, as before."""
-        import homestead_validated as VALIDATED
+        """Only a lock made bounded (the job store; the platform policy since #1743,
+        tests/test_policy_lock_busy.py) has its wait bounded: any other strict lock
+        held by another thread is still waited for, as before."""
+        import homestead_imports as IMPORTS
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        lock = VALIDATED.POLICY_LOCK
+        lock = IMPORTS.SOURCE_LOCK
         self.enterContext(mock.patch.object(lock, "directory", lambda: directory))
         self.enterContext(mock.patch.object(lock, "timeout", 0.2))
         held, end, waited = threading.Event(), threading.Event(), []

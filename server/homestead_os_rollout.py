@@ -127,6 +127,12 @@ def _transient(error):
     return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
 
 
+def _policy_busy(error):
+    """The platform policy lock's own timeout: a platform or kernel change holds it."""
+    lock = VALIDATED.POLICY_LOCK
+    return isinstance(error, TimeoutError) and str(error) in (lock.busy, lock.busy_retried)
+
+
 def _path():
     return os.path.join(DATA_DIR, "os-rollout.json")
 
@@ -669,7 +675,7 @@ def _pending_kernel(facts):
 
 def _ordinary_restart(rollout, node, name, config):
     """An ordinary OS update can encounter an image installed outside this run."""
-    with VALIDATED.POLICY_LOCK:
+    with VALIDATED.POLICY_LOCK.waiting():    # the run's own restart: it waits, a person's request is bounded
         policy = VALIDATED.settings()["host"]
         if rollout.get("kernel_policy", policy) != policy:
             raise ValueError("The kernel policy changed. Review the host restart again.")
@@ -796,11 +802,14 @@ def step(state, now=None):
         facts = PACKAGE_POLICY.inventory(facts, validated=bool(candidate), offer=candidate)
         node.update(updates=len(facts.get("updates") or []), security=facts.get("security", 0))
         if node["updates"] or candidate.get("kernel") or node.get("reviewed_kernel"):
-            node["reviewed_policy"] = rollout.get("kernel_policy", "validated")
+            # The run's own step (retried): it waits for a platform change rather
+            # than failing on the bound a person's request has.
+            node["reviewed_policy"], node["retried"] = rollout.get("kernel_policy", "validated"), True
             try:
                 host_os.upgrade_begin(name, facts, node)
             finally:
                 node.pop("reviewed_policy", None)
+                node.pop("retried", None)
             rollout["phase"], node["since"] = "installing", now
             rollout["message"] = f"Installing {node['updates']} update{'s' if node['updates'] != 1 else ''} on {name}"
         elif facts.get("reboot") and config["reboot"] == "when-needed":
@@ -890,8 +899,11 @@ def step(state, now=None):
         try:
             if rollout.get("move"):
                 import homestead_move_kernel as MOVE
-                with VALIDATED.POLICY_LOCK:
-                    if rollout.get("stop"):
+                with VALIDATED.POLICY_LOCK.waiting():    # the run's own restart: it waits, a person's request is bounded
+                    # A Stop that came while this waited for the lock is read from the file
+                    # (an atomic replace, so no OS update lock is taken inside this one).
+                    stored = _load().get("rollout") or {}
+                    if rollout.get("stop") or (stored.get("id") == rollout.get("id") and stored.get("stop")):
                         return _stopped_waiting(rollout, "Stopped before the kernel restart.")
                     staged = MOVE.authorize(rollout, name, restarting=True)
                     facts = host_os.read(name)
@@ -918,7 +930,9 @@ def step(state, now=None):
                     return _stopped_waiting(rollout, wait_why)
                 node["attempts"] -= 1
                 node["waiting"], node["wait_why"] = True, wait_why
-                rollout["message"] = f"The Kubernetes API is busy ({str(error)[:60]}), so restarting {name} is tried again."
+                rollout["message"] = (f"Another platform or kernel change is running, so restarting {name} is tried again."
+                                      if _policy_busy(error) else
+                                      f"The Kubernetes API is busy ({str(error)[:60]}), so restarting {name} is tried again.")
                 return True
             parts = {}
             for part in getattr(error, "reasons", None) or []:

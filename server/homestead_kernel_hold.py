@@ -161,8 +161,11 @@ def tick(hosts, now=None):
         if failed and 0 <= now - failed["at"] < failed["wait"]:
             continue
         try:
-            with VALIDATED.POLICY_LOCK:
-                detail = _reconcile(node, facts, now)
+            VALIDATED.POLICY_LOCK.__enter__()
+        except TimeoutError:
+            break    # a platform change holds it: the next round, not a failure of this host
+        try:
+            detail = _reconcile(node, facts, now)
         except HOSTRUN.Busy:
             continue
         except Exception as error:
@@ -171,6 +174,8 @@ def tick(hosts, now=None):
             print(f"OS updates: {node}: kernel packages could not be held or let go: "
                   f"{' '.join(str(getattr(error, 'whole', error)).split())[:200]}", flush=True)
             continue
+        finally:
+            VALIDATED.POLICY_LOCK.__exit__(None, None, None)
         _FAILED.pop(node, None)
         if detail:
             changed[node] = detail

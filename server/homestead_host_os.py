@@ -530,7 +530,9 @@ def upgrade_begin(node, facts=None, ref=None):
     The host stays held for the upgrade; ref keeps the hold, which
     upgrade_done lets go of."""
     facts = facts or read(node)
-    with VALIDATED.POLICY_LOCK:
+    # A request waits at most 10 s for a platform change; work Homestead retries by
+    # itself (an OS update run's step, ref["retried"]) waits for it (homestead_shared).
+    with VALIDATED.POLICY_LOCK.waiting() if (ref or {}).get("retried") else VALIDATED.POLICY_LOCK:
         return _launch_upgrade(node, facts, ref)
 
 
@@ -559,7 +561,7 @@ def _launch_upgrade(node, facts, ref):
 def stage_move_kernel(node, facts, rollout):
     """Only the durable rollout can request an exact kernel. Do not run an ordinary OS upgrade."""
     import homestead_move_kernel as MOVE
-    with VALIDATED.POLICY_LOCK:
+    with VALIDATED.POLICY_LOCK.waiting():    # the run's own install: it waits, a person's request is bounded
         offer = MOVE.authorize(rollout, node)
         command = KERNEL_HOLD.install_command(facts, offer, once=rollout["kernel_policy"] == "any")
         if not command or facts.get("upgrading") or facts.get("kernel_pending"):

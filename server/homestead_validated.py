@@ -185,7 +185,7 @@ def tick(now=None):
             raise ValueError("Its signature does not match Homestead's key, so it was not used.")
         state.update(fetched=now, error="")
         # A newly withdrawn set and an upgrade dispatch must use one consistent ordering.
-        with POLICY_LOCK:
+        with POLICY_LOCK.waiting():    # the leader's own download: it waits, a person's request is bounded
             have, _ = current()
             newer = _when(document["generated"]) > _when(have["generated"])
             if newer:
@@ -308,7 +308,11 @@ def _settings_path():
     return os.path.join(_dir(), "validated-versions-settings.json")
 
 
-POLICY_LOCK = SHARED.SharedLock("platform-update-policy", strict=True, directory=_dir)
+# A platform step or a kernel-hold round can hold it for minutes: a request waits
+# 10 s for it, on this replica as on another, then says what is in the way.
+POLICY_LOCK = SHARED.SharedLock("platform-update-policy", strict=True, directory=_dir, bounded=True,
+                                busy="Another platform or kernel change is running. Try again in a minute.",
+                                busy_retried="Another platform or kernel change is running")
 
 
 def require_idle_platform(jobs, terminal):
@@ -368,9 +372,10 @@ def strategy(policy=None):
 
 
 def preferences():
-    with POLICY_LOCK:
-        policy = settings()
-        return {"settings": policy, "strategy": strategy(policy)}
+    # A page read takes no lock: both files are written by atomic replace
+    # (SHARED.write_json), so it neither waits for a platform step nor fails.
+    policy = settings()
+    return {"settings": policy, "strategy": strategy(policy)}
 
 
 def save_settings(body):
