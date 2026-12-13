@@ -436,6 +436,10 @@ def inspect_source_container(name, container):
     ports = []
     bindings = host.get("PortBindings", {}) or {}
     exposed = config.get("ExposedPorts", {}) or {}
+    # A port the image only declares was never on the LAN: Docker publishes
+    # what has a binding, or everything when the container uses the host's
+    # network or was started with -P. The rest is offered, not ticked.
+    publish_all = host.get("NetworkMode") == "host" or bool(host.get("PublishAllPorts"))
     for spec in sorted(set(bindings) | set(exposed)):
         num, _, proto = spec.partition("/")
         if not num.isdigit():
@@ -443,7 +447,7 @@ def inspect_source_container(name, container):
         vals = bindings.get(spec) or [{}]
         hp = next((x.get("HostPort") for x in vals if x.get("HostPort")), num)
         ports.append({"container": int(num), "host": int(hp),
-                      "protocol": (proto or "tcp").upper(), "expose": True})
+                      "protocol": (proto or "tcp").upper(), "expose": publish_all or spec in bindings})
     mounts = [{"source": m.get("Source", ""), "path": m.get("Destination", ""),
                "type": m.get("Type", ""),
                "size_mb": _tmpfs_mb(m.get("Mode", "")) if m.get("Type") == "tmpfs" else 0}

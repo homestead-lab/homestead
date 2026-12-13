@@ -118,6 +118,37 @@ class CommandAndUserTests(_Inspecting):
         self.assertEqual(([], [], "", None), (cfg["command"], cfg["args"], cfg["working_dir"], cfg["run_as_user"]))
 
 
+class PortTests(_Inspecting):
+    """15-5: only what the source published goes on the LAN."""
+
+    def test_a_port_the_image_declares_but_the_source_never_published_is_not_exposed(self):
+        cfg = self.inspect(docker_inspect(
+            config={"ExposedPorts": {"80/tcp": {}, "443/tcp": {}}},
+            host={"PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}}))
+
+        self.assertEqual({(80, 8080, True), (443, 443, False)},
+                         {(p["container"], p["host"], p["expose"]) for p in cfg["ports"]})
+
+    def test_a_port_published_on_a_random_host_port_is_still_published(self):
+        cfg = self.inspect(docker_inspect(host={"PortBindings": {"53/udp": [{"HostPort": ""}]}}))
+
+        self.assertEqual([(53, 53, "UDP", True)],
+                         [(p["container"], p["host"], p["protocol"], p["expose"]) for p in cfg["ports"]])
+
+    def test_publish_all_put_every_declared_port_on_the_lan(self):
+        """docker run -P publishes every declared port, with no bindings listed."""
+        cfg = self.inspect(docker_inspect(config={"ExposedPorts": {"80/tcp": {}, "443/tcp": {}}},
+                                          host={"PublishAllPorts": True, "PortBindings": {}}))
+
+        self.assertEqual([True, True], [p["expose"] for p in cfg["ports"]])
+
+    def test_on_the_host_network_every_port_was_on_the_lan(self):
+        cfg = self.inspect(docker_inspect(config={"ExposedPorts": {"8123/tcp": {}}},
+                                          host={"NetworkMode": "host"}))
+
+        self.assertTrue(cfg["ports"][0]["expose"])
+
+
 class _Importing(unittest.TestCase):
     def setUp(self):
         self.bodies, self.built = [], []
