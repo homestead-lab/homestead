@@ -49,6 +49,12 @@ class Base(unittest.TestCase):
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", public))
         self.host = Host()
         KERNEL.hostrun = self.host
+        # The cluster's nodes, as the kernel hold reads them: every host these tests name, Ready.
+        self.nodes = {name: True for name in ("node-a", "node-b", "node-c", "a", "b")}
+        self.enterContext(mock.patch.object(HOST_OS, "kget", lambda path: {"items": [
+            {"metadata": {"name": name}, "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}}
+            for name, ready in self.nodes.items()]}))
+        self.addCleanup(KERNEL._FAILED.clear)
 
     def listing(self, *entries):
         document = {"generated": "2030-01-01T00:00:00Z", "platform": {}, "images": {},
@@ -201,6 +207,43 @@ class HoldTests(Base):
             self.assertIn("node-a", KERNEL.tick({"node-a": facts}, now=T + 1))
             self.assertEqual({}, KERNEL.tick({"node-a": facts}, now=T + 20))
             self.assertEqual(1, host.call_count)
+
+    def test_a_host_not_ready_or_gone_gets_no_command_and_the_others_are_held(self):
+        # A down host's helper never starts: a minute of waiting, then an error (#1743).
+        self.listing(VALIDATED_38)
+        self.nodes["node-a"] = False
+        del self.nodes["node-b"]
+        done = KERNEL.tick({"node-a": FACTS, "node-b": FACTS, "node-c": FACTS}, now=T + 10)
+        self.assertEqual(["node-c"], list(done))
+        self.assertEqual(1, len(self.host.scripts))
+
+    def test_a_host_that_fails_does_not_stop_the_hosts_after_it_and_waits_before_its_next_try(self):
+        self.listing(VALIDATED_38)
+        tried = []
+
+        def run(node, script, timeout=60, change=""):
+            tried.append(node)
+            if node == "node-a":
+                raise ValueError("the host helper on node-a did not start within 60 seconds")
+            return self.host.answer, ""
+        self.host.run = run
+        hosts = {"node-a": FACTS, "node-b": FACTS}
+        self.assertEqual(["node-b"], list(KERNEL.tick(hosts, now=T + 10)), "node-b is still held")
+        self.assertEqual(["node-a", "node-b"], tried)
+        KERNEL.tick(hosts, now=T + 30)
+        self.assertEqual(["node-a", "node-b"], tried, "node-a waits a minute before its next try")
+        KERNEL.tick(hosts, now=T + 70)
+        self.assertEqual(["node-a", "node-b", "node-a"], tried)
+        KERNEL.tick(hosts, now=T + 140)
+        self.assertEqual(3, len(tried), "and twice as long after each failure")
+        KERNEL.tick(hosts, now=T + 190)
+        self.assertEqual(4, len(tried))
+
+    def test_no_command_when_the_node_list_cannot_be_read(self):
+        self.listing(VALIDATED_38)
+        with mock.patch.object(HOST_OS, "kget", side_effect=OSError("connection refused")):
+            self.assertEqual({}, KERNEL.tick({"node-a": FACTS}, now=T + 10))
+        self.assertEqual([], self.host.scripts)
 
     def test_unsupported_ubuntu_holds_kernel_and_other_managers_skip_apt(self):
         self.listing(VALIDATED_38)
