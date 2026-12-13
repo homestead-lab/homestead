@@ -89,7 +89,8 @@ def volumes(leader, ha):
             replicas = json.loads(leader.kubectl(ns + "replicas.longhorn.io" + selector))["items"]
             live = [e for e in engines if e["status"].get("currentState") == "running" and e["spec"].get("active", True)]
             if len(live) != 1:
-                return "waiting for one active engine"
+                state = volume["status"].get("state", "unknown")
+                return f"{pv} is {state}, found {len(live)} active engines among {len(engines)}, expected one"
             modes = live[0]["status"].get("replicaModeMap") or {}
             nodes = sorted({r["spec"]["nodeID"] for r in replicas if modes.get(r["metadata"]["name"]) == "RW"
                             and not r["spec"].get("failedAt") and r["status"].get("currentState") == "running"})
