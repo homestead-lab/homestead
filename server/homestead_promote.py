@@ -385,12 +385,31 @@ def start(node, review_token):
     return item
 
 
+def _worker_gone(item):
+    """Whether no other copy of Homestead still works on the job: none named,
+    this one, or the named one gone: its pod, or its container restarted
+    since it claimed the job (as a power job's takeover asks). A new leader
+    that relaunched while the old worker still drained would drain the host
+    twice (#1734)."""
+    ref = item.get("ref") or {}
+    worker = ref.get("worker")
+    if not worker or worker == POD:
+        return True
+    import homestead_power_jobs as POWER_JOBS   # it imports most of what this module does
+    return POWER_JOBS.power_worker_gone(worker, ref.get("worker_restarts"))
+
+
 def _launch(op_id, ref):
     with _ACTIVE_LOCK:
         if op_id in _ACTIVE:
             return
         _ACTIVE.add(op_id)
     _thread(lambda: _prepare(op_id, ref))
+
+
+def _still_mine(op_id):
+    job = next((i for i in OPS_READ() if i.get("id") == op_id), None)
+    return bool(job) and (job.get("ref") or {}).get("worker") in (None, POD)
 
 
 class _Stopped(Exception):
@@ -424,7 +443,11 @@ def _prepare(op_id, ref):
         job = next((i for i in OPS_READ() if i.get("id") == op_id), None)
         if not job or job.get("status") != "running":
             raise _Stopped()
-        OPS_RECORD(op_id, ref.get("phase", "draining"), 15, f"Preparing {node}", worker=POD)
+        # Only from the worker this copy saw gone: two new leaders never both claim it.
+        before = (job.get("ref") or {}).get("worker")
+        import homestead_power_jobs as POWER_JOBS
+        OPS_RECORD(op_id, ref.get("phase", "draining"), 15, f"Preparing {node}", worker=POD,
+                   worker_restarts=POWER_JOBS.own_restarts(), **({"expect_worker": before} if before else {}))
         if ref.get("phase", "draining") == "draining":
             # Another change on the host refuses now, with its reason, rather
             # than after a drain for nothing. The reinstall takes the lease
@@ -460,7 +483,8 @@ def _prepare(op_id, ref):
                 record("launching", 45, OPS.with_output(f"Homestead could not confirm that the reinstall on {node} started "
                                                         f"({str(error)[:160]}). Watching the host", error),
                        running_since=time.time())
-            else:
+            elif _still_mine(op_id):
+                # Never the host another worker carries on draining (#1734).
                 NODE_ACTIONS.set_cordon(node, False)
                 record("failed", 100, OPS.with_output(f"{node} was not changed: {_drain_text(str(error))}"[:400], error))
         except Exception:
@@ -510,7 +534,7 @@ def status(item, now=None):
     ref, now = item["ref"], now or time.time()
     node, phase = ref["node"], ref.get("phase", "draining")
     if phase in ("draining", "writing"):
-        if is_leader():
+        if is_leader() and _worker_gone(item):
             _launch(item["id"], ref)
         return "running", item.get("progress") or 10, item.get("message") or f"Moving apps off {node}"
     if phase in ("launching", "running"):
