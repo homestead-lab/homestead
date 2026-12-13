@@ -1,0 +1,105 @@
+"""Cancel says what it does, and is offered only where it does it (#1716).
+
+An automatic update stops only before it installs anything; from then until it
+has finished or rolled back, a cancel would stop its roll-back, so it is not
+offered. A host restart or shutdown is never cancellable, and while its host is
+prepared it says so truthfully. A job Homestead only follows says that its
+cancel stops the steps Homestead had still to take."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from test_cancel_rerun_kinds import Base, OPS  # the shared store and fake API
+
+
+def public(op):
+    return next(row for row in OPS.snapshot() if row["id"] == op)
+
+
+class AutoUpdateCancel(Base):
+    def update(self, phase):
+        return self.job("auto-update", {"namespace": "lab", "name": "web", "phase": phase,
+                                        "snapshots": [{"claim": "web-data", "volume": "pvc-1", "snapshot": "before-update-1"}]})
+
+    def test_before_install_cancel_stops_it_and_says_nothing_is_installed(self):
+        for phase in ("snapshot", "snapshotting"):
+            with self.subTest(phase):
+                op = self.update(phase)
+                self.assertTrue(public(op)["cancellable"])
+                plan = OPS.cancel_plan(op)
+                self.assertTrue(plan["can"])
+                self.assertEqual("stop", plan["mode"])
+                undo = " ".join(plan["undo"])
+                self.assertIn("The update is not installed", undo)
+                self.assertIn("While this job stays in the job list", undo)
+                self.assertIn("not tried again for this app until the update window closes", undo)
+                self.assertTrue(any("snapshot" in line.lower() for line in plan["keeps"]), plan["keeps"])
+                self.assertFalse(any("only stops showing" in line for line in plan["keeps"]), plan["keeps"])
+                self.kube.writes.clear()
+                OPS.cancel(op, by="alice")
+                self.assertEqual("cancelled", self.stored(op)["status"])
+                self.leader_round()
+                self.assertEqual("cancelled", self.stored(op)["status"])
+                self.assertEqual([], [row for row in self.kube.writes if row[0] != "GET"])
+
+    def test_from_install_until_it_ends_cancel_is_not_offered_as_it_would_stop_the_roll_back(self):
+        for phase in ("update", "updating", "watch", "rolling-back"):
+            with self.subTest(phase):
+                op = self.update(phase)
+                self.assertFalse(public(op)["cancellable"])
+                plan = OPS.cancel_plan(op)
+                self.assertFalse(plan["can"])
+                self.assertIn("roll", plan["why_not"])
+                with self.assertRaises(ValueError):
+                    OPS.cancel(op, by="alice")
+                self.assertNotIn(self.stored(op)["status"], ("cancelled", OPS.CANCELLING))
+
+
+class HostPowerCancel(Base):
+    def power(self, phase, action="reboot"):
+        # One host each: a second power job on a host is refused.
+        return self.job("node-power", {"node": f"node-{phase}", "action": action, "phase": phase,
+                                       "phase_at": 9e12, "started_epoch": 9e12})
+
+    def test_while_the_host_is_prepared_cancel_is_not_offered_and_the_reason_is_true(self):
+        for phase in ("reviewed", "cordoning", "holding", "draining", "verifying"):
+            with self.subTest(phase):
+                op = self.power(phase)
+                self.assertFalse(public(op)["cancellable"])
+                why = OPS.cancel_plan(op)["why_not"]
+                self.assertNotIn("after it has been sent", why)
+                self.assertIn("without sending anything", why)
+                with self.assertRaises(ValueError):
+                    OPS.cancel(op, by="alice")
+
+    def test_once_sent_it_still_says_it_cannot_be_called_back(self):
+        op = self.power("observing")
+        self.assertFalse(public(op)["cancellable"])
+        self.assertIn("after it has been sent", OPS.cancel_plan(op)["why_not"])
+
+    def test_a_planned_outage_or_forced_job_does_not_promise_a_cordon_it_never_put_on(self):
+        for flag in ("planned_outage", "forced"):
+            with self.subTest(flag):
+                op = self.job("node-power", {"node": f"node-{flag}", "action": "reboot", "phase": "verifying",
+                                             flag: True, "phase_at": 9e12, "started_epoch": 9e12})
+                why = OPS.cancel_plan(op)["why_not"]
+                self.assertNotIn("cordon", why)
+                self.assertIn("without sending anything", why)
+
+    def test_maintenance_says_maintenance(self):
+        op = self.power("draining", action="maintenance")
+        self.assertTrue(OPS.cancel_plan(op)["why_not"].startswith("Maintenance"))
+
+
+class FollowOnlyCancel(Base):
+    def test_the_default_says_homesteads_own_steps_stop_too(self):
+        op = self.job("weekly-trim", {"node": "node-a"})
+        keeps = " ".join(OPS.cancel_plan(op)["keeps"])
+        self.assertNotIn("has no way to stop", keeps)
+        self.assertIn("not taken", keeps)
+        self.assertIn("carries on", keeps)
+
+
+if __name__ == "__main__":
+    unittest.main()

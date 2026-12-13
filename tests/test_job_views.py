@@ -54,9 +54,15 @@ def reference_view(item):
     if item.get("kind") == "auto-update":
         ref = item.get("ref") or {}
         out["auto_update"] = {"namespace": ref.get("namespace", ""), "name": ref.get("name", ""),
-                              "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or []}
+                              "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or [],
+                              # added with #1716: what a cancel holds off, and until when
+                              "offered": ref.get("offered") or [], "window_closes": ref.get("window_closes") or 0}
+    if (item.get("kind") == "auto-update" and (item.get("ref") or {}).get("phase", "snapshot") not in ("snapshot", "snapshotting")
+            and not (item.get("resolver_errors") or {}).get("attention")):
+        out["cancellable"] = False  # added with #1716: a cancel would stop its roll-back
     if item.get("kind") == "node-power":
         ref = item.get("ref") or {}
+        out["cancellable"] = False  # added with #1716: its cancel always refused, now the tray says so
         out["power"] = {"phase": ref.get("phase", ""), "action": ref.get("action", ""), "node": ref.get("node", ""),
                         "direct": bool(ref.get("planned_outage") or ref.get("forced")),
                         "planned_outage": bool(ref.get("planned_outage")),

@@ -79,7 +79,7 @@ REST = [
     (DISKS, {"disk-retire"}, set()),
     (HELM, {"helm"}, set()),
     (ADDONS, {"multus", "addon-remove"}, {"addon-remove"}),
-    (AUTOUPDATE, {AUTOUPDATE.KIND}, set()),
+    (AUTOUPDATE, {AUTOUPDATE.KIND}, {AUTOUPDATE.KIND}),
     (RESTORE_TEST, {RESTORE_TEST.KIND}, {RESTORE_TEST.KIND}),
     (WEEKLY_TRIM, {WEEKLY_TRIM.KIND}, set()),
 ]
@@ -118,7 +118,9 @@ class HostKindTests(unittest.TestCase):
         ops = fake_ops()
         POWER.register(ops)
         plan, run = ops.CANCELLERS["node-power"]
-        self.assertEqual({"can": False, "why_not": "A host power command cannot be cancelled after it has been sent"}, plan({}))
+        sent = {"ref": {"phase": "observing"}}
+        self.assertEqual({"can": False, "why_not": "A host power command cannot be cancelled after it has been sent"}, plan(sent))
+        self.assertEqual(plan(sent)["why_not"], ops.CANCEL_BLOCKS["node-power"](sent))
         self.assertEqual("", run({}, {}))
 
     def test_the_server_has_them_registered(self):

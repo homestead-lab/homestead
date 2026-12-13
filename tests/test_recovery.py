@@ -4,6 +4,7 @@ import calendar
 import re
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -1268,6 +1269,25 @@ class AutoUpdateTests(unittest.TestCase):
                 mock.patch.object(server.OPS, "start") as start:
             self.assertIsNone(server.CLUSTER_ROUTES.autoupdate_tick())
         start.assert_not_called()
+
+    def test_an_update_started_says_what_it_installs_and_when_its_window_closes(self):
+        # #1716: what a cancel holds off, and for how long.
+        maintenance = {"start": "00:00", "duration_minutes": 1440, "days": list(range(7))}
+        report = {"workloads": [{"ns": "lab", "name": "web", "images": [
+            {"container": "app", "available": True, "candidate": "web:latest", "remote_digest": "sha256:b"}]}]}
+        with mock.patch.object(server.OPS, "snapshot", return_value=[]), \
+                mock.patch.object(server.SETTINGS_HELPERS, "update_policy_status", return_value={
+                    "window_open": True, "policy": "maintenance_window", "maintenance": maintenance}), \
+                mock.patch.object(server.CACHE, "cached", return_value=[]), \
+                mock.patch.object(server.UPTIME, "report", return_value={}), \
+                mock.patch.object(server.AUTOUPDATE, "tidy"), \
+                mock.patch.dict(server.CLUSTER_ROUTES.CHECKS._LATEST, {"report": report}), \
+                mock.patch.object(server.AUTOUPDATE, "candidates", return_value=[{"ns": "lab", "name": "web"}]), \
+                mock.patch.object(server.OPS, "start") as start:
+            server.CLUSTER_ROUTES.autoupdate_tick()
+        ref = start.call_args.args[4]
+        self.assertEqual([["app", "web:latest", "sha256:b"]], ref["offered"])
+        self.assertGreater(ref["window_closes"], time.time())
 
     def test_an_update_waits_for_a_rebalance_but_not_for_a_finished_one(self):
         apps = [{"ns": "lab", "name": "web"}]

@@ -1395,6 +1395,7 @@ class LeaseSomeoneElseHolds(Base):
 
 # What each kind's real canceller is given when it writes nothing to the cluster.
 NO_WRITE = {
+    "auto-update": ({"namespace": "lab", "name": "web", "phase": "snapshotting"}, {}),
     "combination-move": ({"stage": "waiting", "child": "active-platform-upgrade"}, {}),
     "k3s-cluster": ({"name": "lab", "phase": "booting"}, {}),
     "restructure": ({"name": "web"}, {"ack": True}),
