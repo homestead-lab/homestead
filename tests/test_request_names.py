@@ -14,6 +14,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_routes as ROUTER
 import server
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_scan as SS
 
 BAD_NAMESPACES = ("lab?x=", "kube-system/secrets/homestead-auth?", "lab/x", "lab#x", "..", "lab%2Fx", "Lab", "")
 BAD_NAMES = ("web?x=", "a/b", "web/../x", "web?", "web#x", "..", "web%2Fx", "Web", "")
@@ -164,8 +166,8 @@ class HomesteadsOwnQueriesTests(unittest.TestCase):
     def built(self):
         out, seen = [], set()
         for path in sorted((Path(__file__).resolve().parents[1] / "server").glob("*.py")):
-            source = path.read_text()
-            tree = ast.parse(source)
+            source = SS.text(path)
+            tree = SS.tree(path)
             parts = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
             for node in ast.walk(tree):
                 if id(node) in parts:

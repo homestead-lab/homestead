@@ -27,8 +27,13 @@ not by flow: a name assigned once from a host's output counts everywhere in
 that function."""
 import ast
 import collections
+import functools
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_scan as SS
 
 SERVER = Path(__file__).resolve().parents[1] / "server"
 RUNNERS = {"hostrun", "HOST", "HOSTRUN", "POD_EXEC", "pod_exec"}            # their .run(...)
@@ -138,10 +143,12 @@ def scan(tree):
     return found
 
 
+@functools.cache
 def tree_places():
+    """Read-only: both tests compare it, neither changes it."""
     places = collections.Counter()
     for path in sorted(SERVER.glob("*.py")):
-        for function, kind in scan(ast.parse(path.read_text(encoding="utf-8"))):
+        for function, kind in scan(SS.tree(path)):
             places[(path.name, function, kind)] += 1
     return places
 

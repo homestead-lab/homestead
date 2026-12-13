@@ -159,20 +159,67 @@ def calls(source, *names):
     return sorted(found, key=lambda node: (node.lineno, node.col_offset))
 
 
+def _file(source):
+    """A file's resolved path, or None for code("...") or a tree: what is
+    looked up once per file and kept (#1749)."""
+    return None if isinstance(source, (ast.AST, Code)) else _path(source)
+
+
+@functools.lru_cache(maxsize=None)
+def _file_nodes(path):
+    return tuple(ast.walk(_parsed(path)))
+
+
+def nodes(source):
+    """Every node of the tree, in ast.walk's order. A file's are listed once
+    per run (the guards that read every test file walk each one several
+    times); code("...") and a tree are walked each time."""
+    path = _file(source)
+    return _file_nodes(path) if path is not None else tuple(ast.walk(tree(source)))
+
+
+@functools.lru_cache(maxsize=None)
+def _file_imports(path):
+    return tuple(node for node in _file_nodes(path) if isinstance(node, (ast.Import, ast.ImportFrom)))
+
+
+def imports(source):
+    """Every import statement (import and from-import), anywhere in the file,
+    in ast.walk's order. A file's are found once per run."""
+    path = _file(source)
+    if path is not None:
+        return _file_imports(path)
+    return tuple(node for node in ast.walk(tree(source)) if isinstance(node, (ast.Import, ast.ImportFrom)))
+
+
+@functools.lru_cache(maxsize=None)
+def _file_attributes(path):
+    return _attributes_by_base(_parsed(path))
+
+
+def _attributes_by_base(parsed):
+    found = collections.defaultdict(set)
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Attribute):
+            base = dotted(node.value)
+            if base is not None:
+                found[base].add(node.attr)
+    return {base: frozenset(names) for base, names in found.items()}
+
+
 def import_aliases(source, module):
     """The names a file binds to a module: `import m` binds "m", `import m as
     x` and `from pkg import m as x` bind "x". Imports anywhere in the file
     count, inside a function too. A plain `import m.sub` binds the package, not
     m.sub, so it is not found; `import m.sub as x` binds "x" to it."""
-    return {alias.asname or alias.name for node in ast.walk(tree(source))
-            if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names
+    return {alias.asname or alias.name for node in imports(source) for alias in node.names
             if alias.name == module and (alias.asname or "." not in alias.name)}
 
 
 def from_imports(source, module):
     """The names a file imports with `from module import a, b as c`, as they
     are called in the module (a, b), in a parenthesised list too."""
-    return {alias.name for node in ast.walk(tree(source))
+    return {alias.name for node in imports(source)
             if isinstance(node, ast.ImportFrom) and node.module == module and node.level == 0
             for alias in node.names}
 
@@ -181,9 +228,11 @@ def attribute_reads(source, base):
     """The attributes a file takes off base, a name or a dotted name:
     attribute_reads(s, "LH") finds "x" for LH.x, and attribute_reads(s,
     "STATE.LH") for STATE.LH.x. Assigning to one counts as taking it. In a
-    comment or a string it is not found."""
-    return {node.attr for node in ast.walk(tree(source))
-            if isinstance(node, ast.Attribute) and dotted(node.value) == base}
+    comment or a string it is not found. A new set each time: the caller may
+    change it."""
+    path = _file(source)
+    found = _file_attributes(path) if path is not None else _attributes_by_base(tree(source))
+    return set(found.get(base, ()))
 
 
 def name_counts(source):

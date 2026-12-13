@@ -17,6 +17,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rebind as REBIND
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_scan as SS
 
 
 def f(*args, **kwargs):
@@ -112,7 +114,7 @@ class EachBindResetsWhatItLeavesOut(unittest.TestCase):
         covered = {(n, g) for n, _, optional in CASES for _, names in optional.values() for g in names}
         found = set()
         for path in sorted((Path(__file__).resolve().parents[1] / "server").glob("homestead_*.py")):
-            tree = ast.parse(path.read_text())
+            tree = SS.tree(path)
             for fn in [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "bind"]:
                 globs = {g for node in ast.walk(fn) if isinstance(node, ast.Global) for g in node.names}
                 for node in ast.walk(fn):
