@@ -8,6 +8,8 @@ import homestead_names as NAMES
 import homestead_platform as PLATFORM
 import homestead_network_state as STATE
 import homestead_network_inventory as INV
+import homestead_names_helpers as NAMES_HELPERS
+import homestead_settings_helpers as SETTINGS_HELPERS
 
 
 def _node_port_owner(state, namespace, service_name, ports):
@@ -98,6 +100,11 @@ def service_plan(cfg, require_workload=True):
         state["services"] = [row for row in state["services"] if row is not existing]
     elif existing:
         raise ValueError(f"Service {namespace}/{service_name} already exists")
+    if not cfg.get("update") and not service_name[:1].isalpha():
+        # Before Kubernetes 1.36 a new Service's name starts with a letter: say so
+        # here, with deploy's sentence, instead of the API server's raw 422 (#1742).
+        # The version is read only for a digit-first name, through this module's reader.
+        NAMES_HELPERS.service_name(service_name, SETTINGS_HELPERS.kube_version(STATE.kget))
     ports = _ports(cfg)
     service_type = str(cfg.get("type") or "LoadBalancer")
     if service_type not in ("LoadBalancer", "ClusterIP"):
