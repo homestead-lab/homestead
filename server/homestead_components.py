@@ -153,11 +153,15 @@ def releases(kind, force=False):
                 value = [row.get("tag_name", "") for row in fetch_json(GITHUB.format(repo))
                          if not row.get("prerelease") and not row.get("draft")]
                 source = GITHUB.format(repo)
-            except urllib.error.HTTPError as failure:
-                if failure.code not in (403, 429):
+            except urllib.error.URLError as failure:
+                # A shared runner can be rate-limited or refused a connection
+                # to the API. Verify the same repository's public stable history.
+                # Never turn certificate failures or other HTTP errors into a fallback.
+                if isinstance(failure, urllib.error.HTTPError):
+                    if failure.code not in (403, 429):
+                        raise
+                elif not isinstance(failure.reason, ConnectionRefusedError):
                     raise
-                # The public site serves stable release history even when the
-                # shared IP's anonymous REST allowance is exhausted.
                 base = f"https://github.com/{repo}/releases"
                 value = _public_release_history(repo, base)
                 source = base + "?q=prerelease%3Afalse"
