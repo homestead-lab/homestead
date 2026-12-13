@@ -170,3 +170,39 @@ test("when the settings could not be read when the page opened, the save bar sav
   assert.deepEqual(posts, []);
   assert.match(toasts.at(-1)?.m || "", /could not be read/);
 });
+
+test("a save does not send back the list of stored settings this release refused", async () => {
+  const { ctx, posts } = load();
+  const read = ctx.api;
+  ctx.api = async (path, options = {}) => path === "/api/settings" && !options.method
+    ? { ...(await read(path, options)), unaccepted: [{ section: "placement", label: "Host placement", error: "x" }] }
+    : read(path, options);
+  await ctx.settingsWrite({ catalog_url: "" });
+  assert.equal("unaccepted" in posts[0], false);
+  assert.deepEqual(posts[0].placement, STORED.placement, "the refused section goes back as read, which the server keeps");
+});
+
+test("Settings names each stored setting this release refused, and says the stored value is kept", () => {
+  const { ctx } = load();
+  ctx.esc = s => String(s).replace(/</g, "&lt;");
+  assert.equal(ctx.unacceptedNotice([]), "");
+  assert.equal(ctx.unacceptedNotice(undefined), "");
+  const html = ctx.unacceptedNotice([{ section: "placement", label: "Host placement", error: "after a host comes back must be off, suggest or window" }]);
+  assert.match(html, /A stored setting is not accepted by this release/);
+  assert.match(html, /<b>Host placement<\/b>: after a host comes back/);
+  assert.match(html, /keeps the stored value/);
+  assert.match(html, /settingsUseDefault\(placement\)[^>]*>Use the default</);
+  assert.match(ctx.unacceptedNotice([{ section: "a", label: "A", error: "<x>" }, { section: "b", label: "B", error: "y" }]),
+    /2 stored settings are not accepted[\s\S]*&lt;x>/);
+});
+
+test("Use the default saves that section's default on purpose and reads the settings again", async () => {
+  const { ctx, posts } = load();
+  let painted = 0;
+  ctx.viewSettings = () => { painted++; };
+  await ctx.settingsUseDefault("placement");
+  assert.deepEqual(posts[0].reset, ["placement"]);
+  assert.deepEqual(posts[0].placement, STORED.placement, "the rest of the document goes back as read");
+  assert.equal(ctx.STATE.data.appSettings, null);
+  assert.equal(painted, 1);
+});
