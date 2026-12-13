@@ -22,7 +22,9 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 import time
 import unittest
@@ -164,14 +166,32 @@ def run(files):
     # modules load. A CI runner has none and a container has its own, and a test that only
     # passes without one went unseen in CI (#1410's read of Homestead's own pod).
     os.environ["HOSTNAME"] = POD_NAME
-    # Before any test file loads: a real lookup or connect fails at once and is
-    # named (tests/network_guard.py); a test file not on its list is reported
-    # (and fails the run once network_guard.ENFORCE is on).
-    import network_guard as NETWORK
-    NETWORK.install()
-    suite = unittest.defaultTestLoader.loadTestsFromNames([path.stem for path in files])
-    print(f"{len(files)} test files", flush=True)
-    passed = unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+    # Homestead keeps its data under DATA_DIR, /data when unset, read when its modules
+    # load. On CI's runner /data does not exist and cannot be made, so a test that writes
+    # to the shared store without a folder of its own fails there; on a machine where /data
+    # is writable it would pass and write into a real Homestead's data (#1749). The tests
+    # get a DATA_DIR that cannot be made on any machine (a path in a folder they may not
+    # write), so such a test fails everywhere, as on CI, and nothing reaches /data.
+    machine = os.environ.get("DATA_DIR")
+    sealed = tempfile.mkdtemp(prefix="homestead-test-data-")
+    os.chmod(sealed, 0o500)
+    os.environ["DATA_DIR"] = os.path.join(sealed, "data")
+    try:
+        # Before any test file loads: a real lookup or connect fails at once and is
+        # named (tests/network_guard.py); a test file not on its list is reported
+        # (and fails the run once network_guard.ENFORCE is on).
+        import network_guard as NETWORK
+        NETWORK.install()
+        suite = unittest.defaultTestLoader.loadTestsFromNames([path.stem for path in files])
+        print(f"{len(files)} test files", flush=True)
+        passed = unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+    finally:
+        if machine is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = machine
+        os.chmod(sealed, 0o700)
+        shutil.rmtree(sealed, ignore_errors=True)
     # Files under tests/fakes/kube.py no_cluster() are not seen by the guard: say what
     # it turned away, so a sweep can find reads a Kube() should answer (advisory).
     fakes_kube = sys.modules.get("fakes.kube")
