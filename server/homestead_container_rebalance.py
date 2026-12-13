@@ -1070,7 +1070,15 @@ def status(item):
         return "running", progress, f"Image on {move['to']}; moving {move['id']}"
     if stage == "starting":
         seen = {}
-        settled, hosts = _running_on(move["ns"], move["name"], seen)
+        try:
+            settled, hosts = _running_on(move["ns"], move["name"], seen)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            # Removed while it restarted: as the move stage does, Balance
+            # skips it and goes on; a person's picks stop here (#1716).
+            ref["stage"] = "move"
+            return skip("it was removed")
         if ref.get("unwatched") and move.get("how") == "restart":
             _watch_late(ref, move, seen["dep"], now)
         if settled and hosts and move["from"] not in hosts:
@@ -1094,8 +1102,6 @@ def status(item):
                 return _halt(ref, i, move, f"did not start on {move['to']} within 10 minutes")
             if settled and hosts == {move["from"]}:
                 where = f"{move['id']} restarted on {move['from']}, not {move['to']}"
-                if ref.get("stop_on_failure"):
-                    return _halt(ref, i, move, where.split(" ", 1)[1])
                 return "failed", progress, f"{where}. The rest were not moved. Moved {done} before it."
             return "failed", progress, (f"{move['id']} did not start on {move['to']} within 10 minutes. The rest were not moved. "
                                         f"Moved {done} before it. Check its events in Containers.")
