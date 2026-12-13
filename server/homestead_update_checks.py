@@ -114,7 +114,7 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 item["channel_behind"] = channel_behind(version, tags, channel)
             else:
                 try:
-                    candidate_tag = newer_semver(parsed["tag"], REGISTRY.registry_tags(source, auths, force))
+                    candidate_tag = newer_version(parsed["tag"], REGISTRY.registry_tags(source, auths, force))
                 except Exception:
                     candidate_tag = None
             if candidate_tag:
@@ -428,7 +428,7 @@ def report(force=False):
 
 # Imported last, so this module can be imported before or after homestead_updates:
 # both only look these names up when a function runs.
-from homestead_update_registry import channel_behind, channel_release, newer_semver, parse_image, release_key, semver  # noqa: E402
+from homestead_update_registry import channel_behind, channel_release, newer_version, parse_image, release_key, semver  # noqa: E402
 import homestead_updates as U  # noqa: E402
 import homestead_update_registry as REGISTRY  # noqa: E402
 import homestead_gitops as GITOPS  # noqa: E402

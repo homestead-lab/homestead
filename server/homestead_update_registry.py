@@ -258,12 +258,23 @@ def registry_tags(ref, auths=None, force=False):
 def semver(tag):
     match = re.fullmatch(r"(v?)(\d+)\.(\d+)\.(\d+)", tag or "")
     return (int(match.group(2)), int(match.group(3)), int(match.group(4))) if match else None
-def newer_semver(current, tags):
+# A first part that is a year (2025.12.4) numbers releases by the calendar, as
+# Home Assistant and Pi-hole do: a new year is the next release, not a major
+# upgrade, so it may be crossed. Any other major version stays fixed.
+YEARS = range(1900, 3000)
+def _same_line(candidate, installed):
+    """Whether a newer version is one an update may move to: the same major,
+    or for a year-numbered version any later year."""
+    if installed[0] in YEARS and candidate[0] in YEARS:
+        return candidate[0] >= installed[0]
+    return candidate[0] == installed[0]
+def newer_version(current, tags):
+    """The newest tag an app's image may move to from current, or None."""
     version = semver(current)
     if not version:
         return None
     valid = [(semver(tag), tag) for tag in tags]
-    valid = [(v, tag) for v, tag in valid if v and v[0] == version[0] and v > version]
+    valid = [(v, tag) for v, tag in valid if v and _same_line(v, version) and v > version]
     return max(valid, default=(None, None))[1]
 RELEASE = r"v?(\d+)\.(\d+)\.(\d+)(?:-dev\.(\d+))?"
 def release_key(tag):
