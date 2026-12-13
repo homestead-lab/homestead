@@ -1060,17 +1060,20 @@ at a time - all its containers in one restart - and waits for it to run again
 before the next. An app is skipped, with the reason in the job, if its
 reservation was changed by hand since the review, if a limit lowered since
 would be below the new reservation, if it is paused or not running as it
-should, if no host it may run on has room for its new reservation, or if it
-is gone. Only the hosts the app may run on count - its pins, node selectors and
-required affinity, and the hosts' taints - so an app pinned to one full host
-is skipped however empty the others are. A stopped app takes its new
-reservation when it next starts. A container that reserved only through a
-limit is shown with that limit; a lower reservation means it no longer
-reserves all of it. One that does not come back within ten minutes, or ten
-minutes per copy for a StatefulSet, stops the job; the rest are not changed,
-and the job says what that app reserved before. Follow and stop it in
-**Jobs**. An app scaled by a HorizontalPodAutoscaler on CPU or memory use
-scales against the new reservation, since its targets are a share of it.
+should, if no host it may run on has room for its new reservation, if it
+restarts all its copies at once and the hosts it may run on cannot take every
+copy between them, or if it is gone. Only the hosts the app may run on count -
+its pins, node selectors and required affinity, and the hosts' taints - so an
+app pinned to one full host is skipped however empty the others are. A
+stopped app takes its new reservation when it next starts. A container that
+reserved only through a limit is shown with that limit; a lower reservation
+means it no longer reserves all of it. One that does not come back within ten
+minutes for each turn of its restart stops the job; the rest are not changed,
+and the job says what that app reserved before. A StatefulSet restarts one
+copy a turn, and a Deployment as many copies as its rollout replaces at once.
+Follow and stop it in **Jobs**. An app scaled by a HorizontalPodAutoscaler
+on CPU or memory use scales against the new reservation, since its targets
+are a share of it.
 
 ### Priority tiers
 

@@ -341,9 +341,9 @@ class RequestsTests(unittest.TestCase):
                      ("homestead", "homestead"), {"kube-system"}, lambda: True)
 
     @staticmethod
-    def node(name, memory, labels=None, taints=None):
+    def node(name, memory, labels=None, taints=None, cpu="4"):
         return {"metadata": {"name": name, "labels": labels or {}}, "spec": {"taints": taints or []},
-                "status": {"allocatable": {"cpu": "4", "memory": memory}, "conditions": [{"type": "Ready", "status": "True"}]}}
+                "status": {"allocatable": {"cpu": cpu, "memory": memory}, "conditions": [{"type": "Ready", "status": "True"}]}}
 
     def test_an_app_pinned_to_a_full_host_is_skipped_however_empty_the_others_are(self):
         self.deps["lab/paperless"]["spec"]["template"]["spec"]["nodeSelector"] = {"kubernetes.io/hostname": "small"}
@@ -436,6 +436,146 @@ class RequestsTests(unittest.TestCase):
                      ("homestead", "homestead"), {"kube-system"}, lambda: True)
         self.node_memory = "600Mi"     # 200 free; 400 with its own pod back - short of 480
         self.assertIn("no host it can run on has room", reserve.status(self.job(["lab/paperless"]))[2])
+
+    def copies(self, name, replicas, strategy):
+        """A settled Deployment of several copies, with its strategy."""
+        dep = self.deps[f"lab/{name}"]
+        dep["spec"].update(replicas=replicas, strategy=strategy)
+        dep["status"].update(replicas=replicas, updatedReplicas=replicas, readyReplicas=replicas)
+
+    def old_pods(self, name, hosts, memory="200Mi"):
+        """One running pod of the Deployment's ReplicaSet on each host."""
+        pods = [{"metadata": {"namespace": "lab", "name": f"{name}-5d8f-{i}", "labels": {"pod-template-hash": "5d8f"},
+                              "ownerReferences": [{"kind": "ReplicaSet", "name": f"{name}-5d8f"}]},
+                 "spec": {"nodeName": host, "containers": [{"name": "app", "resources": {"requests": {"memory": memory}}}]},
+                 "status": {"phase": "Running"}} for i, host in enumerate(hosts)]
+        get = self.kget
+        self.kget = lambda path: {"items": copy.deepcopy(pods)} if path == "/api/v1/pods" else get(path)
+        keep_bound(self, reserve)   # put back what reserve.bind() sets
+        reserve.bind(self.kget, lambda *a, **k: self.sent.append((a, k)), usage, managed,
+                     ("homestead", "homestead"), {"kube-system"}, lambda: True)
+
+    def test_a_recreate_app_with_three_copies_fits_one_on_each_of_three_hosts(self):
+        self.copies("paperless", 3, {"type": "Recreate"})
+        # 600 each: 400 free, 600 with its own old pod back - one copy of 480, not two.
+        self.nodes(*(self.node(f"n{i}", "600Mi") for i in (1, 2, 3)))
+        self.old_pods("paperless", ["n1", "n2", "n3"])
+        state, _, message = reserve.status(self.job(["lab/paperless"]))
+        self.assertEqual("running", state, message)
+        self.assertEqual(1, len(self.sent))
+
+    def test_a_recreate_app_whose_copies_do_not_all_fit_is_skipped_saying_how_many_do(self):
+        # The first host takes one copy, as the old check asked; the third copy has nowhere to go.
+        self.copies("paperless", 3, {"type": "Recreate"})
+        self.nodes(self.node("n1", "600Mi"), self.node("n2", "600Mi"), self.node("n3", "256Mi"))
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("the hosts it can run on have room for 2 of its 3 copies", message)
+        self.assertIn("It restarts all its copies at once, and each needs 480 MiB of memory.", message)
+        self.assertEqual([], self.sent)
+
+    def test_old_pods_give_their_room_back_only_on_the_host_they_run_on(self):
+        self.copies("paperless", 3, {"type": "Recreate"})
+        # n1: 1100 with its three old pods' 600 back - two copies of 480. n2 and n3: 400, none.
+        self.nodes(self.node("n1", "1100Mi"), self.node("n2", "400Mi"), self.node("n3", "400Mi"))
+        self.old_pods("paperless", ["n1", "n1", "n1"])
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("the hosts it can run on have room for 2 of its 3 copies", message)
+        self.assertEqual([], self.sent)
+
+    def test_a_recreate_app_short_of_cpu_says_cpu(self):
+        SUGGEST[("lab", "paperless", "app")] = ("1500m", "480Mi")
+        self.addCleanup(SUGGEST.__setitem__, ("lab", "paperless", "app"), ("60m", "480Mi"))
+        self.copies("paperless", 3, {"type": "Recreate"})
+        self.nodes(self.node("n1", "64Gi"))              # 4 cores: two copies of 1.5
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("the hosts it can run on have room for 2 of its 3 copies. It restarts all its copies at once, "
+                      "and each needs 1.5 cores.", message)
+        self.assertEqual([], self.sent)
+
+    def test_an_app_no_host_has_cpu_for_says_cpu(self):
+        SUGGEST[("lab", "paperless", "app")] = ("5000m", "480Mi")
+        self.addCleanup(SUGGEST.__setitem__, ("lab", "paperless", "app"), ("60m", "480Mi"))
+        self.nodes(self.node("n1", "64Gi"))
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("no host it can run on has room for its new CPU reservation of 5 cores. "
+                      "The most any of them has free is 4 cores.", message)
+        self.assertEqual([], self.sent)
+
+    def test_a_recreate_app_two_copies_fit_on_one_host_is_not_refused(self):
+        self.copies("paperless", 2, {"type": "Recreate"})
+        self.nodes(self.node("n1", "1Gi"), self.node("n2", "256Mi"))
+        reserve.status(self.job(["lab/paperless"]))
+        self.assertEqual(1, len(self.sent))
+
+    def test_a_recreate_app_no_host_has_room_for_says_so_as_before(self):
+        self.copies("paperless", 3, {"type": "Recreate"})
+        self.nodes(*(self.node(f"n{i}", "256Mi") for i in (1, 2, 3)))
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("no host it can run on has room for its new reservation of 480 MiB. "
+                      "The most any of them has free is 256 MiB.", message)
+        self.assertEqual([], self.sent)
+
+    def test_a_rolling_app_still_needs_room_for_one_copy_at_a_time(self):
+        self.copies("paperless", 3, {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}})
+        self.nodes(self.node("n1", "600Mi"))
+        reserve.status(self.job(["lab/paperless"]))
+        self.assertEqual(1, len(self.sent))
+
+    def test_an_app_short_of_both_memory_and_cpu_names_both(self):
+        SUGGEST[("lab", "paperless", "app")] = ("5000m", "480Mi")
+        self.addCleanup(SUGGEST.__setitem__, ("lab", "paperless", "app"), ("60m", "480Mi"))
+        self.nodes(self.node("n1", "256Mi"))
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("no host it can run on has room for both its new memory and CPU reservations. "
+                      "It needs 480 MiB of memory and 5 cores on one host.", message)
+        self.assertEqual([], self.sent)
+
+    def test_memory_on_one_host_and_cpu_on_another_is_no_room_and_names_both(self):
+        # n1 has the memory but not the CPU, n2 the CPU but not the memory.
+        SUGGEST[("lab", "paperless", "app")] = ("1500m", "480Mi")
+        self.addCleanup(SUGGEST.__setitem__, ("lab", "paperless", "app"), ("60m", "480Mi"))
+        self.nodes(self.node("n1", "900Mi", cpu="1"), self.node("n2", "256Mi", cpu="8"))
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("no host it can run on has room for both its new memory and CPU reservations. "
+                      "It needs 480 MiB of memory and 1.5 cores on one host.", message)
+        self.assertNotIn("The most any of them has free", message)
+        self.assertEqual([], self.sent)
+
+    def test_a_recreate_app_whose_hosts_lack_one_or_the_other_names_both(self):
+        # Memory alone would take 3 copies (n1, n3) and CPU alone 7 (n1, n2); only n1 has both, for 2.
+        SUGGEST[("lab", "paperless", "app")] = ("1500m", "480Mi")
+        self.addCleanup(SUGGEST.__setitem__, ("lab", "paperless", "app"), ("60m", "480Mi"))
+        self.copies("paperless", 3, {"type": "Recreate"})
+        self.nodes(self.node("n1", "64Gi", cpu="3"), self.node("n2", "256Mi", cpu="8"), self.node("n3", "600Mi", cpu="1"))
+        message = reserve.status(self.job(["lab/paperless"]))[2]
+        self.assertIn("the hosts it can run on have room for 2 of its 3 copies. It restarts all its copies at once, "
+                      "and each needs 480 MiB of memory and 1.5 cores on one host.", message)
+        self.assertEqual([], self.sent)
+
+    def limit_for(self, replicas, strategy):
+        self.setUp()
+        self.copies("paperless", replicas, strategy)
+        item = self.job(["lab/paperless"])
+        reserve.status(item)
+        self.assertEqual("rolling", item["ref"]["stage"])
+        return item["ref"]["limit"]
+
+    def test_a_deployment_may_take_ten_minutes_for_each_turn_of_its_rollout(self):
+        rolling = lambda surge, unavailable: {"type": "RollingUpdate",
+                                              "rollingUpdate": {"maxSurge": surge, "maxUnavailable": unavailable}}
+        # One new copy at a time: ten turns.
+        self.assertEqual(10 * 600, self.limit_for(10, rolling(1, 0)))
+        # The default 25% each: 3 extra (rounded up) and 2 down (rounded down) - 5 at a time, two turns.
+        self.assertEqual(2 * 600, self.limit_for(10, {"type": "RollingUpdate"}))
+        self.assertEqual(2 * 600, self.limit_for(10, rolling("25%", "25%")))
+        # 5% of 10 is one extra copy (up) and no copy down (down): ten turns.
+        self.assertEqual(10 * 600, self.limit_for(10, rolling("5%", "5%")))
+        # Both come to none: Kubernetes still lets one copy go at a time.
+        self.assertEqual(10 * 600, self.limit_for(10, rolling("0%", "5%")))
+        self.assertEqual(4 * 600, self.limit_for(10, rolling(0, 3)))
+        # Recreate replaces every copy at once, and one copy is one turn.
+        self.assertEqual(600, self.limit_for(10, {"type": "Recreate"}))
+        self.assertEqual(600, self.limit_for(1, rolling(1, 0)))
 
     def test_a_container_reserving_through_its_limit_is_shown_with_it(self):
         found = {"days": 7, "hours": 168, "samples": 2016, "cpu_p95_m": 40, "mem_p95_mi": 380, "mem_max_mi": 500,
