@@ -339,9 +339,9 @@ def _read_new(target, now, previous=False):
         for raw in text.splitlines():
             stamp = LOGSEARCH._STAMP.match(raw)
             at, line = (stamp.group(1), stamp.group(2)) if stamp else ("", raw)
-            if at and at <= last:
+            if at and LOGSEARCH.stamp_key(at) <= LOGSEARCH.stamp_key(last):
                 continue
-            newest = max(newest, at)
+            newest = max(newest, at, key=LOGSEARCH.stamp_key)
             out.append((_minute(at) if at else here, line[:LOGSEARCH.MAX_LINE]))
         if len(text) >= MAX_BYTES and reached is None:
             # limitBytes keeps the oldest lines: what came after the last one read was not.

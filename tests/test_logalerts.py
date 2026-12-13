@@ -309,6 +309,17 @@ class ReviewFixes(Base):
         LA.evaluate(now=T0 + 5)
         self.assertEqual(12, dict(map(tuple, LA.listing()["rules"][0]["counts"]))[M0])
 
+    def test_lines_in_the_same_second_as_the_cursor_count_once_and_in_order(self):
+        # Kubelet stamps drop trailing zeros: 05.1Z (100 ms) is before 05.13Z (#1732).
+        self.rule(threshold=1)
+        first = STAMP.format(0, 5, 0).replace(".000000000Z", ".1Z")
+        later = STAMP.format(0, 5, 0).replace(".000000000Z", ".13Z")
+        self.logs["app-x-1"] = f"{first} ERROR one"
+        LA.evaluate(now=T0)
+        self.logs["app-x-1"] = f"{first} ERROR one\n{later} ERROR two"
+        LA.evaluate(now=T0 + 5)
+        self.assertEqual(2, dict(map(tuple, LA.listing()["rules"][0]["counts"]))[M0])
+
     def test_an_app_with_nothing_running_counts_as_writing_nothing(self):
         # A stopped app writes no lines: its minutes are 0, not unread, so an
         # alert it raised clears as its window empties (#1732).
