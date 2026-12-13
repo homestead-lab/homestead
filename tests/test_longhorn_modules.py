@@ -136,7 +136,9 @@ class LonghornModuleTests(unittest.TestCase):
             self.assertEqual(0, done.returncode, f"importing {name} first: {done.stderr}")
 
     def test_the_routes_and_the_job_store_entry_stay_on_homestead_longhorn(self):
-        self.assertEqual(17, len(LH.ROUTES))
+        self.assertEqual(19, len(LH.ROUTES))
+        for method in ("GET", "POST"):
+            self.assertEqual("admin", LH.ROUTES[method, "/api/lh/restart-prep"][0])
         self.assertTrue(all(path.startswith("/api/lh/") for _, path in LH.ROUTES))
         for part in PARTS:
             self.assertFalse(hasattr(part, "ROUTES"), part.__name__)
@@ -144,6 +146,7 @@ class LonghornModuleTests(unittest.TestCase):
         ops = SimpleNamespace(RESOLVERS={})
         LH.register(ops)
         self.assertIs(JOBS.run_status, ops.RESOLVERS["protect-run"])
+        self.assertIs(LH.PREP.resolve, ops.RESOLVERS["restart-prep"])
 
     def test_what_bind_sets_reaches_the_moved_code(self):
         saved = {name: getattr(LH, name) for name in BOUND}

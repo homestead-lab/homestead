@@ -4556,3 +4556,15 @@ html[data-motion="off"] .details-panel{transition:none}
 .ui-card-link{margin-top:10px;padding-top:9px;border-top:1px solid var(--line)}
 .ui-card-link .linkish{font-weight:600}
 [data-card]{cursor:default}
+
+/* Restart preparation. Keep each action next to the disk it will read. */
+.prep-list{display:grid;gap:10px;margin-block:16px}
+.prep-volume{border:1px solid var(--line2);border-radius:14px;background:var(--surf2);padding:14px;min-width:0}
+.prep-volume header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.prep-volume strong{overflow-wrap:anywhere;font-size:15px}
+.prep-volume p{color:var(--mut);line-height:1.45;margin:8px 0 0}
+.prep-volume .prep-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.prep-volume .prep-controls:empty{display:none}
+#prep_review .ui-ack{margin-top:12px}
+.prep-volume .prep-controls button{min-height:38px}
+@media(max-width:530px){.prep-volume .prep-controls button{flex:1 1 130px;min-height:44px}}

@@ -750,6 +750,7 @@ class CatalogueTests(unittest.TestCase):
     # Admin routes deliberately not tools, and why (#930 follow-up). Each path
     # is named, so a new admin route still fails until someone decides.
     ADMIN_UI_ONLY = {
+        "/api/lh/restart-prep": "an administrator reviews disk load and confirms any one-time snapshot before a restart",
         **dict.fromkeys(("/api/cluster/components/move/preview", "/api/cluster/components/move/start",
                          "/api/cluster/components/move/cancel"),
                         "a person reviews the exact intermediate sets and controls this one-time exception"),
