@@ -1,5 +1,6 @@
 """A job that holds apps, or is undoing itself, and stays at one step for 30 minutes
-raises one alert naming the job and its Cancel (#1311, part 1)."""
+raises one alert naming the job and its Cancel (#1311, part 1); so does a cancel that
+stays stuck, parked after a restart or still running (#1716)."""
 import sys
 import tempfile
 import unittest
@@ -41,6 +42,14 @@ class StoredJobTests(unittest.TestCase):
         held = {"held": ["Deployment/lab/web"], "restored": None}
         self.assertIsNone(self.step({**held, "phase": "observing"}))
         self.assertIsNone(self.step({**held, "phase": "sending"}))
+
+    def test_a_cancel_parked_after_a_restart_is_at_a_step(self):
+        # #1716: nothing runs it until a person presses Cancel again.
+        parked = item({"phase": "swap"}, "cancelling", "restore-swap", cancel_record={"parked": True})
+        self.assertEqual("parked", A._stalled_step(parked))
+
+    def test_a_cancel_still_running_is_at_a_step(self):
+        self.assertEqual("cancelling", self.step({"phase": "swap"}, "cancelling", kind="restore-swap"))
 
     def test_a_job_that_ended_is_not(self):
         self.assertIsNone(self.step({"held": ["Deployment/lab/web"], "restored": None, "phase": "draining"}, "failed"))
@@ -108,6 +117,33 @@ class StalledJobAlertTests(unittest.TestCase):
                   "updated_at": f"2026-11-10T10:{minute:02d}:00Z"}
             raised += [(minute, e["phase"]) for e in A.observe({"jobs": A.job_facts([op])}, T0 + minute * 60)]
         self.assertEqual([(30, "raised")], raised, "once, at 30 minutes")
+
+    def stuck_cancel(self, now, parked, kind="restore-swap"):
+        self.stored = [item({"phase": "swap"}, "cancelling", kind,
+                            **({"cancel_record": {"parked": True}} if parked else {}))]
+        op = {"id": "op-1", "title": "Restore web", "status": "cancelling", "cancellable": parked}
+        return A.observe({"jobs": A.job_facts([op])}, now)
+
+    def test_a_parked_cancel_raises_after_thirty_minutes_and_says_to_cancel_again(self):
+        self.assertEqual([], self.stuck_cancel(T0, parked=True))
+        self.assertEqual([], self.stuck_cancel(T0 + STALL - 60, parked=True))
+        entry = self.stuck_cancel(T0 + STALL, parked=True)[0]
+        self.assertEqual(("raised", "degraded"), (entry["phase"], entry["severity"]))
+        self.assertIn("Restore web", entry["title"])
+        self.assertIn("did not run it again", entry["body"])
+        self.assertIn("press Cancel again", entry["body"])
+
+    def test_a_cancel_still_running_after_thirty_minutes_raises_too(self):
+        self.stuck_cancel(T0, parked=False)
+        entry = self.stuck_cancel(T0 + STALL, parked=False)[0]
+        self.assertIn("cancelling for 30 minutes", entry["body"])
+        self.assertIn("Apps may stay stopped", entry["body"])
+
+    def test_a_stuck_cancel_of_a_kind_that_holds_no_app_does_not_say_apps_stay_stopped(self):
+        self.stuck_cancel(T0, parked=True, kind="image-pull")
+        entry = self.stuck_cancel(T0 + STALL, parked=True, kind="image-pull")[0]
+        self.assertNotIn("Apps may stay stopped", entry["body"])
+        self.assertIn("half done", entry["body"])
 
     def test_a_job_that_failed_is_the_failed_alert_only(self):
         self.stored = [item({"held": ["Deployment/lab/web"], "restored": None, "phase": "draining"}, "failed")]
