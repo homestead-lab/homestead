@@ -192,7 +192,10 @@ class SelfDataMove(Served):
             self.start.side_effect = error
             with self.subTest(code=code):
                 status, headers, body = self.move()
-                self.assertEqual((code, {"error": str(error)}), (status, json.loads(body)))
+                answer = json.loads(body)
+                # A 500 also carries the reference to its line in the log (#1733).
+                said = f"{error} (ref {answer['ref']})" if code == 500 else str(error)
+                self.assertEqual((code, said), (status, answer["error"]))
                 self.assertEqual([], cookies(headers))
 
 
