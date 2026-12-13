@@ -372,6 +372,14 @@ def import_mappings(cfg, volumes=None):
         paths.add(mount)
         target = str(item.get("pvc") or "").strip() or names[0]
         folder = str(item.get("folder") or "").strip("/")
+        # One host folder at two container paths (/media and /data for an
+        # arr app) is one folder: copied once, mounted at both.
+        first = next((row for row in rows if copy and row.get("copy") and not row.get("same_as")
+                      and row["remote_path"] == remote and row["pvc"] == target), None)
+        if first:
+            rows.append({**first, "mount_path": mount, "bytes": 0, "exclude": [],
+                         "same_as": first["mount_path"]})
+            continue
         if folder:
             if not re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", folder):
                 raise ValueError(f"folder {folder} must be a plain relative path")
@@ -395,7 +403,8 @@ def import_mappings(cfg, volumes=None):
         rows.append({"remote_path": remote, "mount_path": mount, "folder": folder,
                      "bytes": size if copy else 0, "pvc": claim, "medium": "", "size_mb": 0, "copy": copy,
                      "exclude": _excludes(remote, requested, item.get("exclude")) if copy else []})
-    destinations = [(row["pvc"], row["folder"]) for row in rows if not row.get("medium") and row.get("copy", True)]
+    destinations = [(row["pvc"], row["folder"]) for row in rows
+                    if not row.get("medium") and row.get("copy", True) and not row.get("same_as")]
     for index, (claim, folder) in enumerate(destinations):
         if any(claim == other and (not folder or not target or folder == target or
                folder.startswith(target + "/") or target.startswith(folder + "/"))
@@ -456,7 +465,7 @@ def prepare_import(cfg):
     volumes = import_volumes(cfg)
     mappings = import_mappings(cfg, volumes)  # the same volumes: the classes are read once
     # What the job copies; a mapping mounted empty is only the workload's.
-    copied = [row for row in mappings if not row.get("medium") and row.get("copy", True)]
+    copied = [row for row in mappings if not row.get("medium") and row.get("copy", True) and not row.get("same_as")]
     if copied:
         SOURCE_SSH.verified(src)
     pvc = volumes[0]["name"] if volumes else ""

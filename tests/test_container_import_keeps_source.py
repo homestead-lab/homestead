@@ -199,5 +199,32 @@ class CommandReachesTheAppTests(_Importing):
             self.run_import(mappings=[], run_as_user="root")
 
 
+class SharedSourceTests(_Importing):
+    """15-6: one host folder mounted at two container paths."""
+
+    def test_a_folder_mounted_twice_is_copied_once_and_mounted_at_both_paths(self):
+        built = self.run_import(mappings=[
+            {"remote_path": "/mnt/user/appdata/arr", "mount_path": "/config"},
+            {"remote_path": "/mnt/user/appdata/media", "mount_path": "/media", "bytes": 4096},
+            {"remote_path": "/mnt/user/appdata/media", "mount_path": "/data", "bytes": 4096}],
+            source_consistency="stopped")
+
+        mounts = {v["path"]: (v["source"], v["sub_path"]) for v in built["volumes"]}
+        self.assertEqual(mounts["/media"], mounts["/data"], "both paths see the same folder")
+        self.assertNotEqual(mounts["/config"], mounts["/media"])
+        script = self.script()
+        self.assertEqual(1, script.count(":/mnt/user/appdata/media/"), "the folder is copied once")
+        self.assertIn("step 2/2", script)
+
+    def test_rows_of_one_folder_on_different_volumes_are_each_copied(self):
+        CONTAINER_IMPORT.import_container({
+            "source": "tower", "name": "app", "image": "app:1", "source_consistency": "stopped",
+            "volumes": [{"name": "app-a", "size_gb": 5}, {"name": "app-b", "size_gb": 5}],
+            "mappings": [{"remote_path": "/mnt/user/appdata/media", "mount_path": "/media", "pvc": "app-a"},
+                         {"remote_path": "/mnt/user/appdata/media", "mount_path": "/data", "pvc": "app-b"}]})
+
+        self.assertEqual(2, self.script().count(":/mnt/user/appdata/media/"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -422,8 +422,10 @@ function importMappingRows(cfg, src) {
   if (!rows.length && cfg.remote_path && !cfg.guessed_path) {
     rows.push({ remote_path: cfg.remote_path, mount_path: cfg.mount_path || "/config", include: true });
   }
+  // One row per container path: a folder mounted at /media and at /data is two
+  // mounts of one folder, and the server copies it once.
   return rows.filter(row => {
-    const key = row.medium ? `ram:${row.mount_path}` : row.remote_path;
+    const key = row.medium ? `ram:${row.mount_path}` : `${row.remote_path}\n${row.mount_path}`;
     return !seen.has(key) && seen.add(key);
   });
 }
@@ -453,6 +455,13 @@ function importRunFields(cfg = {}) {
     ${cfg.working_dir ? field("Working folder", cfg.working_dir) : ""}
     ${numeric ? field("Runs as user", user) : ""}
     ${cfg.user && !numeric ? `<div class="dim xs">The source runs it as ${esc(cfg.user)}, a user name. Only numeric users carry over, such as 1000:1000.</div>` : ""}`;
+}
+
+/* A folder mounted at two paths is copied once into its volume (the server
+   shares the copy), so a volume's size counts it once. Rows of one volume. */
+function importOncePerFolder(rows) {
+  const seen = new Set();
+  return rows.filter(row => !seen.has(row.remote_path) && seen.add(row.remote_path));
 }
 
 function importFolderName(remotePath, mountPath) {
@@ -618,7 +627,7 @@ window.imMeasure = async source => {
     $$("#im_volumes .im-volume").forEach(row => {
       const name = $(".imv-name", row).value.trim();
       if ($(".imv-kind", row).value === "existing") return;
-      const bytes = mappings.filter(map => !map.medium && (map.pvc || name) === name)
+      const bytes = importOncePerFolder(mappings.filter(map => !map.medium && (map.pvc || name) === name))
         .reduce((sum, map) => sum + ((STATE.data.importSizes || {})[map.remote_path] || 0), 0);
       if (bytes) $(".imv-size", row).value = Math.max(1, Math.round(bytes / 1024 ** 3 * 1.25) + 1);
     });
@@ -1500,7 +1509,7 @@ window.doImport = async source => {
     uid: $("#im_uid").value.trim(), gid: $("#im_gid").value.trim(), ...importRunSettings(cfg) };
   if (!body.name || !body.image) return toast("Enter the app name and image", "bad");
   for (const volume of volumes) {
-    const measured = body.mappings.filter(row => row.pvc === volume.name)
+    const measured = importOncePerFolder(body.mappings.filter(row => row.pvc === volume.name && row.copy !== false))
       .reduce((sum, row) => sum + (row.bytes || 0), 0);
     if (!measured) continue;
     const claim = volume.create ? null : (STATE.data.vols || []).find(vol => vol.pvc_name === volume.name);
@@ -1698,7 +1707,7 @@ window.imStorageAnyway = () => {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   importProgressCell, viewImport, importFollow, SOURCE_KINDS, importRepaint, importSourceCard, importSourceSteps,
-  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importRunSettings, importRunFields, importFolderName, importMappingRow, importVolumeRow,
+  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importRunSettings, importRunFields, importOncePerFolder, importFolderName, importMappingRow, importVolumeRow,
   importMapPicture, importBytes, imMode, imSafetyMissing, clusterCardHtml, CLUSTER_VERSION_TAGS, clusterReadyPolls,
   clusterVolumesHtml, MOVE_PLAN_EDITS, invalidateMovePlan, MOVE_VOLUMES, MOVE_TRANSFER_MODE,
   MOVE_SOURCE_NAMESPACE, MOVE_DEVICES, MOVE_LIVE, MOVE_TARGET, moveBody, MOVE_HELD, moveHold, moveChoiceLocked, moveDevicesTable, MOVE_VOLUME_ACTIONS,
