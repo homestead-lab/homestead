@@ -990,6 +990,11 @@ def update_facts(report):
     facts = []
     for workload in (report or {}).get("workloads") or []:
         if not workload.get("available"):
+            if any(i.get("error") for i in workload.get("images") or []):
+                # Its check failed (a registry error or timeout): not "no update",
+                # so an update alert already out is held, not raised again on the
+                # next good check as a second push (#1732).
+                facts.append({"unknown_prefix": f"updates:{workload['ns']}/{workload['name']}:"})
             continue
         targets = sorted(i.get("remote_digest") or i.get("candidate_tag") or ""
                          for i in workload.get("images") or [] if i.get("available"))
