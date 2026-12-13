@@ -179,10 +179,15 @@ class Decide(unittest.TestCase):
         _, record, _ = decide(seen(), countdown=cut(100.0), memory=mem(3, 0.0, counted=("o", 5)))
         self.assertEqual(record["seconds"], 110.0, "the wall clock since reading 7, never this copy's 100 s")
 
-    def test_mains_clears_everything_and_a_new_cut_counts_again(self):
+    def test_three_mains_readings_clear_everything_and_a_new_cut_counts_again(self):
         for stored in (cut(200.0), {"outage": "o", "cancelled": True, "at": WALL},
                        {"outage": "o", "started": "a1", "at": WALL}):
-            view, record, _ = decide(seen("mains", ("OL",)), countdown=stored)
+            record = stored
+            for n in (1, 2):
+                view, record, _ = decide(seen("mains", ("OL",)), countdown=record)
+                self.assertEqual((view["phase"], view["countdown"], record["outage"], record["mains"]),
+                                 ("idle", False, "o", n), "a blip keeps the cut")
+            view, record, _ = decide(seen("mains", ("OL",)), countdown=record)
             self.assertEqual((view["phase"], record), ("idle", {}))
         view, record, _ = decide(seen(), countdown={})
         self.assertEqual((view["phase"], record),
@@ -461,6 +466,12 @@ class Stepped(unittest.TestCase):
         return UPS.step(1_000_000 + mono if now is None else now, leading=leading, read=read,
                         beat=lambda *a, **k: None, clock=lambda: next(ticks))
 
+    def mains_back(self, at, readings=3):
+        """Fresh mains readings every 10 seconds from `at`: by default the three that end the power cut."""
+        for n in range(readings):
+            status = self.step(at + 10 * n, status="OL")
+        return status
+
     def reach_limit(self, at, minutes=5):
         """Battery readings every 10 seconds up to just before `at`, so the
         battery reading at `at` reaches the time limit and starts the shutdown."""
@@ -655,15 +666,17 @@ class Stepped(unittest.TestCase):
         self.step(350.0)
         self.assertEqual(self.starts(), 1)
 
-    def test_silence_then_mains_cancels_the_countdown(self):
+    def test_silence_then_mains_ends_the_countdown(self):
         kube = self.kube()
         for mono in range(0, 100, 10):
             self.step(float(mono))
         for mono in range(100, 200, 10):
             self.step(float(mono), fail=True)
         status = self.step(200.0, status="OL")
-        self.assertEqual((self.stored(kube), status["rule"]["phase"]), ({}, "idle"))
-        self.assertEqual([f for f in UPS.alert_facts(now=1_000_200) if "key" in f], [])
+        self.assertEqual((status["rule"]["phase"], status["rule"]["countdown"]), ("idle", False))
+        self.assertEqual([f for f in UPS.alert_facts(now=1_000_200) if "key" in f], [], "no countdown on mains")
+        self.mains_back(210.0, readings=2)
+        self.assertEqual(self.stored(kube), {})
 
     def test_one_or_two_failed_reads_hold_without_the_alert_yet(self):
         self.kube()
@@ -847,9 +860,9 @@ class Stepped(unittest.TestCase):
                 self.step(float(mono), status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
         # A new power cut counts again.
-        self.step(200.0, status="OL")
-        self.reach_limit(510.0)
-        self.step(510.0, status=AT_LIMIT)
+        self.mains_back(200.0)
+        self.reach_limit(530.0)
+        self.step(530.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 2)
 
     def test_a_copy_that_stopped_leading_before_the_start_starts_nothing(self):
@@ -1067,9 +1080,11 @@ class Stepped(unittest.TestCase):
             status = self.step(float(mono), status=AT_LIMIT)
         self.assertEqual((self.starts(), status["rule"]["hold"]), (0, "cancelled"))
         self.step(1000.0, status="OL")
+        self.assertTrue(self.stored(kube)["cancelled"], "one mains reading is a blip")
+        self.mains_back(1010.0, readings=2)
         self.assertEqual(self.stored(kube), {})
-        self.reach_limit(1310.0)
-        self.step(1310.0, status=AT_LIMIT)
+        self.reach_limit(1330.0)
+        self.step(1330.0, status=AT_LIMIT)
         self.assertEqual(self.starts(), 1)
 
     def test_cancel_refuses_with_no_countdown_and_after_the_start(self):
@@ -1183,14 +1198,15 @@ class Stepped(unittest.TestCase):
         self.audit.assert_not_called()
         self.ops.assert_not_called()
 
-    def test_after_a_cut_one_write_clears_it_and_then_none(self):
+    def test_after_a_cut_one_write_per_mains_reading_ends_it_and_then_none(self):
         kube = self.kube()
         self.step(0.0)
         self.step(10.0)
         before = len(kube.writes)
         for mono in range(20, 400, 10):
             self.step(float(mono), status="OL")
-        self.assertEqual(len(kube.writes) - before, 1)
+        self.assertEqual(len(kube.writes) - before, 3, "one per mains reading of the three")
+        self.assertEqual(self.stored(kube), {})
 
 
 MARKER = "MARKER-7f3a-secret-object-name"
@@ -1499,7 +1515,7 @@ class DecideReview2(unittest.TestCase):
         self.assertEqual((view["phase"], view["hold"], record), ("held", "journal", marked), "never a new cut")
 
     def test_a_runtime_limit_at_or_above_the_mains_runtime_holds_the_runtime_trigger(self):
-        view, record, _ = decide(seen("mains", ("OL",), runtime=600.0), countdown=cut(100.0))
+        view, record, _ = decide(seen("mains", ("OL",), runtime=600.0), countdown={})
         self.assertEqual((view["phase"], view["runtime_held"], record), ("idle", True, {"runtime_held": True}))
         # In the next cut, a runtime below the limit on many readings starts nothing.
         view, record, memory = decide(seen(runtime=300.0), countdown=record)
@@ -1741,7 +1757,7 @@ class Review3(unittest.TestCase):
     setUp = Stepped.setUp
     kube, step, stored, starts, unstarted_facts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts, \
         Stepped.unstarted_facts
-    reach_limit = Stepped.reach_limit
+    reach_limit, mains_back = Stepped.reach_limit, Stepped.mains_back
     facts = Review2.facts
 
     def elsewhere(self, body):
@@ -1776,10 +1792,10 @@ class Review3(unittest.TestCase):
         self.assertEqual(self.starts(), 1, "at most one start in a power cut")
         self.assertEqual(self.stored(kube)["outage"], outage)
         self.stub.journal = {**self.stub.journal, "phase": "released"}     # recovered meanwhile
-        self.step(1200.0, status="OL")
-        self.reach_limit(1210.0)
-        self.step(1210.0, status=AT_LIMIT)
-        self.assertEqual(self.starts(), 2, "a fresh mains reading ends the cut")
+        self.mains_back(1200.0)
+        self.reach_limit(1230.0)
+        self.step(1230.0, status=AT_LIMIT)
+        self.assertEqual(self.starts(), 2, "fresh mains readings end the cut")
 
     def test_a_rule_shutdown_that_failed_after_running_longer_than_gap_stays_said_and_is_never_started_again(self):
         kube = self.kube()
@@ -1807,7 +1823,7 @@ class Review3(unittest.TestCase):
             self.assertEqual(status["rule"]["hold"], "cancelled", mono)
         self.assertEqual(self.starts(), 0)
         self.assertTrue(self.stored(kube)["cancelled"])
-        self.step(4400.0, status="OL")
+        self.mains_back(4400.0)
         self.assertEqual(self.stored(kube), {})
 
     # -- S1, D4: nothing counts while the rule is off; a turn-on counts from zero ----
@@ -2225,3 +2241,90 @@ class BatteryCount(unittest.TestCase):
         for n in range(6):
             self.step(10.0 * n, status="OL", fail=n % 2 == 1)
         self.assertEqual(self.held(1_000_050), [])
+
+
+class PowerCutEnd(unittest.TestCase):
+    """A power cut ends after MAINS_READINGS fresh mains readings in a row
+    (deep sweep 22-4): a mains blip between battery readings keeps the cut
+    and its count."""
+
+    setUp = Stepped.setUp
+    kube, step, stored, starts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts
+
+    def test_battery_one_mains_reading_battery_is_one_cut_and_keeps_its_count(self):
+        kube = self.kube()
+        for mono in range(0, 100, 10):
+            self.step(float(mono))
+        first = self.stored(kube)
+        status = self.step(100.0, status="OL")
+        self.assertEqual((status["rule"]["phase"], status["rule"]["countdown"]), ("idle", False))
+        self.step(110.0)
+        self.assertEqual((self.stored(kube)["outage"], self.stored(kube)["seconds"]), (first["outage"], 90.0),
+                         "the time from the mains reading on is not counted")
+        self.step(120.0)
+        self.assertEqual(self.stored(kube)["seconds"], 100.0)
+        for mono in range(130, 320, 10):
+            self.step(float(mono))
+        self.assertEqual(self.starts(), 0, "the mains reading's 10 seconds were not counted")
+        self.step(320.0)
+        self.assertEqual(self.starts(), 1, "the kept count reaches the limit")
+
+    def test_two_mains_readings_keep_the_cut_and_three_end_it(self):
+        kube = self.kube()
+        for mono in range(0, 100, 10):
+            self.step(float(mono))
+        first = self.stored(kube)["outage"]
+        self.step(100.0, status="OL")
+        self.step(110.0, status="OL")
+        self.assertEqual(self.stored(kube)["outage"], first)
+        self.step(120.0, status="OL")
+        self.assertEqual(self.stored(kube), {}, "three fresh mains readings in a row end the cut")
+        self.step(130.0)
+        self.assertNotEqual(self.stored(kube)["outage"], first)
+        self.assertEqual(self.stored(kube)["seconds"], 0.0)
+
+    def test_a_battery_reading_between_mains_readings_starts_their_run_again(self):
+        kube = self.kube()
+        for mono in range(0, 50, 10):
+            self.step(float(mono))
+        first = self.stored(kube)["outage"]
+        for mono, status in ((50, "OL"), (60, "OL"), (70, "OB"), (80, "OL"), (90, "OL")):
+            self.step(float(mono), status=status)
+        self.assertEqual(self.stored(kube)["outage"], first)
+        self.step(100.0, status="OL")
+        self.assertEqual(self.stored(kube), {})
+
+    def test_a_failed_read_between_mains_readings_neither_breaks_nor_adds_to_their_run(self):
+        kube = self.kube()
+        for mono in range(0, 50, 10):
+            self.step(float(mono))
+        first = self.stored(kube)["outage"]
+        self.step(50.0, status="OL")
+        self.step(60.0, fail=True)
+        self.step(70.0, status="OL")
+        self.assertEqual(self.stored(kube)["outage"], first, "two mains readings so far")
+        self.step(80.0, fail=True)
+        self.step(90.0, status="OL")
+        self.assertEqual(self.stored(kube), {})
+
+    def test_mains_and_battery_at_once_breaks_the_run_of_mains_readings(self):
+        kube = self.kube()
+        for mono in range(0, 50, 10):
+            self.step(float(mono))
+        first = self.stored(kube)["outage"]
+        for mono, status in ((50, "OL"), (60, "OL"), (70, "OL OB"), (80, "OL"), (90, "OL")):
+            self.step(float(mono), status=status)
+        self.assertEqual(self.stored(kube)["outage"], first)
+
+    def test_a_cancel_ends_only_after_three_mains_readings(self):
+        kube = self.kube()
+        self.step(0.0)
+        self.step(10.0)
+        RULE.cancel()
+        self.step(20.0, status="OL")
+        for mono in range(30, 400, 10):         # the cut goes on past the time limit
+            status = self.step(float(mono))
+        self.assertEqual((self.starts(), status["rule"]["hold"]), (0, "cancelled"), "a blip does not end the cancel")
+        for mono in (400.0, 410.0, 420.0):
+            self.step(mono, status="OL")
+        self.assertEqual(self.stored(kube), {})

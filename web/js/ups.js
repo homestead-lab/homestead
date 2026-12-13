@@ -52,7 +52,7 @@ function upsRuleNotice(s, now) {
   }
   if (r.hold === "cancelled") {
     return UI.callout("bad", "The cluster runs on battery",
-      `${esc(String(r.reason || "The UPS shutdown is cancelled for this power cut").replace(/\.$/, ""))}. It counts again after a fresh mains reading.`);
+      `${esc(String(r.reason || "The UPS shutdown is cancelled for this power cut").replace(/\.$/, ""))}. It counts again after three fresh mains readings in a row.`);
   }
   if (r.hold === "blocked") {
     // A count only: viewers read this status. Check shutdown (admins) shows what blocks it.
@@ -276,7 +276,7 @@ window.upsRuleOff = async () => {
   catch (e) { toast(e.message, "bad"); }
 };
 window.upsCancel = async () => {
-  if (!(await ask("The cluster does not shut down by itself for the rest of this power cut. The power cut ends with a fresh mains reading.",
+  if (!(await ask("The cluster does not shut down by itself for the rest of this power cut. The power cut ends after three fresh mains readings in a row.",
     { title: "Cancel UPS shutdown", ok: "Cancel UPS shutdown", cancel: "Keep countdown", danger: true }))) return;
   try { await api("/api/ups/cancel", upsInit({})); toast("UPS shutdown cancelled for this power cut", "ok"); upsRepaint(); }
   catch (e) { toast(e.message, "bad"); }

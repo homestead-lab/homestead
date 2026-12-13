@@ -239,7 +239,7 @@ test("started, cancelled and a UPS with no runtime are said plainly", () => {
   const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
     rule: { ...RULE_ON, phase: "held", hold: "cancelled", countdown: false, no_runtime: true } } }, 1000);
   assert.match(html, /cancelled for this power cut/);
-  assert.match(html, /It counts again after a fresh mains reading\./);
+  assert.match(html, /It counts again after three fresh mains readings in a row\./);
   assert.doesNotMatch(html, /without a reading/, "a cancel holds through any silence (D3)");
   assert.match(html, /The UPS reports no runtime/);
 });
@@ -476,7 +476,7 @@ test("Cancel UPS shutdown says when the power cut ends, and its other button kee
   const t = load(); let asked, options;
   Object.assign(t.ctx, { ask: async (text, opts) => { asked = text; options = opts; return false; } });
   await t.ctx.upsCancel();
-  assert.match(asked, /The power cut ends with a fresh mains reading\./);
+  assert.match(asked, /The power cut ends after three fresh mains readings in a row\./);
   assert.doesNotMatch(asked, /without a reading/, "a cancel holds through any silence (D3)");
   assert.equal(options.ok, "Cancel UPS shutdown");
   assert.equal(options.cancel, "Keep countdown", "not a second Cancel next to Cancel UPS shutdown (N4)");

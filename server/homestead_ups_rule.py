@@ -15,7 +15,9 @@ Every doubt resolves to not starting:
   again (only that reading moves the rule, so nothing starts in the silence).
   Between two readings of this copy it is measured on the monotonic clock,
   else on the wall clock since the cut's latest reading; it is kept in the
-  cluster (countdown.json) so a new leader or a restart carries on from it. A
+  cluster (countdown.json) so a new leader or a restart carries on from it,
+  until MAINS_READINGS fresh mains readings in a row end the power cut (a
+  battery reading between them keeps the cut, its count and its marks). A
   wall clock that went back more than CLOCK_SLACK starts a new count: a clock
   set back is not time on battery. So does a silence longer than the runtime
   the UPS last reported on battery when the UPS then reports clearly more
@@ -68,6 +70,7 @@ LOOK_FAILS = 3                      # failed looks in a row before the warning
 # its first report. Only what is said depends on it: a mark is never retried.
 START_GRACE = 300
 READINGS = 2                        # readings in a row the time and runtime limits need
+MAINS_READINGS = 3                  # fresh mains readings in a row that end a power cut (about 30 s)
 RUNTIME_AFTER = 60                  # seconds counted on battery before the runtime limit can start it
 CLOCK_SLACK = UPS.STALE_AFTER       # a wall clock this far behind the cut's latest reading is not yet set back
 # Reads that keep failing during a countdown: the alert is raised at READS_FAILING
@@ -393,8 +396,8 @@ RUNS_ALREADY = "The cluster shutdown has started. Cancel it from Shut down clust
 
 def cancel():
     """POST /api/ups/cancel (admin): no shutdown in this power cut, low
-    battery included; only the next fresh mains reading ends the cancel,
-    however long the UPS is silent before it. A mark whose shutdown runs is cancelled from that
+    battery included; only MAINS_READINGS fresh mains readings in a row end
+    the cancel, however long the UPS is silent before them. A mark whose shutdown runs is cancelled from that
     shutdown; one whose shutdown failed, was cancelled or never ran is
     cancelled here."""
     try:
@@ -525,14 +528,20 @@ def decide(seen, rule, countdown, memory, mono, new_id):
     record = {k: v for k, v in countdown.items() if k != "runtime_held"}
     if state == "off":                  # no UPS
         return done(view("idle", reason="No UPS is read"), {})
-    if fresh and state == "mains":      # power is back: the power cut is over
-        return done(view("idle", reason="On mains"), {})
+    if fresh and state == "mains":      # power is back: after MAINS_READINGS in a row the power cut is over
+        run = int(record.get("mains") or 0) + 1
+        if not record.get("outage") or run >= MAINS_READINGS:
+            return done(view("idle", reason="On mains"), {})
+        # A blip, until more mains readings follow: the cut, its count and its marks are kept,
+        # and the time from this reading on is not counted.
+        record = {**record, "mains": run, "paused": True}
+        return done(view("idle", reason="On mains"), record)
     if record.get("started") and look == "spent":
         record = {}                     # its shutdown ran to the end and was recovered: a new cut
     # While the mark's shutdown runs, or nothing can tell, the record stays as it is.
     pinned = bool(record.get("started")) and look in (None, "running", "unread")
     # A started or cancelled mark holds for the whole cut, however long the UPS
-    # is silent: only a fresh mains reading (above) or a spent shutdown ends it.
+    # is silent: only MAINS_READINGS fresh mains readings (above) or a spent shutdown end it.
     marked = bool(record.get("started") or record.get("cancelled"))
     # A silence too long for one cut ends a cancelled or failed start too; a shutdown that runs keeps its mark.
     if fresh and state == "battery" and record.get("outage") and (
@@ -546,9 +555,11 @@ def decide(seen, rule, countdown, memory, mono, new_id):
         return done(view("held", "rule", record=kept), kept)
     if not on:
         return done(view("idle", reason="The rule is off"), kept)
+    if fresh and state == "battery" and not pinned:
+        record = {k: v for k, v in record.items() if k != "mains"}   # a battery reading: the cut goes on
     if record.get("started") or record.get("cancelled"):
-        if clean and not pinned:        # the cut goes on: its readings keep it from looking like a gap
-            record = counted(record)
+        if clean and not pinned:        # the cut's latest reading, for a clock set back
+            record = counted({k: v for k, v in record.items() if k != "paused"})
         if record.get("cancelled"):
             shown = view("held", "cancelled", record=record)
         elif look == "cancelled":       # a person's decision, not a failure
@@ -558,6 +569,8 @@ def decide(seen, rule, countdown, memory, mono, new_id):
             shown = view("held", hold, record=record)
         return done(shown, record)
     if not fresh or state != "battery":
+        if record.get("mains"):         # the last fresh reading was mains: no countdown runs
+            return done(view("idle", reason="On mains"), record)
         if "seconds" in record:
             # The time goes on in the silence; only a fresh battery reading counts it in.
             left = frozen(record)
