@@ -24,12 +24,25 @@ def _items(read, kind):
     return data["items"]
 
 
-def _fast(value):
+def _v1_setting(value):
+    """Longhorn settings may be plain strings or per-engine JSON."""
+    if not isinstance(value, str) or not value.lstrip().startswith("{"):
+        return value
     try:
-        parsed = json.loads(value)
-        return (parsed.get("v1") if isinstance(parsed, dict) else parsed) in (True, "true")
-    except (ValueError, TypeError):
-        return False
+        return json.loads(value).get("v1")
+    except ValueError:
+        return None
+
+
+def _require_integrity(sp, default):
+    # Longhorn ignores on-demand hashing entirely under the disabled policy.
+    policy = sp.get("snapshotDataIntegrity") or "ignored"
+    if policy == "ignored":
+        policy = _v1_setting(default)
+    if policy == "disabled":
+        raise ValueError("Snapshot integrity checks are off. Longhorn cannot prepare this volume.")
+    if policy not in ("fast-check", "enabled"):
+        raise ValueError("Could not verify the snapshot integrity setting. Check Longhorn before preparing this volume.")
 
 
 def _spec(obj):
@@ -65,8 +78,10 @@ def _inspect(row, v, replicas, engines, snapshots, disks, settings):
     uid = _identity(v)[1]
     if (v["metadata"].get("labels") or {}).get(EXCLUDED) == "enabled":
         raise ValueError("Excluded by the volume’s snapshot policy.")
-    if sp.get("dataEngine") != "v1" or not _fast(settings.get("fast-replica-rebuild-enabled")):
+    fast = _v1_setting(settings.get("fast-replica-rebuild-enabled"))
+    if sp.get("dataEngine") != "v1" or (fast is not True and fast != "true"):
         raise ValueError("Fast rebuilding for Longhorn V1 is unavailable.")
+    _require_integrity(sp, settings.get("snapshot-data-integrity"))
     count = int(sp.get("numberOfReplicas") or 0)
     if count < 2:
         raise ValueError("Only one copy. A snapshot cannot provide a second copy.")
@@ -125,7 +140,7 @@ def _inspect(row, v, replicas, engines, snapshots, disks, settings):
         raise ValueError("Longhorn is updating the snapshot list. Check again shortly.")
     requested = sp.get("snapshotHashingRequestedAt") or ""
     complete = st.get("lastOnDemandSnapshotHashingCompleteAt") or ""
-    topology = _digest([row["node"], _identity(v), _identity(eng), count,
+    topology = _digest([row["node"], row["namespace"], row["claim"], _identity(v), _identity(eng), count,
                         sorted((_identity(r), _spec(r)["nodeID"], _spec(r)["diskID"], _spec(r)["healthyAt"])
                                for r in replicas)])
     row.update(head=head, margin=margin, internal=internal, checked=len(active)-len(missing), total=len(active),
@@ -271,6 +286,10 @@ def _step(lh, ref):
         if _spec(v).get("snapshotHashingRequestedAt") != ref["stamp"]:
             raise ValueError(CHANGED)
         if _status(v).get("lastOnDemandSnapshotHashingCompleteAt") != ref["stamp"]:
+            default = None
+            if _spec(v).get("snapshotDataIntegrity") in (None, "", "ignored"):
+                default = lh.kget(f"{API}/settings/snapshot-data-integrity").get("value")
+            _require_integrity(_spec(v), default)
             return "running", 25, "Waiting for Longhorn to finish. The host is still running."
         row = _row(lh, ref)
         if (row["topology"] != ref["topology"] or row["requested"] != ref["stamp"]
@@ -296,7 +315,9 @@ def _prepare(lh, ref):
             if row["token"] != ref["token"] or "snapshot" not in row["actions"]:
                 raise ValueError(CHANGED)
             with GUARD.volume(OPS, lh.kget, ref["volume"]):
-                if _identity(lh.kget(f"{API}/volumes/{ref['volume']}"))[1] != ref["uid"]:
+                latest = lh.kget(f"{API}/volumes/{ref['volume']}")
+                if (_identity(latest)[1] != ref["uid"]
+                        or latest["metadata"].get("resourceVersion") != row["version"]):
                     raise ValueError(CHANGED)
                 made = lh.VOLUMES.create_snapshot(ref["volume"], ref["snapshot"], annotations={OWNER: ref["uid"]})
             ref.update(phase="wait", snapshot_uid=made["uid"])

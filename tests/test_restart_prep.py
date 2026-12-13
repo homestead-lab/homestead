@@ -26,7 +26,8 @@ class Preparation(unittest.TestCase):
                           replicaModeMap=dict(a="RW", b="RW"), snapshots=self.tree)
         self.data = dict(volumes=[self.v], engines=[self.engine], snapshots=[self.snap], nodes=[], replicas=[],
                          settings=[dict(metadata=dict(name="fast-replica-rebuild-enabled"), value='{"v1":"true"}'),
-                                   dict(metadata=dict(name="storage-minimal-available-percentage"), value="20")])
+                                   dict(metadata=dict(name="storage-minimal-available-percentage"), value="20"),
+                                   dict(metadata=dict(name="snapshot-data-integrity"), value='{"v1":"fast-check"}')])
         for host in "ab":
             disk = dict(diskUUID=host, storageMaximum=100*prep.GIB, storageAvailable=50*prep.GIB,
                         conditions=[dict(type="Ready", status="True")])
@@ -152,6 +153,46 @@ class Preparation(unittest.TestCase):
         ]:
             with self.subTest(fields), patch.dict(target, fields):
                 self.assertFalse(self.row()["actions"])
+        self.assertFalse(self.writes)
+
+    def test_integrity_policy_respects_volume_override_and_fails_closed(self):
+        sp = self.v["spec"]
+        sp["snapshotDataIntegrity"] = "ignored"
+        setting = self.data["settings"][-1]
+        for value in ("disabled", '{"v1":"disabled","v2":"enabled"}', '{"v2":"enabled"}', "{", None):
+            with self.subTest(value), patch.dict(setting, value=value):
+                self.assertEqual([], self.row()["actions"])
+                with patch.dict(sp, snapshotDataIntegrity="enabled"):
+                    self.assertIn("check", self.row()["actions"])
+        setting["value"] = "fast-check"
+        self.assertIn("check", self.row()["actions"])
+        sp["snapshotDataIntegrity"] = "disabled"
+        self.assertFalse(self.row()["actions"])
+        self.assertIn("off", self.row()["reason"])
+
+    def test_policy_change_prevents_snapshot_and_ends_wait(self):
+        pending = self.job("snapshot")
+        setting = self.data["settings"][-1]
+        with patch.dict(setting, value="disabled"):
+            self.assertEqual("failed", self.step(pending))
+        self.assertFalse(self.writes)
+        running = self.job()
+        self.assertEqual("running", self.step(running))
+        setting["value"] = "disabled"
+        self.assertEqual("failed", self.step(running))
+        self.assertEqual([w[0] for w in self.writes], ["PATCH"])
+
+    def test_renamed_claim_requires_new_review(self):
+        pending = self.job("snapshot")
+        self.v["status"]["kubernetesStatus"]["pvcName"] = "renamed"
+        self.assertEqual("failed", self.step(pending))
+        self.assertFalse(self.writes)
+
+    def test_last_moment_volume_change_refuses_snapshot(self):
+        pending = self.job("snapshot")
+        changed = dict(self.v, metadata=dict(self.v["metadata"], resourceVersion="14"))
+        with patch.object(lh, "kget", side_effect=lambda path: changed if path.endswith("/volumes/disk") else self.get(path)):
+            self.assertEqual("failed", self.step(pending))
         self.assertFalse(self.writes)
 
     def test_limited_space_still_allows_existing(self):

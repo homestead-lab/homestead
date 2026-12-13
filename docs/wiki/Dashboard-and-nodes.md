@@ -386,7 +386,9 @@ A forced restart sends no drain and doesn't ask.
 admin can prepare one volume at a time. This is optional. It reads storage
 while the copies are healthy so Longhorn can skip unchanged snapshots when
 the host returns. It can take hours and slow other work. It never restarts
-the host or changes a schedule.
+the host or changes a schedule. Longhorn V1 fast rebuilding and snapshot
+integrity checks must be enabled for the volume. Homestead respects the
+volume override or, if it inherits its setting, the cluster policy.
 
 - **Use existing snapshots** starts a checksum check without creating anything.
 - **Take one snapshot** is offered when at least 1 GiB has changed and each
