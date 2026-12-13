@@ -1681,6 +1681,9 @@ data:
             self._slots = threading.BoundedSemaphore(max_connections)
             self._probe_slots = threading.BoundedSemaphore(PROBE_SLOTS)
             self.probes_active = 0  # probes answered from PROBE_SLOTS
+            # Set while the copy stops (homestead_shutdown): no new request is
+            # taken, and the ones in flight finish.
+            self.closing = False
             self.max_open = max_open or 4 * max_connections
             self._count = threading.Lock()
             self.open = 0       # connections open, idle or not
@@ -1734,7 +1737,7 @@ data:
                 pass
 
         def take_slot(self):
-            if not self._slots.acquire(blocking=False):
+            if self.closing or not self._slots.acquire(blocking=False):
                 return False
             with self._count:
                 self.active += 1
@@ -1790,7 +1793,7 @@ data:
 
         def process_request(self, request, client_address):
             with self._count:
-                full = self.open >= self.max_open
+                full = self.open >= self.max_open or self.closing
                 if not full:
                     self._counted(+1)
             if full:

@@ -292,7 +292,9 @@ spec:
       securityContext:
         fsGroup: 10001
         fsGroupChangePolicy: OnRootMismatch
-      terminationGracePeriodSeconds: 10
+      # Long enough for a stopping copy to leave the Service and finish what is
+      # in flight (server/homestead_shutdown.py).
+      terminationGracePeriodSeconds: 30
       tolerations:
         - key: node.kubernetes.io/unreachable
           operator: Exists

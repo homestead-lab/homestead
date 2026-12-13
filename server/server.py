@@ -3,9 +3,9 @@
 Homestead - a friendly homelab control plane for Harvester, Rancher and Longhorn.
 Pure Python stdlib: no pip install at runtime, so it starts even with no internet.
 """
-import html, json, os, re, signal, ssl, sys, time, threading, urllib.request, urllib.parse, urllib.error
+import html, json, os, re, ssl, sys, time, threading, urllib.request, urllib.parse, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import homestead_http as HTTP, homestead_env as ENV
+import homestead_http as HTTP, homestead_env as ENV, homestead_shutdown as SHUTDOWN
 import homestead_api_errors as API_ERRORS, homestead_request_errors as REQUEST_ERRORS
 import homestead_route_policy as ROUTE_POLICY
 import homestead_version as RELEASE
@@ -1745,8 +1745,8 @@ if __name__ == "__main__":
         threading.Thread(target=finish_self_data_boot, name="data-move-startup", daemon=True).start()
     else:
         start_background_tasks()
-    # On a rolling update or a drain, hand the lease over now rather than
-    # leaving the others to wait out its expiry.
-    signal.signal(signal.SIGTERM, lambda *_: (LEADER.release(), os._exit(0)))
+    # On a rolling update or a drain: hand the lease over, leave the Service,
+    # finish what is in flight, then exit (homestead_shutdown).
+    SHUTDOWN.install(http_server)
     print(f"Homestead listening on :{port}", flush=True)
     http_server.serve_forever()
