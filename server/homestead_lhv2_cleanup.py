@@ -369,7 +369,9 @@ def register(ops):
 
 
 def recheck(identity):
-    with SETUP.ops.transaction():
+    # It runs the job's own look: never beside the job's step, and without
+    # the store's lock across its host scripts (#1734).
+    with SETUP.ops.job_held(identity):
         item = next((i for i in SETUP.ops.stored() if i.get('id') == identity and i.get('kind') == KIND), None)
         if not item: raise ValueError('V2 cleanup job not found')
         # A person asked, and may just have changed something on a host: ask them all.

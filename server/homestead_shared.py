@@ -89,9 +89,12 @@ def alert_facts(now=None):
 class SharedLock:
     """Re-entrant within a thread, exclusive across threads and replicas."""
 
-    def __init__(self, name, *, strict=False, directory=None, timeout=10):
+    def __init__(self, name, *, strict=False, directory=None, timeout=10, bounded=False):
         self.name = name
         self.strict, self.directory, self.timeout = strict, directory, timeout
+        # bounded: another thread of this copy holding it is waited for only
+        # timeout seconds too (the job store, #1734); otherwise without limit.
+        self.bounded = bounded
         self._thread = threading.RLock()
         self._depth = 0
         self._handle = None
@@ -103,7 +106,14 @@ class SharedLock:
         return os.path.join(folder, f"{self.name}.lock")
 
     def __enter__(self):
-        self._thread.acquire()
+        if not (self.strict and self.bounded):
+            self._thread.acquire()
+        elif not self._thread.acquire(timeout=max(0, self.timeout)):
+            # The job store: another thread of this copy holds it, so the same
+            # wait, and the same answer, as for another copy (#1734). It was a wait
+            # with no limit, so a request on the leader stalled while one on
+            # another copy failed.
+            raise TimeoutError("The shared job store is busy, so no job was started")
         if self._depth == 0:
             try:
                 directory = self.directory() if self.directory else DIR

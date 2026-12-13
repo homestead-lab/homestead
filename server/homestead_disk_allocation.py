@@ -492,7 +492,7 @@ def status(operation_id):
 
 
 def recheck(operation_id):
-    with ops.transaction():
+    with ops.job_held(operation_id):   # never beside the job's own step; the store is not held across its host script (#1734)
         item = _saved(operation_id); ref = item['ref']
         if ref.get('phase') == CONFLICTS.HOST_GONE: raise ValueError(CONFLICTS.ENDED)
         if item.get('status') not in ops.TERMINAL: raise ValueError('Wait for the current helper to finish before rechecking')
@@ -526,7 +526,7 @@ def finish(body):
     cfg = {key:body.get(key) for key in ('operation_id','request_id','action','capacity_token')}
     if body.get('confirm_capacity') is not True or cfg['action'] != 'finish-filesystem' or not re.fullmatch(r'[a-f0-9]{24}', str(cfg['request_id'])):
         raise ValueError('Review finishing the filesystem first')
-    with ops.transaction():
+    with ops.job_held(cfg['operation_id']):
         item = _saved(cfg['operation_id']); ref = item['ref']
         if ref['request_id'] == cfg['request_id']:
             if ref['approval'] != cfg['capacity_token']: raise ValueError('This is another recovery review')

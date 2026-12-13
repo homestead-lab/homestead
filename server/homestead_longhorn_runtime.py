@@ -248,7 +248,7 @@ def status(operation_id):
 
 
 def recheck(operation_id):
-    with ops.transaction():
+    with ops.job_held(operation_id):   # never beside the job's own step; the store is not held across its host script (#1734)
         item = _saved(operation_id); ref = item['ref']
         _recheck(ref)
         if ref['phase'] in ('staging','unarmed'):
@@ -263,7 +263,7 @@ def recheck(operation_id):
 
 
 def retirement_review(operation_id):
-    with ops.transaction():
+    with ops.job_held(operation_id):   # a host script: not under the store's lock (#1734)
         item = _saved(operation_id); ref = item['ref']; _recheck(ref)
         state = _call(ref['node'], 'retirement(' + _folder(ref) + ')')
         cfg = {'id':operation_id, 'action':'retire-runtime'}
@@ -272,7 +272,7 @@ def retirement_review(operation_id):
 
 def retire(body):
     cfg = {k:body.get(k) for k in ('id','action','capacity_token')}
-    with ops.transaction():
+    with ops.job_held(cfg['id']):
         item = _saved(cfg['id']); ref = item['ref']; _recheck(ref)
         if body.get('confirm_capacity') is not True or body.get('confirm_device') != ref['hardware']['device'] or cfg['action'] != 'retire-runtime':
             raise ValueError('Type the reviewed device name and confirm retirement of its archived runtime files')

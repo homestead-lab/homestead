@@ -44,6 +44,13 @@ class JobStore:
         with self._lock:
             yield Transaction(self)
 
+    def job_held(self, operation_id):
+        return self.transaction()
+
+    def job_transaction(self, operation_id):
+        """homestead_operations.job_transaction: here the store's lock is the only one."""
+        return self.transaction()
+
 
 def put(ops, items=None):
     """Save items - or, given none, the jobs as stored - through ops.transaction(),
