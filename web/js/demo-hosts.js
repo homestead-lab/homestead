@@ -186,7 +186,7 @@
       const every = run && run.nodes.length === 3;
       return { applies: true, every_s: 21600, checking: { running: false, hosts: [], done: [], failed: {} },
         hosts: Object.fromEntries(Object.keys(DEMO_OS_WAITING).map(name => [name, host(name)])),
-        settings: { schedule: { enabled: true, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", one_copy: false, manage: "ubuntu",
+        settings: { schedule: { enabled: true, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", one_copy: false, host_data: false, manage: "ubuntu",
           canary: "", soak_h: 24 },
         // The hosts the first-host setting offers: not the leader's (harvester-node1).
         canary_choices: ["harvester-node2", "harvester-node3"],
@@ -198,6 +198,11 @@
         last: null };
     },
     "/api/os-updates/preview": url => {
+      const DEMO_ONE_COPY = { node: "harvester-node2",
+        refusal: "restarting leaves a volume with one healthy copy until the host is back: media/library, apps/uploads",
+        reasons: [{ kind: "one-copy-left", text: "2 volumes would have one healthy copy left, on another host, until this host is back.",
+          count: 2, names: ["media/library", "apps/uploads"],
+          clears: 'They stay available. Allow this time, or turn on "Restart a host when every volume keeps a healthy copy on another host" under Settings on the OS updates card.' }] };
       const own = "harvester-node1", names = url.searchParams.getAll("node").sort((a, b) => (a === own) - (b === own) || a.localeCompare(b));
       // The first host (#1652): automatic, the one with the fewest apps that is not the leader's.
       const choices = names.length > 1 ? names.filter(n => n !== own) : [];
@@ -205,8 +210,10 @@
         first_host: { name: choices[0] || "", chosen: "", auto: choices[0] || "", fallback: "", choices }, soak_s: 86400,
         hosts: names.map(node => { const updates = DEMO_OS_WAITING[node] || []; return { node, ready: true, updates, security: updates.filter(u => u.security).length,
           reboot: node === "harvester-node2", reboot_for: node === "harvester-node2" ? "linux-image-6.8.0-90-generic" : "", at: Math.floor(Date.now() / 1000) - 15660,
-          homestead_here: node === own, restart_refusal: node === own ? DEMO_OS_REFUSAL : "", restart_reasons: node === own ? DEMO_OS_REASONS : [],
-          restart_unread: "", busy: "" }; }) };
+          homestead_here: node === own, restart_refusal: node === own ? DEMO_OS_REFUSAL : node === DEMO_ONE_COPY.node ? DEMO_ONE_COPY.refusal : "",
+          restart_reasons: node === own ? DEMO_OS_REASONS : node === DEMO_ONE_COPY.node ? DEMO_ONE_COPY.reasons : [],
+          // Held only by the one-copy question (#1696): its review asks it.
+          one_copy_ask: node === DEMO_ONE_COPY.node, restart_unread: "", busy: "" }; }) };
     },
     "/api/os-updates/start": (url, init) => {
       const nodes = JSON.parse(init?.body || "{}").nodes || ["harvester-node2", "harvester-node3", "harvester-node1"];

@@ -353,10 +353,11 @@ window.osUpdates = async (child = false) => {
       <div class="f"><label>Restarts</label><select id="osu_reboot">
         <option value="when-needed" ${s.reboot === "when-needed" ? "selected" : ""}>When an update needs one, drained first</option>
         <option value="never" ${s.reboot === "never" ? "selected" : ""}>Never (hosts are restarted manually)</option></select></div>
-      <label class="check"><input type="checkbox" id="osu_single" ${s.one_copy ? "checked" : ""}> Restart a host even when a volume has its only healthy copy there - that volume is unavailable until the host is back</label>
+      <label class="check"><input type="checkbox" id="osu_one_copy" ${s.one_copy ? "checked" : ""}> Restart a host when every volume keeps a healthy copy on another host ${tip("Its volumes stay available on that copy until the host is back and Longhorn rebuilds theirs. An update never restarts a host that holds a volume's only healthy copy.")}</label>
+      <label class="check"><input type="checkbox" id="osu_host_data" ${s.host_data ? "checked" : ""}> Restart hosts with apps that keep data on the host ${tip("Such an app is away while its host restarts. Off, an update skips that host and says so.")}</label>
       ${osUpdatesFirstHostFields(s, r.canary_choices || [])}
       ${UI.actions(UI.button("Save settings", "osUpdatesSave()", { id: "osu_save", attrs: 'data-need="admin"' }))}`)}
-    ${UI.more("What an update does", `<p class="small">Updates run one host at a time, on every host or on the chosen ones, with the host running the leading Homestead last. Restarts use the Host actions checks. Running VMs, a single voting host, a volume's only copy, or anything that would stop the drain can prevent a restart, and that host then waits for an admin. Hosts are drained within their disruption budgets, and uncordoned once ready with healthy storage. A failed installation stops the queue. Ubuntu's automatic updates pause on every host during the run.</p>`)}
+    ${UI.more("What an update does", `<p class="small">Updates run one host at a time, on every host or on the chosen ones, with the host running the leading Homestead last. Restarts use the Host actions checks. Running VMs, a single voting host, a volume's only healthy copy, or anything that would stop the drain can prevent a restart, and that host then waits for an admin. A restart that leaves volumes on one healthy copy is asked first, unless the setting above allows it. A host with apps that keep data on the host also waits for an admin, unless its setting allows it. Hosts are drained within their disruption budgets, and uncordoned once ready with healthy storage. A failed installation stops the queue. Ubuntu's automatic updates pause on every host during the run.</p>`)}
     <div id="osu_run">${osUpdatesRunActions(run, r)}</div></div>`;
   if (window.applyRole) applyRole();
   osUpdatesFollow(run);
@@ -413,10 +414,21 @@ const osUpdatesContinuable = r => {
   const last = r?.rollout;
   return last && last.status === "stopped" && last.canary && (last.canary_failed || last.canary_unrestarted) ? last : null;
 };
+// The hosts the last run left for the one-copy question (#1696): its two answers open their review.
+const osuOneCopyLeft = r => r?.rollout && r.rollout.status !== "running"
+  ? (r.rollout.results || []).filter(x => x.one_copy && x.restart_needed).map(x => x.node) : [];
+const osuOneCopyButtons = nodes => {
+  const list = `[${nodes.map(jsArg).join(",")}]`;
+  return UI.button("Allow this time…", `osUpdatesAllowOneCopy("once",${list})`, { attrs: 'data-need="admin"' })
+    + UI.button("Always allow…", `osUpdatesAllowOneCopy("always",${list})`, { attrs: 'data-need="admin"' });
+};
 // A run of one host has nothing to stop after, unless it is waiting for its restart.
 const osUpdatesRunActions = (run, r) => run
   ? (run.node?.waiting ? UI.actions(UI.button("Stop and leave this host", "osUpdatesStop()", { attrs: 'data-need="admin"' }))
     : run.nodes.length === 1 ? "" : UI.actions(UI.button("Stop after this host", "osUpdatesStop()", { attrs: 'data-need="admin"' })))
+  : !osUpdatesContinuable(r) && osuOneCopyLeft(r).length
+    ? UI.actions(osuOneCopyButtons(osuOneCopyLeft(r))
+      + UI.button("Update every host now", "osUpdatesStart()", { kind: "pri", attrs: 'data-need="admin"' }))
   : osUpdatesContinuable(r)
     ? UI.actions(UI.button("Update every host now", "osUpdatesStart()", { attrs: 'data-need="admin"' })
       + UI.button("Continue the update…", "osUpdatesContinue()", { kind: "pri", attrs: 'data-need="admin"' }))
@@ -441,7 +453,9 @@ function osUpdatesContinueHtml(review) {
     : `watches it for ${span},`;
   const others = review.hosts.filter(h => h !== first);
   // A restart an update cannot do (one only a person can accept) would stop the run again at once.
-  const held = !review.blocked && restarts && first.restart_refusal && !first.restart_may_clear && !first.restart_unread;
+  // The one-copy question is answered here instead (#1696).
+  const held = !review.blocked && restarts && first.restart_refusal && !first.restart_may_clear && !first.restart_unread && !first.one_copy_ask;
+  const asked = restarts && first.one_copy_ask && osuOneCopyHosts(review).length > 0;
   return `<div class="ui-stack">
     ${review.blocked ? UI.callout("bad", "This cannot continue now.", esc(review.blocked)) : ""}
     ${held ? UI.callout("warn", `An update cannot restart ${first.node} yet, so continuing now would stop again.`,
@@ -451,12 +465,15 @@ function osUpdatesContinueHtml(review) {
       ? rest.map(n => `<b>${esc(n)}</b>`).join(", then ") : "no other host"}, one at a time.`)}
     ${UI.section(first.node, osUpdatesReviewHost(first, true, true))}
     ${others.length ? UI.more(`The other ${osuHosts(others.length)}`, others.map(h => UI.section(h.node, osUpdatesReviewHost(h, true, true))).join(""), false, "osu-continue-others") : ""}
+    ${restarts ? osUpdatesOneCopyField(review, null, !first.one_copy_ask) : ""}
     ${review.stopped ? UI.more("Why it stopped", `<p class="small">${esc(review.stopped)}</p>`) : ""}
     ${UI.actions(UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' })
-      + UI.button("Continue the update", "osUpdatesContinueApply()", { kind: "pri", id: "osu_continue_go", attrs: 'data-need="admin"', disabled: !!review.blocked || held }))}
+      + UI.button("Continue the update", "osUpdatesContinueApply()", { kind: "pri", id: "osu_continue_go", attrs: 'data-need="admin"', disabled: !!review.blocked || held || asked }))}
   </div>`;
 }
 let osuContinueReview = null;
+// Continue's one-copy question has no answer until one is picked (#1696).
+window.osuOneCopyPicked = select => { const go = $("#osu_continue_go"); if (go) go.disabled = !select.value || !!osuContinueReview?.blocked; };
 window.osUpdatesContinue = async () => {
   if ($("#osu_continue_go")) $("#mbody").innerHTML = OSU_REVIEW_LOADING;
   else childModal("Continue the OS update", OSU_REVIEW_LOADING, true);
@@ -472,7 +489,7 @@ window.osUpdatesContinueApply = async () => {
   button.textContent = "Continuing…";
   try {
     const r = await api("/api/os-updates/continue", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ review_token: review.review_token, continues: review.continues }) });
+      body: JSON.stringify({ review_token: review.review_token, continues: review.continues, ...osuOneCopyAnswer() }) });
     if (r.operation && window.noteOperation) noteOperation(r.operation);
     toast(r.detail, "ok");
     closeModal(false);
@@ -508,6 +525,26 @@ const OSU_REVIEW_LOADING = '<div id="osuReviewLoading" class="empty"><span class
    as a line of its own. Several hosts' say the title, the rest behind More. */
 const OSU_NEXT = "After the updates install, press Restart host… on this host's row to review and restart it.";
 const OSU_NEXT_IF = "If it does not, press Restart host… on this host's row after the updates install.";
+/* The one-copy question (#1696): a host whose only hold is that its restart leaves
+   volumes on one healthy copy, on another host, until it is back. Both answers
+   say where the setting is: the verdict's next step and the field's tip. Continuing a stopped run offers no "leave": that
+   would stop it again at once. Nor a preselected answer: Continue waits until one is picked. */
+const OSU_ONE_COPY_WHERE = "The setting is under Settings on the OS updates card.";
+// The answer as sent: none when it was not asked, or this run restarts nothing.
+const osuOneCopyAnswer = () => {
+  const answer = $("#osu_review_restart")?.value === "never" ? "" : $("#osu_review_one_copy")?.value || "";
+  return answer ? { one_copy: answer } : {};
+};
+const osuOneCopyHosts = review => review.one_copy ? [] : review.hosts.filter(h => h.one_copy_ask).map(h => h.node);
+function osUpdatesOneCopyField(review, chosen, leave = true) {
+  const hosts = osuOneCopyHosts(review);
+  if (!hosts.length) return "";
+  const one = hosts.length === 1, pick = chosen ?? "";
+  const answers = [leave ? ["", `Leave ${one ? "it" : "them"} unrestarted`] : ["", "Choose…", true], ["once", "Allow this time"], ["always", "Always allow"]];
+  return `<div class="f osu-one-copy"><label for="osu_review_one_copy">One-copy restarts ${tip(`Restarting ${one ? hosts[0] : hosts.join(", ")} leaves volumes on one healthy copy, on another host, until ${one ? "it is" : "they are"} back. They stay available. Always allow turns on the setting "Restart a host when every volume keeps a healthy copy on another host". ${OSU_ONE_COPY_WHERE}`)}</label>
+    <select id="osu_review_one_copy"${leave ? "" : ' onchange="osuOneCopyPicked(this)"'}>${answers.map(([value, label, none]) =>
+      `<option value="${value}"${value === pick ? " selected" : ""}${none ? " disabled" : ""}>${label}</option>`).join("")}</select></div>`;
+}
 // A drain blocker's names are its rows, each a sentence; the others' are names.
 function osUpdatesReasonNames(r) {
   const names = r.names || [], count = r.count ?? null;
@@ -518,19 +555,23 @@ function osUpdatesReasonNames(r) {
 function osUpdatesVerdict(h, plain) {
   const pending = h.restart_reasons?.some(r => r?.kind === "pending-kernel");
   if (h.restart_refusal && (!h.restart_unread || pending)) {
+    const reasons = (h.restart_reasons || []).filter(r => r && r.text);
+    const rebuilding = reasons.some(r => r.kind === "rebuilding");
     const title = pending ? `Automatic restart paused on ${h.node}.`
+      : h.one_copy_ask ? `Restarting ${h.node} leaves volumes on one healthy copy until it is back.`
+      : h.restart_may_clear && rebuilding ? `A restart on ${h.node} waits for copies to finish rebuilding.`
       : h.restart_may_clear ? `A restart on ${h.node} may wait up to 15 minutes.`
       : `Manual restart required if prompted on ${h.node}.`;
-    const reasons = (h.restart_reasons || []).filter(r => r && r.text);
     // Plain text: UI.notices and the lines below escape it.
     const lines = reasons.length ? reasons.map(r => ({ short: r.text, more: [r.clears, osUpdatesReasonNames(r)].filter(Boolean).join(" ") }))
       : [{ short: `${h.restart_refusal.replace(/^./, c => c.toUpperCase()).replace(/\.$/, "")}.`, whole: true }];
     if (pending && h.restart_unread) lines.push({ short: "Other restart checks could not be read.", more: h.restart_unread });
     const next = pending ? "Other updates can still install. Review the pending kernel in Host updates before restarting."
+      : h.one_copy_ask ? `Allow it below. ${OSU_ONE_COPY_WHERE}`
       : h.restart_may_clear ? `This can clear by itself. ${OSU_NEXT_IF}` : OSU_NEXT;
     // The next step stays under the bar, read before it is opened. An older
     // server's one sentence: the notice cuts its short line itself.
-    if (!plain) return UI.notices(lines.map(line => [h.restart_may_clear ? "info" : "warn", line.whole ? line.short : line]), title,
+    if (!plain) return UI.notices(lines.map(line => [h.restart_may_clear || h.one_copy_ask ? "info" : "warn", line.whole ? line.short : line]), title,
       { actions: `<p class="small osu-next">${esc(next)}</p>` });
     const what = reasons.length ? `The ${reasons.length} reason${reasons.length === 1 ? "" : "s"}, and what to do` : "Why, and what to do";
     return `<p class="small"><b>${esc(title)}</b></p>${UI.more(what, `<ul class="small osu-reasons">${lines.map(line =>
@@ -573,7 +614,7 @@ function osUpdatesReviewFirstHtml(review, picked) {
       choices.map(n => `<option value="${esc(n)}"${n === picked ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
       ${first.fallback ? `<p class="small dim">${esc(first.fallback)}</p>` : ""}</div>`;
 }
-function osUpdatesReviewHtml(review, restart, chosen) {
+function osUpdatesReviewHtml(review, restart, chosen, oneCopy) {
   const names = review.hosts.map(h => h.node), several = names.length > 1;
   const saved = review.first_host || {}, first = chosen ?? ((saved.choices || []).includes(saved.chosen) ? saved.chosen : "");
   const others = "The other hosts' automatic updates wait until this finishes.";
@@ -591,6 +632,7 @@ function osUpdatesReviewHtml(review, restart, chosen) {
     <div class="f"><label for="osu_review_restart">After installing</label><select id="osu_review_restart" onchange="osUpdatesReviewRestart()">
       <option value="when-needed"${restart === "when-needed" ? " selected" : ""}>Restart ${several ? "a host" : "it"} if an update needs one, drained first</option>
       <option value="never"${restart === "never" ? " selected" : ""}>Do not restart (restart manually)</option></select></div>
+    ${osUpdatesOneCopyField(review, oneCopy)}
     ${osUpdatesReviewFirstHtml(review, first)}
     ${several ? "" : `<div class="osu-verdict">${osUpdatesVerdict(review.hosts[0], !!review.blocked)}</div>`}
     ${UI.actions(UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' })
@@ -599,11 +641,12 @@ function osUpdatesReviewHtml(review, restart, chosen) {
 }
 let osuReviewFlow = null;
 // What the person chose for this run, kept across a redraw of the same review.
-let osuRestartChosen = null, osuFirstChosen = null;
+let osuRestartChosen = null, osuFirstChosen = null, osuOneCopyChosen = null;
 const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
   // Reading again from the review itself redraws it, not another dialog on top.
   loading: nodes => { osuRestartChosen = $("#osu_review_go") ? $("#osu_review_restart")?.value || null : null;
-    osuFirstChosen = $("#osu_review_go") ? $("#osu_review_first")?.value ?? null : null; if ($("#osu_review_go")) { $("#osu_review_go").disabled = true; $("#mbody").innerHTML = OSU_REVIEW_LOADING; } else childModal(OSU_REVIEW_TITLE(nodes), OSU_REVIEW_LOADING, true); },
+    osuFirstChosen = $("#osu_review_go") ? $("#osu_review_first")?.value ?? null : null;
+    if ($("#osu_review_go")) osuOneCopyChosen = $("#osu_review_one_copy")?.value ?? osuOneCopyChosen; if ($("#osu_review_go")) { $("#osu_review_go").disabled = true; $("#mbody").innerHTML = OSU_REVIEW_LOADING; } else childModal(OSU_REVIEW_TITLE(nodes), OSU_REVIEW_LOADING, true); },
   live: () => !!$("#osuReviewLoading") || !!$("#osu_review_go"),
   preview: async requested => {
     let nodes = requested;
@@ -626,7 +669,8 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
   },
   render: review => {
     $("#mbody").innerHTML = osUpdatesReviewHtml(review, osuRestartChosen || review.restart_policy,
-      osuFirstChosen !== null && (osuFirstChosen === "" || (review.first_host?.choices || []).includes(osuFirstChosen)) ? osuFirstChosen : undefined);
+      osuFirstChosen !== null && (osuFirstChosen === "" || (review.first_host?.choices || []).includes(osuFirstChosen)) ? osuFirstChosen : undefined,
+      osuOneCopyChosen);
     if (window.applyRole) applyRole();
     osUpdatesReviewRestart();
     OSU_REVIEW().ready();
@@ -641,7 +685,7 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
     const r = await api("/api/os-updates/start", { method: "POST", headers: { "Content-Type": "application/json" },
       // No first host on a run of one: the server then has none to choose.
       body: JSON.stringify({ nodes: review.hosts.map(h => h.node), restart: $("#osu_review_restart").value, review_token: review.review_token,
-        canary: $("#osu_review_first")?.value }) });
+        canary: $("#osu_review_first")?.value, ...osuOneCopyAnswer() }) });
     if (r.operation && window.noteOperation) noteOperation(r.operation);
     toast(r.detail, "ok");
     closeModal(false);
@@ -653,11 +697,13 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
     return OSU_REVIEW().open(review.hosts.map(h => h.node));
   },
 });
-window.osUpdatesReview = nodes => OSU_REVIEW().open(nodes);
+window.osUpdatesReview = nodes => { osuOneCopyChosen = null; return OSU_REVIEW().open(nodes); };
+// Allow this time or Always allow, for the hosts a run left (#1696): their review, with that answer chosen.
+window.osUpdatesAllowOneCopy = (answer, nodes) => { osuOneCopyChosen = answer; return OSU_REVIEW().open(nodes); };
 // With "do not restart", what the restart checks say is not this run's question.
 window.osUpdatesReviewRestart = () => {
   const never = $("#osu_review_restart")?.value === "never";
-  $$(".osu-verdict").forEach(box => { box.hidden = never; });
+  [...$$(".osu-verdict"), ...$$(".osu-one-copy")].forEach(box => { box.hidden = never; });
 };
 window.osUpdatesReviewFirst = () => {
   const review = OSU_REVIEW().review, order = $("#osu_review_order");
@@ -698,7 +744,8 @@ function osUpdatesFollow(run) {
 }
 window.osUpdatesWindow = () => { $("#osu_window").hidden = !$("#osu_on").checked; };
 window.osUpdatesSave = async () => {
-  const body = { manage: $("#osu_manage").value, reboot: $("#osu_reboot").value, one_copy: $("#osu_single").checked,
+  const body = { manage: $("#osu_manage").value, reboot: $("#osu_reboot").value, one_copy: $("#osu_one_copy").checked,
+    host_data: $("#osu_host_data").checked,
     canary: $("#osu_canary")?.value || "", soak_h: +($("#osu_soak")?.value ?? 24),
     schedule: { enabled: $("#osu_on").checked, hour: +$("#osu_hour").value,
       days: [...document.querySelectorAll(".osu-days input:checked")].map(x => x.value),

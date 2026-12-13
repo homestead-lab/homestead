@@ -217,6 +217,16 @@ test("a pending kernel keeps storage warnings visible without recommending a man
   assert.doesNotMatch(html, /Manual restart required/);
 });
 
+test("a pending kernel outranks the one-copy question in the host's verdict", async () => {
+  const t = await reviewed(preview([previewHost("node-a", { reboot: true, restart_refusal: "Pending kernel", one_copy_ask: true,
+    restart_reasons: [{ kind: "pending-kernel", text: "Another kernel is installed." },
+      { kind: "one-copy-left", text: "1 volume would have one healthy copy left." }] })]));
+  const html = t.html();
+  assert.match(html, /Automatic restart paused on node-a/);
+  assert.doesNotMatch(html, /leaves volumes on one healthy copy until it is back/);
+  assert.match(html, /Review the pending kernel/);
+});
+
 test("a restart the checks would refuse: the review offers no restart, and says the row will", async () => {
   const t = await reviewed(preview([previewHost("node-a", { restart_refusal: "Something would keep this host from draining: 3 orphan records." })]));
   const html = t.html();
@@ -710,7 +720,7 @@ test("a saved first host that cannot go first now is still shown, and said", asy
 
 test("saving sends the first host and the wait", async () => {
   const t = await opened({ state: { canary_choices: ["node-b", "node-c"], settings: SETTINGS } });
-  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_single": { checked: false },
+  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_one_copy": { checked: false }, "#osu_host_data": { checked: false },
     "#osu_on": { checked: false }, "#osu_hour": { value: "3" }, "#osu_canary": { value: "node-b" }, "#osu_soak": { value: "12" } });
   await t.c.window.osUpdatesSave();
   assert.deepEqual([t.sent[0].canary, t.sent[0].soak_h], ["node-b", 12]);
@@ -719,7 +729,7 @@ test("saving sends the first host and the wait", async () => {
 test("no wait is shown as saved and sent as 0, not a day", async () => {
   const t = await opened({ state: { canary_choices: ["node-b"], settings: { ...SETTINGS, soak_h: 0 } } });
   assert.deepEqual(options(select(t.html(), "osu_soak")).find(o => o[1]), ["0", true, "No wait"]);
-  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_single": { checked: false },
+  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_one_copy": { checked: false }, "#osu_host_data": { checked: false },
     "#osu_on": { checked: false }, "#osu_hour": { value: "3" }, "#osu_canary": { value: "" }, "#osu_soak": { value: "0" } });
   await t.c.window.osUpdatesSave();
   assert.strictEqual(t.sent[0].soak_h, 0);
@@ -777,3 +787,97 @@ test("continuing counts the stopped run's own wait", async () => {
   assert.doesNotMatch(none, /a day|already run its updates/);
 });
 
+
+/* #1696: one-copy restarts. The setting says what it covers; a host whose only
+   hold is the one-copy question is asked about in its review, and a run that
+   left hosts for it offers the two answers. */
+const ONE_COPY = [{ kind: "one-copy-left", text: "2 volumes would have one healthy copy left, on another host, until this host is back.",
+  count: 2, names: ["apps/uploads", "data/db-dumps"],
+  clears: `They stay available. Allow this time, or turn on "${SETTING}" under Settings on the OS updates card.` }];
+const asking = (node, extra = {}) => previewHost(node, { reboot: true, restart_refusal: "restarting leaves a volume with one healthy copy until the host is back: apps/uploads, data/db-dumps",
+  restart_reasons: ONE_COPY, one_copy_ask: true, ...extra });
+
+test("the setting is the one-copy restart, shown as saved and sent under its new name", async () => {
+  const t = await opened({ state: { canary_choices: [], settings: { ...SETTINGS, one_copy: true } } });
+  assert.match(t.html(), /<input type="checkbox" id="osu_one_copy" checked> Restart a host when every volume keeps a healthy copy on another host/);
+  assert.doesNotMatch(t.html(), /only healthy copy there|osu_single/);
+  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_one_copy": { checked: true }, "#osu_host_data": { checked: false },
+    "#osu_on": { checked: false }, "#osu_hour": { value: "3" }, "#osu_canary": { value: "" }, "#osu_soak": { value: "24" } });
+  await t.c.window.osUpdatesSave();
+  assert.equal(t.sent[0].one_copy, true);
+  assert.equal("single_copy" in t.sent[0], false);
+});
+
+test("apps that keep data on the host have their own setting, off unless saved on (#1696)", async () => {
+  const off = await opened({ state: { canary_choices: [], settings: SETTINGS } });
+  assert.match(off.html(), /<input type="checkbox" id="osu_host_data" > Restart hosts with apps that keep data on the host/);
+  const t = await opened({ state: { canary_choices: [], settings: { ...SETTINGS, host_data: true } } });
+  assert.match(t.html(), /<input type="checkbox" id="osu_host_data" checked> Restart hosts with apps that keep data on the host/);
+  Object.assign(t.fields, { "#osu_manage": { value: "homestead" }, "#osu_reboot": { value: "when-needed" }, "#osu_one_copy": { checked: false },
+    "#osu_host_data": { checked: true }, "#osu_on": { checked: false }, "#osu_hour": { value: "3" }, "#osu_canary": { value: "" }, "#osu_soak": { value: "24" } });
+  await t.c.window.osUpdatesSave();
+  assert.deepEqual([t.sent[0].one_copy, t.sent[0].host_data], [false, true]);
+});
+
+test("a host held only by the one-copy question is asked about in its review, with where the setting is", async () => {
+  const t = await reviewed(preview([asking("node-b"), previewHost("node-c")]));
+  const html = t.html();
+  assert.deepEqual(options(select(html, "osu_review_one_copy")),
+    [["", true, "Leave it unrestarted"], ["once", false, "Allow this time"], ["always", false, "Always allow"]]);
+  assert.match(words(html), /One-copy restarts Leave it unrestarted Allow this time Always allow/);
+  assert.match(words(html), /Restarting node-b leaves volumes on one healthy copy until it is back\./);
+  assert.match(words(html), /Allow it below\. The setting is under Settings on the OS updates card\./);
+  assert.ok(html.indexOf('id="osu_review_restart"') < html.indexOf('id="osu_review_one_copy"'), "under After installing");
+});
+
+test("the answer is sent only when given, and never for a run that restarts nothing", async () => {
+  for (const [answer, restart, want] of [["once", "when-needed", "once"], ["always", "when-needed", "always"], ["", "when-needed", undefined], ["once", "never", undefined]]) {
+    const t = await reviewed(preview([asking("node-b")]));
+    Object.assign(t.fields, { "#osu_review_go": { disabled: false, textContent: "" }, "#osu_review_restart": { value: restart },
+      "#osu_review_one_copy": { value: answer } });
+    await t.c.window.osUpdatesReviewedApply();
+    assert.equal(t.sent[0].one_copy, want, `${answer} with ${restart}`);
+  }
+});
+
+test("no question without a host to ask about, or with the setting on", async () => {
+  for (const answer of [preview([previewHost("node-b")]), preview([asking("node-b")], { one_copy: true })]) {
+    const t = await reviewed(answer);
+    assert.doesNotMatch(t.html(), /osu_review_one_copy/);
+  }
+});
+
+test("choosing Do not restart hides the question too", async () => {
+  const t = await reviewed(preview([asking("node-b")]));
+  const box = { hidden: false };
+  t.fields[".osu-one-copy"] = box;
+  t.fields["#osu_review_restart"] = { value: "never" };
+  t.c.window.osUpdatesReviewRestart();
+  assert.equal(box.hidden, true);
+});
+
+test("a run that left hosts for the question offers Allow this time and Always allow, each opening their review", async () => {
+  const left = { id: "os-3", status: "succeeded", reason: "schedule", nodes: ["node-b", "node-c"], results: [
+    { node: "node-b", ok: true, restart_needed: true, one_copy: ["apps/uploads"], note: "updates installed, but not restarted" },
+    { node: "node-c", ok: true, note: "updates installed" }],
+    message: "2 hosts done; 0 restarted; node-b needs a restart: allow one-copy restarts under Settings on the OS updates card, or restart it from Host actions" };
+  const t = await opened({ state: { rollout: left }, previews: preview([asking("node-b")]) });
+  const actions = t.html().split('id="osu_run"')[1];
+  assert.match(actions, /onclick="osUpdatesAllowOneCopy\(&quot;once&quot;,\[&quot;node-b&quot;\]\)"[^>]*>Allow this time…/);
+  assert.match(actions, /onclick="osUpdatesAllowOneCopy\(&quot;always&quot;,\[&quot;node-b&quot;\]\)"[^>]*>Always allow…/);
+  assert.match(words(t.html()), /[Nn]ode-b needs a restart: allow one-copy restarts under Settings on the OS updates card/);
+  await t.c.window.osUpdatesAllowOneCopy("always", ["node-b"]);
+  assert.deepEqual(options(select(t.html(), "osu_review_one_copy")).find(o => o[1]), ["always", true, "Always allow"]);
+  await t.c.window.osUpdatesReview(["node-b"]);
+  assert.deepEqual(options(select(t.html(), "osu_review_one_copy")).find(o => o[1]), ["", true, "Leave it unrestarted"], "a plain review asks afresh");
+  const none = await opened({ state: { rollout: { ...left, results: [left.results[1]] } } });
+  assert.doesNotMatch(none.html(), /Allow this time/);
+});
+
+test("a host waiting for copies to rebuild says so, not 15 minutes", async () => {
+  const t = await reviewed(preview([previewHost("node-a", { restart_refusal: "a copy is rebuilding: apps/uploads (40%)", restart_may_clear: true,
+    restart_reasons: [{ kind: "rebuilding", text: "1 volume has a copy rebuilding.", count: 1, names: ["apps/uploads (40%)"],
+      clears: "Homestead waits until the rebuild has finished, then checks again." }] })]));
+  assert.match(words(t.html()), /A restart on node-a waits for copies to finish rebuilding\./);
+  assert.doesNotMatch(t.html(), /15 minutes/);
+});

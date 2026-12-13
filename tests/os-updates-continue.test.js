@@ -100,3 +100,27 @@ test("a review that no longer holds is read again", async () => {
   assert.equal(toasts[0][0], "bad");
   assert.equal(reads.filter(r => r === "GET /api/os-updates/continue").length, 2, "read again, not sent twice");
 });
+
+
+test("a first host held only by the one-copy question is asked about, and Continue sends the answer (#1696)", async () => {
+  const asks = review({ reboot: true, one_copy_ask: true, restart_refusal: "restarting leaves a volume with one healthy copy until the host is back: apps/uploads",
+    restart_reasons: [{ kind: "one-copy-left", text: "1 volume would have one healthy copy left, on another host, until this host is back.", count: 1,
+      names: ["apps/uploads"], clears: "It stays available." }] });
+  const { c, fields, sent, html } = setup({ review: asks });
+  await c.osUpdatesContinue();
+  assert.doesNotMatch(html(), /cannot restart node-b yet/, "the question is answered here");
+  assert.match(html(), /id="osu_continue_go"[^>]*disabled|disabled[^>]*id="osu_continue_go"/, "no answer picked yet");
+  const options = [...(html().match(/<select id="osu_review_one_copy"[^>]*>([\s\S]*?)<\/select>/) || ["", ""])[1].matchAll(/<option value="([^"]*)"([^>]*)>/g)];
+  assert.deepEqual(options.map(m => m[1]), ["", "once", "always"], "leaving it would stop the run again at once");
+  assert.match(options[0][2], /selected/, "nothing preselected");
+  assert.match(options[0][2], /disabled/, "the placeholder is no answer");
+  assert.match(html(), /The setting is under Settings on the OS updates card\./);
+  fields["#osu_continue_go"] = { disabled: true, textContent: "" };
+  c.osuOneCopyPicked({ value: "" });
+  assert.equal(fields["#osu_continue_go"].disabled, true);
+  c.osuOneCopyPicked({ value: "once" });
+  assert.equal(fields["#osu_continue_go"].disabled, false, "an answer picked: Continue can go");
+  fields["#osu_review_one_copy"] = { value: "once" };
+  await c.osUpdatesContinueApply();
+  assert.deepEqual(sent, [{ review_token: "tok", continues: "os-1", one_copy: "once" }]);
+});

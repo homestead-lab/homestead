@@ -335,7 +335,7 @@ def _busy_host(name):
 
 
 def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues="", soak=None,
-          reviewed_kernels=None, reviewed_policy=None, move=None):
+          reviewed_kernels=None, reviewed_policy=None, move=None, one_copy_once=()):
     """Begin a rollout over every Ready host, or the hosts in only, all or
     none. restart ("when-needed" or "never") is this run's own answer, over the
     settings. Returns it. A run whose job can't be made does not start: what was
@@ -344,7 +344,8 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
     (#1652); one that may not go first falls back to automatic, saying why.
     soak: the seconds the other hosts wait for it, None for the settings'.
     credit: the seconds a continued run's first host has already run its
-    updates (continue_asked)."""
+    updates (continue_asked). one_copy_once: the hosts a person allowed, for this
+    run only, to restart with volumes left on one healthy copy elsewhere (#1696)."""
     p = platform(True) or {}
     if p.get("harvester") or p.get("distribution") not in ("k3s", "rke2"):
         raise ValueError("Homestead updates the OS of k3s and RKE2 hosts. Harvester updates its own.")
@@ -404,6 +405,8 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
             rollout["canary_credit"] = int(min(credit, rollout["soak_s"]))
         if continues:
             rollout["continues"] = continues
+        if one_copy_once:
+            rollout["one_copy_once"] = sorted(set(one_copy_once) & set(names))
         before = {key: state[key] for key in ("rollout", "last_scheduled", "window_skip") if key in state}
         state["rollout"] = rollout
         if reason != "asked-hosts":
@@ -678,7 +681,7 @@ def _ordinary_restart(rollout, node, name, config):
                     raise ValueError(f"Cannot verify the tested kernel on {name}. Review Host updates before restarting.")
             elif _pending_kernel(facts):
                 raise ValueError(f"{name} has a pending kernel outside this update. Review the restart in Host updates.")
-        return reboot(name, config["one_copy"], config["host_data"])
+        return reboot(name, config["one_copy"] or name in (rollout.get("one_copy_once") or ()), config["host_data"])
 
 
 def step(state, now=None):
@@ -919,7 +922,7 @@ def step(state, now=None):
                 return False
             if isinstance(error, DRAIN_BLOCKERS.AsksOneCopy):
                 # Nothing to wait for: the host keeps its updates, the run goes on,
-                # and the summary says how to allow it (#1696).
+                # and the summary and an alert say how to allow it (#1696).
                 left = parts.get("one-copy-left") or {}
                 _uncordon(rollout)
                 _result(rollout, True, f"updates installed, but not restarted: {_one_copy_why(left)}", restart_needed=True,
@@ -1261,17 +1264,23 @@ def _and(names):
 
 
 def alert_facts():
-    """A run its first host's check stopped, as an alert (#1527) until a new run
-    starts or its job is dismissed. Raised after the stop and gone once a new run
-    begins, so it is never new during that run's check (homestead_os_canary)."""
+    """A run its first host's check stopped, as an alert (#1527), and a run that
+    left hosts unrestarted for a one-copy restart (#1696), each until a new run
+    starts or its job is dismissed. Raised after the run ended or stopped, and
+    gone once a new run begins, so never new during that run's check
+    (homestead_os_canary)."""
     rollout = _load().get("rollout") or {}
-    if rollout.get("status") != "stopped" or not (rollout.get("canary_failed") or rollout.get("canary_unrestarted")):
+    stopped = rollout.get("status") == "stopped" and (rollout.get("canary_failed") or rollout.get("canary_unrestarted"))
+    one_copy = [r["node"] for r in rollout.get("results") or [] if "one_copy" in r and r.get("restart_needed")]
+    if rollout.get("status") in (None, "running") or not (stopped or one_copy):
         return []
     # Its job, found by its ref: start() saves the run before the job is made.
     job = next((item.get("id") for item in OPS.stored() if item.get("kind") == "os-rollout"
                 and (item.get("ref") or {}).get("rollout") == rollout.get("id")), "")
     if not job:
         return []    # its job was dismissed
+    if not stopped:
+        return [_one_copy_fact(rollout, one_copy)]
     canary, left = rollout["canary"], [n for n in rollout["nodes"][rollout.get("index") or 0:] if n != rollout["canary"]]
     why = (f"{canary} was updated but not restarted" if rollout.get("canary_unrestarted")
            else f"{canary}'s check found a problem during its {'day' if CANARY.wait_s(rollout.get('soak_s')) == CANARY.SOAK else 'wait'}")
@@ -1283,6 +1292,19 @@ def alert_facts():
              # The run's own words, whole: the bell shows them behind More (homestead_alerts keeps the field).
              "more": f"{rollout.get('message') or rollout.get('canary_failed') or ''}.",
              "href": "/nodes?panel=os-updates"}]
+
+
+def _one_copy_fact(rollout, names):
+    """The question a run with nobody there could not ask (#1696), as an alert: OS
+    updates offers Allow this time and Always allow for these hosts."""
+    one = len(names) == 1
+    return {"key": f"os-update-one-copy:{rollout.get('id')}", "category": "degraded", "severity": "degraded",
+            "title": f"An OS update did not restart {names[0] if one else f'{len(names)} hosts'}",
+            "resolved": "The OS update's one-copy restart no longer needs attention",
+            "body": (f"Restarting {'it' if one else 'them'} leaves volumes on one healthy copy until {'it is' if one else 'they are'} back. "
+                     "Open OS updates to allow it this time or always. The setting is under Settings on the OS updates card."),
+            "more": f"{_and(names)}. {rollout.get('message') or ''}.",
+            "href": "/nodes?panel=os-updates"}
 
 
 def job_status(item):
@@ -1390,6 +1412,9 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
                       "reboot": bool(facts.get("reboot")), "reboot_for": facts.get("reboot_for") or "", "at": facts.get("at"),
                       "homestead_here": name == own, "restart_refusal": refusal, "restart_may_clear": may_clear, "restart_unread": unread,
                       "restart_reasons": reasons,
+                      # All that holds it is the one-copy question a person can answer (#1696).
+                      "one_copy_ask": bool(refusal) and not may_clear and bool(reasons)
+                      and all(r.get("kind") == "one-copy-left" for r in reasons),
                       "busy": _busy_host(name), "unclean_restart": LHCAP.unclean_restart_warning(lone, name)})
     first_host = _first_host([h["node"] for h in hosts], own, config["canary"] if first is None else first, nodes, source)
     hosts.sort(key=lambda h: h["node"] != first_host["name"])
@@ -1422,6 +1447,7 @@ def start_asked(body=None):
         return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
                 "detail": f"Updating {len(rollout['nodes'])} hosts one at a time. Follow it under Jobs."}
     names = _chosen(body["nodes"])
+    answer = _one_copy_answer(body)
     review = preview(names)
     if review["blocked"]:
         raise ValueError(review["blocked"])
@@ -1435,10 +1461,40 @@ def start_asked(body=None):
             raise ValueError(_LEADER_FIRST.format(canary))
         raise ValueError("That first host is not one of the hosts in this update that can go first.")
     rollout = start("asked-hosts", only=names, restart=body.get("restart"), canary=canary, reviewed_kernels=reviewed,
-                    reviewed_policy=review["kernel_policy"])
+                    reviewed_policy=review["kernel_policy"], one_copy_once=_allowed_once(review, answer))
     which = rollout["nodes"][0] if len(rollout["nodes"]) == 1 else f"{len(rollout['nodes'])} hosts"
     return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
-            "detail": f"Updating {which}. Follow it under Jobs."}
+            "detail": f"Updating {which}. Follow it under Jobs." + _one_copy_saved(answer)}
+
+
+ONE_COPY_ANSWERS = ("", "once", "always")
+
+
+def _one_copy_answer(body):
+    """The review's answer to the one-copy question (#1696): none, this run, or
+    the setting saved."""
+    answer = body.get("one_copy") or ""
+    if answer not in ONE_COPY_ANSWERS:
+        raise ValueError("The one-copy answer is once, always or none")
+    return answer
+
+
+def _allowed_once(review, answer):
+    """The hosts the review asked about, when the answer allows them: only those
+    the person saw, never one that would go offline (one_copy_ask)."""
+    return [h["node"] for h in review["hosts"] if h.get("one_copy_ask")] if answer else []
+
+
+def _one_copy_saved(answer):
+    """Always allow keeps the setting, after the run has started with the hosts
+    allowed this time: a save that fails then changes nothing this run does."""
+    if answer != "always":
+        return ""
+    with _lock:
+        state = _load()
+        state["settings"] = {**settings(state), "one_copy": True}
+        _save(state)
+    return " One-copy restarts are now allowed. The setting is under Settings on the OS updates card."
 
 
 NOTHING_TO_CONTINUE = "No stopped OS update is waiting to continue."
@@ -1503,6 +1559,7 @@ def continue_asked(body=None):
     still needs that, with the time it already ran credited), then the hosts it
     left alone. A review that no longer holds is refused (409) with a fresh one."""
     body = body or {}
+    answer = _one_copy_answer(body)
     review = continue_preview()
     if review["blocked"]:
         raise ValueError(review["blocked"])
@@ -1512,9 +1569,10 @@ def continue_asked(body=None):
     reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
     rollout = start("asked-hosts", only=names, restart=body.get("restart"), canary=review["canary"],
                     credit=review["credit_s"], continues=review["continues"], soak=review["soak_s"],
-                    reviewed_kernels=reviewed, reviewed_policy=review["kernel_policy"])
+                    reviewed_kernels=reviewed, reviewed_policy=review["kernel_policy"],
+                    one_copy_once=_allowed_once(review, answer))
     return {"ok": True, "rollout": rollout, "operation": rollout.get("operation"),
-            "detail": f"Continuing the update with {review['canary']}. Follow it under Jobs."}
+            "detail": f"Continuing the update with {review['canary']}. Follow it under Jobs." + _one_copy_saved(answer)}
 
 
 # Its routes and who may use them (homestead_routes.py).

@@ -2160,6 +2160,13 @@ class OneCopyRunsTests(Runs):
         self.assertIn("node-b and node-a need a restart: allow one-copy restarts under Settings on the OS updates card, "
                       "or restart them from Host actions", done["message"])
         self.assertNotIn("only healthy copy", done["message"])
+        facts = ROLLOUT.alert_facts()
+        self.assertEqual(["An OS update did not restart 2 hosts"], [f["title"] for f in facts])
+        self.assertIn("Settings on the OS updates card", facts[0]["body"])
+        self.assertLessEqual(len(facts[0]["body"]), 240)
+        self.assertEqual("/nodes?panel=os-updates", facts[0]["href"])
+        ROLLOUT.start("asked-hosts", only=["node-c"], now=2000)
+        self.assertEqual([], ROLLOUT.alert_facts(), "a new run clears it")
 
     def test_a_first_host_skipped_for_the_question_does_not_stop_the_run(self):
         # Decision 5 (13 Dec): done, not restarted; the other hosts follow with no watch.
@@ -2170,6 +2177,7 @@ class OneCopyRunsTests(Runs):
         self.assertNotIn("canary_unrestarted", done)
         self.assertEqual(["node-b", "node-c", "node-a"], [r["node"] for r in done["results"]])
         self.assertIn("node-b and node-a need a restart: allow one-copy restarts", done["message"])
+        self.assertEqual(["An OS update did not restart 2 hosts"], [f["title"] for f in ROLLOUT.alert_facts()])
 
     def test_no_rebuild_said_by_longhorn_as_null_empty_or_absent_is_no_rebuild(self):
         # The real cluster says rebuildStatus null or {} when nothing rebuilds.
@@ -2191,18 +2199,23 @@ class OneCopyRunsTests(Runs):
         done = self.run_it()
         self.assertEqual(["node-b", "node-a"], self.sent)
         self.assertFalse([r for r in done["results"] if "one_copy" in r])
+        self.assertEqual([], ROLLOUT.alert_facts())
 
     def test_an_only_healthy_copy_here_is_never_restarted_unattended(self):
         # vol-up's copy on node-b is rebuilt by now; vol-one keeps its only copy on node-a.
         self.add(*two_copy_volume(hosts=("node-a",), wanted=1, claim=("apps", "db"), name="vol-one"))
         ROLLOUT.save_settings({"one_copy": True})
-        ROLLOUT.start("asked-hosts", only=["node-a"], now=1000)
-        done = self.run_it()
-        self.assertEqual([], self.sent, "refused with the setting on")
-        row = done["results"][0]
-        self.assertTrue(row["restart_needed"])
-        self.assertNotIn("one_copy", row)
-        self.assertIn("apps/db", row["note"])
+        for answer in ("", "once"):
+            review = ROLLOUT.preview(["node-a"])
+            self.assertFalse(review["hosts"][0]["one_copy_ask"], "not the question a person can answer")
+            ROLLOUT.start_asked({"nodes": ["node-a"], "review_token": review["review_token"], "one_copy": answer})
+            done = self.run_it()
+            self.assertEqual([], self.sent, "refused with the setting on and allowed this time")
+            row = done["results"][0]
+            self.assertTrue(row["restart_needed"])
+            self.assertNotIn("one_copy", row)
+            self.assertIn("apps/db", row["note"])
+            self.hosts.facts["node-a"] = host_facts(reboot=True)
 
     def test_a_copy_rebuilding_is_waited_for_with_its_progress(self):
         for obj in two_copy_volume(rebuilding=("node-b", 30)):
@@ -2308,3 +2321,33 @@ class OneCopyRunsTests(Runs):
                     self.assertEqual(["single-copy"], [r["kind"] for r in reasons], text)
                     self.assertNotIn("rebuilt", text)
                     self.assertNotIn("review again", text)
+
+    def test_the_review_asks_and_allow_this_time_restarts_those_hosts_only(self):
+        review = ROLLOUT.preview(["node-b", "node-c"])
+        asks = {h["node"]: h["one_copy_ask"] for h in review["hosts"]}
+        self.assertEqual({"node-b": True, "node-c": False}, asks)
+        self.assertFalse(review["one_copy"])
+        ROLLOUT.start_asked({"nodes": ["node-b", "node-c"], "review_token": review["review_token"], "one_copy": "once"})
+        self.assertEqual(["node-b"], ROLLOUT._load()["rollout"]["one_copy_once"])
+        self.run_it()
+        self.assertEqual(["node-b"], self.sent)
+        self.assertFalse(ROLLOUT.settings()["one_copy"], "this time only")
+        self.hosts.facts["node-b"] = host_facts(reboot=True)    # it needs another restart
+        ROLLOUT.start("schedule", now=2000)
+        done = self.run_it()
+        self.assertEqual(["node-b"], self.sent, "the next run asks again")
+        self.assertIn("node-b and node-a need a restart", done["message"])
+
+    def test_always_allow_saves_the_setting(self):
+        review = ROLLOUT.preview(["node-b"])
+        reply = ROLLOUT.start_asked({"nodes": ["node-b"], "review_token": review["review_token"], "one_copy": "always"})
+        self.assertIn("The setting is under Settings on the OS updates card.", reply["detail"])
+        self.assertTrue(ROLLOUT.settings()["one_copy"])
+        self.run_it()
+        self.assertEqual(["node-b"], self.sent)
+
+    def test_an_answer_that_is_not_one_of_the_three_is_refused(self):
+        review = ROLLOUT.preview(["node-b"])
+        with self.assertRaisesRegex(ValueError, "once, always or none"):
+            ROLLOUT.start_asked({"nodes": ["node-b"], "review_token": review["review_token"], "one_copy": "yes"})
+        self.assertNotIn("rollout", ROLLOUT._load())

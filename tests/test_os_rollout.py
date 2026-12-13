@@ -273,6 +273,18 @@ class RolloutTests(unittest.TestCase):
         self.assertIn("One copy left.", host["restart_refusal"])
         self.assertEqual(["pending-kernel", "restart"], [row["kind"] for row in host["restart_reasons"]])
 
+    def test_a_pending_kernel_is_never_asked_the_one_copy_question(self):
+        # Allow this time / Always allow must not be offered on a host whose
+        # restart could start a kernel nobody verified (#1773 with #1696).
+        self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
+        self.hosts.facts["node-1"] = dict(facts(["curl"], reboot=True), kernel_pending=True)
+        ask = {"kind": "one-copy-left", "text": "1 volume.", "count": 1, "names": ["apps/uploads"], "clears": "."}
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": {"reason": "waiting"}}), \
+                mock.patch.object(ROLLOUT, "restart_check", return_value=("One copy left.", False, [ask])):
+            host = ROLLOUT.preview(["node-1"])["hosts"][0]
+        self.assertIs(False, host["one_copy_ask"])
+        self.assertEqual(["pending-kernel", "one-copy-left"], [row["kind"] for row in host["restart_reasons"]])
+
     def test_move_restart_that_would_leave_one_copy_asks_for_a_new_review_not_the_setting(self):
         # A move's review pinned no copies; by the restart a volume is down to one
         # healthy copy elsewhere. The one-copy setting does not apply to a move,
@@ -573,6 +585,23 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(["node-2", "node-1"], self.restarts)
         self.assertEqual({("node-2", True), ("node-1", True)}, set(self.allowed))
         self.assertNotIn("needs a restart", done["message"])
+
+    def test_allowed_this_time_is_for_the_hosts_named_and_this_run_only(self):
+        self.hosts.facts["node-2"] = facts(["linux-image-6.8"])
+        self.hosts.facts["node-3"] = facts(["linux-image-6.8"])
+        for name in ("node-2", "node-3"):
+            self.refuse[name] = one_copy_left("apps/uploads")
+        ROLLOUT.start("asked-hosts", only=["node-2", "node-3"], now=1000, one_copy_once=["node-2", "node-9"])
+        self.assertEqual(["node-2"], ROLLOUT._load()["rollout"]["one_copy_once"], "only hosts of this run")
+        done = self.run_until_done(on_step=self.finish_restarts)
+        self.assertEqual(["node-2"], self.restarts)
+        self.assertEqual({"node-3"}, {r["node"] for r in done["results"] if "one_copy" in r})
+        self.assertFalse(ROLLOUT.settings()["one_copy"], "the setting is left as it was")
+        self.hosts.facts["node-2"] = facts(reboot=True)
+        self.refuse.pop("node-3")
+        again = (ROLLOUT.start("asked-hosts", only=["node-2"], now=2000), self.run_until_done(on_step=self.finish_restarts))[1]
+        self.assertEqual(["node-2"], self.restarts, "a later run asks again")
+        self.assertIn("node-2 needs a restart", again["message"])
 
     def test_an_old_saved_single_copy_reads_as_the_new_setting(self):
         # Saved before #1696, "even the only copy" on: one-copy restarts are allowed.
