@@ -458,9 +458,11 @@ def report(force=False, *, live=False):
                         row["notes_url"] = NOTES[key].format(target or row["newest"])
     pairs = UPGRADE_CHECK.annotate(rows, kube)
     match = VALIDATED.COMBINATIONS.installed_record(combinations, spec)
-    if not match and spec and combinations.get(VALIDATED.COMBINATIONS.WARNINGS):
-        import homestead_conditional as guarded
-        match = next((r for r in guarded.validated(combinations)
+    import homestead_conditional as guarded
+    single = spec and spec["topology"] == "single-node" and "k3s" in spec["parts"]
+    if not match and spec and (single or combinations.get(VALIDATED.COMBINATIONS.WARNINGS)):
+        candidates = guarded.shared_platforms(combinations) if single else guarded.validated(combinations)
+        match = next((r for r in candidates
                       if VALIDATED.COMBINATIONS.matches_installed(combinations, r, spec)), None)
     kernel_changed = spec and any(r["parts"] == spec["parts"] and r["topology"] == spec["topology"]
                                   and r["host"]["kernel"] != spec["host"]["kernel"]
@@ -472,17 +474,18 @@ def report(force=False, *, live=False):
     installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"],
                      "tested_with": match["homestead"]} if match else
                     {"reason": unavailable or no_match})
-    if match and "rolling_run" in match:
+    if match and ("rolling_run" in match or "tested_topology" in match):
         installation["storage_warning"] = match
+        if not live:
+            installation["disk_check"] = guarded.disk_check(kget, spec["topology"])
     if spec:
         installation["spec"] = spec
         if not live and mode == "validated":
             route = _move_path(combinations, spec, move_versions)
-            if combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL):
-                import homestead_conditional as conditional
+            if single or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL):
                 import homestead_combination_move as move
-                installation["conditional"] = conditional.offers(combinations, spec, move_versions, kget, _move_path,
-                                                               move.review_blocker)
+                installation["conditional"] = guarded.offers(combinations, spec, move_versions, kget, _move_path,
+                                                           move.review_blocker, checked=installation.get("disk_check"))
             installation["move"] = {"status": route["status"], "reason": route["reason"],
                                     "target_id": route["target_id"], "steps": len(route["steps"]),
                                     "untested": sum(s["combination"] is None for s in route["steps"])}
@@ -592,9 +595,10 @@ def _check_move_destination(document, observed, ref, step):
                                                       for r in rows):
         raise ValueError("The reviewed intermediate is withdrawn or includes a known-bad version.")
     tested = combined.transition(document, observed, part, target)
+    import homestead_conditional as guarded
     if not tested and any(combined.matches_installed(document, r | {"withdrawn": False}, after)
-                          for r in combined.check_conditional(document)):
-        raise ValueError("A conditional set needs a separate disk review and confirmation.")
+                          for r in guarded.guarded_steps(document, observed["topology"])):
+        raise ValueError("This set needs a separate disk review and confirmation.")
     if step.get("combination") != (tested and tested["id"]) or (not tested and ref.get("accept_untested") is not True):
         raise ValueError("The signed evidence or authorization for the exact intermediate has changed.")
 
@@ -610,8 +614,9 @@ def _reviewed_move_step(move_id, child_id=None):
     observed = report_now["installed_combination"].get("spec")
     document = VALIDATED.combination_catalog()
     if "disks" in ref["plan"]:
-        document = MOVE.CONDITIONAL.scoped(document, ref["plan"]["target_id"])
-        MOVE.CONDITIONAL.headroom(kget, ref["plan"]["disks"])
+        layout = ref["plan"]["source"]["topology"]
+        document = MOVE.CONDITIONAL.scoped(document, ref["plan"]["target_id"], layout)
+        MOVE.CONDITIONAL.headroom(kget, ref["plan"]["disks"], topology=layout)
     _check_move_destination(document, observed, ref, step)
     part, target, current = step["part"], step["to"], step["from"]
     found = next((r for r in report_now["components"] if r.get("validation_part") == part), {})

@@ -39,6 +39,12 @@ class PathTests(unittest.TestCase):
         middle.update(id=C.conditional_id(middle), blocked_volumes=["rwx"], recovery_seconds=129)
         doc = {C.STATIC:[dest], C.CONDITIONAL:[middle]}
         self.assertEqual("unavailable", paths.plan(doc, self.live, self.versions, next_step)["status"])
+        self.live["topology"] = "single-node"
+        doc[C.STATIC] = [self.record({"cdi":"v1.68.0"})]
+        self.assertEqual("unavailable", paths.plan(doc, self.live, self.versions, next_step)["status"])
+        # An independently passing same-layout result can authorize this step.
+        doc[C.STATIC].append(self.record({"cdi":"v1.67.0"}))
+        self.assertEqual("tested-steps", paths.plan(doc, self.live, self.versions, next_step, doc[C.STATIC][0]["id"])["status"])
 
     def test_direct_from_an_unpublished_source_matches_existing_admission(self):
         dest = self.record({"cdi": "v1.67.0"})

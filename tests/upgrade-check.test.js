@@ -107,7 +107,13 @@ test("validated sets keep the storage failure, both test links and a guarded rev
   const installed = {spec:target,move:{status:"unavailable",reason:"No tests"},conditional:[{target,disk_count:3}]};
   const offer = run("conditionalOffer")(installed);
   assert.match(offer,/Validated update/);
-  assert.match(offer,/Low disk space[\s\S]*2m 9s/);
+  assert.match(offer,/Your cluster[\s\S]*Enough space/);
+  assert.match(offer,/<details[^>]*data-disclosure="test-guarded">\s*<summary>Homestead test results[\s\S]*separate three-host cluster[\s\S]*simulated low disk space[\s\S]*2m 9s/);
+  assert.doesNotMatch(offer,/ui-callout warn|Your cluster needs more/);
+  const local = run("localDiskStatus");
+  assert.equal(local(null),"");
+  assert.match(local({state:"low",reason:"disk3 needs 5 GiB more free space."}),/ui-callout warn[\s\S]*Your cluster[\s\S]*disk3 needs 5 GiB/);
+  assert.doesNotMatch(local({state:"unknown",reason:"No readings"}),/ui-callout warn|Enough space|needs more disk space/);
   assert.match(offer,/runs\/42[\s\S]*runs\/43/);
   assert.match(offer,/Review update/);
   assert.equal(run("combinationMoveStatus")(installed), "");
@@ -116,6 +122,10 @@ test("validated sets keep the storage failure, both test links and a guarded rev
   assert.match(html,/Validated/);
   assert.match(html,/reviewCombinationMove/);
   assert.doesNotMatch(html,/showCombinationPath|Conditional set/);
+  run('STATE.data.components.installed_combination.conditional[0].disk_check = {state:"low",reason:"disk3 needs 5 GiB more free space."}');
+  const blocked = run("combinationCatalogue")([target]);
+  assert.match(blocked,/disk3 needs 5 GiB/);
+  assert.doesNotMatch(blocked,/reviewCombinationMove/);
 });
 
 test("conditional updates show recovery evidence and need their own consent", async () => {
@@ -123,7 +133,7 @@ test("conditional updates show recovery evidence and need their own consent", as
   const target = {id:"conditional", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},
     homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1"},blocked_volumes:["rwx"],recovery_seconds:121};
   const offer = run("conditionalOffer");
-  assert.match(offer({conditional:[{target,disk_count:6}]}), /Conditional set[\s\S]*2m 1s[\s\S]*Review conditional update/);
+  assert.match(offer({conditional:[{target,disk_count:6}]}), /Conditional set[\s\S]*Enough space[\s\S]*2m 1s[\s\S]*Review conditional update/);
   const held = offer({conditional:[{target,reason:"Need 20 GiB more space."}]});
   assert.match(held,/Need 20 GiB/);
   assert.doesNotMatch(held,/Review conditional update/);

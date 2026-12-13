@@ -4,6 +4,7 @@ import itertools
 from functools import lru_cache
 
 import homestead_combinations as C
+import homestead_conditional as GUARDED
 import homestead_validation_parts as PARTS
 
 
@@ -87,7 +88,7 @@ def plan(document, observed, versions, next_step, target_id=None):
     # A low-space failure is not a missing test. Never cross one under the
     # generic consent for untested steps. Only an explicitly scoped target
     # or an independently passing full result can be in the signed graph.
-    for row in C.check_conditional(document):
+    for row in GUARDED.guarded_steps(document, observed["topology"]):
         if (row["parts"].keys() == observed["parts"].keys() and row["topology"] == observed["topology"]
                 and row["kernel_package_version"] == revision and C.host_matches(row["host"], observed["host"])):
             withdrawn.add(tuple(row["parts"][name] for name in names))

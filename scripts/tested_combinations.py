@@ -354,7 +354,7 @@ def candidates_for_profile(document, envs, topology, versions, turn, packages):
 
 def optional_transition(document, day, profile):
     """Try one missing transition between previously signed sets per separate run."""
-    layouts = set(PROFILES.values()) if profile == "auto" else {PROFILES[profile]}
+    layouts = {PROFILES["k3s-ha3"], PROFILES["rke2-single"]} if profile == "auto" else {PROFILES[profile]}
     rows = [r for r in combinations.rows(document) if r.get("kernel_package_version") and combinations.available(document, r)
             and any(distro in r["parts"] and r["topology"] == topology for distro, topology in layouts)]
     if rows:
@@ -371,11 +371,19 @@ def optional_transition(document, day, profile):
 
 def discover(document, fetch=candidates._get, token="", day=None, profile="auto"):
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal() if day is None else day
-    profiles = list(PROFILES) if profile == "auto" else [profile]
-    turn, offset = divmod(day, len(profiles))
+    # Both k3s slots exercise three hosts. Keep the one-host fixture available
+    # explicitly, and advance each distribution's own candidate rotation.
+    if profile == "auto":
+        cycle, slot = divmod(day, 3)
+        profiles = ["k3s-ha3", "rke2-single"]
+        if slot == 2:
+            profiles.reverse()
+    else:
+        profiles = [profile]
     packages = {}
     envs = environments(fetch, token, packages)
-    for name in profiles[offset:] + profiles[:offset]:
+    for name in profiles:
+        turn = day if profile != "auto" else (2 * cycle + min(slot, 1) if name == "k3s-ha3" else cycle)
         distro, topology = PROFILES[name]
         versions = available_versions(document, distro, fetch, token)
         trial = candidates_for_profile(document, envs, topology, versions, turn, packages)
