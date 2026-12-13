@@ -38,6 +38,7 @@ class CandidateSmokeTests(unittest.TestCase):
         source = "pvc-source"
         backup = {"status":{"url":"s3://validation@us-east-1/?backup=smoke-backup&volume=pvc-source","volumeSize":"1073741824"}}
         target_writes = []
+        restores = iter([RuntimeError("connection refused"), ("attached", False), ("detached", True), ("detached", False)])
         def kubectl(command, **options):
             if "get --raw=/readyz" in command:
                 return "ok"
@@ -50,6 +51,13 @@ class CandidateSmokeTests(unittest.TestCase):
                 return source
             if "get backups.longhorn.io" in command:
                 return json.dumps(backup)
+            if "get volumes.longhorn.io/smoke-restored" in command:
+                result = next(restores)
+                if isinstance(result, Exception):
+                    raise result
+                state, required = result
+                return json.dumps({"metadata": {}, "spec":{"fromBackup":backup["status"]["url"]},
+                                   "status":{"state":state,"restoreRequired":required}})
             if "get backupvolumes.longhorn.io" in command:
                 self.assertIn("backup-target=default,backup-volume=pvc-source", command)
                 return json.dumps({"items": next(inventories)})
@@ -63,6 +71,12 @@ class CandidateSmokeTests(unittest.TestCase):
                     self.assertEqual(180, seconds)
                     self.assertIsNot(probe(), True)
                     self.assertIs(probe(), True)
+                    return
+                if "restored backup" in what:
+                    self.assertEqual(900, seconds)
+                    self.assertIn("unavailable", probe())
+                    self.assertEqual([False, False, True], [probe() for _ in range(3)])
+                    read.assert_not_called()
                     return
                 self.assertTrue("external backup inventory" in what and seconds > 0)
                 self.assertEqual([False,False,False,True], [probe() for _ in range(4)])
