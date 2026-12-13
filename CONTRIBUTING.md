@@ -97,9 +97,13 @@ When several test classes share setup, put the helpers on a base class
 without `test_*` methods. Python runs inherited tests again in each subclass.
 Inherit a suite deliberately when the same assertions need to run against
 different inputs or implementations, and explain what changes.
+Import other test modules by module name. A module-level alias for a
+`TestCase` class makes Python discover its tests again in the importing file.
 
-The four CI shares are balanced by how long each test file takes, from
-`tests/durations.json`; a new test file is weighed by its size until then.
+The four CI shares use the times in `tests/durations.json`. A time rounded
+to zero counts as 0.01 seconds so quick files spread across jobs. New files
+use an estimate based on file size. The two state checks run last on every
+job and have no effect on the split.
 When the shares drift apart (a file got much slower or faster, or many new
 ones), refresh it with `python scripts/run_tests.py --record-durations`,
 which runs every test file once in one process and rewrites the file. A file
