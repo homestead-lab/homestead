@@ -67,13 +67,19 @@ function upsRuleNotice(s, now) {
   }
   if (r.countdown && (r.phase === "held" || s.stale)) {
     const why = s.stale ? "The last UPS reading is late" : String(r.reason || "The UPS cannot be read").replace(/\.$/, "");
+    // Silence is still time on battery (homestead_ups_rule.decide); OL OB and CAL pause the count.
+    if (s.stale || r.hold === "silent") {
+      return UI.callout("bad", "The UPS cannot be read during the countdown",
+        `${esc(why)}. The time on battery is still counted. The shutdown starts only on a fresh battery reading.`, { actions: cancel });
+    }
     return UI.callout("bad", "The UPS shutdown countdown is on hold",
       `${esc(why)}. Nothing starts without a fresh battery reading.`, { actions: cancel });
   }
   if (s.state === "battery" && r.phase === "counting" && typeof r.left === "number") {
     const at = (s.read_at || now) + r.left;
     return UI.callout("bad", "The cluster runs on battery",
-      `The cluster shutdown starts at about ${esc(fmtClock(at))} unless power returns.`, { actions: cancel });
+      `The cluster shutdown starts at about ${esc(fmtClock(at))} unless power returns.${r.reads_failing ? " UPS reads keep failing." : ""}`,
+      { actions: cancel });
   }
   return "";
 }

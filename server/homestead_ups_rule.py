@@ -6,14 +6,26 @@ present.
 
 Every doubt resolves to not starting:
 - only a fresh battery reading (OB, read this round, not late) moves the rule;
-  silence, a late reading, no power state, OL with OB, and a calibration (CAL)
-  hold it: the count does not advance and nothing starts;
-- the time on battery is the rule's own count of confirmed battery seconds,
-  measured on the monotonic clock between battery readings in a row, kept in
-  the cluster (countdown.json) so a new leader or a restart carries on from it
-  and never jumps ahead; a gap of GAP since the last battery reading ends the
-  power cut, so a count never carries into the next one; a started or
-  cancelled mark is never ended by a gap, only by a fresh mains reading;
+  silence, a late reading and no power state start nothing (the time goes on,
+  below); OL with OB and a calibration (CAL) hold it: the count does not
+  advance and nothing starts;
+- the time on battery is real time since the power cut began, counted while
+  the last fresh reading said on battery: a failed read, or a silence of any
+  length, neither ends nor pauses it when the next fresh reading is on battery
+  again (only that reading moves the rule, so nothing starts in the silence).
+  Between two readings of this copy it is measured on the monotonic clock,
+  else on the wall clock since the cut's latest reading; it is kept in the
+  cluster (countdown.json) so a new leader or a restart carries on from it. A
+  wall clock that went back more than CLOCK_SLACK starts a new count: a clock
+  set back is not time on battery. So does a silence longer than the runtime
+  the UPS last reported on battery when the UPS then reports clearly more
+  runtime than that (the battery recharged, so mains came back unseen), and
+  any silence longer than that runtime plus SHUTDOWN_ALLOWANCE; with no
+  runtime, a silence longer than the time limit plus SHUTDOWN_ALLOWANCE. That
+  ends a cancelled or failed start too. After MISSED_READS failed reads in a
+  row, the start needs two fresh battery readings in a row again. The time up to and after a reading that is
+  not a clean battery reading (OL OB, CAL) is not counted; reads that keep
+  failing during a countdown raise the countdown alert (READS_FAILING);
 - only the time and runtime limits start it, each after READINGS readings in
   a row; low battery (LB) and a forced shutdown (FSD) never do, as a UPS
   reports them with too little battery left for the shutdown; the runtime limit is off by default, needs RUNTIME_AFTER seconds
@@ -55,11 +67,24 @@ LOOK_FAILS = 3                      # failed looks in a row before the warning
 # pod may wait to be scheduled, pull its image and review the cluster before
 # its first report. Only what is said depends on it: a mark is never retried.
 START_GRACE = 300
-MAX_STEP = UPS.STALE_AFTER          # at most this much is counted between two readings
 READINGS = 2                        # readings in a row the time and runtime limits need
 RUNTIME_AFTER = 60                  # seconds counted on battery before the runtime limit can start it
-GAP = 300                           # seconds since the last battery reading that end a power cut
-CLOCK_SLACK = MAX_STEP              # a wall clock this far behind that reading is not yet a gap
+CLOCK_SLACK = UPS.STALE_AFTER       # a wall clock this far behind the cut's latest reading is not yet set back
+# Reads that keep failing during a countdown: the alert is raised at READS_FAILING
+# failed reads among the last READS_WINDOW, and ends after READS_WINDOW good reads in a row.
+READS_WINDOW = 5
+READS_FAILING = 2
+# Failed reads in a row after which the next battery reading starts a new run of
+# readings in a row: the time is kept, but the start needs two fresh readings again.
+MISSED_READS = UPS.FAILS_UNREACHABLE
+# An assumption: no power cut stays unseen longer than the time limit (or the runtime
+# last reported) plus the 30 minutes a cluster shutdown is given
+# (homestead_cluster_shutdown.LIFETIME). Past that, the rule could not have shut down
+# in time anyway, so a longer silence is taken as mains back unseen.
+SHUTDOWN_ALLOWANCE = 1800
+# A runtime is clearly more than another when it is higher by this many seconds or
+# this part of it, whichever is more: an estimate moves with the load.
+RUNTIME_MARGIN, RUNTIME_MARGIN_PART = 60, 0.1
 RULE_FAILS = 3                      # rounds failed in a row before the warning
 LB_ON_MAINS_FOR = 3600              # low battery on a mains reading is warned about for this long
 ORIGIN = "ups"                      # homestead_cluster_shutdown.ORIGINS
@@ -90,9 +115,9 @@ RUNTIME_HELD_WORDS = ("The UPS runtime limit is above what the UPS reports on ma
 LB_ON_MAINS_WORDS = "The UPS reports low battery while on mains. The battery may need replacing."
 IDLE = UPS.RULE_IDLE
 # This copy's memory of readings: how many in a row, the last one's monotonic
-# time, how many in a row had a runtime below the limit, and which
-# reading of which power cut it last counted.
-FORGOTTEN = {"streak": 0, "last": None, "low": 0, "counted": None}
+# time, how many in a row had a runtime below the limit, which reading of
+# which power cut it last counted, and how many reads failed since the last.
+FORGOTTEN = {"streak": 0, "last": None, "low": 0, "counted": None, "missed": 0}
 _kind = UPS._kind
 
 
@@ -113,13 +138,18 @@ def _finite(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _gap(at, wall):
-    """Whether the last battery reading of a cut (at) is so long before this
-    one (wall) that this is a new power cut. The wall clock is used here
-    only: a time that cannot be read, or a clock that went back, is a gap."""
+def _clearly_more(runtime, base):
+    """A runtime higher than base by RUNTIME_MARGIN, or RUNTIME_MARGIN_PART of base."""
+    return runtime > base + max(RUNTIME_MARGIN, base * RUNTIME_MARGIN_PART)
+
+
+def _went_back(at, wall):
+    """Whether this reading's wall clock (wall) is more than CLOCK_SLACK
+    before the cut's latest reading (at): a clock set back, so the count
+    starts again. A time that cannot be read counts as set back too."""
     if not (_finite(at) and _finite(wall)):
         return True
-    return not -CLOCK_SLACK <= wall - at <= GAP
+    return wall - at < -CLOCK_SLACK
 
 
 # ---- settings and the countdown record ---------------------------------------
@@ -394,7 +424,8 @@ def decide(seen, rule, countdown, memory, mono, new_id):
 
     seen: {"state", "fresh", "flags", "runtime", "wall", "look"}: the UPS
     state after this round, whether this round read a power state that is
-    not late, the round's wall-clock time (used only to find a gap: GAP) and,
+    not late, the round's wall-clock time (to count time between copies and
+    to find a clock set back) and,
     when the countdown carries a started mark, what the shutdown record says
     of it ("running", "spent": ran to its power handover and was released,
     "cancelled": an admin cancelled it, "none": no shutdown behind the mark,
@@ -414,10 +445,15 @@ def decide(seen, rule, countdown, memory, mono, new_id):
     clean = fresh and state == "battery" and "OL" not in flags and "CAL" not in flags
     before = {**FORGOTTEN, **(memory or {})}
     if clean:
-        memory = {"streak": int(before["streak"] or 0) + 1, "last": mono, "counted": before["counted"],
-                  "low": int(before["low"] or 0) + 1 if below and runtime is not None and runtime < below else 0}
-    else:
+        # After MISSED_READS failed reads in a row, this reading starts the readings in a row again.
+        again = int(before["missed"] or 0) >= MISSED_READS
+        memory = {"streak": 1 if again else int(before["streak"] or 0) + 1, "last": mono, "counted": before["counted"],
+                  "low": (1 if again else int(before["low"] or 0) + 1) if below and runtime is not None and runtime < below
+                  else 0, "missed": 0}
+    elif fresh:     # a reading that is not a clean battery one ends the readings in a row
         memory = dict(FORGOTTEN)
+    else:           # no reading this round (a failed read): nothing is known, so nothing ends
+        memory = {**before, "missed": int(before["missed"] or 0) + 1}
     on = bool(rule and rule.get("on"))
     if not on:                          # nothing counts while the rule is off or unreadable
         memory = dict(FORGOTTEN)
@@ -444,10 +480,43 @@ def decide(seen, rule, countdown, memory, mono, new_id):
             return max(0.0, rule["after_minutes"] * 60 - record["seconds"])
         return None
 
+    def silence(record):
+        """Seconds since the cut's latest battery reading: on this copy's
+        monotonic clock when this copy counted that reading, else on the wall
+        clock."""
+        if before["last"] is not None and before["counted"] == (record.get("outage"), record.get("seq")):
+            return max(0.0, mono - before["last"])
+        at = record.get("at")
+        return max(0.0, wall - at) if _finite(at) and _finite(wall) else 0.0
+
+    def since(record):
+        """Seconds on battery since the cut's latest reading; none after a
+        reading that was not a clean battery reading."""
+        return 0.0 if record.get("paused") else silence(record)
+
+    def too_long(record):
+        """Mains came back unseen during a silence, so this is another cut:
+        the silence is longer than the runtime the UPS last reported on
+        battery and the UPS now reports clearly more than that (the battery
+        recharged). A battery still running down reports less, and an
+        estimate that moves with the load not clearly more, so near its end
+        a silence does not restart the count. Whatever the UPS reports, a
+        silence longer than that runtime plus SHUTDOWN_ALLOWANCE does; with
+        no runtime, one longer than the time limit plus SHUTDOWN_ALLOWANCE."""
+        last, quiet = record.get("runtime"), silence(record)
+        if _finite(last):
+            if quiet > last + SHUTDOWN_ALLOWANCE:
+                return True
+            if runtime is not None:
+                return quiet > last and _clearly_more(runtime, last)
+        return quiet > rule["after_minutes"] * 60 + SHUTDOWN_ALLOWANCE
+
     def counted(record):
         """This reading is the cut's latest: a later one only adds time when
         this copy counted the one before it (another copy may have since)."""
         record = {**record, "seq": int(record.get("seq") or 0) + 1, "at": wall}
+        if runtime is not None:         # what a later silence is measured against (too_long)
+            record["runtime"] = runtime
         memory["counted"] = (record["outage"], record["seq"])
         return record
 
@@ -465,8 +534,10 @@ def decide(seen, rule, countdown, memory, mono, new_id):
     # A started or cancelled mark holds for the whole cut, however long the UPS
     # is silent: only a fresh mains reading (above) or a spent shutdown ends it.
     marked = bool(record.get("started") or record.get("cancelled"))
-    if fresh and state == "battery" and record.get("outage") and not marked and _gap(record.get("at"), wall):
-        record = {}                     # a new power cut: the earlier one's count lapses
+    # A silence too long for one cut ends a cancelled or failed start too; a shutdown that runs keeps its mark.
+    if fresh and state == "battery" and record.get("outage") and (
+            not marked and _went_back(record.get("at"), wall) or not pinned and rule and too_long(record)):
+        record = {}                     # the clock was set back, or the silence was too long for one cut
     kept = {k: record[k] for k in ("outage", "started", "failed", "cancelled", "marked_at", "at", "seq") if k in record} \
         if record.get("started") or record.get("cancelled") else {}
     if state == "unread":               # the UPS settings cannot be read: keep only the marks
@@ -488,12 +559,17 @@ def decide(seen, rule, countdown, memory, mono, new_id):
         return done(shown, record)
     if not fresh or state != "battery":
         if "seconds" in record:
-            return done(view("held", "silent", left=frozen(record), record=record), record)
+            # The time goes on in the silence; only a fresh battery reading counts it in.
+            left = frozen(record)
+            left = None if left is None else max(0.0, left - since(record))
+            return done(view("held", "silent", left=left, record=record), record)
         return done(view("idle", reason="Waiting for a battery reading"), record)
-    if "OL" in flags:
-        return done(view("held", "ambiguous", left=frozen(record), record=record), record)
-    if "CAL" in flags:
-        return done(view("held", "calibrating", left=frozen(record), record=record), record)
+    if "OL" in flags or "CAL" in flags:
+        # Not a clean battery reading: the time up to the next clean one is not counted.
+        if "seconds" in record:
+            record = {**record, "paused": True}
+        hold = "ambiguous" if "OL" in flags else "calibrating"
+        return done(view("held", hold, left=frozen(record), record=record), record)
     if not record.get("outage"):
         record = {"outage": new_id}
     if record.get("rule") != fingerprint(rule):     # a new cut, turned on or changed: counts from now
@@ -501,9 +577,8 @@ def decide(seen, rule, countdown, memory, mono, new_id):
         # Readings in a row too: none before this one counts toward a limit.
         memory.update(streak=1, low=int(bool(below and runtime is not None and runtime < below)))
     else:
-        go = before["streak"] >= 1 and before["last"] is not None and \
-            before["counted"] == (record["outage"], record.get("seq"))
-        step = min(max(0.0, mono - before["last"]), MAX_STEP) if go else 0.0
+        step = since(record)
+        record = {k: v for k, v in record.items() if k != "paused"}
         record["seconds"] = round(float(record.get("seconds") or 0.0) + step, 1)
     record = counted(record)
     seconds, limit = record["seconds"], rule["after_minutes"] * 60
@@ -513,7 +588,7 @@ def decide(seen, rule, countdown, memory, mono, new_id):
                                              f"{rule['runtime_below_minutes']}", record=record), record)
         if seconds >= limit:
             return done(view("start", reason=f"On battery for {rule['after_minutes']} minutes", record=record), record)
-    left = limit - seconds
+    left = max(0.0, limit - seconds)
     if below and runtime is not None and not runtime_held:
         left = min(left, max(0.0, runtime - below, RUNTIME_AFTER - seconds))
     return done(view("counting", left=left, record=record), record)
@@ -524,6 +599,7 @@ _memory = {"term": None, **FORGOTTEN}
 _review = {"outage": None, "at": None, "view": None, "audited": None}
 _looked = {"mark": None, "at": None, "look": None, "audited": None, "failed": None, "fails": 0}
 _lb_mains = {"at": None}            # when this copy last saw LB on a mains reading (monotonic)
+_reads = {"failed": [], "failing": False}   # this copy's last READS_WINDOW reads (True: failed)
 QUIET_FOR = 60                      # a log line that repeats every round: at most this often (seconds)
 _quiet = {"unsaved_at": None}       # when "the countdown was not saved" was last logged (monotonic)
 _led = [0]                          # terms this copy has begun as leader (homestead_leader.when_leading)
@@ -547,6 +623,7 @@ def forget():
     _review.update(outage=None, at=None, view=None, audited=None)
     _looked.update(mark=None, at=None, look=None, audited=None, failed=None, fails=0)
     _lb_mains.update(at=None)
+    _reads.update(failed=[], failing=False)
     _quiet.update(unsaved_at=None)
 
 
@@ -694,6 +771,7 @@ def rule_round(now, mono, *, fresh, still_leading, store):
             "wall": now, "look": look}
     if seen["fresh"] and status["state"] == "mains" and "LB" in flags:
         _lb_mains["at"] = mono
+    failing = _reads_failing(not seen["fresh"])
     view, record, memory = decide(seen, rule, countdown, {k: _memory[k] for k in FORGOTTEN}, mono,
                                   uuid.uuid4().hex[:16])
     _memory.update(memory)
@@ -730,7 +808,20 @@ def rule_round(now, mono, *, fresh, still_leading, store):
     _set_view({**view, "mark_said": said, **({"marked": True, "countdown": False} if said else {}), "no_runtime": bool(on and rule["runtime_below_minutes"] and seen["fresh"]
                                           and usable_runtime(seen["runtime"]) is None),
                "look_fails": _looked["fails"] if view.get("hold") == "journal" else 0,
-               "lb_on_mains": lb_on_mains}, status)
+               "lb_on_mains": lb_on_mains, "reads_failing": failing}, status)
+
+
+def _reads_failing(failed):
+    """Whether the UPS reads keep failing: READS_FAILING failed reads among
+    the last READS_WINDOW raise it, and READS_WINDOW good reads in a row end
+    it, so a link that fails now and then says so without flapping."""
+    _reads["failed"] = (_reads["failed"] + [bool(failed)])[-READS_WINDOW:]
+    count = sum(_reads["failed"])
+    if count >= READS_FAILING:
+        _reads["failing"] = True
+    elif count == 0:
+        _reads["failing"] = False
+    return _reads["failing"]
 
 
 def _mark_said(view, before, doubted=False):
@@ -937,18 +1028,29 @@ def facts(status, now):
     silent = (view.get("hold") == "silent" and (status.get("fails", 0) >= UPS.FAILS_UNREACHABLE
                                                  or status.get("state") in ("unreachable", "no-status", "unread"))) \
         or (view.get("countdown") and view.get("phase") in ("counting", "held") and UPS._stale(status, now))
-    if view.get("countdown") and (silent or view.get("hold") in ("store", "ambiguous", "calibrating", "journal")):
+    failing = view.get("reads_failing") and view.get("phase") in ("counting", "held") \
+        and view.get("hold") in ("", "silent")
+    if view.get("countdown") and (silent or failing or view.get("hold") in ("store", "ambiguous", "calibrating",
+                                                                           "journal")):
         left = view.get("left")
-        stands = f" It stands at about {_about(left)} left." if isinstance(left, (int, float)) else ""
-        if silent:
-            title, cause = "The UPS cannot be read during a shutdown countdown", "No fresh UPS reading came."
+        stands = "" if not isinstance(left, (int, float)) else " The time limit has passed." if left <= 0 \
+            else f" It stands at about {_about(left)} left."
+        if silent or failing:
+            # The time on battery goes on: only the start waits for fresh battery readings.
+            title = "The UPS cannot be read during a shutdown countdown" if silent \
+                else "UPS reads keep failing during a shutdown countdown"
+            cause = "No fresh UPS reading came." if silent else "UPS reads keep failing."
+            body = f"{cause} The time on battery is still counted, but the cluster shutdown starts only on " \
+                   f"fresh battery readings.{stands}"
+            resolved = "The UPS is read again during the shutdown countdown"
         else:
-            title, cause = "The UPS shutdown countdown is on hold", f"{HOLD_WORDS[view['hold']]}."
+            title = "The UPS shutdown countdown is on hold"
+            body = f"{HOLD_WORDS[view['hold']]}. The countdown is on hold and the cluster shutdown does not start " \
+                   f"without a fresh battery reading.{stands}"
+            resolved = "The UPS shutdown countdown is no longer on hold"
         out.append({"key": "ups:countdown-held", "category": "outage", "severity": "critical", "urgent": True,
-                    "title": title, "resolved": "The UPS shutdown countdown is no longer on hold",
-                    "body": f"{cause} The countdown is on hold and the cluster shutdown does not start "
-                            f"without a fresh battery reading.{stands}"[:240],
-                    "href": "/system/cluster#clusterUps", "signals": {"condition": 1}})
+                    "title": title, "resolved": resolved,
+                    "body": body[:240], "href": "/system/cluster#clusterUps", "signals": {"condition": 1}})
     if view.get("hold") == "rule":
         out.append({"key": "ups:rule-unread", "category": "degraded", "severity": "degraded",
                     "title": "The UPS shutdown rule's settings could not be read",

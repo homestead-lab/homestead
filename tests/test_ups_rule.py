@@ -86,8 +86,13 @@ class Decide(unittest.TestCase):
                         (seen("battery", ("OB",), fresh=False), "silent")):
             view, record, memory = decide(s, countdown=counting, memory=mem(3, 90.0))
             self.assertEqual((view["phase"], view["hold"]), ("held", hold), s)
-            self.assertEqual(record, counting, "a hold never advances the count")
-            self.assertEqual(memory, RULE.FORGOTTEN, "the next battery reading starts a new run of readings")
+            self.assertEqual(record["seconds"], 120.0, "a hold never advances the count")
+            if s["fresh"]:      # a reading that is not a clean battery one
+                self.assertEqual(memory, RULE.FORGOTTEN, "the next battery reading starts a new run of readings")
+                self.assertTrue(record["paused"], "and the time up to it is not counted")
+            else:               # no reading: nothing is known, so the readings in a row go on
+                self.assertEqual(record, counting)
+                self.assertEqual(memory, {**mem(3, 90.0), "missed": 1})
 
     def test_rule_off_or_unreadable_starts_nothing(self):
         view, record, _ = decide(seen("battery", ("FSD", "OB")), rule={**ON, "on": False}, countdown=cut(290.0))
@@ -156,20 +161,23 @@ class Decide(unittest.TestCase):
         self.assertIsNone(RULE.usable_runtime(0.0))
         self.assertEqual(RULE.usable_runtime(600), 600.0)
 
-    def test_the_count_is_battery_seconds_between_readings_in_a_row_capped(self):
-        _, rec2, m = decide(seen(), countdown=cut(0.0), memory=mem(1, 0.0), mono=10.0)
+    def test_the_count_is_the_real_time_between_battery_readings(self):
+        # Four hours of runtime left: a long silence can still be one cut.
+        _, rec2, m = decide(seen(), countdown=cut(0.0, runtime=4 * 3600.0), memory=mem(1, 0.0), mono=10.0)
         self.assertEqual((rec2["seconds"], m["streak"], m["last"], m["counted"]), (10.0, 2, 10.0, ("o", 8)))
-        # A round that took long adds at most MAX_STEP: never jumps ahead.
-        _, rec3, _ = decide(seen(), countdown=rec2, memory=m, mono=10.0 + 3 * 3600)
-        self.assertEqual(rec3["seconds"], 10.0 + RULE.MAX_STEP)
-        # The first reading after a gap in readings adds nothing.
-        _, rec4, _ = decide(seen(), countdown=rec3, memory=mem(), mono=50000.0)
-        self.assertEqual(rec4["seconds"], rec3["seconds"])
+        # This copy counted the reading before: its monotonic clock measures the time,
+        # whatever the wall clock says.
+        _, rec3, m = decide(seen(wall=WALL + 99999, runtime=3600.0), countdown=rec2, memory=m, mono=10.0 + 3 * 3600)
+        self.assertEqual(rec3["seconds"], 10.0 + 3 * 3600)
+        # A copy that did not count it (a new leader, a restart) goes by the wall clock
+        # since the cut's latest reading.
+        _, rec4, _ = decide(seen(wall=WALL + 99999 + 25), countdown=rec3, memory=mem(), mono=50000.0)
+        self.assertEqual(rec4["seconds"], rec3["seconds"] + 25)
 
-    def test_a_reading_another_copy_counted_since_adds_nothing_here(self):
-        # This copy last counted reading 5; the record is at 7: another copy counted in between.
-        _, record, _ = decide(seen(), countdown=cut(100.0), memory=mem(3, 90.0, counted=("o", 5)))
-        self.assertEqual(record["seconds"], 100.0)
+    def test_a_reading_another_copy_counted_since_adds_only_the_time_since_that_reading(self):
+        # This copy last counted reading 5 (at mono 0); the record is at 7: another copy counted in between.
+        _, record, _ = decide(seen(), countdown=cut(100.0), memory=mem(3, 0.0, counted=("o", 5)))
+        self.assertEqual(record["seconds"], 110.0, "the wall clock since reading 7, never this copy's 100 s")
 
     def test_mains_clears_everything_and_a_new_cut_counts_again(self):
         for stored in (cut(200.0), {"outage": "o", "cancelled": True, "at": WALL},
@@ -223,27 +231,104 @@ class Decide(unittest.TestCase):
             self.assertEqual((view["phase"], record), ("idle", marks))
         self.assertEqual(decide(seen("unread", (), fresh=False), countdown=cut(100.0))[1], {})
 
-    # -- a gap in readings ends a power cut (GAP) ------------------------------
-    def test_a_count_held_for_three_hours_starts_a_new_cut_not_a_shutdown(self):
-        # 4:50 counted, then no reading for 3 hours (mains may have come and gone unseen).
-        view, record, _ = decide(seen(wall=WALL + 3 * 3600), countdown=cut(290.0), memory=mem())
-        self.assertEqual((view["phase"], record["outage"], record["seconds"]), ("counting", "new", 0.0))
+    # -- a silence in readings: battery on both sides is one power cut ------------
+    def test_a_silence_of_three_hours_between_battery_readings_is_counted(self):
+        # 1:00 counted, 4 hours of runtime left, then no reading for 3 hours, then battery again: the same cut.
+        # The UPS then reports less than before: the battery ran down, so it is one cut.
+        view, record, _ = decide(seen(wall=WALL + 3 * 3600, runtime=3600.0), countdown=cut(60.0, runtime=4 * 3600.0),
+                                 memory=mem())
+        self.assertEqual((view["phase"], record["outage"], record["seconds"]), ("counting", "o", 60.0 + 3 * 3600))
+        self.assertEqual(view["left"], 0.0)
+        # The start still needs a second reading in a row.
         view, record, _ = decide(seen(wall=WALL + 3 * 3600 + 10), countdown=record,
-                                 memory=mem(1, 100.0, counted=("new", 1)), mono=110.0)
-        self.assertEqual((view["phase"], record["seconds"]), ("counting", 10.0))
+                                 memory=mem(1, 100.0, counted=("o", 8)), mono=110.0)
+        self.assertEqual((view["phase"], view["reason"]), ("start", "On battery for 5 minutes"))
 
-    def test_a_short_gap_continues_the_cut(self):
-        view, record, _ = decide(seen(wall=WALL + 120), countdown=cut(290.0), memory=mem())
+    def test_a_silence_restarts_the_count_only_when_too_long_and_the_battery_recharged(self):
+        # The cut's latest reading said 20 minutes of runtime left; after the silence the UPS reports 25.
+        stored = cut(60.0, runtime=1200.0)
+        view, record, _ = decide(seen(wall=WALL + 1200, runtime=1500.0), countdown=stored, memory=mem())
+        self.assertEqual((record["outage"], record["seconds"]), ("o", 1260.0), "just within: the same cut")
+        view, record, _ = decide(seen(wall=WALL + 1201, runtime=1500.0), countdown=stored, memory=mem())
+        self.assertEqual((view["phase"], record["outage"], record["seconds"]), ("counting", "new", 0.0),
+                         "longer than the battery could last, and recharged: mains came back unseen")
+        # Longer, but the battery still runs down, or reports more by less than a tenth
+        # (an estimate that moves with the load): the same cut, near its end.
+        for after in (1100.0, 1200.0, 1320.0):
+            _, record, _ = decide(seen(wall=WALL + 1201, runtime=after), countdown=stored, memory=mem())
+            self.assertEqual((record["outage"], record["seconds"]), ("o", 1261.0), after)
+        # Measured on this copy's own clock when it counted the reading.
+        _, record, _ = decide(seen(wall=WALL + 99999, runtime=1500.0), countdown=stored, memory=mem(3, 0.0),
+                              mono=1201.0)
+        self.assertEqual(record["outage"], "new")
+        # No runtime after the silence: the time limit plus 30 minutes bounds it.
+        _, record, _ = decide(seen(wall=WALL + 2100), countdown=stored, memory=mem())
+        self.assertEqual(record["outage"], "o")
+        _, record, _ = decide(seen(wall=WALL + 2101), countdown=stored, memory=mem())
+        self.assertEqual(record["outage"], "new")
+        # The bound is the latest runtime reported: a reading with none keeps it.
+        _, record, _ = decide(seen(runtime=None), countdown=stored, memory=mem(3, 90.0), mono=100.0)
+        self.assertEqual(record["runtime"], 1200.0)
+        _, record, _ = decide(seen(runtime=900.0), countdown=stored, memory=mem(3, 90.0), mono=100.0)
+        self.assertEqual(record["runtime"], 900.0)
+
+    def test_a_silence_longer_than_the_runtime_and_30_minutes_always_restarts_the_count(self):
+        # 4:00 counted with 20 minutes of runtime; NUT silent until a later cut, whose
+        # readings report less (a higher load, an older battery).
+        stored = cut(240.0, runtime=1200.0)
+        _, record, _ = decide(seen(wall=WALL + 3000, runtime=1080.0), countdown=stored, memory=mem())
+        self.assertEqual((record["outage"], record["seconds"]), ("o", 3240.0), "within the runtime + 30 minutes")
+        view, record, memory = decide(seen(wall=WALL + 3001, runtime=1080.0), countdown=stored, memory=mem())
+        self.assertEqual((view["phase"], record["outage"], record["seconds"]), ("counting", "new", 0.0))
+        view, record, _ = decide(seen(wall=WALL + 3011, runtime=1075.0), countdown=record, memory=memory,
+                                 mono=memory["last"] + 10)
+        self.assertEqual((view["phase"], record["seconds"]), ("counting", 10.0), "the new cut's own count")
+        # The same with no runtime after the silence.
+        _, record, _ = decide(seen(wall=WALL + 3001), countdown=stored, memory=mem())
+        self.assertEqual(record["outage"], "new")
+
+    def test_with_no_runtime_reported_the_time_limit_and_30_minutes_bound_a_silence(self):
+        # The bound: the 5-minute limit plus the 30 minutes a cluster shutdown is given.
+        import homestead_cluster_shutdown as CLUSTER_SHUTDOWN
+        self.assertEqual(5 * 60 + CLUSTER_SHUTDOWN.LIFETIME, 2100)
+        view, record, _ = decide(seen(wall=WALL + 2100), countdown=cut(60.0), memory=mem())
+        self.assertEqual((record["outage"], record["seconds"]), ("o", 2160.0), "just within")
+        view, record, _ = decide(seen(wall=WALL + 2101), countdown=cut(60.0), memory=mem())
+        self.assertEqual((record["outage"], record["seconds"]), ("new", 0.0))
+
+    def test_a_silence_too_long_for_one_cut_ends_a_cancel_or_a_failed_start_but_not_a_running_shutdown(self):
+        for marks, look in (({"outage": "o", "cancelled": True, "at": WALL, "seq": 3, "runtime": 60.0}, None),
+                            ({"outage": "o", "started": "a", "at": WALL, "seq": 3, "runtime": 60.0}, "none"),
+                            ({"outage": "o", "started": "a", "at": WALL, "seq": 3, "runtime": 60.0}, "cancelled")):
+            view, record, _ = decide(seen(wall=WALL + 3600, look=look, runtime=1500.0), countdown=marks,
+                                     memory=mem(9, 90.0))
+            self.assertEqual((view["phase"], record["outage"], record.get("cancelled"), record.get("started")),
+                             ("counting", "new", None, None), (marks, look))
+        running = {"outage": "o", "started": "a", "at": WALL, "seq": 3, "runtime": 60.0}
+        for look in (None, "running", "unread"):
+            _, record, _ = decide(seen(wall=WALL + 3600, look=look, runtime=1500.0), countdown=running,
+                                  memory=mem(9, 90.0))
+            self.assertEqual(record, running, look)
+
+    def test_a_short_silence_continues_the_cut_and_counts(self):
+        view, record, _ = decide(seen(wall=WALL + 120), countdown=cut(170.0), memory=mem())
         self.assertEqual((view["phase"], record["outage"], record["seconds"]), ("counting", "o", 290.0))
         view, record, _ = decide(seen(wall=WALL + 130), countdown=record, memory=mem(1, 100.0, counted=("o", 8)),
                                  mono=110.0)
         self.assertEqual((view["phase"], record["seconds"]), ("start", 300.0))
 
+    def test_a_silence_shows_the_time_left_going_down(self):
+        # Battery at WALL (this copy counted it at mono 90), then a failed read 60 s later.
+        view, record, _ = decide(seen("unreachable", (), fresh=False, wall=WALL + 60), countdown=cut(120.0),
+                                 memory=mem(3, 90.0), mono=150.0)
+        self.assertEqual((view["phase"], view["hold"], view["left"]), ("held", "silent", 120.0))
+        self.assertEqual(record, cut(120.0), "nothing is written in the silence")
+
     def test_no_gap_ends_a_cancel_or_a_started_mark(self):
         # Only a fresh mains reading does (or a started shutdown that was spent).
         for marks, hold in (({"outage": "o", "cancelled": True, "at": WALL, "seq": 3}, "cancelled"),
                             ({"outage": "o", "started": "a", "at": WALL, "seq": 3}, "unstarted")):
-            for gap in (RULE.GAP + 1, 3 * 3600, -3600):
+            for gap in (301, 1800, -3600):     # within one cut's bound (no runtime: 5 + 30 minutes)
                 view, record, _ = decide(seen(("battery"), ("FSD", "OB"), wall=WALL + gap, look="none"),
                                          countdown=marks, memory=mem(9, 90.0))
                 self.assertEqual((view["phase"], view["hold"], record["outage"]), ("held", hold, "o"), (marks, gap))
@@ -411,24 +496,19 @@ class Stepped(unittest.TestCase):
                           "path": "/api/cluster/shutdown"})
         self.assertIn("started by the UPS rule", line["detail"])
 
-    def test_gaps_hold_the_count_and_never_restart_it(self):
+    def test_failed_reads_neither_pause_nor_restart_the_count(self):
         kube = self.kube()
         mono = 0.0
         # An intermittent link: two readings, a failed read, again and again.
-        for _ in range(20):
+        for _ in range(9):
             self.step(mono)
             self.step(mono + 10)
             self.step(mono + 20, fail=True)
             mono += 30
-        seconds = self.stored(kube)["seconds"]
-        self.assertEqual(seconds, 200.0, "10 s counted per pair of readings in a row, kept across every gap")
+        self.assertEqual(self.stored(kube)["seconds"], 250.0, "the real time since the first reading")
         self.assertEqual(self.starts(), 0)
-        for _ in range(11):     # the first after a gap adds nothing, then 10 s each
-            self.step(mono)
-            mono += 10
-        self.assertEqual(self.starts(), 1, "it reaches the limit in the end")
 
-    def test_a_new_leader_continues_from_the_stored_count_never_ahead(self):
+    def test_a_new_leader_continues_from_the_stored_count_by_the_wall_clock(self):
         kube = self.kube()
         for mono in range(0, 200, 10):
             self.step(float(mono))
@@ -436,60 +516,82 @@ class Stepped(unittest.TestCase):
         UPS.reset()                  # another copy takes the lead: no memory of this one
         RULE.forget()
         # Its own monotonic clock reads quite differently; the wall clock goes on.
-        self.step(5000.0, now=1_000_200)        # its first reading adds nothing
-        self.assertEqual(self.stored(kube)["seconds"], 190.0)
-        self.step(5010.0, now=1_000_210)
-        self.assertEqual(self.stored(kube)["seconds"], 200.0)
+        self.step(5000.0, now=1_000_230)        # 40 s after the last copy's reading
+        self.assertEqual(self.stored(kube)["seconds"], 230.0)
+        self.step(5010.0, now=1_000_240)
+        self.assertEqual(self.stored(kube)["seconds"], 240.0)
         self.assertEqual(self.starts(), 0)
 
-    def test_the_wall_clock_jumping_never_adds_time_it_only_counts_again(self):
+    def test_the_wall_clock_jumping_never_adds_time_and_going_back_counts_again(self):
         kube = self.kube()
         for n in range(10):
             self.step(10.0 * n, now=1000 + 10 * n)
         self.assertEqual(self.stored(kube)["seconds"], 90.0)
         first = self.stored(kube)["outage"]
-        self.step(100.0, now=1100 + 3 * 3600)     # NTP steps 3 h forward: a gap, so a new count
-        self.assertEqual((self.stored(kube)["seconds"], self.stored(kube)["outage"] != first), (0.0, True))
+        self.step(100.0, now=1100 + 3 * 3600)     # NTP steps 3 h forward: this copy's own clock says 10 s
+        self.assertEqual((self.stored(kube)["seconds"], self.stored(kube)["outage"]), (100.0, first))
         self.step(110.0, now=1110 + 3 * 3600)
-        self.step(120.0, now=1120 - 3 * 3600)     # and 6 h back: a gap again
+        self.step(120.0, now=1120 - 3 * 3600)     # and 6 h back: a clock set back is not time on battery
         self.assertEqual(self.stored(kube)["seconds"], 0.0)
+        self.assertNotEqual(self.stored(kube)["outage"], first)
         self.assertEqual(self.starts(), 0)
 
     def test_a_restart_continues_the_same_outage(self):
         kube = self.kube(countdown={"outage": "cut-1", "rule": FP, "seconds": 250.0, "at": 1_000_000 - 20, "seq": 25})
         RULE.forget()
         UPS.reset()
-        self.step(0.0)
+        self.step(0.0)              # 20 s after the reading before the restart
         self.step(10.0)
-        self.assertEqual(self.stored(kube), {"outage": "cut-1", "rule": FP, "seconds": 260.0, "at": 1_000_010, "seq": 27})
+        self.assertEqual(self.stored(kube), {"outage": "cut-1", "rule": FP, "seconds": 280.0, "at": 1_000_010, "seq": 27})
 
-    def test_a_count_held_for_three_hours_then_a_fresh_pair_is_a_new_cut_and_starts_nothing(self):
+    def test_three_hours_without_a_reading_between_battery_readings_count_and_start_at_the_reading(self):
         kube = self.kube()
-        for mono in range(0, 300, 10):          # 4:50 counted
-            self.step(float(mono))
+        for mono in range(0, 60, 10):           # 0:50 counted, with 4 hours of runtime left
+            self.step(float(mono), runtime=4 * 3600)
         first = self.stored(kube)
-        self.assertEqual(first["seconds"], 290.0)
-        for mono in range(300, 300 + 3 * 3600, 10):     # three hours without a reading
+        for mono in range(60, 60 + 3 * 3600, 10):       # three hours without a reading
             self.step(float(mono), fail=True)
-        for mono in (300.0 + 3 * 3600, 310.0 + 3 * 3600):
-            status = self.step(mono)
-        self.assertEqual(self.starts(), 0)
-        self.assertEqual(status["rule"]["phase"], "counting")
-        self.assertNotEqual(self.stored(kube)["outage"], first["outage"])
-        self.assertEqual(self.stored(kube)["seconds"], 10.0)
+            self.assertEqual(self.starts(), 0, "nothing starts in the silence")
+        self.step(60.0 + 3 * 3600, runtime=3600)       # the battery ran down meanwhile
+        self.assertEqual(self.stored(kube)["outage"], first["outage"])
+        self.assertEqual(self.stored(kube)["seconds"], 60.0 + 3 * 3600)
+        self.assertEqual(self.starts(), 0, "after three failed reads in a row, one reading is not two")
+        self.step(70.0 + 3 * 3600, runtime=3590)
+        self.assertEqual(self.starts(), 1, "battery again, twice: the time limit has passed")
+
+    def test_a_cut_that_ended_unseen_does_not_start_the_shutdown_days_later(self):
+        # The NUT server stops answering mid-cut (20 minutes of runtime left); mains
+        # comes back unseen; days later a new cut begins and the NUT server answers on battery.
+        kube = self.kube()
+        for mono in range(0, 200, 10):
+            self.step(float(mono), runtime=1200)
+        first = self.stored(kube)["outage"]
+        for mono in range(200, 400, 10):
+            self.step(float(mono), fail=True)
+        later = 200.0 + 3 * 86400
+        for n in range(6):
+            status = self.step(later + 10 * n, runtime=1500)
+        self.assertEqual(self.starts(), 0, "the new cut counts from its own start")
+        self.assertNotEqual(self.stored(kube)["outage"], first)
+        self.assertEqual((self.stored(kube)["seconds"], status["rule"]["phase"]), (50.0, "counting"))
+        for n in range(6, 31):
+            self.step(later + 10 * n, runtime=1500)
+        self.assertEqual(self.starts(), 1, "at the new cut's own 5 minutes")
 
     def test_a_two_minute_gap_continues_the_cut(self):
         kube = self.kube()
-        for mono in range(0, 290, 10):          # 4:40 counted
+        for mono in range(0, 120, 10):          # 1:50 counted
             self.step(float(mono))
         first = self.stored(kube)
-        for mono in range(290, 410, 10):        # two minutes without a reading
+        for mono in range(120, 240, 10):        # two minutes without a reading
             self.step(float(mono), fail=True)
-        self.step(410.0)
-        self.assertEqual((self.stored(kube)["outage"], self.stored(kube)["seconds"]), (first["outage"], 280.0))
-        self.step(420.0)
-        self.step(430.0)
-        self.assertEqual(self.starts(), 1, "the count went on to the limit")
+        self.step(240.0)
+        self.assertEqual((self.stored(kube)["outage"], self.stored(kube)["seconds"]), (first["outage"], 240.0))
+        self.step(250.0)
+        self.assertEqual(self.starts(), 0)
+        for mono in range(260, 310, 10):
+            self.step(float(mono))
+        self.assertEqual(self.starts(), 1, "the count went on to the limit at 5 minutes")
 
     def test_a_short_blip_with_a_low_runtime_starts_nothing(self):
         # A UPS whose normal runtime (10 minutes) is under the runtime limit (15):
@@ -534,20 +636,24 @@ class Stepped(unittest.TestCase):
         for mono in range(0, 100, 10):
             self.step(float(mono))
         before = self.stored(kube)
-        for mono in range(100, 340, 10):        # four minutes: under GAP, so the same power cut
+        for mono in range(100, 340, 10):        # four minutes, past the 5-minute limit
             status = self.step(float(mono), fail=True)
-        self.assertEqual(self.stored(kube), before, "nothing advances while the UPS is silent")
-        self.assertEqual(self.starts(), 0)
-        self.assertEqual((status["rule"]["phase"], status["rule"]["hold"]), ("held", "silent"))
+        self.assertEqual(self.stored(kube), before, "nothing is written while the UPS is silent")
+        self.assertEqual(self.starts(), 0, "nothing starts without a fresh battery reading")
+        self.assertEqual((status["rule"]["phase"], status["rule"]["hold"], status["rule"]["left"]),
+                         ("held", "silent", 0.0))
         held = [f for f in UPS.alert_facts(now=1_000_340) if f.get("key") == "ups:countdown-held"]
         self.assertEqual(len(held), 1)
         self.assertEqual((held[0]["severity"], held[0]["urgent"]), ("critical", True))
         self.assertIn("cannot be read", held[0]["title"])
-        # Readings come back on battery: the count goes on from where it was.
+        self.assertIn("The time on battery is still counted", held[0]["body"])
+        # A reading comes back on battery: the silence was time on battery, and the limit has passed.
         self.step(340.0)
-        self.step(350.0)
-        self.assertEqual(self.stored(kube)["seconds"], before["seconds"] + 10.0)
+        self.assertEqual(self.stored(kube)["seconds"], 340.0)
         self.assertEqual(self.stored(kube)["outage"], before["outage"])
+        self.assertEqual(self.starts(), 0, "one reading after the silence is not two in a row")
+        self.step(350.0)
+        self.assertEqual(self.starts(), 1)
 
     def test_silence_then_mains_cancels_the_countdown(self):
         kube = self.kube()
@@ -889,11 +995,14 @@ class Stepped(unittest.TestCase):
         self.assertEqual(self.stored(kube)["seconds"], 90.0)
         import homestead_leader as LEADER
         self.assertIn(RULE._new_term, LEADER._listeners)
+        for mono in range(100, 300, 10):
+            self.step(float(mono))
         RULE._new_term()          # what the leader calls when this copy begins a term
-        self.step(100.0)
-        self.assertEqual(self.stored(kube)["seconds"], 90.0, "the first reading of a term adds nothing")
-        self.step(110.0)
-        self.assertEqual(self.stored(kube)["seconds"], 100.0)
+        self.step(300.0)
+        self.assertEqual(self.stored(kube)["seconds"], 300.0, "the time is kept")
+        self.assertEqual(self.starts(), 0, "the first reading of a term is not two in a row")
+        self.step(310.0)
+        self.assertEqual(self.starts(), 1)
 
     def test_the_round_goes_by_its_own_read_of_the_settings(self):
         kube = self.kube()
@@ -1686,14 +1795,14 @@ class Review3(unittest.TestCase):
                     self.assertEqual(self.facts("ups:shutdown-blocked", 1_000_000 + mono), [], (phase, mono))
         self.assertEqual(self.starts(), 1, "at most one start in a power cut")
 
-    def test_a_cancel_holds_through_any_silence_until_a_fresh_mains_reading(self):
+    def test_a_cancel_holds_through_a_silence_one_cut_could_last_until_a_fresh_mains_reading(self):
         kube = self.kube()
         self.step(0.0)
         self.step(10.0)
         RULE.cancel()
-        for mono in range(20, 20 + 3600, 10):       # an hour with no answer from the UPS
+        for mono in range(20, 20 + 1800, 10):       # half an hour with no answer from the UPS
             self.step(float(mono), fail=True)
-        for mono in range(3620, 4400, 10):          # then the cut goes on, past the time limit
+        for mono in range(1820, 2600, 10):          # then the cut goes on, past the time limit
             status = self.step(float(mono), status=AT_LIMIT)
             self.assertEqual(status["rule"]["hold"], "cancelled", mono)
         self.assertEqual(self.starts(), 0)
@@ -1972,3 +2081,147 @@ class Review4(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TEN = {"on": True, "after_minutes": 10, "runtime_below_minutes": 0}
+
+
+class BatteryCount(unittest.TestCase):
+    """The time on battery is real time through failed reads and silences
+    (deep sweep 22-2, 22-3), through step() with the shared fakes. Readings
+    every 10 seconds; mono and the wall clock go together."""
+
+    setUp = Stepped.setUp
+    kube, step, stored, starts = Stepped.kube, Stepped.step, Stepped.stored, Stepped.starts
+
+    def held(self, now):
+        return [f for f in UPS.alert_facts(now=now) if f.get("key") == "ups:countdown-held"]
+
+    def run_until_start(self, failed, until=1200):
+        """Readings every 10 s from 0; failed(n) says whether read n fails.
+        Returns the mono of the reading that started the shutdown."""
+        for n in range(until // 10):
+            self.step(10.0 * n, fail=failed(n))
+            if self.starts():
+                return 10.0 * n
+        return None
+
+    def test_one_failed_read_in_three_starts_a_5_minute_limit_at_5_minutes(self):
+        self.kube()
+        self.assertEqual(self.run_until_start(lambda n: n % 3 == 2), 300.0, "not about 15 minutes")
+
+    def test_two_failed_reads_in_three_still_count_and_start_at_5_minutes(self):
+        kube = self.kube()
+        for n in range(10):
+            self.step(10.0 * n, fail=n % 3 != 0)
+        self.assertEqual(self.stored(kube)["seconds"], 90.0, "readings at 0, 30, 60 and 90")
+        RULE.forget()
+        UPS.reset()
+        kube = self.kube()
+        self.assertEqual(self.run_until_start(lambda n: n % 3 != 0), 300.0)
+
+    def test_a_6_minute_silence_mid_cut_is_counted_and_alerted(self):
+        kube = self.kube(rule=TEN)
+        for mono in range(0, 110, 10):          # 1:40 on battery
+            self.step(float(mono))
+        alerted = []
+        for mono in range(110, 470, 10):        # six minutes with no answer
+            status = self.step(float(mono), fail=True)
+            alerted.append(bool(self.held(1_000_000 + mono)))
+            self.assertEqual(self.starts(), 0)
+        self.assertEqual(alerted[0], False, "one failed read is not yet an alert")
+        self.assertTrue(all(alerted[1:]), "two failed reads raise it, and it holds through the silence")
+        self.assertEqual(status["rule"]["hold"], "silent")
+        self.step(470.0)                        # battery on the other side
+        self.assertEqual(self.stored(kube)["seconds"], 470.0, "the silence is time on battery")
+        self.assertEqual(self.starts(), 0)
+        for mono in range(480, 600, 10):
+            self.step(float(mono))
+        self.assertEqual(self.starts(), 0)
+        self.step(600.0)
+        self.assertEqual(self.starts(), 1, "10 minutes after the cut began")
+
+    def test_reads_that_fail_now_and_then_raise_the_alert_on_good_rounds_too(self):
+        self.kube(rule=TEN)
+        for n in range(3):                      # 0, 10, 20 good
+            self.step(10.0 * n)
+        self.step(30.0, fail=True)              # one failure: no alert
+        self.step(40.0)
+        self.assertEqual(self.held(1_000_040), [])
+        self.step(50.0, fail=True)              # a second within five reads
+        self.step(60.0)
+        [fact] = self.held(1_000_060)
+        self.assertEqual(UPS.STATUS["rule"]["phase"], "counting", "a good round between them")
+        self.assertEqual(fact["title"], "UPS reads keep failing during a shutdown countdown")
+        self.assertEqual(fact["resolved"], "The UPS is read again during the shutdown countdown")
+        self.assertTrue(fact["body"].startswith("UPS reads keep failing. The time on battery is still counted"))
+        for n in range(7, 10):                  # good reads 2 to 4 after the failure: not yet five in a row
+            self.step(10.0 * n)
+            self.assertEqual(len(self.held(1_000_000 + 10 * n)), 1, n)
+        self.step(100.0)                        # the fifth
+        self.assertEqual(self.held(1_000_100), [])
+
+    def test_a_silence_near_an_empty_battery_keeps_the_count_and_the_shutdown_still_starts(self):
+        # Limit 30 minutes. At 29:00 the UPS says 90 s of runtime left, then NUT is silent
+        # for 100 s; the battery is still running down when it answers again.
+        self.kube(rule={"on": True, "after_minutes": 30, "runtime_below_minutes": 0})
+        for mono in range(0, 1740, 10):
+            self.step(float(mono), runtime=2400 - mono)
+        self.step(1740.0, runtime=90)
+        for mono in range(1750, 1840, 10):
+            self.step(float(mono), fail=True)
+        self.step(1840.0, runtime=80)
+        self.assertEqual(self.starts(), 0, "the first reading after a silence is not two in a row")
+        self.step(1850.0, runtime=70)
+        self.assertEqual(self.starts(), 1, "the count was kept: the shutdown starts at 30:50")
+
+    def test_a_runtime_a_little_higher_after_a_silence_near_an_empty_battery_keeps_the_count(self):
+        # Limit 30: 90 s of runtime at 29:00, 100 s of silence, then 95 s as the load falls.
+        kube = self.kube(rule={"on": True, "after_minutes": 30, "runtime_below_minutes": 0})
+        for mono in range(0, 1740, 10):
+            self.step(float(mono), runtime=2400 - mono)
+        self.step(1740.0, runtime=90)
+        first = self.stored(kube)["outage"]
+        for mono in range(1750, 1840, 10):
+            self.step(float(mono), fail=True)
+        self.step(1840.0, runtime=95)
+        self.assertEqual((self.stored(kube)["outage"], self.stored(kube)["seconds"]), (first, 1840.0))
+        self.step(1850.0, runtime=93)
+        self.assertEqual(self.starts(), 1, "the shutdown starts on time, at 30:50")
+
+    def test_a_ups_without_runtime_keeps_a_cut_through_a_silence_longer_than_its_time_limit(self):
+        kube = self.kube(rule=TEN)
+        for mono in range(0, 100, 10):
+            self.step(float(mono))
+        first = self.stored(kube)["outage"]
+        for mono in range(100, 1000, 10):       # 15 minutes of silence: past the 10-minute limit, within 40
+            self.step(float(mono), fail=True)
+        self.step(1000.0)
+        self.assertEqual((self.stored(kube)["outage"], self.stored(kube)["seconds"]), (first, 1000.0))
+        self.step(1010.0)
+        self.assertEqual(self.starts(), 1)
+
+    def test_one_battery_reading_after_a_silence_then_mains_starts_nothing(self):
+        self.kube()
+        for mono in range(0, 290, 10):          # 4:40 counted
+            self.step(float(mono))
+        for mono in range(290, 410, 10):        # a 2-minute silence: the limit passes in it
+            self.step(float(mono), fail=True)
+        self.step(410.0)                        # one OB reading (a sag, a stale OB on reconnect)
+        self.step(420.0, status="OL")
+        self.assertEqual(self.starts(), 0)
+
+    def test_two_failed_reads_in_a_row_keep_the_readings_in_a_row(self):
+        self.kube()
+        for mono in range(0, 280, 10):
+            self.step(float(mono))
+        self.step(280.0, fail=True)
+        self.step(290.0, fail=True)
+        self.step(300.0)
+        self.assertEqual(self.starts(), 1, "fewer than three failed reads in a row: still in a row")
+
+    def test_failed_reads_on_mains_raise_no_countdown_alert(self):
+        self.kube(rule=TEN)
+        for n in range(6):
+            self.step(10.0 * n, status="OL", fail=n % 2 == 1)
+        self.assertEqual(self.held(1_000_050), [])

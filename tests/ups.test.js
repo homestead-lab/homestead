@@ -210,12 +210,25 @@ test("blocked: a count of checks only, never the review's words", () => {
   assert.doesNotMatch(html, /node-a secret/);
 });
 
-test("silence during a countdown: on hold, nothing starts without a reading", () => {
-  const { ctx, callouts } = load();
-  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "unreachable", fails: 3, read_at: 900, error: "x",
+test("silence during a countdown: the time is still counted, nothing starts without a reading", () => {
+  let { ctx, callouts } = load();
+  let html = ctx.upsClusterCardHtml({ ...SET, status: { state: "unreachable", fails: 3, read_at: 900, error: "x",
     rule: { ...RULE_ON, phase: "held", hold: "silent", reason: "The UPS cannot be read" } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The UPS cannot be read during the countdown"]]);
+  assert.match(html, /The UPS cannot be read\. The time on battery is still counted\. The shutdown starts only on a fresh battery reading\./);
+  // OL OB or CAL: the count itself waits.
+  ({ ctx, callouts } = load());
+  html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000, flags: ["OB", "OL"],
+    rule: { ...RULE_ON, phase: "held", hold: "ambiguous", reason: "The UPS reports mains and battery at once (OL OB)" } } }, 1000);
   assert.deepEqual(callouts, [["bad", "The UPS shutdown countdown is on hold"]]);
-  assert.match(html, /The UPS cannot be read\. Nothing starts without a fresh battery reading\./);
+  assert.match(html, /Nothing starts without a fresh battery reading\./);
+});
+
+test("a countdown whose UPS reads keep failing says so", () => {
+  const { ctx } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "counting", left: 120, reads_failing: true } } }, 1000);
+  assert.match(html, /starts at about clock\(1120\) unless power returns\. UPS reads keep failing\./);
 });
 
 test("started, cancelled and a UPS with no runtime are said plainly", () => {
