@@ -257,12 +257,43 @@ Tools come in three classes:
 | `create_service` | Creates or updates a Service as preview_service reviewed it | `network:manage` | change |
 | `get_ip_addresses` | The address plan: subnets, records and what was seen on the network | `read` | read |
 | `free_ip_addresses` | Addresses that are free to use | `read` | read |
-| `save_ip_record` | Notes what an address is for: settings {ip, name, notes, reserved} | `network:manage` | change |
-| `save_ip_records` | Applies the same changes to many addresses | `network:manage` | change |
+| `get_ip_record` | Look up one stored IPAM record and its revision by IPv4 address | `read` | read |
+| `search_ip_records` | Find stored records by text, subnet, owner, tag, kind or device category | `read` | read |
+| `save_ip_record` | Create one record or update selected fields, with an optional revision check | `network:manage` | change |
+| `save_ip_records` | Set kind, category, owner or note and add or remove tags across addresses. Cannot delete records | `network:manage` | change |
 | `import_ip_records` | Imports address records from CSV text | `network:manage` | change |
 | `scan_subnet` | Looks for what answers on a subnet | `network:manage` | change |
 | `save_subnets` | The subnets the address plan covers: each {cidr, name} | `network:manage` | change |
 | `sync_unifi` | Reads clients and leases from the UniFi controller now | `network:manage` | change |
+
+#### Reading and editing the address plan
+
+Use `search_ip_records` with `{"query":"printer","cidr":"192.0.2.0/24","tag":"office"}`
+to find office printers on one subnet. Text matches part of an address, MAC,
+name, hostname, owner, note, kind, category or tag, ignoring case. Combine
+it with exact filters for `owner`, `tag`, `kind` and `category`. Results come
+in IP order, up to ten per page. Pass `next_offset` as `offset` with the same
+filters until it is null.
+
+Use `get_ip_record` with `{"ip":"192.0.2.12"}` for one address. These two reads
+use saved records only. A missing record (`found: false`) may still be in
+use. Check `free_ip_addresses` when choosing an address.
+
+To create a record only if it is absent, call `save_ip_record` with
+
+```json
+{"revision":"new","settings":{"ip":"192.0.2.12","name":"Office printer","kind":"reserved","tags":["office"]}}
+```
+
+To update an existing record, pass its latest `revision` from either read
+or the last save alongside `settings`. Include `ip` and just the fields to
+change. If the record changed, read it again and review the edit. Older
+clients that omit `revision` create or update whatever is there at call time.
+
+You can set `name`, `mac`, `kind`, `category`, `owner`, `note` and `tags`. An
+empty string clears a text field. Supplying `tags` replaces the list and
+`[]` clears it. The kind `reserved` holds an address for later, while
+`reservation` documents a DHCP reservation. Neither changes your DHCP server.
 
 ### Kubernetes objects
 
