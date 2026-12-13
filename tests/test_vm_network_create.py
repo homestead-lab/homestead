@@ -124,6 +124,15 @@ class HostInterfaceNetworkTests(HostInterfaceFixture):
         self.PROBES["n3"] = {"cpu": 1}
         self.assertEqual(("bridge", "br0"), (self.make(interface="br0")["type"], self.make(interface="br0")["bridge"]))
 
+    def test_an_existing_vlan_device_of_any_name_is_used(self):
+        # netplan's vlans: named vlan20, not eth0.20; a second VLAN 20 on eth0
+        # is refused by the kernel (#1703).
+        for node in ("n1", "n2"):
+            self.PROBES[node]["interfaces"].append({"name": "vlan20", "kind": "vlan", "master": "", "vlan_id": 20, "link": "eth0"})
+        self.assertEqual("vlan20", self.make(interface="eth0", vlan="20")["master"])
+        with self.assertRaisesRegex(ValueError, "no interface for VLAN 30"):
+            self.make(interface="eth0", vlan="30")
+
     def test_without_multus_it_says_how_to_install_it(self):
         self.multus = False
         with self.assertRaisesRegex(ValueError, "Settings > Cluster > Add-ons"):

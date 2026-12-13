@@ -361,6 +361,16 @@ data:
     POD_IFACES = ("lo", "veth", "cni", "flannel", "cali", "vxlan", "kube", "docker", "tunl", "genev",
                   "lxc", "tap", "vnet", "cilium", "weave", "nodelocaldns", "k6t", "virbr")
 
+    def _vlans():
+        """{VLAN device: (its ID, the interface it is on)}, from the host's own
+        network namespace (PID 1's), whatever the devices are called."""
+        found = {}
+        for line in (_read(f"{PROC}/1/net/vlan/config") or "").splitlines():
+            parts = [part.strip() for part in line.split("|")]
+            if len(parts) == 3 and parts[1].isdigit():
+                found[parts[0]] = (int(parts[1]), parts[2])
+        return found
+
     def interfaces():
         """The host's own network interfaces a LAN network can sit on: NICs,
         bridges, bonds and VLANs, with the bridge each NIC is in. Read from the
@@ -370,6 +380,7 @@ data:
             names = sorted(os.listdir(base))
         except OSError:
             return []
+        vlans = _vlans()
         out = []
         for name in names:
             if name.startswith(POD_IFACES):
@@ -381,13 +392,16 @@ data:
                 kind = "bond"
             elif os.path.exists(f"{path}/device"):
                 kind = "nic"
-            elif "." in name:
+            elif "." in name or name in vlans or "DEVTYPE=vlan" in (_read(f"{path}/uevent") or "").splitlines():
+                # netplan's vlans: are often named vlan20 or storage, not nic.20.
                 kind = "vlan"
             else:
                 continue
             master = os.path.basename(os.path.realpath(f"{path}/master")) if os.path.exists(f"{path}/master") else ""
             row = {"name": name, "kind": kind, "up": _read(f"{path}/operstate") in ("up", "unknown"),
                    "master": master}
+            if kind == "vlan" and name in vlans:
+                row["vlan_id"], row["link"] = vlans[name]
             row.update(port_facts(path, kind))
             out.append(row)
         return out

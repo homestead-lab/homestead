@@ -45,6 +45,10 @@ def host_interfaces(probes):
             row = seen.setdefault(iface["name"], {"name": iface["name"], "kind": iface.get("kind", ""),
                                                   "nodes": [], "master": iface.get("master", "")})
             row["nodes"].append(node)
+            if iface.get("kind") == "vlan" and iface.get("link"):
+                # A VLAN of its own name (vlan20) says its ID and NIC (#1703).
+                row.setdefault("vlan_id", iface.get("vlan_id"))
+                row.setdefault("link", iface["link"])
             if iface.get("kind") == "bridge":
                 row["kind"] = "bridge"
     rows = list(seen.values())
@@ -113,6 +117,11 @@ def _host_network_config(cfg, options, name):
         import homestead_macvtap as MACVTAP
         return MACVTAP.nad_config(name), iface, True, {"k8s.v1.cni.cncf.io/resourceName": MACVTAP.resource(iface)}
     master = f"{iface}.{vlan}" if vlan else iface
+    if vlan and known and master not in known:
+        # The hosts' own VLAN device for it, whatever it is called: the kernel
+        # refuses a second one with the same ID on the same NIC (#1703).
+        master = next((r["name"] for r in known.values() if r.get("kind") == "vlan" and r.get("link") == iface
+                       and str(r.get("vlan_id")) == vlan), master)
     if vlan and known and master not in known:
         # macvlan rides a host interface; a VLAN needs the host's own for it.
         raise ValueError(f"the hosts have no interface for VLAN {vlan}. Add {master} on {iface} on each host "
