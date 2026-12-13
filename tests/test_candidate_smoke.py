@@ -37,7 +37,15 @@ class CandidateSmokeTests(unittest.TestCase):
         guest = Mock()
         source = "pvc-source"
         backup = {"status":{"url":"s3://validation@us-east-1/?backup=smoke-backup&volume=pvc-source","volumeSize":"1073741824"}}
-        def kubectl(command):
+        target_writes = []
+        def kubectl(command, **options):
+            if "get --raw=/readyz" in command:
+                return "ok"
+            if "patch backuptargets.longhorn.io default" in command:
+                target_writes.append(command)
+                if len(target_writes) == 1:
+                    raise RuntimeError('failed calling webhook "mutator.longhorn.io": context deadline exceeded')
+                return "patched"
             if command.startswith("get pvc smoke-rwo"):
                 return source
             if "get backups.longhorn.io" in command:
@@ -50,12 +58,20 @@ class CandidateSmokeTests(unittest.TestCase):
         inventories = iter([[], [waiting], [{**published,"metadata":{"deletionTimestamp":"now"}}], [published]])
         guest.kubectl.side_effect = kubectl
         with patch.object(checks, "resource") as create, patch.object(checks, "wait_for"), patch.object(checks, "read_markers") as read:
-            def wait(what, probe, seconds):
+            def wait(what, probe, seconds, **options):
+                if "default backup target" in what:
+                    self.assertEqual(180, seconds)
+                    self.assertIsNot(probe(), True)
+                    self.assertIs(probe(), True)
+                    return
                 self.assertTrue("external backup inventory" in what and seconds > 0)
                 self.assertEqual([False,False,False,True], [probe() for _ in range(4)])
                 self.assertFalse(any(c.args[1]["kind"] == "Volume" for c in create.call_args_list))
             guest.wait.side_effect = wait
             checks.backup_restore(guest,"original")
+        self.assertEqual(2, len(target_writes))
+        self.assertEqual(target_writes[0], target_writes[1])
+        self.assertIn("--type=merge", target_writes[0])
         restored, = [c.args[1] for c in create.call_args_list if c.args[1]["kind"] == "Volume"]
         self.assertEqual(("smoke-restored", backup["status"]["url"]), (restored["metadata"]["name"],restored["spec"]["fromBackup"]))
         read.assert_called_once_with(guest, "smoke-restore-reader", ["smoke-restored"], ["original-0"])
@@ -318,15 +334,39 @@ class CandidateSmokeTests(unittest.TestCase):
         guest.kubectl.side_effect = ["unavailable", "ok", RuntimeError("connection refused"), "ok", json.dumps({"items": []}),
                                      "ok", json.dumps({"items": [{"status":{"phase":"Deployed","observedKubeVirtVersion":"v1.10.0"}}]})]
         def wait(what, probe, limit, **_):
+            self.assertEqual(360 if "KubeVirt" in what else 1200, limit)
             if "KubeVirt" in what:
-                self.assertEqual(180, limit)
                 for _ in range(3):
                     self.assertIsNot(probe(), True)
+                    guest.ssh.assert_not_called()
             self.assertIs(probe(), True)
         guest.wait.side_effect = wait
         checks.console(guest)
         self.assertIn("virtctl-v1.10.0", guest.ssh.call_args_list[0].args[0])
         self.assertIn("assword:", guest.ssh.call_args_list[-1].args[0])
+
+    def test_slow_boot_is_retried_but_never_counts_as_console_input(self):
+        guest = validation_vm.Guest(None, None)
+        discovery = json.dumps({"items":[{"status":{"phase":"Deployed","observedKubeVirtVersion":"v1.10.0"}}]})
+        with patch.object(guest, "kubectl", side_effect=["ok", discovery]), \
+                patch.object(guest, "ssh", side_effect=["", RuntimeError("booting PCI"), ""]) as ssh, \
+                patch.object(validation_vm.time, "sleep"), \
+                patch.object(validation_vm.time, "time", side_effect=[0, 0, 0, 0, 480]):
+            checks.console(guest)
+        self.assertEqual(ssh.call_count, 3)
+        script = ssh.call_args.args[0]
+        self.assertIn("set timeout 360", script)
+        self.assertLess(script.index("smoke-probe"), script.index("assword:"))
+        self.assertGreater(ssh.call_args.kwargs["timeout"], 480)
+
+    def test_an_unready_api_cannot_pass_the_console_check(self):
+        guest = validation_vm.Guest(None, None)
+        with patch.object(guest, "kubectl", side_effect=RuntimeError("readyz check failed")), \
+                patch.object(guest, "ssh") as console, patch.object(validation_vm.time, "sleep"), \
+                patch.object(validation_vm.time, "time", side_effect=[0, 0, 181, 361]), \
+                self.assertRaisesRegex(RuntimeError, "within 6 minutes.*readyz check failed"):
+            checks.console(guest)
+        console.assert_not_called()
 
     def test_readiness_never_substitutes_for_the_write_and_permanent_errors_fail(self):
         guest = Mock()
