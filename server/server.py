@@ -506,7 +506,7 @@ UPDATES.VERSION = lambda: HOMESTEAD_VERSION
 SMART.bind(kget, DEFAULT_NS, AUTH.smart_signing_key)
 OPS.bind(kget, DATA_DIR, UPDATE_ROLLOUTS.progress, SMART.progress)
 OPS.cdi_send = ksend
-RESTRUCTURE.bind(kget, ksend, raw_get)
+RESTRUCTURE.bind(kget, ksend)
 AFFINITY.bind(kget)
 FAILOVER.bind(kget, ksend)
 LAN.bind(kget, ksend)

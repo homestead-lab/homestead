@@ -61,7 +61,6 @@ TIERS = {
     "low": {"name": "homestead-low", "value": -1000, "preemptionPolicy": "Never",
             "description": "Homestead: waits for room, and never evicts anything."},
 }
-BY_CLASS = {"homestead-critical": "critical", "homestead-normal": "normal", "homestead-low": "low"}
 SYSTEM_VALUE = 1_000_000_000     # above this, Kubernetes' own classes (system-*)
 INT32_MIN = -2_147_483_648
 STEP = 1000                      # how far above or below the default a class Homestead makes sits

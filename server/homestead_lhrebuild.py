@@ -23,8 +23,6 @@ import homestead_storage_guard as GUARD
 
 LH = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
 SETTING = "offline-replica-rebuilding"
-# Marks the setting as one Homestead has set once; after that it is yours.
-DEFAULTED = "homestead.io/offline-rebuilding-default"
 # Marks Longhorn's own offline rebuilding as switched off in favour of Homestead's.
 OWN = "homestead.io/offline-rebuilding-own"
 TICKET = "homestead-rebuild"

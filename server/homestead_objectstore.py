@@ -60,7 +60,6 @@ SCANNER_DEFAULTS = {
 MINIO = "minio/minio"
 UID = 10001                      # RustFS runs as this user, and needs its volume
 _bucket = {"ok": False}
-VIP_ANNOTATION = "kube-vip.io/loadbalancerIPs"
 TARGET_REQUEST = "homestead.io/backup-target-request"
 _target_lock = threading.RLock()
 import homestead_platform as PLATFORM
