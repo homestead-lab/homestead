@@ -575,15 +575,21 @@ def get_workloads(pods=None):
         for p in mine:
             conditions = {c.get("type"): c for c in p.get("status", {}).get("conditions", []) or []}
             ready = conditions.get("Ready", {}).get("status") == "True"
-            waits = []
-            for cs in p.get("status", {}).get("containerStatuses", []) or []:
+            waits, stuck = [], False
+            # Init containers first: one failing holds the app's containers at
+            # PodInitializing, which says nothing of why (#1732).
+            for init, cs in [(True, cs) for cs in p.get("status", {}).get("initContainerStatuses", []) or []] + \
+                    [(False, cs) for cs in p.get("status", {}).get("containerStatuses", []) or []]:
                 waiting = (cs.get("state", {}).get("waiting") or {})
                 if waiting:
                     reason = waiting.get("reason", "Waiting")
                     waits.append({"container": cs.get("name", ""), "reason": reason,
                                   "message": (ROLLOUTS.explain_pull(waiting.get("message")) or waiting.get("message") or "")[:400]})
                     if reason in fatal_reasons:
+                        stuck = True
                         why = ROLLOUTS.explain_pull(waiting.get("message"))
+                        # "{pod}: {reason}[ - {why}]", the shape the alert's pod lead reads.
+                        why = (f"init container {cs.get('name', '')}" + (f": {why}" if why else "")) if init else why
                         fatal_waits.append(f"{p['metadata']['name']}: {reason}" + (f" - {why}" if why else ""))
             if not ready:
                 # Not ready since its Ready condition last changed: a restart
@@ -606,7 +612,7 @@ def get_workloads(pods=None):
             # A pod still fetching its image says how far it has got: events
             # say Pulling, containerd says how many bytes.
             pull = {}
-            if not ready and not p["metadata"].get("deletionTimestamp") and any(
+            if not ready and not stuck and not p["metadata"].get("deletionTimestamp") and any(
                     w["reason"] in ("ContainerCreating", "PodInitializing") for w in waits):
                 try:
                     pull = ROLLOUTS.pull_state(ns, p["metadata"]["name"]) or {}

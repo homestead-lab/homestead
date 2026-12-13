@@ -4,7 +4,11 @@ Dead pods - evicted, failed by a host's graceful shutdown, or completed -
 stay in the cluster until something deletes them. They used to count toward
 the app's Running for, its hosts and its pod count, so an app evicted ten
 days ago and started again five minutes ago read "Running for 10 days" on the
-evicted pod's host. They are still listed, with their phase."""
+evicted pod's host. They are still listed, with their phase.
+
+A failing init container used to give no reason: only its app containers'
+states were read, which wait at PodInitializing, so health said only "0/1
+ready". Its wait is now read like theirs, and reaches the health alert."""
 import sys
 import time
 import unittest
@@ -84,6 +88,30 @@ class DeadPodTests(unittest.TestCase):
         w = row(deployment(), pod("web-old", "node-a", 10 * DAY, deleting=True), pod("web-new", "node-b", 300))
         self.assertLess(w["uptime"], 3600)
         self.assertEqual(["node-b"], w["nodes"])
+
+
+class InitContainerTests(unittest.TestCase):
+    def test_a_crash_looping_init_container_is_the_apps_problem(self):
+        w = row(deployment(ready=0, init=True),
+                pod("web-1", "node-a", 900, ready=False, waiting={"reason": "PodInitializing"},
+                    init_waiting={"reason": "CrashLoopBackOff", "message": "back-off 5m0s"}))
+        self.assertEqual(["web-1: CrashLoopBackOff - init container wait-for-db"], w["problems"])
+        self.assertIn({"container": "wait-for-db", "reason": "CrashLoopBackOff", "message": "back-off 5m0s"},
+                      w["pods"][0]["waiting"])
+        health = CLUSTER.classify_cluster_health([{"name": "node-a", "status": "Ready"}], [w], [])
+        self.assertIn("CrashLoopBackOff", health["health_issues"][0]["reason"])
+        self.assertIn("wait-for-db", health["health_issues"][0]["reason"])
+
+    def test_a_failing_init_container_starts_no_image_pull_lookup(self):
+        with mock.patch.object(server.WORKLOADS.ROLLOUTS, "pull_state") as pull:
+            row(deployment(ready=0, init=True),
+                pod("web-1", "node-a", 900, ready=False, waiting={"reason": "PodInitializing"},
+                    init_waiting={"reason": "CrashLoopBackOff", "message": ""}))
+        pull.assert_not_called()
+
+    def test_an_init_container_that_is_fine_adds_nothing(self):
+        w = row(deployment(init=True), pod("web-1", "node-a", 900))
+        self.assertEqual([], w["problems"])
 
 
 if __name__ == "__main__":
