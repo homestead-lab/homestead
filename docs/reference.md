@@ -2176,6 +2176,7 @@ authenticated.
 | `FILES_IMAGE` | Homestead's own image | image of the helper pod that browses and edits files on a volume |
 | `FILES_SESSION_SECONDS` | `1800` | how long that helper pod may live |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | empty | require Cloudflare Access's signature on requests through a tunnel |
+| `HOMESTEAD_HELM_RELEASE` | empty | the Helm release Homestead was installed as; the chart sets it, so Settings gives the release's `helm upgrade` for permissions instead of `deploy/rbac.yaml` |
 | `PUSH_CONTACT` | project URL | the `mailto:` or `https:` contact push services see in Homestead's VAPID token |
 
 ## Local verification

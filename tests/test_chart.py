@@ -66,6 +66,12 @@ class ChartTests(unittest.TestCase):
         self.assertIn('image: {{ include "homestead.image" . }}', daemonset)
         self.assertIn("checksum/scripts", daemonset)
 
+    def test_homestead_is_told_its_helm_release(self):
+        """Settings gives a Helm install the release's upgrade, not deploy/rbac.yaml,
+        which names lab/homestead and would rebind Homestead's role away from it."""
+        deployment = render_chart.files(render_chart.version())["templates/homestead.yaml"]
+        self.assertIn("- name: HOMESTEAD_HELM_RELEASE\n              value: {{ .Release.Name | quote }}", deployment)
+
 
 if __name__ == "__main__":
     unittest.main()

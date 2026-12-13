@@ -37,7 +37,6 @@ DEFAULTS = {"timeoutSeconds": 1, "periodSeconds": 10, "successThreshold": 1, "fa
 EFFECTS = {("readinessProbe", "/readyz?check=data"):
            "With this release's check, a copy of Homestead that cannot write its data stops taking requests, "
            "even when that is every copy."}
-CHART = "oci://ghcr.io/homestead-lab/charts/homestead"
 # What may go into a command a person copies into a shell. Labels and
 # annotations are free text anyone who may edit the Deployment can write: a
 # value that is not a plain name gives no command, never another name's.
@@ -178,17 +177,9 @@ def _fix(dep, settings, values):
             or ("" if version else "This Homestead's version is not a release version, so the command cannot be given.")
         if refused:
             return "helm", {"note": f"{note} {refused}"}
-        # Not --reuse-values: that renders the new chart with the old chart's
-        # values.yaml, so a value the chart gained since is missing (2.8.301's
-        # samba fails the template) and the old default repository comes back.
-        # The tag is set empty: the documented upgrade stored a pinned one, and
-        # an empty tag is the chart's own appVersion (_helpers.tpl), so the pin
-        # is cleared and later upgrades follow the chart.
-        words = ["helm", "upgrade", release, CHART, "-n", ns, "--version", version, "--reset-then-reuse-values",
-                 "--set-string", "image.tag=", "--wait", "--timeout", "5m"]
         check = (f"Check first with {shlex.join(['helm', 'get', 'values', release, '-n', ns])}: "
                  "an image repository or other value set there is kept.")
-        return "helm", {"note": f"{note} {check} {restart}", "command": shlex.join(words)}
+        return "helm", {"note": f"{note} {check} {restart}", "command": SELF.helm_upgrade(release, ns, version)}
     if not _name(SELF.NS, NAMESPACE_MAX):
         return "manifest", {"note": _no_command("Homestead's namespace")}
     note = ("Run once, wherever kubectl is used. It changes only these checks. "

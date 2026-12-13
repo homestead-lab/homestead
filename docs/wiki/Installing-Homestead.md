@@ -220,15 +220,18 @@ updates; see [Settings](Settings#homestead-updates).
 
 Each release carries the permissions it needs, and Homestead brings its own
 role up to date when it starts. An install older than that feature needs to be
-given that right once:
+given that right once. For the manifest install in `lab`:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/main/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v<version>/deploy/rbac.yaml
 ```
 
-Settings shows this line whenever Homestead finds it cannot update its role.
-Use the version-pinned command shown there. The RBAC-only manifest does not
-replace your Deployment, Service address, configuration or volumes. Avoid
+Settings shows the step whenever Homestead finds it cannot update its role.
+Use the version-pinned command shown there. The file names the `lab` namespace:
+on a Helm install, or any install in another namespace, do not apply it as it
+is, because it would take Homestead's permissions away. A Helm install gets its
+permissions from the chart, so Settings shows the `helm upgrade` below instead.
+The RBAC-only manifest does not replace your Deployment, Service address, configuration or volumes. Avoid
 reapplying the full install manifest over a customised installation just to
 gain a new permission.
 

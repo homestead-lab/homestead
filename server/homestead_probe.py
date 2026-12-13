@@ -184,7 +184,10 @@ def status():
     if ACCOUNT[0] is False and LAST.get("state") not in ("absent", "unknown", "pending"):
         import homestead_self as SELF
         import homestead_version as RELEASE
-        result["account_command"] = f"kubectl apply -f {SELF.RBAC_URL.format(ref='v' + RELEASE.VERSION)}"
+        fix = SELF.permissions_fix(version=RELEASE.VERSION, ref="v" + RELEASE.VERSION)
+        result["account_command"] = fix.get("command", "")
+        if fix.get("note"):
+            result["account_note"] = fix["note"]
     return result
 
 

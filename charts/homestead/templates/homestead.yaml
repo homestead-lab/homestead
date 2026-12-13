@@ -103,6 +103,10 @@ spec:
               value: {{ .Values.cloudflareAccess.teamDomain | quote }}
             - name: CF_ACCESS_AUD
               value: {{ .Values.cloudflareAccess.aud | quote }}
+            # The release this is: Settings then gives the Helm upgrade, never
+            # the manifest's permissions file, which names another namespace.
+            - name: HOMESTEAD_HELM_RELEASE
+              value: {{ .Release.Name | quote }}
           ports:
             - containerPort: 8080
               name: http
