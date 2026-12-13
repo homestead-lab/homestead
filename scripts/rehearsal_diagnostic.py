@@ -80,7 +80,7 @@ if __name__ == "__main__":
             if summary := os.getenv("GITHUB_STEP_SUMMARY"):
                 with open(summary, "a", encoding="utf-8") as out:
                     print("Workloads and restart passed under normal disk conditions. The low-space restart failed. "
-                          "This set remains ineligible for validated updates.", file=out)
+                          "This set did not qualify as fully tested.", file=out)
         if code := recovery_code(receipt):
             print(f"::notice title=Homestead volume recovery::{code}")
             if summary := os.getenv("GITHUB_STEP_SUMMARY"):

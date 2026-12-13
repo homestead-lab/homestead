@@ -411,6 +411,19 @@ class CandidateSmokeTests(unittest.TestCase):
                 self.assertNotIn("pr_qualification", native)
                 self.assertIs(native["passed"], False, "ordinary-only results must never qualify a released kernel")
 
+    def test_original_writer_detaches_before_readers_start(self):
+        guest = Mock()
+        guest.kubectl.side_effect = lambda cmd, **_: "pvc-a" if "get pvc smoke-rwo" in cmd else "pvc-b"
+        with patch.object(checks, "read_holders") as read:
+            checks.seed(guest, "test")
+        commands = [c.args[0] for c in guest.kubectl.call_args_list]
+        deleted = next(i for i,c in enumerate(commands) if c.startswith("delete pod smoke-seed"))
+        reader = next(i for i,c in enumerate(commands) if "smoke-rwo-reader" in c)
+        for pv in ("pvc-a", "pvc-b"):
+            wait = next(i for i,c in enumerate(commands) if f"volumes.longhorn.io/{pv}" in c and "=detached" in c)
+            self.assertTrue(deleted < wait < reader)
+        read.assert_called_once_with(guest, "test", "smoke")
+
     def test_reader_mounts_original_claims_read_only_and_compares_each_marker(self):
         guest = Mock()
         checks.read_markers(guest, "one", checks.CLAIMS, ["first", "second"])

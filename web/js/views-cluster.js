@@ -326,7 +326,7 @@ function rehearsalStatus(status) {
     ${normal ? `<div class="combo-line"><span>Apps and restart with enough space</span>${UI.chip("Passed", "ok")}</div>
       <div class="combo-line"><span>Restart with low disk space</span>${UI.chip("Failed", "warn")}</div>
       ${UI.more("Versions in this test", combinationVersions(normal))}
-      <div class="combo-hint">This test ran on a separate cluster. It cannot qualify this set for updates.</div>`
+      <div class="combo-hint">This test ran on a separate cluster. Only a signed result can enable an update.</div>`
       : '<div class="combo-hint">This ran on a separate test cluster. Only signed results can enable updates.</div>'}
     ${reasons ? `<ul>${reasons}</ul>` : ""}
     <div class="combo-line combo-hint"><span>${icon("clock")}${esc(last.date.slice(0, 10))}</span>${platformRunLink(last.run, "View test run")}</div>
