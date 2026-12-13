@@ -1,6 +1,8 @@
 """No automatic upgrade from a failed run. Only one signed, reviewed destination."""
 import copy
+import datetime
 import unittest
+from unittest.mock import patch
 
 from test_combination_provenance import Github, KEY, provenance, signed
 from test_rolling_kernel import PACKAGES, proof
@@ -94,6 +96,67 @@ class Evidence(unittest.TestCase):
             change(broken)
             with self.assertRaises(ValueError):
                 ci.conditional_record(broken, self.trial, RUN, REVISION)
+
+
+class Compatibility(unittest.TestCase):
+    def setUp(self):
+        result = outcome()
+        result["run"] = RUN + "1"
+        self.row = ci.conditional_record(result, result["trial"], RUN + "1", REVISION)
+        self.before = signed({"generated": "2020-01-01T00:00:00Z", "conditional_combinations": [self.row]})
+        with patch.object(ci.candidates, "host_packages", return_value=PACKAGES):
+            self.plan = ci.scheduled_trial(self.before, "auto", datetime.date(2026, 12, 15), "", "auto")
+        self.proof = proof(self.plan, "upgrade")
+        self.proof.update(attempt=1)
+        self.proof["guests"].pop("pressure")
+        for step in self.proof["guests"]["smoke"]["kernel_roll"]:
+            step["homestead_pod"] = "pod/homestead-example"
+        self.date = "2026-12-13"
+        self.api = Github(result["trial"], self.date)
+        self.api.plan["trial"] = self.plan
+        self.api.add(20, "combination-diagnostics-1-upgrade", "combination-receipt.json", self.proof)
+
+    def verify(self, before, after):
+        provenance.check_publication(before, after, key=KEY, rehearsals=provenance.Rehearsals(self.api.get))
+
+    def proposal(self):
+        evidence = ci.rolling_evidence(self.row, self.proof, self.plan, RUN, REVISION, self.date)
+        return ci.append_warning(self.before, evidence)
+
+    def test_only_paired_signed_results_count_and_never_approve_unattended_or_kernel_changes(self):
+        self.assertEqual(self.row["id"], self.plan["warning_id"])
+        self.assertFalse(list(policy.validated(self.before)))
+        after = self.proposal()
+        self.verify(self.before, after)
+        self.assertEqual([self.row], ci.combinations.check_conditional(after))
+        self.assertFalse(ci.combinations.rows(after))
+        self.assertIsNone(ci.warning_trial(after, 0))
+        validated, = policy.validated(after)
+        self.assertTrue(ci.combinations.matches_installed(after, validated, dict(self.row, homestead="2.9.1-dev.27")))
+        self.assertFalse(ci.combinations.matches_installed(after, validated, dict(self.row, kernel_package_version="9.9")))
+        self.assertEqual(RUN, validated["rolling_run"])
+        self.assertEqual([validated], ci.combinations.rows(policy.scoped(after, self.row["id"])))
+        self.assertEqual([], list(policy.validated(dict(after, conditional_combinations=[dict(self.row, withdrawn=True)]))))
+        with self.assertRaises(ValueError):
+            self.verify(signed(after), dict(after, generated="2099-01-01T00:00:00Z", validated_with_storage_warning=[]))
+        self.api.run["head_branch"] = "feature"
+        with self.assertRaises(ValueError):
+            self.verify(self.before, after)
+
+    def test_ordinary_failures_missing_app_and_mismatched_evidence_never_qualify(self):
+        after = self.proposal()
+        for edit in (lambda r: r.update(control="ordinary"), lambda r: r.update(build="checkout"),
+                     lambda r: r.update(attempt=2), lambda r: r["guests"]["smoke"]["kernel_roll"].pop(),
+                     lambda r: r["guests"]["smoke"]["kernel_roll"][1].pop("homestead_pod"),
+                     lambda r: r["guests"]["smoke"]["checks"][0].update(passed=False)):
+            altered = copy.deepcopy(self.proof)
+            edit(altered)
+            self.api.entries[20] = ("combination-receipt.json", altered)
+            with self.assertRaises(ValueError):
+                self.verify(self.before, after)
+        for wrong in (dict(self.row, kernel_package_version="9.9"), dict(self.row, parts=self.row["parts"] | {"cdi":"v1.0.0"})):
+            with self.assertRaises(ValueError):
+                ci.rolling_evidence(wrong, self.proof, self.plan, RUN, REVISION, self.date)
 
 
 def inventory():

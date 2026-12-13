@@ -814,6 +814,12 @@ CI can publish a passing fresh installation independently of the paths that reac
 
 Settings → Updates shows the latest completed rehearsal and links to its checks. When apps and a normal restart pass but the low-space restart fails, expand **Versions in this test** to see the exact platform and kernel. The report alone cannot enable updates. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
 
+### Validated updates with a storage warning
+
+**Validated** means the exact platform passed normal operation. A set with a low-space warning must also pass a separate rolling restart test on three servers. The test checks that Homestead returns, both original files match and all copies are healthy after each server restarts. The catalogue links to both runs. The warning tells you how long the volumes needed to recover once disk space was available.
+
+Choose **Review update** to check the disks and confirm the risk. This validates the destination on the same kernel package. Changing kernels requires a separately tested upgrade path. Automatic updates and unattended installs skip sets with storage warnings.
+
 ### Conditional updates
 
 On three k3s servers a **Conditional set** means the workload checks and normal restart passed, but one or both volumes stayed offline during the ten-minute low-space test. Both original files had to match after the normal reserve was restored. The signed record keeps the failed run and recovery time. The set is excluded from automatic updates, unattended installs and kernel approvals.

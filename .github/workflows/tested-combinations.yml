@@ -28,7 +28,7 @@ on:
         type: string
         required: false
       mode:
-        description: "Select a test. A kernel preview cannot add a tested set or approve an update."
+        description: "A kernel preview alone cannot validate a set or authorize a kernel change."
         type: choice
         options: [auto, install, transition, kernel-preview]
         default: auto
@@ -93,6 +93,7 @@ jobs:
             if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
               jq -r '(.kind // "combined") as $kind | .target as $t |
                 "### " + (if $kind == "install" then "Fresh install of a complete platform set"
+                          elif .warning_id then "Rolling restart check for a set with a recorded low-space failure"
                           elif $kind == "kernel-preview" then "Rolling kernel preview only · no pressure test or catalogue approval"
                           elif $kind == "transition" then "Optional upgrade between tested installations"
                           else "Combined installation and upgrade rehearsal" end) +
@@ -256,7 +257,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git add data/validated-versions.json
-          git commit -s -m 'Record verified platform combination and upgrade evidence'
+          if jq -e '.warning_id' <<< "$TRIAL" >/dev/null; then
+            git commit -s -m 'Validate normal operation and rolling restarts with a storage warning'
+            echo "Low-space recovery remains a warning. This result cannot approve a kernel change." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git commit -s -m 'Record verified platform combination and upgrade evidence'
+          fi
           git push origin "$branch"
           echo "[Review the tested combination and open a pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
 

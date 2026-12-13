@@ -12,6 +12,7 @@ FIELDS = ("parts", "host", "topology", "homestead")
 # Keep exact HA tests in their own signed section, which those clients safely ignore.
 STATIC = "static_combinations"
 CONDITIONAL = "conditional_combinations"  # Deliberately outside SECTIONS, including for older clients.
+WARNINGS = "validated_with_storage_warning"
 HA = "three-server-ha"
 LAYOUTS = {"combinations": ("single-node", "multi-node"), "ha_combinations": (HA,), STATIC: ("single-node", HA)}
 SECTIONS = tuple(LAYOUTS)
@@ -170,9 +171,32 @@ def check_conditional(document):
     return records
 
 
+def warning_rows(document):
+    """Join signed rolling evidence to the preserved failure for display and guarded moves only."""
+    failures = {r["id"]: r for r in check_conditional(document)}
+    proofs = document.get(WARNINGS, [])
+    if not isinstance(proofs, list):
+        raise ValueError("Expected a list of validated sets with storage warnings")
+    seen, results = set(), []
+    for proof in proofs:
+        if not isinstance(proof, dict) or set(proof) != {"id", "rolling_run", "tested", "rolling_homestead"}:
+            raise ValueError("Missing rolling restart evidence")
+        key = proof["id"]
+        if (not isinstance(key, str) or key not in failures or key in seen
+                or not isinstance(proof["rolling_run"], str) or not RUN.fullmatch(proof["rolling_run"])
+                or proof["rolling_run"] == failures[key]["install_run"]
+                or not _match(r"\d{4}-\d\d-\d\d", proof["tested"])):
+            raise ValueError("Invalid or duplicate rolling restart evidence")
+        datetime.date.fromisoformat(proof["tested"])
+        check_spec(dict(failures[key], homestead=proof["rolling_homestead"]))
+        seen.add(key)
+        results.append({**failures[key], **proof, "upgrades_from": []})
+    return results
+
+
 def check(document, *, signing=False):
     """Preserve historical promotion order and validate independent full-set records and optional paths."""
-    check_conditional(document)
+    warning_rows(document)
     for key in SECTIONS:
         records = document.get(key, [])
         if (not isinstance(records, list) or any(not isinstance(r, dict) or r.get("topology") not in LAYOUTS[key]
