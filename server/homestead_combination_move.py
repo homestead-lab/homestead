@@ -47,7 +47,7 @@ def _live(target_id):
     doc = POLICY.combination_catalog()
     if not doc:
         raise ValueError("The signed catalogue is unavailable.")
-    doc = CONDITIONAL.scoped(doc, target_id)
+    doc = CONDITIONAL.scoped(doc, target_id, inventory["spec"]["topology"])
     target = next((r for r in COMBINATIONS.rows(doc) if r["id"] == target_id), None)
     if not target:
         raise ValueError("The reviewed target is no longer in the signed catalogue.")
@@ -93,7 +93,7 @@ def _check_live(ref, index):
         raise ValueError("The signed destination or remaining steps changed. Open a new review.")
     _health(observed, plan["health"])
     if "disks" in plan:
-        CONDITIONAL.headroom(COMPONENTS.kget, plan["disks"])
+        CONDITIONAL.headroom(COMPONENTS.kget, plan["disks"], topology=observed["topology"])
 
 
 def recheck_current(ref):
@@ -126,8 +126,8 @@ def preview(body):
         evidence = _health(observed)
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
-        if "blocked_volumes" in target:
-            pin["disks"] = CONDITIONAL.headroom(COMPONENTS.kget)
+        if "blocked_volumes" in target or "tested_topology" in target:
+            pin["disks"] = CONDITIONAL.headroom(COMPONENTS.kget, topology=observed["topology"])
         key = _digest(pin)
         now = int(time.time())
         with OPS.transaction() as txn:
@@ -139,8 +139,8 @@ def preview(body):
             plan = {**pin, "created": now, "expires": now + PREVIEW_SECONDS}
             ref = {"plan": plan, "key": key, "checksum": _digest(plan), "stage": "review", "idx": 0}
             title = "Conditional platform update" if "disks" in pin else "Move to a tested combination"
-            if "rolling_run" in target:
-                title = "Validated update with a storage warning"
+            if "rolling_run" in target or "tested_topology" in target:
+                title = "Validated platform update"
             job = OPS.start(KIND, title, {"kind": "Cluster", "name": "Platform"},
                             "/settings?tab=updates#settingsComponents", ref, "Waiting for approval of these exact steps.")
             return {**plan, "id": job["id"], "checksum": ref["checksum"]}
@@ -232,8 +232,8 @@ def resolve(item):
                 ref.update(idx=index + 1, stage="ready")
                 if ref["idx"] == len(plan["steps"]):
                     ref["stage"] = "complete"
-                    if "rolling_run" in plan["target_pin"]:
-                        return "succeeded", 100, "Validated update complete. Health checks passed. Keep free space on every disk."
+                    if "rolling_run" in plan["target_pin"] or "tested_topology" in plan["target_pin"]:
+                        return "succeeded", 100, "Validated update complete. Health checks passed."
                     if "disks" in plan:
                         return "succeeded", 100, "Conditional update complete. Health checks passed. Keep free space on every disk."
                     return "succeeded", 100, "The cluster matches the tested destination. The final health checks passed."
@@ -299,7 +299,7 @@ def job_view(item, out):
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
     if "disks" in ref.get("plan", {}):
         out["move"]["conditional"] = True
-        if ref["plan"]["target_pin"].get("rolling_run"):
+        if ref["plan"]["target_pin"].get("rolling_run") or ref["plan"]["target_pin"].get("tested_topology"):
             out["move"]["validated_with_warning"] = True
             out["move"]["steps"][-1]["tested"] = True
 

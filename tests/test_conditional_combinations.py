@@ -158,6 +158,24 @@ class Compatibility(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.rolling_evidence(wrong, self.proof, self.plan, RUN, REVISION, self.date)
 
+    def test_same_versions_on_one_host_keep_their_real_origin_and_need_an_independent_review(self):
+        self.assertFalse(list(policy.shared_platforms(self.before)))
+        after = self.proposal()
+        row, = policy.shared_platforms(after)
+        self.assertEqual(("single-node", ci.combinations.HA, self.row["id"]),
+                         (row["topology"], row["tested_topology"], row["evidence_id"]))
+        self.assertNotEqual(row["id"], self.row["id"])
+        self.assertFalse(row["kernel_upgrades_from"])
+        self.assertFalse(ci.combinations.installed_record(after, row))
+        self.assertIs(after, policy.scoped(after, row["id"], ci.combinations.HA))
+        self.assertIs(after, policy.scoped(after, self.row["id"], "single-node"))
+        scoped = policy.scoped(after, row["id"], "single-node")
+        self.assertEqual(row, ci.combinations.installed_record(scoped, row))
+        self.assertFalse(ci.combinations.installed_record(scoped, dict(row, kernel_package_version="10.0")))
+        self.assertFalse(list(policy.shared_platforms(dict(after, conditional_combinations=[dict(self.row, withdrawn=True)]))))
+        self.assertFalse(list(policy.shared_platforms(dict(after, static_combinations=[dict(row, withdrawn=True)]))))
+        self.assertFalse(list(policy.shared_platforms(dict(after, static_combinations=[row]))))
+
 
 def inventory():
     hosts, storage = [], []
@@ -173,6 +191,22 @@ def inventory():
 
 
 class Headroom(unittest.TestCase):
+    def test_only_measured_shortfall_or_real_pressure_is_a_local_warning(self):
+        data = inventory()
+        def check():
+            return policy.disk_check(data.__getitem__, ci.combinations.HA)
+        self.assertEqual({"state":"ready", "count":3}, check())
+        disk = data[policy.LH+"nodes"]["items"][1]["status"]["diskStatus"]["data"]
+        disk["conditions"][1]["status"] = "False"
+        self.assertEqual("unknown", check()["state"])
+        disk["storageAvailable"] = 29 * policy.GIB
+        self.assertEqual("low", check()["state"])
+        self.assertIn("two / data needs 6 GiB", check()["reason"])
+        disk["storageAvailable"] = None
+        self.assertEqual("unknown", check()["state"])
+        data["/api/v1/nodes"]["items"][0]["status"]["conditions"][1]["status"] = "True"
+        self.assertEqual("low", check()["state"])
+
     def test_all_disks_including_unrelated_host_and_unknown_readings_block(self):
         data = inventory()
         baseline = policy.headroom(data.__getitem__)

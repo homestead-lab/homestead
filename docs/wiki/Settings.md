@@ -806,7 +806,9 @@ Browsers allow neither on a plain-HTTP address; see
 
 ### How a combination earns a recommendation
 
-The daily rehearsal chooses a published Homestead release, an Ubuntu kernel and exact versions of its managed components. It rotates between one-server k3s, three-server k3s with embedded etcd, and one-server RKE2. A new installation must run workloads and read back its original volumes after both an ordinary power cut and a power cut under disk pressure. On three-server k3s, all three servers must return with their original identities.
+Homestead runs its automated tests on separate test clusters. The daily schedule gives two of every three discovery slots to three-host k3s and one to single-host RKE2. The one-host k3s test remains available on request. Each test uses a published Homestead release, an Ubuntu kernel and exact versions of the managed components. The installer test checks workloads and reads the original files after an ordinary power cut and a separate restart with simulated low disk space. On three-host k3s, all three hosts must return with their original identities.
+
+Single-host k3s can use a matching three-host result for a reviewed platform update. **Tested on three hosts** identifies the source. The kernel package, operating system, required settings and component versions must match. A direct one-host result takes priority. Restarting your only host interrupts service. Kernel upgrade paths and unattended installations still require evidence for your own host layout.
 
 The test record shows which Homestead release ran the checks. Updating Homestead alone keeps the platform result when the kernel package, operating system, architecture, required settings, host layout and all platform versions still match. Older records without an exact kernel package apply only to the Homestead release that ran the test.
 
@@ -814,9 +816,11 @@ CI can publish a passing fresh installation independently of the paths that reac
 
 Settings → Updates shows the latest completed rehearsal and links to its checks. When apps and a normal restart pass but the low-space restart fails, expand **Versions in this test** to see the exact platform and kernel. The report alone cannot enable updates. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
 
-### Validated updates with a storage warning
+### Disk space on this cluster and Homestead test results
 
-**Validated** means the exact platform passed normal operation. A set with a low-space warning must also pass a separate rolling restart test on three servers. The test checks that Homestead returns, both original files match and all copies are healthy after each server restarts. The catalogue links to both runs. The warning tells you how long the volumes needed to recover once disk space was available.
+**This cluster** uses your hosts’ storage readings. A low-space warning identifies a host reporting disk pressure or a disk that needs more space. If a reading is missing, Homestead holds the update until it can verify the disks.
+
+Expand **Homestead test results** to see the simulated low-space test and its recovery time. These timings describe Homestead’s test cluster. A set that failed this test can still qualify as **Validated** if it passed normal operation, recovered both original files once space was available, and passed a separate three-host rolling restart test. Each host must return with Homestead running, the original files intact and all copies healthy.
 
 Choose **Review update** to check the disks and confirm the risk. This validates the destination on the same kernel package. Changing kernels requires a separately tested upgrade path. Automatic updates and unattended installs skip sets with storage warnings.
 

@@ -185,17 +185,21 @@ class TestedCombinationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.transition(self.target, self.source)
 
-    def test_empty_catalogue_discovers_every_supported_layout_and_falls_back_after_a_failed_latest(self):
+    def test_automatic_k3s_uses_three_servers_and_single_host_is_still_explicit(self):
         versions = {p: [v] for p, v in self.source["parts"].items()}
         versions["cdi"] = ["v1.67.0", "v1.66.1"]
         versions["rke2"] = ["v1.37.3+rke2r1"]
         with patch.object(ci, "environments", side_effect=self.one_environment), patch.object(
                 ci.candidates, "releases", side_effect=lambda p, *_: versions[p]):
             trials = [ci.discover({}, day=d) for d in range(6)]
+            single = ci.discover({}, day=0, profile="k3s-single")
             excluded = {"platform": {"cdi": [{"version": "v1.67.0", "status": "bad"}]}}
             older = ci.discover(excluded, day=0, profile="k3s-ha3")
         self.assertTrue(all(t["source"] is None for t in trials))
-        self.assertEqual({("k3s", ci.combinations.HA), ("k3s", "single-node"), ("rke2", "single-node")},
+        self.assertEqual("single-node", single["target"]["topology"])
+        self.assertIn("k3s", single["target"]["parts"])
+        self.assertEqual(4, sum("k3s" in t["target"]["parts"] for t in trials))
+        self.assertEqual({("k3s", ci.combinations.HA), ("rke2", "single-node")},
                          {(next(iter(t["target"]["parts"].keys() & ci.parts.DISTRIBUTIONS.keys())), t["target"]["topology"]) for t in trials})
         self.assertEqual({"v1.67.0", "v1.66.1"}, {t["target"]["parts"]["cdi"] for t in trials})
         self.assertEqual("v1.66.1", older["target"]["parts"]["cdi"])
