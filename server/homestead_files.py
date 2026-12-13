@@ -845,6 +845,9 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
         received = bytearray()
         for _ in _stdout(writer, received):
             pass
+        if not reader_argv:
+            _same_on_both(job, (src_ns, src_pod, posixpath.dirname(_full(sources[0])), dst_ns, dst_pod,
+                                _full(folder), [posixpath.basename(_full(p)) for p in sources]))
         copied = True
         if job["move"]:
             targets = " ".join(_quote(_full(p)) for p in sources)
@@ -860,6 +863,57 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
             if sock:
                 _close_exec(sock)
         job["finished"] = time.time()
+
+
+# What is under the chosen entries, links not followed: run as python3 in the
+# helper (BusyBox find has no -printf). Fails on an entry that is not there.
+TALLY = r"""
+import json, os, stat, sys
+folder, names = sys.argv[1], sys.argv[2:]
+count = {"files": 0, "dirs": 0, "links": 0, "bytes": 0}
+todo = [os.path.join(folder, name) for name in names]
+while todo:
+    path = todo.pop()
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        count["links"] += 1
+    elif stat.S_ISDIR(info.st_mode):
+        count["dirs"] += 1
+        todo.extend(os.path.join(path, entry) for entry in os.listdir(path))
+    elif stat.S_ISREG(info.st_mode):
+        count["files"] += 1
+        count["bytes"] += info.st_size
+print(json.dumps(count, sort_keys=True))
+"""
+
+
+def _tally(namespace, pod, folder, names, volume):
+    answer = _exec(namespace, pod, ["python3", "-c", TALLY, folder, *names], timeout=600)
+    out, err = answer
+    try:
+        if answer.exit_code == 0:
+            return json.loads(out)
+    except ValueError:
+        pass
+    raise ValueError(f"Homestead could not count the files on {volume}. The helper said: "
+                     f"{(err or out.decode('utf-8', 'replace') or 'nothing')[:200]}")
+
+
+def _said(count):
+    def n(value, word):
+        return f"{value} {word}{'' if value == 1 else 's'}"
+    return (f"{n(count['files'], 'file')}, {n(count['dirs'], 'folder')}, {n(count['links'], 'link')} "
+            f"and {n(count['bytes'], 'byte')}")
+
+
+def _same_on_both(job, where):
+    """Both helpers said Success; what arrived must also match what was sent:
+    files, folders, links and file bytes, counted on each volume."""
+    src_ns, src_pod, src_folder, dst_ns, dst_pod, dst_folder, names = where
+    sent = _tally(src_ns, src_pod, src_folder, names, job["from"])
+    arrived = _tally(dst_ns, dst_pod, dst_folder, names, job["to"])
+    if sent != arrived:
+        raise ValueError(f"{job['to']} has {_said(arrived)}, but {job['from']} has {_said(sent)}")
 
 
 def _unconfirmed(job, why):

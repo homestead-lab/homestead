@@ -83,7 +83,7 @@ def stdout_frames(data, piece=700):
     return b"".join(server_frame(1, data[i:i + piece]) for i in range(0, len(data), piece))
 
 
-class Transfers(unittest.TestCase):
+class Exec(unittest.TestCase):
     """transfer() between two volumes, its job run in the same thread."""
 
     def setUp(self):
@@ -128,6 +128,10 @@ class Transfers(unittest.TestCase):
 
     def removed(self):
         return [s for _, s in self.scripts if s.startswith("rm -rf")]
+
+
+class Transfers(Exec):
+    """How the stream ends."""
 
     def test_a_move_whose_both_ends_said_success_removes_the_originals(self):
         job = self.run_transfer(FakeExec(stdout_frames(tar_of(TWO_FILES)) + SUCCESS), FakeExec(SUCCESS))
@@ -182,6 +186,88 @@ class Transfers(unittest.TestCase):
         files._transfer(job, "lab", "homestead-snapshot-files-x", [], "lab", files.pod_name("data-b"), "",
                         reader_argv=["python3", "-c", "reader"], touch_source=False)
         self.assertEqual(("failed", files.ENDED), (job["status"], job["error"]))
+
+
+class Counts(Exec):
+    """Both ends said Success; before a Move removes anything, the files,
+    folders, links and file bytes on both volumes must match."""
+    SAME = '{"files": 2, "dirs": 1, "links": 1, "bytes": 2000}'
+
+    def whole(self):
+        return FakeExec(stdout_frames(tar_of(TWO_FILES)) + SUCCESS), FakeExec(SUCCESS)
+
+    def moved_with_target(self, count, move=True):
+        self.counts = {files.pod_name("data-a"): self.SAME, files.pod_name("data-b"): count}
+        return self.run_transfer(*self.whole(), move=move)
+
+    def test_both_sides_are_counted_over_the_chosen_entries_before_the_removal(self):
+        job = self.moved_with_target(self.SAME)
+        self.assertEqual("done", job["status"])
+        pods = [pod for pod, script in self.scripts if script in ("count", ) or script.startswith("rm -rf")]
+        self.assertEqual([files.pod_name("data-a"), files.pod_name("data-b"), files.pod_name("data-a")], pods)
+
+    def test_a_file_missing_on_the_target_keeps_the_originals(self):
+        self.check_kept('{"files": 1, "dirs": 1, "links": 1, "bytes": 2000}', "1 file,")
+
+    def test_a_folder_missing_on_the_target_keeps_the_originals(self):
+        self.check_kept('{"files": 2, "dirs": 0, "links": 1, "bytes": 2000}', "0 folders")
+
+    def test_a_link_missing_on_the_target_keeps_the_originals(self):
+        self.check_kept('{"files": 2, "dirs": 1, "links": 0, "bytes": 2000}', "0 links")
+
+    def test_fewer_bytes_on_the_target_keep_the_originals(self):
+        self.check_kept('{"files": 2, "dirs": 1, "links": 1, "bytes": 1999}', "1999 bytes")
+
+    def check_kept(self, target, said):
+        job = self.moved_with_target(target)
+        self.assertEqual("failed", job["status"])
+        self.assertEqual([], self.removed())
+        self.assertIn(said, job["error"])
+        self.assertIn("The originals were kept", job["error"])
+        self.assertIn("What was copied is on data-b", job["error"])
+
+    def test_a_plain_copy_that_does_not_match_is_failed(self):
+        job = self.moved_with_target('{"files": 1, "dirs": 1, "links": 1, "bytes": 1000}', move=False)
+        self.assertEqual("failed", job["status"])
+        self.assertIn("Check what arrived on data-b", job["error"])
+
+    def test_a_count_that_fails_keeps_the_originals(self):
+        self.counts = {files.pod_name("data-a"): self.SAME}
+        with mock.patch.object(files, "_exec", side_effect=lambda ns, pod, argv, **k:
+                               POD_EXEC.Output(b"", "No such file or directory: '/data/b'", 1)
+                               if pod == files.pod_name("data-b") else POD_EXEC.Output(self.SAME.encode(), "", 0)):
+            job = self.run_transfer(*self.whole())
+        self.assertEqual("failed", job["status"])
+        self.assertEqual([], self.removed())
+        self.assertIn("No such file or directory", job["error"])
+
+
+class CountScript(unittest.TestCase):
+    """The count runs as python3 in the helper (Alpine, BusyBox find has no
+    -printf); here it runs on a real folder."""
+
+    def count(self, folder, *names):
+        import subprocess
+        done = subprocess.run([sys.executable, "-c", files.TALLY, folder, *names], capture_output=True, text=True)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_it_counts_files_folders_links_and_file_bytes_without_following_links(self):
+        import json
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "photos", "2026"))
+            for rel, size in (("photos/a.jpg", 300), ("photos/2026/b.jpg", 700), ("notes.txt", 5)):
+                with open(os.path.join(root, rel), "wb") as handle:
+                    handle.write(b"x" * size)
+            os.symlink("/etc", os.path.join(root, "photos", "outside"))
+            os.symlink("a.jpg", os.path.join(root, "photos", "same"))
+            code, out, _ = self.count(root, "photos", "notes.txt")
+            self.assertEqual(0, code)
+            self.assertEqual({"files": 3, "dirs": 2, "links": 2, "bytes": 1005}, json.loads(out))
+            code, _, err = self.count(root, "photos", "gone")
+            self.assertNotEqual(0, code)
+            self.assertIn("gone", err)
 
 
 class Downloads(unittest.TestCase):
