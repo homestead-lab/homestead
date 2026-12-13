@@ -130,6 +130,15 @@ spec:
             # the manifest's permissions file, which names another namespace.
             - name: HOMESTEAD_HELM_RELEASE
               value: {{ .Release.Name | quote }}
+            {{- $fixed := list "PORT" "WEBROOT" "DATA_DIR" "DEFAULT_NS" "SMB_NAMESPACE" "SAMBA_UID" "SAMBA_GID" "STORAGE_CLASS" "LB_IP" "HOMESTEAD_NODEPROBE_AUTO_INSTALL" "CF_ACCESS_TEAM_DOMAIN" "CF_ACCESS_AUD" "HOMESTEAD_HELM_RELEASE" "HOMESTEAD_VERSION" "NODEPROBE_SCRIPTS" }}
+            {{- range .Values.extraEnv }}
+            {{- if has .name $fixed }}
+            {{- fail (printf "extraEnv cannot set %s: the chart or the image owns it" .name) }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.extraEnv }}
+            {{- toYaml .Values.extraEnv | nindent 12 }}
+            {{- end }}
           ports:
             - containerPort: 8080
               name: http

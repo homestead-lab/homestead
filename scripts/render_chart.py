@@ -115,6 +115,15 @@ cloudflareAccess:
   teamDomain: ""
   aud: ""
 
+# More settings for Homestead, as a container's env list: any variable in the
+# Configuration table of docs/reference.md that has no value of its own above,
+# such as ENABLE_NODE_POWER or SESSION_TTL_HOURS. One the chart sets from a
+# value above, or that belongs to the image, cannot be set here.
+#   extraEnv:
+#     - name: SESSION_TTL_HOURS
+#       value: "24"
+extraEnv: []
+
 resources:
   requests:
     cpu: 50m
@@ -343,6 +352,15 @@ spec:
             # the manifest's permissions file, which names another namespace.
             - name: HOMESTEAD_HELM_RELEASE
               value: {{ .Release.Name | quote }}
+            {{- $fixed := list "PORT" "WEBROOT" "DATA_DIR" "DEFAULT_NS" "SMB_NAMESPACE" "SAMBA_UID" "SAMBA_GID" "STORAGE_CLASS" "LB_IP" "HOMESTEAD_NODEPROBE_AUTO_INSTALL" "CF_ACCESS_TEAM_DOMAIN" "CF_ACCESS_AUD" "HOMESTEAD_HELM_RELEASE" "HOMESTEAD_VERSION" "NODEPROBE_SCRIPTS" }}
+            {{- range .Values.extraEnv }}
+            {{- if has .name $fixed }}
+            {{- fail (printf "extraEnv cannot set %s: the chart or the image owns it" .name) }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.extraEnv }}
+            {{- toYaml .Values.extraEnv | nindent 12 }}
+            {{- end }}
           ports:
             - containerPort: 8080
               name: http
