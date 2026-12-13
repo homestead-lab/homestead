@@ -17,6 +17,7 @@ import homestead_lan as LAN
 import homestead_workload_edit as WORKLOAD_EDIT
 import homestead_memory as MEMORY
 import homestead_names as NAMES
+import homestead_names_helpers as NAMES_HELPERS
 import homestead_vip_registry as REG
 import homestead_platform as PLATFORM
 import homestead_privileges as PRIV
@@ -165,6 +166,20 @@ def analyze_deploy_intent(cfg):
     return updated
 
 
+def gets_service(cfg):
+    """Whether the app gets a Service of its own name: a published port, and
+    neither the host's network nor a LAN address."""
+    return any(p.get("expose") for p in cfg.get("ports") or []) and cfg.get("network_mode") not in ("host", "lan")
+
+
+def check_service_name(name):
+    """ValueError when this cluster's Kubernetes will refuse name for a Service.
+    The version is read only for a name that starts with a digit."""
+    if name[:1].isalpha():
+        return name
+    return NAMES_HELPERS.service_name(name, SETTINGS_HELPERS.kube_version(D.kget))
+
+
 def _build_single_deployment(cfg):
     name = D._dns_name(cfg.get("workload_name") or cfg.get("name"), "workload name")
     container_name = D._dns_name(cfg.get("container_name") or cfg.get("name"), "container name")
@@ -283,7 +298,9 @@ def _build_single_deployment(cfg):
     }
     svc = None
     exposed = [p for p in cfg.get("ports") or [] if p.get("expose")]
-    if exposed and cfg.get("network_mode") not in ("host", "lan"):
+    if gets_service(cfg):
+        # Checked here, before deploy, import, Compose or the App Store writes anything (#1731).
+        check_service_name(name)
         mode = cfg.get("vip_mode", "shared")
         vip = cfg.get("lb_ip") if mode in ("manual", "automatic") else ((cfg.get("lb_ip") or REG.shared_vip()) if mode == "shared" else "")
         svc_type = "ClusterIP" if cfg.get("network_mode") == "internal" else "LoadBalancer"
@@ -521,3 +538,4 @@ def build_sidecar_deployment(cfg, current):
 # Imported last, so this module can be imported before or after homestead_deploy:
 # both only look these names up when a function runs.
 import homestead_deploy as D  # noqa: E402
+import homestead_settings_helpers as SETTINGS_HELPERS  # noqa: E402
