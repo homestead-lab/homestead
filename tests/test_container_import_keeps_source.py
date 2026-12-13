@@ -1,0 +1,172 @@
+"""A container import keeps what the container ran with on the source (#1702).
+
+Each test reads a container the way Docker reports it, and checks what the
+import offers or creates from it.
+"""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+
+import homestead_imports as imports
+import homestead_container_import as CONTAINER_IMPORT
+from fixtures_source import source
+from fakes.storage_classes import storage_classes
+from rebind import keep_bound
+
+
+class _Module:
+    enterContext = staticmethod(unittest.enterModuleContext)
+
+
+def setUpModule():
+    storage_classes(_Module, "longhorn-r2")
+
+
+SOURCE = source(host="192.0.2.10")
+
+
+def docker_inspect(config=None, host=None, mounts=None):
+    """One container as `docker inspect` prints it."""
+    return {"Id": "a" * 64, "Name": "/app", "State": {"Running": False},
+            "Config": {"Image": "example/app:1", "Env": [], **(config or {})},
+            "HostConfig": {"NetworkMode": "bridge", **(host or {})},
+            "Mounts": mounts or []}
+
+
+class _Inspecting(unittest.TestCase):
+    def setUp(self):
+        self.script, self.extra = "", []
+        self.probe = imports.run_probe
+
+        def probe(tag, script, src, timeout=70):
+            self.script = script
+            return json.dumps([self.item], indent=2).splitlines() + self.extra
+
+        imports.run_probe = probe
+        imports._source = lambda name: dict(SOURCE)
+        # Hardware features are read from the cluster otherwise.
+        self.features = imports.hardware_features
+        imports.hardware_features = lambda: []
+
+    def tearDown(self):
+        imports.run_probe = self.probe
+        imports.hardware_features = self.features
+
+    def inspect(self, item, extra=()):
+        self.item, self.extra = item, list(extra)
+        return imports.inspect_source_container("tower", "app")
+
+
+class CommandAndUserTests(_Inspecting):
+    """15-3: what the container ran, and as whom, comes with it."""
+
+    def test_entrypoint_command_working_folder_and_user_are_read(self):
+        cfg = self.inspect(docker_inspect(config={
+            "Entrypoint": ["cloudflared", "--no-autoupdate"], "Cmd": ["tunnel", "run"],
+            "WorkingDir": "/srv", "User": "99:100"}))
+
+        self.assertEqual(["cloudflared", "--no-autoupdate"], cfg["command"])
+        self.assertEqual(["tunnel", "run"], cfg["args"])
+        self.assertEqual("/srv", cfg["working_dir"])
+        self.assertEqual((99, 100), (cfg["run_as_user"], cfg["run_as_group"]))
+
+    def test_a_command_without_an_entrypoint_runs_as_the_whole_command(self):
+        """Docker runs Cmd on its own when the entrypoint is empty; Kubernetes
+        would put the image's entrypoint in front of args."""
+        cfg = self.inspect(docker_inspect(config={"Entrypoint": None, "Cmd": ["python", "app.py"]}))
+
+        self.assertEqual(["python", "app.py"], cfg["command"])
+        self.assertEqual([], cfg["args"])
+
+    def test_a_user_id_without_a_group_carries_only_the_user(self):
+        cfg = self.inspect(docker_inspect(config={"User": "1000"}))
+
+        self.assertEqual(1000, cfg["run_as_user"])
+        self.assertIsNone(cfg["run_as_group"])
+
+    def test_a_user_id_kubernetes_cannot_hold_is_not_carried(self):
+        cfg = self.inspect(docker_inspect(config={"User": "4294967294"}))
+
+        self.assertIsNone(cfg["run_as_user"])
+
+    def test_an_emptied_entrypoint_is_no_entrypoint(self):
+        """docker run --entrypoint "" stores [""]: Docker then runs Cmd on its own."""
+        cfg = self.inspect(docker_inspect(config={"Entrypoint": [""], "Cmd": ["python", "app.py"]}))
+
+        self.assertEqual((["python", "app.py"], []), (cfg["command"], cfg["args"]))
+
+    def test_empty_arguments_after_an_entrypoint_are_kept(self):
+        """An empty argument is still an argument: the program gets it as written."""
+        for cmd in ([""], ["", ""], ["", "x", ""], []):
+            with self.subTest(cmd=cmd):
+                cfg = self.inspect(docker_inspect(config={"Entrypoint": ["app"], "Cmd": cmd}))
+
+                self.assertEqual((["app"], cmd), (cfg["command"], cfg["args"]))
+
+    def test_a_user_name_is_reported_but_not_carried(self):
+        cfg = self.inspect(docker_inspect(config={"User": "nobody"}))
+
+        self.assertEqual("nobody", cfg["user"])
+        self.assertIsNone(cfg["run_as_user"])
+
+    def test_nothing_set_carries_nothing(self):
+        cfg = self.inspect(docker_inspect())
+
+        self.assertEqual(([], [], "", None), (cfg["command"], cfg["args"], cfg["working_dir"], cfg["run_as_user"]))
+
+
+class _Importing(unittest.TestCase):
+    def setUp(self):
+        self.bodies, self.built = [], []
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(lambda path: {"items": []},
+                     lambda method, path, body=None, **kw: self.bodies.append(body) or
+                     {**(body or {}), "metadata": {**(body or {}).get("metadata", {}), "uid": "created-object"}},
+                     lambda *a, **k: {},
+                     lambda cfg: self.built.append(cfg) or ({"metadata": {"name": cfg["name"]}}, None), "lab", {})
+        imports._source = lambda name: dict(SOURCE)
+
+    def run_import(self, **cfg):
+        CONTAINER_IMPORT.import_container({"source": "tower", "name": "app", "image": "app:1",
+                                           "volumes": [{"name": "app-appdata", "size_gb": 5}], **cfg})
+        return self.built[-1]
+
+    def script(self):
+        job = next(body for body in self.bodies if body and body.get("kind") == "Job")
+        return job["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+
+
+class CommandReachesTheAppTests(_Importing):
+    def test_the_command_and_user_reach_the_app(self):
+        built = self.run_import(mappings=[], command=["cloudflared"], args=["tunnel", "run"],
+                                working_dir="/srv", run_as_user=99, run_as_group=100)
+
+        self.assertEqual((["cloudflared"], ["tunnel", "run"], "/srv", 99, 100),
+                         (built["command"], built["args"], built["working_dir"],
+                          built["run_as_user"], built["run_as_group"]))
+
+    def test_an_import_without_them_sets_none(self):
+        built = self.run_import(mappings=[])
+
+        for key in ("command", "args", "working_dir", "run_as_user", "run_as_group"):
+            self.assertIn(built.get(key), (None, [], ""), key)
+
+    def test_a_user_id_above_65535_carries_as_kubernetes_allows(self):
+        built = self.run_import(mappings=[], run_as_user=100000, run_as_group=100000)
+
+        self.assertEqual((100000, 100000), (built["run_as_user"], built["run_as_group"]))
+
+    def test_a_user_id_kubernetes_cannot_hold_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "user"):
+            self.run_import(mappings=[], run_as_user=2 ** 31)
+
+    def test_a_user_that_is_not_a_number_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "user"):
+            self.run_import(mappings=[], run_as_user="root")
+
+
+if __name__ == "__main__":
+    unittest.main()

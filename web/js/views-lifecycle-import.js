@@ -428,6 +428,33 @@ function importMappingRows(cfg, src) {
   });
 }
 
+/* What the source container ran, and as whom. Docker reports it exactly, so
+   it is carried as it was and shown here only to be read. */
+function importRunSettings(cfg = {}) {
+  const out = {};
+  if ((cfg.command || []).length) out.command = cfg.command;
+  if ((cfg.args || []).length) out.args = cfg.args;
+  if (cfg.working_dir) out.working_dir = cfg.working_dir;
+  if (cfg.run_as_user != null) out.run_as_user = cfg.run_as_user;
+  if (cfg.run_as_group != null) out.run_as_group = cfg.run_as_group;
+  return out;
+}
+
+function importRunFields(cfg = {}) {
+  const words = [...(cfg.command || []), ...(cfg.args || [])]
+    .map(word => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${String(word).replace(/'/g, "'\\''")}'`).join(" ");
+  const numeric = cfg.run_as_user != null;
+  const user = numeric ? `${cfg.run_as_user}${cfg.run_as_group != null ? ":" + cfg.run_as_group : ""}` : "";
+  if (!words && !cfg.working_dir && !cfg.user) return "";
+  const field = (label, value) => `<div class="f"><label>${label}</label><input type="text" class="mono" value="${esc(value)}" disabled></div>`;
+  return `<div class="sec">Command and user ${tip("Copied from the source container as it ran there. An image update keeps this command.")}</div>
+    <div class="dim xs">These are copied from the source and cannot be changed here.</div>
+    ${words ? field("Command", words) : ""}
+    ${cfg.working_dir ? field("Working folder", cfg.working_dir) : ""}
+    ${numeric ? field("Runs as user", user) : ""}
+    ${cfg.user && !numeric ? `<div class="dim xs">The source runs it as ${esc(cfg.user)}, a user name. Only numeric users carry over, such as 1000:1000.</div>` : ""}`;
+}
+
 function importFolderName(remotePath, mountPath) {
   const tail = String(remotePath || mountPath || "data").replace(/\/+$/, "").split("/").pop();
   return tail.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 60) || "data";
@@ -706,6 +733,7 @@ window.importSetup = async (source, dir, cfg = {}) => {
     <div class="f"><label>Docker image ${tip("Read from Docker on the source server. The tag can be changed before importing.")}</label>
       <input type="text" id="im_image" value="${esc(cfg.image || "")}" placeholder="lscr.io/linuxserver/${esc(name)}:latest"></div>
     <div class="f"><label>Logo URL</label><input type="url" id="im_icon" value="${esc(cfg.icon || "")}" placeholder="https://…/logo.png or https://example.com"></div>
+    ${importRunFields(cfg)}
     ${liveNodes?.unread ? UI.callout("warn", "The hosts could not be read", `${esc(liveNodes.unread)} The hardware shown is from the last reading.`) : ""}
     <div class="sec">Hardware requirements ${tip("Devices the container used in Docker are already selected. Add or remove them before importing. The app runs only on hosts that have every selected device.")}</div>
     <div class="hwchoices">${hardwareChoices("im_hw", cfg.hardware || [])}</div>
@@ -1469,7 +1497,7 @@ window.doImport = async source => {
     start_after_copy: true, memory: $("#im_memory").value.trim(), memory_limit: $("#im_memory_limit").value.trim(),
     ports: $$(".im-port").map(r => ({ container: +$(".ipc", r).value, host: +$(".iph", r).value || +$(".ipc", r).value, protocol: $(".ipp", r).value, expose: $(".ipe", r).checked })).filter(p => p.container),
     env, hardware: selectedHardware("im_hw"), ...(readPrivileges("im_pv") || {}), network_mode: $("#im_net").value, vip_mode: $("#im_vip").value, lb_ip: ($("#im_lb_ip")?.value || "").trim(),
-    uid: $("#im_uid").value.trim(), gid: $("#im_gid").value.trim() };
+    uid: $("#im_uid").value.trim(), gid: $("#im_gid").value.trim(), ...importRunSettings(cfg) };
   if (!body.name || !body.image) return toast("Enter the app name and image", "bad");
   for (const volume of volumes) {
     const measured = body.mappings.filter(row => row.pvc === volume.name)
@@ -1670,7 +1698,7 @@ window.imStorageAnyway = () => {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   importProgressCell, viewImport, importFollow, SOURCE_KINDS, importRepaint, importSourceCard, importSourceSteps,
-  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importFolderName, importMappingRow, importVolumeRow,
+  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importRunSettings, importRunFields, importFolderName, importMappingRow, importVolumeRow,
   importMapPicture, importBytes, imMode, imSafetyMissing, clusterCardHtml, CLUSTER_VERSION_TAGS, clusterReadyPolls,
   clusterVolumesHtml, MOVE_PLAN_EDITS, invalidateMovePlan, MOVE_VOLUMES, MOVE_TRANSFER_MODE,
   MOVE_SOURCE_NAMESPACE, MOVE_DEVICES, MOVE_LIVE, MOVE_TARGET, moveBody, MOVE_HELD, moveHold, moveChoiceLocked, moveDevicesTable, MOVE_VOLUME_ACTIONS,

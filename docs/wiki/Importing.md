@@ -30,6 +30,10 @@ or use consistent snapshot/backup paths; this is not live application migration.
    the copy all go there. A copy outside the default namespace borrows the
    source's password in a Secret beside it, owned by the copy Job and removed
    once the copy finishes.
+   The container's command, arguments, working folder and numeric user are
+   copied exactly as Docker reports them. They are shown in the form but cannot
+   be changed there, and an image update later keeps this command. A user given
+   by name does not carry over.
 3. **Decide where each folder goes.** An Unraid container maps several host
    folders, and they do not all belong in one place: appdata wants a small
    volume with copies, recordings or media a large one. Define the volumes,

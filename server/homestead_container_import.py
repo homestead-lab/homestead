@@ -133,6 +133,33 @@ def _ownership(cfg):
     return uid, gid
 
 
+def _run_settings(cfg):
+    """The source container's command, working folder and user, as the form sent them.
+
+    They are copied from the source as they were, so an image update later
+    keeps this command rather than taking the new image's own.
+    """
+    settings = {}
+    for key in ("command", "args"):
+        value = cfg.get(key)
+        if value in (None, []):
+            continue
+        if not isinstance(value, list) or not all(isinstance(word, str) for word in value):
+            raise ValueError(f"{key} must be a list of words")
+        settings[key] = list(value)
+    if cfg.get("working_dir"):
+        settings["working_dir"] = str(cfg["working_dir"])
+    for key in ("run_as_user", "run_as_group"):
+        value = cfg.get(key)
+        if value in (None, ""):
+            continue
+        text = str(value).strip()
+        if not text.isdigit() or int(text) > I.RUN_AS_MAX:
+            raise ValueError("the user and group to run as must be whole numbers between 0 and 2147483647")
+        settings[key] = int(text)
+    return settings
+
+
 def _numeric(value):
     text = str(value if value is not None else "").strip()
     return int(text) if text.isdigit() and 0 <= int(text) <= 65535 else None
@@ -616,6 +643,7 @@ def prepare_import(cfg):
             "vip_mode": cfg.get("vip_mode", "shared"), "lb_ip": cfg.get("lb_ip", ""),
             "privileged": bool(cfg.get("privileged")), "cap_add": cfg.get("cap_add") or [],
             "tun": bool(cfg.get("tun")),
+            **_run_settings(cfg),
         }
         dep, svc = I.build_deployment(dcfg)
         if copied:

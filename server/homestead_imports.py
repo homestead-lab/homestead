@@ -369,6 +369,42 @@ def _tmpfs_mb(options):
     return max(1, int(amount * scale))
 
 
+RUN_AS_MAX = 2 ** 31 - 1
+
+
+def _words(value):
+    """Docker writes Entrypoint and Cmd as a list, or null when there is none."""
+    # An empty word is kept: as an argument the program receives it as written.
+    return [value] if isinstance(value, str) else [str(word) for word in value or []]
+
+
+def _run_settings(config):
+    """What the container ran, and as whom, as Docker reports it.
+
+    Docker's inspect holds the image's own values merged with anything the
+    container set (Unraid's Post Arguments are its Cmd), so carrying them is
+    exact. Docker runs Cmd on its own when there is no entrypoint; Kubernetes
+    would put the image's entrypoint in front of args, so Cmd becomes the
+    whole command then.
+    """
+    entrypoint, cmd = _words(config.get("Entrypoint")), _words(config.get("Cmd"))
+    if entrypoint == [""]:
+        # docker run --entrypoint "" stores [""]: there is no entrypoint then.
+        entrypoint = []
+    command, args = (entrypoint, cmd) if entrypoint else (cmd, [])
+    user = str(config.get("User") or "").strip()
+    match = re.fullmatch(r"(\d+)(?::(\d+))?", user)
+    # Kubernetes holds a user or group id up to 2147483647.
+    if match and any(int(part) > RUN_AS_MAX for part in match.groups() if part):
+        match = None
+    return {"command": command, "args": args, "working_dir": str(config.get("WorkingDir") or ""),
+            # Only a number carries over: a name means whatever the image's
+            # own /etc/passwd says, which Kubernetes cannot look up.
+            "user": user,
+            "run_as_user": int(match.group(1)) if match else None,
+            "run_as_group": int(match.group(2)) if match and match.group(2) else None}
+
+
 def inspect_source_container(name, container):
     """Translate Docker inspect fields into Homestead's deploy/import model."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", container or ""):
@@ -437,7 +473,7 @@ def inspect_source_container(name, container):
         "icon": (labels.get("net.unraid.docker.icon", "")
                  or labels.get("homestead.icon", "")),
         "webui": labels.get("net.unraid.docker.webui", ""),
-        "env": env, "ports": ports, "mounts": mounts,
+        "env": env, "ports": ports, "mounts": mounts, **_run_settings(config),
         "remote_path": app_mount["source"] if app_mount else "",
         "mount_path": app_mount["path"] if app_mount else "/config",
         # Nothing on the host said where this container keeps its config, so the
