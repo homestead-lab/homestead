@@ -245,6 +245,15 @@ jobs:
             --env HOMESTEAD_TEST_SERVER_DIR=/srv \
             --mount "type=bind,source=$PWD,target=/repo,readonly" \
             --entrypoint python3 homestead:ci -m unittest discover -s /repo/tests -p 'test_self_data*.py' -v
+      - name: Give app volumes to their owner as root in the built Linux image
+        # The volume-owner init script and the restructure ownership copy chown
+        # as root, so these tests skip on the unprivileged runner (#1749).
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp \
+            --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID \
+            --security-opt no-new-privileges \
+            --mount "type=bind,source=$PWD,target=/repo,readonly" --workdir /repo/tests \
+            --entrypoint python3 homestead:ci -m unittest -v test_volowner test_restructure
       - name: Verify shared-group access without rewriting existing SMB data
         run: |
           docker run --rm --network none --read-only --tmpfs /tmp \
