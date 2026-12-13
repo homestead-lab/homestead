@@ -58,7 +58,7 @@ HOSTS = [
 STORAGE_APPS = [
     (REBALANCE, {REBALANCE.KIND: REBALANCE.status}, {REBALANCE.KIND}),
     (COPY_MOVE, {COPY_MOVE.KIND: COPY_MOVE.status}, {COPY_MOVE.KIND}),
-    (HOST_MOVE, {HOST_MOVE.KIND: HOST_MOVE.status}, set()),
+    (HOST_MOVE, {HOST_MOVE.KIND: HOST_MOVE.status}, {HOST_MOVE.KIND}),
     (CREBALANCE, {CREBALANCE.KIND: CREBALANCE.status}, {CREBALANCE.KIND}),
     (COMPONENTS, {"platform-upgrade": COMPONENTS.status}, {"platform-upgrade"}),
     (VM_MUTATION_JOB, {"vm-create": VM_MUTATION_JOB.status, "vm-edit": VM_MUTATION_JOB.status}, {"vm-create", "vm-edit"}),

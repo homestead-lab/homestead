@@ -25,6 +25,7 @@ SAFE = {
     "helm": "Deletes the Job and chart by saved uids; an upgrade's rollback is refused once the chart it wrote has moved, and parks if its review no longer holds.",
     "host-bond": "Gives the host's lease back only if this job still holds it; no other write.",
     "host-bridge": "Gives the host's lease back only if this job still holds it; no other write.",
+    "host-move": "Deletes its pulls by saved uids, ignoring errors; once its move is written it only stops tracking.",
     "host-os": "Gives the host's lease back only if this job still holds it; no other write.",
     "image-cleanup": "Deletes the pods not finished by saved uids.",
     "image-pull": "Deletes the pull DaemonSet by its saved uid.",

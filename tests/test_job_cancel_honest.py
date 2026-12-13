@@ -6,11 +6,13 @@ offered. A host restart or shutdown is never cancellable, and while its host is
 prepared it says so truthfully. A job Homestead only follows says that its
 cancel stops the steps Homestead had still to take."""
 import sys
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from test_cancel_rerun_kinds import Base, OPS  # the shared store and fake API
+from test_cancel_rerun_kinds import Base, IMAGES, K, OPS  # the shared store and fake API
 
 
 def public(op):
@@ -90,6 +92,50 @@ class HostPowerCancel(Base):
     def test_maintenance_says_maintenance(self):
         op = self.power("draining", action="maintenance")
         self.assertTrue(OPS.cancel_plan(op)["why_not"].startswith("Maintenance"))
+
+
+class HostMoveCancel(Base):
+    PULL = {"apiVersion": "apps/v1", "kind": "DaemonSet",
+            "metadata": {"namespace": IMAGES.I.NS, "name": "homestead-pull-web"}, "spec": {}}
+
+    def setUp(self):
+        super().setUp()
+        import homestead_workloads as W    # host move reads the app through it, as server.py binds it
+        self.enterContext(mock.patch.object(W, "kget", K.kget))
+
+    def test_cancelled_while_its_image_is_pulled_the_pull_goes_and_the_app_is_not_moved(self):
+        path = self.kube.add(self.PULL)
+        op = self.job("host-move", {"namespace": "lab", "name": "web", "node": "node-b", "stage": "pulling",
+                                    "pulls": ["homestead-pull-web"], "images": ["web:1"], "since": time.time(),
+                                    "proposed": {"metadata": {"namespace": "lab", "name": "web"}}})
+        plan = OPS.cancel_plan(op)
+        self.assertEqual("stop", plan["mode"])
+        self.assertIn("The app is not moved, unless its move was already sent", plan["undo"])
+        OPS.cancel(op, by="alice")
+        self.assertIsNone(self.kube.object(path))
+        self.assertEqual("cancelled", self.stored(op)["status"])
+        self.assertIn("not moved", self.stored(op)["message"])
+        self.leader_round()
+        self.assertFalse([row for row in self.kube.writes if row[0] in ("PUT", "PATCH")])
+
+    def test_a_move_sent_whose_reply_was_lost_is_not_said_to_be_unmoved(self):
+        app = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"namespace": "lab", "name": "web"},
+               "spec": {"replicas": 1, "template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "node-b"}}}}}
+        path = self.kube.add(app)
+        sent = self.kube.object(path)    # the reviewed move, as it landed
+        self.kube.add(self.PULL)
+        op = self.job("host-move", {"namespace": "lab", "name": "web", "node": "node-b", "stage": "pulling",
+                                    "pulls": ["homestead-pull-web"], "since": time.time(), "proposed": sent})
+        OPS.cancel(op, by="alice")
+        message = self.stored(op)["message"]
+        self.assertNotIn("not moved", message)
+        self.assertIn("already been sent", message)
+
+    def test_once_the_move_is_written_it_says_kubernetes_carries_on(self):
+        op = self.job("host-move", {"namespace": "lab", "name": "web", "node": "node-b", "stage": "rolling"})
+        plan = OPS.cancel_plan(op)
+        self.assertEqual("forget", plan["mode"])
+        self.assertIn("carries on", " ".join(plan["keeps"]))
 
 
 class FollowOnlyCancel(Base):
