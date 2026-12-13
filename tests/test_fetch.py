@@ -127,7 +127,7 @@ class RealAnswerTests(unittest.TestCase):
                 pass
 
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
@@ -295,7 +295,7 @@ class GetTests(unittest.TestCase):
         for _ in range(2):
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GetHandler)
             server.daemon_threads = True
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             cls.servers.append(server)
         cls.here, cls.other = (f"http://127.0.0.1:{s.server_port}" for s in cls.servers)
 

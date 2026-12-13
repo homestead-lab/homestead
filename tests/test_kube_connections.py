@@ -113,7 +113,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class ConnectionReuseTests(unittest.TestCase):
     def setUp(self):
         self.api = FakeApi()
-        threading.Thread(target=self.api.serve_forever, daemon=True).start()
+        threading.Thread(target=self.api.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.api.server_close)
         self.addCleanup(self.api.shutdown)
         self.addCleanup(self.api.release.set)
@@ -441,7 +441,7 @@ class TlsConnectionTests(unittest.TestCase):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
         self.api.socket = context.wrap_socket(self.api.socket, server_side=True)
-        threading.Thread(target=self.api.serve_forever, daemon=True).start()
+        threading.Thread(target=self.api.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.api.server_close)
         self.addCleanup(self.api.shutdown)
         host, port = self.api.server_address

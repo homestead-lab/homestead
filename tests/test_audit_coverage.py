@@ -107,7 +107,7 @@ class EndToEnd(unittest.TestCase):
         ROUTES.table()              # reads the modules, homestead_audit among them
         own_hook_queue(cls)   # tests/hook_queue.py: earlier files' hooks drained, then its own queue
         cls.listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        threading.Thread(target=cls.listener.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):

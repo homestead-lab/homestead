@@ -56,7 +56,7 @@ class NothingSecret(unittest.TestCase):
                 self.arrived.notify_all()
         self.enterContext(mock.patch.object(AUDIT_LOG, "_stdout", side_effect=out))
         listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)
         self.listener = listener

@@ -74,7 +74,7 @@ class SlotTests(unittest.TestCase):
         self.addCleanup(Handler.release.set)
         self.addCleanup(Handler.console_release.set)
         listener = http.BoundedHTTPServer(("127.0.0.1", 0), Handler, **limits)
-        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)

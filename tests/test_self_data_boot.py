@@ -185,7 +185,7 @@ class BootTests(unittest.TestCase):
 
     def test_real_http_listener_reports_read_only_readiness_and_refuses_feature_routes(self):
         listener = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H)
-        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         with mock.patch.object(server.CFACCESS, "enabled", return_value=False), mock.patch.object(server.H, "log_message"):
             thread.start()
             try:

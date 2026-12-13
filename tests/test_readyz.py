@@ -616,7 +616,7 @@ class ReadyzDataCheckOverARealSocket(unittest.TestCase):
     def test_the_query_reaches_the_check(self):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         listener = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H)
-        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         answers = {}
         with mock.patch.dict(READYZ._state, READYZ.START), \
              mock.patch.object(READYZ, "DATA_DIR", temp.name), \

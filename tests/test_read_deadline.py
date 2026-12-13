@@ -702,7 +702,7 @@ class AnswerThatEndsTheConnectionTests(unittest.TestCase):
 
         api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         api.daemon_threads = True
-        threading.Thread(target=api.serve_forever, daemon=True).start()
+        threading.Thread(target=api.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(api.server_close)
         self.addCleanup(api.shutdown)
         host, port = api.server_address

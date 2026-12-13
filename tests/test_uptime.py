@@ -521,7 +521,7 @@ class ProbeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         cls.port = cls.server.server_address[1]
         cls.raw = socket.socket()
         cls.raw.bind(("127.0.0.1", 0))
@@ -708,7 +708,7 @@ class HostHeaderTests(unittest.TestCase):
                 seen.append(self.headers.get("Host"))
                 super().do_GET()
         server = http.server.HTTPServer(("127.0.0.1", 0), Echo)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         port = server.server_address[1]

@@ -346,7 +346,7 @@ class ThroughTheClientTests(unittest.TestCase):
 
     def test_a_reason_naming_a_value_hides_it(self):
         api = Api("Unauthorized token=hunter")
-        threading.Thread(target=api.serve_forever, daemon=True).start()
+        threading.Thread(target=api.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(api.server_close)
         self.addCleanup(api.shutdown)
         host, port = api.server_address
