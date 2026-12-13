@@ -333,9 +333,9 @@ def cleanup(now=None):
 ExecRefused = POD_EXEC.ExecRefused
 
 
-def _exec(namespace, pod, argv, stdin=b"", timeout=30, container="files"):
+def _exec(namespace, pod, argv, stdin=b"", timeout=30):
     """Run one command in the helper pod and read all of its output."""
-    return POD_EXEC.run(namespace, pod, argv, stdin=stdin, timeout=timeout, container=container)
+    return POD_EXEC.run(namespace, pod, argv, stdin=stdin, timeout=timeout, container="files")
 
 
 def _sh(namespace, pod, script, stdin=b"", timeout=30):
@@ -604,10 +604,10 @@ def copy_within(namespace, pvc, paths, folder, move=False):
 _frame = POD_EXEC.frame
 
 
-def _open_exec(namespace, pod, argv, stdin=False, container="files"):
+def _open_exec(namespace, pod, argv, stdin=False):
     """An exec websocket, open: the socket, for streaming in either direction.
     Each wait on it may take five minutes; a stream has no total deadline."""
-    sock = POD_EXEC.connect(namespace, pod, argv, stdin=stdin, container=container)
+    sock = POD_EXEC.connect(namespace, pod, argv, stdin=stdin, container="files")
     sock.settimeout(300)
     return sock
 
