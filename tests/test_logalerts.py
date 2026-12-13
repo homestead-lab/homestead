@@ -309,14 +309,33 @@ class ReviewFixes(Base):
         LA.evaluate(now=T0 + 5)
         self.assertEqual(12, dict(map(tuple, LA.listing()["rules"][0]["counts"]))[M0])
 
-    def test_an_app_with_nothing_running_is_not_zero(self):
-        rule = self.rule()
+    def test_an_app_with_nothing_running_counts_as_writing_nothing(self):
+        # A stopped app writes no lines: its minutes are 0, not unread, so an
+        # alert it raised clears as its window empties (#1732).
+        self.rule()
         self.workloads = [workload("app-x", ns="lab")]
         self.workloads[0]["pods"] = []
-        self.assertEqual([{"unknown_key": f"logs:{rule['id']}"}], LA.evaluate(now=T0))
-        status = LA.listing()["rules"][0]["status"]
-        self.assertEqual("absent", status["state"])
-        self.assertIn("nothing of app-x is running", status["detail"])
+        self.assertEqual([], LA.evaluate(now=T0))
+        row = LA.listing()["rules"][0]
+        self.assertEqual("absent", row["status"]["state"])
+        self.assertIn("nothing of app-x is running: counted as no lines", row["status"]["detail"])
+        self.assertEqual([[M0, 0], [M0 + 1, 0]], row["counts"])
+
+    def test_an_alert_on_an_app_that_was_stopped_clears(self):
+        rule = self.rule(threshold=10, window=5)
+        self.logs["app-x-1"] = lines(12)
+        self.assertEqual([f"logs:{rule['id']}"], [f.get("key") for f in LA.evaluate(now=T0)])
+        self.workloads = [workload("app-y")]          # app-x stopped, then deleted
+        facts = [LA.evaluate(now=T0 + 60 * m) for m in range(1, 7)]
+        self.assertTrue(facts[0] and "key" in facts[0][0], "still over within its window")
+        self.assertEqual([], facts[-1], "its window has emptied: nothing raised, nothing held")
+
+    def test_one_app_stopped_still_counts_the_others(self):
+        self.rule(apps=["lab/app-x", "lab/app-y"], threshold=10)
+        self.workloads = [workload("app-y")]
+        self.logs["app-y-1"] = lines(12)
+        facts = LA.evaluate(now=T0)
+        self.assertIn("12 matching lines in a minute", facts[0]["title"])
 
     def test_an_edit_during_a_round_is_not_overwritten_by_old_counts(self):
         rule = self.rule()

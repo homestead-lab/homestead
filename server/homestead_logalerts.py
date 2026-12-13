@@ -381,17 +381,18 @@ def _count(rule, read, unread, skipped, running, busy=False):
     for one rule. "Read up to" is the last minute a cut read reached (None
     when nothing was cut): the minutes after it were not read."""
     absent = sorted(a for a in rule["apps"] if a not in running)
-    missing = sorted(a for a in rule["apps"] if a in unread)
-    later = sorted(a for a in rule["apps"] if a in skipped)
-    if absent:
-        return "absent", f"nothing of {_names(absent)} is running, so there is nothing to read", None, None, None
+    present = [a for a in rule["apps"] if a in running]
+    missing = sorted(a for a in present if a in unread)
+    later = sorted(a for a in present if a in skipped)
     if missing:
         return "unread", f"could not read {_names(missing)}" + (
             ": the last round is still reading its logs" if busy else ""), None, None, None
     if later:
         return "skipped", (f"not read this minute: over the {MAX_CONTAINERS} containers a minute "
                            f"Homestead reads for log alerts ({_names(later)})"), None, None, None
-    pairs = [pair for app in rule["apps"] for pair in read[app]["lines"]]
+    # An app with nothing running writes nothing: its lines count as none, so
+    # an alert it raised clears as its window empties (#1732).
+    pairs = [pair for app in present for pair in read[app]["lines"]]
     try:
         hits = matching([line for _, line in pairs], rule["query"], rule["regex"], rule["case"])
     except ValueError as error:
@@ -399,8 +400,10 @@ def _count(rule, read, unread, skipped, running, busy=False):
     per = {}
     for i in hits:
         per[pairs[i][0]] = per.get(pairs[i][0], 0) + 1
-    cut = [read[app]["upto"] for app in rule["apps"] if read[app]["upto"] is not None]
-    return "ok", "", per, max(read[app]["from"] for app in rule["apps"]), min(cut) if cut else None
+    cut = [read[app]["upto"] for app in present if read[app]["upto"] is not None]
+    state, detail = ("absent", f"nothing of {_names(absent)} is running: counted as no lines") \
+        if absent else ("ok", "")
+    return state, detail, per, max((read[app]["from"] for app in present), default=None), min(cut) if cut else None
 
 
 def _over(history, rule, minute, late=False):
@@ -494,7 +497,8 @@ def evaluate(now=None):
                     facts.append({"unknown_key": f"logs:{rid}"})
                 else:
                     # A minute once not read stays so: a later part count is not its count.
-                    for m in range(start, minute + 1):
+                    # Nothing read (every app stopped): this minute and the one just finished.
+                    for m in range(minute - 1 if start is None else start, minute + 1):
                         if upto is not None and m > upto:
                             history[m] = None
                         elif m not in history:
