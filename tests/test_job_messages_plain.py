@@ -404,7 +404,8 @@ class PlainTextTests(Store):
                              f"Runtime maintenance could not be verified on {name}, because its worker gave no result. "
                              "The host's output is in the job's Log.",
                              f"Host memory inspection did not finish on {name}. The host's output is in the job's Log",
-                             f"Restarting {name} is waiting up to 15 minutes (it is busy)",
+                             f"Restarting {name} is waiting up to 15 minutes (it is busy). 0 of 15 minutes elapsed. If it is still held up then, "
+                             f"{name} will stay online and need a manual restart.",
                              f"Draining and restarting {name}",
                              f"Copying {name} failed. The copy's last error is in the job's Log",
                              f"Installing the host console on {name} failed (step=install exit=1). "

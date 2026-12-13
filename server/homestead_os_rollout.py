@@ -11,8 +11,9 @@ wait for the new boot and for the host's Longhorn volumes to be healthy
 then is the next host touched.
 
 A host whose restart the review refuses - running VMs, the cluster's only
-etcd member, a volume with its only copy there (unless the settings accept
-that), anything that would keep it from draining - keeps its updates and is reported as needing a restart; the rollout
+etcd member, a volume with its only healthy copy there, a volume left on one
+healthy copy elsewhere (unless the setting or this run allows that, #1696),
+anything that would keep it from draining - keeps its updates and is reported as needing a restart; the rollout
 goes on. A failed install stops it: something is wrong with that host's
 packages, and the next host would likely fail the same way.
 
@@ -48,17 +49,20 @@ import homestead_storage_conflicts as STORAGE_CONFLICTS
 import homestead_validated as VALIDATED
 
 kget = platform = host_os = None
-reboot = None           # (node, allow_data_risk) -> operation id; raises with the review's reason
+reboot = None           # (node, allow_one_copy, allow_host_data) -> operation id; raises with the review's reason
 operation = None        # operation id -> the job-tray item, or None
 set_cordon = None       # (node, bool)
 power_job = None        # (node, since epoch) -> id of a power job for it not failed, or ""
-restart_check = None    # (node, allow_data_risk) -> (what the review would refuse with today or "", may it clear by itself, its reasons as parts)
+restart_check = None    # (node, allow_one_copy, allow_host_data) -> (what the review would refuse with today or "", may it clear by itself, its reasons as parts)
 own_node = lambda: ""
 announce = lambda rollout: None   # rollout -> its job-tray entry
 DATA_DIR = "/data"
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DEFAULTS = {"schedule": {"enabled": False, "days": ["sun"], "hour": 3, "tz": "", "offset_min": 0},
-            "reboot": "when-needed", "single_copy": False, "manage": "ubuntu",
+            # one_copy: restart a host when every volume keeps a healthy copy on another
+            # host (#1696). It replaced single_copy, which read as "even the only copy".
+            # host_data: restart a host whose apps keep data on the host itself (decision 6).
+            "reboot": "when-needed", "one_copy": False, "host_data": False, "manage": "ubuntu",
             # The first host of a run of several (homestead_os_canary): a host's name, or "" for
             # automatic, and how long the other hosts wait for it, in hours (#1652).
             "canary": "", "soak_h": 24}
@@ -71,10 +75,12 @@ RESTART_LIMIT = 45 * 60
 ERROR_LIMIT = 30 * 60
 # An error this long after the one before starts a new streak (Homestead was down).
 ERROR_GAP = 5 * 60
-# The hosts restarted before this one leave their copies of volumes rebuilding
-# for a while; meanwhile this host can hold a volume's only healthy copy. A drain
-# check's failed read and what Longhorn clears by itself get the same wait.
+# A drain check's failed read, what Longhorn clears by itself and a volume with
+# fewer healthy copies than it wants (a rebuild about to start) wait this long.
 COPIES_WAIT = 15 * 60
+# A copy rebuilding - the hosts restarted before this one leave theirs rebuilding
+# for a while - is waited for until it has finished, up to this long (#1696).
+REBUILD_WAIT = 4 * 3600
 # An API server busy with a host rejoining answers 429 or 5xx for a while.
 TRANSIENT_WAIT = 10 * 60
 # A hold that failed is tried again this long after that try ended. A try can take
@@ -132,7 +138,18 @@ def settings(state=None):
     saved = (state if state is not None else _load()).get("settings") or {}
     out = {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
     out["schedule"] = {**DEFAULTS["schedule"], **(saved.get("schedule") or {})}
+    if "one_copy" not in saved and "single_copy" in saved:
+        # Saved before #1696: "even the only copy" also allowed data on the host,
+        # so on turns both new settings on. The only-copy case itself is never
+        # allowed unattended any more.
+        out["one_copy"] = out["host_data"] = bool(saved["single_copy"])
     return out
+
+
+def _one_copy_asked(cfg, key="one_copy"):
+    """A setting as a save asks for it; an older page sends single_copy, which
+    stood for both."""
+    return bool(cfg[key] if key in cfg else cfg.get("single_copy"))
 
 
 def save_settings(cfg, check_host=True):
@@ -185,8 +202,8 @@ def clean_settings(cfg, check_host=True):
         raise ValueError("the wait before the other hosts is none, or 1, 6, 12, 24 or 48 hours")
     kept = {"schedule": {"enabled": bool(schedule.get("enabled")), "days": days or ["sun"], "hour": hour,
                          "tz": str(schedule.get("tz") or "")[:64], "offset_min": max(-900, min(900, offset))},
-            "reboot": cfg.get("reboot", "when-needed"), "single_copy": bool(cfg.get("single_copy")),
-            "manage": cfg.get("manage", "ubuntu"), "canary": canary, "soak_h": soak}
+            "reboot": cfg.get("reboot", "when-needed"), "one_copy": _one_copy_asked(cfg),
+            "host_data": _one_copy_asked(cfg, "host_data"), "manage": cfg.get("manage", "ubuntu"), "canary": canary, "soak_h": soak}
     return kept
 
 
@@ -661,7 +678,7 @@ def _ordinary_restart(rollout, node, name, config):
                     raise ValueError(f"Cannot verify the tested kernel on {name}. Review Host updates before restarting.")
             elif _pending_kernel(facts):
                 raise ValueError(f"{name} has a pending kernel outside this update. Review the restart in Host updates.")
-        return reboot(name, config["single_copy"])
+        return reboot(name, config["one_copy"], config["host_data"])
 
 
 def step(state, now=None):
@@ -699,7 +716,10 @@ def step(state, now=None):
         # The canary updated and restarted: the other hosts wait for its soak.
         first = (rollout.get("results") or [{}])[0]
         if (rollout.get("canary") and rollout["index"] == 1 and len(rollout["nodes"]) > 1 and not rollout.get("stop")
-                and not rollout.get("canary_passed") and first.get("node") == rollout["canary"] and first.get("ok")):
+                and not rollout.get("canary_passed") and first.get("node") == rollout["canary"] and first.get("ok")
+                # Skipped only for the one-copy question: done, not restarted, and the run goes
+                # on with the other hosts, no watch of a host that runs what it ran (#1696).
+                and "one_copy" not in first):
             if first.get("restart_needed") and config["reboot"] == "when-needed":
                 # Its updates wait for a restart that was not done: a day on what
                 # it ran before tests nothing, so the run ends here and says why.
@@ -863,7 +883,12 @@ def step(state, now=None):
                             or package not in facts.get("kernels", [])):
                         raise ValueError(f"Cannot verify the reviewed kernel package on {name}.")
                     copies = staged.get("reviewed_copies")
-                    node["op"] = reboot(name, False, **({"reviewed_copies": copies} if copies else {}))
+                    try:
+                        node["op"] = reboot(name, False, **({"reviewed_copies": copies} if copies else {}))
+                    except DRAIN_BLOCKERS.AsksOneCopy as error:
+                        # A move never takes the one-copy setting: copies its review did not
+                        # pin are a change since then, not a question for Settings (#1696).
+                        raise ValueError("The volumes affected by this restart changed. Review the move again.") from error
             else:
                 node["op"] = _ordinary_restart(rollout, node, name, config)
         except Exception as error:
@@ -875,8 +900,13 @@ def step(state, now=None):
                 node["waiting"], node["wait_why"] = True, wait_why
                 rollout["message"] = f"The Kubernetes API is busy ({str(error)[:60]}), so restarting {name} is tried again."
                 return True
-            copies = "only healthy copy" in str(error)
-            if isinstance(error, DRAIN_BLOCKERS.MayClear) and now - node.setdefault("copies_since", now) < COPIES_WAIT:
+            parts = {}
+            for part in getattr(error, "reasons", None) or []:
+                parts.setdefault(part.get("kind"), part)
+            # A copy rebuilding is waited for until it has finished; the rest that
+            # may clear by itself up to 15 minutes (#1696).
+            limit = REBUILD_WAIT if "rebuilding" in parts else COPIES_WAIT
+            if isinstance(error, DRAIN_BLOCKERS.MayClear) and now - node.setdefault("copies_since", now) < limit:
                 if rollout.get("stop"):
                     return _stopped_waiting(rollout, wait_why)
                 node["waiting"], node["wait_why"] = True, wait_why
@@ -885,11 +915,16 @@ def step(state, now=None):
                 # host for a person. Once a tick: the review is many reads.
                 node["attempts"] -= 1
                 elapsed = int((now - node["copies_since"]) // 60)
-                rollout["message"] = (f"{name} is waiting for volume copies to finish rebuilding. "
-                                      f"{elapsed} of {COPIES_WAIT // 60} minutes elapsed. If copies are still missing, "
-                                      "this host will stay online and need a manual restart." if copies
-                                      else f"Restarting {name} is waiting up to 15 minutes ({str(error)[:160]})")
+                rollout["message"] = _waiting_words(name, parts, error, elapsed, limit // 60)
                 return False
+            if isinstance(error, DRAIN_BLOCKERS.AsksOneCopy):
+                # Nothing to wait for: the host keeps its updates, the run goes on,
+                # and the summary says how to allow it (#1696).
+                left = parts.get("one-copy-left") or {}
+                _uncordon(rollout)
+                _result(rollout, True, f"updates installed, but not restarted: {_one_copy_why(left)}", restart_needed=True,
+                        one_copy=list(left.get("names") or []))
+                return True
             # Refused by the review, or stopped before power was sent: the
             # host keeps its updates and waits for someone.
             _uncordon(rollout)
@@ -934,6 +969,32 @@ def step(state, now=None):
         rollout["message"] = (f"Restarting {name}. {item['message']}" if item.get("message") else f"Restarting {name}")[:200]
         return False
     return False
+
+
+def _waiting_words(name, parts, error, elapsed, limit):
+    """What a host waiting for its restart waits for, said as it is (#1696): the
+    volumes and their progress while copies rebuild, the volumes Longhorn has to
+    rebuild, or the review's own words. Then the time so far and what the end of
+    the wait means (#1706): the host stays online and needs a manual restart."""
+    if "rebuilding" in parts:
+        what = f"Restarting {name} waits for copies to finish rebuilding: " + ", ".join(parts["rebuilding"].get("names") or [])
+    elif "copies-missing" in parts:
+        what = (f"Restarting {name} waits up to 15 minutes for Longhorn to rebuild copies of "
+                + ", ".join(parts["copies-missing"].get("names") or []))
+    else:
+        what = f"Restarting {name} is waiting up to 15 minutes ({str(error)[:160]})"
+    return (f"{what}. {elapsed} of {limit} minutes elapsed. If it is still held up then, "
+            f"{name} will stay online and need a manual restart.")
+
+
+def _one_copy_why(part):
+    count, names = part.get("count") or len(part.get("names") or []), part.get("names") or []
+    return (f"restarting it leaves {count} volume{'' if count == 1 else 's'} on one healthy copy until it is back"
+            + (f" ({', '.join(names)}{', and more' if count > len(names) else ''})" if names else ""))
+
+
+# What a host left for a one-copy restart needs, in the run's summary (#1696).
+ONE_COPY_NEXT = "allow one-copy restarts under Settings on the OS updates card, or restart {} from Host actions"
 
 
 def _stopped_waiting(rollout, why):
@@ -992,6 +1053,12 @@ def _finish(state, rollout, now):
         words = [f"{rollout['canary']} was updated first but not restarted, so the update stopped there and the other "
                  f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates"
                  + (f" for {CANARY.span(wait)}" if (wait := CANARY.wait_s(rollout.get('soak_s'))) else " and passed its checks")]
+    one_copy = [r for r in waiting if "one_copy" in r]
+    if one_copy:
+        named = [r["node"] for r in one_copy]
+        words.append(f"{_and(named)} need{'s' if len(named) == 1 else ''} a restart: "
+                     + ONE_COPY_NEXT.format("it" if len(named) == 1 else "them"))
+    waiting = [r for r in waiting if "one_copy" not in r]
     if waiting:
         # Why the first was not restarted - the review's reason - so the job
         # says what to fix, not only who waits.
@@ -1307,7 +1374,7 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
             try:
                 if restart_check is None:
                     raise ValueError("the restart checks are not available")
-                refusal, may_clear, reasons = restart_check(name, config["single_copy"])
+                refusal, may_clear, reasons = restart_check(name, config["one_copy"], config["host_data"])
                 reasons = list(reasons)
             except Exception as error:
                 unread = str(error)[:200]
@@ -1336,8 +1403,9 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
                h["restart_refusal"], h["restart_may_clear"], bool(h["restart_unread"]), h["busy"],
                KERNEL_COMBINATION.reviewed_ids(h["kernel_update"])] for h in sorted(hosts, key=lambda h: h["node"])]
     policy = VALIDATED.settings()["host"]
-    token = hashlib.sha256(json.dumps([agreed, policy, config["reboot"], config["single_copy"], blocked, soak_s]).encode()).hexdigest()
-    return {"hosts": hosts, "restart_policy": config["reboot"], "single_copy": config["single_copy"], "blocked": blocked,
+    token = hashlib.sha256(json.dumps([agreed, policy, config["reboot"], config["one_copy"], config["host_data"], blocked, soak_s]).encode()).hexdigest()
+    return {"hosts": hosts, "restart_policy": config["reboot"], "one_copy": config["one_copy"], "host_data": config["host_data"],
+            "blocked": blocked,
             "review_token": token, "kernel_policy": policy, "first_host": first_host, "soak_s": soak_s}
 
 

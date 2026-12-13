@@ -353,7 +353,7 @@ window.osUpdates = async (child = false) => {
       <div class="f"><label>Restarts</label><select id="osu_reboot">
         <option value="when-needed" ${s.reboot === "when-needed" ? "selected" : ""}>When an update needs one, drained first</option>
         <option value="never" ${s.reboot === "never" ? "selected" : ""}>Never (hosts are restarted manually)</option></select></div>
-      <label class="check"><input type="checkbox" id="osu_single" ${s.single_copy ? "checked" : ""}> Restart a host even when a volume has its only healthy copy there - that volume is unavailable until the host is back</label>
+      <label class="check"><input type="checkbox" id="osu_single" ${s.one_copy ? "checked" : ""}> Restart a host even when a volume has its only healthy copy there - that volume is unavailable until the host is back</label>
       ${osUpdatesFirstHostFields(s, r.canary_choices || [])}
       ${UI.actions(UI.button("Save settings", "osUpdatesSave()", { id: "osu_save", attrs: 'data-need="admin"' }))}`)}
     ${UI.more("What an update does", `<p class="small">Updates run one host at a time, on every host or on the chosen ones, with the host running the leading Homestead last. Restarts use the Host actions checks. Running VMs, a single voting host, a volume's only copy, or anything that would stop the drain can prevent a restart, and that host then waits for an admin. Hosts are drained within their disruption budgets, and uncordoned once ready with healthy storage. A failed installation stops the queue. Ubuntu's automatic updates pause on every host during the run.</p>`)}
@@ -698,7 +698,7 @@ function osUpdatesFollow(run) {
 }
 window.osUpdatesWindow = () => { $("#osu_window").hidden = !$("#osu_on").checked; };
 window.osUpdatesSave = async () => {
-  const body = { manage: $("#osu_manage").value, reboot: $("#osu_reboot").value, single_copy: $("#osu_single").checked,
+  const body = { manage: $("#osu_manage").value, reboot: $("#osu_reboot").value, one_copy: $("#osu_single").checked,
     canary: $("#osu_canary")?.value || "", soak_h: +($("#osu_soak")?.value ?? 24),
     schedule: { enabled: $("#osu_on").checked, hour: +$("#osu_hour").value,
       days: [...document.querySelectorAll(".osu-days input:checked")].map(x => x.value),

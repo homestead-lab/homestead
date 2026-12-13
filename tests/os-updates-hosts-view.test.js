@@ -59,11 +59,11 @@ const HOSTS = {
   "node-d": { os: "Ubuntu", updates: [pkg("vim")], security: 0, reboot: false, auto: {}, upgrading: true },
 };
 const report = (extra = {}) => ({ applies: true, every_s: 21600, checking: {}, hosts: HOSTS, last: null, rollout: null,
-  settings: { schedule: { enabled: false, days: ["sun"], hour: 3 }, reboot: "when-needed", single_copy: false, manage: "ubuntu" }, ...extra });
+  settings: { schedule: { enabled: false, days: ["sun"], hour: 3 }, reboot: "when-needed", one_copy: false, manage: "ubuntu" }, ...extra });
 const running = { id: "os-1", status: "running", nodes: ["node-a", "node-c"], index: 0, node: { name: "node-a" }, message: "node-a: installing", results: [] };
 const previewHost = (node, extra = {}) => ({ node, ready: true, updates: [pkg("curl")], security: 0, reboot: false, reboot_for: "", at: 1,
   homestead_here: false, restart_refusal: "", restart_unread: "", busy: "", ...extra });
-const preview = (hosts, extra = {}) => ({ hosts, restart_policy: "when-needed", single_copy: false, blocked: "", review_token: "tok", ...extra });
+const preview = (hosts, extra = {}) => ({ hosts, restart_policy: "when-needed", one_copy: false, blocked: "", review_token: "tok", ...extra });
 // The cell of one host's row in the painted table.
 const row = (html, name) => (html.split("<tr>").find(tr => tr.includes(`<b>${name}</b>`)) || "").split("</tr>")[0];
 const button = (html, id) => (html.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`)) || [""])[0];
@@ -554,19 +554,19 @@ test("a host name is escaped wherever it is shown", async () => {
 
 /* #1494: the verdict answers "After installing", one line per reason, names
    behind a disclosure, and the next step on its own line. */
-const SETTING = "Restart a host even when a volume has its only healthy copy there";
+const SETTING = "Restart a host when every volume keeps a healthy copy on another host";
 const REASONS = [
   { kind: "drain-engine-orphans", text: "2 Longhorn orphan records keep this host from draining.", count: 2,
     names: ["2 Longhorn orphan records on node-a for volumes pvc-1, pvc-2, now running on node-b"],
     clears: "Tick or remove them in this host's Restart host… review. An automatic restart cannot." },
   { kind: "single-copy", text: "5 volumes have their only healthy copy on this host.", count: 5, names: ["apps/uploads", "apps/db", "data/metrics", "data/dumps"],
-    clears: `Turn on "${SETTING}" in the Host updates settings, or wait until Longhorn has rebuilt copies on two other hosts.` },
+    clears: "It would be offline while the host restarts, so an update never does that. Restart the host from Host actions." },
   { kind: "host-data", text: "1 pod keeps data on this host itself.", count: 1, names: ["dev/builder-0 (/srv/cache)"],
-    clears: `Turning on "${SETTING}" in the Host updates settings accepts this.` },
+    clears: "Only a person can accept that, in this host's Restart host… review." },
 ];
 const REFUSAL = "Something would keep this host from draining: 2 Longhorn orphan records on node-a for volumes pvc-1, pvc-2, now running on node-b; "
   + "a volume has its only healthy copy on this host: apps/uploads, apps/db, data/metrics, data/dumps; pods keep data on this host itself: "
-  + "dev/builder-0 (/srv/cache) (the settings do not accept that)";
+  + "dev/builder-0 (/srv/cache)";
 const verdictOf = html => between(html, '<div class="osu-verdict">', null);
 const words = html => html.replace(/<[^>]*>/g, " ").replace(/&#39;|&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
 // What shows before the notice or a disclosure is opened.
@@ -593,10 +593,10 @@ test("one host: the verdict answers the choice, under it, a line per reason, and
   const lines = verdict.match(/<li class="ui-issue">[\s\S]*?<\/li>/g) || [];
   assert.equal(lines.length, 3, "a line each");
   assert.match(words(lines[0]), /keep this host from draining\. Tick or remove them in this host's Restart host… review\. An automatic restart cannot\. 2 Longhorn orphan records on node-a for volumes pvc-1, pvc-2, now running on node-b\./);
-  assert.match(words(lines[1]), /^ ?5 volumes have their only healthy copy on this host\. Turn on "Restart a host even when a volume has its only healthy copy there" in the Host updates settings, or wait until Longhorn has rebuilt copies on two other hosts\. The first 4: apps\/uploads, apps\/db, data\/metrics, data\/dumps\./);
-  assert.match(words(lines[2]), /1 pod keeps data on this host itself\. Turning on "Restart a host[^"]*" in the Host updates settings accepts this\. dev\/builder-0 \(\/srv\/cache\)\./);
+  assert.match(words(lines[1]), /^ ?5 volumes have their only healthy copy on this host\. It would be offline while the host restarts, so an update never does that\. Restart the host from Host actions\. The first 4: apps\/uploads, apps\/db, data\/metrics, data\/dumps\./);
+  assert.match(words(lines[2]), /1 pod keeps data on this host itself\. Only a person can accept that, in this host's Restart host… review\. dev\/builder-0 \(\/srv\/cache\)\./);
   assert.match(lines[1], /<span class="ui-issue-short">5 volumes have their only healthy copy on this host\.<\/span>/, "the count is the short line");
-  assert.doesNotMatch(verdict, /the settings do not accept that/, "not the one long sentence");
+  assert.doesNotMatch(verdict, /Restart a host when every volume/, "no setting allows an only copy (#1696)");
   assert.doesNotMatch(html, /…\./);
   assert.doesNotMatch(html, /today/);
 });
@@ -621,7 +621,7 @@ test("several hosts: each host's verdict stays in its own section, the reasons b
   assert.match(closedText(a), /Manual restart required if prompted on node-a\./);
   assert.match(a, /<summary>The 3 reasons, and what to do<\/summary>/);
   assert.equal((a.match(/<li class="osu-reason">/g) || []).length, 3);
-  assert.match(words(a), /5 volumes have their only healthy copy on this host\. Turn on "Restart a host/);
+  assert.match(words(a), /5 volumes have their only healthy copy on this host\. It would be offline while the host restarts/);
   assert.match(words(a), /After the updates install, press Restart host… on this host's row to review and restart it\./);
   assert.doesNotMatch(closedText(a), /5 volumes|apps\/uploads|After the updates install/, "behind More: the review stays short");
   const b = between(html, "<h4>node-b</h4>", "<h4>node-a</h4>");
@@ -682,7 +682,7 @@ test("one host while the run can't start: the verdict is plain lines under the c
 });
 
 /* The first host of a run of several and how long the others wait for it (#1652). */
-const SETTINGS = { schedule: { enabled: false, days: ["sun"], hour: 3 }, reboot: "when-needed", single_copy: false, manage: "ubuntu" };
+const SETTINGS = { schedule: { enabled: false, days: ["sun"], hour: 3 }, reboot: "when-needed", one_copy: false, manage: "ubuntu" };
 const select = (html, id) => (html.match(new RegExp(`<select[^>]*id="${id}"[^>]*>([\\s\\S]*?)</select>`)) || ["", ""])[1];
 const options = html => [...html.matchAll(/<option value="([^"]*)"([^>]*)>([^<]*)</g)].map(([, value, attrs, text]) => [value, /selected/.test(attrs), text]);
 
@@ -776,3 +776,4 @@ test("continuing counts the stopped run's own wait", async () => {
   assert.match(none, /checks it once more, and then/, "no wait is not read as a day");
   assert.doesNotMatch(none, /a day|already run its updates/);
 });
+

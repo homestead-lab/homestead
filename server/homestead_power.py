@@ -127,11 +127,21 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
                          "risk": "unavailable" if not elsewhere else "single-copy" if elsewhere == 1 else "resync",
                          "robustness": (volume.get("status") or {}).get("robustness", "unknown"),
                          "last_copy_here": not elsewhere and any(host == node and healthy for host, healthy in copies),
+                         "healthy_here": any(host == node and healthy for host, healthy in copies),
                          "copies_wanted": int((volume.get("spec") or {}).get("numberOfReplicas") or 0),
                          "detached": name not in attached,
                          "state": (volume.get("status") or {}).get("state", ""),
                          **({"rebuilding_pct": rebuilding[name]} if name in rebuilding else {})})
     affected.sort(key=lambda row: ({"unavailable": 0, "single-copy": 1, "resync": 2}[row["risk"]], row["claim"]))
+    # Hosts Longhorn can put copies on, read only when a volume here misses some: a
+    # volume that wants more copies than that is never rebuilt to them (#1696).
+    storage_hosts = None
+    if any(v["copies_wanted"] >= 2 and not v["detached"] and v["healthy_elsewhere"] + v["healthy_here"] < v["copies_wanted"]
+           for v in affected):
+        storage_hosts = len([n for n in _items(f"{LH}/nodes", absent_ok=True) or []
+                             if (n.get("spec") or {}).get("allowScheduling", True) is not False
+                             and (n.get("metadata") or {}).get("name") in ready_hosts
+                             and any(d.get("allowScheduling", True) is not False for d in ((n.get("spec") or {}).get("disks") or {}).values())]) or None
     vm_rows = sorted({(v.get("metadata") or {}).get("namespace", "") + "/" +
                       (v.get("metadata") or {}).get("name", "") for v in vmis
                       if (v.get("status") or {}).get("nodeName") == node})
@@ -278,7 +288,7 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
               "quorum": control.get("can_lose", 0), "force": bool(force), "planned_outage": planned_outage}
     token = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()[:20]
     return {"node": node, "node_uid": node_uid, "action": action, "review_token": token, "boot_id": boot_id,
-            "quorum": control, "workloads": place.get("workloads", []),
+            "quorum": control, "workloads": place.get("workloads", []), "storage_hosts": storage_hosts,
             "stranded": place.get("stranded", []), "volumes": affected,
             "vms": vm_rows, "pods": len(pods_here), "storage_unknown": storage_unknown,
             "hold": hold,

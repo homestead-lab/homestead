@@ -798,13 +798,15 @@ def _system_host_path(row):
     return any(path == p or path.startswith(p + "/") for p in SYSTEM_HOST_PATHS)
 
 
-def rollout_reboot(node, allow_single_copy=False, *, reviewed_copies=None):
+def rollout_reboot(node, allow_one_copy=False, allow_host_data=False, *, reviewed_copies=None):
     """A restart for an OS update: the same review Host actions shows, with
     nobody to accept its warnings - so what a person would have to accept
-    stops it, except a volume's only copy when the settings accept that. The
-    one fix the review offers is made first (remove_leftovers)."""
+    stops it, except volumes left on one healthy copy elsewhere when the
+    setting or this run allows that, and apps' data kept on the host when its
+    own setting does (#1696). The one fix the review offers is made first
+    (remove_leftovers)."""
     remove_leftovers(node)
-    power_plan = _unattended_plan(node, allow_single_copy, reviewed_copies=reviewed_copies)
+    power_plan = _unattended_plan(node, allow_one_copy, allow_host_data, reviewed_copies=reviewed_copies)
     power_plan["reason"] = "OS update"
     try:
         return send_reviewed_power(power_plan)["operation"]["id"]
@@ -836,13 +838,14 @@ def remove_leftovers(node):
     return removed
 
 
-def rollout_check(node, allow_single_copy=False):
+def rollout_check(node, allow_one_copy=False, allow_host_data=False):
     """What rollout_reboot would refuse with today, or "", whether that may
     clear by itself (the rollout then waits first), and the same reasons as
     parts, one each. Read only. A read that fails raises: it is not an answer
-    either way."""
+    either way. A refusal whose only parts are "one-copy-left" is the one a
+    person can allow (AsksOneCopy)."""
     try:
-        _unattended_plan(node, allow_single_copy)
+        _unattended_plan(node, allow_one_copy, allow_host_data)
     except DRAIN_BLOCKERS.MayClear as error:
         return str(error), True, getattr(error, "reasons", [])
     except ValueError as error:
@@ -853,8 +856,10 @@ def rollout_check(node, allow_single_copy=False):
 # What a person reviewing an update reads, one line per reason (#1494): each
 # reason as {kind, text, count, names, clears}. The refusal's own words stay as
 # they were: the rollout's notes and its wait are said in them.
-SINGLE_COPY_SETTING = ('"Restart a host even when a volume has its only healthy copy there" '
-                       "in the Host updates settings")
+# The OS update setting for one-copy restarts (#1696), and where it is.
+ONE_COPY_SETTING = '"Restart a host when every volume keeps a healthy copy on another host"'
+ONE_COPY_WHERE = "under Settings on the OS updates card"
+HOST_DATA_SETTING = '"Restart hosts with apps that keep data on the host"'
 IN_REVIEW = "Only a person can accept that, in this host's Restart host… review."
 BY_ITSELF = "This may clear by itself within minutes."
 DRAIN_TICKED = "Tick or remove them in this host's Restart host… review. An automatic restart cannot."
@@ -912,30 +917,110 @@ LONGHORN_HOLDS = (": this host holds its only complete copy", " is detached with
                   " keeps one copy, on this host")
 
 
-def _copy_parts(power_plan, blockers):
-    """The volumes a restart leaves with too few copies, as parts: those with no
-    healthy copy elsewhere, and those left with one. A volume a review stop
-    names already (Longhorn's drain rule: neither the setting nor waiting
-    clears that) is said there only. Only Longhorn's own phrasings for a claim
-    count: a maintenance stop for a pod of the same name ("<ns>/<pod>: ...") is
-    no word on the volume. One copy elsewhere is refused too (requires_data_ack);
-    two healthy copies on other hosts make the risk "resync", which is not."""
+def _copy_parts(power_plan, blockers, allow_one_copy):
+    """What the volumes say about a restart with nobody there (#1696), as
+    (stay, wait, ask): parts and their sentences each. Three cases, said apart:
+    - a copy rebuilding, or a volume with fewer healthy copies than it wants
+      (attached: Longhorn rebuilds it), waits, showing the progress;
+    - the host holding a volume's only healthy copy, or a volume that keeps one
+      copy, is never restarted unattended: the volume would go offline;
+    - one healthy copy left on another host while the host restarts asks a
+      person, unless the setting or this run allows it (allow_one_copy).
+    A volume a review stop names already (Longhorn's drain rule: neither the
+    setting nor waiting clears that) is said there only. Only Longhorn's own
+    phrasings for a claim count: a maintenance stop for a pod of the same name
+    ("<ns>/<pod>: ...") is no word on the volume."""
     def held(v):
         claim = v["claim"]
         return v.get("last_copy_here") and any(str(b).startswith(tuple(claim + said for said in LONGHORN_HOLDS)) for b in blockers)
-    rows = [v for v in power_plan.get("volumes") or [] if v.get("risk") in ("unavailable", "single-copy")]
-    parts = []
-    here = [v["claim"] for v in rows if v["risk"] == "unavailable" and not held(v)]
-    if here:
-        parts.append(_part("single-copy", _counted(len(here), "volume has its", "volumes have their") + " only healthy copy on this host.",
-                           f"Turn on {SINGLE_COPY_SETTING}, or wait until Longhorn has rebuilt copies on two other hosts.", here[:4], len(here)))
-    left = [v["claim"] for v in rows if v["risk"] == "single-copy"]
-    if left:
-        parts.append(_part("one-copy-left", _counted(len(left), "volume", "volumes")
-                           + " would have one healthy copy left, on another host, while this host restarts.",
-                           f"Turn on {SINGLE_COPY_SETTING}, or wait until Longhorn has rebuilt more copies on other hosts.",
-                           left[:4], len(left)))
-    return parts
+    stay, wait, ask = ([], []), ([], []), ([], [])
+    rebuilding, missing, here, one, left = [], [], [], [], []
+    for v in power_plan.get("volumes") or []:
+        if v.get("risk") not in ("unavailable", "single-copy") or held(v):
+            continue
+        wanted = int(v.get("copies_wanted") or 0)
+        if "rebuilding_pct" in v:
+            rebuilding.append(f"{v['claim']} ({int(v['rebuilding_pct'] or 0)}%)")
+        elif _rebuild_ahead(power_plan, v):
+            missing.append(v["claim"])
+        elif v["risk"] == "unavailable":
+            here.append(v["claim"])
+        elif wanted < 2:
+            one.append(v["claim"])
+        elif not allow_one_copy:
+            left.append(v["claim"])
+
+    def add(into, kind, names, text, clears, reason):
+        if names:
+            into[0].append(_part(kind, text, clears, names[:4], len(names)))
+            into[1].append(f"{reason}: " + ", ".join(names[:4]))
+    add(wait, "rebuilding", rebuilding, _counted(len(rebuilding), "volume has a copy", "volumes have copies") + " rebuilding.",
+        "Homestead waits until the rebuild has finished, then checks again.", "a copy is rebuilding")
+    add(wait, "copies-missing", missing, _counted(len(missing), "volume has", "volumes have") + " fewer healthy copies than "
+        + ("it wants." if len(missing) == 1 else "they want."),
+        "Longhorn rebuilds missing copies by itself, so Homestead waits up to 15 minutes for that.",
+        "a volume has fewer healthy copies than it wants")
+    add(stay, "single-copy", here, _counted(len(here), "volume has its", "volumes have their") + " only healthy copy on this host.",
+        "It would be offline while the host restarts, so an update never does that. Restart the host from Host actions.",
+        "a volume has its only healthy copy on this host")
+    add(stay, "one-copy-wanted", one, _counted(len(one), "volume keeps", "volumes keep") + " only one copy.",
+        "An update never restarts a host for a volume that keeps one copy. Restart the host from Host actions.",
+        "a volume keeps only one copy")
+    add(ask, "one-copy-left", left, _counted(len(left), "volume", "volumes") + " would have one healthy copy left, on another host, "
+        "until this host is back.",
+        f"{'It stays' if len(left) == 1 else 'They stay'} available. Allow this time, or turn on {ONE_COPY_SETTING} {ONE_COPY_WHERE}.",
+        "restarting leaves a volume with one healthy copy until the host is back")
+    return stay, wait, ask
+
+
+# Longhorn's drain rule for a volume whose only complete copy is on the host, said
+# by homestead_power.plan; a rebuild ends it, or one Longhorn will start.
+ONLY_COMPLETE = ": this host holds its only complete copy"
+
+
+def _waits_for_a_copy(power_plan, blockers):
+    """The review stops that only wait for a copy to be rebuilt elsewhere: a
+    rebuild running, or an attached volume Longhorn can still give its missing
+    copies (_rebuild_ahead). The others stay as they are."""
+    volumes = {v.get("claim"): v for v in power_plan.get("volumes") or []}
+    found = []
+    for b in blockers:
+        claim = str(b).split(ONLY_COMPLETE, 1)[0] if ONLY_COMPLETE in str(b) else None
+        v = volumes.get(claim)
+        if v and v.get("last_copy_here") and ("rebuilding_pct" in v or _rebuild_ahead(power_plan, v)):
+            found.append(b)
+    return found
+
+
+def _never_rebuilt(power_plan, blockers):
+    """Longhorn's drain-rule stops for a volume that wants more copies than there
+    are hosts to store them (#1696, decision 7): no rebuild is coming, so their
+    words, which say to review again once one is, are replaced. A volume whose
+    only healthy copy is here is then refused by _copy_parts in its own words;
+    any other keeps a stop that promises nothing. (stops to drop, stops to add)"""
+    volumes = {v.get("claim"): v for v in power_plan.get("volumes") or []}
+    hosts = power_plan.get("storage_hosts")
+    dropped, added = [], []
+    for b in blockers:
+        claim = str(b).split(ONLY_COMPLETE, 1)[0] if ONLY_COMPLETE in str(b) else None
+        v = volumes.get(claim)
+        if not (v and v.get("last_copy_here") and "rebuilding_pct" not in v and hosts
+                and int(v.get("copies_wanted") or 0) > hosts):
+            continue
+        dropped.append(b)
+        if v.get("risk") != "unavailable":
+            added.append(f"{claim}: this host holds its only complete copy, so Longhorn will not let the host drain")
+    return dropped, added
+
+
+def _rebuild_ahead(power_plan, v):
+    """An attached volume with fewer healthy copies than it wants, which Longhorn
+    can still rebuild: no more copies wanted than hosts that store volumes, when
+    that count is known (storage_hosts)."""
+    wanted = int(v.get("copies_wanted") or 0)
+    healthy = int(v.get("healthy_elsewhere") or 0) + (1 if v.get("healthy_here") or v.get("last_copy_here") else 0)
+    hosts = power_plan.get("storage_hosts")
+    return wanted >= 2 and healthy < wanted and not v.get("detached") and not (hosts and wanted > hosts)
 
 
 def _sentence(text):
@@ -950,16 +1035,23 @@ def _remaining_copies(volumes):
             and v.get("copies_wanted", 0) >= 2 and not v.get("last_copy_here")}
 
 
-def _unattended_plan(node, allow_single_copy, *, reviewed_copies=None):
+def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_copies=None):
     """The plan a restart with nobody there may send; ValueError says what stops
     it, all of it, and carries each reason as a part (reasons). MayClear only
-    when nothing in it stays until a person acts."""
+    when nothing in it stays until a person acts; AsksOneCopy only when all
+    that stops it is volumes left on one healthy copy elsewhere (#1696)."""
     power_plan = POWER.plan(node, "reboot")
     if power_plan.get("planned_outage"):
         error = ValueError("A single-host cluster outage needs a manual review and acknowledgement in Host actions")
         error.reasons = [_part("planned-outage", "This is the only host, so restarting it stops the whole cluster.", IN_REVIEW)]
         raise error
     blockers = list(power_plan["blockers"]) if not power_plan["ready"] else []
+    # Longhorn's drain rule for a volume whose only complete copy is here while
+    # another can be rebuilt (#1696): the copies decide it below, as a wait.
+    rebuilt = _waits_for_a_copy(power_plan, blockers)
+    # Nor a wait or a rebuild promised for copies no host could hold (decision 7).
+    never, instead = _never_rebuilt(power_plan, blockers)
+    blockers = [b for b in blockers if b not in rebuilt and b not in never] + instead
     stays, may_clear = list(blockers), []
     stay_parts = [_part("not-ready", _sentence(b), "This has to be dealt with before any restart. The Restart host… review shows it too.")
                   for b in blockers]
@@ -991,45 +1083,55 @@ def _unattended_plan(node, allow_single_copy, *, reviewed_copies=None):
         stays.append("These would have to stop and wait for the host: " + ", ".join(waits[:6]))
         stay_parts.append(_part("would-wait", _counted(len(waits), "workload", "workloads") + " would have to stop and wait for this host.",
                                 IN_REVIEW, waits[:6], len(waits)))
-    if power_plan.get("requires_data_ack") and not allow_single_copy:
-        # What a person would have to accept, said as it is. A pod's emptyDir
-        # is scratch space every drain deletes - on a k3s host metrics-server
-        # and Traefik have one - and is no reason to leave a host unrestarted.
-        reasons, parts = [], []
+    asks, ask_parts = [], []
+    if power_plan.get("requires_data_ack"):
+        # What a person would have to accept, said as it is. The setting covers
+        # one case only, one healthy copy left elsewhere (_copy_parts); the
+        # rest is never accepted unattended (#1696).
         volumes = power_plan.get("volumes") or []
         single = [v["claim"] for v in volumes if v.get("risk") in ("unavailable", "single-copy")]
         remaining = _remaining_copies(volumes)
         if reviewed_copies:
+            # A reviewed kernel move accepts exactly the copies it pinned, nothing else.
             if len(single) != len(remaining) or remaining != reviewed_copies:
                 raise ValueError("The volumes affected by this restart changed. Review the move again.")
-            single = []
-        if single:
-            reasons.append("a volume has its only healthy copy on this host: " + ", ".join(single[:4]))
-            parts += _copy_parts(power_plan, blockers)
-            if len(single) == len(remaining) and len(parts) == 1 and parts[0]["kind"] == "one-copy-left":
-                parts[0]["remaining"] = remaining
-        # Nor are the host's own sockets and devices data: Longhorn's CSI
-        # attacher mounts /var/lib/kubelet/plugins/driver.longhorn.io.
+            stay, wait, ask = ([], []), ([], []), ([], [])
+        else:
+            stay, wait, ask = _copy_parts(power_plan, blockers, allow_one_copy)
+            if ask[0] and not stay[0] and not wait[0] and len(single) == len(remaining):
+                ask[0][0]["remaining"] = remaining
+        stays += stay[1]
+        stay_parts += stay[0]
+        may_clear += wait[1]
+        clear_parts += wait[0]
+        asks, ask_parts = ask[1], ask[0]
+        # A pod's emptyDir is scratch space every drain deletes - on a k3s host
+        # metrics-server and Traefik have one - and is no reason to leave a host
+        # unrestarted. Nor are the host's own sockets and devices data:
+        # Longhorn's CSI attacher mounts /var/lib/kubelet/plugins/driver.longhorn.io.
         kept = [f"{row['pod']} ({row['source']})" for row in (power_plan.get("maintenance") or {}).get("local_storage") or []
                 if MAINTENANCE.on_host(row) and not str(row.get("kind", "")).startswith("emptyDir") and not _system_host_path(row)]
-        if kept:
-            reasons.append("pods keep data on this host itself: " + ", ".join(kept[:4]))
-            parts.append(_part("host-data", _counted(len(kept), "pod keeps", "pods keep") + " data on this host itself.",
-                               f"Turning on {SINGLE_COPY_SETTING} accepts this.", kept[:4], len(kept)))
-        if power_plan.get("storage_unknown"):
-            reasons.append("Longhorn's volumes could not be read")
-            # The review stops on the same fact (homestead_power.plan: "The list of
-            # volume copies is unavailable"), whatever the setting: said once, there.
-            if not any("volume copies is unavailable" in str(b) for b in blockers):
-                parts.append(_part("storage-unread", "Longhorn's volumes could not be read.",
-                                   "This may clear by itself on the next read."))
-        if reasons:
-            # Copies can rebuild and a read can answer; data kept on the host won't go by itself.
-            (stays if kept else may_clear).append("; ".join(reasons) + " (the settings do not accept that)")
-            (stay_parts if kept else clear_parts).extend(parts)
-    if stays or may_clear:
-        error = (ValueError if stays else DRAIN_BLOCKERS.MayClear)("; ".join(stays + may_clear))
-        error.reasons = stay_parts + clear_parts
+        # Its own setting (#1696, decision 6): such an app is away while the host restarts.
+        if kept and not allow_host_data:
+            stays.append(f"pods keep data on this host itself, which {HOST_DATA_SETTING} {ONE_COPY_WHERE} allows: "
+                         + ", ".join(kept[:4]))
+            stay_parts.append(_part("host-data", _counted(len(kept), "pod keeps", "pods keep") + " data on this host itself.",
+                                    f"Turn on {HOST_DATA_SETTING} {ONE_COPY_WHERE}, or restart the host from Host actions.",
+                                    kept[:4], len(kept)))
+        # The review already stops on this (homestead_power.plan: "The list of
+        # volume copies is unavailable"), whatever the settings: said once, there.
+        if power_plan.get("storage_unknown") and not any("volume copies is unavailable" in str(b) for b in blockers):
+            stays.append("Longhorn's volumes could not be read")
+            stay_parts.append(_part("storage-unread", "Longhorn's volumes could not be read.",
+                                    "Nothing says where the copies are, so the host is not restarted."))
+    if rebuilt and not may_clear and not stays:
+        # Never sent past a drain rule of Longhorn's: _copy_parts waits on these.
+        stays += rebuilt
+        stay_parts += [_part("not-ready", _sentence(b), "Longhorn does not let the host drain yet.") for b in rebuilt]
+    if stays or may_clear or asks:
+        kind = ValueError if stays else DRAIN_BLOCKERS.MayClear if may_clear else DRAIN_BLOCKERS.AsksOneCopy
+        error = kind("; ".join(stays + may_clear + asks))
+        error.reasons = stay_parts + clear_parts + ask_parts
         raise error
     power_plan["choices"] = HOLD.choose(hold, None)
     return power_plan
