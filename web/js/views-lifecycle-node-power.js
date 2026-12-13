@@ -225,6 +225,8 @@ const NODE_POWER = UI.reviewFlow({
       plan.ready ? ["On return", outage || forced ? "Check apps, VMs and storage." : plan.cordoned
         ? "The host will continue to refuse new apps." : "The host accepts new apps once storage is ready."] : null,
     ], {rows:true}),
+    action === "reboot" && !forced && !outage && volumes.length && can("admin")
+      ? UI.button("Prepare for restart", `restartPrep(${jsArg(node)})`, { id: "pw_prepare", attrs: 'data-need="admin"' }) : "",
   ].join("");
   const apps = plan.hold ? (hold.length
       ? `<p class="ui-help">${outage ? "Nothing can move off the only host. Each app stops cleanly and starts again afterwards."

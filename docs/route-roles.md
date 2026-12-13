@@ -292,6 +292,8 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | POST | `/api/lh/job/delete` | admin |  | homestead_longhorn |
 | POST | `/api/lh/job/run` | operator |  | homestead_longhorn |
 | GET | `/api/lh/overview` | viewer |  | homestead_longhorn |
+| GET | `/api/lh/restart-prep` | admin |  | homestead_longhorn |
+| POST | `/api/lh/restart-prep` | admin |  | homestead_longhorn |
 | GET | `/api/lh/restore` | admin |  | homestead_route_policy |
 | POST | `/api/lh/restore` | admin |  | homestead_longhorn |
 | GET | `/api/lh/restore/plan` | viewer |  | homestead_longhorn |

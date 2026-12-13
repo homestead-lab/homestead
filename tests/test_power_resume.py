@@ -139,7 +139,7 @@ class ResumeTests(unittest.TestCase):
             self.assertFalse(server.POWER_JOBS.resume_power_job(job(plan=False)))
 
 
-class OneOwnerTests(unittest.TestCase):
+class OwnerFixture(unittest.TestCase):
     """With two or three Homestead copies, an evicted replica can still be
     shutting down when another carries its job on: only one may send."""
     def setUp(self):
@@ -151,6 +151,8 @@ class OneOwnerTests(unittest.TestCase):
         put(server.OPS, [{"id": "job-1", "kind": "node-power", "status": "running", "progress": 10, "message": "",
                             "history": [], "ref": {"node": "k3s-1", "phase": "draining", "worker": "homestead-new"}}])
 
+
+class OneOwnerTests(OwnerFixture):
     def test_a_claim_refuses_a_job_another_worker_took_or_that_has_sent(self):
         with self.assertRaises(server.OPS.Superseded):
             server.OPS.record_phase("job-1", "draining", 10, "carrying on", expect_worker="homestead-old",
@@ -310,7 +312,7 @@ class UnattendedRestartTests(unittest.TestCase):
             self.assertEqual({"Deployment/lab/web": "move"}, send.call_args.args[0]["choices"])
 
 
-class FailedBeforePowerTests(OneOwnerTests):
+class FailedBeforePowerTests(OwnerFixture):
     def test_what_was_stopped_starts_again_when_power_is_not_sent(self):
         server.OPS.record_phase("job-1", "holding", 8, "", held=[{"kind": "Deployment", "ns": "lab", "name": "plex", "was": "1"}])
         plan = {"node": "k3s-1", "action": "reboot", "drain_pods": [], "planned_outage": False}

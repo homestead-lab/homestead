@@ -70,12 +70,14 @@ def shard(files, index, count, durations=None):
     weighs its size times the recorded seconds per byte, so the two compare."""
     durations = load_durations() if durations is None else durations
     sizes = {path: path.stat().st_size for path in files}
-    timed = [path for path in files if path.name in durations]
-    timed_bytes = sum(sizes[path] for path in timed)
-    rate = sum(durations[path.name] for path in sorted(timed)) / timed_bytes if timed_bytes else 1
+    # Timings round to hundredths. At zero cost every fast file would land
+    # on the same share, since adding one would never change its load.
+    recorded = {p: max(0.01, durations[p.name]) for p in sorted(files) if p.name in durations}
+    timed_bytes = sum(sizes[path] for path in recorded)
+    rate = sum(recorded.values()) / timed_bytes if timed_bytes else 1
 
     def weight(path):
-        return durations[path.name] if path.name in durations else sizes[path] * rate
+        return recorded.get(path, sizes[path] * rate)
 
     loads, shares = [0] * count, [[] for _ in range(count)]
     for path in sorted(files, key=lambda p: (-weight(p), p.name)):
@@ -87,8 +89,7 @@ def shard(files, index, count, durations=None):
 
 def record_durations(files, clock=time.perf_counter, previous=None):
     """Run each file once, in this process and in name order, and return its
-    seconds to a hundredth (at a tenth most files read 0, and files that
-    weigh nothing would all pile onto one share). A file that fails is often
+    seconds to a hundredth (at a tenth most files read 0). A file that fails is often
     cut short, so it keeps its time from `previous` or gets none (it is then
     weighed by its size); it is named."""
     previous = previous or {}
@@ -148,9 +149,13 @@ def affected(files, changed, known=None):
     return picked
 
 
+def without_guards(files):
+    return [path for path in files if path not in (BOUND_GUARD, GUARD)]
+
+
 def with_guard(files):
     """The files, then the two leak guards last (and only there)."""
-    return [path for path in files if path not in (BOUND_GUARD, GUARD)] + [BOUND_GUARD, GUARD]
+    return without_guards(files) + [BOUND_GUARD, GUARD]
 
 
 def run(files):
@@ -199,7 +204,8 @@ def main(argv=None):
         match = re.fullmatch(r"(\d+)/(\d+)", args.shard)
         if not match or not 1 <= int(match[1]) <= int(match[2]):
             parser.error("--shard is K/N, with 1 <= K <= N")
-        files = shard(files, int(match[1]), int(match[2]))
+        # Both guards run on every share. Charging one share for them skews the split.
+        files = shard(without_guards(files), int(match[1]), int(match[2]))
     else:
         picked = affected(files, changed_paths(args.changed))
         if picked is None:

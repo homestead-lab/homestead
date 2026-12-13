@@ -14,7 +14,7 @@ def setUpModule():
     unittest.enterModuleContext(no_cluster())
 
 
-class VmNetworkTests(unittest.TestCase):
+class VmNetworkFixture(unittest.TestCase):
     """Homestead said to make a VM network in Harvester's dashboard, which
     read as its own Networking page; it makes one itself now."""
 
@@ -35,6 +35,8 @@ class VmNetworkTests(unittest.TestCase):
         keep_bound(self, NET)   # put back what NET.bind() sets
         NET.bind(get, lambda m, p, b=None, **k: self.sent.append((m, p, b)), {"kube-system"}, "lab", "")
 
+
+class VmNetworkTests(VmNetworkFixture):
     def test_an_untagged_network_on_the_hosts_lan(self):
         VMNET.create_vm_network({"name": "lan"})
         method, path, body = self.sent[0]
@@ -56,7 +58,7 @@ class VmNetworkTests(unittest.TestCase):
             VMNET.create_vm_network({"name": "x", "vlan": "5000"})
 
 
-class HostInterfaceNetworkTests(VmNetworkTests):
+class HostInterfaceFixture(VmNetworkFixture):
     """On k3s the form listed Harvester's cluster networks - none - so its
     dropdown was blank. Off Harvester a LAN network rides a host interface."""
     PROBES = {"n1": {"interfaces": [{"name": "eth0", "kind": "nic", "master": ""},
@@ -72,6 +74,8 @@ class HostInterfaceNetworkTests(VmNetworkTests):
         VMNET.create_vm_network(dict({"name": "lan", "_probes": self.PROBES}, **cfg))
         return json.loads(self.sent[-1][2]["spec"]["config"])
 
+
+class HostInterfaceNetworkTests(HostInterfaceFixture):
     def test_options_list_the_hosts_interfaces_those_on_every_host_first(self):
         options = VMNET.vm_network_options(self.PROBES)
         self.assertFalse(options["harvester"])
@@ -110,9 +114,6 @@ class HostInterfaceNetworkTests(VmNetworkTests):
     def test_a_bad_vlan_is_refused(self):
         with self.assertRaisesRegex(ValueError, "1 to 4094"):
             self.make(interface="br0", vlan="5000")
-
-    # Harvester-only cases do not apply here.
-    test_an_untagged_network_on_the_hosts_lan = test_a_vlan_network = None
 
 
 if __name__ == "__main__":

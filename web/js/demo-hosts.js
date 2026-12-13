@@ -106,6 +106,16 @@
     "/api/nodes": nodes, "/api/nodes/uptime": () => demoWithDeclared(),
     // After the last host restart (#1290): everything it moved runs again.
     "/api/nodes/restart-ready": { node: "harvester-node2", finished_at: "2026-11-10T08:12:00Z", ready: true, not_running: [], short_of_copies: [] },
+    "/api/lh/restart-prep": (url, init) => {
+      if (init?.method === "POST") return { operation: { id: "demo-restart-prep" }, demo: true };
+      const node = url.searchParams.get("node"), gb = 2 ** 30;
+      return { node, volumes: [
+        { claim: "media-library", actions: ["check"], total: 3, checked: 2, head: 0.2*gb, unchecked: 574*gb },
+        { claim: "backup", actions: ["snapshot"], total: 0, checked: 0, head: 86*gb },
+        { claim: "homeassistant-config", actions: [], total: 2, checked: 2, head: 0.4*gb },
+        { claim: "frigate-media", actions: [], reason: "Excluded by the volume’s snapshot policy." },
+      ].map(r => ({ ...r, namespace: "lab", volume: r.claim, token: "demo", margin: 920*gb })) };
+    },
     // Each host's ports (host-ports.js): one plain uplink with a spare, one
     // bond running on a slow member with CRC errors, one LACP bond the switch
     // is not answering.

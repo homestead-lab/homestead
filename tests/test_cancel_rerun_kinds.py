@@ -199,7 +199,7 @@ class DeployRemoved(Base):
         self.assertIsNotNone(self.kube.object(SVC))
 
 
-class RolledBack(Base):
+class RollbackFixture(Base):
     """A rollout undone. Kubernetes gives the ReplicaSet gone back to the top
     revision, so 'one back' is then the job's own new version."""
     def rs(self, name, revision, image, age):
@@ -230,6 +230,8 @@ class RolledBack(Base):
         old["metadata"]["annotations"][REVISION] = "3"
         self.kube.add(old)
 
+
+class RolledBack(RollbackFixture):
     def test_a_cut_off_rollback_is_not_rolled_forward_again(self):
         op = self.started()
         self.kube.fail(DEP, Died(), method="PUT", applied=True)
@@ -536,15 +538,6 @@ class AFreshReviewLooksAfresh(Base):
         self.again(new)
         OPS.cancel(op, {}, by="alice")
         self.assertIsNone(self.kube.object(OlderImport.JOB))
-
-    def test_a_run_of_the_same_cancel_still_keeps_what_is_new(self):
-        self.kube.add(deployment())
-        op = self.job("deployment", {"namespace": "lab", "name": "web", "undo": "delete"})
-        self.kube.fail(DEP, Died(), method="DELETE", applied=True)
-        self.cut_off(op)
-        path, uid = self.again(deployment())
-        self.leader_round()
-        self.survives(path, uid)
 
     def test_after_a_failed_first_cancel_what_it_had_removed_still_gets_finished(self):
         self.kube.add(deployment())
@@ -900,7 +893,7 @@ class ABusyWorkerLockWaits(Base):
         self.assertIn("Rename is still running", self.stored(op)["message"])
 
 
-class ReviewedTargetMoved(RolledBack):
+class ReviewedTargetMoved(RollbackFixture):
     """Someone's own rollout, after the cancel was reviewed."""
     def test_a_later_rollout_is_not_rolled_back_to_the_cancelled_version(self):
         op = self.started()

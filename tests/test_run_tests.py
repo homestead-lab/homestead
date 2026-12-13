@@ -119,6 +119,14 @@ class GuardInEveryRunTests(unittest.TestCase):
                 self.assertEqual(RUN.GUARD, files[-1], (k, count))
                 self.assertEqual(1, files.count(RUN.GUARD), (k, count))
 
+    def test_shared_guards_do_not_displace_tests_from_one_share(self):
+        a, b = RUN.test_files()[:2]
+        times = {a.name: 1, b.name: 1, RUN.BOUND_GUARD.name: 10, RUN.GUARD.name: 0}
+        with mock.patch.object(RUN, "test_files", return_value=[a, b, RUN.BOUND_GUARD, RUN.GUARD]), \
+                mock.patch.object(RUN, "load_durations", return_value=times):
+            shares = [self.planned(["--shard", f"{k}/2"]) for k in (1, 2)]
+        self.assertEqual([[a, RUN.BOUND_GUARD, RUN.GUARD], [b, RUN.BOUND_GUARD, RUN.GUARD]], shares)
+
     def test_a_changed_run_ends_with_the_guard_once(self):
         files = self.planned(["--changed", "dev"])
         self.assertEqual(RUN.GUARD, files[-1])
@@ -173,6 +181,13 @@ class TimedShardTests(unittest.TestCase):
     def test_with_no_recorded_times_the_shares_go_by_size(self):
         files = self.make({"test_a.py": 900, "test_b.py": 500, "test_c.py": 400})
         self.assertEqual([["test_a.py"], ["test_b.py", "test_c.py"]], self.shares(files, 2, {}))
+
+    def test_files_rounded_to_zero_are_spread_across_shares(self):
+        files = self.make({f"test_{n}.py": 100 for n in range(40)})
+        durations = {path.name: 0.0 for path in files}
+        shares = self.shares(files, 4, durations)
+        self.assertEqual([10] * 4, [len(share) for share in shares])
+        self.assertEqual(shares, self.shares(list(reversed(files)), 4, durations))
 
     def test_unknown_and_stale_names_still_land_in_exactly_one_share(self):
         files = self.make({f"test_{n}.py": 100 + n for n in range(12)})

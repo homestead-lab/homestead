@@ -157,7 +157,7 @@ class StampTests(unittest.TestCase):
             self.assertGreater(SETUP.stamp(), 0)
 
 
-class UniFiSetupStateTests(unittest.TestCase):
+class SetupStateFixture(unittest.TestCase):
     def setUp(self):
         import server
         self.server = server
@@ -180,6 +180,8 @@ class UniFiSetupStateTests(unittest.TestCase):
         patch = mock.patch.object(server.CACHE, "cached", side_effect=lambda key, *_: {} if key in ("ov", "network") else [])
         patch.start(); self.addCleanup(patch.stop)
 
+
+class UniFiSetupStateTests(SetupStateFixture):
     def test_unifi_observes_saved_configuration_without_a_tuple_error_or_connection_probe(self):
         ipam = self.server.IPAM
         for saved, expected in (({}, False), ({"unifi": {}}, False), ({"unifi": {"url": ""}}, False),
@@ -223,7 +225,7 @@ class UniFiSetupStateTests(unittest.TestCase):
                 self.assertNotIn("tuple", step["error"])
 
 
-class PlacementSetupStateTests(UniFiSetupStateTests):
+class PlacementSetupStateTests(SetupStateFixture):
     """How hosts share the work: done once a way is chosen, and shown only
     with two hosts taking work - read from the cluster, not only the demo."""
 
@@ -244,7 +246,7 @@ class PlacementSetupStateTests(UniFiSetupStateTests):
         self.assertFalse(self.step({"mode": "", "hosts": [], "applies": False})["applies"])
 
 
-class QuorumSetupStateTests(UniFiSetupStateTests):
+class QuorumSetupStateTests(SetupStateFixture):
     def test_the_quorum_step_names_its_tiebreakers(self):
         nodes = [{"name": "one", "status": "Ready", "roles": ["control-plane", "etcd"], "labels": {}, "taints": []},
                  {"name": "pi", "status": "Ready", "roles": ["control-plane", "etcd"],
