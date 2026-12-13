@@ -524,11 +524,6 @@ def _kubevirt():
     return items[0] if items else None
 
 
-def _kv_path(kv):
-    meta = kv["metadata"]
-    return f"/apis/kubevirt.io/v1/namespaces/{meta['namespace']}/kubevirts/{meta['name']}"
-
-
 def _permitted(kv=None):
     kv = kv if kv is not None else _kubevirt()
     hd = ((((kv or {}).get("spec") or {}).get("configuration") or {}).get("permittedHostDevices") or {})

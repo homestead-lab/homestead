@@ -48,14 +48,6 @@ def _listed(path):
         raise ValueError(f"Kubernetes returned an incomplete list for {path}") from error
 
 
-def _exists(path):
-    try:
-        kget(path)
-        return True
-    except Exception:
-        return False
-
-
 def _items(path):
     try:
         return kget(path).get("items", [])
