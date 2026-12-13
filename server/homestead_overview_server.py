@@ -72,6 +72,7 @@ import homestead_restarts as RESTARTS
 import homestead_restore_swap as RESTORE_SWAP
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_root_guard as ROOT_GUARD
+import homestead_shared as SHARED
 import homestead_routes as MODULE_ROUTES
 import homestead_schedules as SCHEDULES
 import homestead_scheduled_jobs as CRONJOBS
@@ -371,6 +372,7 @@ def _alert_sources():
     take("previous-volumes", lambda: cached("previous-volumes", 60, RESTORE_SWAP.alert_facts))
     take("agents", MCP.alert_facts)
     take("rootguard", ROOT_GUARD.alert_facts)
+    take("shared-locks", SHARED.alert_facts)
     take("audit", AUDIT_LOG.alert_facts)
     take("platform", lambda: ALERTS.upgrade_facts(UPGRADES.report(
         cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version))))
