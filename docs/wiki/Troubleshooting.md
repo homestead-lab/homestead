@@ -54,6 +54,19 @@ questions. Every fix is written to `/var/log/homestead-doctor.log`.
 store from Kubernetes - usually the API server is restarting (an upgrade, a host
 rebooting). It retries by itself; the page comes back when the API does.
 
+**A message ends in "(ref" and six letters and digits, or says "Something went
+wrong".** Homestead hit an error it did not expect. Its log has a line starting
+`error ref=` with the same reference, followed by the details
+(`kubectl logs` on the Homestead pod). Give the reference and those lines when
+you ask for help. "Homestead could not reach the cluster API (ref ...)", or a
+host, means the network or that machine did not answer: try again once it is
+back.
+
+**Homestead does not start, and its log says `Homestead did not start: ... is
+"..."`.** A number setting in its Deployment (such as `SESSION_TTL_HOURS`)
+holds something that is not a whole number of at least 1, for example `12h` or
+`0`. Set it to a number, such as `12`, or remove it to use the default.
+
 **Through a Cloudflare tunnel, Homestead shows Cloudflare's "502 Bad gateway ·
 Host Error" while other apps work.** The browser is set to show another
 linked cluster (the switch in the top bar), and that cluster isn't answering
@@ -493,5 +506,5 @@ itself.
 ## Asking for help
 
 [Open an issue](https://github.com/homestead-lab/homestead/issues) with the
-Homestead version (Settings → Homestead), the cluster type, and the job's steps from
-the job tray.
+Homestead version (Settings → Homestead), the cluster type, the job's steps from
+the job tray, and any `error ref=` lines from Homestead's log.
