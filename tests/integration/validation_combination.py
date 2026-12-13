@@ -263,7 +263,14 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
 def record_recovery(guest, work, prefix, row, fixture, is_ha, members=None):
     reboot = next((c for c in row.get("checks", []) if c["check"] == combos.RESTARTS[prefix]), {})
     try:
-        (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, reboot.get("volumes", {})))
+        # During a kernel roll only the edge claims exist. Keep the last
+        # host's evidence even when storage failed before its marker read.
+        claims, evidence = prefix, reboot.get("volumes", {})
+        if "kernel_roll" in row and "checks" not in row:
+            claims = "edge"
+            last = (row["kernel_roll"] or [{}])[-1]
+            evidence = row.get("after_upgrade", last.get("volumes", {}))
+        (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, claims, evidence))
     finally:
         if prefix == "pressure" and "original_floor" in fixture and (is_ha or reboot.get("passed") is False):
             options = {"marker_control": fixture["marker_control"]} if "marker_control" in fixture else {}

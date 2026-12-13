@@ -65,6 +65,14 @@ def seed(guest, marker, prefix="smoke", storage_class="longhorn"):
           f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)
     wait_for(guest, "pod/" + writer, "status.phase", "Succeeded")
     guest.kubectl(f"delete pod {writer} --wait=true")
+    # Pod deletion can precede CSI detach. A reader racing the old writer's
+    # detach can stay Ready on a stale NFS mount. Finish the handoff before
+    # opening either reader, never remount after the power cut.
+    for name in claims:
+        pv = guest.kubectl(f"get pvc {name} -o jsonpath='{{.spec.volumeName}}'").strip()
+        if not re.fullmatch(r"pvc-[a-f0-9-]+", pv):
+            raise ValueError(f"Cannot identify the original volume for {name}")
+        wait_for(guest, f"-n longhorn-system volumes.longhorn.io/{pv}", "status.state", "detached")
     for name in claims:
         mount(guest, name + "-reader", [name], "sleep 86400", deployment=True)
     read_holders(guest, marker, prefix)

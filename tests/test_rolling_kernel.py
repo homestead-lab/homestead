@@ -178,6 +178,17 @@ class KernelRollTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "did not agree"):
                 runner.rolling.witness(machines, "node1")
 
+    def test_incomplete_roll_diagnoses_the_actual_claims_without_reusing_prior_success(self):
+        from unittest.mock import MagicMock, patch
+        guest, work = Mock(), MagicMock()
+        row = {"kernel_roll": [{"volumes": {"rwx": {"verified": True}}}, {"node": "third"}]}
+        with patch.object(runner.checks, "recovery_diagnostics", return_value="") as diagnostic:
+            runner.record_recovery(guest, work, "smoke", row, {}, True)
+            diagnostic.assert_called_once_with(guest, "edge", {})
+            row["checks"] = []
+            runner.record_recovery(guest, work, "smoke", row, {}, True)
+            diagnostic.assert_called_with(guest, "smoke", {})
+
     def test_first_storage_read_retries_api_disconnect_without_skipping_any_copy(self):
         import json
         from unittest.mock import patch
