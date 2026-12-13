@@ -1,4 +1,5 @@
 """Restart prep against an in-memory Longhorn API. No real storage or host calls."""
+import copy
 import json
 import sys
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_longhorn as lh
 import homestead_restart_prep as prep
+import homestead_storage_conflicts as conflicts
 
 
 def obj(name, spec=None, **status):
@@ -80,6 +82,80 @@ class Preparation(unittest.TestCase):
         self.v["status"]["lastOnDemandSnapshotHashingCompleteAt"] = self.v["spec"]["snapshotHashingRequestedAt"]
         for snap in self.data["snapshots"]:
             snap["status"].update(checksum="123abc", checksumCalculatedAt="2026-12-12T20:23:18Z")
+
+    def queue(self):
+        for key in ("volumes", "engines", "replicas", "snapshots"):
+            extra = copy.deepcopy(self.data[key])
+            for row in extra:
+                row["metadata"]["name"] += "2"
+                row["metadata"]["uid"] += "2"
+                if key == "volumes":
+                    row["status"]["kubernetesStatus"]["pvcName"] = "second"
+                elif key == "snapshots":
+                    row["spec"]["volume"] = "disk2"
+                else:
+                    row["spec"]["volumeName"] = "disk2"
+                    if key == "engines":
+                        row["status"]["replicaModeMap"] = {"a2":"RW", "b2":"RW"}
+                        tree = row["status"]["snapshots"]
+                        tree["base2"] = tree.pop("base")
+                        tree["volume-head"]["parent"] = "base2"
+            self.data[key].extend(extra)
+        rows = prep.review(lh, ["b", "a"])["volumes"]
+        self.assertEqual([r["volume"] for r in rows], ["disk", "disk2"])
+        return [dict(node=r["node"], volume=r["volume"], token=r["token"], action="check") for r in rows]
+
+    def test_queue_serializes_checks_survives_reload_and_blocks_power(self):
+        items = self.queue()
+        prep.start(lh, {"items":items})
+        self.assertTrue({"node-power", "os-rollout", "cluster-shutdown"} <= set(self.start.call_args.kwargs["unless"]))
+        job = dict(kind=prep.KIND, status="running", ref=self.start.call_args.args[4], progress=0)
+        for kind in ("os-rollout", "node-power", "cluster-shutdown"):
+            with self.assertRaisesRegex(ValueError, "preparation"):
+                conflicts.require_clear([job], kind, {})
+        self.assertTrue(prep.OPS._conflict_snapshot([job], "snapshot-delete", {"volume":"disk2"}, {}))
+        self.assertIn(("claim","lab","second"), conflicts.targets(prep.KIND, job["ref"]))
+        self.assertEqual(self.step(job), "running")
+        self.assertEqual(len(self.writes), 1)
+        self.v["status"]["lastOnDemandSnapshotHashingCompleteAt"] = self.v["spec"]["snapshotHashingRequestedAt"]
+        self.snap["status"].update(checksum="123abc", checksumCalculatedAt="2026-12-12T20:23:18Z")
+        job = json.loads(json.dumps(job))
+        self.assertEqual(prep.resolve(dict(job, message="waiting"))[0], "running")
+        job["ref"].pop("poll_after", None)
+        self.assertEqual(prep.resolve(job)[:2], ("running", 50))
+        self.assertEqual(job["ref"]["volume"], "disk2")
+        self.assertEqual(len(self.writes), 1)
+        self.data["volumes"][1]["metadata"]["uid"] = "replacement"
+        self.assertEqual(self.step(job), "failed")
+        self.assertEqual(len(self.writes), 1)
+
+    def test_entire_queue_requires_valid_review_and_specific_consent(self):
+        items = self.queue()
+        for bad in ([], items * 2, [items[0], dict(items[1], token="stale")],
+                    [items[0], dict(items[1], action="snapshot", create_snapshot=True)]):
+            with self.assertRaises(ValueError):
+                prep.start(lh, {"items":bad})
+        self.start.assert_not_called()
+        self.assertFalse(self.writes)
+        prep.start(lh, {"items":[dict(items[0], action="snapshot"), items[1]], "create_snapshot":True})
+        self.assertTrue(self.start.call_args.args[4]["snapshot"])
+        self.assertFalse(self.start.call_args.args[4]["pending"][0]["snapshot"])
+
+    def test_later_snapshot_has_its_own_time_to_reach_the_engine(self):
+        job = self.job("snapshot")
+        job["ref"]["since"] -= 3600
+        self.assertEqual(self.step(job), "running")
+        self.data["snapshots"][-1]["status"] = dict(userCreated=True, readyToUse=True)
+        self.assertEqual(self.step(job), "running")
+        job["ref"]["snapshot_at"] -= 100
+        self.assertEqual(self.step(job), "failed")
+
+    def test_queue_succeeds_only_after_longhorn_finishes(self):
+        prep.start(lh, {"items":[self.config()]})
+        job = dict(ref=self.start.call_args.args[4], progress=0)
+        self.assertEqual(self.step(job), "running")
+        self.complete()
+        self.assertEqual(self.step(job), "succeeded")
 
     def test_accepted_is_not_complete(self):
         self.assertEqual(self.row()["actions"], ["check", "snapshot"])

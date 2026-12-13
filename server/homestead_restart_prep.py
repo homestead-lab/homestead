@@ -165,7 +165,8 @@ def _inspect(row, v, replicas, engines, snapshots, disks, settings):
 
 
 def inventory(lh, node, only=None):
-    if not isinstance(node, str) or not node:
+    selected = node if isinstance(node, list) else [node]
+    if not selected or any(not isinstance(n, str) or not n for n in selected):
         raise ValueError("Choose a host.")
     read = lh.kget
     replicas, engines, snapshots, disks = {}, {}, {}, {}
@@ -177,7 +178,7 @@ def inventory(lh, node, only=None):
     for snap in _items(read, "snapshots"):
         snapshots.setdefault(_spec(snap).get("volume"), []).append(snap)
     nodes = _items(read, "nodes")
-    if node not in {n["metadata"]["name"] for n in nodes}:
+    if not set(selected) <= {n["metadata"]["name"] for n in nodes}:
         raise ValueError("This storage host could not be found.")
     for n in nodes:
         for disk in (_status(n).get("diskStatus") or {}).values():
@@ -188,10 +189,12 @@ def inventory(lh, node, only=None):
     for v in _items(read, "volumes"):
         name = v["metadata"]["name"]
         rs = replicas.get(name, [])
-        if (only and name != only) or not any(_spec(r).get("nodeID") == node for r in rs):
+        hosts = {_spec(r).get("nodeID") for r in rs}
+        anchor = min(hosts.intersection(selected), default=None)
+        if (only and name != only) or not anchor:
             continue
         k = _status(v).get("kubernetesStatus") or {}
-        row = dict(node=node, volume=name, claim=k.get("pvcName") or name,
+        row = dict(node=anchor, volume=name, claim=k.get("pvcName") or name,
                    namespace=k.get("namespace") or "", actions=[])
         try:
             _inspect(row, v, rs, engines.get(name, []), snapshots.get(name, []), disks, settings)
@@ -209,7 +212,8 @@ def review(lh, node):
 
 def preview(request):
     import homestead_longhorn as lh
-    plan = review(lh, (request.query.get("node") or [""])[0])
+    nodes = request.query.get("node") or [""]
+    plan = review(lh, nodes[0] if len(nodes) == 1 else nodes)
     active = next((j for j in OPS.stored() if j.get("kind") == KIND and j.get("status") not in OPS.TERMINAL), None)
     if active:
         plan["active"] = {k: active[k] for k in ("id", "title", "message")}
@@ -231,23 +235,52 @@ def _row(lh, cfg):
 
 
 def start(lh, cfg):
-    action = cfg.get("action")
-    if action not in ("check", "snapshot") or not isinstance(cfg.get("volume"), str) or not cfg["volume"]:
-        raise ValueError("Select a volume and a preparation method.")
-    row = _row(lh, cfg)
+    if "items" in cfg:
+        return _batch(lh, cfg)
+    row = _row(lh, cfg) if isinstance(cfg.get("volume"), str) and cfg["volume"] else {}
+    ref = _approved(row, cfg, cfg.get("create_snapshot"))
     with GUARD.volume(OPS, lh.kget, cfg["volume"]):
-        if action not in row["actions"] or cfg.get("token") != row["token"]:
-            raise ValueError(CHANGED)
-        if action == "snapshot" and cfg.get("create_snapshot") is not True:
-            raise ValueError("Confirm that Homestead may create a one-time snapshot.")
-        ref = {k: row[k] for k in ("node", "volume", "namespace", "claim", "uid", "token", "topology", "targets", "requested")}
-        ref.update(since=time.time(), phase="start", action=action,
-                   snapshot="restart-" + secrets.token_hex(12) if action == "snapshot" else "")
         return OPS.start(KIND, f"Prepare {row['claim']} for restart",
                          {"kind": "Volume", "name": row["volume"]},
                          "/volumes?" + urllib.parse.urlencode({"find": row["claim"]}), ref,
                          "Checking copies and free space. This job will not restart the host.",
                          unless=(KIND, "node-power", "cluster-shutdown", "os-rollout"))
+
+
+def _approved(row, cfg, consent):
+    action = cfg.get("action")
+    if action not in ("check", "snapshot") or not isinstance(cfg.get("volume"), str) or not cfg["volume"]:
+        raise ValueError("Select a volume and a preparation method.")
+    if action not in row.get("actions", []) or cfg.get("token") != row["token"] or cfg.get("node") != row["node"]:
+        raise ValueError(CHANGED)
+    if action == "snapshot" and consent is not True:
+        raise ValueError("Confirm that Homestead may create a one-time snapshot.")
+    ref = {k: row[k] for k in ("node", "volume", "namespace", "claim", "uid", "token", "topology", "targets", "requested")}
+    ref.update(since=time.time(), phase="start", action=action,
+               snapshot="restart-" + secrets.token_hex(12) if action == "snapshot" else "")
+    return ref
+
+
+def _batch(lh, cfg):
+    items = cfg["items"]
+    if (not isinstance(items, list) or not 1 <= len(items) <= 256
+            or any(not isinstance(i, dict) or not isinstance(i.get("volume"), str) for i in items)
+            or len({i["volume"] for i in items}) != len(items)):
+        raise ValueError("Choose up to 256 different volumes.")
+    rows = {r["volume"]: r for r in inventory(lh, [i.get("node") for i in items])}
+    queue = []
+    for i in items:
+        row = rows.get(i["volume"], {})
+        if i.get("action") == "snapshot" and row.get("saved"):
+            raise ValueError("Review the previous restart snapshot before taking another.")
+        queue.append(_approved(row, i, cfg.get("create_snapshot")))
+    ref = queue.pop(0)
+    ref.update(pending=queue, total=len(items), creates=any(i["action"] == "snapshot" for i in items))
+    title = f"Prepare storage for restart · {len(items)} volumes" if queue else f"Prepare {ref['claim']} for restart"
+    return OPS.start(KIND, title,
+                     {"kind": "Cluster", "name": "Storage"}, "/volumes", ref,
+                     "Checking volumes one at a time. No hosts will restart.",
+                     unless=(KIND, "node-power", "cluster-shutdown", "os-rollout"))
 
 
 def _snapshot(lh, ref):
@@ -320,7 +353,7 @@ def _prepare(lh, ref):
                         or latest["metadata"].get("resourceVersion") != row["version"]):
                     raise ValueError(CHANGED)
                 made = lh.VOLUMES.create_snapshot(ref["volume"], ref["snapshot"], annotations={OWNER: ref["uid"]})
-            ref.update(phase="wait", snapshot_uid=made["uid"])
+            ref.update(phase="wait", snapshot_uid=made["uid"], snapshot_at=time.time())
             return "running", 10, "Waiting for the one-time snapshot to become available."
         if _status(snap).get("error") or _status(snap).get("markRemoved"):
             raise ValueError("The one-time snapshot failed or is being removed. Check the volume.")
@@ -331,7 +364,7 @@ def _prepare(lh, ref):
             row = _row(lh, ref)
         except ValueError:
             # Snapshot and engine status are published independently.
-            if time.time() - ref["since"] < 90:
+            if time.time() - ref.get("snapshot_at", ref["since"]) < 90:
                 return "running", 15, "Checking the new snapshot against the volume copies."
             raise
         ref["targets"] = [t for t in ref["targets"] if t[0] != ref["snapshot"]] + [_identity(snap)]
@@ -351,9 +384,23 @@ def resolve(item):
         return "failed", item["progress"], "Verification timed out. Longhorn may still be working. Check the volume."
     if now < ref.get("poll_after", 0):
         return "running", item["progress"], item["message"]
+    total = ref.get("total", 1)
+    index = total - len(ref.get("pending", []))
+    prefix = f"{index} of {total} · {ref['claim']}. " if "pending" in ref else ""
     try:
         result = _step(lh, ref)
     except ValueError as error:
-        return "failed", item["progress"], str(error) + " Any new snapshot is kept for review."
+        return "failed", item["progress"], prefix + str(error) + " Any new snapshot is kept for review."
+    if "pending" in ref:
+        status, progress, note = result
+        if status == "succeeded":
+            if not ref["pending"]:
+                cleanup = " Review one-time snapshots after all copies recover." if ref["creates"] else ""
+                return "succeeded", 100, f"{total} of {total} prepared. Review hosts before restarting. New writes still need syncing." + cleanup
+            # Persist the next approved identity before making any changes to it.
+            next_ref, *remaining = ref["pending"]
+            item["ref"] = dict(next_ref, pending=remaining, total=total, creates=ref["creates"], since=ref["since"])
+            return "running", 100 * index // total, prefix + "Checks complete."
+        result = status, (100 * (index - 1) + progress) // total, prefix + note
     ref["poll_after"] = now + (30 if ref["phase"] == "hash" else 5)
     return result

@@ -428,8 +428,11 @@ def _conflict_k3s_cluster(items, kind, ref, resource):
 
 
 def _conflict_snapshot(items, kind, ref, resource):
+    def volumes(saved):
+        return {saved.get("volume"), *(r["volume"] for r in saved.get("pending", []))}
+    wanted = volumes(ref)
     if any(i.get("kind") in ("snapshot-delete", "snapshot-revert", "restart-prep") and i.get("status") not in TERMINAL
-           and i.get("ref", {}).get("volume") == ref.get("volume") for i in items):
+           and volumes(i.get("ref", {})) & wanted for i in items):
         return "A snapshot task is already running on this volume. Check its job first."
     return ""
 

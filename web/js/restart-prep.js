@@ -5,6 +5,10 @@
   const label = v => (v.namespace ? v.namespace + "/" : "") + v.claim;
   const has = (v, action) => v.actions.includes(action);
   const issue = v => v.reason || v.warning;
+  const forPrep = (rows, take) => rows.flatMap(v => {
+    const action = take && has(v,"snapshot") && !v.saved?.length ? "snapshot" : has(v,"check") ? "check" : "";
+    return action ? [{v,action}] : [];
+  });
   const back = () => UI.button("Back", "modalBack()", { attrs: 'data-dialog-dismiss="true"' });
 
   function volume(v, i) {
@@ -37,7 +41,13 @@
     }
     const rows = plan.volumes, primary = [], rest = [];
     rows.forEach((v, i) => (v.actions.length || v.saved?.length || v.warning ? primary : rest).push(volume(v, i)));
-    return UI.lead("Reduce the time spent rebuilding copies. Prepare one volume at a time while the host stays online.")
+    const checks = forPrep(rows, false), full = forPrep(rows, true);
+    const snapshots = full.filter(r => r.action === "snapshot").length;
+    const options = (Array.isArray(plan.node) || full.length > 1) && (checks.length || snapshots) ? `<div class="prep-options">
+      ${checks.length ? UI.button(`Check existing snapshots · ${checks.length} volume${checks.length === 1 ? "" : "s"}`, "reviewPrepQueue(false)") : ""}
+      ${snapshots ? UI.button(`Review with ${snapshots} new snapshot${snapshots === 1 ? "" : "s"}`, "reviewPrepQueue(true)") : ""}</div>` : "";
+    return UI.lead("Prepare storage now to reduce copying after a restart. Shared volumes appear once. Hosts stay online.")
+      + options
       + (rows.length ? `<div class="prep-list">${primary.join("")}</div>` : UI.lead("No volume copies found on this host."))
       + (rest.length ? UI.more(`Other volumes · ${rest.length}`, `<div class="prep-list">${rest.join("")}</div>`) : "")
       + UI.more("What still needs to sync?", "Longhorn can skip unchanged snapshots when both copies match. New writes, merged snapshots and replacement copies can still take time. Keep any one-time snapshot until all hosts and copies have recovered, then review cleanup here.")
@@ -45,7 +55,8 @@
   }
 
   window.restartPrep = async node => {
-    childModal(`Prepare for restart · ${node}`, '<div id="prep_list" role="region" aria-label="Storage preparation"></div>');
+    if (Array.isArray(node) && node.length === 1) node = node[0];
+    childModal(`Prepare for restart · ${Array.isArray(node) ? node.length + " hosts" : node}`, '<div id="prep_list" role="region" aria-label="Storage preparation"></div>');
     const root = $("#prep_list");
     root.nodeNameForPrep = node;
     await refreshPrep();
@@ -57,9 +68,9 @@
     const node = root.nodeNameForPrep, ticket = root.ticket = {};
     root.innerHTML = '<p role="status">Checking copies and free space…</p>';
     try {
-      const plan = await api("/api/lh/restart-prep?node=" + encodeURIComponent(node));
+      const plan = await api("/api/lh/restart-prep?node=" + [node].flat().map(encodeURIComponent).join("&node="));
       if (root !== $("#prep_list") || root.ticket !== ticket) return;
-      if (plan?.node !== node || !Array.isArray(plan.volumes)) throw new Error("Refresh to check this host again.");
+      if (JSON.stringify(plan?.node) !== JSON.stringify(node) || !Array.isArray(plan.volumes)) throw new Error("Refresh to check these hosts again.");
       root.plan = plan;
       root.innerHTML = list(plan);
     } catch (e) {
@@ -68,12 +79,33 @@
     }
   };
 
+  window.reviewPrepQueue = take => {
+    const plan = $("#prep_list")?.plan;
+    if (!plan || plan.active) return;
+    const rows = forPrep(plan.volumes, take);
+    if (!rows.length) return;
+    const count = rows.filter(r => r.action === "snapshot").length;
+    const bytes = rows.reduce((sum,{v,action}) => sum + (v.unchecked || 0) + (action === "snapshot" ? v.head : 0), 0);
+    const items = rows.map(({v,action}) => ({node:v.node || plan.node, volume:v.volume, token:v.token, action}));
+    const list = rows.map(({v,action}) => `<li><strong>${esc(label(v))}</strong><span>${action === "snapshot" ? "New snapshot" : "Check existing"}</span></li>`).join("");
+    pushModal(() => refreshPrep());
+    modal("Review storage preparation", `<div id="prep_review">
+      ${UI.facts([["Hosts",esc([plan.node].flat().join(", "))],["Volumes",String(rows.length)],["Data to read per copy",size(bytes)]], {rows:true})}
+      <ul class="prep-queue">${list}</ul>
+      ${UI.lead("Checks run one at a time and can slow apps for several hours. No updates or restarts will start.")}
+      ${count ? UI.callout("warn", "New writes use extra space", "Keep the snapshots through all restarts. Review cleanup once all copies recover.")
+        + UI.ack("prep_allow", `Create and keep ${count} one-time snapshot${count === 1 ? "" : "s"}`, {onchange:"prepReady()"})
+        : UI.lead("No new snapshots will be taken.")}
+      ${UI.actions(back() + UI.button("Start preparation", "submitPrep()", {id:"prep_start",kind:"pri",disabled:!!count}))}</div>`);
+    $("#prep_review").request = {items};
+  };
+
   window.reviewPrep = (i, action) => {
     const plan = $("#prep_list")?.plan, v = !plan?.active && plan?.volumes[i];
     if (!v || !has(v, action)) return;
     const take = action === "snapshot";
     const details = UI.facts([
-      ["Volume", esc(label(v))], ["Host", esc(plan.node)],
+      ["Volume", esc(label(v))], ["Host", esc(v.node || plan.node)],
       [take ? "Live data" : "Snapshots to check", size(take ? v.head : v.unchecked)],
       ["Free above reserve", size(v.margin)],
     ], {rows:true});
@@ -84,7 +116,7 @@
         + UI.ack("prep_allow", "Create and keep this snapshot until I remove it", {onchange:"prepReady()"})
         : UI.lead("No new snapshot will be taken.")}
       ${UI.actions(back() + UI.button(take ? "Create and check" : "Start checks", "submitPrep()", {id:"prep_start", kind:"pri", disabled:take}))}</div>`);
-    $("#prep_review").request = {node:plan.node, volume:v.volume, action, token:v.token};
+    $("#prep_review").request = {node:v.node || plan.node, volume:v.volume, action, token:v.token};
   };
 
   window.prepReady = () => {
@@ -94,11 +126,12 @@
 
   window.submitPrep = async () => {
     const root = $("#prep_review"), req = root?.request;
-    if (!req || root.busy || (req.action === "snapshot" && !$("#prep_allow")?.checked)) return;
+    const take = req?.action === "snapshot" || !!req?.items?.some(i => i.action === "snapshot");
+    if (!req || root.busy || (take && !$("#prep_allow")?.checked)) return;
     root.busy = true;
     $("#prep_start").disabled = true;
     try {
-      const r = await api("/api/lh/restart-prep", {method:"POST", body:JSON.stringify({...req, create_snapshot:req.action === "snapshot"})});
+      const r = await api("/api/lh/restart-prep", {method:"POST", body:JSON.stringify({...req, create_snapshot:take})});
       if (root !== $("#prep_review")) return;
       if (!r?.operation?.id) throw new Error("Check Jobs before trying again.");
       root.innerHTML = UI.lead(r.demo ? "Demo only. No changes were made." : "Preparation started. Follow progress in Jobs. The host will stay online.")

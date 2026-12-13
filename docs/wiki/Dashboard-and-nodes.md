@@ -383,7 +383,11 @@ Tick one to drain anyway: the normal cordon and drain still run.
 A forced restart sends no drain and doesn't ask.
 
 **Prepare for restart.** Before a normal restart on a multi-host cluster, an
-admin can prepare one volume at a time. This is optional. It reads storage
+admin can prepare storage from Host actions or the update review for several
+hosts. Shared volumes appear once. Review the volumes and choose whether to
+use only existing snapshots or include new ones. The job checks one volume
+at a time, even if you close the dialog. A change to the reviewed copies
+stops the queue. This is optional. It reads storage
 while the copies are healthy so Longhorn can skip unchanged snapshots when
 the host returns. It can take hours and slow other work. It never restarts
 the host or changes a schedule. Longhorn V1 fast rebuilding and snapshot
