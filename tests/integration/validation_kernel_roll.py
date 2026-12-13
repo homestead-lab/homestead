@@ -156,3 +156,11 @@ def run(guest, members, trial, marker, steps, host_info, query):
         step["after"] = snapshot(guest, machines, expected, host_info, query)
         step["storage_after"] = volumes(guest, bool(members))
         checks.read_holders(guest, marker, "edge", step.setdefault("volumes", {}))
+        if members:
+            # The API and both test volumes can recover before Homestead.
+            # Do not interrupt the next server while the app is unavailable.
+            def app_ready():
+                step["homestead_pod"] = vm.homestead_pod(guest)
+                return True
+            guest.wait(f"Homestead to return after rebooting {node}", app_ready, 1200)
+            vm.log(f"Homestead ready on {step['homestead_pod']} after rebooting {node}")

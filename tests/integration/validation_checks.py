@@ -11,17 +11,21 @@ import time
 from contextlib import contextmanager
 
 
+def backup_write(guest, name, command):
+    # A ready API can still lose contact with Longhorn's admission webhook.
+    # Only retry identical named applies and the fixed target merge patch.
+    # Completion and restored data are checked separately by backup_restore.
+    def submit():
+        guest.kubectl("--request-timeout=30s " + command, timeout=45)
+        return True
+    wait_ready_api(guest, "Longhorn admission for " + name, submit)
+
+
 def resource(guest, obj):
     manifest = " -f - <<'MANIFEST'\n" + json.dumps(obj) + "\nMANIFEST"
-    # A ready API can still lose contact with Longhorn's admission webhook.
-    # Reapply only the identical named object. Completion and restored data
-    # are checked separately by backup_restore.
     if (obj["apiVersion"] == "longhorn.io/v1beta2" and obj["kind"] in {"Snapshot", "Backup", "Volume"}
             and obj["metadata"].get("name")):
-        def apply():
-            guest.kubectl("apply --request-timeout=30s" + manifest, timeout=45)
-            return True
-        wait_ready_api(guest, "Longhorn admission for " + obj["metadata"]["name"], apply)
+        backup_write(guest, obj["metadata"]["name"], "apply" + manifest)
     else:
         guest.kubectl("apply" + manifest)
 
@@ -218,7 +222,7 @@ def read_markers(guest, pod, claims, markers):
     wait_for(guest, "pod/" + pod, "status.phase", "Succeeded")
 
 
-def wait_ready_api(guest, purpose, action):
+def wait_ready_api(guest, purpose, action, *, seconds=180):
     """Wait for an actually ready API, then retry only this read or idempotent prerequisite."""
     def attempt():
         if guest.kubectl("get --raw=/readyz --request-timeout=10s", timeout=20).strip() != "ok":
@@ -232,7 +236,7 @@ def wait_ready_api(guest, purpose, action):
                 raise ValueError(str(error)) from error
             return "Kubernetes API became unavailable during the request"
 
-    guest.wait(purpose, attempt, 180, every=5)
+    guest.wait(purpose, attempt, seconds, every=5)
 
 
 @contextmanager
@@ -266,7 +270,8 @@ def backup_store(guest):
 
 def backup_restore(guest, marker):
     patch = json.dumps({"spec": {"backupTargetURL": "s3://validation@us-east-1/", "credentialSecret": "smoke-store", "pollInterval": "10s"}})
-    guest.kubectl("-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
+    backup_write(guest, "the default backup target",
+                 "-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
     wait_for(guest, "-n longhorn-system backuptargets.longhorn.io/default", "status.available", "true")
     volume = guest.kubectl("get pvc smoke-rwo -o jsonpath='{.spec.volumeName}'").strip()
     ns = "-n longhorn-system"
@@ -320,20 +325,27 @@ def console(guest):
             return "waiting for one deployed KubeVirt installation"
         version = objects[0]["status"].get("observedKubeVirtVersion", "")
         return True if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version) else "waiting for the installed KubeVirt version"
-    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt)
+    # Discovery, guest boot and console interaction have separate deadlines.
+    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt, seconds=360)
     cfg = "/etc/rancher/rke2/rke2.yaml" if guest.rke2 else "/etc/rancher/k3s/k3s.yaml"
     guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq expect "
               f"&& curl -fsSL --retry 3 https://github.com/kubevirt/kubevirt/releases/download/{version}/virtctl-{version}-linux-amd64 "
               "-o /tmp/smoke-virtctl && chmod +x /tmp/smoke-virtctl")
+    # The nested CirrOS kernel can still be enumerating PCI devices after
+    # six minutes on the shared runner. Stay connected while it boots. A boot
+    # message or an open socket alone never counts as a console response.
+    login_wait = 360
     script = ("expect <<'EXPECT'\nset timeout 60\n"
               f"spawn sudo /tmp/smoke-virtctl --kubeconfig {cfg} -n default console smoke-vm\n"
               'expect {\n  -re "Successfully connected to .* console" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              f'set timeout {login_wait}\n'
               'expect {\n  -re "login:" {send "smoke-probe\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              'set timeout 60\n'
               'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT')
     def answered():
-        guest.ssh(script, timeout=200)
+        guest.ssh(script, timeout=login_wait + 140)
         return True
-    guest.wait("a response to input at the guest console", answered, 360)
+    guest.wait("a response to input at the guest console", answered, 1200)
 
 
 def telemetry(guest):

@@ -403,16 +403,20 @@ class TestedCombinationTests(unittest.TestCase):
                     "spec": {"template": {"spec": spec}} if kind == "Deployment" else spec,
                     "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": ready}]}}
         owner = ("ReplicaSet", "current")
+        starting = item("Pod", "starting", owner, ready="False")
+        starting["status"]["containerStatuses"] = [{"state": {"waiting": {"reason": "ContainerCreating"}}}]
         rows = [item("Deployment", "homestead"), item("ReplicaSet", "current", ("Deployment", "homestead")),
                 item("ReplicaSet", "old", ("Deployment", "other")),
                 item("Pod", "homestead-handoff", ("Job", "handoff")), item("Pod", "stale", ("ReplicaSet", "old")),
-                item("Pod", "starting", owner, ready="False"), item("Pod", "wrong", owner, image="previous")]
+                starting, item("Pod", "wrong", owner, image="previous")]
         ending = item("Pod", "ending", owner)
         ending["metadata"]["deletionTimestamp"] = "2026-12-12T01:00:00Z"
         rows.append(ending)
         svc.kubectl.return_value = json.dumps({"items": rows})
-        with self.assertRaisesRegex(RuntimeError, "ready Homestead pod"):
+        with self.assertRaisesRegex(RuntimeError, "ready Homestead pod.*starting Running ContainerCreating") as failure:
             runner.vm.homestead_pod(svc)
+        self.assertNotIn("handoff", str(failure.exception))
+        self.assertNotIn("stale", str(failure.exception))
         svc.kubectl.return_value = json.dumps({"items": rows + [item("Pod", "right", owner)]})
         self.assertEqual("pod/right", runner.vm.homestead_pod(svc))
 

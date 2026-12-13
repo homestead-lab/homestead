@@ -218,6 +218,25 @@ class KernelRollTests(unittest.TestCase):
         for peer in members[1:]:
             peer.ssh.assert_not_called()
 
+    def test_healthy_test_volumes_do_not_let_a_roll_pass_an_unavailable_app(self):
+        from unittest.mock import patch
+        members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
+        first = members[0]
+        state = {g.address: {"boot_id": g.address, "host": self.src["host"]} for g in members}
+        first.kubectl.return_value = "ok"
+        first.wait = runner.vm.Guest(None, None).wait
+        steps = []
+        with patch.object(runner.rolling, "snapshot", return_value=state), patch.object(runner.rolling, "volumes"), \
+                patch.object(runner.rolling, "stage") as stage, patch.object(runner.rolling, "witness"), \
+                patch.object(runner.vm, "new_boot", return_value=True), patch.object(runner.checks, "read_holders"), \
+                patch.object(runner.vm, "homestead_pod", side_effect=RuntimeError("ContainerCreating")), \
+                patch.object(runner.vm.time, "sleep"), patch.object(runner.vm.time, "time", side_effect=[0, 0, 1, 1, 2, 2, 1203]), \
+                self.assertRaisesRegex(RuntimeError, "Homestead to return after rebooting 192.0.2.1.*ContainerCreating"):
+            runner.rolling.run(first, members, self.trial, "marker", steps, Mock(), Mock())
+        stage.assert_called_once()
+        self.assertEqual(1, len(steps))
+        self.assertNotIn("homestead_pod", steps[0])
+
     def test_rebooted_server_must_rejoin_with_its_own_api_ready(self):
         from unittest.mock import patch
         members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
