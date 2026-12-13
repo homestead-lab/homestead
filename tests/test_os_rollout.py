@@ -231,6 +231,58 @@ class RolloutTests(unittest.TestCase):
             self.assertEqual("next", rollout["phase"])
             self.assertEqual([], self.restarts)
 
+    def _move_kernel_run(self, name="node-2"):
+        """A move's kernel step for name, its launch recorded in self.launched."""
+        import homestead_move_kernel as move
+        package = {"kernel": "7.0.0-48-generic", "version": "7.0.0-48.48"}
+        self.hosts.facts[name].update(id="ubuntu", version="26.04", arch="x86_64", package_manager="apt")
+        self.hosts.stage_move_kernel = HOST_OS.stage_move_kernel
+        self.enterContext(mock.patch.object(move, "authorize", return_value=package))
+        self.launched = []
+        def launch(node, manager, command, title, ref):
+            self.launched.append(node)
+            ref["run"] = "reviewed"
+            self.hosts.facts[name].update(updates=[{"name": "linux-image-7.0.0-48-generic"}],
+                                          kernel_pending=True, boot_kernel=package["kernel"],
+                                          kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+        self.enterContext(mock.patch.object(HOST_OS, "_launch_command", side_effect=launch))
+        ROLLOUT.start("asked-hosts", only=[name], restart="when-needed", reviewed_policy="validated",
+                      move={"move_id": "test", "move_step": 1}, now=1000)
+
+    @own_history
+    def test_a_moves_kernel_step_through_tick_installs_once_and_restarts(self):
+        # The write ahead of the kernel launch goes through the tick's own write-back,
+        # so the step's result is not dropped as another leader's (review of #1760).
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self._move_kernel_run()
+        seen = []
+        for i in range(6):
+            ROLLOUT.tick(now=1000 + i * 100)
+            run = ROLLOUT._load()["rollout"]
+            seen.append((run["phase"], run.get("status"), [r.get("note") for r in run.get("results") or []]))
+        self.assertEqual(["node-2"], self.launched)
+        self.assertNotIn("interrupted", repr(seen))
+        self.assertEqual(["node-2"], self.restarts, seen)
+
+    @own_history
+    def test_a_moves_kernel_step_launches_nothing_when_another_leader_moved_the_run(self):
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self._move_kernel_run()
+        real = self.hosts.read
+        def read(name, refresh=False):
+            if not refresh:
+                return real(name, refresh)
+            # Another leader writes a step of its own while this one refreshes the host.
+            with ROLLOUT._lock:
+                state = ROLLOUT._load()
+                state["rollout"]["steps_written"] = state["rollout"].get("steps_written", 0) + 1
+                ROLLOUT._save(state)
+            return real(name, refresh)
+        self.hosts.read = read
+        ROLLOUT.tick(now=1000)
+        self.assertEqual([], self.launched)
+        self.assertEqual("check", ROLLOUT._load()["rollout"]["phase"], "the other leader's state stands")
+
     def test_move_installs_only_pinned_kernel_and_checks_restart_and_actual_boot(self):
         import homestead_move_kernel as move
         self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))

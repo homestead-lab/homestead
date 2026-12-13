@@ -28,10 +28,12 @@ them off - a file in /etc/apt/apt.conf.d switching them off, removed again
 to let them go - on every Ready host while a rollout runs, the ones outside it
 too, and for good when the settings say Homestead manages updates.
 """
+import copy
 import datetime
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.error
 
@@ -101,6 +103,9 @@ NOTE_LIMIT = 2000
 INSTALL_LOOK = 60
 # A host that does not answer is looked at half as often after each failed look, down to this.
 INSTALL_LOOK_MAX = 15 * 60
+# While a run's host installs, it is looked at this often at most: each look is a
+# helper pod on that host, as a lone host update job's is (homestead_job_cadence, #975).
+RUN_LOOK = 30
 clock = time.monotonic
 _lock = SHARED.SharedLock("os-rollout")
 
@@ -775,7 +780,7 @@ def step(state, now=None):
                 rollout["failed"] = True
                 return True
             rollout["phase"] = "staging-kernel"
-            _save(state)
+            _write_ahead(state)
             try:
                 host_os.stage_move_kernel(name, facts, rollout)
             except Exception as error:
@@ -806,18 +811,28 @@ def step(state, now=None):
             _result(rollout, True, "up to date")
         return True
     if phase == "installing":
+        looked = node.get("looked")
+        if (isinstance(looked, (int, float)) and 0 <= now - looked < RUN_LOOK
+                and now - node.get("since", now) <= INSTALL_LIMIT):
+            return False
+        node["looked"] = now
         # A launch that timed out is read only by its own id: an older result
         # on the host must not move the rollout on to a restart.
         state_now = host_os.upgrade_state(name, **({"run": node.get("run", "")} if node.get("unconfirmed") or rollout.get("move") else {}))
         if not state_now["running"]:
             host_os.upgrade_done(name, node)
+            node.pop("looked", None)
         if state_now["running"]:
+            # Moved only when what it says changed: tick takes another step
+            # straight away while one moves, and here that is another look.
+            said = (rollout.get("message"), rollout.get("output"))
             if now - node.get("since", now) > INSTALL_LIMIT:
                 # Its install is in a state no one knows: failed, as an install that stopped with an error is (#1530).
                 _left_installing(state, name, now)
                 _result(rollout, False, f"updates did not finish within two hours. See {host_os.LOG} there")
                 rollout["stop"], rollout["failed"] = True, True
-            elif node.get("unconfirmed") and not state_now.get("active"):
+                return True
+            if node.get("unconfirmed") and not state_now.get("active"):
                 # The log's last line may be an earlier install's.
                 rollout["message"] = (f"{name} needs attention: the update launch did not finish within "
                                       f"{node['unconfirmed']:g} seconds, so Homestead cannot tell whether it started. "
@@ -829,7 +844,7 @@ def step(state, now=None):
                 rollout["message"] = f"Installing updates on {name}. Its latest output is in the job's Log, under Jobs."
             else:
                 rollout["message"] = f"Installing updates on {name}"
-            return True
+            return said != (rollout.get("message"), rollout.get("output"))
         if state_now.get("code") not in ("0", 0):
             _result(rollout, False, f"the package manager stopped with code {state_now.get('code')}. "
                                     f"Its output is in {host_os.LOG} there")
@@ -1197,6 +1212,78 @@ def _window_lost(state, now):
         _window_alert(current)
 
 
+def _same_step(before, fresh):
+    """Whether fresh still holds the step that was taken from before: the same run,
+    running, at the same phase and host, with no step written since (another leader
+    for a moment can go restart, restarting, restart again). Stop, Save settings and
+    the hold round change none of these."""
+    def where(state):
+        rollout = state.get("rollout") or {}
+        return (rollout.get("id"), rollout.get("status"), rollout.get("phase"), (rollout.get("node") or {}).get("name"),
+                rollout.get("steps_written", 0))
+    return where(before) == where(fresh)
+
+
+def _merged(before, mine, fresh):
+    """The step's changes (mine against before) on top of fresh: what someone
+    else changed meanwhile and the step did not (a Stop, the settings) stays."""
+    def merge(old, new, now):
+        out = dict(now)
+        for key in set(old) | set(new):
+            if key in new and (key not in old or new[key] != old[key]):
+                out[key] = new[key]
+            elif key not in new and key in old:
+                out.pop(key, None)
+        return out
+    state = merge(before, mine, fresh)
+    if isinstance(mine.get("rollout"), dict) and isinstance(fresh.get("rollout"), dict):
+        state["rollout"] = merge(before.get("rollout") or {}, mine["rollout"], fresh["rollout"])
+    return state
+
+
+# The step tick() is running on this thread: the state it was taken from, which a
+# write ahead (_write_ahead) moves on so the step's own write is not read as another's.
+_TICK = threading.local()
+
+
+class _Moved(Exception):
+    """Another leader moved the run before the step could write ahead: the step stops there."""
+
+
+def _sync(target, source):
+    """target made equal to source in place, keeping the nested dicts a step holds."""
+    for key in list(target):
+        if key not in source:
+            del target[key]
+    for key, value in source.items():
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            _sync(target[key], value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
+def _write_ahead(state):
+    """Save the step's state now, before something that must not happen twice
+    (#1767's kernel launch). Inside tick() it goes through the same locked
+    compare-and-merge as the step's write-back, which then starts from it; a run
+    another leader moved meanwhile raises _Moved, before anything is launched.
+    Never called with POLICY_LOCK held: that lock is taken after this one."""
+    before = getattr(_TICK, "before", None)
+    with _lock:
+        if before is None:
+            _save(state)
+            return
+        fresh = _load()
+        if not _same_step(before, fresh):
+            raise _Moved()
+        merged = _merged(before, state, fresh)
+        if isinstance(merged.get("rollout"), dict):
+            merged["rollout"]["steps_written"] = (before.get("rollout") or {}).get("steps_written", 0) + 1
+        _save(merged)
+    _sync(state, merged)
+    _TICK.before = copy.deepcopy(merged)
+
+
 def tick(now=None):
     """Keep holds as the settings say, start a due window, move a rollout on."""
     p = platform() or {}
@@ -1219,14 +1306,34 @@ def tick(now=None):
     moved = False
     for _ in range(4):
         _hold_round(now)
+        # The step's host work (a package-list refresh, a look at an install, a
+        # restart's review) is outside the lock, so Stop, Save settings and Start
+        # never wait on a host, as _hold_round's tries don't. Its result is
+        # written to a fresh read, for the same step of the same run only.
         with _lock:
             state = _load()
-            try:
-                advanced = step(state, now)
-                for key in ("error_since", "error_last"):
-                    (state.get("rollout") or {}).pop(key, None)
-            except Exception as error:
-                advanced = _failing(state, error, now)
+        _TICK.before = copy.deepcopy(state)
+        try:
+            advanced = step(state, now)
+            for key in ("error_since", "error_last"):
+                (state.get("rollout") or {}).pop(key, None)
+        except _Moved:
+            with _lock:
+                state = _load()
+            break    # another tick moved this run before the step wrote ahead: its state stands
+        except Exception as error:
+            advanced = _failing(state, error, now)
+        finally:
+            before = _TICK.before
+            _TICK.before = None
+        with _lock:
+            fresh = _load()
+            if not _same_step(before, fresh):
+                state = fresh
+                break    # another tick (a new leader) moved this run meanwhile: its state stands
+            state = _merged(before, state, fresh)
+            if isinstance(state.get("rollout"), dict):
+                state["rollout"]["steps_written"] = (before.get("rollout") or {}).get("steps_written", 0) + 1
             _save(state)
         moved = moved or advanced
         if not advanced:
