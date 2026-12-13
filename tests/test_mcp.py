@@ -17,6 +17,7 @@ import homestead_agent_requests as REQUESTS
 import homestead_agent_tools as TOOLS
 import homestead_changes as CHANGES
 import homestead_host_access as HOSTACCESS
+import homestead_ipam as IPAM
 import homestead_mcp as MCP
 import homestead_route_policy as ROUTE_POLICY
 import homestead_routes as ROUTER
@@ -24,6 +25,7 @@ import homestead_audit as AUDIT_LOG
 from rebind import keep_bound
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakes.kube import no_cluster
+import test_ipam
 
 
 def setUpModule():
@@ -156,6 +158,141 @@ class ListTests(Base):
         result = self.call("delete_volume", {"namespace": "lab", "name": "data"}, key(["read"]))
         self.assertTrue(result["isError"])
         self.assertIn("no tool delete_volume for this key", result["content"][0]["text"])
+
+
+class IpRecordTests(Base):
+    def setUp(self):
+        super().setUp()
+        keep_bound(self, IPAM)
+        self.store = test_ipam.Store()
+        IPAM.bind(self.store.get, self.store.send, "lab", mock.Mock(side_effect=AssertionError("live inventory")))
+        self.manager = key(["read", "network:manage"], role="operator")
+        self.ip = "192.0.2.10"
+
+    def read(self, **args):
+        return self.call("get_ip_record", args or {"ip": self.ip}, key())["structuredContent"]
+
+    def search(self, **args):
+        return self.call("search_ip_records", args, key())["structuredContent"]
+
+    def save(self, **args):
+        return self.call("save_ip_record", args, self.manager)
+
+    def test_discovery_and_scope_checks(self):
+        reader = {t["name"]: t for t in MCP.tools_for(key())}
+        for name in ("get_ip_record", "search_ip_records"):
+            self.assertTrue(reader[name]["annotations"]["readOnlyHint"])
+        writer = {t["name"]: t for t in MCP.tools_for(self.manager)}
+        for name in ("save_ip_record", "save_ip_records"):
+            self.assertNotIn(name, reader)
+            self.assertFalse(writer[name]["annotations"]["readOnlyHint"])
+            self.assertTrue(self.call(name, {}, key())["isError"])
+        settings = writer["save_ip_record"]["inputSchema"]["properties"]["settings"]
+        self.assertEqual({"ip", "name", "owner", "mac", "note", "kind", "category", "tags"}, set(settings["properties"]))
+        self.assertFalse(settings["additionalProperties"])
+        self.assertEqual(0, self.store.version)
+
+    def test_exact_read_create_and_partial_update_without_a_subnet(self):
+        self.assertEqual({"ip": self.ip, "found": False, "revision": "new"}, self.read())
+        self.assertEqual(0, self.store.version)
+        settings = {"ip": self.ip, "name": "Printer", "mac": "AA-BB-CC-DD-EE-FF", "owner": "Ada",
+                    "kind": "static", "category": "printer", "tags": ["Lab"], "note": "Upstairs"}
+        made = self.save(settings=settings, revision="new")["structuredContent"]
+        self.assertTrue(made["created"])
+        first = self.read()
+        self.assertEqual(("aa:bb:cc:dd:ee:ff", ["lab"]), (first["mac"], first["tags"]))
+        self.assertEqual(made["revision"], first["revision"])
+        patch = {"ip": self.ip, "note": "", "tags": []}
+        self.assertTrue(self.save(settings=patch, revision="new")["isError"])
+        saved = self.save(settings=patch, revision=first["revision"])["structuredContent"]
+        self.assertFalse(saved["created"])
+        self.assertEqual({**first, **patch, "revision": saved["revision"], "updated": saved["updated"]}, self.read())
+        self.assertTrue(self.save(settings=settings, revision=first["revision"])["isError"])
+        self.assertEqual(2, self.store.version)
+
+    def test_search_filters_numeric_paging_and_only_saved_data(self):
+        for i in (10, 2, 20):
+            IPAM.save_record({"ip": f"192.0.2.{i}", "owner": "Ada", "note": "Lab printer",
+                              "tags": ["Office"], "kind": "static", "category": "printer"})
+        IPAM.save_record({"ip": "198.51.100.1", "name": "Router"})
+        IPAM.update(lambda data: data.update(unifi={"url": "private"}, scans={"private": {}}))
+        version = self.store.version
+        filters = {"query": "LAB", "tag": "OFFICE", "owner": "ada", "kind": "static", "category": "printer",
+                   "cidr": "192.0.2.0/28", "limit": 1}
+        first = self.search(**filters)
+        self.assertEqual((2, 1, "192.0.2.2"), (first["total"], first["next_offset"], first["records"][0]["ip"]))
+        last = self.search(**filters, offset=first["next_offset"])
+        self.assertEqual([self.read()], last["records"])
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual(0, self.search(owner="Amy")["total"])
+        self.assertEqual(1, self.search(query="router")["total"])
+        self.assertNotIn("private", json.dumps(self.search()))
+        self.assertEqual(version, self.store.version)
+
+    def test_long_records_keep_the_next_offset_and_match_mixed_case_tags(self):
+        def seed(data):
+            for i in (1, 2, 3):
+                data["records"][f"192.0.2.{i}"] = {"tags": ["HomeOffice"], "note": "A" * 300,
+                                                   "unifi": {"hostname": "Printer", "private": "hidden"}}
+
+        IPAM.update(seed)
+        with mock.patch.object(TOOLS, "MAX_RESULT", 800):
+            first = self.search(query="OFFICE", tag="homeoffice")
+            self.assertEqual((3, 1), (first["total"], first["next_offset"]))
+            second = self.search(query="printer", offset=first["next_offset"])
+            self.assertEqual(("192.0.2.2", 2), (second["records"][0]["ip"], second["next_offset"]))
+            self.assertNotIn("hidden", json.dumps(second))
+            self.assertIsNone(self.search(offset=2)["next_offset"])
+
+    def test_invalid_arguments_never_write(self):
+        for args in ({}, {"ip": ""}, {"ip": None}, {"ip": "::1"}):
+            self.assertTrue(self.call("get_ip_record", args, key())["isError"])
+        for args in ({"cidr": "::/64"}, {"kind": "bad"}, {"offset": -1}, {"limit": 0}, {"limit": True},
+                     {"category": []}, {"limit": 11}):
+            self.assertTrue(self.call("search_ip_records", args, key())["isError"])
+        for fields in ({}, {"notes": "wrong"}, {"reserved": True}, {"forget": True}, {"name": "a" * 61},
+                       {"owner": None}, {"tags": "lab"}, {"tags": [2]}, {"category": "bad"}, {"kind": "bad"},
+                       {"mac": "bad"}, {"ip": [], "name": "bad"}, {"ip": "::1", "name": "bad"}):
+            with self.subTest(fields=fields):
+                self.assertTrue(self.save(settings={"ip": self.ip, **fields})["isError"])
+        self.assertTrue(self.save(settings={"ip": self.ip, "name": "test"}, revision=None)["isError"])
+        self.assertEqual(0, self.store.version)
+
+    def test_legacy_upsert_and_bulk_changes_but_no_forget(self):
+        self.assertTrue(self.save(settings={"ip": self.ip, "name": "NAS"})["structuredContent"]["created"])
+        self.assertFalse(self.save(settings={"ip": self.ip, "owner": "Ada"})["structuredContent"]["created"])
+        for changes in ({"forget": True}, {"note": "bad", "unknown": True}, {"tags_add": "lab"}):
+            self.assertTrue(self.call("save_ip_records", {"ips": [self.ip], "changes": changes}, self.manager)["isError"])
+        self.assertEqual(2, self.store.version)
+        changes = {"tags_add": ["lab"], "note": "good"}
+        self.assertFalse(self.call("save_ip_records", {"ips": [self.ip], "changes": changes}, self.manager)["isError"])
+        row = self.read()
+        self.assertEqual(("NAS", "Ada", ["lab"], "good"), (row["name"], row["owner"], row["tags"], row["note"]))
+
+    def test_legacy_upsert_waiting_for_operator_approval_cannot_overwrite_a_new_record(self):
+        args = {"settings": {"ip": self.ip, "name": "NAS"}}
+        answer = self.call("save_ip_record", args, key(["read", "network:manage"]))["structuredContent"]
+        self.assertEqual("pending_approval", answer["status"])
+        self.assertEqual(0, self.store.version)
+        IPAM.save_record({"ip": self.ip, "name": "Printer"})
+        done = REQUESTS.approve(answer["request"], "olly", "operator")
+        self.assertEqual("failed", done["status"])
+        self.assertEqual("Printer", self.read()["name"])
+
+    def test_configmap_conflict_rechecks_the_record_even_in_the_same_second(self):
+        def race(method, path, body):
+            IPAM.ksend = self.store.send
+            IPAM.save_record({"ip": self.ip, "name": "Other"})
+            return self.store.send(method, path, body)
+
+        with mock.patch.object(IPAM.time, "time", return_value=time.time()):
+            IPAM.save_record({"ip": self.ip, "name": "Original"})
+            revision = self.read()["revision"]
+            IPAM.ksend = race
+            result = self.save(settings={"ip": self.ip, "name": "Stale"}, revision=revision)
+        self.assertTrue(result["isError"])
+        self.assertIn("changed", result["content"][0]["text"])
+        self.assertEqual("Other", self.read()["name"])
 
 
 class CallTests(Base):

@@ -274,6 +274,7 @@ Also public, and not listed one by one: every path `needs_no_session` in `server
 | GET | `/api/ipam/free` | viewer |  | homestead_ipam |
 | POST | `/api/ipam/import` | operator |  | homestead_ipam |
 | POST | `/api/ipam/record` | operator |  | homestead_ipam |
+| GET | `/api/ipam/records` | viewer |  | homestead_ipam |
 | POST | `/api/ipam/scan` | operator |  | homestead_ipam |
 | POST | `/api/ipam/subnets` | operator |  | homestead_ipam |
 | POST | `/api/ipam/unifi` | admin |  | homestead_ipam |
@@ -854,6 +855,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `get_filesystem_freeze` | viewer | read | read |  |
 | `get_image_update_progress` | viewer | read | read |  |
 | `get_ip_addresses` | viewer | read | read |  |
+| `get_ip_record` | viewer | read | read |  |
 | `get_job` | viewer | read | read |  |
 | `get_job_log` | viewer | read | read |  |
 | `get_networking` | viewer | read | read |  |
@@ -925,6 +927,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `scale_container` | operator | containers:manage | change |  |
 | `scan_subnet` | operator | network:manage | change |  |
 | `search_app_store` | viewer | read | read |  |
+| `search_ip_records` | viewer | read | read |  |
 | `set_container_groups` | operator | containers:manage | change |  |
 | `set_container_logos` | operator | containers:manage | change |  |
 | `set_failover` | operator | containers:manage | change |  |
