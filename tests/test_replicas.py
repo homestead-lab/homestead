@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import datetime
 import json
@@ -14,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
 import homestead_leader as LEADER
+try:
+    import homestead_lease_clock as LEASE_CLOCK
+except ImportError:      # before #1734 a lease's age was read from its stamps: these tests then fail on what they check
+    LEASE_CLOCK = None
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rebind import keep_bound
 import homestead_shared as SHARED
@@ -42,12 +47,20 @@ class FakeLeases:
         return self.lease
 
 
+def lease_clock_at(seconds):
+    """This copy's own clock for leases, at seconds."""
+    return mock.patch.object(LEASE_CLOCK, "_clock", return_value=seconds) if LEASE_CLOCK else contextlib.nullcontext()
+
+
 class LeaderTests(unittest.TestCase):
     def setUp(self):
         self.store = FakeLeases()
         keep_bound(self, LEADER)
         LEADER.bind(self.store.get, self.store.send, "lab")
         LEADER._state.update(leader=False, holder="")
+        if LEASE_CLOCK:
+            LEASE_CLOCK.forget()
+            self.addCleanup(LEASE_CLOCK.forget)
 
     def as_replica(self, name, at):
         with mock.patch.object(LEADER, "IDENTITY", name):
@@ -131,13 +144,36 @@ class LeaderTests(unittest.TestCase):
 
     def test_one_replica_leads_and_another_takes_over_when_it_stops(self):
         self.assertTrue(self.as_replica("homestead-a", T0))
-        self.assertFalse(self.as_replica("homestead-b", T0 + datetime.timedelta(seconds=5)))
+        self.assertFalse(self.b_looks(at=5))
         # a renews; b still waits
         self.assertTrue(self.as_replica("homestead-a", T0 + datetime.timedelta(seconds=10)))
-        self.assertFalse(self.as_replica("homestead-b", T0 + datetime.timedelta(seconds=20)))
-        # a's node dies: nothing renews for longer than the lease lasts
-        self.assertTrue(self.as_replica("homestead-b", T0 + datetime.timedelta(seconds=26)))
+        self.assertFalse(self.b_looks(at=10))
+        self.assertFalse(self.b_looks(at=20))
+        # a's node dies: b has seen nothing renew for longer than the lease lasts
+        self.assertTrue(self.b_looks(at=26))
         self.assertEqual("homestead-b", self.store.lease["spec"]["holderIdentity"])
+
+    def b_looks(self, at, stamp_at=None):
+        """homestead-b's attempt at second `at` of its own clock, stamping the
+        lease (when it takes it) with stamp_at seconds of its wall clock."""
+        with lease_clock_at(1000.0 + at):
+            return self.as_replica("homestead-b", T0 + datetime.timedelta(seconds=at if stamp_at is None else stamp_at))
+
+    def test_a_replica_whose_clock_runs_ahead_never_takes_a_lease_still_renewed(self):
+        """#1734: b's wall clock is a minute ahead of a's. By the stamps, a's lease
+        always looks long run out to b; a still renews it, so b must not lead."""
+        for second in range(0, 40, 2):
+            self.assertTrue(self.as_replica("homestead-a", T0 + datetime.timedelta(seconds=second)))
+            self.assertFalse(self.b_looks(at=second, stamp_at=second + 60), f"b took a live lease at {second} s")
+        self.assertEqual("homestead-a", self.store.lease["spec"]["holderIdentity"])
+
+    def test_a_lease_left_by_a_stopped_replica_is_taken_only_after_its_length(self):
+        """A lease stamped long ago is still waited out once from the first look:
+        the stamp is the stopped holder's clock, not this one's."""
+        self.as_replica("homestead-a", T0 - datetime.timedelta(days=1))
+        self.assertFalse(self.b_looks(at=0))
+        self.assertFalse(self.b_looks(at=LEADER.DURATION))
+        self.assertTrue(self.b_looks(at=LEADER.DURATION + 1))
         self.assertEqual(1, self.store.lease["spec"]["leaseTransitions"])
         # a comes back and finds it has lost the lease
         self.assertFalse(self.as_replica("homestead-a", T0 + datetime.timedelta(seconds=27)))
@@ -146,9 +182,11 @@ class LeaderTests(unittest.TestCase):
         self.as_replica("homestead-a", T0)
         stale = self.store.get("")
         later = T0 + datetime.timedelta(seconds=40)
-        self.assertTrue(self.as_replica("homestead-b", later))
+        self.assertFalse(self.b_looks(at=0))
+        self.assertTrue(self.b_looks(at=40))
         # c read the lease before b wrote it, so its write is refused.
-        with mock.patch.object(self.store, "get", return_value=stale), mock.patch.object(LEADER, "kget", lambda path: copy.deepcopy(stale)):
+        with mock.patch.object(self.store, "get", return_value=stale), mock.patch.object(LEADER, "kget", lambda path: copy.deepcopy(stale)), \
+                lease_clock_at(1040.0):
             self.assertFalse(self.as_replica("homestead-c", later))
         self.assertEqual("homestead-b", self.store.lease["spec"]["holderIdentity"])
 

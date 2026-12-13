@@ -2,6 +2,7 @@
 that host's Lease first and gives it back when it ends; another change is
 refused while it is held, a read never waits for it, and a lease left by a
 replica that stopped runs out and is taken over (#597)."""
+import contextlib
 import datetime
 import sys
 import tempfile
@@ -78,8 +79,22 @@ def nap(_seconds):
     pass
 
 
+# Before #1734 a lease's age was read from its stamps and a lost hold went
+# unsaid: these tests then fail on what they check, not on a missing name.
+LEASE_CLOCK = getattr(HOSTRUN, "LEASE_CLOCK", None)
+HoldLost = getattr(HOSTRUN, "HoldLost", AssertionError)
+
+
+def lease_clock_at(seconds):
+    """This copy's own clock for leases, at seconds."""
+    return mock.patch.object(LEASE_CLOCK, "_clock", return_value=seconds) if LEASE_CLOCK else contextlib.nullcontext()
+
+
 class HostLeaseTests(unittest.TestCase):
     def use(self, leases=()):
+        if LEASE_CLOCK:
+            LEASE_CLOCK.forget()
+            self.addCleanup(LEASE_CLOCK.forget)
         self.cluster = Cluster(self, leases)
         self.enterContext(mock.patch.multiple(HOSTRUN, kget=HOSTRUN.kget, ksend=HOSTRUN.ksend,
                                               exec_in=HOSTRUN.exec_in, NS=HOSTRUN.NS))
@@ -140,7 +155,12 @@ class HostLeaseTests(unittest.TestCase):
 
     def test_a_lease_that_ran_out_is_taken_over(self):
         c = self.use([held("node-2", "stopped-replica/abc", "Prepare /dev/sdb on node-2", seconds_ago=120, duration=60)])
+        # Its stamp is the stopped replica's clock: this copy waits it out once, by its own (#1734).
+        with lease_clock_at(1000.0):
+            with self.assertRaises(HOSTRUN.Busy):
+                HOSTRUN.run("node-2", "mkfs /dev/sdc", change="Prepare /dev/sdc on node-2", sleep=nap)
         seen = []
+        self.enterContext(lease_clock_at(1061.0))
         c.during = lambda: seen.append(c.holder("node-2"))
         HOSTRUN.run("node-2", "mkfs /dev/sdc", change="Prepare /dev/sdc on node-2", sleep=nap)
         self.assertTrue(seen[0] and seen[0] != "stopped-replica/abc")
@@ -184,6 +204,54 @@ class HostLeaseTests(unittest.TestCase):
             HOSTRUN.RENEW_EVERY = saved
         self.assertEqual("", c.holder("node-2"), "nothing renews a lease given back")
         self.assertFalse([t for t in threading.enumerate() if t.name.startswith("host-lease-")])
+
+    def renewing_fast(self):
+        saved = HOSTRUN.RENEW_EVERY
+        HOSTRUN.RENEW_EVERY = 0.02
+        self.addCleanup(setattr, HOSTRUN, "RENEW_EVERY", saved)
+
+    def test_a_change_whose_lease_another_takes_runs_to_its_end_and_then_fails(self):
+        """#1734: the script is not cut half-way; the job says what happened."""
+        c = self.use()
+        self.renewing_fast()
+
+        def taken():
+            lease = c.lease("node-2")
+            lease["spec"]["holderIdentity"] = "homestead-b/feed"
+            K.ksend("PUT", f"{LEASES}/{HOSTRUN.lease_name('node-2')}", lease)
+            time.sleep(0.15)
+
+        c.during = taken
+        with self.assertRaises(HoldLost) as caught:
+            HOSTRUN.run("node-2", "apt-get -y upgrade", change="Install updates on node-2", sleep=nap)
+        self.assertEqual(["apt-get -y upgrade"], c.ran, "the script ran to its end")
+        self.assertIn("Homestead lost its hold on node-2", str(caught.exception))
+        self.assertIn("Check node-2.", str(caught.exception))
+        self.assertEqual("ok", caught.exception.output[0])
+        self.assertEqual("homestead-b/feed", c.holder("node-2"), "the other change keeps its lease")
+
+    def test_a_change_whose_renewals_fail_for_the_leases_length_fails_after_it_ends(self):
+        c = self.use()
+        self.renewing_fast()
+        clock = [100.0]
+        self.enterContext(mock.patch.object(HOSTRUN, "_clock", lambda: clock[0], create=True))
+
+        def api_down():
+            self.cluster.kube.fail(f"{LEASES}/{HOSTRUN.lease_name('node-2')}", 503, times=1000)
+            clock[0] += HOSTRUN.LEASE_SECONDS + 1
+            time.sleep(0.15)
+
+        c.during = api_down
+        with self.assertRaises(HoldLost):
+            HOSTRUN.run("node-2", "apt-get -y upgrade", change="Install updates on node-2", sleep=nap)
+
+    def test_a_brief_renewal_failure_is_not_a_lost_hold(self):
+        c = self.use()
+        self.renewing_fast()
+        c.during = lambda: (self.cluster.kube.fail(f"{LEASES}/{HOSTRUN.lease_name('node-2')}", 503, times=1),
+                            time.sleep(0.15))
+        HOSTRUN.run("node-2", "apt-get -y upgrade", change="Install updates on node-2", sleep=nap)
+        self.assertEqual("", c.holder("node-2"))
 
     def test_a_hold_keeps_the_host_across_several_runs(self):
         c = self.use()
