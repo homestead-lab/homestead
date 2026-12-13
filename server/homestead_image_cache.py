@@ -656,10 +656,22 @@ def tick():
     cleared away, a finished copy gives back the password it borrowed, and a
     password no import source names any more is removed."""
     _load_scans()
-    if not _collect_scans(tidy=True):
-        _rescan_if_stale(I.kget("/api/v1/nodes").get("items", []))
-    prepull_status(sweep=True)
-    CONTAINER_IMPORT._drop_finished_copies()
+
+    def scans():
+        # A scan list that cannot be read starts no new scan: every host's
+        # would look missing (#1734).
+        if not _collect_scans(tidy=True):
+            _rescan_if_stale(I.kget("/api/v1/nodes").get("items", []))
+
+    # A list that cannot be read now raises (#1734): this minute's part is
+    # skipped, the rest of the tick still runs.
+    for part, step in (("image scans not looked at", scans),
+                       ("finished pre-pulls not cleared", lambda: prepull_status(sweep=True)),
+                       ("finished copies' passwords not given back", CONTAINER_IMPORT._drop_finished_copies)):
+        try:
+            step()
+        except Exception as error:
+            print(f"{part}: {str(error)[:160]}", flush=True)
     I._bust("imgcache")
     try:
         I.sweep_source_secrets()
@@ -1005,10 +1017,8 @@ def prepull_status(sweep=True):
     completion is read from the outside - every pod it wants is ready - and the
     DaemonSet is deleted rather than left running on every node forever.
     """
-    try:
-        sets = NAMES.find(f"/apis/apps/v1/namespaces/{I.NS}/daemonsets", "task", "prepull")
-    except Exception:
-        return {"pulls": [], "finished": []}
+    # A list that failed raises: the page shows its load error rather than no pulls (#1734).
+    sets = NAMES.find(f"/apis/apps/v1/namespaces/{I.NS}/daemonsets", "task", "prepull")
     pulls, finished = [], []
     followed = None
     for item in sets:
@@ -1155,7 +1165,11 @@ def cleanup_image(digest, nodes=None, report=None):
         body = RUNTIME.pod(pod_name, I.NS, node, script, "image-cleanup",
                            {NAMES.key("image-digest"): digest, NAMES.key("cache-node"): node},
                            app="homestead-image-cleaner", deadline=CLEAN_DEADLINE)
-        for old in NAMES.find(f"/api/v1/namespaces/{I.NS}/pods", "task", "image-cleanup"):
+        try:
+            ended = NAMES.find(f"/api/v1/namespaces/{I.NS}/pods", "task", "image-cleanup")
+        except Exception:
+            ended = []   # tidying only: each attempt's pod has a name of its own
+        for old in ended:
             meta = old.get("metadata") or {}
             if meta.get("name", "").startswith(f"homestead-image-clean-{suffix}") and                     (old.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
                 try:

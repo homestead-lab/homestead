@@ -39,7 +39,10 @@ def _name(value, label):
 
 def _probe(node):
     node = _name(node, "node")
-    pods = NAMES.nodeprobe_pods(DEFAULT_NAMESPACE)
+    try:
+        pods = NAMES.nodeprobe_pods(DEFAULT_NAMESPACE)
+    except Exception as error:
+        raise ValueError(f"Homestead could not read its SMART helpers: {str(error)[:160]}") from None
     pod = next((item for item in pods
                 if item.get("spec", {}).get("nodeName") == node
                 and item.get("status", {}).get("phase") == "Running"
