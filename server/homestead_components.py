@@ -1081,6 +1081,11 @@ def _claim(item, save, runs=None):
                 claimed.pop(name, None)
                 skipped[name] = "a person cordoned it on the Hosts page"
                 break
+            if _left_for_person(node):
+                # A job that ended left it for a person to check: no job takes it over.
+                claimed.pop(name, None)
+                skipped[name] = LEFT_FOR_PERSON
+                break
             meta = node["metadata"]
             mark = (meta.get("annotations") or {}).get(CORDON_MARK)
             if mark == own:
@@ -1142,6 +1147,11 @@ def _release(item):
                 break
             if node is None or (claimed.get(name) and node["metadata"].get("uid") != claimed[name]):
                 break  # gone, or a new Node by that name: nothing of ours to undo
+            if _left_for_person(node):
+                # A job - this one in a round run again, or another holding it
+                # too - left it for a person to check: only a person gives it back.
+                left[name] = LEFT_FOR_PERSON
+                break
             meta = node["metadata"]
             if (meta.get("annotations") or {}).get(CORDON_MARK) != own:
                 break  # someone has taken it over since
@@ -1169,6 +1179,28 @@ def _release(item):
         else:
             left[name] = "it kept changing while Homestead uncordoned it"
     return freed, left
+
+
+# Why a host stays cordoned at an upgrade's end that is the host's own state:
+# the job leaves its cordon to a person (homestead_cordon.leave_for_person), as
+# its words say ("Inspect each, and use Uncordon"), so no later job's release
+# takes it off. Another job working on it, or a read or write that failed, is not.
+FOR_PERSON_WHY = ("it is not Ready yet", "its upgrade is still running", "its upgrade job or pod was still running")
+LEFT_FOR_PERSON = "a job left it cordoned for a person to check"
+
+
+def _left_for_person(node):
+    return any(holder.startswith(CORDON.PERSON_KIND + ":") for holder in CORDON.holders(node))
+
+
+def _leave_for_person(item, left):
+    """At the upgrade's end: each host its job cordoned that stays cordoned for
+    one of FOR_PERSON_WHY is left for a person. Only while the mark is still
+    this job's (homestead_cordon checks, in one fenced patch)."""
+    own, claimed = str(item.get("id") or ""), item["ref"].get("cordoned") or {}
+    for name, why in sorted(left.items()):
+        if own and name in claimed and why in FOR_PERSON_WHY:
+            CORDON.leave_for_person(name, "platform-upgrade", own)
 
 
 def _said(freed, left):
@@ -1231,6 +1263,7 @@ def _end(item, outcome):
         left = {**left, **{name: unread for name in (ref.get("cordoned") or {}) if name not in ref["freed"] and name not in left}}
     elif going:
         left = {**left, **{name: "its upgrade job or pod was still running" for name in going if name not in left}}
+    _leave_for_person(item, left)
     left = {**(ref.get("skipped") or {}), **left}
     return status, progress, (message + _said(ref["freed"], left) + _left_word(left))[:500]
 
@@ -1499,6 +1532,7 @@ def cancel_run(item, _options):
         OPS.keep_cancel_ref(item)
         _remove_saved_plans(item, plans)
         freed, left = _release(item)
+        _leave_for_person(item, left)
         freed = sorted(set(item["ref"].get("freed") or []) | set(freed))
         left = {**(item["ref"].get("skipped") or {}), **skipped, **left}
         return ("Stopped: no further node is upgraded" + _said(freed, left) + _left_word(left))[:500]

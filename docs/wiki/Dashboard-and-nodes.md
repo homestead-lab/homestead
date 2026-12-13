@@ -246,9 +246,13 @@ From a node you can:
   shutdown or a Longhorn V2 clean-up names that job on its page, and says
   whether the job is still running or has ended. When an upgrade or a V2
   clean-up has ended, check the job, then uncordon the host. When a cluster
-  shutdown has ended, use **Uncordon hosts** in the job. Other jobs (a restart,
-  maintenance, an OS update, making a host a server) and a V2 clean-up that
-  finished leave no mark, so the page shows plain "cordoned" for them.
+  shutdown has ended, use **Uncordon hosts** in the job. A restart, shutdown or
+  maintenance marks its cordon too, and an OS update holds the host through its
+  restart. A restart, shutdown or cluster upgrade that ends asking you to check
+  a host leaves it cordoned for you: it stays cordoned even when another job
+  that also held it ends, until you press **Uncordon host**. Making a host a
+  server, and a V2 clean-up that finished, leave no mark, so the page shows
+  plain "cordoned" for them.
   **Cordon host**, **Uncordon host**, **Move apps off**, **Drain host** and the
   host page's **Move everything off** clear the marks of a cluster upgrade, a
   cluster shutdown and a Longhorn V2 clean-up on the host. So when a cluster
