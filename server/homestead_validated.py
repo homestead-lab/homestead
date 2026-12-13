@@ -32,6 +32,7 @@ import homestead_catalog_signature as SIGNATURE
 import homestead_validation_parts as PARTS
 
 import calendar
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -128,10 +129,28 @@ def _when(stamp):
         raise ValueError("The list has no generated time like 2026-11-18T00:00:00Z.") from None
 
 
+# {(key, digest of the signed bytes, signature): answer}: the signature check is
+# pure-Python Ed25519, and every host's row, OS updates poll and Hosts page build
+# asks again for a list that changes twice a day at most. The digest is of the
+# exact bytes the signature covers, so a changed list is checked again.
+_VERIFIED = {}
+_VERIFIED_MAX = 16
+
+
 def verify(document, public_key=None):
     """Whether the list's signature is the key's (hex)."""
     key = PUBLIC_KEY if public_key is None else public_key
-    return SIGNATURE.verify(document, key)
+    if not key or not isinstance(document, dict):
+        return SIGNATURE.verify(document, key)
+    try:
+        seen = (key, hashlib.sha256(canonical(document)).hexdigest(), str(document.get("signature") or ""))
+    except (TypeError, ValueError):
+        return SIGNATURE.verify(document, key)
+    if seen not in _VERIFIED:
+        if len(_VERIFIED) >= _VERIFIED_MAX:
+            _VERIFIED.clear()
+        _VERIFIED[seen] = SIGNATURE.verify(document, key)
+    return _VERIFIED[seen]
 
 
 def _load_state():
