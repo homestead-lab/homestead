@@ -315,5 +315,24 @@ class TmpfsSizeTests(_Inspecting):
         self.assertEqual({"/tmp/cache": 0}, self.sizes(**{"/tmp/cache": "rw,size=50%"}))
 
 
+class PermissionMessageTests(unittest.TestCase):
+    """15-15: a file the copy cannot read is not a refused sign-in."""
+
+    def test_a_file_rsync_cannot_read_is_named_as_that(self):
+        progress = CONTAINER_IMPORT.import_progress("\n".join([
+            "==> step 1/1 appdata :: 192.0.2.10:/mnt/user/appdata/app -> /config",
+            'rsync: [sender] send_files failed to open "/mnt/user/appdata/app/db.key": Permission denied (13)',
+            "rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338)"]))
+
+        self.assertEqual("some files on the source could not be read", progress["error"])
+        self.assertIn("db.key", progress["error_detail"])
+
+    def test_a_refused_sign_in_is_still_named_as_that(self):
+        progress = CONTAINER_IMPORT.import_progress(
+            "==> step 1/1 appdata :: a -> /config\nroot@192.0.2.10: Permission denied (publickey,password).")
+
+        self.assertEqual("the source refused the credentials", progress["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

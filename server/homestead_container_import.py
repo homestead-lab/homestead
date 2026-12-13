@@ -833,6 +833,11 @@ def import_progress(log):
             error = "copy preflight failed"
             error_detail = line[len("==> error: "):][:220]
             continue
+        # rsync's own per-file errors share words with SSH's: a file the
+        # sign-in may not read is not a refused sign-in.
+        if line.startswith("rsync:") and "permission denied" in line.lower():
+            error, error_detail = "some files on the source could not be read", line[:220]
+            continue
         for needle, explanation in TROUBLE:
             if needle.lower() in line.lower():
                 error, error_detail = explanation, line[:220]
