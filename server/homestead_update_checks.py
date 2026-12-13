@@ -113,6 +113,11 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 candidate_tag = channel_release(version, tags, channel)
                 item["channel_behind"] = channel_behind(version, tags, channel)
             else:
+                if not followed_shape(parsed["tag"]):
+                    # A numbered tag no rule can order (2023-12-01): only new
+                    # builds of it are checked, and the row says so, so "up to
+                    # date" is not read as "no newer version".
+                    item["not_followed"] = True
                 try:
                     candidate_tag = newer_version(parsed["tag"], REGISTRY.registry_tags(source, auths, force))
                 except Exception:
@@ -428,7 +433,7 @@ def report(force=False):
 
 # Imported last, so this module can be imported before or after homestead_updates:
 # both only look these names up when a function runs.
-from homestead_update_registry import channel_behind, channel_release, newer_version, parse_image, release_key, semver  # noqa: E402
+from homestead_update_registry import channel_behind, channel_release, followed_shape, newer_version, parse_image, release_key, semver  # noqa: E402
 import homestead_updates as U  # noqa: E402
 import homestead_update_registry as REGISTRY  # noqa: E402
 import homestead_gitops as GITOPS  # noqa: E402
