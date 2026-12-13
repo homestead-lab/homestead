@@ -174,14 +174,20 @@ def _path():
     return os.path.join(DATA_DIR, STATE)
 
 
+# Every change goes through _update under this lock, which every copy of
+# Homestead takes: a request's change and the leader's tick never undo each
+# other's (#1734).
+_LOCK = SHARED.SharedLock("weekly-trim")
+
+
 def _update(change):
     """Change the saved state in place and write it back; the rest of it
     (created, groups, enabled, retired) is kept. An unreadable file raises,
     and nothing is written over it."""
-    state = SHARED.read_json(_path(), {})
-    change(state)
-    SHARED.write_json(_path(), state, durable=True)
-    return state
+    def apply(state):
+        change(state)
+        return state
+    return SHARED.update_file(_path(), apply, _LOCK, {}, durable=True)
 
 
 def start(why="weekly"):
@@ -419,10 +425,14 @@ def tick(now, operations):
     try:
         if not state.get("retired"):
             change, removed = _retire(jobs, state)
-            state.pop("retiring", None)
-            # The first run is the next slot's, not one on the day of the update.
-            state.setdefault("tried", last_slot(now, *slot_of(state)))
-            SHARED.write_json(_path(), state, durable=True)
+
+            def retired(saved):
+                # Only what the retiring decided: the rest may have changed meanwhile.
+                saved.update(retired=state.get("retired"), enabled=state.get("enabled", True))
+                saved.pop("retiring", None)
+                # The first run is the next slot's, not one on the day of the update.
+                saved.setdefault("tried", last_slot(now, *slot_of(saved)))
+            state = _update(retired)
             said.append(change)
             if removed:
                 jobs = [j for j in jobs if j["metadata"]["name"] != LH_JOBS.TRIM_JOB]

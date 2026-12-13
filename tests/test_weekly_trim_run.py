@@ -529,6 +529,41 @@ class TickTests(StateCase):
         self.assertEqual({"created": True, "groups": ["default"]}, self.state())
 
 
+class SharedStateTests(TickTests):
+    """#1734: the leader's tick saves only what it changed, under the store's
+    lock, so an admin's change made meanwhile on any copy is kept."""
+
+    def test_a_volume_left_out_while_the_tick_retires_the_old_job_stays_left_out(self):
+        self.save({"created": True, "groups": ["default"]})
+        lh = Jobs([recurring(LH_JOBS.TRIM_JOB, groups=("default",))])
+        real = WT._retire
+
+        def retire_while_an_admin_saves(jobs, state):
+            answer = real(jobs, state)
+            saved = self.state()       # another copy's request, between the tick's read and its write
+            saved["left_out"] = {"pvc-a": {"pvc": "lab/media", "by": "admin", "at": 1}}
+            self.save(saved)
+            return answer
+
+        with mock.patch.object(WT, "_retire", retire_while_an_admin_saves):
+            self.tick(lh)
+        state = self.state()
+        self.assertEqual(["pvc-a"], list(state.get("left_out") or {}))
+        self.assertTrue(state["retired"])
+
+    def test_the_store_is_changed_under_its_shared_lock(self):
+        held = []
+        real = WT.SHARED.write_json
+
+        def write(path, value, **kwargs):
+            held.append(WT._LOCK._depth > 0)
+            return real(path, value, **kwargs)
+
+        with mock.patch.object(WT.SHARED, "write_json", write):
+            WT._update(lambda state: state.update(enabled=False))
+        self.assertEqual([True], held)
+
+
 class LockTests(unittest.TestCase):
     def test_a_trim_step_runs_outside_the_job_stores_lock(self):
         # A step waits up to 60 s for Longhorn; under the store's lock every
