@@ -158,7 +158,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual("PATCH", cluster.sent[-1][0])
 
 
-class NetworkTests(network_fixture.HostInterfaceNetworkTests):
+class NetworkTests(network_fixture.HostInterfaceFixture):
     """A plain NIC for VMs: macvtap, with the device the plugin offers."""
 
     def test_a_plain_nic_gives_vms_macvtap(self):
@@ -174,8 +174,6 @@ class NetworkTests(network_fixture.HostInterfaceNetworkTests):
     def test_without_macvtap_it_says_how_to_get_it(self):
         with mock.patch.object(VMNET, "_macvtap", lambda: False), self.assertRaisesRegex(ValueError, "Install macvtap first"):
             self.make(interface="eth0", **{"for": "vms"})
-
-    test_options_list_the_hosts_interfaces_those_on_every_host_first = None
 
 
 class VmJoinTests(unittest.TestCase):

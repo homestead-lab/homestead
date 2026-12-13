@@ -34,13 +34,15 @@ def sts(name="postgres", pods=(("node2", True),), replicas=None, spec=None, clai
     return {"ns": "lab", "name": name, "replicas": len(rows) if replicas is None else replicas, "spec": spec or {}, "pods": rows}
 
 
-class AppTests(unittest.TestCase):
+class ImpactFixture(unittest.TestCase):
     def run_preview(self, workloads, deployments=(), volumes=(), vms=(), raw_vms=(), addresses=()):
         return IMPACT.preview("node2", list(workloads), list(deployments), list(vms), list(raw_vms), list(volumes), list(addresses), NODES)
 
     def outcome(self, result, name):
         return next(r for r in result["apps"] if r["name"] == name)
 
+
+class AppTests(ImpactFixture):
     def test_a_movable_app_moves_after_its_failover_delay(self):
         r = self.outcome(self.run_preview([app("web")], volumes=[vol("web-data", [("node2", True), ("node1", True)])]), "web")
         self.assertEqual(("moves", ["node1", "node3"]), (r["outcome"], r["to"]))
@@ -124,7 +126,7 @@ class AppTests(unittest.TestCase):
         self.assertIn("not a Longhorn volume", r["notes"][0])
 
 
-class VmTests(AppTests):
+class VmTests(ImpactFixture):
     def vm(self, name="ha-os", **extra):
         row = {"ns": "lab", "name": name, "node": "node2", "running": True, "migratable": True, "disks": [{"claim": f"{name}-disk"}]}
         row.update(extra)
@@ -159,7 +161,7 @@ class VmTests(AppTests):
         self.assertEqual([], res["apps"])
 
 
-class StorageAndAddressTests(AppTests):
+class StorageAndAddressTests(ImpactFixture):
     def test_volumes_at_risk_and_with_fewer_copies(self):
         res = self.run_preview([], volumes=[vol("only-here", [("node2", True)]), vol("two", [("node2", True), ("node1", True)]),
                                             vol("elsewhere", [("node1", True), ("node3", True)])])

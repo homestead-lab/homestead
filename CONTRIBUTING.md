@@ -93,6 +93,11 @@ server tests that name a module or web file your branch changes (against
 `origin/dev`, or the base you give it), plus every test that scans the whole
 tree. It is a quick check, not a substitute for the full run.
 
+When several test classes share setup, put the helpers on a base class
+without `test_*` methods. Python runs inherited tests again in each subclass.
+Inherit a suite deliberately when the same assertions need to run against
+different inputs or implementations, and explain what changes.
+
 The four CI shares are balanced by how long each test file takes, from
 `tests/durations.json`; a new test file is weighed by its size until then.
 When the shares drift apart (a file got much slower or faster, or many new

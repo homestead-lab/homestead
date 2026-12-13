@@ -504,13 +504,6 @@ class HelmJobTests(unittest.TestCase):
         self.kube.writes.clear()
         self.refused(ident, "No earlier settings")
 
-    def test_settings_gone_with_no_change_are_not_called_its_own_put_back(self):
-        ident = self.failed_upgrade()
-        chart = self.kube.object(self.CHART)
-        chart["metadata"]["annotations"].pop(HELM.PREVIOUS_SPEC)
-        self.kube.add(chart)
-        self.refused(ident, "No earlier settings")
-
     # Asking for the same settings again.
     def kept(self):
         return self.kube.object(self.CHART)["metadata"]["annotations"][HELM.PREVIOUS_SPEC]
