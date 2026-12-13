@@ -706,8 +706,9 @@ def register(ops):
     ops.RESOLVERS["snapshot-revert"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: REVERT.resolve(item))
     ops.CANCELLERS["snapshot-revert"] = (REVERT.cancel_plan,
         lambda item, options: storage_volume_action(item["ref"]["volume"], lambda: REVERT.cancel_run(item, options)))
-    ops.RESOLVERS["snapshot-delete"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: SNAPSHOT_DELETE.resume_resolve(item))
+    ops.RESOLVERS["snapshot-delete"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: SNAPSHOT_DELETE.resolve(item))
     ops.RESUMABLE["snapshot-delete"] = SNAPSHOT_DELETE.resumable
+    ops.RESUMING["snapshot-delete"] = SNAPSHOT_DELETE.resuming
     # Restore into this app (#743) registers here, so server.py gets no line.
     ops.RESUMABLE[VOLUME_RENAME.KIND] = lambda item: ""
     ops.RESUMING[VOLUME_RENAME.KIND] = lambda item: item["ref"].update(phase_started=time.time())
