@@ -426,12 +426,14 @@ def report(force=False, *, live=False):
     catalog, _ = VALIDATED.current()
     mode = VALIDATED.settings()["platform"]
     combinations = VALIDATED.combination_catalog() if not live or mode != "custom" else {}
-    spec, unavailable, restart_node = None, "", None
+    spec, unavailable, restart_node, waiting_for = None, "", None, None
     if combinations and (VALIDATED.COMBINATIONS.rows(combinations) or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL)):
         try:
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
         except LIVE_COMBINATION.HostUpdatePending as error:
             unavailable, restart_node = str(error), error.restart_node
+        except LIVE_COMBINATION.HostNotReady as error:
+            unavailable, waiting_for = str(error), error.node
         except Exception as error:
             unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
     move_versions = {}
@@ -476,6 +478,10 @@ def report(force=False, *, live=False):
     installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"],
                      "tested_with": match["homestead"]} if match else
                     {"reason": unavailable or no_match})
+    if waiting_for:
+        installation["waiting_for"] = waiting_for
+    if not combinations and mode == "validated":
+        installation["no_catalogue"] = True
     if restart_node:
         installation["restart_node"] = restart_node
     if match and ("rolling_run" in match or "tested_topology" in match):

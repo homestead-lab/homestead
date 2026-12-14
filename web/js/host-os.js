@@ -542,9 +542,8 @@ function osUpdatesReviewHost(h, several, plain) {
     : "Only if an update asks for one";
   return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : h.kernel_update?.kernel ? "Tested kernel update" : "Up to date"], ["Restart", restart],
       h.homestead_here ? ["Homestead's leader", `${UI.chip("runs on this host", "info")} <span class="dim xs">This page may go offline briefly during restart. Updates continue.${several ? " It is updated last." : ""}</span>`] : null])}
-    ${h.kernel_update?.reason ? UI.callout(h.kernel_update.pending_package ? "warn" : "info",
-      h.kernel_update.pending_package ? "Kernel held" : "No tested upgrade available",
-      [esc(h.kernel_update.pending_package || ""), esc(h.kernel_update.reason), "Other OS fixes can proceed."].filter(Boolean).join(" ")) : ""}
+    ${h.kernel_update?.reason && h.kernel_update.pending_package ? UI.callout("warn", "Kernel held",
+      `${esc(h.kernel_update.pending_package)} requires a tested update for this cluster. Other OS fixes can proceed.`) : ""}
     ${count ? UI.more(`The ${count} update${count === 1 ? "" : "s"}`, `<div class="hos-updates">${h.updates.slice(0, 300).map(u => UI.chip(u.name, u.security ? "warn" : "neutral")).join("")}</div>`, false, `osu-${h.node}`) : ""}
     ${several ? `<div class="osu-verdict">${osUpdatesVerdict(h, plain)}</div>` : ""}
     ${h.unclean_restart ? `<p class="small dim">${esc(h.unclean_restart)}</p>` : ""}`;

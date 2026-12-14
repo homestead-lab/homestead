@@ -109,23 +109,79 @@ test("the review shows risks before approval and only asks for an exception on u
   assert.match(run("rendered"), /Start this move/);
 });
 
-test("test cluster failures keep recovery details visible and escape profile and diagnostic text", () => {
-  const status = page()("rehearsalStatus");
-  const latest = {outcome:"failure",date:"2026-12-11",run:"javascript:bad",reasons:["<profile> — Low disk space. Both files verified after 2m 28s. <script>"]};
-  const result = status({latest});
-  const normal_profile = {topology:"three-server-ha",homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1",longhorn:"v1.13.0"},
-    host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},kernel_package_version:"7.0.0-48.48"};
-  const mixed = status({latest:{...latest,outcome:"failure",normal_profile}});
-  assert.match(mixed,/Apps and restart with enough space[\s\S]*Passed[\s\S]*low disk space[\s\S]*Failed/);
-  assert.match(mixed,/Versions in this test[\s\S]*7.0.0-48.48[\s\S]*v1.13.0/);
-  assert.doesNotMatch(mixed,/Plan a move|Apply update/);
-  assert.doesNotMatch(result,/Apps and restart with enough space/);
-  assert.match(result,/Did not pass[\s\S]*separate test cluster[\s\S]*Low disk space\.<\/div><div>Both files verified after 2m 28s/);
-  assert.doesNotMatch(result,/<profile>|<script>|javascript:bad/);
-  assert.match(status({latest:{...latest,outcome:"success",reasons:[]}}), /Passed/);
+test("Settings and the combination browser never show unrelated CI failures", async () => {
+  const run = page();
+  run(`globalThis.card = {}; $ = () => card; modal = (_, html) => card.innerHTML = html;
+    api = async () => ({settings:{platform:"validated",host:"validated"},generated:"2026-12-13",source:"downloaded",
+      rehearsal:{latest:{date:"2026-12-14",outcome:"failure",reasons:["Single host — CI diagnostic"]}},
+      platform_results:{k3s:[{status:"bad",version:"failed-build",reason:"CI diagnostic"}]}})`);
+  await run("validatedVersionsPaint()");
+  const hidden = /Latest Homestead test|Latest test run|Did not pass|CI diagnostic|failed-build|simulated low disk/;
+  assert.doesNotMatch(run("card.innerHTML"), hidden);
+  run("browseTestedCombinations()");
+  assert.doesNotMatch(run("card.innerHTML"), hidden);
 });
 
-test("validated sets keep the storage failure, both test links and a guarded review", () => {
+test("Validated only offers one planned destination and ignores untested upstream releases", () => {
+  const run = page(), card = run("componentsCard");
+  const spec = {parts:{k3s:"v1", cdi:"v1.66"},host:{kernel:"k",sysctls:{}},topology:"three-server-ha"};
+  const target = {...spec,id:"next",parts:{k3s:"v2", cdi:"v1.67"}};
+  run(`STATE.data.validated = {settings:{platform:"validated"},combinations:[${JSON.stringify(target)}]};
+    STATE.data.kernelUpdates = {hosts:{one:{kernel_update:{reason:"CI has not published a signed kernel upgrade."}}}}`);
+  const report = {installed_combination:{spec,run:"installed",move:{status:"current"}},
+    components:[{id:"cdi", name:"CDI", installed:"v1.66",behind:true,newest:"v1.99",versions_note:"CI diagnostic"}]};
+  const current = card(report,true);
+  assert.match(current,/No newer tested update/);
+  assert.doesNotMatch(current,/CI |v1\.99|Review update|componentUpgrade|No matching test/);
+  report.installed_combination.move = {status:"needs-tests",target_id:"next",steps:2,untested:1};
+  const next = card(report,true);
+  assert.match(next,/Tested update available[\s\S]*k3s v2 · CDI v1\.67[\s\S]*1 untested step[\s\S]*reviewCombinationMove/);
+  assert.doesNotMatch(next,/No newer|startCombinationMove|v1\.99/);
+  report.installed_combination = {waiting_for:"host-a",reason:"host-a must be Ready to verify its running versions."};
+  const paused = card(report,true);
+  assert.match(paused,/Update check paused[\s\S]*Check again when host-a is back online/);
+  report.installed_combination = {no_catalogue:true,reason:"No signed combination has been published for this cluster."};
+  assert.match(card(report,true),/No newer tested update/);
+  assert.doesNotMatch(paused,/No newer|reviewCombinationMove/);
+  run('STATE.data.validated.settings.platform = "custom"');
+  assert.match(card(report,true),/Available updates/);
+});
+
+test("a direct offer uses the component review and an ongoing job replaces the action", () => {
+  const run = page(), card = run("componentsCard");
+  run('STATE.data.validated = {settings:{platform:"validated"},combinations:[{id:"new",parts:{cdi:"v2"}}]}');
+  const report = {components:[{id:"cdi", name:"CDI", installed:"v1", next:"v2", tested_upgrade:{combination:"new"}}],
+    installed_combination:{move:{status:"direct",steps:1,target_id:"new"}}};
+  assert.match(card(report,true),/CDI v2[\s\S]*componentUpgrade/);
+  run('STATE.data.operations = [{id:"one",kind:"platform-upgrade",status:"running",title:"Upgrade CDI to v2"}]');
+  const active = card(report,true);
+  assert.match(active,/Update in progress[\s\S]*View job/);
+  assert.doesNotMatch(active,/Review update/);
+});
+
+test("a disk requirement blocks a tested offer until the cluster has enough space", () => {
+  const run = page(), card = run("componentsCard");
+  run('STATE.data.validated = {settings:{platform:"validated"}}');
+  const item = {target:{id:"next",rolling_run:"proof",parts:{cdi:"v2"}},disk_check:{state:"low",reason:"Free 8 GiB."}};
+  const report = {installed_combination:{move:{status:"unavailable"},conditional:[item]}};
+  assert.match(card(report,true),/Free 8 GiB/);
+  assert.doesNotMatch(card(report,true),/No newer|reviewCombinationMove/);
+  item.disk_check = {state:"ready",count:3};
+  assert.match(card(report,true),/CDI v2[\s\S]*reviewCombinationMove[\s\S]*Review update and disk space/);
+});
+
+test("a signed kernel offer or a live error takes priority over an empty platform plan", () => {
+  const run = page(), card = run("componentsCard");
+  const report = {components:[],installed_combination:{move:{status:"current"}}};
+  run(`STATE.data.validated = {settings:{platform:"validated"}};
+    STATE.data.kernelUpdates = {hosts:{one:{kernel_update:{from:"k1",kernel:"k2",source_id:"a",target_id:"b"}}}}`);
+  assert.match(card(report,true),/Tested kernel update available[\s\S]*osUpdatesReview/);
+  run('STATE.data.kernelUpdateError = true; STATE.data.kernelUpdates = null');
+  assert.match(card(report,true), /Update check incomplete/);
+  assert.doesNotMatch(card(report,true), /No newer tested update/);
+});
+
+test("validated sets show local storage requirements, evidence links and a guarded review", () => {
   const run = page();
   const target = {id:"guarded", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},
     kernel_package_version:"7.0.0-48.48",homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1"},blocked_volumes:["rwx"],recovery_seconds:129,
@@ -135,7 +191,8 @@ test("validated sets keep the storage failure, both test links and a guarded rev
   const offer = run("conditionalOffer")(installed);
   assert.match(offer,/Validated update/);
   assert.match(offer,/This cluster[\s\S]*Enough space/);
-  assert.match(offer,/<details[^>]*data-disclosure="test-guarded">\s*<summary>Homestead test results[\s\S]*separate three-host cluster[\s\S]*simulated low disk space[\s\S]*2m 9s/);
+  assert.match(offer,/<details[^>]*data-disclosure="test-guarded">\s*<summary>Storage requirements[\s\S]*free space/);
+  assert.doesNotMatch(offer,/simulated low disk space|2m 9s/);
   assert.doesNotMatch(offer,/ui-callout warn|This cluster needs more/);
   const local = run("localDiskStatus");
   assert.equal(local(null),"");
@@ -160,7 +217,7 @@ test("conditional updates show recovery evidence and need their own consent", as
   const target = {id:"conditional", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},
     homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1"},blocked_volumes:["rwx"],recovery_seconds:121};
   const offer = run("conditionalOffer");
-  assert.match(offer({conditional:[{target,disk_count:6}]}), /Conditional set[\s\S]*Enough space[\s\S]*2m 1s[\s\S]*Review conditional update/);
+  assert.match(offer({conditional:[{target,disk_count:6}]}), /Conditional set[\s\S]*Enough space[\s\S]*Storage requirements[\s\S]*Review conditional update/);
   const held = offer({conditional:[{target,reason:"Need 20 GiB more space."}]});
   assert.match(held,/Need 20 GiB/);
   assert.doesNotMatch(held,/Review conditional update/);
@@ -200,8 +257,8 @@ test("the Updates settings use one policy and confirm custom before enabling it"
   assert.match(html, /aria-pressed="true"[^>]*>Validated only/);
   assert.match(html, /aria-pressed="false"[^>]*>Custom/);
   assert.doesNotMatch(html, /name="vv_host"|Newest kernels/);
-  assert.match(html, /checks that the new versions work together/);
-  assert.match(html, /Kernel updates also need a test that restarts one host at a time/);
+  assert.match(html, /kernel and platform versions tested together/);
+  assert.match(html, /Kernel updates also require a test that restarts one host at a time/);
   run('globalThis.modal = (_, html) => card.innerHTML = html; api = () => { throw Error("Custom saved before confirmation") }; chooseVersionPolicy("custom")');
   assert.match(run("card.innerHTML"), /Keep validated only/);
   assert.match(run("card.innerHTML"), /Allow custom versions/);
@@ -292,12 +349,13 @@ test("test details distinguish recorded, mixed and missing versions", () => {
   assert.doesNotMatch(html, /Passed|Verified/);
 });
 
-test("an inconclusive test stays distinguishable from a passing or untested entry", () => {
-  const html = page()("platformTestResults")({Multus:[{version:"v4.3.118",status:"untested",inconclusive:true}], RKE2:[]});
-  assert.match(html, /Inconclusive/);
-  assert.match(html, /No test result yet/);
-  assert.match(html, /Compare versions/);
-  assert.doesNotMatch(html, />Passed</);
+test("the optional version browser includes only confirmed individual test results", () => {
+  const results = page()("platformTestResults");
+  const rows = [{version:"inconclusive",status:"untested",inconclusive:true},{version:"bad-version",status:"bad"}];
+  assert.equal(results({Multus:rows, RKE2:[]}), "");
+  const html = results({Multus:[...rows,{version:"v4.3.118",status:"validated"}]});
+  assert.match(html, /v4\.3\.118[\s\S]*Compare versions/);
+  assert.doesNotMatch(html, /inconclusive|bad-version/);
 });
 
 test("one release service failure is shown once with every affected component", () => {
