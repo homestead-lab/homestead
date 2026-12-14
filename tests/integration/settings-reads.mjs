@@ -109,6 +109,64 @@ try {
   console.log("Settings reads only the open section's data, and every section finishes loading");
   await context.close();
 
+  // Changing storage preferences uses a separate route from disk limits.
+  // A long page must keep the Save hit target clear of Back to top.
+  for (const installed of [false, true]) {
+    const phone = await browser.newPage({viewport:{width:375,height:580}, isMobile:true, hasTouch:true});
+    await phone.addInitScript(standalone => {
+      const original = window.matchMedia.bind(window);
+      window.matchMedia = query => {
+        const result = original(query);
+        if (query === "(display-mode: standalone)") Object.defineProperty(result, "matches", {value:standalone});
+        return result;
+      };
+    }, installed);
+    await phone.goto(`${base}/?demo=1`);
+    await phone.waitForSelector(".dashboard-widget");
+    await phone.evaluate(() => {
+      window.__loopTimer?.stop();
+      const real = window.api;
+      window.__storagePosts = [];
+      window.api = (path, opts) => {
+        if (opts?.method === "POST" && path.startsWith("/api/longhorn/"))
+          window.__storagePosts.push([path,JSON.parse(opts.body)]);
+        return real(path,opts);
+      };
+      settingsTab("hardware");
+      go("settings");
+    });
+    const toggle = phone.locator("#lh_cleanup"), save = phone.locator("#settingsSaveBar .pri");
+    await phone.waitForSelector("#lh_cleanup", {state:"attached"});
+    for (const id of ["hardwareFeatures","addonsCard","storageClassesCard","nsCard","lhSettingsCard"]) {
+      await phone.locator(`#hardwareSections [aria-controls="${id}"]`).click();
+      await phone.locator("#"+id).waitFor({state:"visible"});
+      assert.equal(await phone.locator(".settings-grid > section:visible").count(),1);
+    }
+    await phone.locator("#lhSettingsCard details").evaluateAll(list => list.forEach(el => el.open = true));
+    await phone.evaluate(() => {
+      const page = document.documentElement.dataset.display === "standalone" ? document.querySelector(".main") : document.scrollingElement;
+      page.scrollTop = page.scrollHeight;
+    });
+    await phone.locator("body > .backtop.on").waitFor({state:"visible"});
+    await toggle.evaluate(el => el.click());
+    await save.waitFor({state:"visible"});
+    assert.ok(await save.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }), "Save receives the tap, including in standalone mode");
+    await toggle.evaluate(el => el.click());
+    assert.equal(await save.isVisible(),false,"undoing an edit clears the save bar");
+    await toggle.evaluate(el => el.click());
+    await phone.locator('#hardwareSections [aria-controls="hardwareFeatures"]').click();
+    await phone.locator('#hardwareSections [aria-controls="lhSettingsCard"]').click();
+    assert.equal(await toggle.isChecked(),true,"switching sections keeps the pending edit");
+    await save.tap();
+    await phone.waitForFunction(() => document.querySelector("#settingsSaveBar")?.hidden && document.querySelector("#lh_cleanup")?.checked);
+    assert.deepEqual(await phone.evaluate(() => window.__storagePosts),[["/api/longhorn/replica-cleanup/setting",{enabled:true}]]);
+    assert.match(await phone.locator("#toast").innerText(),/Automatic cleanup enabled/);
+    await phone.close();
+  }
+
   // An optional feature script can fail independently on a phone. Every section
   // in the live navigation must still open, including sections added later.
   for (const script of ["pwa.js", "troubleshooting.js", "config-backup.js", "host-os.js"]) {

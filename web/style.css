@@ -2522,9 +2522,47 @@ div.ipam-line.dim{display:block}
 .pd_rom{display:block;width:100%;max-width:100%;min-width:0;margin-top:8px;font:inherit;font-size:12px;color:var(--mut)}
 .pd_rom::file-selector-button{margin-right:8px;padding:7px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--surf3);color:var(--tx);font:inherit;cursor:pointer}
 .vd-add{margin-top:10px;padding:12px}.vd-add .f2{margin-top:8px}
+/* Hardware panels keep their fields mounted when switching sections. */
+#hardwareSections{display:none;grid-column:1/-1;order:-2;gap:4px;background:var(--surf2);border:1px solid var(--line);padding:4px;border-radius:14px}
+.settings-grid[data-tab="hardware"]>#hardwareSections{display:flex;flex-wrap:wrap}
+#hardwareSections button{flex:1 0 auto;border:1px solid transparent;background:none;padding:9px 13px;color:var(--mut);font:inherit;font-size:13px;font-weight:600;cursor:pointer;border-radius:10px}
+#hardwareSections button:hover{background:var(--surf3)}
+#hardwareSections button[aria-pressed=true]{background:var(--tx);color:var(--surf);border-color:var(--tx);box-shadow:0 2px 5px #0001}
+#hardwareSections button:focus-visible{outline:2px solid var(--focus)}
+.settings-grid[data-tab="hardware"]:has(#hardwareSections:not([data-panel="lhSettingsCard"]))>#lhSettingsCard,
+.settings-grid[data-tab="hardware"]:has(#hardwareSections:not([data-panel="hardwareFeatures"]))>#hardwareFeatures,
+.settings-grid[data-tab="hardware"]:has(#hardwareSections:not([data-panel="addonsCard"]))>#addonsCard,
+.settings-grid[data-tab="hardware"]:has(#hardwareSections:not([data-panel="storageClassesCard"]))>#storageClassesCard,
+.settings-grid[data-tab="hardware"]:has(#hardwareSections:not([data-panel="nsCard"]))>#nsCard{display:none}
+#lhSettingsCard{min-width:0}
+#lhSettingsCard .lh-group{border-top:1px solid var(--line);padding:18px 0}
+#lhSettingsCard .lh-group:last-child{padding-bottom:0}
+.lh-group h3{font-size:15px;font-weight:650;margin:0 0 10px;color:var(--tx)}
+.lh-group .srow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:12px 0}
+.lh-group .srow-l{min-width:0}
+.lh-group .srow-l small{max-width:72ch;line-height:1.5}
+.lh-group .srow-c{margin:0}
+.lh-group .ui-more{margin:8px 0 0;padding:0;border:0}
+.lh-group .ui-more>summary{font-size:13px;color:var(--tone-info);min-height:32px}
+.lh-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:8px 32px}
+.lh-limit{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;padding:6px 0}
+.lh-limit label{font-size:13px;color:var(--tx);font-weight:550}
+.lh-limit>div{display:flex;align-items:center;gap:6px;color:var(--mut)}
+.lh-limit input{width:84px;text-align:right}
+.lh-engine{display:grid;gap:8px}
+.lh-engine p{margin:0}
+@media(max-width:700px){
+  #hardwareSections button{min-height:42px;padding:7px 6px;flex-basis:29%}
+  #hardwareSections button:nth-child(n+4){flex-basis:45%}
+  #lhSettingsCard .lh-group{padding:16px 0}
+  .lh-group .srow:has(select){grid-template-columns:minmax(0,1fr);gap:8px}
+  .lh-group .srow-c:has(select){width:100%}
+  .lh-group .ui-more>summary{min-height:40px}
+  .lh-limit input{width:74px}
+}
 .lh-node{margin-top:10px;display:grid;gap:4px}.lh-largest{gap:6px;flex-wrap:wrap;margin-top:4px}
-.lh-nodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 18px;margin-top:6px}
-.lh-v2{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);display:grid;gap:6px}.lh-v2-nodes{display:flex;gap:6px;flex-wrap:wrap}
+.lh-nodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:4px 18px;margin-top:6px}
+.lh-v2-nodes{display:flex;gap:6px;flex-wrap:wrap}
 .badtext{color:var(--crit)}
 .lh-tight{display:inline-block;margin-top:8px;cursor:pointer;white-space:normal;text-align:left}
 .disk-card{padding:11px 0;border-bottom:1px solid var(--line)}.disk-card:last-of-type{border-bottom:0}
@@ -3996,6 +4034,13 @@ html[data-motion="off"] .meter>span,html[data-motion="off"] .ui-bar i{transition
 .page-actions,.module-actions{align-items:center;justify-content:flex-end;max-width:100%}
 .settings-main{min-width:0}
 .savebar[hidden]{display:none}
+/* The page shortcut shares the save bar's corner. Leave dialog shortcuts alone. */
+body:has(#settingsSaveBar:not([hidden]))>.backtop:not(.dialog-backtop){display:none}
+@media(max-width:900px){
+  #settingsSaveBar{padding:8px 10px;gap:6px;bottom:calc(76px + env(safe-area-inset-bottom,0px) + var(--tray-lift,4px) - 4px)}
+  #settingsSaveBar .btn{min-height:44px;min-width:64px}
+  #settingsSaveMsg{min-width:0;font-size:12px;line-height:1.35}
+}
 @media(max-width:760px){.page-actions,.module-actions{flex-wrap:wrap}}
 
 /* Dashboard composition: a reading-order grid shared by view and editor. */

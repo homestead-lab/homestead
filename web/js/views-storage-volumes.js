@@ -292,7 +292,7 @@ function storagePaint(v, parts, missed) {
           tip: "Volumes that no app, VM or job uses, and volumes kept after their claim was deleted. These are the ones to review when freeing space." } : null,
         { label: "Rebalance copies…", icon: "layers", run: "volumeRebalance()", need: "operator", tip: "Move volume copies so that hosts hold similar amounts. Nothing restarts." },
         { label: "Disks", icon: "disk", run: "lhDisks()", need: "admin", tip: "Every disk on every host, the space Longhorn may allocate on each, and disks to add." },
-        { label: "Storage classes", icon: "disk", run: "settingsTab('hardware');go('settings')", tip: "The storage classes new volumes are created from, in Settings › Hardware and storage." }])}
+        { label: "Storage classes", icon: "disk", run: "settingsTab('hardware',true,'storageClassesCard');go('settings')", tip: "The storage classes new volumes are created from, in Settings › Hardware and storage." }])}
       <button class="btn pri" data-need="operator" onclick="volumeCreate()">＋ Create volume</button>`)}
   ${UI.notices(missed.map(text => ["warn", text]), "Parts of this page could not be read")}
   <div class="card flat pad0"><div class="tblwrap voltable"><table data-sort="volumes" class="tbl dense"><thead><tr>
@@ -613,8 +613,8 @@ async function storageClassesPaint() {
   STATE.data.storageClasses = classes;
   // An unread answer is shown on the card, but the last good one is kept.
   if (!v2.unread) STATE.data.v2 = v2;
-  host.innerHTML = storageClassCard(classes, v2);
-  host.hidden = !host.innerHTML;
+  host.innerHTML = storageClassCard(classes, v2) || UI.moduleHeader("Storage classes", "No storage classes found.");
+  host.hidden = false;
   if (window.applyRole) applyRole();
 }
 window.storageClassesPaint = storageClassesPaint;

@@ -89,9 +89,12 @@ const SETTINGS_SECTIONS = [
 ];
 const settingsSection = topic => (SETTINGS_SECTIONS.find(([id, , , topics]) => id === topic || topics.includes(topic)) || SETTINGS_SECTIONS[0])[0];
 
-function settingsTab(pick, load = true) {
+function settingsTab(pick, load = true, panel = "") {
   if (pick) {
     const section = settingsSection(pick);
+    if (section === "hardware" && panel) hardwarePanel(panel);
+    else if (pick === "namespaces") hardwarePanel("nsCard");
+    else if (pick === "cluster") hardwarePanel("lhSettingsCard");
     try { localStorage.setItem("homestead.settings.tab", section); } catch (e) { /* this visit only */ }
     // The address follows, so a re-render or a reload stays on this section
     // rather than going back to the one a link first named.
@@ -119,6 +122,7 @@ function settingsTab(pick, load = true) {
   const asked = typeof location !== "undefined" ? new URLSearchParams(location.search).get("tab") : "";
   if (asked && SETTINGS_SECTIONS.some(([id, , , topics]) => id === asked || topics.includes(asked))) {
     STATE.settingsOpen = true;
+    if (asked === "namespaces") STATE.hardwarePanel = "nsCard";
     try { localStorage.setItem("homestead.settings.tab", settingsSection(asked)); } catch (e) { /* this visit only */ }
     return settingsSection(asked);
   }
@@ -132,6 +136,25 @@ window.settingsBack = () => {
   STATE.settingsOpen = false;
   UI.selectWorkspace($(".settings-layout"), "");
   window.scrollPageTop();
+};
+
+const HARDWARE_PANELS = [
+  ["lhSettingsCard","Storage"], ["hardwareFeatures","Devices"], ["addonsCard","Add-ons"],
+  ["storageClassesCard","Storage classes"], ["nsCard","Namespaces"]
+];
+function hardwareSections() {
+  const current = STATE.hardwarePanel || "lhSettingsCard";
+  return `<nav id="hardwareSections" aria-label="Hardware and storage" data-panel="${esc(current)}">${HARDWARE_PANELS.map(([id,label]) =>
+    `<button type="button" aria-controls="${id}" aria-pressed="${id === current}" onclick="hardwarePanel(${jsq(id)})">${label}</button>`
+  ).join("")}</nav>`;
+}
+window.hardwarePanel = id => {
+  if (!HARDWARE_PANELS.some(([key]) => key === id)) return;
+  STATE.hardwarePanel = id;
+  const nav = $("#hardwareSections");
+  if (!nav) return;
+  nav.dataset.panel = id;
+  for (const button of nav.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.getAttribute("aria-controls") === id));
 };
 
 async function viewSettings() {
@@ -279,12 +302,13 @@ async function viewSettings() {
         </div>
       `, {tab:`placement`, save:`app`})}
 
+      ${hardwareSections()}
       ${UI.settingsCard(`
         ${UI.moduleHeader(`Hardware features`, `Devices apps can use, and which hosts have them`, `${can("operator") ? '<button class="btn sm" onclick="hardwareRescan(this)" title="Look for devices plugged in since the last check">Rescan hosts</button>' : ""}
           ${can("admin") ? '<button class="btn sm" onclick="hardwareFeatureSettings()">Manage</button>' : ""}`)}
         <div class="dim xs" style="margin:-4px 0 8px">Hosts are checked every 30 seconds, so a device plugged in later is found without a restart.</div>
         ${hostsNote}<div class="settings-list">${hardwareRows || '<div class="empty small">No hardware features are set up.</div>'}</div>
-      `, {tab:`hardware`, wide:false})}
+      `, {tab:`hardware`, id:"hardwareFeatures", wide:false})}
 
       ${UI.settingsCard(`
         ${UI.moduleHeader(`Users and roles`, `Who can sign in, and what each user can do`, `<button class="btn sm" onclick="rolesCompare()">Compare roles</button>${can("admin") ? '<button class="btn sm pri" onclick="userAdd()">＋ Add user</button>' : ""}`)}
@@ -311,9 +335,9 @@ async function viewSettings() {
       ${UI.settingsCard(``, {tab:`connections`, id:`alertHookCard`})}
       ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span> asking each cluster</div>`, {tab:`fleet`, id:`fleetCard`})}
       ${UI.settingsCard(``, {tab:`fleet`, id:`fleetMovesCard`, hidden:true})}
-      ${UI.settingsCard(``, {tab:`cluster`, id:`addonsCard`, hidden:true})}
+      ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span>Loading add-ons…</div>`, {tab:`cluster`, id:`addonsCard`})}
       ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span>reading Longhorn</div>`, {tab:`cluster`, id:`lhSettingsCard`, save:`lh`})}
-      ${UI.settingsCard(``, {tab:`cluster`, id:`storageClassesCard`, hidden:true})}
+      ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span>Loading storage classes…</div>`, {tab:`cluster`, id:`storageClassesCard`})}
 
       ${UI.settingsCard(`
         ${UI.moduleHeader(`App Store catalogue`, `The feed the App Store lists apps from. Any feed in the Community Applications format works.`, ``)}
@@ -322,7 +346,7 @@ async function viewSettings() {
       `, {tab:`connections`})}
 
       ${UI.settingsCard(`
-        ${UI.moduleHeader(`Namespaces`, `The namespaces apps can be deployed into. Harvester, Rancher and Kubernetes have their own namespaces, which are hidden here and in every list.`, `${can("admin") ? `<div class="row ns-new"><input id="nsName" aria-label="New namespace" placeholder="new-namespace" maxlength="63" autocomplete="off"
+        ${UI.moduleHeader(`Namespaces`, `Choose where apps can be deployed. System namespaces are hidden.`, `${can("admin") ? `<div class="row ns-new"><input id="nsName" aria-label="New namespace" placeholder="new-namespace" maxlength="63" autocomplete="off"
             onkeydown="if(event.key==='Enter')namespaceCreate()"><button class="btn sm pri" onclick="namespaceCreate()">Create</button></div>` : ""}`)}
         <div class="ns-body"><div class="empty small"><span class="spin2"></span></div></div>
       `, {tab:`namespaces`, id:`nsCard`})}
@@ -989,7 +1013,12 @@ if (typeof document !== "undefined" && document.addEventListener) {
     const card = event.target?.closest?.(".settings-grid section[data-save]");
     if (!card || !event.target.id && !event.target.className) return;
     STATE.settingsDirty = STATE.settingsDirty || new Set();
-    STATE.settingsDirty.add(`${card.dataset.save}:${event.target.id || event.target.className}:${event.target.value}`.split(":").slice(0, 2).join(":"));
+    const key = `${card.dataset.save}:${event.target.id || event.target.className}`;
+    const field = event.target;
+    if (card.dataset.save === "lh" && field.dataset.saved !== undefined &&
+        field.dataset.saved === String(field.type === "checkbox" ? field.checked : field.value))
+      STATE.settingsDirty.delete(key);
+    else STATE.settingsDirty.add(key);
     settingsDirtyPaint();
   };
   document.addEventListener("input", mark);
@@ -1148,9 +1177,9 @@ window.settingsSave = async button => {
     // A failed read leaves the defaults on the form: saving them would replace what is stored.
     if (kinds.has("app") && STATE.data.appSettings === HEALTH_DEFAULTS) throw new Error("The settings could not be read when this page opened, so nothing was saved. Reload and try again.");
     if (kinds.has("app")) await settingsAppSave();
-    if (kinds.has("lh")) await lhSettingsSave();
+    const result = kinds.has("lh") ? await lhSettingsSave() : "";
     STATE.settingsDirty = new Set();
-    toast("Settings saved", "ok");
+    toast(result || "Settings saved", "ok");
     resetPaint(); viewSettings();
   } catch (e) { toast(e.message, "bad"); }
   finally { if (button?.isConnected) button.disabled = false; }
