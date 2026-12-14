@@ -159,20 +159,24 @@ const Dashboard = (() => {
   }
   async function loadPortal(force=false) {
     if (!(draft || read()).some(item=>item.id==="portal")) return;
-    if(portalRequest) return portalRequest;
+    // A page read abandoned on navigation never resolves. Only share work
+    // from this visit, so coming back can always load the links again.
+    const visit = window.NAV_TOKEN;
+    if(portalRequest && portalRequest.visit === visit) return portalRequest.promise;
     const requestedSession=session;
-    portalRequest=(async()=>{
+    const request = portalRequest = {visit};
+    request.promise=(async()=>{
       try {
-        const data=await api("/api/portal");if(requestedSession!==session)return;STATE.data.portal=data;STATE.data.dashboardPortalError=false;
+        const data=await api("/api/portal", {timeout:30000});if(requestedSession!==session)return;STATE.data.portal=data;STATE.data.dashboardPortalError=false;
         const host=document.getElementById("dashboardPortal");if(host)paintPart(host,portalBody());
         // Links not checked say so on their dots (portalDots), never an older answer (#620).
-        const status=await api(`/api/portal/status${force?"?force=1":""}`).catch(e=>{STATE.data.portalUnread=e.message;return null;});
+        const status=await api(`/api/portal/status${force?"?force=1":""}`, {timeout:30000}).catch(e=>{STATE.data.portalUnread=e.message;return null;});
         if(requestedSession!==session)return;STATE.data.portalStatus=status;
         portalDots();refreshOptions();
       } catch {if(requestedSession!==session)return;STATE.data.dashboardPortalError=true;const host=document.getElementById("dashboardPortal");if(host)paintPart(host,portalBody());}
-      finally {if(requestedSession===session)portalRequest=null;}
+      finally {if(portalRequest===request)portalRequest=null;}
     })();
-    return portalRequest;
+    return request.promise;
   }
   function controls(item) {
     const w={...widgets[item.id],title:widgets[item.id].custom && item.title?item.title:widgets[item.id].title};

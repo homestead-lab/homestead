@@ -13,6 +13,37 @@ function page(extra = {}) {
   return {ctx, reads, load, minute:()=>{now += 60000;}};
 }
 
+test("a newer search cancels the old catalogue read and requests only five matches", async () => {
+  const pending = [], out = {classList:{remove(){}},setAttribute(){}};
+  const {ctx,load} = page({can:()=>false, $:()=>out, $$:()=>[], esc:String,
+    HomesteadRouter:{ROUTES:{}}, HomesteadSearch:{hits:()=>[]},
+    api:(url,options)=>new Promise(resolve=>pending.push({url,signal:options.signal,resolve}))});
+  ctx.STATE.data = {wl:[],nodes:[],vols:[],vms:[]};
+  load("app","let searchTimer =", '$("#globalSearch").addEventListener("input"');
+  const old = ctx.globalSearch(ctx.STATE.q="a");
+  const fresh = ctx.globalSearch(ctx.STATE.q="ab");
+  assert.equal(pending.length,2);
+  assert.ok(pending[0].signal.aborted);
+  assert.equal(pending[1].url,"/api/appstore?q=ab&limit=5");
+  pending[1].resolve({apps:[]}); await fresh;
+  pending[0].resolve({apps:[]}); await old;
+  assert.match(out.innerHTML,/Nothing matches “ab”/);
+});
+
+test("rapid networking filters make one page read after 200 ms", () => {
+  let input, calls=0;
+  const timers = new Map();
+  const {ctx,load} = page({FILTERABLE_VIEWS:new Set(), viewNetworking:async()=>{calls++;},
+    $:()=>({addEventListener:(_,fn)=>{input=fn;}}),
+    setTimeout:(fn,ms)=>{timers.set(fn,ms);return fn;},clearTimeout:id=>timers.delete(id)});
+  load("app","let searchTimer =", '$("#globalSearch").addEventListener("keydown"');
+  ctx.STATE.view="network";
+  for (const value of ["a","ap","app"]) input({target:{value}});
+  assert.equal(calls,0);
+  for (const [fn,ms] of timers) if (ms===200) fn();
+  assert.equal(calls,1);
+});
+
 test("identical job markup leaves the dialog and its focus alone", () => {
   const {ctx, load} = page();
   load("operations","const jobMarkup =", "function renderOperations()");
