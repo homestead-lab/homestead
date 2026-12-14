@@ -213,10 +213,13 @@ const HealthInsights = (() => {
       const critical=open.filter(r=>r.severity==="critical").length;
       const visible=Math.max(3,critical);
       const title=open.length ? `${open.length} recommendation${open.length===1?"":"s"}` : "No open recommendations";
-      const group=(id,label,entries)=>`<details id="cluster-${id}" class="cluster-more"><summary>${esc(label)}</summary>${list(entries,Infinity,true)}</details>`;
+      // A Health review can refer to any open recommendation. Keep the
+      // ordinary Cluster overview compact, even when a review lists more.
+      const reviewing=window.location?.search && new URLSearchParams(window.location.search).get("section")==="health";
+      const group=(id,label,entries)=>`<details id="cluster-${id}" class="cluster-more"${reviewing && id==="remaining"?" open":""}><summary>${esc(label)}</summary>${list(entries,Infinity,true)}</details>`;
       return `<div class="cluster-review-title insight-summary"><h3>${esc(title)}</h3>${Number.isFinite(max)?`<span class="cluster-temperature">Highest temperature ${esc(max)}°C${where?` (${esc(where)})`:""}</span>`:""}</div>`
         + (open.length?list(open,visible,true):"")
-        + (open.length>visible?group("remaining",`Show ${open.length-visible} more`,open.slice(visible)):"")
+        + (open.length>visible?group("remaining",reviewing?`Other recommendations (${open.length-visible})`:`Show ${open.length-visible} more`,open.slice(visible)):"")
         + (acked?group("acknowledged",`Acknowledged (${acked})`,rows.slice(-acked)):"");
     }
     const counts=["critical","medium","low"].map(level=>`${open.filter(r=>r.severity===level).length} ${level}`).join(" · ")+(acked?` · ${acked} acknowledged`:"");

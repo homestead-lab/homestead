@@ -55,6 +55,10 @@ test("Cluster Health leaves every critical finding visible and separates acknowl
   assert.match(visible, /d is not ready View host/);
   assert.doesNotMatch(visible, /e is not ready/);
   assert.match(rest, /Acknowledged \(1\).*e is not ready.*Undo/s);
+  assert.doesNotMatch(rest, /class="cluster-more" open/);
+  global.window.location = {search:"?section=health"};
+  assert.match(H.fullBody(), /id="cluster-remaining" class="cluster-more" open/);
+  assert.doesNotMatch(H.fullBody(), /id="cluster-acknowledged" class="cluster-more" open/);
 });
 
 test("new Health results drop a tooltip whose row they replaced", async () => {
