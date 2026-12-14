@@ -37,9 +37,11 @@ test("the usage hover card separates files, provisioned size and snapshot footpr
   assert.doesNotMatch(context.HOVER_CARDS["volume-usage"]("v1"), /<script>/);
   assert.match(context.volumeUsageCell({...volume, filesystem: {used_gb: 0, capacity_gb: 196, used_pct: 0}}), /0 \/ 196 GiB files</);
 });
-test("desktop volume-name cell remains a table cell, flex belongs to its child", () => {
+test("desktop keeps the name, site and location inline and phone cards can wrap", () => {
   const css = fs.readFileSync("web/style.css", "utf8");
-  assert.match(css, /\.voltable \.volname-content\{display:flex/);
+  assert.match(css, /\.voltable \.volname-content\{display:flex;align-items:center/);
+  assert.match(css, /@media\(max-width:1080px\)\{[^@]*\.voltable \.volname-content\{flex-wrap:wrap\}/);
+  assert.doesNotMatch(css.split(".voltable .volname{grid-area:name}")[0], /\.voltable \.volname \.vol-open\{flex:1 1 100%/);
   assert.doesNotMatch(css, /\.voltable \.volname\{display:flex/);
 });
 

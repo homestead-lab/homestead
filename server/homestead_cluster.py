@@ -34,6 +34,8 @@ SERVICE_DEFS = (
     ("kubevip", "kube-vip", r"kube-vip", False),
     ("kubevirt", "KubeVirt", r"virt-api|virt-controller|virt-operator|virt-handler", False),
     ("cdi", "Containerized Data Importer", r"cdi-apiserver|cdi-deployment|cdi-operator", False),
+    ("multus", "Multus", r"^(?:kube-|rke2-)?multus(?:-ds)?-[a-z0-9]{5} ", False),
+    ("macvtap", "macvtap", r"^macvtap-cni-[a-z0-9]{5} ", False),
 )
 
 
@@ -95,25 +97,34 @@ def _pod_ready(pod):
     return status.get("phase") == "Running" and bool(states) and all(x.get("ready") for x in states)
 
 
-def _service_rows(pods):
+def _service_rows(pods, *, k3s=False, harvester=False):
     groups = {key: [] for key, _, _, _ in SERVICE_DEFS}
     for pod in pods:
         meta = pod.get("metadata") or {}
         phase = (pod.get("status") or {}).get("phase")
         # Replaced static pods and completed system jobs can remain visible in
         # the API briefly. They are history, not part of current availability.
-        if meta.get("deletionTimestamp") or phase in ("Succeeded", "Failed"):
+        if (meta.get("deletionTimestamp") or phase in ("Succeeded", "Failed")
+                or meta.get("name", "").startswith(("helm-install-", "helm-delete-"))):
             continue
         labels = meta.get("labels") or {}
         haystack = " ".join((meta.get("name", ""), labels.get("app", ""),
                              labels.get("k8s-app", ""), labels.get("component", ""))).lower()
         for key, _, pattern, _ in SERVICE_DEFS:
+            if key in ("multus", "macvtap") and meta.get("namespace") not in ("kube-system", "kube-multus"):
+                continue
             if re.search(pattern, haystack):
                 groups[key].append(pod)
                 break
     out = []
     for key, label, _, required in SERVICE_DEFS:
         members = groups[key]
+        # A k3s server runs these inside its own process. Keep an observed
+        # pod visible, including any unhealthy ones, even on a mixed cluster.
+        if not members and k3s and key in ("api", "controller", "scheduler", "etcd"):
+            continue
+        if key in ("harvester", "longhorn"):
+            required = harvester or bool(members)
         ready = sum(1 for pod in members if _pod_ready(pod))
         if not members:
             state = "unknown"
@@ -187,7 +198,9 @@ def _harvester_version(explicit, nodes):
 def build_report(kubernetes_version, raw_nodes, node_summaries, pods, events, csrs,
                  harvester_version="", now=None, unavailable=None):
     nodes = _node_rows(raw_nodes, node_summaries)
-    services = _service_rows(pods)
+    harvester_version = _harvester_version(harvester_version, nodes)
+    k3s = "+k3s" in (kubernetes_version or "") or any("+k3s" in (row["version"] or "") for row in nodes)
+    services = _service_rows(pods, k3s=k3s and not harvester_version, harvester=bool(harvester_version))
     certificates = _certificate_report(csrs, now)
     warnings = _warning_rows(events, now)
     control = [row for row in nodes if "control-plane" in row["roles"] or "master" in row["roles"]]
@@ -229,7 +242,7 @@ def build_report(kubernetes_version, raw_nodes, node_summaries, pods, events, cs
     return {
         "generated_at": int(now or time.time()), "state": state, "summary": summary,
         "versions": {"kubernetes": str(kubernetes_version or "").lstrip("v"),
-                     "harvester": _harvester_version(harvester_version, nodes)},
+                     "harvester": harvester_version},
         "control_plane": {"total": len(control), "ready": sum(1 for row in control if row["ready"]),
                           "etcd_total": len(etcd), "etcd_ready": etcd_ready,
                           "quorum_needed": quorum_needed, "quorum_margin": quorum_margin, "members": members,
