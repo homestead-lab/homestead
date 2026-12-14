@@ -318,7 +318,7 @@ function workloadStateTags(w, update, { row = false } = {}) {
   // The hint: rows only, and not on a phone (rows stay compact; the status card and the details show it there).
   const hint = row && !startWaitChip(w) && startHintChip(w);
   return `${startWaitChip(w)}${hint ? `<span class="hide-sm">${hint}</span>` : ""}${scheduleTag(w)}${row ? "" : autoUpdateTag(w)}${owner ? updateOwnerPill(update, row)
-    : update?.available && !button ? UI.chip("update available", "warn") : ""}${uncheckedMark(update)}`;
+    : update?.available && !button ? UI.chip("update available", "warn") : ""}${uncheckedMark(update)}${notFollowedMark(update)}`;
 }
 
 function workloadCard(w) {
@@ -381,6 +381,15 @@ function uncheckedMark(update) {
     ? "Image not checked yet, because it is still starting. It is compared with the registry once it runs."
     : "Image not checked yet, because it is stopped and has not run here. It is compared with the registry once it has run.";
   return `<span class="tip unchecked-tip" tabindex="0" role="img" aria-label="${tip}" data-tip="${tip}">?</span>`;
+}
+
+/* A numbered tag whose newer versions cannot be told apart (2023-12-01): only
+   new builds of it are checked. A quiet mark, so "up to date" is not read as
+   "no newer version"; not a failed check. */
+function notFollowedMark(update) {
+  if (!update?.images?.some(i => i.not_followed)) return "";
+  const tip = "Only new builds of this tag are checked. Homestead cannot tell which tags of this image are newer versions.";
+  return `<span class="tip unchecked-tip" tabindex="0" role="img" aria-label="${tip}" data-tip="${tip}">i</span>`;
 }
 
 /* A container's volume, on the Volumes page: filtered to it, with the
@@ -650,5 +659,5 @@ window.wlScaleGo = async (ns, name, n, confirmed = false, reviewed = false) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
+  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, notFollowedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
 };

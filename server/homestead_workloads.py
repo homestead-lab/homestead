@@ -50,6 +50,7 @@ import homestead_routes as ROUTER
 import homestead_schedules as SCHEDULES
 import homestead_shared as SHARED
 import homestead_start_order as START_ORDER
+import homestead_topology as TOPOLOGY
 import homestead_updates as UPDATES
 import homestead_update_rollouts as ROLLOUTS
 import homestead_usage as USAGE
@@ -511,9 +512,13 @@ def get_workloads(pods=None):
         ns, name = d["metadata"]["namespace"], d["metadata"]["name"]
         if ns in SYS_NS and ns not in PLATFORM_NS:
             continue
-        sel = d["spec"].get("selector", {}).get("matchLabels", {})
+        # Its pods by its whole selector (matchExpressions too), and its
+        # Services by what its pods carry: a selector of expressions alone
+        # matched every pod in the namespace and no Service.
+        selector = d["spec"].get("selector") or {}
         mine = [p for p in pods if p["metadata"]["namespace"] == ns and
-                all(p["metadata"].get("labels", {}).get(k) == v for k, v in sel.items())]
+                TOPOLOGY.owns(selector, p["metadata"].get("labels") or {})]
+        carried = ((d["spec"].get("template") or {}).get("metadata") or {}).get("labels") or {}
         cpu = mem = 0.0
         for p in mine:
             m = pm.get((ns, p["metadata"]["name"]))
@@ -525,7 +530,7 @@ def get_workloads(pods=None):
         for s in svcs or []:
             if s["metadata"]["namespace"] != ns: continue
             ssel = s["spec"].get("selector") or {}
-            if ssel and all(sel.get(k) == v for k, v in ssel.items()):
+            if ssel and all(carried.get(k) == v for k, v in ssel.items()):
                 ip = ""
                 ing = s.get("status", {}).get("loadBalancer", {}).get("ingress", [])
                 if ing: ip = ing[0].get("ip", "")

@@ -235,8 +235,8 @@ class ImageUpdateTests(unittest.TestCase):
 
     def test_semver_stays_in_current_major(self):
         tags = ["1.9.1", "1.10.0", "2.0.0", "edge", "1.10.0-rc1"]
-        self.assertEqual("1.10.0", REGISTRY.newer_semver("1.9.0", tags))
-        self.assertIsNone(REGISTRY.newer_semver("latest", tags))
+        self.assertEqual("1.10.0", REGISTRY.newer_version("1.9.0", tags))
+        self.assertIsNone(REGISTRY.newer_version("latest", tags))
 
     def test_multiarch_child_digest_is_not_a_false_update(self):
         child = "sha256:" + "a" * 64
