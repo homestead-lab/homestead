@@ -89,7 +89,51 @@ class CapacityTests(unittest.TestCase):
         self.assertIn("scheduling is off", two["blocked"])
         facts = LHCAP.alert_facts(LHCAP.status())
         self.assertEqual(["capacity:node1", "capacity:node2"], [f["key"] for f in facts])
-        self.assertTrue(all("scheduling is blocked" in f["title"] for f in facts))
+        # Longhorn's own refusal is a warning; a setting a person chose is information.
+        self.assertEqual(("degraded", "Longhorn scheduling is blocked on node1"),
+                         (facts[0]["severity"], facts[0]["title"]))
+        self.assertEqual(("info", "New volume copies are turned off on node2"),
+                         (facts[1]["severity"], facts[1]["title"]))
+
+    def test_a_host_with_no_longhorn_disks_is_information_not_blocked_scheduling(self):
+        bare = node("agent1", 100, 0, 100)
+        bare["spec"]["disks"], bare["status"]["diskStatus"] = {}, {}
+        Cluster(self, nodes=[node("node1", 100, 10, 90), bare])
+        facts = LHCAP.alert_facts(LHCAP.status())
+        self.assertEqual(1, len(facts))
+        fact = facts[0]
+        self.assertEqual(("capacity:agent1", "info", "agent1 has no Longhorn disks"),
+                         (fact["key"], fact["severity"], fact["title"]))
+        self.assertNotIn("blocked", fact["body"])
+        self.assertEqual("agent1 has a Longhorn disk now", fact["resolved"])
+
+    def test_a_disk_job_or_a_host_setting_is_not_told_to_allow_new_copies(self):
+        # Homestead's own disk jobs turn copies off with an eviction; a host-level setting is
+        # not on the Disks dialog. Neither entry advises Allow new copies.
+        moving = node("node1", 100, 10, 90)
+        moving["spec"]["disks"]["d"].update(allowScheduling=False, evictionRequested=True)
+        Cluster(self, nodes=[moving, node("node2", 100, 10, 90, allow=False)])
+        facts = {f["key"]: f for f in LHCAP.alert_facts(LHCAP.status())}
+        self.assertIn("A disk job is moving copies off this host", facts["capacity:node1"]["body"])
+        self.assertIn("turned off for this host in Longhorn", facts["capacity:node2"]["body"])
+        self.assertTrue(all("Allow new copies" not in f["body"] and f["severity"] == "info" for f in facts.values()))
+
+    def test_every_disk_turned_off_is_information_and_a_longhorn_refusal_still_warns(self):
+        off = node("node1", 100, 10, 90)
+        off["spec"]["disks"]["d"]["allowScheduling"] = False
+        refused = node("node2", 100, 10, 90)
+        refused["status"]["diskStatus"]["d"]["conditions"] = [
+            {"type": "Schedulable", "status": "False", "message": "the disk is not ready"}]
+        Cluster(self, nodes=[off, refused, node("node3", 100, 10, 90)])
+        facts = {f["key"]: f for f in LHCAP.alert_facts(LHCAP.status())}
+        self.assertEqual(["capacity:node1", "capacity:node2"], sorted(facts))
+        self.assertEqual(("info", "New volume copies are turned off on node1"),
+                         (facts["capacity:node1"]["severity"], facts["capacity:node1"]["title"]))
+        self.assertIn("choose Disks on the Volumes page, then Allow new copies", facts["capacity:node1"]["body"])
+        self.assertEqual("New volume copies are allowed on node1 again", facts["capacity:node1"]["resolved"])
+        self.assertEqual(("degraded", "Longhorn scheduling is blocked on node2", "the disk is not ready"),
+                         (facts["capacity:node2"]["severity"], facts["capacity:node2"]["title"],
+                          facts["capacity:node2"]["body"]))
 
     def test_saving_settings(self):
         c = Cluster(self)
