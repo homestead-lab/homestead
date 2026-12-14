@@ -317,7 +317,7 @@ class ImageUpdateTests(unittest.TestCase):
                             "current_digest": "sha256:" + "d" * 64,
                             "candidate": "docker.io/library/nginx:1.28.0",
                             "remote_digest": digest}]}
-            result = ROLLOUTS.apply_update("lab", "demo")
+            result = ROLLOUTS.commit_prepared(ROLLOUTS.prepare_update("lab", "demo"))
         finally:
             checks._check_deployment = original
         image = self.dep["spec"]["template"]["spec"]["containers"][0]["image"]
@@ -358,7 +358,7 @@ class ImageUpdateTests(unittest.TestCase):
                             "current_digest": old_digest,
                             "candidate": "ghcr.io/homestead-lab/homestead:2.8.37",
                             "remote_digest": new_digest}]}
-            ROLLOUTS.apply_update("lab", "demo")
+            ROLLOUTS.commit_prepared(ROLLOUTS.prepare_update("lab", "demo"))
         finally:
             checks._check_deployment = original
 

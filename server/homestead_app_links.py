@@ -141,21 +141,6 @@ def _pieces(value):
     return found
 
 
-def _hosts_in(value):
-    """The lower-case host names in a value, with the port where one is
-    given: [(host, port or None)]. A value is split on commas and white
-    space; a scheme ("...://") and a "user:pw@" are dropped; the host is cut
-    at the first "/", "?" or "#"; a keyword DSN gives its host= and port=.
-    IP literals, anything that is not DNS characters and any value over
-    HOST_VALUE_MAX are skipped. It never raises, whatever the value. Its
-    results are pieces of values: only this module (and its tests) call it."""
-    out = []
-    for host, port, _ in _pieces(value):
-        if (host, port) not in out:
-            out.append((host, port))
-    return out
-
-
 def _candidates(env_name, value):
     """(host, port, from a URL) that may name a Service: nothing under an
     image, version or allow-list name; a bare word ("postgres") only under a

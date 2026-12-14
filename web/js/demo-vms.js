@@ -1,4 +1,4 @@
-/* The demo's answers for virtual machines: /api/vm/*, /api/vms*, /api/vm-disks/*, /api/vmimages.
+/* The demo's answers for virtual machines: /api/vm/*, /api/vms*, /api/vm-disks/*.
    Loaded after demo.js (see there). */
 (function (D) {
   if (!D) return;
@@ -58,7 +58,6 @@
       return { ok: true, operation: { id: "demo-uvm", kind: "unraid-vm-import", title: `Import ${body.vm} from ${body.source}`,
         status: "running", progress: 3, message: `Copying from ${body.source}`, href: "/vms/import" } };
     },
-    "/api/vmimages": [],
     "/api/vms": demoVms,
     "/api/vm": url => {
       const v = demoVms.find(x => x.name === url.searchParams.get("name")) || demoVms[0];

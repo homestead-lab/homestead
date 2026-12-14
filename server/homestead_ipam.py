@@ -843,12 +843,10 @@ def _record_sync(ok, message):
 
 
 # ------------------------------------------------------------------ CSV import
-CSV_COLUMNS = ("address", "name", "mac", "kind", "category", "owner", "tags", "note")
-
-
 def import_csv(text):
-    """Documents addresses from a spreadsheet. Each row names an address and
-    any of the columns above; a blank cell leaves what is recorded alone, and
+    """Documents addresses from a spreadsheet. Each row names an address (an
+    address or ip column) and any of name, mac, kind, category, owner, tags and
+    note; a blank cell leaves what is recorded alone, and
     columns Homestead does not know are skipped, so an export can be edited and
     imported back. Every row is checked before anything is written."""
     import csv

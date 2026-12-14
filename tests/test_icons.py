@@ -43,9 +43,9 @@ class IconCacheTests(unittest.TestCase):
         with mock.patch.object(icons.socket, "getaddrinfo", return_value=[
                 (icons.socket.AF_INET, icons.socket.SOCK_STREAM, 6, "", ("192.0.2.2", 80))]):
             with self.assertRaisesRegex(ValueError, "public addresses"):
-                icons._validate_public_url("http://internal.example/icon.png")
+                icons._public_target("http://internal.example/icon.png")
         with self.assertRaisesRegex(ValueError, "credentials"):
-            icons._validate_public_url("https://user:pass@example.com/icon.png")
+            icons._public_target("https://user:pass@example.com/icon.png")
 
     def test_non_image_and_oversized_content_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "supported"):

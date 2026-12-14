@@ -63,10 +63,28 @@ def _needs(path, method):
     return POLICY.role(path, method) or "nobody"
 
 
+def server_py_own():
+    """(GET, path) for each path do_GET answers itself (`if p == "..."`)."""
+    import inspect
+    import server
+    return {("GET", path) for path in re.findall(r'if p == "(/api/[^"]+)"', inspect.getsource(server.H.do_GET))}
+
+
+def _wrong_method(table):
+    """Route-policy rows for a method no route serves, where a module route
+    serves the path under another method. They are not routes: they only
+    decide what a request with the wrong method gets (see render()). A row
+    server.py answers itself is a route, whatever the modules serve."""
+    served, own = {path for _, path in table}, server_py_own()
+    return sorted(((m, p) for m, p in POLICY.POLICY if (m, p) not in table and p in served and (m, p) not in own),
+                  key=lambda k: (k[1], k[0]))
+
+
 def _routes():
     """(method, path) -> (needs, declared in, takes a key)."""
     table, out = ROUTES.table(), {}
-    for method, path in sorted({*table, *POLICY.POLICY}, key=lambda k: (k[1], k[0])):
+    wrong = set(_wrong_method(table))
+    for method, path in sorted({*table, *POLICY.POLICY} - wrong, key=lambda k: (k[1], k[0])):
         route = table.get((method, path))
         out[(method, path)] = (_needs(path, method), route.module if route else "homestead_route_policy",
                                WEB.takes_key(path))
@@ -107,6 +125,11 @@ def render():
              "Also public, and not listed one by one: every path `needs_no_session` in "
              "`server/homestead_web_paths.py` lets through, such as the app's pages, `/js/*.js`, "
              "`/vendor/`, `/assets/` and `/icons/` files.", "",
+             "A method a route does not serve is not listed. Such a request gets 403 (no declared authorization "
+             f"policy), or, for the {len(_wrong_method(ROUTES.table()))} method-and-path pairs "
+             "`server/homestead_route_policy.py` gives a role although no route serves that method, 403 for a "
+             "lower role and 404 (no route) after that. PUT and PATCH get 501, and a path `needs_no_session` "
+             "lets through gets 404.", "",
              "| Method | Path | Needs | API key | Declared in |", "|---|---|---|---|---|"]
     for (method, path), (needs, where, key) in _routes().items():
         lines.append(f"| {method} | `{path}` | {needs} | {'yes' if key else ''} | {where} |")

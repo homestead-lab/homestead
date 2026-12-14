@@ -51,10 +51,8 @@ MULTUS_VERSION = "v4.3.102"
 # The kube-vip chart Homestead installs and has tested: 0.11.1 is kube-vip
 # v1.2.3. Newer ones are offered under System > Cluster > Platform versions.
 KUBE_VIP_CHART = "0.11.1"
-KUBE_VIP_APP = "v1.2.3"
 VERSION_WORD = re.compile(r"v?\d+\.\d+\.\d+")
 MULTUS_CRD_VERSION = "4.3.102"
-NAD_API = "/apis/k8s.cni.cncf.io/v1"
 KUBEVIRT_CR = "/apis/kubevirt.io/v1/namespaces/kubevirt/kubevirts/kubevirt"
 
 

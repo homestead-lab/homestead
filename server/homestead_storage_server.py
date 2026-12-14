@@ -558,7 +558,6 @@ def _pvc_rows(namespace):
 
 
 # Which classes are Harvester's own, made for one thing, or usable: homestead_storage_classes.
-INTERNAL_STORAGE_CLASSES = STORAGE_CLASSES.INTERNAL_STORAGE_CLASSES
 _internal_class, _class_made_for = STORAGE_CLASSES._internal_class, STORAGE_CLASSES._class_made_for
 class_selectable = STORAGE_CLASSES.class_selectable
 

@@ -689,8 +689,6 @@ ROUTES = {
     ("POST", "/api/sources/inspect"): ("admin", lambda request: inspect_source_container(request.body["name"], request.body["container"])),
     ("GET", "/api/images/vm"): ("viewer", lambda request: MASKS.for_role(
         request.role, homestead_routes.cached("vmimages", 15, VM_CREATE.vm_image_cache))),
-    ("GET", "/api/vmimages"): ("viewer", lambda request: MASKS.for_role(
-        request.role, homestead_routes.cached("vmimg", 30, VM_CREATE.list_vm_images))),
     ("GET", "/api/images"): ("viewer", lambda request: homestead_routes.cached("imgcache", 30, IMAGES.image_cache)),
     ("GET", "/api/schedules"): ("viewer", lambda request: homestead_routes.cached("cron", 8, SCHEDULED_JOBS.list_jobs)),
     ("POST", "/api/sources/measure"): ("admin", lambda request: CONTAINER_IMPORT.measure_source_paths(request.body.get("name"), request.body.get("paths") or [], request.body.get("seconds", 25))),

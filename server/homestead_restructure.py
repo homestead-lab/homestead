@@ -22,16 +22,16 @@ import shlex
 import homestead_names as NAMES
 import homestead_copy_checks as COPY_CHECKS
 
-kget = ksend = ktext = None
+kget = ksend = None
 IMAGE = NAMES.HELPER_IMAGE
 HELD = NAMES.key("restructure-replicas")
 CLAIM = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")
 FOLDER = re.compile(r"^[A-Za-z0-9._ -]+(/[A-Za-z0-9._ -]+)*$")
 
 
-def bind(_kget, _ksend, _ktext):
-    global kget, ksend, ktext
-    kget, ksend, ktext = _kget, _ksend, _ktext
+def bind(_kget, _ksend):
+    global kget, ksend
+    kget, ksend = _kget, _ksend
 
 
 def _folder(value, where):

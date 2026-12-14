@@ -129,10 +129,10 @@ def _late(*names):
 import homestead_overview_server as OVERVIEW_ROUTES
 from homestead_overview_server import (
     _alerts_loop, _diagnostic_read, _history_loop, _sampler, _schedules_loop, _uptime_loop,
-    api_scale, change_undo_plan, is_self, protection_issues, restart_workload, scheduled_items,
+    api_scale, change_undo_plan, is_self, restart_workload, scheduled_items,
     set_schedule, set_uptime_setting, set_vm_monitoring,
 )
-MOVED.update(dict.fromkeys(("api_scale", "clear_unstarted_pods", "get_overview", "guard_managed_smb", "guard_self", "is_self", "restart_workload", "scale_workload", "workload_start_plan"), OVERVIEW_ROUTES))
+MOVED.update(dict.fromkeys(("get_overview", "guard_managed_smb", "guard_self", "is_self", "restart_workload", "scale_workload", "workload_start_plan"), OVERVIEW_ROUTES))
 OVERVIEW_ROUTES.bind_routes(_late(*OVERVIEW_ROUTES.ROUTE_NEEDS), **{name: globals()[name] for name in OVERVIEW_ROUTES.VALUES})
 import homestead_cluster_server as CLUSTER_ROUTES
 from homestead_cluster_server import (
@@ -156,13 +156,13 @@ from homestead_storage_server import (
     guard_smb_object, homestead_part, is_managed_nfs, is_managed_smb, serves_many,
     share_storage_options, shared_storage_classes, storage_class_facts, storage_runtime_check,
 )
-MOVED.update(dict.fromkeys(("cleanup_restores", "ensure_claim", "storage_helper_admission", "storage_restart_admission"), STORAGE_ROUTES))
+MOVED.update(dict.fromkeys(("ensure_claim",), STORAGE_ROUTES))
 STORAGE_ROUTES.bind_routes(_late(*STORAGE_ROUTES.ROUTE_NEEDS), **{name: globals()[name] for name in STORAGE_ROUTES.VALUES})
 import homestead_vm_server as VM_ROUTES
 from homestead_vm_server import (
     _vm_image_disks, _vmstore_loop, api_vm_power, set_vm_logos, vm_create_options, vm_default_class,
 )
-MOVED.update(dict.fromkeys(("prepare_lan", "vm_address_problem", "vm_default_class"), VM_ROUTES))
+MOVED.update(dict.fromkeys(("prepare_lan", "vm_address_problem"), VM_ROUTES))
 VM_ROUTES.bind_routes(_late(*VM_ROUTES.ROUTE_NEEDS), **{name: globals()[name] for name in VM_ROUTES.VALUES})
 import homestead_deploy_server as DEPLOY_ROUTES
 from homestead_deploy_server import (
@@ -180,11 +180,11 @@ from homestead_self_data_server import (
     _reconcile_permissions, _replace_own_pod, fit_own_strategy, fleet_address, homestead_running_on,
     self_data_file_scope, self_stop_warning,
 )
-MOVED.update(dict.fromkeys(("_require_no_data_handoff", "_self_data_helper_image", "homestead_data_volume"), SELF_DATA_ROUTES))
+MOVED.update(dict.fromkeys(("_self_data_helper_image",), SELF_DATA_ROUTES))
 SELF_DATA_ROUTES.bind_routes(_late(*SELF_DATA_ROUTES.ROUTE_NEEDS), **{name: globals()[name] for name in SELF_DATA_ROUTES.VALUES})
 import homestead_kube as KUBE_HELPERS
 from homestead_kube import (
-    _auth_ksend, _guarded_ksend, _never_started, age_secs, api_path, kget, ksend, ktable,
+    _auth_ksend, _never_started, age_secs, api_path, kget, ksend, ktable,
     logsearch_read, parse_cpu, parse_mem, raw_get,
 )
 MOVED.update(dict.fromkeys(("_ksend", "kget", "ksend", "require_workload_target"), KUBE_HELPERS))
@@ -198,7 +198,7 @@ import homestead_settings_helpers as SETTINGS_HELPERS
 from homestead_settings_helpers import (
     _config_restored, get_app_settings, save_app_settings,
 )
-MOVED.update(dict.fromkeys(("_fleet_rename", "enforce_update_policy", "get_app_settings", "update_policy_status"), SETTINGS_HELPERS))
+MOVED.update(dict.fromkeys(("enforce_update_policy", "get_app_settings", "update_policy_status"), SETTINGS_HELPERS))
 SETTINGS_HELPERS.bind_routes(_late(*SETTINGS_HELPERS.ROUTE_NEEDS), **{name: globals()[name] for name in SETTINGS_HELPERS.VALUES})
 import homestead_web_paths as WEB_PATHS
 from homestead_web_paths import (
@@ -506,7 +506,7 @@ UPDATES.VERSION = lambda: HOMESTEAD_VERSION
 SMART.bind(kget, DEFAULT_NS, AUTH.smart_signing_key)
 OPS.bind(kget, DATA_DIR, UPDATE_ROLLOUTS.progress, SMART.progress)
 OPS.cdi_send = ksend
-RESTRUCTURE.bind(kget, ksend, raw_get)
+RESTRUCTURE.bind(kget, ksend)
 AFFINITY.bind(kget)
 FAILOVER.bind(kget, ksend)
 LAN.bind(kget, ksend)
@@ -560,7 +560,6 @@ import homestead_requests as RESERVE
 import homestead_recovery as RECOVERY
 import homestead_priority as PRIORITY
 import homestead_group_tiers as GROUPS
-set_workload_groups = GROUPS.set_workload_groups   # server.py's name for it before #430
 import homestead_placement_mode as PLACEMODE
 import homestead_capacity as CAPACITY
 import homestead_mcp as MCP

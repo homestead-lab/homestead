@@ -834,18 +834,6 @@ def preview_host_move(body):
             "managed": GITOPS.notice(current)}
 
 
-def reviewed_host_move(body):
-    proposed, capacity, context = move_capacity_plan(body)
-    CAPACITY_REVIEW.enforce(body, capacity, context)
-    meta = proposed["metadata"]
-    # Preserve resourceVersion: a concurrent controller edit must conflict,
-    # never be silently overwritten by a second, unreviewed fetch-and-move.
-    ksend("PUT", f"/apis/apps/v1/namespaces/{meta['namespace']}/deployments/{meta['name']}", proposed)
-    PLACE._bust("wl", "ov", "flow", "nodes", "impact:")
-    return {"ok": True, "moved": meta["name"], "to": capacity["move"]["node"] or "any node",
-            "mode": capacity["move"]["mode"]}
-
-
 def edit_capacity_plan(config):
     """Build the exact edit before seed/PVC/icon or workload writes."""
     ns, name = LC.dns_label(config["ns"], "namespace"), LC.dns_label(config["name"], "workload name")

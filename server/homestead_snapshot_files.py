@@ -24,7 +24,6 @@ PREFIX = "homestead-snapshot-files-"
 LABEL = "homestead.io/snapshot-files"
 LH = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
 TTL = 1800
-CHUNK = 1024 * 1024
 kget = ksend = image = None
 system_namespaces = set()
 SC = "/apis/storage.k8s.io/v1/storageclasses/"

@@ -69,14 +69,14 @@ class SystemNamespaces(unittest.TestCase):
 class HostTests(unittest.TestCase):
     def test_a_value_gives_its_hosts_and_ports(self):
         self.assertEqual([("db.lab.svc.cluster.local", 5432)],
-                         LINKS._hosts_in("postgres://u:pw@db.lab.svc.cluster.local:5432/app?sslmode=disable"))
-        self.assertEqual([("db", None)], LINKS._hosts_in("jdbc:postgresql://db/app"))
-        self.assertEqual([("redis", 6379)], LINKS._hosts_in("redis:6379"))
-        self.assertEqual([("a", 6379), ("b", 6379)], LINKS._hosts_in("a:6379, b:6379"))
-        self.assertEqual([("db.lab", None)], LINKS._hosts_in("DB.Lab."), "lower case, trailing dot dropped")
+                         pairs("DB_HOST", "postgres://u:pw@db.lab.svc.cluster.local:5432/app?sslmode=disable"))
+        self.assertEqual([("db", None)], pairs("DB_HOST", "jdbc:postgresql://db/app"))
+        self.assertEqual([("redis", 6379)], pairs("DB_HOST", "redis:6379"))
+        self.assertEqual([("a", 6379), ("b", 6379)], pairs("DB_HOST", "a:6379, b:6379"))
+        self.assertEqual([("db.lab", None)], pairs("DB_HOST", "DB.Lab."), "lower case, trailing dot dropped")
         for skipped in ("[fd00::1]:5432", "fd00::1", "192.0.2.10:5432", "x" * 1025, "", "db:notaport", "%%%",
                         "db:99999", "db:0"):
-            self.assertEqual([], LINKS._hosts_in(skipped), skipped)
+            self.assertEqual([], pairs("DB_HOST", skipped), skipped)
 
     def test_the_parser_never_raises_whatever_the_value(self):
         odd = [None, 5, b"db:5432", ["db"], {"h": 1}, "://", "@", "@@@", ":::", "a::", "://@:/?#", "[", "]:5432",
@@ -84,7 +84,6 @@ class HostTests(unittest.TestCase):
                "a." * 200, "db\n:5432", " , , ", "x" * 1024, "x" * 1023 + "/"]
         for value in odd:
             with self.subTest(value=repr(value)[:40]):
-                self.assertIsInstance(LINKS._hosts_in(value), list)
                 self.assertIsInstance(pairs("DB_HOST", value), list)
                 self.assertIsInstance(pairs(None, value), list)
         import random
@@ -92,7 +91,6 @@ class HostTests(unittest.TestCase):
         alphabet = "ab0:/@?#[],. \t-_%:.=\u00e9"
         for _ in range(3000):
             value = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
-            LINKS._hosts_in(value)
             pairs("X", value)
 
     def test_a_bare_word_counts_only_under_a_host_like_name(self):
@@ -457,7 +455,7 @@ class ValuesStayOnTheServerTests(SystemNamespaces):
             if path.name == "homestead_app_links.py":
                 continue
             text = path.read_text(encoding="utf-8")
-            for name in ("_hosts_in", "_candidates", "_pieces", "_host_port", "_keyword_dsn", "_env_values"):
+            for name in ("_candidates", "_pieces", "_host_port", "_keyword_dsn", "_env_values"):
                 self.assertNotIn(f".{name}(", text, f"{path.name} calls {name}")
 
     def test_no_planted_value_reaches_an_answer_or_a_log(self):

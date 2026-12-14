@@ -2,8 +2,8 @@
 
 Three rules, each a count per server module that may only shrink:
 
-- R1 cordons: a job cordons a host with homestead_cordon.cordon / release /
-  busy_with, which record who holds the cordon, so two jobs never release each
+- R1 cordons: a job cordons a host with homestead_cordon.cordon / release,
+  which record who holds the cordon, so two jobs never release each
   other's. Counted: set_cordon(..., True) and a write of unschedulable True
   (a patch op or a spec dict), outside homestead_cordon (the helper). The
   Hosts page's own Cordon (homestead_lifecycle) passes a value, not True, so

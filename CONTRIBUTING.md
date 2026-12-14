@@ -143,11 +143,11 @@ bug fix starts with a test that fails without it.
   | `demo-hosts.js` | `node`, `nodes`, `cluster`, `os-updates`, `host-console`, `hardware`, `uptime`, `power-schedules`, `passthrough`, `quorum`, `platform`, `capacity`, `placement`, `recovery`, `updates`, `ups` |
   | `demo-storage.js` | `volumes`, `storage`, `storageclasses`, `lh`, `longhorn`, `disks`, `shares`, `snapshot-files`, `weekly-trim`, `restore-tests`, `restore-swap`, `files`, `homestead`, `self` |
   | `demo-apps.js` | `workloads`, `workload`, `container`, `statefulset`, `compose`, `deploy`, `preview`, `appstore`, `edit`, `image-updates`, `images`, `helm`, `logos`, `logo-fit`, `gitops`, `namespaces`, `resources`, `portal`, `schedules` |
-  | `demo-vms.js` | `vm`, `vms`, `vm-disks`, `vmimages` |
+  | `demo-vms.js` | `vm`, `vms`, `vm-disks` |
   | `demo-move.js` | `move`, `fleet`, `objectstore`, `import`, `imports`, `sources` |
   | `demo-network.js` | `network`, `ipam`, `firewall` |
   | `demo-settings.js` | `settings`, `auth`, `setup`, `agents`, `config`, `mqtt`, `addons` |
-  | `demo-activity.js` | `operations`, `events`, `alerts`, `changes`, `timeline`, `logs`, `history`, `monitoring`, `flow`, `overview`, `welcome`, `onboard`, `diagnostics`, `expiry`, `audit`, `logalerts` |
+  | `demo-activity.js` | `operations`, `events`, `alerts`, `changes`, `timeline`, `logs`, `history`, `monitoring`, `flow`, `overview`, `onboard`, `diagnostics`, `expiry`, `audit`, `logalerts` |
 
   A sample several areas read (the hosts, the apps, the volumes) lives in
   `demo.js` and reaches the other files through `window.__homesteadDemo`,
