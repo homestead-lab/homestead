@@ -623,6 +623,13 @@ def _alert(fact):
 # own answer): its note, and the reason the summary gives.
 NEEDS_RESTART = "It needs a restart, which this run does not do."
 NOT_RESTARTING = "this run does not restart hosts"
+# A first host whose wait ran on updates it installed that wait for a restart (restarts
+# off): the job and the alert say so, so its passed wait does not read as a tested restart.
+UNRESTARTED = " (installed, not restarted)"
+
+
+def _soaked_unrestarted(rollout):
+    return bool((rollout.get("soak") or {}).get("unrestarted"))
 
 
 def _result(rollout, ok, note, **extra):
@@ -740,6 +747,11 @@ def step(state, now=None):
                 rollout["stop"], rollout["canary_unrestarted"] = True, True
                 return True
             rollout["phase"], rollout["soak"] = "canary", {"name": rollout["canary"], "since": now}
+            if first.get("installed") and first.get("restart_needed") and not first.get("restarted"):
+                # Restarts off: the wait is kept, but the host runs what it ran before the
+                # updates it installed, so the job and the alert say so (W2 item 2, 11-5). A
+                # host that was already up to date installed nothing, and reads as before.
+                rollout["soak"]["unrestarted"] = True
             # The run's own wait: a setting changed since does not change it. A run saved
             # before #1652 has none, and its canary keeps a day (homestead_os_canary.wait_of).
             if rollout.get("soak_s") is not None:
@@ -749,7 +761,8 @@ def step(state, now=None):
                 # A continued run whose first host already runs its updates: the
                 # time it has run counts. Alerts still count from now.
                 rollout["soak"]["credit"] = rollout["canary_credit"]
-            rollout["message"] = (f"{rollout['canary']} is the canary: the other hosts follow "
+            rollout["message"] = (f"{rollout['canary']} is the canary{UNRESTARTED if rollout['soak'].get('unrestarted') else ''}: "
+                                  "the other hosts follow "
                                   + (f"after {CANARY.span(wait)} of it passing" if wait else "once it passes its checks"))
             return True
         if rollout.get("stop") or rollout["index"] >= len(rollout["nodes"]):
@@ -863,7 +876,7 @@ def step(state, now=None):
         if facts.get("reboot") and config["reboot"] == "when-needed":
             rollout["phase"], rollout["message"] = "restart", f"Updates are installed on {name}. Restarting it."
         elif facts.get("reboot"):
-            _result(rollout, True, "Updates installed. " + NEEDS_RESTART, restart_needed=True)
+            _result(rollout, True, "Updates installed. " + NEEDS_RESTART, restart_needed=True, installed=True)
         else:
             _result(rollout, True, "updates installed")
         return True
@@ -1081,12 +1094,18 @@ def _finish(state, rollout, now):
         # What happened to which host, first (#1527): the canary is the one host done.
         first = results[0] if results else {}
         why = rollout["canary_failed"]
-        words = [f"{rollout['canary']} was updated first{', and restarted' if first.get('restarted') else ''}, "
+        how = ", and restarted" if first.get("restarted") else UNRESTARTED if _soaked_unrestarted(rollout) else ""
+        words = [f"{rollout['canary']} was updated first{how}, "
                  f"then its check stopped the update. {why[:1].upper()}{why[1:]}"]
     elif rollout.get("canary_unrestarted"):
         words = [f"{rollout['canary']} was updated first but not restarted, so the update stopped there and the other "
                  f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates"
                  + (f" for {CANARY.span(wait)}" if (wait := CANARY.wait_s(rollout.get('soak_s'))) else " and passed its checks")]
+    if rollout.get("canary_passed") and _soaked_unrestarted(rollout):
+        words.append(f"{rollout['canary']} went first{UNRESTARTED}")
+    if (rollout.get("canary_passed") or rollout.get("canary_failed")) and _soaked_unrestarted(rollout):
+        # Named once: the words above already say it waits for a restart.
+        waiting = [r for r in waiting if r["node"] != rollout["canary"]]
     one_copy = [r for r in waiting if "one_copy" in r]
     if one_copy:
         named = [r["node"] for r in one_copy]
@@ -1405,8 +1424,10 @@ def alert_facts():
     if not stopped:
         return [_one_copy_fact(rollout, one_copy)]
     canary, left = rollout["canary"], [n for n in rollout["nodes"][rollout.get("index") or 0:] if n != rollout["canary"]]
+    found = f"found a problem during its {'day' if CANARY.wait_s(rollout.get('soak_s')) == CANARY.SOAK else 'wait'}"
     why = (f"{canary} was updated but not restarted" if rollout.get("canary_unrestarted")
-           else f"{canary}'s check found a problem during its {'day' if CANARY.wait_s(rollout.get('soak_s')) == CANARY.SOAK else 'wait'}")
+           else f"The check of {canary}{UNRESTARTED} {found}" if _soaked_unrestarted(rollout)
+           else f"{canary}'s check {found}")
     return [{"key": f"os-update-stopped:{rollout.get('id')}", "category": "degraded", "severity": "degraded",
              "title": "An OS update stopped after its first host",
              "resolved": "The stopped OS update no longer needs attention",

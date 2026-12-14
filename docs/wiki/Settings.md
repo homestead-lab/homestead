@@ -174,6 +174,11 @@ in progress. A faulted volume stops the run at once.
 If the canary needs a restart that could not be done, the run stops straight
 away rather than wait on what the host ran before, and says what held it.
 
+In an OS update with restarts set to **Never**, the first host still waits
+before the others follow. It runs the updates it installed only after a manual
+restart, so its job says **installed, not restarted**. If its check stops the
+update, the alert says so too.
+
 A run that stopped after its first host raises an alert that links to OS
 updates, where **Continue the update…** finishes it. Its review reads each host
 again: what would hold each restart now, and how long the first host has
