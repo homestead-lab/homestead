@@ -80,7 +80,7 @@ class Scene(unittest.TestCase):
                   "spec": {"replicas": 1, "template": template("old", "keep", env=[{"name": "DB_PASSWORD", "value": PASSWORD}])}}
         self.kube.add(flow.earlier_secret("lab", "app", self.uid, flow.earlier(before)))
         self.record = f"/api/v1/namespaces/lab/secrets/{flow.earlier_name(self.uid)}"
-        rebind(self, VOLUMES, K.kget, K.ksend, lambda name: [], lambda name: [], {},
+        rebind(self, VOLUMES, K.kget, K.ksend, lambda name: [], lambda name, strict=False: [], {},
                {"kube-system", "longhorn-system"}, "lab")
         rebind(self, STORAGE, K.kget, K.ksend, lambda: [], None, lambda stamp: 0, {}, set(), "lab")
 

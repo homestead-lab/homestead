@@ -458,7 +458,7 @@ window.volumeDelete = async x => {
       ["Disk space used", `${esc(lh.actual_gb ?? "?")} GiB`],
       ["Copies", esc(lh.replicas ?? "?")],
       ["Snapshots", esc(p.snapshots?.count ?? "?")],
-      ["Backups", esc(p.backups?.count ?? "?")],
+      ["Backups", backupsKept(p.backups)],
     ]),
     UI.section(blocked ? "Volume usage" : "1. Detach", UI.checklist([
       { state: detached ? "ok" : verifyPending ? "warn" : "bad",
@@ -473,7 +473,7 @@ window.volumeDelete = async x => {
       <label class="volume-delete-option ${blocked || p.orphan ? "disabled" : ""}"><input type="radio" name="vd_action" value="delete_claim" onchange="volumeDeleteGate()" ${blocked || p.orphan ? "disabled" : ""}>
         <span><b>Remove the volume, keep its data</b><small>Homestead removes the volume claim and keeps the data. Recovering or deleting the data later is done in Kubernetes or Longhorn.</small></span></label>
       <label class="volume-delete-option danger ${permanentBlocked ? "disabled" : ""}"><input type="radio" name="vd_action" value="delete_data" onchange="volumeDeleteGate()" ${permanentBlocked ? "disabled" : ""}>
-        <span><b>Permanently delete data</b><small>${p.orphan ? "Longhorn deletes the remaining data." : "The volume and all its copies are deleted."} ${count(p.snapshots?.count || 0, "snapshot is", "snapshots are")} deleted. ${count(p.backups?.count || 0, "backup is", "backups are")} kept.</small></span></label>
+        <span><b>Permanently delete data</b><small>${p.orphan ? "Longhorn deletes the remaining data." : "The volume and all its copies are deleted."} ${count(p.snapshots?.count || 0, "snapshot is", "snapshots are")} deleted. ${backupsAfterDelete(p.backups)}</small></span></label>
     </div>`),
     UI.more("Kubernetes objects", UI.facts([
       ["Claim", `<span class="mono">${esc(p.namespace)}/${esc(p.name)}</span> · ${esc(p.phase)} · ${esc(p.requested_storage || "size unknown")}`],
@@ -487,6 +487,22 @@ window.volumeDelete = async x => {
       { kind: "danger", id: "vd_go", disabled: true, attrs: 'data-need="admin"' })),
   ].join("");
 };
+
+/* A deletion keeps only the backups that can be restored: a failed or
+   unfinished one is no copy of the data, so it is counted apart. */
+function backupsKept(b) {
+  if (!b || b.unread) return "?";
+  const other = (b.count || 0) - (b.restorable || 0);
+  return `${esc(b.restorable ?? 0)} restorable${other ? ` · ${esc(other)} failed or unfinished` : ""}`;
+}
+function backupsAfterDelete(b = {}) {
+  // Unknown is not none: an unread list never reads as "no backup is kept".
+  if (b.unread) return "The backup list could not be read. Refresh the review.";
+  const kept = b.restorable
+    ? `${esc(b.restorable)} restorable ${b.restorable === 1 ? "backup is" : "backups are"} kept${b.newest_restorable ? `, newest ${esc(fmtDay(b.newest_restorable))}` : ""}.`
+    : "No restorable backup is kept. The data cannot be recovered afterwards.";
+  return kept + (b.running ? " A backup of this volume is still running. Deleting the volume stops it." : "");
+}
 
 window.volumeDeleteGate = () => {
   const p = window.__volumeDeletePlan;
@@ -960,7 +976,7 @@ if (typeof module === "object" && module.exports) module.exports = {
   volumeHealthCell, volumeActionItems, volumeActions, forecastWhen, forecastDate, forecastTone, forecastFor,
   volumeUsageCell, volumeProgressPoll, volumeProgressWatch, shareGuestWindowsNote, otherVolumesHtml,
   storageLoad, partReading, filterStorageRows, viewStorage, storagePaint, volumeDeleteConfirmationValid, releasedBesideCurrent,
-  volumeDeleteTarget, v2Summary, V2_HOW, v2Mark, v2Item, storageClassesPaint, homesteadClassLine, storageClassCard,
+  volumeDeleteTarget, backupsKept, backupsAfterDelete, v2Summary, V2_HOW, v2Mark, v2Item, storageClassesPaint, homesteadClassLine, storageClassCard,
   storageClassOurs, storageClassTags, fileSize, monacoBase, monacoLoading, monacoLanguage, loadMonaco, monacoTheme, mountEditor,
   attachedWorkloads
 };

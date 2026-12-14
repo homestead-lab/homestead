@@ -243,7 +243,7 @@ ROUTES = {
     ("POST", "/api/lh/assign"): ("operator", lambda request: VOLUMES.bulk_assign(request.body["volumes"], request.body["name"], request.body.get("kind", "group"), request.body.get("enabled", True))),
     ("POST", "/api/lh/target"): ("admin", lambda request: BACKUP_TARGET.set_backup_target(request.body["url"], request.body.get("secret", ""), request.body.get("poll", "5m"), request.body.get("keys"))),
     ("GET", "/api/lh/snapshots"): ("viewer", lambda request: VOLUMES.snapshots((request.query.get("volume") or [None])[0])),
-    ("GET", "/api/lh/backups"): ("viewer", lambda request: BACKUPS.backups((request.query.get("volume") or [None])[0])),
+    ("GET", "/api/lh/backups"): ("viewer", lambda request: BACKUPS.backups((request.query.get("volume") or [None])[0], strict=True)),
     ("GET", "/api/lh/restore/plan"): ("viewer", lambda request: RESTORE.restore_plan(
         (request.query.get("backup") or [""])[0], (request.query.get("ns") or [DEFAULT_NS])[0],
         (request.query.get("name") or [""])[0])),
