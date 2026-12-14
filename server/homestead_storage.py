@@ -727,18 +727,21 @@ def get_storage(vols=None):
         "volumes": len(vols),
         "healthy": len([v for v in vols if v["state"] == "attached" and v["robustness"] == "healthy"]),
         "degraded": len([v for v in vols if v["state"] == "attached" and v["robustness"] == "degraded"]),
-        "faulted": len([v for v in vols if v["state"] == "attached" and v["robustness"] == "faulted"]),
+        # Faulted in any state: Longhorn detaches a volume once every copy has
+        # failed, so a faulted volume is usually a detached one.
+        "faulted": len([v for v in vols if v["robustness"] == "faulted"]),
         # Detached is a resting state, not a mystery: nothing is mounting the
         # volume, so there is no live replica health to report.
-        "detached": len([v for v in vols if v["state"] != "attached"]),
-        "unknown": len([v for v in vols if v["state"] != "attached"]),
+        "detached": len([v for v in vols if v["state"] != "attached" and v["robustness"] != "faulted"]),
+        "unknown": len([v for v in vols if v["state"] != "attached" and v["robustness"] != "faulted"]),
         "attached": len([v for v in vols if v["state"] == "attached"]),
         "reasons": [{"name": v.get("pvc_name") or v["name"], "robustness": v["robustness"],
                      "reason": v["health_reason"]}
                     # Only volumes something is actually using: a detached one
-                    # has no live health, so it has nothing to explain.
+                    # has no live health, so it has nothing to explain - unless
+                    # it is faulted, which is why it was detached.
                     for v in vols if v.get("health_reason") and v["robustness"] != "healthy"
-                    and v["state"] == "attached"][:8],
+                    and (v["state"] == "attached" or v["robustness"] == "faulted")][:8],
         "disks": disks,
     }
 
