@@ -458,8 +458,22 @@ def _check_volumes(ref):
 def status(item):
     """Observe a power command; a job that ends without its host coming back
     starts again what waited for it, on other hosts where it can run."""
-    state = _status(item)
     ref = item.get("ref") or {}
+    restoring = ref.get("phase") == "restoring-policy"
+    state = ("failed", 10, "Restart cancelled before power was sent.") if restoring else _status(item)
+    if state[0] == "failed" and (ref.get("plan") or {}).get("downtime"):
+        # A crashed or timed-out worker may have left a policy change behind.
+        import homestead_power_jobs as JOBS
+        try:
+            if not JOBS.LEADER.is_leader():
+                return "running", state[1], "Waiting for the leader to verify Longhorn’s restart policy."
+            JOBS.DOWNTIME.restore(JOBS.kget, JOBS.ksend, ref["plan"], item["id"])
+            if restoring:
+                message, cordon = JOBS._after_stop(item["id"], ref["plan"], "Nothing was sent", "Longhorn’s restart policy is restored")
+                ref.update(cordon)
+                state = "failed", 10, message
+        except Exception as error:
+            return "running", state[1], f"Could not restore Longhorn’s restart policy. Retrying. {error}"
     _close_maintenance(item, ref, state)
     if state[0] == "failed" and str(state[2]).startswith(LEFT_FOR_PERSON) and LEAVE:
         LEAVE(item)

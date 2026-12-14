@@ -27,6 +27,7 @@ import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_power as POWER
 import homestead_power_hold as HOLD
+import homestead_restart_downtime as DOWNTIME
 import homestead_routes as ROUTER
 import homestead_self as SELF
 
@@ -114,7 +115,19 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
         return updated
 
     def hold():
-        return hold_for_power(operation_id, power_plan, power_progress)
+        held = hold_for_power(operation_id, power_plan, power_progress)
+        if power_plan.get("downtime"):
+            power_progress("holding", 9, "Verifying that the reviewed disks have detached before draining the host.")
+            DOWNTIME.allow_stopped(kget, ksend, power_plan, operation_id)
+        return held
+
+    def verify():
+        if power_plan.get("downtime"):
+            DOWNTIME.restore(kget, ksend, power_plan, operation_id, before_send=True)
+        POWER.recheck_after_drain(power_plan)
+        if power_plan.get("downtime"):
+            # The normal recheck can wait several minutes for other volumes.
+            DOWNTIME.check_stopped(kget, power_plan, operation_id)
 
     def handoff(node, action, steps, rep, report):
         return send_handoff(operation_id, power_plan, steps, rep, report)
@@ -122,7 +135,7 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
         result = NODE_ACTIONS.node_power(node, action, True,
                                before_send=(lambda: POWER.recheck_planned_outage(power_plan)) if planned_outage else
                                (lambda: POWER.recheck_forced(power_plan)) if force
-                               else (lambda: POWER.recheck_after_drain(power_plan)),
+                               else verify,
                                reviewed_pods=power_plan["drain_pods"], progress=power_progress, force=force, planned_outage=planned_outage,
                                resumed=resumed, hold=None if force else hold,
                                send=handoff if planned_outage else None)
@@ -132,6 +145,14 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
         raise  # another replica owns the job; nothing to record or send here
     except Exception as e:
         uncertain = phase_state["phase"] in ("sending", "observing")
+        if power_plan.get("downtime") and not uncertain:
+            try:
+                DOWNTIME.restore(kget, ksend, power_plan, operation_id)
+            except Exception as error:
+                # Keep the job resolvable, even if the API is down. A terminal
+                # failure here would leave the cluster with the relaxed rule.
+                power_progress("restoring-policy", 10, f"Retrying restoration of Longhorn’s restart policy. {error}")
+                raise PowerNotSent("Longhorn restart policy needs recovery. Check Jobs.", {"id": operation_id}) from error
         if uncertain:
             message = "Whether the restart or shutdown was sent is uncertain. Check the existing job and helper before trying again."
             power_progress("observing", 20, message)
@@ -798,15 +819,18 @@ def _system_host_path(row):
     return any(path == p or path.startswith(p + "/") for p in SYSTEM_HOST_PATHS)
 
 
-def rollout_reboot(node, allow_one_copy=False, allow_host_data=False, *, reviewed_copies=None):
+def rollout_reboot(node, allow_one_copy=False, allow_host_data=False, *, reviewed_copies=None, reviewed_downtime=None):
     """A restart for an OS update: the same review Host actions shows, with
     nobody to accept its warnings - so what a person would have to accept
     stops it, except volumes left on one healthy copy elsewhere when the
     setting or this run allows that, and apps' data kept on the host when its
     own setting does (#1696). The one fix the review offers is made first
     (remove_leftovers)."""
+    if reviewed_downtime:
+        DOWNTIME.require_permission(ksend)
     remove_leftovers(node)
-    power_plan = _unattended_plan(node, allow_one_copy, allow_host_data, reviewed_copies=reviewed_copies)
+    power_plan = _unattended_plan(node, allow_one_copy, allow_host_data, reviewed_copies=reviewed_copies,
+                                 reviewed_downtime=reviewed_downtime)
     power_plan["reason"] = "OS update"
     try:
         return send_reviewed_power(power_plan)["operation"]["id"]
@@ -1035,7 +1059,7 @@ def _remaining_copies(volumes):
             and v.get("copies_wanted", 0) >= 2 and not v.get("last_copy_here")}
 
 
-def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_copies=None):
+def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_copies=None, reviewed_downtime=None):
     """The plan a restart with nobody there may send; ValueError says what stops
     it, all of it, and carries each reason as a part (reasons). MayClear only
     when nothing in it stays until a person acts; AsksOneCopy only when all
@@ -1055,6 +1079,34 @@ def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_co
     stays, may_clear = list(blockers), []
     stay_parts = [_part("not-ready", _sentence(b), "This has to be dealt with before any restart. The Restart host… review shows it too.")
                   for b in blockers]
+    # Supply the actual disk and attachment state to the upgrade review. These
+    # are still hard stops, distinct from a surviving copy on another host.
+    eligible = {}
+    for part, blocker in zip(stay_parts, blockers):
+        for volume in power_plan.get("volumes") or []:
+            claim = volume.get("claim")
+            if claim and volume.get("last_copy_here") and str(blocker).startswith(
+                    tuple(claim + suffix for suffix in LONGHORN_HOLDS)):
+                part["storage"] = {k: volume[k] for k in ("name", "claim", "copies_wanted", "detached",
+                                                          "state", "rebuilding_pct") if k in volume}
+                if volume.get("copies_wanted") == 1 and volume.get("name") and "/" in claim:
+                    try:
+                        entry = DOWNTIME.review(kget, power_plan, volume)
+                    except ValueError as error:
+                        part["downtime_error"] = str(error)
+                    except Exception:
+                        part["downtime_error"] = "Homestead could not verify that this disk can go offline safely."
+                    else:
+                        eligible[volume["name"]] = part["downtime"] = entry
+                break
+    if reviewed_downtime:
+        if eligible != reviewed_downtime or not power_plan.get("requires_data_ack"):
+            raise ValueError("The disks or apps affected by downtime changed. Review the move again.")
+        power_plan["downtime"] = eligible
+        stays = [b for b, part in zip(stays, stay_parts) if not part.get("downtime")]
+        stay_parts = [part for part in stay_parts if not part.get("downtime")]
+        power_plan["blockers"] = stays.copy()
+        power_plan["ready"] = not stays
     clear_parts = []
     if power_plan.get("requires_blocker_ack"):
         # A person ticks each of these; with nobody there the drain would stall on
@@ -1091,14 +1143,14 @@ def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_co
         volumes = power_plan.get("volumes") or []
         single = [v["claim"] for v in volumes if v.get("risk") in ("unavailable", "single-copy")]
         remaining = _remaining_copies(volumes)
-        if reviewed_copies:
+        if reviewed_copies or reviewed_downtime:
             # A reviewed kernel move accepts exactly the copies it pinned, nothing else.
-            if len(single) != len(remaining) or remaining != reviewed_copies:
+            if len(single) != len(remaining) + len(reviewed_downtime or {}) or remaining != (reviewed_copies or {}):
                 raise ValueError("The volumes affected by this restart changed. Review the move again.")
             stay, wait, ask = ([], []), ([], []), ([], [])
         else:
             stay, wait, ask = _copy_parts(power_plan, blockers, allow_one_copy)
-            if ask[0] and not stay[0] and not wait[0] and len(single) == len(remaining):
+            if ask[0] and not stay[0] and not wait[0] and len(single) == len(remaining) + len(eligible):
                 ask[0][0]["remaining"] = remaining
         stays += stay[1]
         stay_parts += stay[0]
@@ -1133,7 +1185,13 @@ def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_co
         error = kind("; ".join(stays + may_clear + asks))
         error.reasons = stay_parts + clear_parts + ask_parts
         raise error
-    power_plan["choices"] = HOLD.choose(hold, None)
+    choices = {}
+    for approval in (reviewed_downtime or {}).values():
+        if approval.get("workload"):
+            app = next(h for h in hold if h["id"] == approval["workload"])
+            app["downtime"] = approval
+            choices[app["id"]] = "wait"
+    power_plan["choices"] = HOLD.choose(hold, choices or None)
     return power_plan
 
 

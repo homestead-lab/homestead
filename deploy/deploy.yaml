@@ -113,7 +113,7 @@ rules:
     verbs: [get, list, watch]
   - apiGroups: ["longhorn.io"]
     resources: [settings]
-    resourceNames: [allow-instance-manager-automatic-upgrade, instance-manager-upgrade-timeout]
+    resourceNames: [allow-instance-manager-automatic-upgrade, instance-manager-upgrade-timeout, node-drain-policy]
     verbs: [get, patch]
   # Image cache: which nodes hold a copy of each VM image.
   - apiGroups: ["longhorn.io"]

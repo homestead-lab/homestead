@@ -114,7 +114,7 @@ def check_first(first):
         raise ValueError("The first host or observation period changed. Review the upgrade again.")
 
 
-def preflight(steps):
+def preflight(steps, *, downtime=None):
     import homestead_os_rollout as rollout
     blocked = []
     remaining = {}
@@ -123,17 +123,31 @@ def preflight(steps):
             continue
         name = step["node"]
         why, _, reasons = rollout.restart_check(name, False)
-        if why and len(reasons) == 1 and reasons[0].get("kind") == "one-copy-left" and reasons[0].get("remaining"):
-            remaining[name] = reasons[0]["remaining"]
+        if why and reasons and all(
+                (r.get("kind") == "one-copy-left" and r.get("remaining"))
+                or (downtime is not None and r.get("kind") == "not-ready" and r.get("downtime")
+                    and r.get("storage", {}).get("name")) for r in reasons):
+            for reason in reasons:
+                if reason["kind"] == "one-copy-left":
+                    remaining[name] = reason["remaining"]
+                else:
+                    downtime.setdefault(name, {})[reason["storage"]["name"]] = reason["downtime"]
         elif why:
-            blocked.append({"node": name, "reason": str(why)[:600]})
+            entry = {"node": name, "reason": str(why)[:600]}
+            if reasons:
+                entry["checks"] = reasons
+            blocked.append(entry)
     return blocked, remaining
 
 
 def check_restarts(plan, steps):
-    blocked, remaining = preflight(steps)
+    downtime = {}
+    blocked, remaining = preflight(steps, downtime=downtime)
     if blocked:
         raise ValueError(blocked[0]["reason"])
+    if any(plan.get("downtime", {}).get(step["node"]) != downtime.get(step["node"])
+           for step in steps if step["part"] == "kernel"):
+        raise ValueError("The disks or apps affected by downtime changed. Review the move again.")
     if any(plan.get("remaining", {}).get(name) != volumes for name, volumes in remaining.items()):
         raise ValueError("The volumes affected by a restart changed. Review the move again.")
 
@@ -183,4 +197,6 @@ def authorize(rollout, name, *, restarting=False):
         check_restarts(ref["plan"], [step])
     move.authorized_step(link["move_id"], pending_child_id=child)
     copies = ref["plan"].get("remaining", {}).get(name)
-    return {"kernel": step["to"], "version": step["version"], **({"reviewed_copies": copies} if copies else {})}
+    outage = plan.get("downtime", {}).get(name)
+    return {"kernel": step["to"], "version": step["version"], **({"reviewed_copies": copies} if copies else {}),
+            **({"reviewed_downtime": outage} if outage else {})}

@@ -2090,6 +2090,11 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-versions .ui-more:not([open])>summary::before{transform:rotate(-45deg)}
 .combo-review .ui-ack{color:var(--tx);font-size:14px;line-height:1.45;cursor:pointer;background:var(--surf2)}
 .combo-review .ui-ack input{accent-color:var(--low)}
+.combo-copy-block{padding:13px 15px;border:1px solid var(--line);border-radius:12px;background:var(--surf);overflow-wrap:anywhere}
+.combo-copy-block>div:first-child{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
+.combo-copy-block .combo-outage-row{border-top:1px solid var(--line);padding-top:9px;margin:9px 0;font-size:13px}
+.combo-copy-block .combo-outage-row span{display:block;margin-top:3px}
+.combo-copy-block p{color:var(--mut);margin:6px 0 10px;line-height:1.5}
 .combo-review .ui-ack:has(:checked){border-color:var(--low);background:var(--tone-info-bg)}
 .combo-review .ui-ack:focus-within{outline:2px solid var(--focus);outline-offset:2px}
 #comboMoveResult:empty{display:none}
@@ -2847,6 +2852,32 @@ html[data-theme="light"] .ui-meter .now{background:rgba(0,0,0,.35)}html[data-the
 .about-grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;border:1px solid var(--line);border-radius:13px;overflow:hidden;background:var(--line)}
 .about-grid>div{border:0;border-radius:0;background:var(--surf);padding:10px 13px}
 .about-grid span{font-size:11.5px;text-transform:none;letter-spacing:0;color:var(--mut)}
+/* Keep installation facts compact. Checks may contain commands and need the full row. */
+.installation-overview{container-type:inline-size}
+.installation-overview .installation-facts{grid-template-columns:repeat(6,minmax(0,1fr))}
+.installation-facts>div,.installation-checks>*{min-width:0;overflow-wrap:anywhere}
+.installation-checks{margin-top:12px;border:1px solid var(--line);border-radius:13px;background:var(--surf)}
+.installation-checks>div{display:grid;grid-template-columns:145px minmax(150px,19%) minmax(0,1fr);align-items:baseline;gap:5px 14px;padding:11px 13px}
+.installation-checks>div+div{border-top:1px solid var(--line)}
+.installation-checks>div>span{font-weight:600}
+.installation-checks small,.installation-checks details .dim{font-size:13px;line-height:1.5;color:var(--mut)}
+.installation-checks>div>:nth-child(n+4){grid-column:1/-1;min-width:0}
+.installation-checks summary{cursor:pointer;font-weight:600;padding:5px 0}
+.installation-checks details[open] summary{margin-bottom:6px}
+.installation-checks .self-command pre{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+@container (max-width:1000px){
+  .installation-overview .installation-facts{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@container (max-width:700px){
+  .installation-checks>div{grid-template-columns:1fr 1fr}
+  .installation-checks>div>b{text-align:right}
+  .installation-checks small{grid-column:1/-1}
+}
+@container (max-width:540px){
+  .installation-overview .installation-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .installation-checks .self-command{flex-direction:column}
+  .installation-checks .self-command pre{flex:auto;width:100%}
+}
 
 /* Stat cards: a grid of the same card, two to a row on a phone. */
 .ui-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:18px}

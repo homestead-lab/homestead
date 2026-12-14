@@ -432,6 +432,41 @@ class MoveTests(Store):
             with self.assertRaises(ValueError):
                 M.KERNEL.authorize(run, "one", restarting=restarting)
 
+    def test_stopped_volume_blocker_keeps_its_identity_and_does_not_issue_a_restart_plan(self):
+        self.rolling_plan()
+        checks = [{"kind": "not-ready", "storage": {"claim": "lab/test", "name": "pvc-1",
+                   "copies_wanted": 1, "detached": True, "state": "detached"}}]
+        self.check.return_value = ("Longhorn blocks the restart", False, checks)
+        held = self.review()
+        self.assertNotIn("id", held)
+        self.assertEqual(checks, held["blocked"][0]["checks"])
+
+    def test_downtime_is_bound_to_the_exact_host_and_disk_in_addition_to_other_copies(self):
+        self.rolling_plan()
+        entry = {"claim": "lab/stopped", "replica_uid": "old"}
+        self.check.return_value = ("Restart", False, [
+            {"kind": "not-ready", "storage": {"name": "vol"}, "downtime": entry},
+            {"kind": "one-copy-left", "remaining": {"other": "lab/media"}}])
+        draft = self.review()
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True,
+                    accept_disk_risk=True, accept_restarts=True, accept_one_remaining=True)
+        with self.assertRaisesRegex(ValueError, "downtime"):
+            self.call("start", body)
+        body["accept_downtime"] = True
+        entry["replica_uid"] = "new"
+        with self.assertRaisesRegex(ValueError, "downtime changed"):
+            self.call("start", body)
+        entry["replica_uid"] = "old"
+        with patch.object(M.COMPONENTS, "ksend", return_value={"status":{"allowed":False}}):
+            with self.assertRaisesRegex(ValueError, "permission"):
+                self.call("start", body)
+        with patch.object(M.COMPONENTS, "ksend", return_value={"status":{"allowed":True}}) as permission:
+            self.call("start", body)
+            self.assertEqual("node-drain-policy", permission.call_args.args[2]["spec"]["resourceAttributes"]["name"])
+        self.next(body["id"])
+        run = ROLL._load()["rollout"]
+        self.assertEqual({"vol":entry}, M.KERNEL.authorize(run, "one")["reviewed_downtime"])
+
     def test_one_remaining_copy_consent_is_bound_to_the_affected_volumes(self):
         self.rolling_plan()
         remaining = {"pvc-1": "lab/media"}
