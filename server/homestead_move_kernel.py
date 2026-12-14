@@ -39,7 +39,7 @@ def project(document, observed, target_id):
             or not C.matches_installed(document, target, {**uniform, "parts": target["parts"]})
             or target["parts"].keys() != observed["parts"].keys()
             or ("blocked_volumes" in target and not target.get("rolling_run"))):
-        raise ValueError("Choose an available three-host set with a tested kernel package and matching host settings.")
+        raise ValueError("Choose a tested three-host set that matches the host settings.")
     for row in C.rows(document) + list(GUARDED.guarded_steps(document, C.HA)):
         if (row.get("withdrawn") or "blocked_volumes" in row and row["id"] != target_id):
             if any(C.matches_installed(document, {**row, "withdrawn": False}, spec)
@@ -68,14 +68,25 @@ def project(document, observed, target_id):
 def preflight(steps):
     import homestead_os_rollout as rollout
     blocked = []
+    remaining = {}
     for step in steps:
         if step["part"] != "kernel":
             continue
         name = step["node"]
-        why, _, _ = rollout.restart_check(name, False)
-        if why:
+        why, _, reasons = rollout.restart_check(name, False)
+        if why and len(reasons) == 1 and reasons[0].get("kind") == "one-copy-left" and reasons[0].get("remaining"):
+            remaining[name] = reasons[0]["remaining"]
+        elif why:
             blocked.append({"node": name, "reason": str(why)[:600]})
-    return blocked
+    return blocked, remaining
+
+
+def check_restarts(plan, steps):
+    blocked, remaining = preflight(steps)
+    if blocked:
+        raise ValueError(blocked[0]["reason"])
+    if any(plan.get("remaining", {}).get(name) != volumes for name, volumes in remaining.items()):
+        raise ValueError("The volumes affected by a restart changed. Review the move again.")
 
 
 def authorize(rollout, name, *, restarting=False):
@@ -105,7 +116,7 @@ def authorize(rollout, name, *, restarting=False):
         move.check_health(plan, actual)
     else:
         move.recheck_current(ref)
-        if blockers := preflight([step]):
-            raise ValueError(blockers[0]["reason"])
+        check_restarts(ref["plan"], [step])
     move.authorized_step(link["move_id"], pending_child_id=child)
-    return {"kernel": step["to"], "version": step["version"]}
+    copies = ref["plan"].get("remaining", {}).get(name)
+    return {"kernel": step["to"], "version": step["version"], **({"reviewed_copies": copies} if copies else {})}

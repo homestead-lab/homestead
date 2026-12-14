@@ -498,7 +498,7 @@ function combinationMoveRequest(action, body) {
 
 window.moveConsentChanged = () => {
   const button = $("#comboMoveStart");
-  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts"].some(id => $(id) && !$(id).checked);
+  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts","#comboOneCopy"].some(id => $(id) && !$(id).checked);
 };
 
 window.reviewCombinationMove = async targetId => {
@@ -533,18 +533,24 @@ window.reviewCombinationMove = async targetId => {
       `Allow ${untested === 1 ? "this untested step" : "these untested steps"} for this move only.`,
       {onchange:"moveConsentChanged()"}) : "";
     const restartConsent = rolling ? UI.ack("comboRestarts", "Install the listed kernels and restart these hosts one at a time.", {onchange:"moveConsentChanged()"}) : "";
-    const button = UI.button("Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling})`,
+    const copies = Object.entries(plan.remaining || {});
+    const affected = new Set(copies.flatMap(([, volumes]) => Object.keys(volumes))).size;
+    const copyReview = affected ? UI.more(`Volumes with one copy during restarts (${affected})`,
+      UI.facts(copies.map(([node, volumes]) => [node, esc(Object.values(volumes).sort().join(", "))]), {rows:true}))
+      + UI.lead("A second failure during a restart could cause data loss.")
+      + UI.ack("comboOneCopy", "Allow one healthy copy on another host during each restart.", {onchange:"moveConsentChanged()"}) : "";
+    const button = UI.button("Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected})`,
       {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || conditional || rolling ? " disabled" : ""}`});
     const expires = plan.expires ? `<span>${icon("clock")}Review expires at ${esc(fmtClock(plan.expires * 1000))}</span>` : "";
     const notice = hasUntested ? UI.callout("warn", `${untested} untested ${untested === 1 ? "step" : "steps"}`,
       "An untested step could interrupt services.", {className:"combo-notice"}) : "";
     const evidence = conditional ? "" : platformRunLink(plan.target_pin?.install_run, "View final test");
-    modal(rolling ? "Move to a tested set" : validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${rolling ? UI.lead("The final versions passed testing. Hosts will temporarily run different kernels. Services may be interrupted.") : ""}${diskReview}${notice}
+    modal(rolling ? "Move to a tested set" : validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${rolling ? UI.lead("The final versions passed testing. Hosts will temporarily run different kernels.") : ""}${diskReview}${notice}
       <div class="combo-line"><strong>Update order · ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}</strong>${evidence}</div>
       ${combinationPlanSteps(plan.steps, conditional, validated)}
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
-      ${restartConsent}${diskConsent}${consent}
+      ${copyReview}${restartConsent}${diskConsent}${consent}
       <div class="combo-line combo-hint"><span>Validated only stays on.</span>${expires}</div>
       <div id="comboMoveResult" role="status"></div></div>`
       + UI.actions(UI.cancel("Close") + button));
@@ -553,11 +559,16 @@ window.reviewCombinationMove = async targetId => {
   }
 };
 
-window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false) => {
+window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false, oneCopy = false) => {
   const result = $("#comboMoveResult");
   const consent = hasUntested && $("#comboMoveConsent");
   const disk = conditional && $("#comboDiskConsent");
   const restarts = rolling && $("#comboRestarts");
+  const copies = oneCopy && $("#comboOneCopy");
+  if (oneCopy && !copies?.checked) {
+    if (result) result.textContent = "Confirm the temporary storage risk before starting.";
+    return;
+  }
   if (rolling && !restarts?.checked) {
     if (result) result.textContent = "Confirm the host restarts before starting.";
     return;
@@ -576,8 +587,10 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
   try {
     if (disk) disk.disabled = true;
     if (restarts) restarts.disabled = true;
+    if (copies) copies.disabled = true;
     const started = await combinationMoveRequest("start", {id,checksum,confirm:true,accept_untested:hasUntested,
-      ...(conditional ? {accept_disk_risk:true} : {}), ...(rolling ? {accept_restarts:true} : {})});
+      ...(conditional ? {accept_disk_risk:true} : {}), ...(rolling ? {accept_restarts:true} : {}),
+      ...(oneCopy ? {accept_one_remaining:true} : {})});
     if (result && $("#comboMoveResult") === result) {
       closeModal();
       if (started.operation && window.openJob) openJob(started.operation);
@@ -589,6 +602,7 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     if (consent) consent.disabled = false;
     if (disk) disk.disabled = false;
     if (restarts) restarts.disabled = false;
+    if (copies) copies.disabled = false;
     button.disabled = false;
   }
 };

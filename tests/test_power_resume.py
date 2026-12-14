@@ -296,6 +296,22 @@ class UnattendedRestartTests(unittest.TestCase):
                     server.POWER_JOBS.rollout_reboot("k3s-1")
                 send.assert_not_called()
 
+    def test_reviewed_move_accepts_only_the_pinned_surviving_copy(self):
+        volume = dict(name="pvc-1", claim="lab/media", risk="single-copy", healthy_elsewhere=1, copies_wanted=2)
+        plan = self.plan([], requires_data_ack=True, volumes=[volume])
+        with mock.patch.object(server.POWER, "plan", return_value=plan):
+            _, _, reasons = server.POWER_JOBS.rollout_check("k3s-1")
+            reviewed = reasons[0]["remaining"]
+            self.assertEqual({"pvc-1": "lab/media"}, reviewed)
+            server.POWER_JOBS._unattended_plan("k3s-1", False, reviewed_copies=reviewed)
+            for changed in (dict(name="pvc-2"), dict(healthy_elsewhere=0), dict(risk="unavailable"), dict(last_copy_here=True)):
+                plan["volumes"] = [{**volume, **changed}]
+                with self.assertRaises(ValueError):
+                    server.POWER_JOBS._unattended_plan("k3s-1", False, reviewed_copies=reviewed)
+            plan.update(volumes=[volume],storage_unknown=True)
+            with self.assertRaises(ValueError):
+                server.POWER_JOBS._unattended_plan("k3s-1", False, reviewed_copies=reviewed)
+
     def test_vms_and_waiting_apps_keep_a_host_from_an_unattended_restart(self):
         vm = {"id": "VirtualMachine/vms/win", "kind": "VirtualMachine", "ns": "vms", "name": "win", "options": ["move"], "default": "move"}
         app = {"id": "Deployment/lab/plex", "kind": "Deployment", "ns": "lab", "name": "plex", "options": ["wait"], "default": "wait"}

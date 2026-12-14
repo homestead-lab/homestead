@@ -324,6 +324,28 @@ class MoveTests(Store):
             with self.assertRaises(ValueError):
                 M.KERNEL.authorize(run, "one", restarting=restarting)
 
+    def test_one_remaining_copy_consent_is_bound_to_the_affected_volumes(self):
+        self.rolling_plan()
+        remaining = {"pvc-1": "lab/media"}
+        self.check.return_value = ("One copy left", True, [{"kind":"one-copy-left","remaining":remaining}])
+        draft = self.review()
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True,
+                    accept_disk_risk=True, accept_restarts=True)
+        with self.assertRaisesRegex(ValueError, "second copy"):
+            self.call("start", body)
+        body["accept_one_remaining"] = True
+        remaining["pvc-2"] = "lab/other"
+        with self.assertRaisesRegex(ValueError, "volumes affected"):
+            self.call("start", body)
+        remaining.pop("pvc-2")
+        self.call("start", body)
+        self.next(body["id"])
+        run = ROLL._load()["rollout"]
+        self.assertEqual(remaining, M.KERNEL.authorize(run, "one")["reviewed_copies"])
+        self.check.return_value = ("Last copy", False, [{"kind":"single-copy"}])
+        with self.assertRaisesRegex(ValueError, "Last copy"):
+            M.KERNEL.authorize(run, "one")
+
     def test_rolling_move_rejects_downgrades_wrong_revisions_and_a_changed_peer(self):
         draft, body = self.rolling_plan()
         self.hosts["two"] = ["7.0.0-45-generic", "7.0.0-45.45"]

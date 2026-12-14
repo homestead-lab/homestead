@@ -141,7 +141,7 @@ def preview(body):
         if reason := review_blocker(steps):
             raise ValueError(reason)
         rolling = "kernels" in observed
-        blockers = KERNEL.preflight(steps) if rolling else []
+        blockers, remaining = KERNEL.preflight(steps) if rolling else ([], {})
         try:
             evidence = _health(observed)
         except ValueError as error:
@@ -153,6 +153,8 @@ def preview(body):
             return {"steps": steps, "blocked": blockers, "target_pin": target}
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
+        if remaining:
+            pin["remaining"] = remaining
         if "blocked_volumes" in target or "tested_topology" in target:
             pin["disks"] = CONDITIONAL.headroom(COMPONENTS.kget, topology=observed["topology"])
         key = _digest(pin)
@@ -176,7 +178,7 @@ def preview(body):
 
 
 def start(body):
-    if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk", "accept_restarts"}:
+    if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk", "accept_restarts", "accept_one_remaining"}:
         raise ValueError("Start accepts only the stored review and its confirmations. Open a new review to change the plan.")
     with POLICY.POLICY_LOCK:
         current = _job(OPS.stored(), body.get("id"))
@@ -190,14 +192,16 @@ def start(body):
         rolling = "kernels" in plan["source"]
         if rolling and body.get("accept_restarts") is not True:
             raise ValueError("Confirm the listed kernel changes and host restarts.")
+        if plan.get("remaining") and body.get("accept_one_remaining") is not True:
+            raise ValueError("Confirm the temporary loss of a second copy on the listed volumes.")
         if ref.get("approved"):
             return _public(current)
         if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
                 or current.get("cancel_request")):
             raise ValueError("This review has ended. Open a new review.")
         _check_live(ref, 0)
-        if rolling and (blocked := KERNEL.preflight(plan["steps"])):
-            raise ValueError(blocked[0]["reason"])
+        if rolling:
+            KERNEL.check_restarts(plan, plan["steps"])
         with OPS.transaction() as txn:
             item = _job(txn.items, current["id"])
             if item != current or time.time() >= plan["expires"]:
@@ -207,6 +211,7 @@ def start(body):
                 raise ValueError("Wait for the current host update or restart to finish.")
             item["ref"].update(approved=True, accept_untested=body.get("accept_untested") is True,
                                accept_restarts=rolling,
+                               accept_one_remaining=body.get("accept_one_remaining") is True,
                                accept_disk_risk=body.get("accept_disk_risk") is True,
                                deadline=int(time.time()) + plan["run_seconds"], platform_part=KIND, stage="ready")
             OPS._finish(item, "running", 0, "Approved. Checking health before the first step.")
@@ -224,6 +229,7 @@ def authorized_step(operation_id, *, pending_child_id=None):
             or ref.get("platform_part") != KIND or (plan["untested"] and ref.get("accept_untested") is not True)
             or ("disks" in plan and ref.get("accept_disk_risk") is not True)
             or ("kernels" in plan["source"] and ref.get("accept_restarts") is not True)
+            or (plan.get("remaining") and ref.get("accept_one_remaining") is not True)
             or time.time() >= ref.get("deadline", 0) or not 0 <= ref["idx"] < len(plan["steps"])):
         raise ValueError("The move no longer authorizes this step.")
     children = _children(items, item)

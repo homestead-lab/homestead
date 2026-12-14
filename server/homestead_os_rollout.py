@@ -794,7 +794,8 @@ def step(state, now=None):
                     if (staged != node.get("staged_kernel") or not facts.get("kernel_pending")
                             or package not in facts.get("kernels", [])):
                         raise ValueError(f"Cannot verify the reviewed kernel package on {name}.")
-                    node["op"] = reboot(name, False)
+                    copies = staged.get("reviewed_copies")
+                    node["op"] = reboot(name, False, **({"reviewed_copies": copies} if copies else {}))
             else:
                 node["op"] = reboot(name, config["single_copy"])
         except Exception as error:

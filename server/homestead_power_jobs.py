@@ -798,13 +798,13 @@ def _system_host_path(row):
     return any(path == p or path.startswith(p + "/") for p in SYSTEM_HOST_PATHS)
 
 
-def rollout_reboot(node, allow_single_copy=False):
+def rollout_reboot(node, allow_single_copy=False, *, reviewed_copies=None):
     """A restart for an OS update: the same review Host actions shows, with
     nobody to accept its warnings - so what a person would have to accept
     stops it, except a volume's only copy when the settings accept that. The
     one fix the review offers is made first (remove_leftovers)."""
     remove_leftovers(node)
-    power_plan = _unattended_plan(node, allow_single_copy)
+    power_plan = _unattended_plan(node, allow_single_copy, reviewed_copies=reviewed_copies)
     power_plan["reason"] = "OS update"
     try:
         return send_reviewed_power(power_plan)["operation"]["id"]
@@ -943,7 +943,14 @@ def _sentence(text):
     return text if text.endswith((".", "!", "?")) else text + "."
 
 
-def _unattended_plan(node, allow_single_copy):
+def _remaining_copies(volumes):
+    """Identify only reviewed volumes with a surviving copy on a different Ready host."""
+    return {v["name"]: v["claim"] for v in volumes if v.get("name") and v.get("claim")
+            and v.get("risk") == "single-copy" and v.get("healthy_elsewhere") == 1
+            and v.get("copies_wanted", 0) >= 2 and not v.get("last_copy_here")}
+
+
+def _unattended_plan(node, allow_single_copy, *, reviewed_copies=None):
     """The plan a restart with nobody there may send; ValueError says what stops
     it, all of it, and carries each reason as a part (reasons). MayClear only
     when nothing in it stays until a person acts."""
@@ -989,10 +996,18 @@ def _unattended_plan(node, allow_single_copy):
         # is scratch space every drain deletes - on a k3s host metrics-server
         # and Traefik have one - and is no reason to leave a host unrestarted.
         reasons, parts = [], []
-        single = [v["claim"] for v in power_plan.get("volumes") or [] if v.get("risk") in ("unavailable", "single-copy")]
+        volumes = power_plan.get("volumes") or []
+        single = [v["claim"] for v in volumes if v.get("risk") in ("unavailable", "single-copy")]
+        remaining = _remaining_copies(volumes)
+        if reviewed_copies:
+            if len(single) != len(remaining) or remaining != reviewed_copies:
+                raise ValueError("The volumes affected by this restart changed. Review the move again.")
+            single = []
         if single:
             reasons.append("a volume has its only healthy copy on this host: " + ", ".join(single[:4]))
             parts += _copy_parts(power_plan, blockers)
+            if len(single) == len(remaining) and len(parts) == 1 and parts[0]["kind"] == "one-copy-left":
+                parts[0]["remaining"] = remaining
         # Nor are the host's own sockets and devices data: Longhorn's CSI
         # attacher mounts /var/lib/kubelet/plugins/driver.longhorn.io.
         kept = [f"{row['pod']} ({row['source']})" for row in (power_plan.get("maintenance") or {}).get("local_storage") or []

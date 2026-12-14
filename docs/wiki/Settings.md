@@ -177,6 +177,11 @@ Resolve any restart or storage issues and check again. Confirm the restarts,
 the untested steps and any disk space warning before starting. This approval
 applies only to the listed steps. **Validated only** stays on.
 
+If a restart would leave a volume with one healthy copy on another host,
+review the affected volumes and confirm the temporary risk separately.
+A second failure could cause data loss. The move cannot restart a host
+that holds the last healthy copy.
+
 Homestead installs the selected kernel package and restarts one host at a
 time using the usual drain checks. A host already running the exact package
 is skipped. The next host waits for the expected kernel, healthy apps and

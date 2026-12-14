@@ -272,6 +272,8 @@ test("rolling reviews name each host, require restart approval and withhold Star
     api = async () => plan`);
   await run("reviewCombinationMove('candidate')");
   assert.match(run("rendered"), /Restart k3s-1[\s\S]*Untested upgrade[\s\S]*comboRestarts[\s\S]*comboMoveConsent[\s\S]*comboMoveStart[^>]*disabled/);
+  await run('plan.remaining={"k3s-1":{"pvc-1":"lab/media"}};reviewCombinationMove("candidate")');
+  assert.match(run("rendered"),/lab\/media[\s\S]*second failure[\s\S]*comboOneCopy/);
   await run('plan.blocked = [{node:"k3s-1",reason:"Wait for storage"}];reviewCombinationMove("candidate")');
   assert.match(run("rendered"), /Wait for storage[\s\S]*Check again/);
   assert.doesNotMatch(run("rendered"), /comboMoveStart|startCombinationMove/);
