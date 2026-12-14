@@ -115,6 +115,26 @@ def _strip_comment(text):
     return text.rstrip()
 
 
+def variable_end(text, start):
+    """The index of the } that closes the ${ at start, or -1.
+
+    Counted as compose-go's getFirstBraceClosingIndex counts: every { opens a
+    brace (and the character after it is skipped), every } closes one, so
+    ${A:-${B}} and ${A:-{"k":1}} both close at their last brace.
+    """
+    depth, i = 0, start + 1
+    while i < len(text):
+        if text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        if text[i] == "{":
+            depth += 1
+            i += 1
+        i += 1
+    return -1
+
+
 def _split_key(text):
     """Split "key: value" at the first ": " (or trailing ":") outside quotes.
 
@@ -458,6 +478,13 @@ class _Parser:
         start = i
         while i < len(text):
             ch = text[i]
+            if text.startswith("${", i):
+                # A Compose variable is filled in after reading, so its braces
+                # are part of the value, not the end of a flow mapping.
+                end = variable_end(text, i)
+                if end > 0:
+                    i = end + 1
+                    continue
             if ch in stops and (ch != ":" or i + 1 >= len(text) or text[i + 1] in " ,}"):
                 break
             i += 1

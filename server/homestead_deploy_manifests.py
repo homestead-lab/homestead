@@ -180,6 +180,28 @@ def check_service_name(name):
     return NAMES_HELPERS.service_name(name, SETTINGS_HELPERS.kube_version(D.kget))
 
 
+def _service_ports(exposed):
+    """The Service's ports. Each keeps the name it has always had, the
+    container port's; one that would repeat a name (8080:80 beside 80:80)
+    is named after its own port instead, as Kubernetes wants names unique."""
+    out, names = [], set()
+    for p in exposed:
+        protocol = str(p.get("protocol", "TCP"))
+        name = (p.get("name") or f"p{p['container']}-{protocol.lower()}")[:15]
+        if name in names and not p.get("name"):
+            # Named after its own port; if that is taken too (9000:8080 then
+            # 80:80 then 8080:80), numbered until free.
+            base = f"p{p.get('host') or p['container']}-{protocol.lower()}"[:15]
+            name, number = base, 2
+            while name in names:
+                suffix = f"-{number}"
+                name, number = base[:15 - len(suffix)] + suffix, number + 1
+        names.add(name)
+        out.append({"name": name, "port": int(p.get("host") or p["container"]),
+                    "targetPort": int(p["container"]), "protocol": protocol.upper()})
+    return out
+
+
 def _build_single_deployment(cfg):
     name = D._dns_name(cfg.get("workload_name") or cfg.get("name"), "workload name")
     container_name = D._dns_name(cfg.get("container_name") or cfg.get("name"), "container name")
@@ -221,10 +243,15 @@ def _build_single_deployment(cfg):
         if v.get("read_only"):
             mount["readOnly"] = True
         mounts.append(mount)
-    ports = [{"containerPort": int(p["container"]),
-              "name": (p.get("name") or f"p{p['container']}-{str(p.get('protocol', 'TCP')).lower()}")[:15],
-              "protocol": str(p.get("protocol", "TCP")).upper()}
-             for p in cfg.get("ports") or []]
+    # One container port per port and protocol: 80:80 and 8080:80 both reach
+    # the same container port, and Kubernetes refuses a port listed twice.
+    ports, listed = [], set()
+    for p in cfg.get("ports") or []:
+        key = (int(p["container"]), str(p.get("protocol", "TCP")).upper())
+        if key not in listed:
+            listed.add(key)
+            ports.append({"containerPort": key[0], "protocol": key[1],
+                          "name": (p.get("name") or f"p{p['container']}-{str(p.get('protocol', 'TCP')).lower()}")[:15]})
     c = {"name": container_name, "image": REGISTRY.with_tag(cfg["image"]), "imagePullPolicy": "IfNotPresent"}
     # Arguments to the image's own entrypoint - cloudflared's "tunnel run",
     # say. A list of plain strings, passed as they are; never a shell.
@@ -310,10 +337,7 @@ def _build_single_deployment(cfg):
                          "annotations": PLATFORM.vip_annotations(vip) if svc_type == "LoadBalancer" else {}},
             "spec": {"type": svc_type, "selector": {"app": name},
                      **(PLATFORM.vip_spec(vip) if svc_type == "LoadBalancer" else {}),
-                      "ports": [{"name": (p.get("name") or f"p{p['container']}-{str(p.get('protocol', 'TCP')).lower()}")[:15],
-                                 "port": int(p.get("host") or p["container"]),
-                                 "targetPort": int(p["container"]),
-                                 "protocol": str(p.get("protocol", "TCP")).upper()} for p in exposed]},
+                      "ports": _service_ports(exposed)},
         }
     if lan_address:
         LAN.apply_to_template(dep, ns, name, lan_address)
