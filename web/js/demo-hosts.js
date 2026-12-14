@@ -540,9 +540,13 @@
     "/api/updates/validated": () => ({ generated: "2026-11-18T00:00:00Z", source: "built-in", stale: false, age_days: 0, signed: false,
       fetched: null, error: "", first_tier: ["ubuntu-26.04-amd64", "ubuntu-26.04-arm64"],
       platform_results: {"k3s": [], "RKE2": [], "Longhorn": [], "KubeVirt": [], "CDI": [], "Multus": [], "kube-vip": [], "macvtap": []},
-      settings: { platform: "validated", host: "validated", ...(window.__demoValidated || {}) } }),
-    "/api/updates/validated/settings": (url, init) => ({ settings: (window.__demoValidated = JSON.parse(init.body).policy === "custom"
-      ? {platform:"custom", host:"any"} : {platform:"validated", host:"validated"}) }),
+      strategy:window.__demoStrategy, settings: { platform: "validated", host: "validated", ...(window.__demoValidated || {}) } }),
+    "/api/updates/validated/settings": (url, init) => {
+      const strategy = window.__demoStrategy = JSON.parse(init.body).policy;
+      window.__demoValidated = strategy === "custom" || strategy === "latest"
+        ? {platform:"custom", host:"any"} : {platform:"validated", host:"validated"};
+      return {settings:window.__demoValidated, strategy};
+    },
     "/api/node/kernel/boot-validated": (url, init) => {
       const {node,kernel,mode} = JSON.parse(init.body);
       if (mode !== "custom" || window.__demoValidated?.host !== "any" || kernel !== "7.0.0-38-generic") throw Error("Review the boot choice again.");
@@ -591,7 +595,15 @@
             held: [{ version: "v1.6.1", status: "bad", reason: "VMs with a TPM do not start" }], versions_note: "1 newer version not yet validated" }] : [])] };
     },
     "/api/cluster/components/path": {status:"unavailable", reason:"This demo cluster has no matching tested combination.", steps:[], target_id:null},
-    "/api/cluster/components/move/preview": () => { throw Error("Select a tested destination before reviewing a move."); },
+    "/api/cluster/components/move/preview": (url, init) => {
+      const request = JSON.parse(init.body);
+      const current = ["7.0.0-38-generic","7.0.0-38.38"], installed = {k3s:"v1.31.4+k3s1"};
+      const latest = {kernel:current,parts:{k3s:"v1.31.12+k3s1"},tested_id:""};
+      if (request.latest || request.choices) return {latest,installed,current,kernels:[],versions:{k3s:[latest.parts.k3s]}};
+      if (request.custom) return {id:"demo",checksum:"demo",strategy:window.__demoStrategy,target_pin:{untested:true},
+        steps:[{part:"k3s",from:installed.k3s,to:latest.parts.k3s,combination:null}]};
+      throw Error("Select a tested destination before reviewing a move.");
+    },
     "/api/cluster/components/move/start": () => { throw Error("A reviewed move is required."); },
     "/api/cluster/components/manage-operator": {ok:true, detail:"Homestead operator upgrades enabled"},
     "/api/cluster/components/upgrade": { ok: true, component: "cluster", name: "k3s", from: "v1.31.4+k3s1", to: "v1.31.12+k3s1",

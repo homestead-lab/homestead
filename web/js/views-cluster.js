@@ -166,6 +166,7 @@ async function clusterComponentsPaint(force = false) {
     if (host) host.innerHTML = STATE.data.componentsHtml;
     const settingsHost = $("#settingsComponents");
     if (settingsHost) settingsHost.outerHTML = componentsCard(report, true);
+    if (settingsHost) checkStableUpgrade();
     if (window.applyRole) applyRole();
     if (force) toast("Releases checked", "ok");
   } catch (e) {
@@ -485,6 +486,7 @@ window.refreshCombinationMove = () => {
   if (host.hasAttribute("data-validated")) {
     const card = $("#settingsComponents");
     if (card) card.outerHTML = componentsCard(STATE.data.components, true);
+    checkStableUpgrade();
     window.applyRole?.();
     return;
   }
@@ -629,7 +631,7 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
       ${copyReview}${restartConsent}${diskConsent}${consent}${destinationConsent}
-      <div class="combo-line combo-hint"><span>${custom ? "Custom stays on." : "Validated only stays on."}</span>${expires}</div>
+      <div class="combo-line combo-hint"><span>${plan.strategy === "latest" ? "Latest stable stays on." : custom ? "Custom stays on." : "Validated only stays on."}</span>${expires}</div>
       <div id="comboMoveResult" role="status"></div></div>`
       + UI.actions(UI.cancel("Close") + button));
   } catch (error) {
@@ -748,12 +750,13 @@ async function validatedVersionsPaint() {
   if ($("#validatedVersionsCard") !== host) return;
   STATE.data.validated = r;
   const custom = r.settings.platform === "custom" && r.settings.host === "any";
+  const latest = custom && r.strategy === "latest";
   const choose = (value, active, label) => UI.button(label, `chooseVersionPolicy(${jsArg(value)})`,
     {kind:active ? "pri" : "", attrs:`aria-pressed="${active}" data-need="admin"`, disabled:active});
   const from = r.source === "downloaded" ? "downloaded" : "built into this release";
   host.innerHTML = `<div class="combo-policy">
-      <div class="combo-line"><strong>Update policy</strong><div class="combo-switch" role="group" aria-label="Update policy">${choose("validated", !custom, "Validated only")}${choose("custom", custom, "Custom")}</div></div>
-      <div class="combo-safety">${icon(custom ? "info" : "shield")}<div>${custom ? "Custom versions can be installed without a matching test." : "Only offer kernel and platform versions tested together."}</div></div>
+      <div class="combo-line"><strong>Cluster upgrade strategy</strong><div class="combo-switch" role="group" aria-label="Cluster upgrade strategy">${choose("validated", !custom, "Validated only")}${choose("latest", latest, "Latest stable")}${choose("custom", custom && !latest, "Custom")}</div></div>
+      <div class="combo-safety">${icon(custom ? "info" : "shield")}<div>${latest ? "Show one upgrade to the latest stable versions. They may not have been tested together." : custom ? "Choose individual versions or plan a cluster upgrade. Untested combinations are allowed." : "Only offer kernel and platform versions tested together."}</div></div>
     </div>
     ${UI.more("Tested versions", `<div class="combo-line combo-catalogue">${UI.button("Browse tested combinations", "browseTestedCombinations()")}
       <span class="combo-hint">Version list · ${esc(r.generated.slice(0, 10))} · ${from}</span></div>
@@ -762,24 +765,28 @@ async function validatedVersionsPaint() {
   // The policy, host inventory and platform report can arrive in any order.
   const components = $("#settingsComponents");
   if (components && STATE.data.components && !components.querySelector(".spin2")) components.outerHTML = componentsCard(STATE.data.components, true);
+  checkStableUpgrade();
   if (window.applyRole) applyRole();
 }
 window.validatedVersionsPaint = validatedVersionsPaint;
 
 window.chooseVersionPolicy = policy => {
   if (policy === "validated") return validatedVersionsSave(policy);
-  modal("Allow custom versions?", UI.callout("warn", "This changes future updates too",
+  const latest = policy === "latest";
+  modal(latest ? "Use latest stable versions?" : "Allow custom versions?", UI.callout("warn", "This changes future updates too",
     "An untested combination can interrupt apps, VMs or storage.", {className:"combo-notice"})
     + UI.section("Platform updates", '<div class="combo-impact">Updates can proceed without a matching test. Homestead still blocks releases with known issues.</div>')
     + UI.section("Kernel updates", '<div class="combo-impact">Each host’s package manager chooses its kernels, including for automatic updates.</div>')
-    + UI.actions(UI.cancel("Keep validated only") + UI.button("Allow custom versions", "validatedVersionsSave('custom')", {kind:"pri", attrs:'data-need="admin"'})));
+    + UI.actions(UI.cancel(STATE.data.validated?.settings?.platform === "custom" ? "Cancel" : "Keep validated only")
+      + UI.button(latest ? "Use latest stable" : "Allow custom versions", latest ? "validatedVersionsSave('latest')" : "validatedVersionsSave('custom')", {kind:"pri", attrs:'data-need="admin"'})));
 };
 window.validatedVersionsSave = async policy => {
   try {
-    await api("/api/updates/validated/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+    const saved = await api("/api/updates/validated/settings", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({policy}) });
+    STATE.data.validated = saved;
     if (typeof HOST_OS !== "undefined") HOST_OS.cache = {};
-    if (policy === "custom") closeModal();
+    if (policy !== "validated") closeModal();
     toast("Update policy saved", "ok");
     clusterComponentsPaint(true);
     window.osUpdatesCardPaint?.();
@@ -878,6 +885,56 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
   return offer("No newer tested update");
 }
 
+// Keep the answer with its inventory. Repainting Jobs or host facts must
+// not launch another set of package checks or revive a previous selection.
+const stableOffers = new WeakMap();
+function clusterStrategy(report) {
+  const policy = STATE.data.validated;
+  if (policy?.settings?.platform === "validated") return "validated";
+  return policy?.strategy || report.strategy || policy?.settings?.platform;
+}
+
+async function checkStableUpgrade() {
+  const report = STATE.data.components;
+  if (!report || clusterStrategy(report) !== "latest" || !$("#stableUpgradeOffer")
+      || !window.can?.("admin") || currentCombinationMove() || stableOffers.has(report)) return;
+  stableOffers.set(report, {pending:true});
+  try {
+    const offer = await combinationMoveRequest("preview", {latest:true});
+    stableOffers.set(report, offer);
+  } catch (error) {
+    stableOffers.set(report, {error:error.message});
+  }
+  if (STATE.data.components !== report || clusterStrategy(report) !== "latest" || currentCombinationMove()) return;
+  const host = $("#stableUpgradeOffer");
+  if (host) host.innerHTML = stableUpgradeStatus(report);
+  window.applyRole?.();
+}
+
+function stableUpgradeStatus(report) {
+  if (!window.can?.("admin")) return UI.lead("An administrator can check the latest stable versions.");
+  const result = stableOffers.get(report);
+  if (!result || result.pending) return UI.lead("Checking for a stable cluster upgrade…");
+  if (result.error) return UI.callout("warn", "Upgrade check paused", esc(result.error));
+  const {latest, installed, current} = result;
+  if (!latest) return UI.lead("No newer stable cluster upgrade available.");
+  const changes = Object.entries(latest.parts).filter(([k,v]) => installed[k] !== v)
+    .map(([k,v]) => `${esc(combinationLabel(k))} ${esc(v)}`);
+  if (latest.kernel[0] !== current?.[0]) changes.unshift("Kernel " + esc(latest.kernel[0]));
+  return `<div class="combo-next"><div><strong>Stable cluster upgrade available</strong>
+    <div class="combo-hint">${changes.join(" · ")}</div></div>
+    ${UI.button("Review upgrade", "reviewStableUpgrade()", {kind:"pri",attrs:'data-need="admin"'})}</div>`;
+}
+
+window.reviewStableUpgrade = () => {
+  const report = STATE.data.components;
+  const latest = stableOffers.get(report)?.latest;
+  if (latest && clusterStrategy(report) === "latest") {
+    clusterSelection = latest;
+    return reviewClusterUpgrade();
+  }
+};
+
 function componentsCard(r, settings = false) {
   const rows = (r.components || []).filter(c => !(r.harvester && c.id === "cluster"));
   // A shared release service can fail for the entire platform. Report it
@@ -902,6 +959,12 @@ function componentsCard(r, settings = false) {
     : waiting.length ? clusterPill("unknown", `${waiting.length} update${waiting.length === 1 ? "" : "s"} held`)
     : elsewhere.length ? clusterPill("unknown", `${elsewhere.length} newer, ${by}`)
     : incomplete ? clusterPill("unknown", "Check incomplete") : clusterPill("healthy", "up to date");
+  const strategy = clusterStrategy(r);
+  if (!settings && !r.harvester && (strategy === "latest" || strategy === "validated")) {
+    return `<section class="card flat cluster-wide">${UI.moduleHeader("Platform versions", "",
+      UI.button("Review updates", "settingsTab('updates');go('settings')"))}
+      ${UI.facts(rows.map(c => [c.name, esc(c.installed || "Unknown")]), {icons:false})}</section>`;
+  }
   if (settings && !r.harvester) {
     const installed = r.installed_combination || {};
     const move = currentCombinationMove();
@@ -915,12 +978,16 @@ function componentsCard(r, settings = false) {
       if (!kernelGroups.has(key)) kernelGroups.set(key, {update, names:[]});
       kernelGroups.get(key).names.push(name);
     }
-    if (STATE.data.validated?.settings?.platform === "validated" && r.installed_combination) {
-      const status = nextValidatedUpdate(installed, rows, [...kernelGroups.values()], move);
+    if (strategy === "latest" || strategy === "validated" && r.installed_combination) {
+      const latest = strategy === "latest";
+      const status = latest ? (move || installed.restart_node ? combinationMoveStatus(installed, move)
+        : `<div id="stableUpgradeOffer">${stableUpgradeStatus(r)}</div>`)
+        : nextValidatedUpdate(installed, rows, [...kernelGroups.values()], move);
       const disk = installed.disk_check && installed.disk_check.state !== "ready" ? localDiskStatus(installed.disk_check) : "";
       const versions = spec ? combinationVersions(spec, null, true)
         : UI.facts(rows.map(c => [c.name, esc(c.installed || "Unknown")]), {icons:false});
-      const manage = rows.filter(c => c.can_manage || c.installed_validation?.status === "bad");
+      const manage = rows.filter(c => c.can_manage || c.installed_validation?.status === "bad")
+        .map(c => latest ? {...c, next:"",behind:false,newest:"",check:null} : c);
       const storage = rows.find(c => c.id === "longhorn" && !manage.includes(c));
       const storageLinks = storage ? `<div class="row combo-storage-links">
         ${UI.button("Longhorn V2 upgrade status", "lhV2Upgrade()", {size:"sm"})}
@@ -929,6 +996,9 @@ function componentsCard(r, settings = false) {
       return UI.settingsCard(UI.moduleHeader("Kernel &amp; platform updates", "",
         UI.button("Check now", "clusterComponentsPaint(true);osUpdatesCardPaint();validatedVersionsPaint()", {size:"sm"}))
         + `<div id="combinationMoveStatus" data-validated>${status}</div>` + disk + failedChecks
+        + (latest && !move && storage?.next ? `<div class="combo-next"><div><strong>Separate storage upgrade</strong>
+          <div class="combo-hint">Longhorn ${esc(storage.installed)} → ${esc(storage.next)}</div></div>
+          ${UI.button("Review Longhorn", "componentUpgrade('longhorn')", {attrs:'data-need="admin"'})}</div>` : "")
         + UI.more("Installed versions", versions + manage.map(componentRow).join("") + componentPairsLine(warnings) + storageLinks),
         {tab:"updates", id:"settingsComponents"});
     }

@@ -337,6 +337,28 @@ const check = (verdict, findings) => ({ to: "v1.37.1+k3s1", verdict, findings, c
 const row = c => ({ id: "cluster", name: "k3s", installed: "v1.36.4+k3s1", newest: "v1.37.1+k3s1", next: "v1.37.1+k3s1",
   behind: true, how: "suc", ...c });
 
+test("Latest stable shows one reachable plan, hides individual prompts and keeps failed checks distinct", async () => {
+  const run = page();
+  run(`globalThis.host={}; globalThis.counter=0; $ = () => host; can = () => true;
+    globalThis.report=STATE.data.components={strategy:"latest",installed_combination:{},components:[
+      {id:"cdi",name:"CDI",installed:"v1.66.1",next:"v1.66.2",behind:true,how:"helmchart"}]};
+    globalThis.result={installed:{cdi:"v1.66.1"},current:["abi","1"],latest:{kernel:["abi","1"],parts:{cdi:"v1.67.0"}}};
+    api = async (_,o) => {counter++; if(!JSON.parse(o.body).latest)throw Error("wrong request");return result}`);
+  await run("checkStableUpgrade()");
+  await run("checkStableUpgrade()");
+  assert.equal(run("counter"),1);
+  const html = run("componentsCard(report,true)");
+  assert.match(html,/Stable cluster upgrade available[\s\S]*v1.67.0[\s\S]*reviewStableUpgrade/);
+  for (const view of [html,run("componentsCard(report)")]) assert.doesNotMatch(view,/v1.66.2|componentUpgrade\(|openClusterUpgrade/);
+  run('stableOffers.set(report,{latest:null})');
+  assert.match(run("componentsCard(report,true)"),/No newer stable cluster upgrade/);
+  run('stableOffers.set(report,{error:"No common kernel"})');
+  assert.match(run("componentsCard(report,true)"),/Upgrade check paused[\s\S]*No common kernel/);
+  assert.doesNotMatch(run("componentsCard(report,true)"),/reviewStableUpgrade|No newer stable/);
+  run('STATE.data.validated={settings:{platform:"custom",host:"any"},strategy:"custom"}');
+  assert.match(run("componentsCard(report,true)"),/openClusterUpgrade[\s\S]*componentUpgrade/);
+});
+
 test("the Updates settings use one policy and confirm custom before enabling it", async () => {
   const run = page();
   run("globalThis.card = {}; $ = () => card; globalThis.api = async () => ({settings:{platform:'validated',host:'any'},generated:'2026-12-10',source:'built-in'})");
@@ -344,6 +366,7 @@ test("the Updates settings use one policy and confirm custom before enabling it"
   const html = run("card.innerHTML");
   assert.match(html, /aria-pressed="true"[^>]*>Validated only/);
   assert.match(html, /aria-pressed="false"[^>]*>Custom/);
+  assert.match(html, /Cluster upgrade strategy[\s\S]*aria-pressed="false"[^>]*>Latest stable/);
   assert.doesNotMatch(html, /name="vv_host"|Newest kernels/);
   assert.match(html, /kernel and platform versions tested together/);
   assert.match(html, /Kernel updates also require a test that restarts one host at a time/);
@@ -351,6 +374,12 @@ test("the Updates settings use one policy and confirm custom before enabling it"
   assert.match(run("card.innerHTML"), /Keep validated only/);
   assert.match(run("card.innerHTML"), /Allow custom versions/);
   assert.match(run("card.innerHTML"), /interrupt apps, VMs or storage/);
+  run('chooseVersionPolicy("latest")');
+  assert.match(run("card.innerHTML"), /Use latest stable/);
+  run(`api = async () => ({strategy:'latest',settings:{platform:'custom',host:'any'},generated:'2026-12-13'})`);
+  await run("validatedVersionsPaint()");
+  assert.match(run("card.innerHTML"), /aria-pressed="true"[^>]*>Latest stable/);
+  assert.match(run("card.innerHTML"), /may not have been tested together/);
 });
 
 test("catalogue distinguishes identical component versions on different kernels and only lists outgoing signed tests", () => {

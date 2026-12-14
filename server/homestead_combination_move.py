@@ -98,7 +98,10 @@ def _check_live(ref, index):
     plan = _review(ref)
     report = None
     if "custom" in plan:
-        observed, remaining, target, report = CUSTOM.plan(plan["custom"])
+        if plan.get("strategy", "custom") != POLICY.strategy() and POLICY.settings() == POLICY.POLICIES["custom"]:
+            raise ValueError("The upgrade strategy changed. Review the update again.")
+        observed, remaining, target, report = CUSTOM.plan(plan["custom"], check_latest=(
+            plan.get("strategy") == "latest" and not ref.get("approved")))
     else:
         observed, doc, versions = _live(plan["target_id"])
     expected = plan["steps"][index - 1]["spec"] if index else plan["source"]
@@ -141,14 +144,18 @@ def review_blocker(steps):
 def preview(body):
     target_id = body.get("target_id")
     custom = set(body) == {"custom"}
-    if body == {"choices": True}:
+    if body == {"choices": True} or body == {"latest": True}:
         with POLICY.POLICY_LOCK:
-            return CUSTOM.options()
+            latest = POLICY.strategy() == "latest"
+            if latest != ("latest" in body):
+                raise ValueError("The upgrade strategy changed. Refresh Settings.")
+            return CUSTOM.options(latest_only=latest)
     if not custom and (set(body) != {"target_id"} or not isinstance(target_id, str) or not target_id):
         raise ValueError("Choose the tested destination first.")
     with POLICY.POLICY_LOCK:
         if custom:
-            observed, steps, target, _ = CUSTOM.plan(body["custom"])
+            strategy = POLICY.strategy()
+            observed, steps, target, _ = CUSTOM.plan(body["custom"], check_latest=strategy == "latest")
             if not steps:
                 raise ValueError("These versions are already installed.")
         else:
@@ -171,6 +178,7 @@ def preview(body):
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
         if custom:
             pin["custom"] = body["custom"]
+            pin["strategy"] = strategy
             pin["untested"] = pin["untested"] or bool(target.get("untested"))
         if remaining:
             pin["remaining"] = remaining
@@ -390,7 +398,7 @@ def job_view(item, out):
             out["move"]["validated_with_warning"] = True
             if steps[-1]["part"] != "kernel":
                 out["move"]["steps"][-1]["tested"] = True
-    if "custom" in ref["plan"]:
+    if "custom" in ref.get("plan", {}):
         out["move"]["custom"] = True
 
 

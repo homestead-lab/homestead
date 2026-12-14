@@ -161,7 +161,12 @@ def platform_steps(doc, spec, versions, target):
     return result["steps"]
 
 
-def plan(selection):
+def latest_selection(observed, versions, kernels):
+    latest = {k: (versions.get(k) or [v])[0] for k, v in observed["parts"].items()}
+    return {"parts": latest, "kernel": kernels[0] if kernels else current_pair(observed), "tested_id": ""}
+
+
+def plan(selection, *, check_latest=False):
     doc = catalogue()
     if not isinstance(selection, dict) or set(selection) != {"parts", "kernel", "tested_id"}:
         raise ValueError("Select a cluster upgrade destination.")
@@ -170,7 +175,14 @@ def plan(selection):
             or not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(v, str) for v in pair)
             or not isinstance(tested_id, str)):
         raise ValueError("Choose versions from the list.")
-    actual, versions, report = inventory(doc, include_hosts=False)
+    actual, versions, report = inventory(doc, include_hosts=check_latest)
+    common = kernel_choices(doc, actual) if check_latest else None
+    if check_latest and selection != latest_selection(actual, versions, common):
+        raise ValueError("The latest stable versions changed. Check for updates again.")
+    return _route(doc, actual, versions, parts, pair, tested_id, common) + (report,)
+
+
+def _route(doc, actual, versions, parts, pair, tested_id, common):
     if parts.keys() != actual["parts"].keys():
         raise ValueError("The installed components changed. Review the versions again.")
     if any(v != actual["parts"][key] and v not in versions.get(key, ()) for key, v in parts.items()):
@@ -181,8 +193,10 @@ def plan(selection):
         KERNEL._number(pair[0])
         if "kernels" not in actual:
             actual = KERNEL.inventory(COMPONENTS.kget, COMPONENTS.NETWORK_PARTS, doc)
-        if pair not in kernel_choices(doc, actual):
+        if pair not in (common if common is not None else kernel_choices(doc, actual)):
             raise ValueError("The kernel package is unavailable on some hosts. Refresh Host updates.")
+    elif "kernels" in actual:
+        actual = uniform(actual, pair)
     projected = uniform(actual, pair)
     target, doc = destination(doc, {**projected, "parts": parts})
     if tested_id and (target.get("untested") or target["id"] != tested_id):
@@ -191,15 +205,25 @@ def plan(selection):
     if "kernels" in actual:
         steps, projected = KERNEL.project(doc, actual, target["id"], custom=target if target.get("untested") else None)
     steps += platform_steps(doc, projected, versions, target)
-    return actual, steps, target, report
+    return actual, steps, target
 
 
-def options():
+def options(*, latest_only=False):
     doc = catalogue()
     observed, versions, _ = inventory(doc, include_hosts=True)
     current = current_pair(observed)
     kernels = kernel_choices(doc, observed)
-    latest = {k: (versions.get(k) or [v])[0] for k, v in observed["parts"].items()}
+    latest = latest_selection(observed, versions, kernels)
+    if latest_only:
+        if not latest["kernel"]:
+            raise ValueError("No common kernel package is available. Refresh Host updates and check again.")
+        if latest["kernel"] == current and latest["parts"] == observed["parts"]:
+            return {"latest": None}
+        _, steps, _ = _route(doc, observed, versions, latest["parts"], latest["kernel"], "", kernels)
+        import homestead_combination_move as move
+        if reason := move.review_blocker(steps):
+            raise ValueError(reason)
+        return {"latest": latest, "installed": observed["parts"], "current": current}
     tested = None
     extras = GUARDED.shared_platforms(doc) if observed["topology"] == "single-node" else GUARDED.validated(doc)
     rows = [*C.rows(doc), *extras]
@@ -224,4 +248,4 @@ def options():
             continue
     return {"installed": observed["parts"], "current": current, "hosts": observed.get("kernels", {}),
             "versions": versions, "kernels": kernels, "tested": tested,
-            "latest": {"parts": latest, "kernel": kernels[0] if kernels else current, "tested_id": ""}}
+            "latest": latest}

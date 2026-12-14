@@ -108,6 +108,8 @@ def authorize(rollout, name, *, restarting=False):
     policy = POLICY.POLICIES["custom" if "custom" in plan else "validated"]
     if POLICY.settings() != policy or rollout.get("kernel_policy") != policy["host"]:
         raise ValueError("The update policy changed. Review the move again.")
+    if "custom" in plan and plan.get("strategy", "custom") != POLICY.strategy():
+        raise ValueError("The upgrade strategy changed. Review the update again.")
     if (step["part"] != "kernel" or step["node"] != name or ref["idx"] != link["move_step"]
             or rollout["nodes"] != [name] or not ref.get("accept_restarts")):
         raise ValueError("The host or restart approval does not match the reviewed step.")

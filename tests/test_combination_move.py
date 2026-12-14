@@ -429,6 +429,29 @@ class MoveTests(Store):
     def custom_mode(self):
         return self.enterContext(patch.object(POLICY, "settings", return_value=POLICY.POLICIES["custom"]))
 
+    def test_latest_strategy_offers_only_a_complete_forward_route_and_pins_approval(self):
+        POLICY.save_settings({"policy": "latest"})
+        self.assertEqual("latest", POLICY.preferences()["strategy"])
+        with self.assertRaisesRegex(ValueError, "strategy changed"):
+            self.call("preview", {"choices": True})
+        selected = self.call("preview", {"latest": True})["latest"]
+        partial = copy.deepcopy(selected)
+        partial["parts"]["multus"] = self.live["parts"]["multus"]
+        with self.assertRaisesRegex(ValueError, "latest stable"):
+            self.call("preview", {"custom":partial})
+        draft = self.call("preview", {"custom":selected})
+        self.assertEqual("latest", draft["strategy"])
+        POLICY.save_settings({"policy":"custom"})
+        self.assertEqual("custom", POLICY.preferences()["strategy"])
+        with self.assertRaisesRegex(ValueError, "strategy changed"):
+            self.accept(draft)
+        POLICY.save_settings({"policy":"latest"})
+        self.live["parts"] = selected["parts"]
+        self.assertIsNone(self.call("preview", {"latest":True})["latest"])
+        POLICY.save_settings({"policy":"validated"})
+        self.assertEqual("validated", POLICY.preferences()["strategy"])
+        self.assertFalse(self.submitted)
+
     def test_custom_latest_and_individual_versions_never_masquerade_as_signed(self):
         with self.assertRaisesRegex(ValueError, "Custom updates are off"):
             self.call("preview", {"choices":True})

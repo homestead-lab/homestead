@@ -2111,7 +2111,8 @@ html[data-theme="light"] .compose-editor{background:#fff}
 #combinationMoveStatus>.btn{margin-top:10px}
 @media(max-width:640px){
  .combo-timeline .ui-step-detail>.ui-more>summary{min-height:40px}
- .combo-switch .btn{min-height:40px}
+ .combo-switch{width:100%;display:grid;grid-template-columns:1fr 1fr 1fr}
+ .combo-switch .btn{min-height:44px;min-width:0;padding:6px 3px;white-space:normal;line-height:1.25}
  .combo-review .combo-hint{gap:4px 10px}
  .combo-review .combo-line strong{font-size:13px}
 }

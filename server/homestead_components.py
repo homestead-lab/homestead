@@ -546,7 +546,7 @@ def report(force=False, *, live=False, for_move=False):
                                     "target_id": route["target_id"], "steps": len(route["steps"]),
                                     "untested": sum(s["combination"] is None for s in route["steps"])}
     return {"distribution": distribution, "harvester": bool(p.get("harvester")), "components": rows, "pairs": pairs,
-            "installed_combination": installation,
+            "installed_combination": installation, "strategy": VALIDATED.strategy(),
             "checked": max((entry["at"] for entry in _releases.values()), default=0)}
 
 

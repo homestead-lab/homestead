@@ -226,12 +226,20 @@ Longhorn volumes. The signed result names both kernel revisions. The host
 update review shows which servers will move. The existing restart, drain,
 volume-health and canary checks still apply.
 
-The **Helm** page links to the same review for managed chart upgrades. An
-administrator can select **Custom** to allow platform upgrades without matching
-combination evidence and let the host package manager choose kernels. Homestead
-still checks known-bad platform releases. Existing installations keep an explicit
-custom choice covering both host and platform. Mixed preferences migrate to
-**Validated only**.
+The **Helm** page links to the same review for managed chart upgrades.
+An administrator chooses the **Cluster upgrade strategy** in Settings → Updates.
+Homestead remembers the choice for the cluster.
+
+- **Validated only** offers a tested destination for the installed cluster.
+- **Latest stable** shows one coordinated upgrade when the latest supported
+  stable versions are reachable. If they are already installed, no upgrade is
+  offered. A failed check explains what to resolve before reviewing an update.
+- **Custom** keeps individual controls and the optional cluster wizard.
+
+Latest stable and Custom allow untested combinations and let the host package
+manager choose kernels for ordinary OS updates. Both block known-bad releases.
+Changing the strategy starts no upgrades. Existing Custom installations keep
+their individual controls. Mixed preferences migrate to **Validated only**.
 
 In **Custom**, select **Upgrade cluster** to compare the latest stable releases
 with the latest reachable tested combination, or choose individual versions.
