@@ -117,6 +117,23 @@ configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings
 or refreshing its status installs nothing.
 
+**Restart a host when every volume keeps a healthy copy on another host** lets
+an update restart a host whose volumes keep one healthy copy elsewhere until it
+is back. They stay available while it restarts. Off by default. With it off,
+the review of an update asks, **Allow this time** or **Always allow**, and a run
+with nobody there skips that host's restart, goes on, and raises an alert. No
+setting lets an update restart a host that holds a volume's only healthy copy,
+or a volume that keeps one copy: restart that host from **Host actions**.
+
+**Restart hosts with apps that keep data on the host** lets an update restart a
+host whose apps keep data on the host's own disk, such as a local-path volume.
+Such an app is away while the host restarts. Off by default. With it off, a run
+skips that host's restart and says which setting allows it.
+
+These two settings replaced **Restart a host even when a volume has its only
+healthy copy there**, which allowed both. A cluster that had it on has both on. See
+[Several hosts, or all of them](Dashboard-and-nodes#several-hosts-or-all-of-them).
+
 An update of more than one host starts with one of them, the canary. By
 default it is the host with the fewest apps that is not running Homestead's
 leader. **First host** in the settings names another host, and the review of an
@@ -213,7 +230,11 @@ separate review for storage and backup choices.
 
 Opening a review makes no changes. After you choose **Start this move**, follow
 each step in **Jobs**. Homestead checks the versions and cluster health before
-continuing. If the move pauses, open **Needs attention** in Jobs and choose
+continuing. After a platform update step, it waits up to 20 minutes for apps,
+virtual machines, hosts and Longhorn volumes to recover before it pauses. A
+change since the review, such as a replaced app or host, or a faulted Longhorn
+volume, pauses the move at once. After a host restart it waits for the host to
+recover, as above. If the move pauses, open **Needs attention** in Jobs and choose
 **View component update** to see the individual update, if one started.
 **Cancel remaining steps** leaves completed changes in place and lets an
 update already underway finish. Resolve the problem and review a fresh plan
@@ -621,8 +642,12 @@ most recent 5,000 entries are kept.
 
 **Settings → Homestead → Configuration backup** saves Homestead's own setup to a
 file on your device: settings, users and roles, hardware features, VIPs, IP
-addresses, MQTT, Portal, network shares and SMB users, import sources and the
-VM image store. Pick which parts to include.
+addresses, MQTT, Portal, network shares and SMB users, import sources, the VM
+image store, the UPS, alerts (the alert webhook, log alerts and each person's
+quiet hours), OS update settings, the weekly trim, the ISO library's folders
+and the platform version policy. Pick which parts to include. **Backup target**
+(where volume backups go, with every access key it uses) is included only when
+ticked.
 
 The file holds password hashes and keys, so it is always encrypted with a
 passphrase you choose - at least 8 characters - which Homestead does not keep.
@@ -634,9 +659,30 @@ the rest stay as they are, and nothing is deleted. **Users and roles** is left
 unticked unless you choose it: restoring it replaces every account and
 password with the backup's and signs everyone out.
 
+A restore checks every chosen part before it writes anything: a backup that
+holds a value this Homestead does not accept (one made by a newer release,
+say) is refused, and nothing changes. A part that needs something Homestead
+cannot read now is not restored, and the result says why; the other parts go
+ahead. Alerts waits as a whole (its webhook and log alerts too) while the alert
+log cannot be read, since its quiet hours need it; the weekly trim waits while
+Longhorn's volumes cannot be read. A part whose current copy cannot be read is written anyway, since a
+restore is how a damaged copy is repaired; the result says it could not have
+been put back had its write failed. The UPS shutdown rule comes back turned
+off; turn it on again under UPS. The OS update first host comes back even
+when it is not a host here or now runs Homestead's leader; until you choose
+another, an update starts with the host with the fewest apps. The OS update rollout under way, the weekly
+trim's results and held alerts are not settings, and stay as they are.
+
 Not in a backup: workloads and their data (volume backups under Data
-protection hold those), and linked clusters - link them again after
-restoring onto a new install.
+protection hold those), linked clusters - link them again after restoring onto
+a new install - and Homestead's own records: storage jobs, alert history, push
+subscriptions and records of previous volumes.
+
+If Homestead finds a stored setting it does not accept (after going back to an
+older release, or a hand edit of its settings ConfigMap), Settings names it and
+uses that setting's default; every other setting stays as stored. Saving
+another section keeps the stored value, so a release that accepts it uses it
+again. **Use the default** beside it saves the default in its place.
 
 ## Redundancy
 

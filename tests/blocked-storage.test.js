@@ -41,7 +41,7 @@ for (const [label, storage] of [["blocked storage", blocked], ["damaged saved se
   test(`core.js and its parts load to the end with ${label}, using the default settings`, () => {
     const ctx = loadCore(storage());
     assert.deepEqual({ ...vm.runInContext("SET", ctx) },
-      { theme: "dark", bg: "soft", blur: 26, motion: "on", refresh: 15 });
+      { theme: "dark", bg: "soft", blur: 26, motion: "auto", motionV: 2, refresh: 15 });
     // Declared in core-paint.js and the last part: every part ran to its end.
     assert.equal(typeof vm.runInContext("PAGE_SNAPSHOT", ctx), "object");
     assert.equal(typeof vm.runInContext("logoReady", ctx), "function");

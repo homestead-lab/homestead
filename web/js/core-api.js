@@ -32,6 +32,23 @@ function abortPageReads() {
 }
 window.abortPageReads = abortPageReads;
 
+/* A signal that aborts when either does: AbortSignal.any, or by hand in a
+   browser without it (Chrome before 116, Firefox before 124, Safari before 17.4). */
+function eitherSignal(one, two) {
+  if (AbortSignal.any) return AbortSignal.any([one, two]);
+  const both = new AbortController();
+  const fired = one.aborted ? one : two.aborted ? two : null;
+  if (fired) { both.abort(fired.reason); return both.signal; }
+  // The first to fire passes its reason on (a timeout stays a TimeoutError)
+  // and takes both listeners off, so a long-lived page signal keeps none.
+  const stop = event => {
+    for (const signal of [one, two]) signal.removeEventListener("abort", stop);
+    both.abort(event.target.reason);
+  };
+  for (const signal of [one, two]) signal.addEventListener("abort", stop);
+  return both.signal;
+}
+
 async function api(path, opts) {
   // `keep` marks a read whose answer matters after the page changes.
   const readOnly = (!opts || !opts.method || opts.method === "GET") && !opts?.keep;
@@ -41,10 +58,11 @@ async function api(path, opts) {
   const page = readOnly && !opts?.signal ? pageReadSignal() : null;
   // `timeout` (ms) gives up on a request nothing will answer: a host that went
   // down mid-request leaves its connection open, and the browser waits on it
-  // long after Homestead is back.
-  if (opts?.timeout && !opts.signal && typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
-    const timeout = AbortSignal.timeout(opts.timeout);
-    opts = { ...opts, signal: page && AbortSignal.any ? AbortSignal.any([timeout, page]) : timeout };
+  // long after Homestead is back. With a caller's own signal both hold (deep
+  // sweep 20-9).
+  if (opts?.timeout && typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
+    const timeout = AbortSignal.timeout(opts.timeout), other = opts.signal || page;
+    opts = { ...opts, signal: other ? eitherSignal(timeout, other) : timeout };
   } else if (page) opts = { ...opts, signal: page };
   // Linked clusters: which one this goes to (fleet.js).
   if (window.fleetRoute) ({ path, opts } = window.fleetRoute(path, opts || {}));
@@ -86,7 +104,25 @@ function mustRead(path, what, opts) {
   return api(path, opts).catch(e => { throw Object.assign(new Error(`Homestead could not read ${what}. ${e.message}`), { status: e.status }); });
 }
 
+/* A write that is already on its way is not sent again (deep sweep 13-3): a
+   double click on Back up now made two backups. `key` names the action and
+   what it acts on, so the same button for another volume still runs. The
+   button pressed (the click that called the handler) shows it is working
+   until the answer. */
+const WRITES_RUNNING = new Set();
+async function inFlight(key, run, button = globalThis.event?.target?.closest?.("button")) {
+  if (WRITES_RUNNING.has(key)) return undefined;
+  WRITES_RUNNING.add(key);
+  if (button) { button.disabled = true; button.setAttribute("aria-busy", "true"); }
+  try { return await run(); }
+  finally {
+    WRITES_RUNNING.delete(key);
+    if (button) { button.disabled = false; button.removeAttribute("aria-busy"); }
+  }
+}
+window.inFlight = inFlight;
+
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  abandoned, pageReads, pageReadSignal, abortPageReads, api, mustRead
+  abandoned, pageReads, pageReadSignal, abortPageReads, eitherSignal, api, mustRead, WRITES_RUNNING, inFlight
 };

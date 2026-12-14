@@ -78,6 +78,8 @@ HELD_GRACE = 180
 # Longhorn reads 0 as never rebuild, which would leave volumes a copy short
 # without a word, so it is not offered.
 REBUILD = "concurrent-replica-rebuild-per-node-limit"
+# On, Longhorn may put a volume's copies on one host when there are too few (#16-4).
+SOFT_ANTI_AFFINITY = "replica-soft-anti-affinity"
 REBUILD_RANGE = (1, 10)
 # How long whether Longhorn removes orphan records by itself is kept (seconds).
 ORPHAN_KEEP = 300
@@ -475,6 +477,7 @@ def settings():
             "rwx_fast_failover": _setting(RWX_FAST, "false").lower() == "true",
             "replenish_wait": _int(_setting(REPLENISH, 600), 600),
             "rebuild_limit": _int(_setting(REBUILD, 5), 5),
+            "soft_anti_affinity": _setting(SOFT_ANTI_AFFINITY, "false").lower() == "true",
             "v2": v2_status()}
 
 
@@ -509,7 +512,11 @@ def capacity(cfg=None):
                           "used_gb": _gb(maximum - available), "free_gb": _gb(available),
                           "room_gb": 0.0 if reason else _gb(max(0, limit - scheduled)),
                           "physical_room_gb": 0.0 if reason else _gb(physical_room),
-                          "pct": round(scheduled / limit * 100, 1) if limit else 0.0, "blocked": reason})
+                          "pct": round(scheduled / limit * 100, 1) if limit else 0.0, "blocked": reason,
+                          # Off by a setting on the host or disk, not refused by Longhorn.
+                          "turned_off": not node_ok or disk_spec.get("allowScheduling", True) is False,
+                          # Homestead's own disk jobs turn copies off this way while they move them away.
+                          "evicting": disk_spec.get("evictionRequested") is True})
         usable = [d for d in disks if not d["blocked"]]
         allocated = sum(d["allocated_gb"] for d in disks)
         limit = sum(d["limit_gb"] for d in disks)
@@ -521,11 +528,42 @@ def capacity(cfg=None):
                       "used_gb": round(sum(d["used_gb"] for d in disks), 1), "pct": pct, "room_gb": room,
                       "physical_room_gb": physical_room,
                       "level": "crit" if not usable or pct >= CRIT_PCT else "warn" if pct >= WARN_PCT else "ok",
-                      "blocked": "" if usable else (disks[0]["blocked"] if disks else "no disks")})
+                      "blocked": "" if usable else (disks[0]["blocked"] if disks else "no disks"),
+                      # No copies can go there by the cluster's own choice (#16-8): no
+                      # Longhorn disk at all, or every disk turned off by a setting.
+                      "by_choice": "" if usable else ("no disks" if not disks else "" if not all(
+                          d["turned_off"] for d in disks) else "host off" if not node_ok else
+                          "disk job" if any(d["evicting"] for d in disks) else "disks off")})
     rooms = sorted((n["room_gb"] for n in nodes), reverse=True)
     largest = {str(copies): (rooms[copies - 1] if len(rooms) >= copies else 0.0) for copies in (1, 2, 3)}
     return {"over_provisioning": over, "minimal_available": minimal, "nodes": nodes, "largest": largest,
+            "soft_anti_affinity": bool(cfg.get("soft_anti_affinity")),
             "warn_pct": WARN_PCT, "crit_pct": CRIT_PCT}
+
+
+def class_room(cap, copies, disk_tags=(), node_tags=(), engine="v1"):
+    """The biggest new volume, in GiB, a storage class can place with this
+    many copies (#16-4): only disks that carry every one of the class's disk
+    tags, of its data engine (V2 on block disks, V1 on filesystem ones), on
+    hosts that carry every one of its host tags, as Longhorn places them. Each
+    copy needs a host of its own, unless Longhorn's replica soft anti-affinity
+    is on: then copies may share a host, and each needs a disk. capacity()'s
+    "largest" counts every disk. None when cap lists no hosts."""
+    nodes = cap.get("nodes") if isinstance(cap, dict) else None
+    if nodes is None:
+        return None
+    want_disk, want_node = set(disk_tags or ()), set(node_tags or ())
+    kind = "block" if str(engine or "v1").lower() == "v2" else "filesystem"
+    fits = lambda d: (not d.get("blocked") and (d.get("type") or "filesystem") == kind
+                      and want_disk <= set(d.get("tags") or ()))
+    hosts = [n for n in nodes if want_node <= set(n.get("tags") or ())]
+    if cap.get("soft_anti_affinity"):
+        rooms = sorted((d["room_gb"] for n in hosts for d in n.get("disks") or [] if fits(d)), reverse=True)
+    else:
+        rooms = sorted((max((d["room_gb"] for d in n.get("disks") or [] if fits(d)), default=0.0) for n in hosts),
+                       reverse=True)
+    copies = max(1, int(copies or 1))
+    return rooms[copies - 1] if len(rooms) >= copies else 0.0
 
 
 def status():
@@ -650,6 +688,25 @@ def alert_facts(cap):
     facts = []
     for node in cap.get("nodes") or []:
         if node["level"] == "ok":
+            continue
+        if node.get("by_choice"):
+            # Information, not a warning that never clears: nothing is wrong there.
+            name, why = node["name"], node["by_choice"]
+            facts.append({"signals": {"blocked": 0, "by_choice": why},
+                          "key": f"capacity:{name}", "category": "degraded", "severity": "info",
+                          "title": (f"{name} has no Longhorn disks" if why == "no disks" else
+                                    f"New volume copies are turned off on {name}"),
+                          "resolved": (f"{name} has a Longhorn disk now" if why == "no disks" else
+                                       f"New volume copies are allowed on {name} again"),
+                          "body": {"no disks": "Longhorn stores no volume copies on this host. "
+                                               "Add a disk to it for it to hold copies.",
+                                   "host off": "Scheduling is turned off for this host in Longhorn. "
+                                               "Copies already there stay.",
+                                   "disk job": "A disk job is moving copies off this host, so it takes no new ones. "
+                                               "Copies already there stay until the job moves them.",
+                                   "disks off": "Copies already there stay. To use this host again, choose Disks on "
+                                                "the Volumes page, then Allow new copies."}[why],
+                          "href": "/volumes"})
             continue
         facts.append({"signals": {"blocked": int(bool(node["blocked"])), "allocation_band": int(node["pct"] // 5)},
                       "key": f"capacity:{node['name']}", "category": "degraded", "severity": "degraded",

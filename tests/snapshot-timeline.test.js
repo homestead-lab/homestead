@@ -8,6 +8,7 @@ vm.createContext(context);
 require("./helpers/load-time")(context);
 context.jsArg = s => JSON.stringify(String(s ?? "")); context.jsq = s => (context.esc || String)(context.jsArg(s));
 vm.runInContext(fs.readFileSync("web/js/ui.js", "utf8"), context);
+context.inFlight = (key, run) => run();   // core-api.js's double-click guard (write-once.test.js)
 vm.runInContext(fs.readFileSync("web/js/views-protect.js", "utf8"), context);
 
 test("cleanup shows live volume-wide percentage and never invents completion", () => {

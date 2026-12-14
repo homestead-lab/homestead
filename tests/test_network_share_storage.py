@@ -211,7 +211,7 @@ class UnattendedRestartTests(Cluster):
 
     def test_data_on_the_host_still_holds_it_until_a_person_acts(self):
         refusal, may_clear, reasons = self.check([{"name": "files", "hostPath": {"path": "/srv/files"}}, NFS])
-        self.assertRegex(refusal, r"pods keep data on this host itself: lab/app \(/srv/files\)")
+        self.assertRegex(refusal, r"pods keep data on this host itself, which .* allows: lab/app \(/srv/files\)")
         self.assertNotIn(NAS, refusal)
         self.assertFalse(may_clear)
         # The update review's line for it names the host data only.

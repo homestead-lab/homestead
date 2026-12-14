@@ -86,3 +86,35 @@ test("Schedules names the reader's zone for its next runs, not just \"your time\
   assert.doesNotMatch(src, /next runs in your time`/);
   assert.match(src, /next runs in this browser's time zone \(\$\{esc\(yourZone\(\)\)\}\)/);
 });
+
+/* Under a minute (deep sweep 20-6): not "0m ago", and a time a little ahead
+   of this browser's clock is not "— ago". A missing time, or 0 (what the
+   server sends for "not known"), keeps its dash. */
+test("ages under a minute read just now, durations under a minute say so", () => {
+  assert.equal(run("fmtAgo(1)"), "just now");
+  assert.equal(run("fmtAgo(59)"), "just now");
+  assert.equal(run("fmtAgo(-3)"), "just now", "a clock a little behind the server's");
+  assert.equal(run("fmtAgo(-3600)"), "—", "a clock an hour behind says no age");
+  assert.equal(run("fmtAgo(60)"), "1m ago");
+  assert.equal(run("fmtAgo(0)"), "—");
+  assert.equal(run("fmtAgo(undefined)"), "—");
+  assert.equal(run("fmtUp(30)"), "under a minute");
+  assert.equal(run("fmtUp(90)"), "1m");
+  assert.equal(run("fmtUp(0)"), "—");
+  const chip = between(core, "const upChip", "const svcUrl");
+  vm.runInContext(chip, ctx);
+  assert.match(run("upChip(20)"), /<\/span>&lt;1m<\/span>$/);
+  assert.match(run("upChip(3700)"), /1h 1m<\/span>$/);
+});
+
+/* Start on another host (deep sweep 13-13) said "14:05 UTC" with no day. */
+test("Start on another host shows its times in this browser's zone, with the day", () => {
+  const src = fs.readFileSync("web/js/set-restart.js", "utf8");
+  const local = vm.createContext({ fmtAt: (v, o) => vm.runInContext("fmtAt", ctx)(v, o), String, Number, Math, Date });
+  vm.runInContext(between(src, "const setRestartClock", "function setRestartBody("), local);
+  const shown = vm.runInContext(`setRestartClock("${year}-03-04T08:09:10Z")`, local);
+  assert.doesNotMatch(shown, /UTC/);
+  assert.match(shown, /4 Mar|Mar 4/);
+  assert.match(shown, /09:09/, "08:09 UTC is 09:09 in Berlin");
+  assert.equal(vm.runInContext(`setRestartClock("")`, local), "unknown");
+});

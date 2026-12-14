@@ -219,7 +219,7 @@ function componentRow(c) {
     <div class="row">${c.id === "longhorn" ? actionBar([
       !running && c.next && {label:`Upgrade to ${c.next}`,run:`componentUpgrade(${jsq(c.id)})`,need:'admin'},
       {label:'V2 upgrade status',run:'lhV2Upgrade()'},
-      c.notes_url && {label:'Release notes',run:`window.open(${jsq(safeHref(c.notes_url))},'_blank','noopener,noreferrer')`}
+      c.notes_url && {label:'Release notes',run:`window.open(${jsq(safeUrl(c.notes_url))},'_blank','noopener,noreferrer')`}
     ]) : `${c.notes_url ? `<a class="btn sm" href="${safeHref(c.notes_url)}" target="_blank" rel="noopener noreferrer">${icon("ext")}Release notes</a>` : ""}${action}`}</div></div>`;
 }
 

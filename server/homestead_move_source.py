@@ -141,7 +141,7 @@ def _merge(kind, name, patch):
 
 
 # ------------------------------------------------------------------ describing
-def _clean_metadata(meta, namespace=None):
+def _clean_metadata(meta):
     meta = json.loads(json.dumps(meta or {}))
     for key in DROP_METADATA:
         meta.pop(key, None)
@@ -153,8 +153,6 @@ def _clean_metadata(meta, namespace=None):
         meta["annotations"] = annotations
     else:
         meta.pop("annotations", None)
-    if namespace is not None:
-        meta["namespace"] = namespace
     return meta
 
 

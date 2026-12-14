@@ -191,7 +191,7 @@ window.diskAdd = async (node, blockdevice = "", path = "", needsWipe = false) =>
       ${v2 ? "" : read.unread ? diskV2Unread(read) : '<div class="dim xs">The V2 engine is off. Turn it on under Settings › Hardware and storage to add a V2 disk.</div>'}</div>
     ${blockdevice ? `<label class="switch"><input type="checkbox" id="da_wipe" ${needsWipe ? "" : "disabled"}> Erase it first
       ${needsWipe ? '<span class="badtext xs">· It already has a filesystem or partitions, which are destroyed.</span>' : '<span class="dim xs">· It is blank.</span>'}</label>` : ""}
-    ${UI.actions(`<button class="btn pri" onclick="diskAddGo(${jsq(node)},${jsq(blockdevice)})">Add disk</button>
+    ${UI.actions(`<button class="btn pri" onclick="diskAddGo(${jsq(node)},${jsq(blockdevice)},${jsq(path)})">Add disk</button>
       <button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Cancel</button>`)}`);
 };
 /* Off Harvester: set a whole disk up for Longhorn from here. Homestead looks
@@ -427,11 +427,11 @@ window.diskRetireGo = async (node, disk) => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
-window.diskAddGo = async (node, blockdevice) => {
+window.diskAddGo = async (node, blockdevice, device = "") => {
   const body = { node, engine: $("#da_engine").value };
   if (blockdevice) {
     body.blockdevice = blockdevice; body.wipe = !!$("#da_wipe")?.checked;
-    if (body.wipe && !(await ask("Erase everything on this disk? This cannot be undone.", { title: "Erase disk", ok: "Erase disk", danger: true }))) return;
+    if (body.wipe && !(await ask("Erase everything on this disk? This cannot be undone.", { title: "Erase disk", ok: "Erase disk", danger: true, typed: device || blockdevice }))) return;
   } else body.path = $("#da_path").value.trim();
   try {
     const r = await api("/api/disks/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

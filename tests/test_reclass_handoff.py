@@ -551,6 +551,41 @@ class RestartTests(unittest.TestCase):
         self.assertFalse(cluster.item["ref"]["retain_resources"])
         self.assertEqual(1, len(seen))
 
+    def test_the_moved_volume_keeps_its_backup_schedules(self):
+        # #09-5: once the apps run on the copy, it is put in the old copy's groups and jobs.
+        bind = CopyCluster.bind_volume
+
+        def longhorn_volume(cluster, name, volume):            # both volumes are Longhorn's from the start
+            bind(cluster, name, volume)
+            cluster.objects["/api/v1/persistentvolumes/" + volume]["spec"]["csi"] = {
+                "driver": "driver.longhorn.io", "volumeHandle": volume}
+        with mock.patch.object(CopyCluster, "bind_volume", longhorn_volume):
+            cluster = self.ready()
+        lh = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes/"
+        schedules = {"recurring-job-group.longhorn.io/critical": "enabled"}
+        volumes = {"pv-data": {"metadata": {"name": "pv-data", "labels": dict(schedules)}},
+                   "pv-copy": {"metadata": {"name": "pv-copy", "labels": {"recurring-job-group.longhorn.io/default": "enabled"}}}}
+        read, send = cluster.read, cluster.send
+
+        def longhorn_read(path):
+            return copy.deepcopy(volumes[path[len(lh):]]) if path.startswith(lh) else read(path)
+
+        def longhorn_send(method, path, body, **kwargs):
+            if path.startswith(lh):
+                labels = volumes[path[len(lh):]]["metadata"]["labels"]
+                for key, value in body["metadata"]["labels"].items():
+                    labels.pop(key, None) if value is None else labels.__setitem__(key, value)
+                return body
+            return send(method, path, body, **kwargs)
+        cluster.read, cluster.send = longhorn_read, longhorn_send
+        cluster.restart()
+        dep = cluster.objects["/apis/apps/v1/namespaces/lab/deployments/app"]
+        dep["status"] = {"observedGeneration": 1, "replicas": 1, "readyReplicas": 1, "availableReplicas": 1, "updatedReplicas": 1}
+        status, _, message = cluster.restart()
+        self.assertEqual("succeeded", status, message)
+        self.assertEqual(schedules, volumes["pv-copy"]["metadata"]["labels"])
+        self.assertIn("data keeps its backup schedules: group critical.", message)
+
     def test_partial_restart_capacity_failure_does_not_roll_back_started_workload(self):
         cluster = self.ready(second=True)
         cluster.restart()

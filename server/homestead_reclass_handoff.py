@@ -663,9 +663,13 @@ def restart_stage(item, checkpoint, admission, *, journal_factory=JOURNAL.Journa
     waiting = _not_ready(item, writer, ref["consumers"], "restart:")
     if waiting:
         return _wait(item, "readiness", 96, "Waiting for workload readiness: " + ", ".join(waiting))
+    if "schedules" not in ref:
+        state = ref.get("cutover") or {}
+        ref["schedules"] = RC.carry_schedules(ref["namespace"], ref["claim"], state.get("old_pv"), state.get("new_pv"))
     ref.update(handoff_phase="done", retain_resources=False)
     checkpoint(item)
-    return "succeeded", 100, "Storage moved and the apps are ready. The original data is kept. Check the app data separately."
+    return "succeeded", 100, ("Storage moved and the apps are ready. The original data is kept. Check the app data separately."
+                              + (f" {ref['schedules']}" if ref.get("schedules") else ""))
 
 
 def _not_ready(item, writer, consumers, prefix):

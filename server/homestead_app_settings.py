@@ -214,6 +214,42 @@ def validate(value):
     return out
 
 
+# What Settings calls each section, for a notice that names one.
+SECTION_LABELS = {
+    "thresholds": "Health thresholds", "smart": "Drive health", "updates": "Updates",
+    "site_name": "Site name", "catalog_url": "App Store feed", "longhorn": "Offline rebuilding",
+    "placement": "Host placement", "restore_tests": "Restore tests", "mcp": "MCP server",
+    "metrics": "Metrics", "image_cleanup": "Image clean-up", "restore_swap": "Previous volumes",
+    "audit": "Audit log file",
+}
+UNREADABLE = {"section": "", "label": "All settings"}
+
+
+def read(raw):
+    """The stored settings as this release reads them, and what it refused.
+
+    Each section is checked on its own, so one this release does not accept
+    (a value from a newer release after a rollback, a typo in a hand edit)
+    falls back to its defaults by itself and is named in refused, as
+    {"section", "label", "error"}; every other section is used as stored."""
+    if not isinstance(raw, dict):
+        return validate({}), [{**UNREADABLE, "error": "the stored settings are not a settings document"}]
+    try:
+        return validate(raw), []
+    except (ValueError, TypeError, AttributeError):
+        pass
+    out, refused = validate({}), []
+    for section in DEFAULTS:
+        if section not in raw:
+            continue
+        try:
+            out[section] = validate({section: raw[section]})[section]
+        except (ValueError, TypeError, AttributeError) as error:
+            refused.append({"section": section, "label": SECTION_LABELS.get(section, section),
+                            "error": str(error) or "this value is not accepted"})
+    return out, refused
+
+
 ROUTES = {
     ("GET", "/api/settings"): ("viewer", lambda request: _bound["payload"]()),
     ("POST", "/api/settings"): ("admin", _save),

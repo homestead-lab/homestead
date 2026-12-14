@@ -109,8 +109,9 @@ async function removalLeftovers() {
     return;
   }
   const rows = cleanupRows(report, false);
+  const rebuilding = (report.stale_longhorn || []).some(n => n.replicas && !(n.only_copies || []).length);
   host.innerHTML = rows.length ? `<div class="card flat cleanup-card">${rows.join("")}</div>
-      <div class="dim xs" style="margin-top:6px">Volume copies can take a few minutes to rebuild on other hosts before Longhorn's record of the host can be removed.</div>`
+      ${rebuilding ? `<div class="dim xs" style="margin-top:6px">Volume copies can take a few minutes to rebuild on other hosts before Longhorn's record of the host can be removed.</div>` : ""}`
     : '<div class="note good">Nothing is left over.</div>';
   if (window.applyRole) window.applyRole();
 }
@@ -127,7 +128,10 @@ function cleanupRows(report, withDead = true) {
       <span>${m.stuck ? `Being deleted, but waiting on ${esc(m.node || "its host")}, which will not answer`
         : `Cluster API still lists it${m.node ? ` for ${esc(m.node)}, which has been removed` : ` (${esc(m.phase)})`}`}</span></div>
       <button class="btn sm ${m.stuck ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('machine',${jsq(m.name)},${m.stuck})">${m.stuck ? "Force" : "Delete"}</button></div>`),
-    ...report.stale_longhorn.map(n => `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
+    // A record of a volume's only copy is kept on purpose (deep sweep 09-8): no Force for it.
+    ...report.stale_longhorn.map(n => (n.only_copies || []).length ? `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
+      <span>It holds the only copy of ${esc(n.only_copies.join(", "))}, so its record is kept on purpose. It goes once ${n.only_copies.length === 1 ? "that volume is" : "those volumes are"} restored from a backup or deleted.</span></div></div>`
+      : `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
       <span>${n.replicas ? `${n.replicas} volume cop${n.replicas === 1 ? "y is" : "ies are"} still recorded there. They are rebuilt on other hosts automatically. Force the removal if the host is gone for good.` : "No volume copies are left, so it is safe to delete."}</span></div>
       <button class="btn sm ${n.replicas ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('longhorn',${jsq(n.name)},${!!n.replicas})">${n.replicas ? "Force" : "Delete"}</button></div>`),
     ...(report.passwords || []).map(s => `<div class="cleanup-row"><div><b>${esc(s.node)}'s host password</b>
@@ -191,7 +195,7 @@ window.clusterCleanup = async (kind, name, force = false) => {
     const what = kind === "machine" ? `the leftover Cluster API machine ${name}` : `Longhorn's record of ${name}`;
     const forced = kind === "machine"
       ? "\n\nIts deletion is waiting for a host that will not respond. Forcing it clears what holds it. Only do this if the host is gone for good."
-      : "\n\nLonghorn's records of volume copies there are also deleted, and the copies are rebuilt from the remaining ones. Only do this if the host is gone for good.";
+      : "\n\nLonghorn's records of volume copies there are also deleted. Each of those volumes has a healthy copy on another host. Only do this if the host is gone for good.";
     if (!(await ask(`${force ? "Force-delete" : "Delete"} ${what}?${force ? forced : ""}`, { title: force ? "Force-delete" : "Delete", ok: force ? "Force-delete" : "Delete", danger: true }))) return;
   }
   try {
@@ -339,6 +343,8 @@ window.nodeRemove = async name => {
   try {
     const result = await api("/api/cluster/remove-node", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ node: name, accept_loss: !!$("#rm_loss")?.checked, gone,
+        // The only copies the review showed: one lost since is refused, and the person reviews again.
+        reviewed_lost: window.__removalPlan?.lost_volumes || [],
         // Jobs it leaves, by id, as the review listed them: one started since still refuses.
         accept_jobs: gone && $("#rm_jobs")?.checked ? (window.__removalPlan?.disk_jobs || []).map(j => j.id) : [] }) });
     $("#mbody").innerHTML = `${UI.callout("ok", { html: `${esc(name)} is out of the cluster.` }, ``)}

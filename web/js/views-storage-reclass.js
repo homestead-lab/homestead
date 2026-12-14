@@ -170,7 +170,7 @@ window.reclassWatch = async id => {
 };
 
 window.reclassRemoveOld = async pv => {
-  if (!(await ask(`Remove the old copy ${pv}? Its data is deleted.`, { title: "Remove old copy", ok: "Remove old copy", danger: true }))) return;
+  if (!(await ask(`Remove the old copy ${pv}? Its data is deleted.`, { title: "Remove old copy", ok: "Remove old copy", danger: true, typed: pv }))) return;
   try {
     const r = await api("/api/volumes/old-copies/remove", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pv }) });

@@ -156,7 +156,7 @@ class AdmissionTests(Store):
     def test_delayed_distribution_plans_recheck_the_binding_after_the_controller_is_ready(self):
         pending = {"ref": {"component": "cluster", "phase": "controller", "to": "v1.32.2+k3s1", "combination_review": self.review}}
         changed = {"next": "v1.32.2+k3s1", "tested_upgrade": {"source_id": "another-observed-stack", "combination": self.dest["id"]}}
-        with mock.patch.object(COMPONENTS, "_plans_ready", return_value=True), mock.patch.object(COMPONENTS, "_component", return_value=changed), \
+        with mock.patch.object(COMPONENTS, "_controller_ready", return_value=True), mock.patch.object(COMPONENTS, "_component", return_value=changed), \
                 mock.patch.object(COMPONENTS, "_write_plans") as write:
             status, _, message = COMPONENTS.status(pending)
         self.assertEqual("failed", status)

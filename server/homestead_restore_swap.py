@@ -54,6 +54,8 @@ import homestead_job_errors as JOB_ERRORS
 import homestead_kube as KUBE
 import homestead_leader as LEADER
 import homestead_longhorn_restore as RESTORE
+import homestead_longhorn_volumes as LHVOL
+import homestead_memory as MEMORY
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_reclass as RECLASS
@@ -225,18 +227,7 @@ def _until(at, days):
 
 def _gib(quantity):
     """A claim's requested size in whole GiB (rounded up), 0 when unreadable."""
-    text = str(quantity or "").strip()
-    units = {"Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3, "Ti": 1024 ** 4, "K": 1000, "M": 1000 ** 2, "G": 1000 ** 3, "T": 1000 ** 4}
-    for unit, factor in sorted(units.items(), key=lambda u: -len(u[0])):
-        if text.endswith(unit):
-            text, scale = text[:-len(unit)], factor
-            break
-    else:
-        scale = 1
-    try:
-        return -(-int(float(text) * scale) // 1024 ** 3)
-    except ValueError:
-        return 0
+    return -(-MEMORY.quantity_bytes(quantity) // 1024 ** 3)       # every Kubernetes suffix (#20-8)
 
 
 def _volumes(dep):
@@ -746,6 +737,7 @@ def resolve(item, checkpoint, now=None):
                     raise
                 return _put_back(item, f"{app} was changed while it was stopped, so it was not swapped", now)
         _mark(item, old, ref.get("old_uid"), new, "restored" if ref["direction"] == "restore" else "swapped-back", now)
+        ref["schedules"] = _carry_schedules(ns, old, new)
         if ref["direction"] == "restore":
             ksend("PATCH", _pvc_path(ns, new), {"metadata": {"annotations": {RESTORED_INTO: f"{ns}/{app}"}}},
                   ctype="application/merge-patch+json")
@@ -755,7 +747,7 @@ def resolve(item, checkpoint, now=None):
         phase = "starting"
     if phase == "starting":
         if ref.get("replicas_before", 1) == 0:
-            return "succeeded", 100, f"{app} now uses {new}. It stays stopped, as it was. {_kept(ref, now)}"
+            return "succeeded", 100, f"{app} now uses {new}. It stays stopped, as it was. {_kept(ref, now)}{_said(ref)}"
         with fence(ref.get("old_volume")):
             _scale(ref, ref.get("replicas_before", 1))
         to("watching", started_at=now)
@@ -783,10 +775,10 @@ def resolve(item, checkpoint, now=None):
         ref.pop("bad_since", None)
         if state.get("state") == "off" or not state:
             if now - ref["rolled_at"] >= AUTOUPDATE.STEADY:
-                return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}"
+                return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}{_said(ref)}"
             return "running", 85, f"{app} is ready. Making sure it stays up."
         if fresh and state.get("state") in ("up", "slow"):
-            return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}"
+            return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}{_said(ref)}"
         if now - ref["rolled_at"] > AUTOUPDATE.ANSWER_WAIT:
             return _swap_back(item, to, f"did not answer within {AUTOUPDATE.ANSWER_WAIT // 60} minutes", now)
         return "running", 88, f"Waiting for {app} to answer"
@@ -806,6 +798,24 @@ def resolve(item, checkpoint, now=None):
             return "failed", 100, said + f" It is not ready on {old} yet either. Check its pods."
         return "running", 96, f"Swapped back to {old}. Waiting for {app} to be ready."
     return "failed", item.get("progress", 0), f"Unknown step {phase}"
+
+
+def _carry_schedules(ns, frm, to):
+    """The app's backup schedules go with it to the volume it now uses (#09-5):
+    the new volume is put in exactly the groups and jobs of the one it left,
+    which keeps its own. What the job's result says about it; "" when neither
+    is a Longhorn volume. A failure is said, and the swap goes on."""
+    try:
+        said = LHVOL.carry_schedules(_handle(kget(_pvc_path(ns, frm))), _handle(kget(_pvc_path(ns, to))), kget, ksend,
+                                     claim=(ns, to))
+    except Exception as error:
+        return (f"The backup schedules of {frm} could not be copied to {to} ({error}). "
+                f"Put {to} in them on the Data protection page.")
+    return f"It keeps the backup schedules of {frm}: {', '.join(said)}." if said else ""
+
+
+def _said(ref):
+    return f" {ref['schedules']}" if ref.get("schedules") else ""
 
 
 def _still_bad(ref, now):
@@ -950,7 +960,10 @@ def keep(body, role):
         if not now_record or now_record.get("uid") != record.get("uid"):
             raise ValueError(f"{ns}/{name} is not a previous volume")    # dropped or replaced meanwhile
         now_record.update(kept=want, reminded_at=None, held=None)
-    update_records(change)
+    # Under the jobs' lock, as the expiry's recheck and delete are (#10-5): a Keep
+    # pressed on any copy while a delete runs waits for it, then finds no record.
+    with OPS.transaction():
+        update_records(change)
     ksend("PATCH", _pvc_path(ns, name), {"metadata": {"annotations": {KEEP: "true" if want else None, REMINDED: None}}},
           ctype="application/merge-patch+json")
     record = read_records()[f"{ns}/{name}"]

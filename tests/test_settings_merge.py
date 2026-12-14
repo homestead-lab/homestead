@@ -38,9 +38,9 @@ class SettingsMergeTests(unittest.TestCase):
         for key in [k for k in server._cache if k.startswith("settings")]:
             server._cache.pop(key, None)
 
-    def call(self, method, body=None, revision="7", put_fails=None, before=None):
-        current = {"metadata": {"resourceVersion": revision},
-                   "data": {"settings.json": json.dumps(STORED)}}
+    def call(self, method, body=None, revision="7", put_fails=None, before=None, stored=None):
+        text = stored if isinstance(stored, str) else json.dumps(STORED if stored is None else stored)
+        current = {"metadata": {"resourceVersion": revision}, "data": {"settings.json": text}}
         handler = object.__new__(server.H)
         handler.path, handler.headers = "/api/settings", {}
         handler._guard = lambda path: False
@@ -125,6 +125,128 @@ class SettingsMergeTests(unittest.TestCase):
         result, send = self.call("POST", {"mcp": {"enabled": "yes"}})
         self.assertEqual(400, result[0])
         send.assert_not_called()
+
+
+
+# A stored value this release refuses: "auto" after a rollback to a release
+# that does not know it, a typo in a hand edit, a restore from a newer release.
+REFUSED = {**copy.deepcopy(STORED), "placement": {**STORED["placement"], "rebalance": "sometimes"}}
+
+
+class RefusedStoredSettingTests(unittest.TestCase):
+    setUp, forget, call, saved = (SettingsMergeTests.setUp, SettingsMergeTests.forget,
+                                  SettingsMergeTests.call, SettingsMergeTests.saved)
+
+    def test_only_the_refused_section_falls_back_to_its_defaults(self):
+        result, _ = self.call("GET", stored=REFUSED)
+        self.assertEqual(200, result[0])
+        settings = result[1]
+        self.assertEqual("Shed", settings["site_name"])
+        self.assertEqual(STORED["updates"], settings["updates"])
+        self.assertEqual("off", settings["placement"]["rebalance"])
+        self.assertEqual("7", settings["revision"])
+
+    def test_the_settings_name_the_section_that_was_refused_and_why(self):
+        result, _ = self.call("GET", stored=REFUSED)
+        [refused] = result[1]["unaccepted"]
+        self.assertEqual("placement", refused["section"])
+        self.assertTrue(refused["label"])
+        self.assertIn("after a host comes back", refused["error"])
+
+    def test_settings_that_are_all_accepted_name_nothing(self):
+        result, _ = self.call("GET")
+        self.assertEqual([], result[1]["unaccepted"])
+
+    def test_every_other_reader_gets_the_stored_values_too(self):
+        with mock.patch.object(server.KUBE_HELPERS, "kget", return_value={
+                "metadata": {"resourceVersion": "7"}, "data": {"settings.json": json.dumps(REFUSED)}}):
+            settings = server.SETTINGS_HELPERS.get_app_settings()
+        self.assertEqual("maintenance_window", settings["updates"]["policy"])
+        self.assertEqual([5, 6], settings["updates"]["maintenance"]["days"])
+
+    def test_a_save_of_another_section_keeps_every_stored_setting(self):
+        result, send = self.call("POST", {"mcp": {"enabled": True}, "revision": "7"}, stored=REFUSED)
+        self.assertEqual(200, result[0])
+        saved = self.saved(send)
+        self.assertTrue(saved["mcp"]["enabled"])
+        self.assertEqual(REFUSED["placement"], saved["placement"])
+        for section in ("site_name", "catalog_url", "updates", "thresholds", "smart"):
+            self.assertEqual(STORED[section], saved[section], section)
+
+    def test_a_save_of_the_whole_document_as_read_keeps_the_refused_section(self):
+        # The Settings page, and server code that reads, changes and saves,
+        # send back every section as read: the refused one shows its defaults.
+        read, _ = self.call("GET", stored=REFUSED)
+        body = {k: v for k, v in read[1].items() if k not in ("info", "unaccepted")}
+        self.forget()
+        result, send = self.call("POST", {**body, "site_name": "Barn"}, stored=REFUSED)
+        self.assertEqual(200, result[0])
+        saved = self.saved(send)
+        self.assertEqual("Barn", saved["site_name"])
+        self.assertEqual("sometimes", saved["placement"]["rebalance"])
+
+    def test_a_save_that_changes_the_refused_section_replaces_it(self):
+        change = {"placement": {"rebalance": "suggest", "mode": "spread"}, "revision": "7"}
+        result, send = self.call("POST", change, stored=REFUSED)
+        self.assertEqual(200, result[0])
+        self.assertEqual("suggest", self.saved(send)["placement"]["rebalance"])
+
+    def test_a_change_to_the_refused_section_is_still_checked(self):
+        change = {"placement": {"rebalance": "never", "mode": "spread"}, "revision": "7"}
+        result, send = self.call("POST", change, stored=REFUSED)
+        self.assertEqual(400, result[0])
+        send.assert_not_called()
+
+    def test_a_save_keeps_settings_this_release_does_not_know(self):
+        newer = {**copy.deepcopy(STORED), "backups": {"window": "01:00"}}
+        newer["updates"] = {**newer["updates"], "hold_minutes": 30}
+        result, send = self.call("POST", {"site_name": "Barn", "revision": "7"}, stored=newer)
+        self.assertEqual(200, result[0])
+        saved = self.saved(send)
+        self.assertEqual({"window": "01:00"}, saved["backups"])
+        self.assertEqual(30, saved["updates"]["hold_minutes"])
+        self.assertEqual("maintenance_window", saved["updates"]["policy"])
+        self.assertNotIn("revision", saved)
+
+    def test_stored_settings_that_cannot_be_read_at_all_are_named_and_kept_aside_on_save(self):
+        read, _ = self.call("GET", stored="{not json")
+        self.assertEqual("", read[1]["unaccepted"][0]["section"])
+        self.assertEqual("", read[1]["site_name"])
+        self.forget()
+        result, send = self.call("POST", {"site_name": "Barn", "revision": "7"}, stored="{not json")
+        self.assertEqual(200, result[0])
+        body = send.call_args.args[2]
+        self.assertEqual("{not json", body["data"]["settings.unreadable.json"])
+        self.assertEqual("Barn", json.loads(body["data"]["settings.json"])["site_name"])
+
+
+    def test_the_text_kept_beside_survives_every_later_save(self):
+        later = {"metadata": {"resourceVersion": "8"},
+                 "data": {"settings.json": json.dumps(STORED), "settings.unreadable.json": "{not json"}}
+        with mock.patch.object(server.KUBE_HELPERS, "kget", return_value=later), \
+             mock.patch.object(server.KUBE_HELPERS, "ksend") as send, \
+             mock.patch.object(CHECKS, "invalidate"), \
+             mock.patch.object(server.SETTINGS_HELPERS, "_fleet_rename"):
+            server.SETTINGS_HELPERS.save_app_settings({"site_name": "Barn", "revision": "8"})
+        self.assertEqual("{not json", send.call_args.args[2]["data"]["settings.unreadable.json"])
+
+    def test_use_the_default_saves_the_default_over_the_refused_section(self):
+        read, _ = self.call("GET", stored=REFUSED)
+        body = {k: v for k, v in read[1].items() if k not in ("info", "unaccepted")}
+        self.forget()
+        result, send = self.call("POST", {**body, "reset": ["placement"]}, stored=REFUSED)
+        self.assertEqual(200, result[0])
+        saved = self.saved(send)
+        self.assertEqual("off", saved["placement"]["rebalance"])
+        self.assertNotIn("reset", saved)
+        self.assertNotIn("unaccepted", result[1], "nothing refused is left")
+
+    def test_a_reset_that_is_not_a_list_of_section_names_is_refused(self):
+        for reset in ([{}], "placement", [["placement"]]):
+            with self.subTest(reset=reset):
+                result, send = self.call("POST", {"site_name": "Barn", "reset": reset}, stored=REFUSED)
+                self.assertEqual(400, result[0])
+                send.assert_not_called()
 
 
 if __name__ == "__main__":

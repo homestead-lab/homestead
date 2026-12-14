@@ -18,9 +18,20 @@ KV = "/apis/kubevirt.io/v1/"
 LEASES = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases"
 
 
+class NotSettled(ValueError):
+    """The cluster is still converging (a rollout, a restart, a migration, a
+    rebuild): a move waits a while for it after a step. A plain ValueError is a
+    real change or problem and pauses the move at once."""
+
+
 def _required(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def _settling(ok, message):
+    if not ok:
+        raise NotSettled(message)
 
 
 def _key(obj, namespaced=True):
@@ -40,16 +51,16 @@ def _hosts(read, snapshot, now):
     voters = 0
     for node in nodes:
         name, meta = _key(node, False), node["metadata"]
-        _required(name not in snapshot["hosts"] and not meta.get("deletionTimestamp") and not node["spec"].get("unschedulable")
-                  and _ready(node), f"Host {name} must be Ready and available for scheduling.")
+        _required(name not in snapshot["hosts"] and not meta.get("deletionTimestamp"), f"Host {name} must be Ready and available for scheduling.")
+        _settling(not node["spec"].get("unschedulable") and _ready(node), f"Host {name} must be Ready and available for scheduling.")
         conditions = {c["type"]: c["status"] for c in node["status"]["conditions"]}
         for issue in ("DiskPressure", "MemoryPressure", "PIDPressure"):
-            _required(conditions.get(issue) == "False", f"Host {name} has not cleared {issue}.")
-        _required(conditions.get("NetworkUnavailable", "False") == "False", f"Host {name} reports a network problem.")
+            _settling(conditions.get(issue) == "False", f"Host {name} has not cleared {issue}.")
+        _settling(conditions.get("NetworkUnavailable", "False") == "False", f"Host {name} reports a network problem.")
         lease = leases.get(name) or {}
         renewed = datetime.fromisoformat((lease.get("renewTime") or "1970-01-01T00:00:00Z").replace("Z", "+00:00"))
         duration = lease.get("leaseDurationSeconds")
-        _required(lease.get("holderIdentity") == name and type(duration) is int and 0 < duration <= 120
+        _settling(lease.get("holderIdentity") == name and type(duration) is int and 0 < duration <= 120
                   and -5 <= (now - renewed).total_seconds() <= duration, f"Host {name} has no current kubelet heartbeat.")
         roles = sorted(k for k in meta.get("labels", {}) if k.startswith("node-role.kubernetes.io/"))
         server = bool({"node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/master"} & set(roles))
@@ -83,7 +94,7 @@ def _workloads(read, snapshot):
                     start = (spec.get("ordinals") or {}).get("start", 0)
                     partition = (strategy.get("rollingUpdate") or {}).get("partition", 0)
                     ok = ok and status.get("updatedReplicas", 0) >= max(0, min(wanted, start + wanted - partition))
-            _required(ok, f"Wait for {kind} {name} to finish rolling out and recover its {wanted} ready replicas.")
+            _settling(ok, f"Wait for {kind} {name} to finish rolling out and recover its {wanted} ready replicas.")
             # A platform release can legitimately replace its own controller.
             # Retain the stable identity and requested scale of user workloads.
             system = NAMESPACES.is_system({"metadata": {"name": meta["namespace"]}})
@@ -112,7 +123,7 @@ def _pods(read, snapshot, controllers):
             continue
         if owners and status.get("phase") in ("Succeeded", "Failed"):
             continue  # A controller's replaced pod is history; its current desired capacity was checked separately.
-        _required(CLUSTER._pod_ready(pod) and _ready(pod), f"Wait for pod {name} and its containers to become Ready.")
+        _settling(CLUSTER._pod_ready(pod) and _ready(pod), f"Wait for pod {name} and its containers to become Ready.")
         _required(spec.get("nodeName") in snapshot["hosts"], f"Pod {name} must be running on a reviewed Ready host.")
         labels = meta.get("labels") or {}
         if labels.get("kubevirt.io") == "virt-launcher" and labels.get("kubevirt.io/created-by") in vm_owners:
@@ -131,7 +142,7 @@ def _pods(read, snapshot, controllers):
             if "persistentVolumeClaim" in volume:
                 claims.add(meta["namespace"] + "/" + volume["persistentVolumeClaim"]["claimName"])
     for uid, (kind, name, desired) in controllers.items():
-        _required(len(live.get(uid, set())) >= desired, f"Wait for {desired} live Ready pods of {kind} {name}.")
+        _settling(len(live.get(uid, set())) >= desired, f"Wait for {desired} live Ready pods of {kind} {name}.")
     return claims, launchers
 
 
@@ -153,19 +164,20 @@ def _vms(read, snapshot, launchers):
                         and (not instance or instance["status"]["phase"] == "Succeeded")):
             skipped.add(name)
             continue
-        _required(not vm["metadata"].get("deletionTimestamp") and vm["status"].get("ready") is True
+        _required(not vm["metadata"].get("deletionTimestamp"), f"Wait for virtual machine {name} to recover.")
+        _settling(vm["status"].get("ready") is True
                   and any(o.get("uid") == vm["metadata"]["uid"] and o.get("kind") == "VirtualMachine"
                           for o in (instance or {}).get("metadata", {}).get("ownerReferences", [])), f"Wait for virtual machine {name} to recover.")
         snapshot["workloads"]["VirtualMachine/" + name] = [vm["metadata"]["uid"], 1]
     for name, vmi in instances.items():
         if name in skipped:
             continue
-        _required(not vmi["metadata"].get("deletionTimestamp") and vmi["status"].get("phase") == "Running" and _ready(vmi),
+        _settling(not vmi["metadata"].get("deletionTimestamp") and vmi["status"].get("phase") == "Running" and _ready(vmi),
                   f"Wait for virtual machine instance {name} to be Running and Ready.")
-        _required((vmi["metadata"]["uid"], vmi["status"].get("nodeName")) in launchers,
+        _settling((vmi["metadata"]["uid"], vmi["status"].get("nodeName")) in launchers,
                   f"Wait for the running launcher pod on the current host of virtual machine {name}.")
         migration = vmi["status"].get("migrationState") or {}
-        _required(not migration or migration.get("completed") is True, f"Wait for the migration of {name} to finish.")
+        _settling(not migration or migration.get("completed") is True, f"Wait for the migration of {name} to finish.")
         if "VirtualMachine/" + name not in snapshot["workloads"]:
             snapshot["workloads"]["VirtualMachineInstance/" + name] = [vmi["metadata"]["uid"], 1]
 
@@ -200,12 +212,16 @@ def _storage(read, handles, snapshot):
             if disk.get("diskUUID"):
                 disks[(_key(node, False), disk["diskUUID"])] = {c["type"]: c for c in disk["conditions"]}
     busy = STORAGE._engine_progress(engines)
+    # A rebuild, restore or clean-up that reports an error is a fault, not settling.
+    failed = sorted(name for name, work in busy.items()
+                    if any((work.get(kind) or {}).get("error") for kind in ("rebuild", "restore"))
+                    or (work.get("snapshot_cleanup") or {}).get("errors"))
     if busy:
-        name = sorted(busy)[0]
-        raise ValueError(f"Longhorn volume {name} has an active or failed storage operation ({', '.join(busy[name])}).")
+        name = (failed or sorted(busy))[0]
+        raise (ValueError if failed else NotSettled)(f"Longhorn volume {name} has an active or failed storage operation ({', '.join(busy[name])}).")
     for engine in engines:
         for backup in (engine["status"].get("backupStatus") or {}).values():
-            _required(backup.get("state", "").lower() in ("complete", "completed", "error"),
+            _settling(backup.get("state", "").lower() in ("complete", "completed", "error"),
                       f"Wait for the Longhorn backup on {engine['spec']['volumeName']} to finish.")
     for volume in volumes:
         name, meta, status = _key(volume, False), volume["metadata"], volume["status"]
@@ -214,19 +230,21 @@ def _storage(read, handles, snapshot):
         if state == "detached" and name not in handles and robustness in ("healthy", "unknown"):
             continue
         wanted = volume["spec"]["numberOfReplicas"]
-        _required(not meta.get("deletionTimestamp") and state == "attached" and robustness == "healthy" and type(wanted) is int
-                  and wanted > 0 and not status.get("restoreRequired"), f"Longhorn volume {name} must finish recovery and have all its copies.")
+        _required(not meta.get("deletionTimestamp") and type(wanted) is int and wanted > 0 and not status.get("restoreRequired"),
+                  f"Longhorn volume {name} must finish recovery and have all its copies.")
+        _required(robustness != "faulted", f"Longhorn volume {name} must finish recovery and have all its copies.")
+        _settling(state == "attached" and robustness == "healthy", f"Longhorn volume {name} must finish recovery and have all its copies.")
         def owned(obj):
             return (obj["spec"].get("volumeName") == name and obj["spec"].get("active") is True
                     and not obj["metadata"].get("deletionTimestamp")
                     and any(o.get("uid") == meta["uid"] for o in obj["metadata"].get("ownerReferences", [])))
         current = [e for e in engines if owned(e)]
-        _required(len(current) == 1 and current[0]["status"].get("currentState") == "running", f"Cannot verify the active engine for {name}.")
+        _settling(len(current) == 1 and current[0]["status"].get("currentState") == "running", f"Cannot verify the active engine for {name}.")
         modes = current[0]["status"].get("replicaModeMap") or {}
         copies = [r for r in replicas if owned(r) and REBUILD.whole(r) and r["status"].get("currentState") == "running"
                   and r["spec"].get("healthyAt") and r["spec"].get("diskID")
                   and modes.get(r["metadata"]["name"]) == "RW" and r["spec"].get("nodeID") in snapshot["hosts"]]
-        _required(len(copies) == wanted and len({r["spec"]["nodeID"] for r in copies}) == wanted
+        _settling(len(copies) == wanted and len({r["spec"]["nodeID"] for r in copies}) == wanted
                   and len({r["spec"]["diskID"] for r in copies}) == wanted
                   and set(modes.values()) == {"RW"} and len(modes) == wanted,
                   f"Wait for {wanted} independent ready copies of Longhorn volume {name}.")
@@ -252,7 +270,7 @@ def observe(read, parts, *, baseline=None, jobs=None, readyz=None, now=None):
                 raise ValueError(f"Finish the storage job {job.get('title') or kind} before moving the platform.")
         stage = "Kubernetes API and datastore readiness"
         answer = (readyz or KUBE.raw_get)("/readyz")
-        _required(answer.strip() == "ok", "Kubernetes and its datastore must pass the API readiness checks.")
+        _settling(answer.strip() == "ok", "Kubernetes and its datastore must pass the API readiness checks.")
         result = {"hosts": {}, "workloads": {}, "claims": {}, "volumes": {}}
         stage = "host readiness and heartbeats"
         _hosts(read, result, now or datetime.now(timezone.utc))
@@ -277,4 +295,5 @@ def observe(read, parts, *, baseline=None, jobs=None, readyz=None, now=None):
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError(f"Cannot verify {stage}. Refresh cluster health before continuing.") from error
+        # A read that fails (a server restarting on its new version) is not a finding about the cluster.
+        raise NotSettled(f"Cannot verify {stage}. Refresh cluster health before continuing.") from error

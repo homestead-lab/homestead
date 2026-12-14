@@ -1,12 +1,17 @@
 /* Homestead core: how times, counts and Kubernetes states are written. A classic script, loaded right after core.js (#911). */
+/* Under a minute is said, not "0m" (deep sweep 20-6). 0 and a missing value
+   are a dash: the server sends 0 for a time it does not know. */
 const fmtUp = sec => {
   if (!sec || sec < 0) return "—";
+  if (sec < 60) return "under a minute";
   const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
   if (d) return h ? `${d}d ${h}h` : `${d}d`;
   if (h) return m ? `${h}h ${m}m` : `${h}h`;
   return `${m}m`;
 };
-const fmtAgo = sec => sec ? fmtUp(sec) + " ago" : "—";
+// A time a little ahead of this browser's clock (up to 5 minutes) is just now
+// too; further ahead, the clocks disagree and no age is said.
+const fmtAgo = sec => !sec || sec <= -300 ? "—" : sec < 60 ? "just now" : fmtUp(sec) + " ago";
 /* One way to write a time (#503). An API time is ISO text, epoch seconds or
    milliseconds. It is shown in the reader's own time, without seconds, with
    the year only when it isn't this year, and its UTC value on hover. */
@@ -39,7 +44,7 @@ const fmtNext = v => { const at = asDate(v); return at ? `<span data-tip="${esc(
 /* Said once on a page or dialog that shows times to come in local time. */
 const yourZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
 const zoneLine = () => `Times use this browser's time zone (${yourZone()})`;
-const upChip = sec => `<span class="uptime"><span class="ld"></span>${fmtUp(sec)}</span>`;
+const upChip = sec => `<span class="uptime"><span class="ld"></span>${sec > 0 && sec < 60 ? "&lt;1m" : fmtUp(sec)}</span>`;
 const svcUrl = (ip, port) => `${[443, 8443, 9443].includes(+port) ? "https" : "http"}://${ip}:${port}`;
 window.openSvc = (ip, port) => window.open(svcUrl(ip, port), "_blank", "noopener");
 /* A count in words: plural(1, "pod") is "1 pod", plural(3, "pod") "3 pods". */

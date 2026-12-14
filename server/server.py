@@ -407,7 +407,7 @@ ICONS.bind(DATA_DIR)
 import homestead_volumes as VOLUMES
 import homestead_smart as SMART
 import homestead_shares as SHARES
-import homestead_networking as NETWORK, homestead_vip_registry as VIP_REGISTRY, homestead_network_inventory as NET_INVENTORY, homestead_network_services as NET_SERVICES
+import homestead_networking as NETWORK, homestead_network_inventory as NET_INVENTORY, homestead_network_services as NET_SERVICES
 import homestead_flow as FLOW
 import homestead_firewall as FIREWALL
 import homestead_routes as MODULE_ROUTES
@@ -697,7 +697,7 @@ OS_ROLLOUT.bind(kget, PLATFORM.detect, HOST_OS, POWER_JOBS.rollout_reboot, opera
                                           {"kind": "Node", "name": ", ".join(rollout["nodes"])[:200]}, "/nodes",
                                           {"rollout": rollout["id"], **rollout.get("move", {})},
                                           "In the weekly window" if rollout["reason"] == "schedule" else "Starting"),
-                lambda node, since: POWER_JOBS.rollout_power_job(node, since), lambda node, risk: POWER_JOBS.rollout_check(node, risk))
+                lambda node, since: POWER_JOBS.rollout_power_job(node, since), lambda node, *allow: POWER_JOBS.rollout_check(node, *allow))
 DISK_SETUP.bind(HOSTRUN)
 HOST_BRIDGE.bind(HOSTRUN, kget, ksend)
 HOST_BONDS.bind(HOSTRUN, kget, ksend, PLATFORM.detect)
@@ -911,34 +911,9 @@ API_V1.bind(nodes=lambda: CACHE.cached("nodes", 5, NODES.get_nodes), workloads=l
             version=lambda: HOMESTEAD_VERSION)
 
 
-# Homestead's own configuration, part by part, for its backup and restore.
-# Linked clusters are not a part: restoring an old shared key cuts the links.
-CONFIG.bind(kget, ksend, HOMESTEAD_VERSION, [
-    {"id": "settings", "label": "Settings", "detail": "Site name, health thresholds, update policy, App Store feed",
-     "objects": [("configmaps", DEFAULT_NS, _settings_map())]},
-    {"id": "users", "label": "Users and roles", "detail": "Every account, its role and password",
-     "caution": "Replaces every account and password with the backup's, and signs everyone out. Sign in again with an account from the backup.",
-     "default": False, "objects": [("secrets", DEFAULT_NS, AUTH.SECRET_NAME())]},
-    {"id": "hardware", "label": "Hardware features", "detail": "Device mappings: iGPU, Coral, USB and the rest",
-     "objects": [("configmaps", DEFAULT_NS, HW._hardware_map())]},
-    {"id": "vips", "label": "Virtual IPs", "detail": "The saved virtual IPs, their labels and the default app virtual IP",
-     "objects": [("configmaps", DEFAULT_NS, VIP_REGISTRY.VIP_MAP)]},
-    {"id": "ipam", "label": "IP addresses", "detail": "Subnets, documented addresses, and the UniFi connection",
-     "objects": [("configmaps", DEFAULT_NS, IPAM._map()), ("secrets", DEFAULT_NS, IPAM._secret())]},
-    {"id": "mqtt", "label": "MQTT", "detail": "The broker, its credentials and what is published",
-     "objects": [("configmaps", DEFAULT_NS, MQTT._map()), ("secrets", DEFAULT_NS, MQTT._secret())]},
-    {"id": "portal", "label": "Portal", "detail": "Its sections and tiles",
-     "objects": [("configmaps", DEFAULT_NS, PORTAL._map())]},
-    {"id": "group-tiers", "label": "Group tiers", "detail": "The priority tier each Containers group gives the apps that follow it",
-     "objects": [("configmaps", DEFAULT_NS, GROUPS._map())]},
-    {"id": "shares", "label": "Network shares", "detail": "Shares, their options, and SMB users",
-     "caution": "Restores the share settings and SMB users. The volumes they point at must still exist.",
-     "objects": [("configmaps", SMB_NAMESPACE, SHARES.CONFIGMAP()), ("secrets", SMB_NAMESPACE, SHARES.SECRET())]},
-    {"id": "sources", "label": "Import sources", "detail": "Unraid and Docker hosts to import from",
-     "objects": [("configmaps", DEFAULT_NS, IMP._sources_map())]},
-    {"id": "vmstore", "label": "VM image store", "detail": "The cloud images kept, and whether they refresh",
-     "objects": [("configmaps", DEFAULT_NS, VMSTORE.CONFIGMAP)]},
-], site=lambda: (CACHE.cached("settings", 15, SETTINGS_HELPERS.get_app_settings) or {}).get("site_name", ""),
+import homestead_config_parts as CONFIG_PARTS
+CONFIG.bind(kget, ksend, HOMESTEAD_VERSION, CONFIG_PARTS.parts(DEFAULT_NS, SMB_NAMESPACE, _settings_map()),
+    site=lambda: (CACHE.cached("settings", 15, SETTINGS_HELPERS.get_app_settings) or {}).get("site_name", ""),
     after_restore=_config_restored)
 CLUSTER.bind(kget, SYS_NS, lambda: CACHE.cached("nodes", 5, NODES.get_nodes), lambda: OVERVIEW_ROUTES.get_overview())
 CONSOLE_PROXY = CONSOLE.ConsoleProxy(API, TOKEN, CTX, DATA_DIR, SYS_NS, {DEFAULT_NS}, kget)

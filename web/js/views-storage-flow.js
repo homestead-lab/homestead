@@ -291,7 +291,7 @@ function drawArch(keep = STATE.data.archKeep) {
     const edge = el.closest(".a2vip, .a2node")?.getBoundingClientRect() || b;
     return { l: edge.left - R.left, r: edge.right - R.left, y: b.top - R.top + b.height / 2 };
   };
-  const motion = SET.motion !== "off";
+  const motion = !motionOff();
   svg.innerHTML = (STATE.data.alinks || []).map(([a, b, type]) => {
     const A = box(a), B = box(b);
     if (!A || !B) return "";

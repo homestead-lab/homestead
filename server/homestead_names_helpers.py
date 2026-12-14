@@ -48,6 +48,26 @@ def _dns_name(value, label="name"):
     return value
 
 
+# Before Kubernetes 1.36 (RelaxedServiceNameValidation, on by default from 1.36)
+# a Service name must start with a letter, so an app that gets a Service must
+# too. An unknown version is taken as an older one: refusing a name costs a
+# rename, letting it through leaves the app without its Service (#1731).
+RELAXED_SERVICE_NAMES = (1, 36)
+
+
+def service_name(name, kube_version):
+    """name, or ValueError when the cluster will refuse it for a Service."""
+    if name[:1].isalpha():
+        return name
+    found = re.match(r"v?(\d+)\.(\d+)", str(kube_version or ""))
+    if found and (int(found[1]), int(found[2])) >= RELAXED_SERVICE_NAMES:
+        return name
+    # A suggestion that is itself a name Kubernetes takes (63 characters at most).
+    example = f", for example app-{name}" if len("app-" + name) <= 63 else ""
+    raise ValueError(f"{name} must start with a letter on this cluster{example}. "
+                     "Before Kubernetes 1.36 the name of an app with a port others reach cannot start with a digit.")
+
+
 # Logos whose cached file is missing here - a workload moved from another
 # cluster before moves brought logos, or a data volume that was replaced -
 # fetched again in the background: reference -> what it is cached as now.

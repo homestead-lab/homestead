@@ -121,7 +121,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["portal-link"] = id => {
     a?.state === "down" && a.error && ["Why", esc(a.error), "alert"],
     ["Checked", a?.monitored ? "By Monitoring, every minute" : a ? "Whether its port takes a connection" : "Not yet", "clock"],
     link.note && ["Note", esc(link.note), "info"],
-  ], link: { label: `Open ${link.title}`, onclick: `window.open(${JSON.stringify(safeHref(link.url))},'_blank','noopener')` } });
+  ], link: { label: `Open ${link.title}`, onclick: `window.open(${jsArg(safeUrl(link.url))},'_blank','noopener')` } });
 };
 
 window.portalRecheck = async () => {

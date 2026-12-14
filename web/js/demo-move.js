@@ -178,6 +178,8 @@
       mount_path: "/config", ports: [{ container: 8096, host: 8096, protocol: "TCP", expose: true }],
       env: { PUID: "1000", PGID: "1000" }, hardware: [], network_mode: "loadbalancer",
       guessed_path: false, shm_mb: 512,
+      command: ["/init"], args: ["media-server", "--port", "8096"], working_dir: "/app",
+      user: "1000:1000", run_as_user: 1000, run_as_group: 1000,
       mounts: [{ source: "/mnt/user/appdata/media-server", path: "/config", type: "bind" },
         { source: "/mnt/user/appdata/media-server/transcode", path: "/transcode", type: "bind" },
         { source: "/mnt/user/media", path: "/media", type: "bind" },

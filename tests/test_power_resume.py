@@ -284,10 +284,15 @@ class UnattendedRestartTests(unittest.TestCase):
             self.assertEqual("op", server.POWER_JOBS.rollout_reboot("k3s-1"))
 
     def test_what_keeps_a_host_from_its_restart_is_named(self):
-        cases = (({"volumes": [{"claim": "lab/plex-config", "risk": "single-copy"}]},
+        cases = (({"volumes": [{"claim": "lab/plex-config", "risk": "unavailable", "copies_wanted": 1, "healthy_elsewhere": 0,
+                                "last_copy_here": True, "healthy_here": True}]},
                   "only healthy copy on this host: lab/plex-config"),
+                 # #1696: one healthy copy left elsewhere is the question, not "only copy here".
+                 ({"volumes": [{"claim": "lab/plex-config", "risk": "single-copy", "copies_wanted": 2, "healthy_elsewhere": 1,
+                                "healthy_here": True}]},
+                  "one healthy copy until the host is back: lab/plex-config"),
                  ({"maintenance": {"local_storage": [{"pod": "lab/frigate", "kind": "host-local path (not moved)", "source": "/mnt/media"}]}},
-                  r"pods keep data on this host itself: lab/frigate \(/mnt/media\)"),
+                  r"pods keep data on this host itself, which .* allows: lab/frigate \(/mnt/media\)"),
                  ({"storage_unknown": True}, "could not be read"))
         for extra, refusal in cases:
             with self.subTest(refusal=refusal), mock.patch.object(server.POWER, "plan", return_value=self.plan([], requires_data_ack=True, **extra)), \
@@ -297,7 +302,7 @@ class UnattendedRestartTests(unittest.TestCase):
                 send.assert_not_called()
 
     def test_reviewed_move_accepts_only_the_pinned_surviving_copy(self):
-        volume = dict(name="pvc-1", claim="lab/media", risk="single-copy", healthy_elsewhere=1, copies_wanted=2)
+        volume = dict(name="pvc-1", claim="lab/media", risk="single-copy", healthy_elsewhere=1, healthy_here=True, copies_wanted=2)
         plan = self.plan([], requires_data_ack=True, volumes=[volume])
         with mock.patch.object(server.POWER, "plan", return_value=plan):
             _, _, reasons = server.POWER_JOBS.rollout_check("k3s-1")

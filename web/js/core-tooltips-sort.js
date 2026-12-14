@@ -304,6 +304,9 @@ function sortRows(table) {
   heads.forEach((th, index) => {
     if (!th.textContent.trim() || th.hasAttribute("data-nosort")) return;
     th.classList.add("sortable");
+    // A tab stop at every width (deep sweep 13-5): the Sort by menu is shown on phones only.
+    // An attribute, not a button inside: a paint does not watch attributes (core-paint.js).
+    th.setAttribute("tabindex", "0");
     th.dataset.col = index;
     th.setAttribute("aria-sort", state && state.col === index ? (state.dir > 0 ? "ascending" : "descending") : "none");
   });
@@ -398,6 +401,15 @@ document.addEventListener("click", event => {
   const numeric = typeof sortValue(firstRow?.cells[col]) === "number";
   const dir = current && current.col === col ? -current.dir : numeric ? -1 : 1;
   saveSort(table.dataset.sort, { col, dir });
+});
+
+/* Enter or Space on a focused sortable heading sorts as a click does. */
+document.addEventListener("keydown", event => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const th = event.target?.closest?.("table[data-sort] th.sortable");
+  if (!th || th !== event.target) return;
+  event.preventDefault();
+  th.click();
 });
 
 // Node only (tests): the same names, for require(). The browser has no `module`.

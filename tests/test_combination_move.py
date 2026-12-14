@@ -122,6 +122,81 @@ class MoveTests(Store):
         self.assertIn("Volume still rebuilding", paused["message"])
         self.assertEqual(1, len(self.submitted))
 
+    def settling_move(self):
+        import homestead_combination_health as HEALTH
+        clock = [M.time.time()]
+        self.enterContext(patch.object(M.time, "time", side_effect=lambda: clock[0]))
+        draft = self.review()
+        self.accept(draft)
+        child = self.next(draft["id"])["child"]
+        self.settle(child, draft["steps"][0])
+        self.health.side_effect = HEALTH.NotSettled("Wait for pod lab/app-1 and its containers to become Ready.")
+        return draft, clock
+
+    def health_checks(self):
+        return len([c for c in self.health.call_args_list if len(c.args) == 2])
+
+    def test_a_step_waits_for_the_cluster_to_settle_then_carries_on(self):
+        draft, clock = self.settling_move()
+        state = self.next(draft["id"])
+        self.assertEqual(("running", "waiting", 0), (state["status"], state["phase"], state["step"]), state["message"])
+        self.assertIn("Waiting up to 20 minutes for the cluster to settle", state["message"])
+        self.assertIn("lab/app-1", state["message"])
+        checks, inventories, releases = self.health_checks(), COMPONENTS.report.call_count, COMPONENTS.releases.call_count
+        clock[0] += 10  # inside the 15 s between checks: the cluster is not read again
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        self.assertEqual(checks, self.health_checks())
+        for _ in range(3):
+            clock[0] += 15
+            self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        # While it waits only the health is read: no inventory, and no release lists from GitHub.
+        self.assertEqual((checks + 3, inventories, releases),
+                         (self.health_checks(), COMPONENTS.report.call_count, COMPONENTS.releases.call_count))
+        clock[0] += 15 * 60
+        self.health.side_effect = None
+        state = self.next(draft["id"])
+        self.assertEqual(inventories + 1, COMPONENTS.report.call_count)  # the full check again once it passes
+        self.assertEqual((1, "ready"), (state["step"], state["phase"]), state["message"])
+        self.assertNotIn("settle", state["message"])
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        self.assertEqual(2, len(self.submitted))
+
+    def test_a_step_that_never_settles_pauses_after_20_minutes_with_the_reason(self):
+        draft, clock = self.settling_move()
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        clock[0] += 19 * 60
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        clock[0] += 60
+        state = self.next(draft["id"])
+        self.assertEqual(("running", "paused"), (state["status"], state["phase"]))
+        self.assertIn("did not settle within 20 minutes", state["message"])
+        self.assertIn("lab/app-1", state["message"])
+        self.assertEqual(1, len(self.submitted))
+
+    def test_a_boundary_waits_at_most_20_minutes_even_when_its_result_flips(self):
+        import homestead_combination_health as HEALTH
+        draft, clock = self.settling_move()
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        clock[0] += 15
+        self.health.side_effect = None  # passes once after the step ...
+        self.assertEqual(("ready", 1), (lambda s: (s["phase"], s["step"]))(self.next(draft["id"])))
+        self.health.side_effect = HEALTH.NotSettled("Wait for pod lab/app-2 and its containers to become Ready.")
+        clock[0] += 1  # ... then is unsettled again before the next step: the same window goes on
+        self.assertEqual("ready", self.next(draft["id"])["phase"])
+        clock[0] += 20 * 60 - 16  # 20 minutes after the first unsettled result, not after the latest
+        state = self.next(draft["id"])
+        self.assertEqual("paused", state["phase"])
+        self.assertIn("did not settle within 20 minutes", state["message"])
+        self.assertEqual(1, len(self.submitted))
+
+    def test_a_real_change_after_a_step_pauses_at_once(self):
+        draft, _ = self.settling_move()
+        self.health.side_effect = ValueError("Deployment/lab/app changed or has not recovered since review. Check it before continuing.")
+        state = self.next(draft["id"])
+        self.assertEqual("paused", state["phase"])
+        self.assertIn("changed", state["message"])
+        self.assertEqual(1, len(self.submitted))
+
     def test_clearing_or_pruning_history_cannot_lose_the_step_awaiting_health_checks(self):
         draft = self.review()
         self.accept(draft)
@@ -327,6 +402,14 @@ class MoveTests(Store):
                 self.assertEqual("observing", self.next(body["id"])["phase"])
                 self.watch.return_value = ("go", "passed")
                 self.assertEqual("ready", self.next(body["id"])["phase"])
+                # After the kernel wait, the check before the next dispatch still gets its own bounded window.
+                import homestead_combination_health as HEALTH
+                self.health.side_effect = HEALTH.NotSettled("Wait for pod lab/app-1 and its containers to become Ready.")
+                with patch.object(M.time, "time", return_value=M.time.time() - 2 * M.SETTLE_RECHECK):
+                    held = self.next(body["id"])
+                self.assertEqual(("ready", 1), (held["phase"], held["step"]), held["message"])
+                self.assertIn("Waiting up to 20 minutes", held["message"])
+                self.health.side_effect = None
             self.assertEqual(index+1, status["step"], status["message"])
         self.assertEqual("succeeded", status["status"])
         self.assertEqual(self.target["parts"], self.live["parts"])

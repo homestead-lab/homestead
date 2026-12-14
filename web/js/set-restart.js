@@ -8,10 +8,8 @@ const setRestartAgo = seconds => {
   const minutes = Math.max(0, Math.round(Number(seconds) / 60));
   return minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`;
 };
-const setRestartClock = iso => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? String(iso || "unknown") : d.toISOString().slice(11, 16) + " UTC";
-};
+// The browser's own time zone and the day, as everywhere else (deep sweep 13-13).
+const setRestartClock = iso => fmtAt(iso) || String(iso || "unknown");
 
 function setRestartBody(plan, node) {
   const blockers = plan.blockers || [];

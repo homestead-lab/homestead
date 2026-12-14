@@ -17,6 +17,7 @@ import homestead_lan as LAN
 import homestead_workload_edit as WORKLOAD_EDIT
 import homestead_memory as MEMORY
 import homestead_names as NAMES
+import homestead_names_helpers as NAMES_HELPERS
 import homestead_vip_registry as REG
 import homestead_platform as PLATFORM
 import homestead_privileges as PRIV
@@ -165,6 +166,42 @@ def analyze_deploy_intent(cfg):
     return updated
 
 
+def gets_service(cfg):
+    """Whether the app gets a Service of its own name: a published port, and
+    neither the host's network nor a LAN address."""
+    return any(p.get("expose") for p in cfg.get("ports") or []) and cfg.get("network_mode") not in ("host", "lan")
+
+
+def check_service_name(name):
+    """ValueError when this cluster's Kubernetes will refuse name for a Service.
+    The version is read only for a name that starts with a digit."""
+    if name[:1].isalpha():
+        return name
+    return NAMES_HELPERS.service_name(name, SETTINGS_HELPERS.kube_version(D.kget))
+
+
+def _service_ports(exposed):
+    """The Service's ports. Each keeps the name it has always had, the
+    container port's; one that would repeat a name (8080:80 beside 80:80)
+    is named after its own port instead, as Kubernetes wants names unique."""
+    out, names = [], set()
+    for p in exposed:
+        protocol = str(p.get("protocol", "TCP"))
+        name = (p.get("name") or f"p{p['container']}-{protocol.lower()}")[:15]
+        if name in names and not p.get("name"):
+            # Named after its own port; if that is taken too (9000:8080 then
+            # 80:80 then 8080:80), numbered until free.
+            base = f"p{p.get('host') or p['container']}-{protocol.lower()}"[:15]
+            name, number = base, 2
+            while name in names:
+                suffix = f"-{number}"
+                name, number = base[:15 - len(suffix)] + suffix, number + 1
+        names.add(name)
+        out.append({"name": name, "port": int(p.get("host") or p["container"]),
+                    "targetPort": int(p["container"]), "protocol": protocol.upper()})
+    return out
+
+
 def _build_single_deployment(cfg):
     name = D._dns_name(cfg.get("workload_name") or cfg.get("name"), "workload name")
     container_name = D._dns_name(cfg.get("container_name") or cfg.get("name"), "container name")
@@ -206,10 +243,15 @@ def _build_single_deployment(cfg):
         if v.get("read_only"):
             mount["readOnly"] = True
         mounts.append(mount)
-    ports = [{"containerPort": int(p["container"]),
-              "name": (p.get("name") or f"p{p['container']}-{str(p.get('protocol', 'TCP')).lower()}")[:15],
-              "protocol": str(p.get("protocol", "TCP")).upper()}
-             for p in cfg.get("ports") or []]
+    # One container port per port and protocol: 80:80 and 8080:80 both reach
+    # the same container port, and Kubernetes refuses a port listed twice.
+    ports, listed = [], set()
+    for p in cfg.get("ports") or []:
+        key = (int(p["container"]), str(p.get("protocol", "TCP")).upper())
+        if key not in listed:
+            listed.add(key)
+            ports.append({"containerPort": key[0], "protocol": key[1],
+                          "name": (p.get("name") or f"p{p['container']}-{str(p.get('protocol', 'TCP')).lower()}")[:15]})
     c = {"name": container_name, "image": REGISTRY.with_tag(cfg["image"]), "imagePullPolicy": "IfNotPresent"}
     # Arguments to the image's own entrypoint - cloudflared's "tunnel run",
     # say. A list of plain strings, passed as they are; never a shell.
@@ -258,8 +300,10 @@ def _build_single_deployment(cfg):
     if cfg.get("fs_group") is not None:
         # The kubelet gives the volume to this group and makes it group
         # writable, which is what lets a container that is not root write to
-        # appdata it did not create.
-        podspec.setdefault("securityContext", {})["fsGroup"] = int(cfg["fs_group"])
+        # appdata it did not create. OnRootMismatch: only when the volume's
+        # top folder differs, not a walk of every file at every start.
+        podspec.setdefault("securityContext", {}).update(
+            fsGroup=int(cfg["fs_group"]), fsGroupChangePolicy="OnRootMismatch")
     if cfg.get("network_mode") == "host":
         podspec["hostNetwork"] = True
         podspec["dnsPolicy"] = "ClusterFirstWithHostNet"
@@ -281,7 +325,9 @@ def _build_single_deployment(cfg):
     }
     svc = None
     exposed = [p for p in cfg.get("ports") or [] if p.get("expose")]
-    if exposed and cfg.get("network_mode") not in ("host", "lan"):
+    if gets_service(cfg):
+        # Checked here, before deploy, import, Compose or the App Store writes anything (#1731).
+        check_service_name(name)
         mode = cfg.get("vip_mode", "shared")
         vip = cfg.get("lb_ip") if mode in ("manual", "automatic") else ((cfg.get("lb_ip") or REG.shared_vip()) if mode == "shared" else "")
         svc_type = "ClusterIP" if cfg.get("network_mode") == "internal" else "LoadBalancer"
@@ -291,10 +337,7 @@ def _build_single_deployment(cfg):
                          "annotations": PLATFORM.vip_annotations(vip) if svc_type == "LoadBalancer" else {}},
             "spec": {"type": svc_type, "selector": {"app": name},
                      **(PLATFORM.vip_spec(vip) if svc_type == "LoadBalancer" else {}),
-                      "ports": [{"name": (p.get("name") or f"p{p['container']}-{str(p.get('protocol', 'TCP')).lower()}")[:15],
-                                 "port": int(p.get("host") or p["container"]),
-                                 "targetPort": int(p["container"]),
-                                 "protocol": str(p.get("protocol", "TCP")).upper()} for p in exposed]},
+                      "ports": _service_ports(exposed)},
         }
     if lan_address:
         LAN.apply_to_template(dep, ns, name, lan_address)
@@ -519,3 +562,4 @@ def build_sidecar_deployment(cfg, current):
 # Imported last, so this module can be imported before or after homestead_deploy:
 # both only look these names up when a function runs.
 import homestead_deploy as D  # noqa: E402
+import homestead_settings_helpers as SETTINGS_HELPERS  # noqa: E402

@@ -361,12 +361,50 @@ def _shm_mb(size):
 
 def _tmpfs_mb(options):
     """The size a tmpfs mount was given, in MiB, or 0 when it was not."""
-    match = re.search(r"size=(\d+)([kmg]?)", str(options or "").lower())
+    # A percentage is of the source host's memory, so it is left unknown and
+    # the form offers its default size.
+    match = re.search(r"size=(\d+(?:\.\d+)?)([kmgt]?)(?=,|$)", str(options or "").lower())
     if not match:
         return 0
-    amount, unit = int(match.group(1)), match.group(2)
-    scale = {"": 1 / 1024 ** 2, "k": 1 / 1024, "m": 1, "g": 1024}[unit]
+    amount, unit = float(match.group(1)), match.group(2)
+    scale = {"": 1 / 1024 ** 2, "k": 1 / 1024, "m": 1, "g": 1024, "t": 1024 ** 2}[unit]
     return max(1, int(amount * scale))
+
+
+RUN_AS_MAX = 2 ** 31 - 1
+
+
+def _words(value):
+    """Docker writes Entrypoint and Cmd as a list, or null when there is none."""
+    # An empty word is kept: as an argument the program receives it as written.
+    return [value] if isinstance(value, str) else [str(word) for word in value or []]
+
+
+def _run_settings(config):
+    """What the container ran, and as whom, as Docker reports it.
+
+    Docker's inspect holds the image's own values merged with anything the
+    container set (Unraid's Post Arguments are its Cmd), so carrying them is
+    exact. Docker runs Cmd on its own when there is no entrypoint; Kubernetes
+    would put the image's entrypoint in front of args, so Cmd becomes the
+    whole command then.
+    """
+    entrypoint, cmd = _words(config.get("Entrypoint")), _words(config.get("Cmd"))
+    if entrypoint == [""]:
+        # docker run --entrypoint "" stores [""]: there is no entrypoint then.
+        entrypoint = []
+    command, args = (entrypoint, cmd) if entrypoint else (cmd, [])
+    user = str(config.get("User") or "").strip()
+    match = re.fullmatch(r"(\d+)(?::(\d+))?", user)
+    # Kubernetes holds a user or group id up to 2147483647.
+    if match and any(int(part) > RUN_AS_MAX for part in match.groups() if part):
+        match = None
+    return {"command": command, "args": args, "working_dir": str(config.get("WorkingDir") or ""),
+            # Only a number carries over: a name means whatever the image's
+            # own /etc/passwd says, which Kubernetes cannot look up.
+            "user": user,
+            "run_as_user": int(match.group(1)) if match else None,
+            "run_as_group": int(match.group(2)) if match and match.group(2) else None}
 
 
 def inspect_source_container(name, container):
@@ -374,8 +412,15 @@ def inspect_source_container(name, container):
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", container or ""):
         raise ValueError("invalid container name")
     src = _source(name)
+    # Docker does not say whether a bind mount is a file, and a file copied
+    # as a folder fails halfway through the copy. The host is asked in the
+    # same connection: one FILE line per bind source that is a single file.
+    quoted = shlex.quote(container)
     lines = run_probe(f"inspect-{name}", _ssh_script(
-        src, f"docker inspect {shlex.quote(container)} 2>/dev/null"), src)
+        src, f"docker inspect {quoted} 2>/dev/null || exit $?; echo; "
+             "docker inspect --format '{{range .Mounts}}{{if eq .Type \"bind\"}}{{println .Source}}{{end}}{{end}}' "
+             f"{quoted} 2>/dev/null | while IFS= read -r p; do [ -f \"$p\" ] && printf 'FILE %s\\n' \"$p\"; done; true"), src)
+    files = {line[5:] for line in lines if line.startswith("FILE /")}
     try:
         # Kubernetes combines a probe container's stdout and stderr.  SSH can
         # therefore put a host-key notice ahead of Docker's JSON on older
@@ -400,6 +445,10 @@ def inspect_source_container(name, container):
     ports = []
     bindings = host.get("PortBindings", {}) or {}
     exposed = config.get("ExposedPorts", {}) or {}
+    # A port the image only declares was never on the LAN: Docker publishes
+    # what has a binding, or everything when the container uses the host's
+    # network or was started with -P. The rest is offered, not ticked.
+    publish_all = host.get("NetworkMode") == "host" or bool(host.get("PublishAllPorts"))
     for spec in sorted(set(bindings) | set(exposed)):
         num, _, proto = spec.partition("/")
         if not num.isdigit():
@@ -407,9 +456,9 @@ def inspect_source_container(name, container):
         vals = bindings.get(spec) or [{}]
         hp = next((x.get("HostPort") for x in vals if x.get("HostPort")), num)
         ports.append({"container": int(num), "host": int(hp),
-                      "protocol": (proto or "tcp").upper(), "expose": True})
+                      "protocol": (proto or "tcp").upper(), "expose": publish_all or spec in bindings})
     mounts = [{"source": m.get("Source", ""), "path": m.get("Destination", ""),
-               "type": m.get("Type", ""),
+               "type": m.get("Type", ""), "file": m.get("Type") == "bind" and m.get("Source") in files,
                "size_mb": _tmpfs_mb(m.get("Mode", "")) if m.get("Type") == "tmpfs" else 0}
               for m in item.get("Mounts", []) or [] if m.get("Destination")]
     # --tmpfs never appears in Mounts, only in HostConfig, and it is how
@@ -437,7 +486,7 @@ def inspect_source_container(name, container):
         "icon": (labels.get("net.unraid.docker.icon", "")
                  or labels.get("homestead.icon", "")),
         "webui": labels.get("net.unraid.docker.webui", ""),
-        "env": env, "ports": ports, "mounts": mounts,
+        "env": env, "ports": ports, "mounts": mounts, **_run_settings(config),
         "remote_path": app_mount["source"] if app_mount else "",
         "mount_path": app_mount["path"] if app_mount else "/config",
         # Nothing on the host said where this container keeps its config, so the

@@ -107,7 +107,7 @@ class LonghornModuleTests(unittest.TestCase):
                 self.assertNotIn(name, seen, f"{name} is defined twice")
                 self.assertNotIn(name, OWN, f"{part.__name__}.{name} is homestead_longhorn's")
                 seen.add(name)
-        self.assertEqual(65, len(seen))  # refusal: Longhorn's error answer as summary and full (#749)
+        self.assertEqual(67, len(seen))  # carry_schedules and _schedule_labels (#09-5)
         self.assertIn("TRIM_JOB", seen)
         self.assertIn("K8S_LABEL", seen)
 
