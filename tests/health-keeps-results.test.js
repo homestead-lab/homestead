@@ -32,9 +32,29 @@ test("Cluster Health's body is the placeholder only until the first results", as
   const body = H.fullBody();
   assert.doesNotMatch(body, PLACEHOLDER, "results in memory: those, not the placeholder");
   assert.equal(body, H.healthBody(), "the same markup the card shows, so a morph keeps its rows");
-  assert.match(body, /0 critical · 1 medium/, "the two-member etcd finding");
+  assert.match(body, /3 recommendations/, "the two-member etcd finding and two incomplete checks");
+  assert.doesNotMatch(body, /0 critical/);
+  assert.match(H.healthBody(true), /0 critical · 1 medium/, "dashboard counts stay compact");
   H.reset();
   assert.match(H.fullBody(), PLACEHOLDER, "after a reset (another account) the old results are gone");
+});
+
+test("Cluster Health leaves every critical finding visible and separates acknowledged items", async () => {
+  const H = insights();
+  const api = global.api;
+  global.api = async path => {
+    if (path === "/api/cluster") return { control_plane: { etcd_total: 3, etcd_ready: 3 },
+      nodes: ["a","b","c","d","e"].map(name => ({ name, ready: false })) };
+    if (path === "/api/alerts") return { active: [{ key: "health:Node:e", version: "v2", acknowledged: true }] };
+    return api(path);
+  };
+  global.UI = { button: text => text,
+    insightList: rows => rows.map(r => `${r.title} ${r.action} ${r.actionsHtml}`).join(" ") };
+  await H.load(true);
+  const [visible, rest] = H.fullBody().split('id="cluster-remaining"');
+  assert.match(visible, /d is not ready View host/);
+  assert.doesNotMatch(visible, /e is not ready/);
+  assert.match(rest, /Acknowledged \(1\).*e is not ready.*Undo/s);
 });
 
 test("new Health results drop a tooltip whose row they replaced", async () => {

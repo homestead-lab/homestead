@@ -196,8 +196,13 @@ async function clusterGitopsPaint() {
   }
   if (!(report?.objects || []).length) { box.innerHTML = ""; return; }
   const failing = report.objects.filter(row => row.ready === false && !row.suspended);
-  box.innerHTML = UI.callout(failing.length ? "warn" : "info", `GitOps: ${report.summary}`, failing.length
-    ? `<ul class="ui-list">${failing.map(row => `<li><b>${esc(row.id)}</b> · not ready${row.since ? ` (${esc(gitopsAgo(row.since))})` : ""}: ${esc(row.message || "no message")}</li>`).join("")}</ul>` : "");
+  const title = failing.length ? `${failing.length} GitOps deployment${failing.length === 1 ? "" : "s"} not ready` : "GitOps";
+  const detail = failing.length ? `<details id="cluster-gitops-detail"><summary>View details</summary>
+    <p>${esc(report.summary)}</p><ul class="ui-list">${failing.map(row => `<li><b>${esc(row.id)}</b>
+      ${row.since ? ` (${esc(gitopsAgo(row.since))})` : ""} · ${esc(row.message || "No message")}</li>`).join("")}</ul></details>` : esc(report.summary);
+  const opened = box.querySelector?.("details")?.open;
+  box.innerHTML = UI.callout(failing.length ? "warn" : "info", title, detail);
+  if (failing.length && opened) box.querySelector("details").open = true;
 }
 window.gitopsLoad = gitopsLoad;
 window.gitopsDetail = gitopsDetail;

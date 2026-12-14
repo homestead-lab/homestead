@@ -154,16 +154,20 @@ window.clusterCleanupPaint = async () => {
   // last card read nor this failure (#620).
   if (report.unread) {
     STATE.data.cleanupHtml = "";
-    host.innerHTML = `<div class="sec">Hosts coming and going</div>
+    host.innerHTML = `<div class="sec">Host cleanup</div>
       ${UI.callout("warn", "What removed hosts left behind could not be read", esc(report.unread))}`;
     return;
   }
   const rows = cleanupRows(report);
+  const expanded = host.querySelector("details")?.open;
   // Kept, so the next refresh draws it straight away instead of the page
   // shrinking while it is fetched again and growing back when it arrives.
-  STATE.data.cleanupHtml = `<div class="sec">Hosts coming and going ${tip("What a removed host can leave behind: a host that stopped reporting, a Cluster API machine without a host, a Longhorn record without a host, a k3s or RKE2 host password, apps and volumes tied to a removed host, and volumes still attached to it.")}</div>
-    <div class="card flat cleanup-card">${rows.join("") || '<div class="cleanup-row"><div><b>Nothing to clean up</b><span>Every host is ready and nothing is left over.</span></div></div>'}</div>`;
+  STATE.data.cleanupHtml = rows.length ? `<details id="cluster-cleanup" class="card flat">
+    <summary>Host cleanup · ${rows.length} to review</summary>
+    <p class="dim small">Check offline hosts and resources left behind after a host was removed.</p>
+    <div class="cleanup-card">${rows.join("")}</div></details>` : "";
   host.innerHTML = STATE.data.cleanupHtml;
+  if (rows.length && expanded) host.querySelector("details").open = true;
   if (window.applyRole) window.applyRole();
 };
 
