@@ -177,6 +177,16 @@ def _left_by_ended_job(obj, item, mark):
         return False
 
 
+def store_held(obj, approved, job):
+    """Only our single scale-to-zero patch may have changed the reviewed Deployment."""
+    meta = obj.get("metadata") or {}
+    notes = meta.get("annotations") or {}
+    return (meta.get("uid") == approved["deployment_uid"] and not meta.get("deletionTimestamp")
+            and meta.get("generation") == approved["generation"] + 1
+            and notes.get(HELD_BY) == job and notes.get(HELD_AS) == "1"
+            and (obj.get("spec") or {}).get("replicas") == 0)
+
+
 def stop(item, job):
     """Stop one app or VM to wait for its host, marking what it was."""
     obj = kget(_path(item["kind"], item["ns"], item["name"]))
@@ -184,13 +194,19 @@ def stop(item, job):
     mark = (meta.get("annotations") or {}).get(HELD_BY)
     if item.get("downtime"):
         approved = item["downtime"]
+        if mark == job:
+            # A replacement worker can continue an intact hold. Never stop a
+            # store someone restarted or edited while the worker was away.
+            if not store_held(obj, approved, job):
+                raise ValueError("Backup storage changed during the restart. Check the store before continuing.")
+            return {**item, "was": "1"}
         if (meta.get("uid") != approved["deployment_uid"] or not meta.get("resourceVersion")
-                or meta.get("deletionTimestamp") or (mark != job and meta.get("generation") != approved["generation"])):
+                or meta.get("deletionTimestamp") or meta.get("generation") != approved["generation"]
+                or obj["spec"].get("replicas") != 1):
             raise ValueError("Backup storage changed. Review the restart again.")
-        if mark != job:
-            import homestead_objectstore as STORE
-            if STORE._store_busy():
-                raise ValueError("Wait for backups, restores and transfers to finish.")
+        import homestead_objectstore as STORE
+        if STORE._store_busy():
+            raise ValueError("Wait for backups, restores and transfers to finish.")
     if mark and mark != job and _left_by_ended_job(obj, item, mark):
         # A mark a person's Start left on (nothing else takes it off), as for
         # homestead_app_hold.hold (#1310): held as it runs now, never at the
@@ -281,8 +297,7 @@ def restore(held, job):
             fence = {}
             if item.get("downtime"):
                 meta = obj.get("metadata") or {}
-                if (meta.get("uid") != item["downtime"]["deployment_uid"] or not meta.get("resourceVersion")
-                        or obj["spec"].get("replicas") != 0 or replicas != 1):
+                if not meta.get("resourceVersion") or not store_held(obj, item["downtime"], job):
                     left.append(f"{item['ns']}/{item['name']} (changed during restart)")
                     continue
                 fence = {"resourceVersion": meta["resourceVersion"]}

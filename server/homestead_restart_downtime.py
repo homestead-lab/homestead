@@ -131,8 +131,7 @@ def check_stopped(read, plan, job, *, wait=False):
         _unused(read, ns, pvc)
         if accepted.get("workload"):
             store = _store(read, ns, pvc)
-            _require(_uid(store) == accepted["deployment_uid"] and store["spec"]["replicas"] == 0
-                     and store["metadata"]["annotations"].get(HOLD.HELD_BY) == job, "The backup store hold changed.")
+            _require(HOLD.store_held(store, accepted, job), "The backup store hold changed.")
 
 
 def _write(send, setting, value, owner):
