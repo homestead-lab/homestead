@@ -126,3 +126,38 @@ test("backup and snapshot sizes read as scaled sizes in Data protection and the 
     assert.doesNotMatch(html, /MiB/);
   }
 });
+
+// fmtWhen() already gives HTML (a time with its UTC value on hover); escaping
+// it again showed the span tag as text. These run the real fmtWhen.
+function realTimes() {
+  const ctx = { document: { addEventListener() {} }, STATE: { data: {} }, HOVER_CARDS: {}, CRON: { describe: () => "Every day at 02:30" },
+    esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
+    icon: () => "", tip: t => t, jsArg: s => JSON.stringify(String(s)), toast() {}, modal() {}, closeModal() {} };
+  ctx.jsq = s => ctx.esc(ctx.jsArg(s)); ctx.window = ctx;
+  vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  for (const file of ["web/js/core-format.js", "web/js/views-protect.js", "web/js/views-protect-volumes.js"])
+    vm.runInContext(fs.readFileSync(file, "utf8"), ctx);
+  return ctx;
+}
+
+test("the backup hover card shows the last run as a time, not as markup", () => {
+  const ctx = realTimes();
+  ctx.STATE.data.lh = { volumes: [{ name: "pvc-a", pvc: "frigate-config", last_backup_at: "2026-12-01T02:30:00Z" }],
+    jobs: [{ name: "daily-backup", task: "backup", cron: "30 2 * * *", retain: 7, volumes: ["pvc-a"], last_run: "2026-12-01T02:30:00Z" }],
+    target: { url: "s3://bucket@region" } };
+  const card = ctx.HOVER_CARDS["protect-backup"]("pvc-a");
+  assert.doesNotMatch(card, /&lt;span/);
+  assert.match(card, /<span data-tip="2026-12-01 02:30:00 UTC">/);
+});
+
+test("Restore into shows when the backup was taken as a time, not as markup", async () => {
+  const ctx = realTimes(), body = { innerHTML: "" };
+  ctx.$ = id => (id === "#mbody" ? body : null);
+  ctx.api = async () => ({ app: { namespace: "lab", name: "frigate", kind: "Deployment", replicas: 1 }, claim: "frigate-config",
+    mount: { volume: "config", containers: [] }, backup: "b-1", created: "2026-12-01T02:30:00Z", new_claim: "frigate-config-restore",
+    storage_class: "longhorn-r2", storage_classes: ["longhorn-r2"], refused_classes: {}, size_gb: 20, minimum_size_gb: 20,
+    check: "ready", keep_days: 7, managed: {}, notices: [], blockers: [], digest: "d", ready: true });
+  await ctx.lhRestoreInto("b-1");
+  assert.doesNotMatch(body.innerHTML, /&lt;span/);
+  assert.match(body.innerHTML, /<span data-tip="2026-12-01 02:30:00 UTC">/);
+});

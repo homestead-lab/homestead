@@ -1175,7 +1175,7 @@ window.lhRestoreInto = async (backup, storageClass = "") => {
   const managed = p.managed && p.managed.by;
   $("#mbody").innerHTML = `${UI.lead(`The backup is restored into a new volume, and ${esc(app)} is moved onto it. If the app does not start, Homestead moves it back automatically.`)}
     ${UI.facts([["App", `${esc(p.app.namespace)}/${esc(app)}`], ["Volume", `<span class="mono small">${esc(p.claim)}</span>`],
-      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", esc(fmtWhen(p.created))]])}
+      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", fmtWhen(p.created)]])}
     ${UI.steps([{ title: `Restore into ${p.new_claim}`, detailHtml: `${esc(app)} keeps running meanwhile` },
       { title: `Stop ${app}` }, { title: `Point ${p.mount.volume || "its volume"} at ${p.new_claim}` }, { title: `Start ${app}` },
       { title: p.check === "uptime" ? "Wait until it is ready and responds" : "Wait until it is ready and stays ready" }])}
