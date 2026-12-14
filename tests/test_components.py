@@ -500,6 +500,51 @@ class ClusterUpgradeEndTests(unittest.TestCase):
         self.assertIn("Uncordon", message)
         self.assertTrue(self.cordoned("node-1"))
 
+    def test_a_host_that_never_comes_back_is_left_for_a_person_and_no_other_job_uncordons_it(self):
+        # Another host-holding job joined the upgrade's cordon while both ran (homestead_cordon).
+        self.cluster([node("node-1", unschedulable=True, ready=False,
+                           annotations={self.MARK: "op-7", C.CORDON.MARK: "host-os:op-9"})],
+                     job("apply-homestead-server-on-node-1", "homestead-server", "node-1",
+                         failed=6, conditions=[{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]))
+        item = self.item()
+        self.assertEqual("running", C.status(item)[0])
+        self.assertEqual({"platform-upgrade:op-7", "host-os:op-9"}, C.CORDON.holders(self.node("node-1")))
+        item["ref"]["released_at"] = time.time() - C.RELEASE_WAIT - 1
+        status, _, message = C.status(item)
+        self.assertEqual("failed", status)
+        self.assertIn("node-1 stays cordoned: it is not Ready yet", message)
+        self.assertIn("use Uncordon on the Hosts page", message)
+        self.assertEqual({"person:op-7", "host-os:op-9"}, C.CORDON.holders(self.node("node-1")))
+        # The other job ends after the upgrade: it lets go, and the host stays cordoned.
+        self.c.jobs[:] = [{"id": "op-9", "kind": "host-os", "status": "running", "title": "Update node-1",
+                           "ref": {"node": "node-1"}}]
+        self.assertEqual(C.CORDON.Outcome(False, "node-1", C.CORDON.FOR_PERSON),
+                         C.CORDON.release("node-1", "host-os", "op-9"))
+        self.assertTrue(self.cordoned("node-1"))
+        self.assertEqual({"person:op-7"}, C.CORDON.holders(self.node("node-1")))
+        # A round run again (its end not saved) still names the host.
+        item["ref"]["phase"] = "releasing"
+        status, _, message = C.status(item)
+        self.assertEqual("failed", status)
+        self.assertIn("node-1 stays cordoned: a job left it cordoned for a person to check", message)
+        self.assertTrue(self.cordoned("node-1"))
+
+    def test_cancel_leaves_a_restarting_host_for_a_person(self):
+        self.cluster([node("node-1", unschedulable=True, ready=False)],
+                     job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1))
+        message = C.cancel_run(self.item(), {})
+        self.assertIn("node-1 stays cordoned", message)
+        self.assertEqual({"person:op-7"}, C.CORDON.holders(self.node("node-1")))
+
+    def test_a_host_another_job_works_on_is_not_left_for_a_person(self):
+        self.cluster([node("node-1", unschedulable=True)],
+                     job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1),
+                     jobs=[{"id": "op-9", "kind": "host-os", "status": "running", "title": "Update node-1",
+                            "ref": {"node": "node-1"}}])
+        message = C.cancel_run(self.item(), {})
+        self.assertIn("node-1 stays cordoned: Update node-1 is working on it", message)
+        self.assertNotIn("person:op-7", C.CORDON.holders(self.node("node-1")), "that job gives the host back at its end")
+
     def test_cancel_leaves_a_restarting_host_cordoned_and_says_so(self):
         self.cluster([node("node-1", unschedulable=True, ready=False)],
                      job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1))
@@ -771,6 +816,28 @@ class ClusterUpgradeEndTests(unittest.TestCase):
         message = C.cancel_run(item, {})
         self.assertFalse(self.cordoned("node-1"))
         self.assertIn("uncordoned node-1", message)
+
+    def test_a_host_a_job_left_for_a_person_is_never_claimed(self):
+        bare = node("node-1", annotations={C.CORDON.MARK: "person:op-3"})
+        bare["spec"] = {"unschedulable": True, "taints": [{"key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"}]}
+        self.cluster([bare], job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1),
+                     self.upgrade_pod("node-1", 0))
+        message = C.cancel_run(self.item(), {})
+        self.assertTrue(self.cordoned("node-1"))
+        self.assertIn("node-1 stays cordoned: a job left it cordoned for a person to check", message)
+        self.assertNotIn(self.MARK, self.node("node-1")["metadata"]["annotations"])
+
+    def test_a_host_it_marked_that_another_job_left_for_a_person_is_never_uncordoned(self):
+        # It marked node-1 first; a restart holding it too then failed and left it for a person.
+        self.cluster([node("node-1", unschedulable=True,
+                           annotations={self.MARK: "op-7", C.CORDON.MARK: "person:op-3"})])
+        item = self.item(phase="releasing", outcome=["failed", 40, "the upgrade job on node-1 failed"],
+                         released_at=time.time() - C.RELEASE_WAIT - 1, cordoned={"node-1": None})
+        status, _, message = C.status(item)
+        self.assertEqual("failed", status)
+        self.assertTrue(self.cordoned("node-1"), "only a person gives it back")
+        self.assertIn("node-1 stays cordoned: a job left it cordoned for a person to check", message)
+        self.assertNotIn("uncordoned node-1", message)
 
     def test_a_cordon_step_that_failed_is_no_evidence(self):
         bare = node("node-1")

@@ -332,7 +332,9 @@ def leave_for_person(node, kind, job_id):
     """A job ending with its host left cordoned for a person: swap its holder
     for person:<job id> in one fenced patch, so no later release - this
     job's, another holder's or anyone's - uncordons it; only a person does,
-    on the Hosts page. A host not cordoned is left as it is. -> Outcome."""
+    on the Hosts page. A host not cordoned, or one this job does not hold (a
+    person took its cordon over, or it is another Node by now), is left as it
+    is. -> Outcome."""
     holder, person = f"{kind}:{job_id}", f"{PERSON_KIND}:{job_id}"
 
     def decide(obj):
@@ -341,6 +343,8 @@ def leave_for_person(node, kind, job_id):
         marked, old = _marked(obj), _old(obj)
         if person in marked and holder not in marked and holder not in old.values():
             return Outcome(True, node, FOR_PERSON)  # done already
+        if holder not in marked and holder not in old.values():
+            return Outcome(False, node, "not held by this job")
         entries = []
         for h in [person if h == holder else h for h in marked] + [person]:
             if h not in entries:
