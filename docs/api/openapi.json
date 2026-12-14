@@ -537,8 +537,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -620,8 +660,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -710,8 +790,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -807,6 +927,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -817,8 +947,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -915,6 +1075,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -925,8 +1095,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1023,6 +1223,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -1033,8 +1243,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1131,8 +1371,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1224,8 +1504,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1324,8 +1644,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1407,8 +1767,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1497,8 +1897,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1594,6 +2034,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -1604,8 +2054,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1702,6 +2182,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -1712,8 +2202,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1810,6 +2330,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -1820,8 +2350,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1918,6 +2478,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -1928,8 +2498,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2026,6 +2626,16 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
             "content": {
@@ -2036,8 +2646,38 @@
               }
             }
           },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2134,8 +2774,48 @@
               }
             }
           },
+          "405": {
+            "description": "That method is not used here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request is larger than Homestead accepts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many refused keys from this address (a valid key is never refused this way)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The cluster refused the request or did not answer it. The message says what it answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again",
             "content": {
               "application/json": {
                 "schema": {

@@ -268,6 +268,15 @@ def match(method, path):
     raise ApiError(404, "no such endpoint; GET /api/v1/openapi.json lists them")
 
 
+CLUSTER_HINTS = {403: "Homestead may lack permission for this", 409: "a change that conflicts with another one"}
+
+
+def _cluster_answer(error):
+    """What the cluster answered, for a 502: its status and reason, and what that usually means."""
+    hint = CLUSTER_HINTS.get(error.code)
+    return f"the cluster answered {error.code} {error.reason}".strip() + (f" ({hint})" if hint else "")
+
+
 def handle(method, path, query, body, auth):
     """Run one request for an authenticated caller: (status, answer)."""
     try:
@@ -278,7 +287,7 @@ def handle(method, path, query, body, auth):
     except ApiError as error:
         return error.code, {"error": error.message, **error.extra}
     except urllib.error.HTTPError as error:
-        return (404, {"error": "it no longer exists"}) if error.code == 404 else (502, {"error": "the cluster did not answer"})
+        return (404, {"error": "it no longer exists"}) if error.code == 404 else (502, {"error": _cluster_answer(error)})
     except (ValueError, PermissionError) as error:
         return 409, {"error": str(error)[:400]}
 
@@ -287,8 +296,12 @@ def handle(method, path, query, body, auth):
 
 ERRORS = {"400": "The request is malformed", "401": "No API key, or one that is not valid, has expired, or is used from a network it is not allowed",
           "403": "The key does not have the scope this needs", "404": "No such thing",
+          "405": "That method is not used here",
           "409": "Refused: it cannot be done now (not enough room, Homestead itself, needs a person)",
-          "429": "Too many refused keys from this address (a valid key is never refused this way)"}
+          "413": "The request is larger than Homestead accepts",
+          "429": "Too many refused keys from this address (a valid key is never refused this way)",
+          "502": "The cluster refused the request or did not answer it. The message says what it answered",
+          "503": "Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again"}
 
 
 def openapi(version, scopes):
