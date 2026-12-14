@@ -1602,8 +1602,6 @@ body[data-role="viewer"] .btn.danger{opacity:.4;pointer-events:none}
 /* Every segmented control is the pill one above; a two-way icon switch, such
    as cards or rows, only needs tighter buttons. */
 .seg{flex:0 0 auto}
-.seg.iconseg{padding:3px}
-.seg.iconseg button{padding:6px 10px;display:grid;place-items:center}
 .seg .btnicon{width:15px;height:15px}
 .btn.iconic{padding:5px 8px;gap:0;min-width:30px}
 /* Containers as rows: every app on one line, one labelled action and ⋯. */
@@ -3769,7 +3767,6 @@ html[data-theme="light"] .collection-mobile-summary .pillbtn.crit{color:#a1242a}
   .tbl.stack.compact.wltable tr.wl-problem.bad{box-shadow:inset 3px 0 0 var(--crit)}
   .tbl.stack.compact.wltable tr.wl-problem.warn{box-shadow:inset 3px 0 0 var(--med)}
   .tbl.stack.compact.wltable .wl-name .wl-row-meta{display:none}
-  .phead .seg.iconseg:not(.phone-keep){display:none}
 }
 @media(max-width:350px){
   .collection-mobile-toolbar .list-options-label{display:none}

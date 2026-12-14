@@ -7,7 +7,7 @@ function setup(answer) {
     STATE: { data: {} }, localStorage: { getItem: () => null, setItem() {} },
     // The rest of the page, beside the point here.
     loadHardwareFeatures: async () => [], viewLayout: () => "cards", paint: v => { html = v; }, metricsNotice: () => "",
-    layoutSwitch: () => "", moreMenu: () => "", icon: () => "", nodeComparison: () => "",
+    moreMenu: () => "", icon: () => "", nodeComparison: () => "",
     $: sel => sel === "#restartReady" ? (html.includes('id="restartReady"') ? { set innerHTML(v) { slot = v; }, get innerHTML() { return slot; } } : null)
       : ({ set innerHTML(v) { html = v; }, get innerHTML() { return html; } }), $$: () => [],
     esc: v => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"), toast() {},
