@@ -86,8 +86,9 @@ try {
     await page.evaluate(() => closeModal());
 
     // Settings: the storage classes card says it could not read them, rather than vanish.
-    await page.evaluate(() => { window.api = window.__realApi; settingsTab("cluster"); go("settings"); });
-    await page.waitForSelector("#storageClassesCard", {state: "attached"});
+    await page.evaluate(() => { window.api = window.__realApi; settingsTab("hardware"); go("settings"); });
+    await page.locator('#hardwareSections [aria-controls="storageClassesCard"]').click();
+    await page.waitForSelector("#storageClassesCard", {state: "visible"});
     await page.evaluate(failing, "/api/storage/classes");
     await page.evaluate(() => storageClassesPaint());
     const card = page.locator("#storageClassesCard");

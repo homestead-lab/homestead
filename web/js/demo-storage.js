@@ -469,10 +469,15 @@
       {node:'node-1',baseline:256,owned_pages:1024,phase:'restart-required'},
       {node:'node-2',baseline:1024,owned_pages:0,phase:'retained',reason:'No ownership record. Existing hugepages are retained.'}]}),
     "/api/longhorn/v2/cleanup/recheck": () => ({ok:true}),
-    "/api/longhorn/settings": { ok: true, detail: "Saved: over-provisioning 150%" },
+    "/api/longhorn/settings": (_url, init) => {
+      const change = JSON.parse(init.body);
+      for (const key of ["over_provisioning","minimal_available","rebuild_limit","replenish_wait","node_down","rwx_fast_failover"])
+        if (key in change) responses["/api/longhorn/capacity"][key] = change[key];
+      return {ok:true, ...responses["/api/longhorn/capacity"]};
+    },
     "/api/longhorn/replica-cleanup/setting": (_url, init) => {
       const {enabled} = JSON.parse(init.body);
-      responses["/api/longhorn/offline-rebuilding"].cleanup_verified_replicas = enabled;
+      demoState.cleanupVerifiedReplicas = enabled;
       return {enabled};
     },
     "/api/longhorn/replica-cleanup": (_url, init) => {
@@ -484,7 +489,11 @@
       return {rows: demoState.replicaCleanupDone ? [] : [{node, name:"demo-orphan", claim:"lab/paperless",
         uid:"demo-copy", resourceVersion:"1", copies:2, token:"demo"}]};
     },
-    "/api/longhorn/offline-rebuilding": { supported: true, enabled: false, cleanup_verified_replicas: false, short: [{ name: "pvc-demo-nextcloud", claim: "lab/nextcloud-data", whole: 1, wanted: 2, hosts: ["node-2"], offline: "ignored" }] },
+    "/api/longhorn/offline-rebuilding": (_url, init) => {
+      if (init?.body) demoState.offlineRebuild = JSON.parse(init.body).enabled;
+      return {supported:true, enabled:!!demoState.offlineRebuild, cleanup_verified_replicas:!!demoState.cleanupVerifiedReplicas,
+        short:[{name:"pvc-demo-nextcloud",claim:"lab/nextcloud-data",whole:1,wanted:2,hosts:["node-2"],offline:"ignored"}]};
+    },
     // Consistent snapshots (fs-freeze.js): off, with a VM disk, a shared volume
     // and a V2 volume Longhorn cannot freeze. window.__demoFsFreezeOldKernel
     // adds a host on kernel 5.15; window.__demoFsFreezeUnsupported is Longhorn 1.6.
