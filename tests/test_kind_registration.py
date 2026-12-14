@@ -1,5 +1,6 @@
 """Each module registers its own kinds of job with register(ops), and
 server.py only calls it (#622 step 3)."""
+import copy
 import inspect
 import os
 import sys
@@ -122,6 +123,20 @@ class HostKindTests(unittest.TestCase):
         self.assertEqual({"can": False, "why_not": "A host power command cannot be cancelled after it has been sent"}, plan(sent))
         self.assertEqual(plan(sent)["why_not"], ops.CANCEL_BLOCKS["node-power"](sent))
         self.assertEqual("", run({}, {}))
+
+    def test_a_power_job_putting_the_restart_rule_back_is_refused_with_what_is_true(self):
+        # Nothing was sent in this phase: the job ends by itself once Longhorn's restart policy is back.
+        ops = fake_ops()
+        POWER.register(ops)
+        plan, run = ops.CANCELLERS["node-power"]
+        restoring = {"ref": {"phase": "restoring-policy"}}
+        before = copy.deepcopy(restoring)
+        why = ("Nothing was sent. Homestead is putting Longhorn's restart policy back, "
+               "and the job ends by itself once that is done.")
+        self.assertEqual({"can": False, "why_not": why}, plan(restoring))
+        self.assertEqual(why, ops.CANCEL_BLOCKS["node-power"](restoring))
+        self.assertEqual("", run(restoring, {}))
+        self.assertEqual(before, restoring)
 
     def test_the_server_has_them_registered(self):
         import server

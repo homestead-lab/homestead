@@ -656,6 +656,10 @@ def cancel_block(item):
     Before that, the drain has no way to be stopped part-way; a drain that
     cannot finish stops the job (homestead_power_jobs._after_stop)."""
     ref = item.get("ref") or {}
+    if ref.get("phase") == "restoring-policy":
+        # Not sent, not before-send: the job is putting Longhorn's rule back and ends by itself.
+        return ("Nothing was sent. Homestead is putting Longhorn's restart policy back, "
+                "and the job ends by itself once that is done.")
     if ref.get("phase") not in BEFORE_SEND:
         return "A host power command cannot be cancelled after it has been sent"
     maintenance = ref.get("action") == "maintenance"
