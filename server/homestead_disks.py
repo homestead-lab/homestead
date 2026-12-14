@@ -236,6 +236,29 @@ def _disk_of(path):
     return match.group(1) if match else name
 
 
+def _block_disk(path, links):
+    """The drive a V2 (block) disk is on. Homestead gives Longhorn a stable
+    name - /dev/disk/by-id/..., /dev/disk/by-partuuid/..., or an LVM volume
+    /dev/<group>/<volume> - which the node probe ties to its drive (links);
+    a kernel name (/dev/sdb4) is read as it stands. A by-id or by-partuuid
+    name - the folders the probe lists - it reports no link for is "" (its
+    drive is gone), only when the probe reports links at all and listed that
+    whole folder; an older
+    probe's answer, and any other /dev/disk name (by-path, by-uuid), stays
+    the name, as before."""
+    if path in links:
+        return links[path]
+    parts = (path or "").split("/")
+    if len(parts) == 4 and parts[1] == "dev" and parts[2] not in ("disk", "mapper") and parts[2] and parts[3]:
+        mapper = "/dev/mapper/" + parts[2].replace("-", "--") + "-" + parts[3].replace("-", "--")
+        if mapper in links:
+            return links[mapper]
+    folder = next((f for f in ("/dev/disk/by-id/", "/dev/disk/by-partuuid/") if path.startswith(f)), "")
+    # The probe marks a folder it could not list whole with an entry of its own.
+    listed = bool(folder) and folder not in links
+    return "" if links and listed else _disk_of(path)
+
+
 DISK_NAMES = "disk-names"
 NAME_MAX = 40
 
@@ -304,6 +327,7 @@ def inventory():
     for name in names:
         probe = probed.get(name) or {}
         mounts = probe.get("mounts") or []
+        links = probe.get("disk_links") if isinstance(probe.get("disk_links"), dict) else {}
         node_bds = [_bd_row(b) for b in bds or [] if (b.get("spec") or {}).get("nodeName") == name]
         rows = {}
         for d in probe.get("disks") or []:
@@ -336,7 +360,7 @@ def inventory():
         node_key = node_mount.get("device") or node_point
         for disk in _lh_disks(lh.get(name) or {}):
             bd = next((b for b in node_bds if b["name"] == disk["id"] or (b["mountpoint"] and b["mountpoint"] == disk["path"])), None)
-            dev = (_disk_of(bd["path"]) if bd else "") or (_disk_of(disk["path"]) if disk["type"] == "block" else _mount_disk(disk["path"], mounts))
+            dev = (_disk_of(bd["path"]) if bd else "") or (_block_disk(disk["path"], links) if disk["type"] == "block" else _mount_disk(disk["path"], mounts))
             disk["missing"] = _missing(disk, bd, harvester, dev, system_devs, bool(mounts))
             # A folder on / (Longhorn's default /var/lib/longhorn): its data is
             # counted in the root filesystem's use as well.

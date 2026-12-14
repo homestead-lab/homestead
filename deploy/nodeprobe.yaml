@@ -309,6 +309,55 @@ data:
             return name
         return ""
 
+    # mountinfo writes a space, tab, newline and backslash in a path as a backslash
+    # and three octal digits (\040, \011, \012, \134).
+    _ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+    def _unescaped(path):
+        return _ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), path)
+
+
+    def _whole_disk(name):
+        """sda for sda4, nvme0n1 for nvme0n1p3: a partition's disk, from sysfs."""
+        if os.path.exists(os.path.join(SYS, "class/block", name, "partition")):
+            return os.path.basename(os.path.dirname(os.path.realpath(os.path.join(SYS, "class/block", name))))
+        return name
+
+
+    LINKS_LISTED = 512      # entries read in each /dev/disk folder
+
+
+    def disk_links():
+        """{stable name: the disk it is on}: the /dev/disk/by-id and by-partuuid
+        links, and the device-mapper names (LVM volumes), that lead to a disk or
+        one of its partitions. Longhorn's V2 engine is given a disk by such a
+        name, so Homestead can tell which drive a V2 disk is on."""
+        out = {}
+        for folder in ("disk/by-id", "disk/by-partuuid"):
+            entries = _listdir(os.path.join(DEV, folder))
+            if len(entries) > LINKS_LISTED:
+                out[f"/dev/{folder}/"] = ""     # not all listed: a name missing here may still be there
+            for entry in entries[:LINKS_LISTED]:
+                try:
+                    target = os.path.basename(os.readlink(os.path.join(DEV, folder, entry)))
+                except OSError:
+                    continue
+                # dm-name-*, dm-uuid-* and a multipath disk's wwn-* lead to a
+                # stacked device (dm-N, mdN): follow it down to the drive.
+                disk = physical_disk(target) if target.startswith(("dm-", "md")) else _whole_disk(target)
+                if disk:
+                    out[f"/dev/{folder}/{entry}"] = disk
+        for name in _listdir(os.path.join(SYS, "class/block")):
+            if not name.startswith("dm-"):
+                continue
+            mapper = (_read(os.path.join(SYS, "class/block", name, "dm/name")) or "").strip()
+            disk = physical_disk(name)
+            if mapper and disk:
+                out[f"/dev/mapper/{mapper}"] = disk
+        return out
+
+
     def mounts():
         """Which disk each host filesystem lives on, from PID 1's mount table:
         lets Homestead tell which physical disk a Longhorn disk folder is on,
@@ -343,7 +392,7 @@ data:
             if not disk or key in seen or mountpoint.startswith(("/var/lib/kubelet/pods", "/run/", "/proc", "/sys")):
                 continue
             seen.add(key)
-            out.append({"disk": disk, "device": after[-1], "mountpoint": mountpoint.replace("\040", " "),
+            out.append({"disk": disk, "device": after[-1], "mountpoint": _unescaped(mountpoint),
                         "fstype": fstype, "source": source})
             if len(out) >= 200:
                 break
@@ -645,6 +694,7 @@ data:
                 "devices": devices(),
                 "disks": disk_activity(caller),
                 "mounts": mounts(),
+                "disk_links": disk_links(),
                 "uptime_s": uptime(),
                 # Hardware virtualisation, which KubeVirt runs VMs with; without
                 # it KubeVirt can only emulate, many times slower.
