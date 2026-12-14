@@ -458,7 +458,7 @@ function combinationMoveStatus(installed, job) {
     const {phase, completed, steps} = job.move;
     const step = steps[completed];
     const title = phase === "paused" ? "Move paused" : job.move.custom ? "Upgrading cluster" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
-    const progress = step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
+    const progress = phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
       `<div class="combo-current">${progress}</div><div>${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
       {className:"combo-notice", actions:UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
@@ -624,7 +624,11 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       : hasUntested ? UI.callout("warn", `${untested} untested ${untested === 1 ? "step" : "steps"}`,
       "An untested step could interrupt services.", {className:"combo-notice"}) : "";
     const evidence = conditional ? "" : platformRunLink(plan.target_pin?.install_run, "View final test");
-    const intro = rolling ? UI.lead((untestedDestination ? "" : "The final versions passed testing. ") + "Hosts will temporarily run different kernels.") : "";
+    const first = plan.first_host;
+    const hours = first?.wait / 3600;
+    const pause = first ? `Homestead checks ${esc(first.name)}${hours ? ` for ${hours} ${hours === 1 ? "hour" : "hours"}` : ""} before updating the next host.` : "";
+    const intro = rolling ? UI.lead((untestedDestination ? "" : "The final versions passed testing. ")
+      + "Hosts will temporarily run different kernels. " + pause) + (first?.fallback ? UI.lead(esc(first.fallback)) : "") : "";
     modal(custom ? "Review cluster upgrade" : rolling ? "Move to a tested set" : validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${intro}${diskReview}${notice}
       <div class="combo-line"><strong>Update order · ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}</strong>${evidence}</div>
       ${combinationPlanSteps(plan.steps, conditional, validated)}

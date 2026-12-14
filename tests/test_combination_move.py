@@ -255,6 +255,8 @@ class MoveTests(Store):
         self.enterContext(patch.object(ROLL, "DATA_DIR", POLICY.DATA_DIR))
         self.enterContext(patch.object(ROLL, "platform", return_value={"distribution":"k3s"}))
         self.enterContext(patch.object(ROLL, "own_node", return_value="two"))
+        self.enterContext(patch.object(ROLL.CANARY, "pick", side_effect=lambda names, own: names[0]))
+        self.watch = self.enterContext(patch.object(ROLL.CANARY, "watch", return_value=("go", "passed")))
         self.enterContext(patch.object(ROLL, "_nodes", return_value={
             n: {"status":{"conditions":[{"type":"Ready","status":"True"}]}} for n in self.hosts}))
         self.enterContext(patch.object(ROLL, "_rebalancing", return_value=False))
@@ -317,6 +319,14 @@ class MoveTests(Store):
             else:
                 self.settle(child, step)
             status = self.next(body["id"])
+            if index == 0:
+                self.assertEqual("observing", status["phase"], status)
+                self.assertEqual(24 * 3600, draft["first_host"]["wait"])
+                self.assertEqual(M.RUN_SECONDS + 24 * 3600, draft["run_seconds"])
+                self.watch.return_value = ("wait", "Checking the first host")
+                self.assertEqual("observing", self.next(body["id"])["phase"])
+                self.watch.return_value = ("go", "passed")
+                self.assertEqual("ready", self.next(body["id"])["phase"])
             self.assertEqual(index+1, status["step"], status["message"])
         self.assertEqual("succeeded", status["status"])
         self.assertEqual(self.target["parts"], self.live["parts"])
@@ -360,6 +370,36 @@ class MoveTests(Store):
         self.check.return_value = ("Last copy", False, [{"kind":"single-copy"}])
         with self.assertRaisesRegex(ValueError, "Last copy"):
             M.KERNEL.authorize(run, "one")
+
+    def test_saved_first_host_and_alert_stop_survive_separate_restart_jobs(self):
+        _, body = self.rolling_plan()
+        ROLL._save({"settings":{"canary":"three","soak_h":0}})
+        with self.assertRaisesRegex(ValueError, "observation period"):
+            self.call("start", body)
+        draft = self.review()
+        first = draft["steps"][0]
+        self.assertEqual("three", first["node"])
+        self.assertEqual(0, draft["first_host"]["wait"])
+        self.call("start", dict(body,id=draft["id"],checksum=draft["checksum"]))
+        pending = self.next(draft["id"])
+        self.assertEqual("waiting", pending["phase"], pending["message"])
+        state = ROLL._load()
+        run = state["rollout"]
+        self.assertEqual(first["to"], M.KERNEL.authorize(run,"three",restarting=True)["kernel"])
+        self.hosts["three"] = [first["to"], first["version"]]
+        run["status"] = "succeeded"
+        ROLL._save(state)
+        with OPS.transaction() as txn:
+            OPS._finish(next(j for j in txn.items if j["id"] == pending["child"]), "succeeded", 100, "Restarted")
+            txn.save()
+        self.assertEqual("observing", self.next(draft["id"])["phase"])
+        self.assertTrue(ROLL._move_holds(M.time.time()))
+        self.watch.return_value = ("stop", "A new critical storage alert")
+        result = self.next(draft["id"])
+        self.assertEqual("paused", result["phase"])
+        self.assertIn("critical storage alert", result["message"])
+        self.assertFalse(ROLL._move_holds(M.time.time()))
+        self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
 
     def test_rolling_move_rejects_downgrades_wrong_revisions_and_a_changed_peer(self):
         draft, body = self.rolling_plan()

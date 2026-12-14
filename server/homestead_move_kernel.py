@@ -68,6 +68,52 @@ def project(document, observed, target_id, *, custom=None):
     return steps, uniform
 
 
+def first_host(steps):
+    """A move uses single-host jobs. Choose and observe the first host at the parent level."""
+    import homestead_os_rollout as rollout
+    names = [s["node"] for s in steps if s["part"] == "kernel"]
+    if len(names) < 2:
+        return None
+    config = rollout.settings()
+    first = rollout._first_host(names, rollout.own_node(), config["canary"], rollout._nodes())
+    if not first["name"]:
+        raise ValueError("Cannot choose a first host. Check host health before starting.")
+    return {"name": first["name"], "requested": first["chosen"], "fallback": first["fallback"],
+            "wait": rollout._soak_s(config)}
+
+
+def order_first(observed, steps, first):
+    """Rebuild every intermediate host inventory in the exact reviewed order."""
+    if not first:
+        return steps
+    name = first["name"]
+    selected = next((s for s in steps if s.get("node") == name), None)
+    if not selected:
+        raise ValueError("The first host changed. Review the upgrade again.")
+    hosts = dict(observed["kernels"])
+    uniform = next(s["spec"] for s in reversed(steps) if s["part"] == "kernel")
+    ordered = []
+    for step in [selected, *(s for s in steps if s is not selected)]:
+        if step["part"] == "kernel":
+            hosts = {**hosts, step["node"]: [step["to"], step["version"]]}
+            if len({tuple(v) for v in hosts.values()}) > 1:
+                step = {**step, "spec": {**observed, "kernels": hosts}}
+            else:
+                step = {**step, "spec": uniform}
+        ordered.append(step)
+    return ordered
+
+
+def check_first(first):
+    if not first:
+        return
+    import homestead_os_rollout as rollout
+    settings = rollout.settings()
+    if (settings["canary"] != first["requested"] or rollout._soak_s(settings) != first["wait"]
+            or first["name"] == rollout.own_node()):
+        raise ValueError("The first host or observation period changed. Review the upgrade again.")
+
+
 def preflight(steps):
     import homestead_os_rollout as rollout
     blocked = []
@@ -125,8 +171,11 @@ def authorize(rollout, name, *, restarting=False):
             doc = GUARDED.scoped(POLICY.combination_catalog(), plan["target_id"], C.HA)
         expected = plan["steps"][ref["idx"] - 1]["spec"] if ref["idx"] else plan["source"]
         actual = inventory(components.kget, components.NETWORK_PARTS, doc, restarting=name)
+        first = plan.get("first_host") if ref["idx"] == 0 else None
+        check_first(first)
+        steps, _ = project(doc, actual, plan["target_id"], custom=custom)
         if (actual != expected or not custom and plan["target_pin"] not in C.rows(doc)
-                or project(doc, actual, plan["target_id"], custom=custom)[0][0] != step):
+                or order_first(actual, steps, first)[0] != step):
             raise ValueError("Host versions or signed destination changed before restart.")
         move.check_health(plan, actual)
     else:

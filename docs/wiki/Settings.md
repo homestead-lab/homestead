@@ -247,6 +247,12 @@ The wizard keeps Longhorn at its installed version. Use the separate Longhorn
 review for storage upgrades. On three Ubuntu servers it offers a rolling kernel
 update when every host can run the same package. It skips hosts already there.
 
+When several hosts need a new kernel, the review shows which host goes first
+and how long Homestead will monitor it before continuing. The host update
+settings control both choices. Even with a zero-hour wait, the first host
+must pass its checks. A critical alert can pause the remaining steps.
+Homestead keeps Ubuntu automatic updates paused between these restarts.
+
 Review the affected hosts, restarts and component changes before starting.
 An untested destination needs explicit approval. Homestead checks health
 between changes and stops if a check fails. Review a fresh plan to continue

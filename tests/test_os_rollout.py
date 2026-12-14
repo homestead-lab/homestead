@@ -129,6 +129,16 @@ class RolloutTests(unittest.TestCase):
         ROLLOUT.register(ops)
         return ops.RESOLVERS["os-rollout"](item)
 
+    def test_move_refuses_a_failed_automatic_update_hold_before_install_or_restart(self):
+        for phase in ("hold", "check", "restart"):
+            rollout = {"status":"running","move":{"move_id":"parent"},"phase":phase,"nodes":["node-2"],
+                       "node":{"name":"node-2"},"index":0,"results":[],"hold_failed":{"node-1":{"error":"busy"}}}
+            ROLLOUT.step({"rollout":rollout})
+            self.assertTrue(rollout["failed"])
+            self.assertTrue(rollout["stop"])
+            self.assertEqual("next", rollout["phase"])
+            self.assertEqual([], self.restarts)
+
     def test_move_installs_only_pinned_kernel_and_checks_restart_and_actual_boot(self):
         import homestead_move_kernel as move
         self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))

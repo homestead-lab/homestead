@@ -109,6 +109,9 @@ def _check_live(ref, index):
         raise ValueError("The installed versions or host settings differ from the reviewed step. Review the cluster again.")
     if "custom" not in plan:
         remaining, target = _route(observed, doc, versions, plan["target_id"])
+    if index == 0 and plan.get("first_host"):
+        KERNEL.check_first(plan["first_host"])
+        remaining = KERNEL.order_first(observed, remaining, plan["first_host"])
     if target != plan["target_pin"] or remaining != plan["steps"][index:]:
         raise ValueError("The destination or remaining steps changed. Open a new review.")
     check_health(plan, observed)
@@ -164,6 +167,8 @@ def preview(body):
         if reason := review_blocker(steps):
             raise ValueError(reason)
         rolling = "kernels" in observed
+        first = KERNEL.first_host(steps) if rolling else None
+        steps = KERNEL.order_first(observed, steps, first)
         blockers, remaining = KERNEL.preflight(steps) if rolling else ([], {})
         try:
             evidence = _health(observed)
@@ -176,6 +181,9 @@ def preview(body):
             return {"steps": steps, "blocked": blockers, "target_pin": target}
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
+        if first:
+            pin["first_host"] = first
+            pin["run_seconds"] += first["wait"]
         if custom:
             pin["custom"] = body["custom"]
             pin["strategy"] = strategy
@@ -299,6 +307,14 @@ def resolve(item):
         try:
             plan = _review(ref)
             index = ref["idx"]
+            if stage == "observing":
+                verdict, message = rollout.CANARY.watch(ref["observation"])
+                if verdict == "wait":
+                    return "running", progress, OPS.plain_message(message)
+                if verdict != "go":
+                    raise ValueError(message)
+                ref["stage"] = "ready"
+                return "running", progress, "First host checks passed. Checking the next host."
             if stage in ("waiting", "dispatching"):
                 children = _children(OPS.stored(), item)
                 if len(children) != 1 or (ref.get("child") and ref["child"] != children[0]["id"]):
@@ -317,6 +333,11 @@ def resolve(item):
                     return "running", progress, f"Waiting for recovery after restart. {OPS.plain_message(str(error))}"
                 ref.pop("child", None)
                 ref.update(idx=index + 1, stage="ready")
+                if index == 0 and plan.get("first_host"):
+                    first = plan["first_host"]
+                    ref.update(stage="observing", observation={"name": first["name"], "wait": first["wait"],
+                                                              "since": time.time()})
+                    return "running", int(100 / len(plan["steps"])), f"Checking {first['name']} before updating other hosts."
                 if ref["idx"] == len(plan["steps"]):
                     ref["stage"] = "complete"
                     if "custom" in plan:

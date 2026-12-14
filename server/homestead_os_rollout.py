@@ -617,6 +617,9 @@ def step(state, now=None):
     if rollout.get("restart"):
         config["reboot"] = rollout["restart"]
     phase, node = rollout["phase"], rollout.get("node") or {}
+    if rollout.get("move") and rollout.get("hold_failed") and phase in ("hold", "check"):
+        rollout.update(stop=True, failed=True, phase="next", message="Could not pause automatic updates.")
+        return True
     if phase == "hold":
         rollout["phase"] = "next"
         rollout["message"] = rollout.get("canary_fallback") or "Starting with " + rollout["nodes"][0]
@@ -773,6 +776,10 @@ def step(state, now=None):
             rollout["phase"], node["since"] = "restarting", now
             rollout["message"] = f"Draining and restarting {name}"
             return True
+        if rollout.get("move") and rollout.get("hold_failed"):
+            _result(rollout, False, "Could not pause automatic updates. Review the restart.", restart_needed=True)
+            rollout.update(stop=True, failed=True)
+            return True
         if rollout.get("stop") and node.get("waiting"):
             # Stop during a wait ends the run at once (Andreas, 5 Nov): nobody asked
             # for this host to restart later by itself, even if what held it clears.
@@ -882,8 +889,26 @@ def _held_hosts(rollout):
     return rollout.get("held_hosts") or rollout["nodes"]
 
 
+def _move_holds(now):
+    """Keep automatic OS changes paused between reviewed restarts, including the first-host wait."""
+    try:
+        jobs = OPS.stored()
+    except (OSError, SHARED.Unreadable):
+        # Retain an existing move's holds until its approval can be checked.
+        return True
+    for job in jobs:
+        if job["kind"] != "combination-move" or job["status"] in OPS.TERMINAL:
+            continue
+        ref = job["ref"]
+        if (ref.get("approved") and ref.get("stage") in ("ready", "dispatching", "waiting", "observing")
+                and ref.get("deadline", 0) > now and ref.get("plan", {}).get("first_host")
+                and any(s["part"] == "kernel" for s in ref["plan"]["steps"][ref["idx"]:])):
+            return True
+    return False
+
+
 def _finish(state, rollout, now):
-    if settings(state)["manage"] != "homestead":
+    if settings(state)["manage"] != "homestead" and not (rollout.get("move") and _move_holds(now)):
         _holds(state, False, _held_hosts(rollout))
     results = rollout["results"]
     if rollout.get("move") and not (len(results) == 1 and results[0]["ok"] and results[0].get("restarted")):
@@ -1051,7 +1076,8 @@ def tick(now=None):
         config = settings(state)
         if not running:
             ready = [name for name, item in _nodes().items() if _ready(item)]
-            _holds(state, config["manage"] == "homestead", ready)
+            between_hosts = bool((state.get("rollout") or {}).get("move")) and _move_holds(now or time.time())
+            _holds(state, config["manage"] == "homestead" or between_hosts, ready)
         _save(state)
     if not running and due(state, now):
         _open_window(state, now or time.time())
