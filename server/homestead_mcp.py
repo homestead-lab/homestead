@@ -42,6 +42,7 @@ import homestead_agent_tools as TOOLS
 import homestead_mcp_args as ARGS
 import homestead_alerts as ALERTS
 import homestead_auth as AUTH
+import homestead_read_deadline as DEADLINE
 
 PATH = "/mcp"
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -62,6 +63,11 @@ REQUESTS_SAID = ("Deleting, reverting, restoring and storage moves - and anythin
 UNATTENDED_SAID = ("Deleting, reverting, restoring and storage moves - and anything that needs an admin - run when you "
                    "call them, without a person's approval, because this key allows that. Check what each one will do "
                    "before you call it. ")
+# Change-kind tools that only preview, each through one route of
+# homestead_request_scope.READ_ONLY_POSTS: with the read tools, they have a
+# page read's deadline (_in_time).
+PREVIEW_TOOLS = ("preview_cancel_job", "preview_compose", "preview_create_vm", "preview_deploy",
+                 "preview_edit_container", "preview_edit_vm", "preview_move_container", "preview_undo_change")
 _settings = [lambda: {}]
 _version = ["0"]
 _calls = collections.defaultdict(collections.deque)
@@ -184,6 +190,31 @@ def _checked(name, args, schema):
         raise TOOLS.ToolError(f"{name}: {error}") from None
 
 
+def _in_time(run):
+    """run() with a page read's deadline for its Kubernetes reads (#1780):
+    /mcp is a POST, which has none of its own, and a tool runs its route
+    in-process, not through homestead_routes.call. Spent when any read ran out
+    of time, even one the route caught, or when it failed after one did: an
+    answer read in part is not handed to an agent as whole."""
+    ours = DEADLINE.remaining() is None
+    if ours:
+        DEADLINE.begin()
+    try:
+        cuts = DEADLINE.cuts()
+        try:
+            answer = run()
+        except Exception as error:
+            if isinstance(error, DEADLINE.Spent) or DEADLINE.cuts() > cuts:
+                raise DEADLINE.Spent(DEADLINE.MESSAGE) from error
+            raise
+        if DEADLINE.cuts() > cuts:
+            raise DEADLINE.Spent(DEADLINE.MESSAGE)
+        return answer
+    finally:
+        if ours:
+            DEADLINE.end()
+
+
 def call_tool(name, args, key, addr):
     """One tools/call: the tool's answer, or a request filed for a person."""
     if not isinstance(args, dict):
@@ -213,7 +244,10 @@ def call_tool(name, args, key, addr):
                 "note": "A person must approve this in Homestead (it is in their bell). Follow it with "
                         "get_agent_request; it expires if nobody answers within 30 minutes."}
     try:
-        answer = tool.run(args, ctx)
+        if tool.kind == TOOLS.READ or name in PREVIEW_TOOLS:
+            answer = _in_time(lambda: tool.run(args, ctx))
+        else:
+            answer = tool.run(args, ctx)
     except TOOLS.NeedsApproval as needed:
         shown = needed.summary if needed.summary is not None else {"settings": args}
         request = REQUESTS.create(tool, args, {"action": f"{tool.title}: {needed.reason}", **shown},
@@ -259,6 +293,10 @@ def handle(message, key, addr, origin="", host=""):
         name = str(params.get("name") or "")
         try:
             return 200, _result(rid, _content(call_tool(name, dict(params.get("arguments") or {}), key, addr)))
+        except DEADLINE.Spent:
+            AUDIT.record(key, "mcp", name, params.get("arguments") or {}, "error", detail="out of time", addr=addr)
+            AUDIT_LOG.note(outcome="error")
+            return 200, _result(rid, _content({"error": DEADLINE.MESSAGE, "unavailable": True}, error=True))
         except (TOOLS.ToolError, ValueError, PermissionError, TOOLS.NeedsApproval) as error:
             AUDIT.record(key, "mcp", name, params.get("arguments") or {}, "refused", detail=str(error), addr=addr)
             AUDIT_LOG.note(outcome="refused")
