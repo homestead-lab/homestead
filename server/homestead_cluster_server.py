@@ -179,6 +179,8 @@ def image_update_capacity_plan(body, action):
     capacity["requires_confirmation"] = True
     if int(current["spec"].get("replicas", 1) or 0) == 0:
         capacity["warnings"].append("Stopped workloads have no current running image. Recovery uses a recorded digest where known; otherwise the old template tag is resolved now, not claimed to be a previously running image.")
+    if prepared.get("older"):
+        capacity["warnings"].append(ROLLOUTS.older_release_warning(prepared["older"]))
     return prepared, capacity, context
 
 
@@ -206,8 +208,9 @@ def preview_image_update(body):
               if c.get("image", "") != old.get(c["name"], "")]
     answer = {"capacity": capacity, "capacity_token": CAPACITY_REVIEW.issue(body, context),
               "images": images, "action": action}
-    if prepared.get("unread"):
-        answer["unread"] = prepared["unread"]
+    for key in ("unread", "older"):
+        if prepared.get(key):
+            answer[key] = prepared[key]
     return answer
 
 

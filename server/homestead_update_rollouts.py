@@ -124,6 +124,20 @@ def _named_release(dep, pods, version):
             chosen[container["name"]] = {"container": container["name"], "candidate": candidate, "remote_digest": digest,
                                          "current_digest": CHECKS._pod_digest(pods, container["name"]), "unread": unread}
     return chosen
+def _older_than_running(version):
+    """{running, chosen} when the release an admin names came before the one
+    running (REGISTRY.release_key: 2.9.1-dev.3 < 2.9.1), else None. A build
+    not from a release has no place in time to compare. Going back is not
+    tested: each copy puts back its own role and probe scripts when it starts,
+    and older code reads what a newer release saved (#1787)."""
+    running, version = str(U.VERSION() or "").lstrip("v"), str(version or "").lstrip("v")
+    was, chosen = REGISTRY.release_key(running), REGISTRY.release_key(version)
+    return {"running": running, "chosen": version} if was and chosen and chosen < was else None
+def older_release_warning(older):
+    """The review's warning for _older_than_running."""
+    return (f"v{older['chosen']} is older than the running v{older['running']}. Going back is not tested. "
+            "Settings and records saved since may be ignored or rewritten. The older release puts back its own "
+            "permissions and node probe scripts, so features added since may stop working.")
 
 
 class ImageCheckFailed(ValueError):
@@ -205,6 +219,9 @@ def prepare_update(ns, name, version=None):
     unread = next((u.get("unread") for u in chosen.values() if u.get("unread")), "")
     if unread:
         prepared["unread"] = unread
+    older = _older_than_running(version) if version else None
+    if older:
+        prepared["older"] = older
     return prepared
 def prepare_rollback(ns, name):
     if U._managed_smb(ns, name):
