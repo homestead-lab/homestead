@@ -368,7 +368,9 @@ its files may no longer match. Homestead then:
    or Filesystem as the old one is, at its size if it grew after the backup;
 2. stops the app;
 3. points only the mount that used the old volume at the new one - and only
-   if nothing else changed the app while it was stopped;
+   if nothing else changed the app while it was stopped - and puts the new
+   volume in the old one's backup schedules (its groups and its own jobs),
+   which the old one keeps too. The job's result names them;
 4. starts the app;
 5. waits until it is ready and answers its uptime check (or stays ready for
    two minutes when it has no check).

@@ -184,6 +184,41 @@ class ReclassTests(unittest.TestCase):
         RC.capacity = lambda: hosts(500, 500, 500)
         self.assertEqual(0.0, RC.plan("lab", "frigate-config", "longhorn-r4")["space"]["room_gb"])
 
+    def test_the_moved_volume_keeps_its_backup_schedules(self):
+        # #09-5: the new volume is put in the old copy's groups and jobs, and the result says so.
+        c = Cluster()
+        lh = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes/"
+        schedules = {"recurring-job-group.longhorn.io/critical": "enabled", "recurring-job.longhorn.io/offsite": "enabled"}
+        volumes = {"pv-old": {"metadata": {"name": "pv-old", "labels": dict(schedules)}},
+                   "pv-new": {"metadata": {"name": "pv-new", "labels": {"recurring-job-group.longhorn.io/default": "enabled"}}}}
+        for pv in ("pv-old", "pv-new"):
+            c.pvs.setdefault(pv, {"metadata": {"name": pv, "annotations": {}},
+                                  "spec": {"persistentVolumeReclaimPolicy": "Delete"}, "status": {}})
+            c.pvs[pv]["spec"]["csi"] = {"driver": "driver.longhorn.io", "volumeHandle": pv}
+        get, send = c.get, c.send
+
+        def longhorn_get(path, **kw):
+            return copy.deepcopy(volumes[path[len(lh):]]) if path.startswith(lh) else get(path, **kw)
+
+        def longhorn_send(method, path, body=None, **kw):
+            if path.startswith(lh):
+                labels = volumes[path[len(lh):]]["metadata"]["labels"]
+                for key, value in body["metadata"]["labels"].items():
+                    labels.pop(key, None) if value is None else labels.__setitem__(key, value)
+                return body
+            return send(method, path, body, **kw)
+        RC.kget, RC.ksend = longhorn_get, longhorn_send
+        # Longhorn reads this claim's labels (source=enabled), so the claim is labelled too.
+        c.pvcs["frigate-config"]["metadata"]["labels"]["recurring-job.longhorn.io/source"] = "enabled"
+        item = RC.start("lab", "frigate-config", "longhorn-r3", OPS())
+        run(item)
+        self.assertEqual("succeeded", item["status"], item["message"])
+        self.assertEqual(schedules, volumes["pv-new"]["metadata"]["labels"])
+        self.assertEqual(schedules, volumes["pv-old"]["metadata"]["labels"], "the old copy keeps its own")
+        self.assertIn("frigate-config keeps its backup schedules: group critical, job offsite.", item["message"])
+        claim_patch = [b for m, p, b in c.sent if m == "PATCH" and p.endswith("/persistentvolumeclaims/frigate-config")]
+        self.assertEqual([{"metadata": {"labels": schedules}}], claim_patch)
+
     def test_a_move_copies_checks_swaps_and_starts_everything_again(self):
         c = Cluster()
         ops = OPS()

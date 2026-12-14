@@ -687,7 +687,8 @@ and its approval cannot be consumed twice. The durable workflow for new moves:
 3. the data is copied and checked - files with rsync (owners, permissions,
    ACLs, links kept) then compared by checksum; a VM disk block by block, then
    compared byte for byte;
-4. the original is released and the copy takes its name;
+4. the original is released and the copy takes its name, and joins the
+   original's backup schedules (its groups and its own jobs);
 5. everything starts again as it was.
 
 ![Storage class change in progress](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-storage-class-progress.jpg)

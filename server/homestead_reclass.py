@@ -33,6 +33,7 @@ import urllib.parse
 
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
+import homestead_longhorn_volumes as LHVOL
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_routes
@@ -403,6 +404,25 @@ def plan(ns, claim, target, *, capture=False, recovery=False, seeded=False):
             # Roughly: a LAN-speed disk copy, and as long again to check it.
             "minutes": max(1, round(moving * 1024 / 100 / 60 * 2)),
             "downtime": any(c.get("running") for c in used)}
+
+
+def _longhorn_volume(pv_name):
+    pv = KUBE.get_optional(f"/api/v1/persistentvolumes/{pv_name}", read=kget) if pv_name else None
+    csi = ((pv or {}).get("spec") or {}).get("csi") or {}
+    return csi.get("volumeHandle", "") if csi.get("driver") == "driver.longhorn.io" else ""
+
+
+def carry_schedules(ns, claim, old_pv, new_pv):
+    """The volume keeps its backup schedules (#09-5): the new volume is put in
+    exactly the groups and jobs of the old copy, which keeps its own. What the
+    job's result says about it; "" when either is not a Longhorn volume. A
+    failure is said, and the move goes on."""
+    try:
+        said = LHVOL.carry_schedules(_longhorn_volume(old_pv), _longhorn_volume(new_pv), kget, ksend, claim=(ns, claim))
+    except Exception as error:
+        return (f"The backup schedules of the old copy could not be copied to the new volume ({error}). "
+                f"Put {claim} in them on the Data protection page.")
+    return f"{claim} keeps its backup schedules: {', '.join(said)}." if said else ""
 
 
 def stopped_attempt(ns, claim, ops):
@@ -1247,7 +1267,7 @@ def _resolve(item):
         item["old_pv"] = ref["old_pv"]
         tail = (f" {', '.join(waiting)} has not started yet. See its page." if waiting else "")
         return ("succeeded", 100, f"{claim} is on {ref['target']} now. The old copy is kept as {ref['old_pv']} "
-                "until it is removed on the Volumes page." + tail)
+                "until it is removed on the Volumes page." + tail + (f" {ref['schedules']}" if ref.get("schedules") else ""))
     return item.get("status", "succeeded"), item.get("progress", 100), item.get("message", "")
 
 
@@ -1318,6 +1338,8 @@ def _swap(item, ns, ref):
     policy = next((r.get("reclaim", "Delete") for r in storage_classes() if r["name"] == ref["target"]), "Delete")
     ksend("PATCH", f"/api/v1/persistentvolumes/{new_pv}", {"spec": {"persistentVolumeReclaimPolicy": policy}},
           ctype="application/merge-patch+json")
+    if "schedules" not in ref:
+        ref["schedules"] = carry_schedules(ns, claim, old_pv, new_pv)
     ref["phase"] = "start"
     return "running", 90, f"{claim} is on {ref['target']}"
 

@@ -171,6 +171,60 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(["pvc-gone", "pvc-lost"], [f.split(":")[0] for f in result["failed"]])
         self.assertIn("No volume was changed", result["error"])
 
+    def test_a_new_volume_takes_the_old_volumes_schedules_exactly(self):
+        # #09-5: a restore or class move puts the app on a new volume, which Longhorn
+        # puts in default only; it takes the old one's groups and jobs instead.
+        self.lh.volumes["pvc-c"]["metadata"]["labels"][J + "nightly"] = "enabled"
+        self.lh.volumes["pvc-new"] = volume("pvc-new", "paperless-restore", {G + "default": "enabled"})
+        self.lh.pvcs["paperless-restore"] = {"metadata": {"labels": {}}}
+        said = VOLUMES.carry_schedules("pvc-c", "pvc-new")
+        self.assertEqual({G + "media": "enabled", J + "nightly": "enabled"}, self.labels("pvc-new"))
+        self.assertEqual(["group media", "job nightly"], said)
+        self.assertEqual({G + "media": "enabled", J + "nightly": "enabled"}, self.labels("pvc-c"), "the old one keeps its own")
+
+    def test_carrying_schedules_labels_the_pvc_when_longhorn_reads_them_from_it(self):
+        self.lh.volumes["pvc-new"] = volume("pvc-new", "plex", {G + "default": "enabled"})
+        VOLUMES.carry_schedules("pvc-c", "pvc-new")
+        pvc_patch = [b for m, p, b in self.lh.sent if p.endswith("/persistentvolumeclaims/plex")]
+        self.assertEqual([{"metadata": {"labels": {G + "media": "enabled"}}}], pvc_patch)
+
+    def test_the_claim_named_is_labelled_and_the_source_switch_is_not_a_schedule(self):
+        # The claim is named by the caller: Longhorn's status may still name the temporary one.
+        self.lh.volumes["pvc-c"]["metadata"]["labels"][VOLUMES.SOURCE_LABEL] = "enabled"
+        self.lh.volumes["pvc-new"] = volume("pvc-new", "data-temp", {G + "default": "enabled"})
+        self.lh.pvcs["paperless"]["metadata"]["labels"] = {VOLUMES.SOURCE_LABEL: "enabled", G + "default": "enabled"}
+        said = VOLUMES.carry_schedules("pvc-c", "pvc-new", claim=("lab", "paperless"))
+        self.assertEqual(["group media"], said)
+        pvc_patch = [b for m, p, b in self.lh.sent if p.endswith("/persistentvolumeclaims/paperless")]
+        self.assertEqual([{"metadata": {"labels": {G + "default": None, G + "media": "enabled"}}}], pvc_patch)
+        self.assertNotIn(VOLUMES.SOURCE_LABEL, self.labels("pvc-new"))
+
+    def test_a_change_saved_meanwhile_is_read_again_not_written_over(self):
+        # The patch names the resourceVersion read; a 409 reads the volume again.
+        self.lh.volumes["pvc-new"] = volume("pvc-new", "frigate", {G + "default": "enabled"})
+        self.lh.volumes["pvc-new"]["metadata"]["resourceVersion"] = "7"
+        send, refused = self.lh.send, []
+
+        def conflict_once(method, path, body=None, **kwargs):
+            if path.endswith("/volumes/pvc-new") and not refused:
+                refused.append(body)
+                self.lh.volumes["pvc-new"]["metadata"].update(resourceVersion="8")
+                self.lh.volumes["pvc-new"]["metadata"]["labels"][J + "hourly"] = "enabled"   # saved meanwhile
+                raise urllib.error.HTTPError(path, 409, "Conflict", None, None)
+            return send(method, path, body, **kwargs)
+        self.lh.send = conflict_once
+        VOLUMES.carry_schedules("pvc-c", "pvc-new", read=self.lh.get, send=conflict_once)
+        self.assertEqual("7", refused[0]["metadata"]["resourceVersion"])
+        volume_patch = [b for m, p, b in self.lh.sent if p.endswith("/volumes/pvc-new")]
+        self.assertEqual([{"metadata": {"labels": {G + "default": None, J + "hourly": None, G + "media": "enabled"},
+                                        "resourceVersion": "8"}}], volume_patch)
+        self.assertEqual({G + "media": "enabled"}, self.labels("pvc-new"))
+
+    def test_a_volume_already_in_the_same_schedules_is_not_written(self):
+        self.lh.volumes["pvc-new"] = volume("pvc-new", "frigate", {G + "default": "enabled"})
+        self.assertEqual(["group default"], VOLUMES.carry_schedules("pvc-a", "pvc-new"))
+        self.assertEqual([], self.lh.sent)
+
     def test_deleting_says_what_it_leaves_behind(self):
         result = VOLUMES.delete_group("media")
 

@@ -88,6 +88,63 @@ def _patch_labels(volume, changes):
             raise
 
 
+def _schedule_labels(obj):
+    """An object's schedule labels that are on: groups and jobs, not the
+    source switch that says where Longhorn reads them from."""
+    labels = ((obj or {}).get("metadata") or {}).get("labels") or {}
+    return {k: v for k, v in labels.items()
+            if k.startswith((LH.JOB_LABEL, LH.GROUP_LABEL)) and k != SOURCE_LABEL and v == "enabled"}
+
+
+def carry_schedules(old_volume, new_volume, read=None, send=None, claim=None):
+    """Put new_volume in exactly the backup schedules old_volume is in: its
+    groups and its own jobs (#09-5). A restore into an app and a storage
+    class move put the app on a new Longhorn volume, which Longhorn puts in
+    the default group only. claim: (namespace, name) of the new volume's
+    claim, when known; else the one Longhorn names in its status. A claim
+    labelled recurring-job.longhorn.io/source=enabled is where Longhorn reads
+    the labels from, so it gets the same schedules, or Longhorn's next sync
+    would undo them. The names carried over, as "group critical" or "job
+    nightly", sorted; None when either volume is not a Longhorn volume that
+    can be read."""
+    read, send = read or LH.kget, send or LH.ksend
+    path = f"{LH.API}/namespaces/{LH.LHNS}/volumes/"
+    old = KUBE.get_optional(path + old_volume, read=read) if old_volume else None
+    new = KUBE.get_optional(path + new_volume, read=read) if new_volume else None
+    if not old or not new:
+        return None
+    want = _schedule_labels(old)
+    differences = lambda have: {**{k: None for k in have if k not in want},
+                                **{k: v for k, v in want.items() if have.get(k) != v}}
+    if not claim:
+        ks = (new.get("status") or {}).get("kubernetesStatus") or {}
+        claim = (ks.get("namespace"), ks.get("pvcName")) if ks.get("namespace") and ks.get("pvcName") else None
+
+    def relabel(where, obj):
+        # Named by the resourceVersion read, so a change saved meanwhile (Longhorn's
+        # own status writes included) is read again rather than written over.
+        for attempt in range(4):
+            changes = differences(_schedule_labels(obj))
+            if not changes:
+                return
+            version = (obj.get("metadata") or {}).get("resourceVersion")
+            body = {"metadata": {"labels": changes, **({"resourceVersion": version} if version else {})}}
+            try:
+                send("PATCH", where, body, ctype="application/merge-patch+json")
+                return
+            except urllib.error.HTTPError as error:
+                if error.code != 409 or attempt == 3:
+                    raise
+            obj = read(where)
+    pvc_path = f"/api/v1/namespaces/{claim[0]}/persistentvolumeclaims/{claim[1]}" if claim else ""
+    pvc = KUBE.get_optional(pvc_path, read=read) if pvc_path else None
+    if pvc and ((pvc.get("metadata") or {}).get("labels") or {}).get(SOURCE_LABEL) == "enabled":
+        relabel(pvc_path, pvc)
+    relabel(path + new_volume, new)
+    return sorted(("group " + k[len(LH.GROUP_LABEL):]) if k.startswith(LH.GROUP_LABEL) else ("job " + k[len(LH.JOB_LABEL):])
+                  for k in want)
+
+
 def assign(volume, name, kind="group", enabled=True):
     """Add or remove a job/group label on one volume."""
     key = (LH.GROUP_LABEL if kind == "group" else LH.JOB_LABEL) + name

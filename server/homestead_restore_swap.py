@@ -54,6 +54,7 @@ import homestead_job_errors as JOB_ERRORS
 import homestead_kube as KUBE
 import homestead_leader as LEADER
 import homestead_longhorn_restore as RESTORE
+import homestead_longhorn_volumes as LHVOL
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_reclass as RECLASS
@@ -746,6 +747,7 @@ def resolve(item, checkpoint, now=None):
                     raise
                 return _put_back(item, f"{app} was changed while it was stopped, so it was not swapped", now)
         _mark(item, old, ref.get("old_uid"), new, "restored" if ref["direction"] == "restore" else "swapped-back", now)
+        ref["schedules"] = _carry_schedules(ns, old, new)
         if ref["direction"] == "restore":
             ksend("PATCH", _pvc_path(ns, new), {"metadata": {"annotations": {RESTORED_INTO: f"{ns}/{app}"}}},
                   ctype="application/merge-patch+json")
@@ -755,7 +757,7 @@ def resolve(item, checkpoint, now=None):
         phase = "starting"
     if phase == "starting":
         if ref.get("replicas_before", 1) == 0:
-            return "succeeded", 100, f"{app} now uses {new}. It stays stopped, as it was. {_kept(ref, now)}"
+            return "succeeded", 100, f"{app} now uses {new}. It stays stopped, as it was. {_kept(ref, now)}{_said(ref)}"
         with fence(ref.get("old_volume")):
             _scale(ref, ref.get("replicas_before", 1))
         to("watching", started_at=now)
@@ -783,10 +785,10 @@ def resolve(item, checkpoint, now=None):
         ref.pop("bad_since", None)
         if state.get("state") == "off" or not state:
             if now - ref["rolled_at"] >= AUTOUPDATE.STEADY:
-                return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}"
+                return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}{_said(ref)}"
             return "running", 85, f"{app} is ready. Making sure it stays up."
         if fresh and state.get("state") in ("up", "slow"):
-            return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}"
+            return "succeeded", 100, f"{app} runs on {new}. {_kept(ref, now)}{_said(ref)}"
         if now - ref["rolled_at"] > AUTOUPDATE.ANSWER_WAIT:
             return _swap_back(item, to, f"did not answer within {AUTOUPDATE.ANSWER_WAIT // 60} minutes", now)
         return "running", 88, f"Waiting for {app} to answer"
@@ -806,6 +808,24 @@ def resolve(item, checkpoint, now=None):
             return "failed", 100, said + f" It is not ready on {old} yet either. Check its pods."
         return "running", 96, f"Swapped back to {old}. Waiting for {app} to be ready."
     return "failed", item.get("progress", 0), f"Unknown step {phase}"
+
+
+def _carry_schedules(ns, frm, to):
+    """The app's backup schedules go with it to the volume it now uses (#09-5):
+    the new volume is put in exactly the groups and jobs of the one it left,
+    which keeps its own. What the job's result says about it; "" when neither
+    is a Longhorn volume. A failure is said, and the swap goes on."""
+    try:
+        said = LHVOL.carry_schedules(_handle(kget(_pvc_path(ns, frm))), _handle(kget(_pvc_path(ns, to))), kget, ksend,
+                                     claim=(ns, to))
+    except Exception as error:
+        return (f"The backup schedules of {frm} could not be copied to {to} ({error}). "
+                f"Put {to} in them on the Data protection page.")
+    return f"It keeps the backup schedules of {frm}: {', '.join(said)}." if said else ""
+
+
+def _said(ref):
+    return f" {ref['schedules']}" if ref.get("schedules") else ""
 
 
 def _still_bad(ref, now):
