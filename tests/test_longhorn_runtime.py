@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -22,8 +23,28 @@ import homestead_longhorn_runtime as R
 import homestead_runtime_worker as W
 import homestead_storage_conflicts as C
 import homestead_capacity_review as REVIEW
-import test_disk_allocation as FIXTURES
+import homestead_operations as OPS
 import test_disk_region as REGIONS
+from fakes.job_store import JobStore
+
+
+class Store(JobStore):
+    """A job list in memory, saved as the real store saves: checkpoint() takes
+    the real store's refusals (OPS.ended_refusal), so an ended job is refused here too (#1748)."""
+    TERMINAL = OPS.TERMINAL
+    def __init__(self): self.items=[]; self._lock=threading.RLock()
+    def _read(self): return copy.deepcopy(self.items)
+    def _public(self, item): return {key:value for key,value in item.items() if key != 'ref'}
+    def advance_soon(self): pass
+    def start(self, kind, title, resource, href, ref, message):
+        C.require_clear(self.items, kind, ref, resource)
+        item=dict(id='job-'+str(len(self.items)),kind=kind,title=title,resource=resource,href=href,ref=copy.deepcopy(ref),status='queued',message=message,progress=0)
+        self.items.append(item); return self._public(item)
+    def checkpoint(self, item, recovery=None):
+        index=next(n for n,i in enumerate(self.items) if i['id']==item['id'])
+        refused=OPS.ended_refusal(self.items[index], recovery)
+        if refused: raise ValueError(refused)
+        self.items[index]=copy.deepcopy(item)
 
 
 class RuntimeContentsTests(unittest.TestCase):
@@ -317,7 +338,7 @@ class RuntimeAllocationTests(unittest.TestCase):
 
 class RuntimeReviewTests(unittest.TestCase):
     def setUp(self):
-        self.store = FIXTURES.Store()
+        self.store = Store()
         p = patch.object(R, 'ops', self.store); p.start(); self.addCleanup(p.stop)
         p = patch.object(REVIEW, '_key', lambda:b'runtime-fixture-key'); p.start(); self.addCleanup(p.stop)
         self.plan = {'node':'host-1','disk':'store-1','request_id':'a'*24,'node_uid':'host-uid','lh_uid':'lh-uid','boot_id':'boot-1',
@@ -394,6 +415,46 @@ class RuntimeReviewTests(unittest.TestCase):
             return result.stdout,result.stderr
         with patch.object(R.HOST,'run',side_effect=execute):
             self.assertTrue(R._call('host-1','bool(RUNTIME)',write=True))
+
+
+class RuntimeRecheckTests(unittest.TestCase):
+    """Check saved state again, through the real job store (#1748): a failed
+    maintenance job is the one its cancel block sends a person to check."""
+    def setUp(self):
+        self.enterContext(patch.object(OPS, 'DATA_DIR', self.enterContext(tempfile.TemporaryDirectory())))
+        self.enterContext(patch.object(R, 'ops', OPS))
+        R.register(OPS)   # as the app does; the same entries each time
+        ref = {'node':'host-1','disk':'store-1','request_id':'a'*24,'node_uid':'host-uid','lh_uid':'lh-uid','boot_id':'boot-1',
+               'hardware':{'device':'/dev/dm-1','by_id':'/dev/disk/by-id/dm-uuid-LVM-fixture','size_bytes':128*1024**3},
+               'runtime_bytes':1024,'available_bytes':10*1024**3,'retained':'/mnt/homestead-retired-'+'a'*24,'phase':'staging'}
+        with OPS.transaction() as tx:
+            tx.save([{'id':'runtime-job','kind':R.KIND,'title':'Runtime maintenance','status':'running','progress':20,
+                      'message':'Staging','ref':ref,'history':[],'finished_at':''}])
+        with patch.object(R, '_call') as call:
+            OPS.list_operations()
+            call.assert_not_called()
+        self.assertEqual('failed', self.job()['status'])
+
+    def job(self):
+        return next(i for i in OPS.stored() if i['id'] == 'runtime-job')
+
+    def recheck(self, user='admin-a'):
+        route = R.ROUTES[('POST','/api/disks/runtime/recheck')][1]
+        return route(SimpleNamespace(body={'id':'runtime-job'}, user=user, query={}))
+
+    def test_a_failed_staging_checked_again_carries_on(self):
+        with patch.object(R, '_recheck'), patch.object(R, '_call', return_value={'phase':'staged'}):
+            self.assertEqual('staged', self.recheck()['phase'])
+        job = self.job()
+        self.assertEqual(('running', 'staged', ''), (job['status'], job['ref']['phase'], job['finished_at']))
+        self.assertIn('Saved state checked again by admin-a', [step['m'] for step in job['history']])
+
+    def test_a_retired_job_is_not_reopened(self):
+        with OPS.transaction() as tx:
+            tx.items[0].update(status='failed'); tx.items[0]['ref']['phase'] = 'retired'; tx.save()
+        with patch.object(R, '_recheck'), patch.object(R, '_call', return_value={'phase':'retired'}):
+            with self.assertRaisesRegex(ValueError, 'has ended'): self.recheck()
+        self.assertEqual('failed', self.job()['status'])
 
 
 class RuntimeInventoryTests(unittest.TestCase):

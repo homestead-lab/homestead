@@ -507,17 +507,49 @@ def dispatch_guard():
     return _lock
 
 
-def checkpoint(item):
+# Kinds whose failed job a person may check again and so settle or carry on
+# (a disk allocation's recheck and finish, Longhorn runtime maintenance's
+# check of its saved state): their requests save with checkpoint(item, recovery).
+RECOVERABLE = set()
+
+
+def ended_refusal(stored, recovery=None):
+    """Why a save of the job stored now is refused, or "": an ended job takes
+    no further actions, except a person's recovery of a failed job of a
+    RECOVERABLE kind that still has something to settle (#1748)."""
+    if stored["status"] not in TERMINAL and stored["status"] != CANCELLING:
+        return ""
+    if recovery and stored["status"] == "failed" and stored.get("kind") in RECOVERABLE \
+            and not STORAGE_CONFLICTS.settled(stored) and not stored.get("cancel_request"):
+        return ""
+    return "This job has ended, so no further actions are taken"
+
+
+def _recovered(item, stored, recovery):
+    """item, a failed job a person has checked again: who did it and the
+    outcome are noted in its Log, and it is open again unless the outcome ended it."""
+    note = f"{recovery.get('why') or 'Checked again'} by {recovery.get('by') or 'an administrator'}"
+    _note(item, stored["status"], stored.get("progress", 0), note)
+    _note(item, item["status"], item.get("progress", 0), item.get("message"))
+    item.update(updated_at=_now(), finished_at=_now() if item["status"] in TERMINAL else "")
+
+
+def checkpoint(item, recovery=None):
     """Durably save a resolver's intent before its single upstream write.
 
     Resolvers run under the shared operations lock. Re-read disk so earlier
     checkpoints survive even if a later resolver or final history write fails.
+    recovery ({"by", "why"}): a person's request recovering a failed job of a
+    RECOVERABLE kind, which may save it although it has ended (ended_refusal).
     """
     with _lock:
         items = _read()
         index = next(i for i, row in enumerate(items) if row["id"] == item["id"])
-        if items[index]["status"] in TERMINAL or items[index]["status"] == CANCELLING:
-            raise ValueError("This job has ended, so no further actions are taken")
+        refused = ended_refusal(items[index], recovery)
+        if refused:
+            raise ValueError(refused)
+        if items[index]["status"] in TERMINAL:
+            _recovered(item, items[index], recovery)
         # A resolver outside the store lock (list_operations): refuse, before its
         # upstream write, if someone else changed the job since its step began;
         # its own earlier checkpoints are its own change, not someone else's.

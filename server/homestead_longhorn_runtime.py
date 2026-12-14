@@ -247,7 +247,7 @@ def status(operation_id):
     with ops.transaction(): return public(_saved(operation_id))
 
 
-def recheck(operation_id):
+def recheck(operation_id, actor=''):
     with ops.job_held(operation_id):   # never beside the job's own step; the store is not held across its host script (#1734)
         item = _saved(operation_id); ref = item['ref']
         _recheck(ref)
@@ -258,7 +258,7 @@ def recheck(operation_id):
         if state['phase'] == 'unarmed': state = _arm(ref)
         ref['phase'] = state['phase']
         item.update(status='running', message='Saved maintenance state checked again. The source has not been erased.')
-        ops.checkpoint(item)
+        ops.checkpoint(item, {'by':actor, 'why':'Saved state checked again'})   # a failed job carries on (#1748)
         return public(item)
 
 
@@ -297,13 +297,14 @@ def register(operations):
     operations.RESOLVERS[KIND] = progress
     operations.CANCEL_BLOCKS[KIND] = lambda item: 'Runtime maintenance keeps a start-up gate and the kept source. Check its saved state again, and do not discard it.'
     operations.VIEWS[KIND] = lambda item, out: out.update(cancellable=False, cleanable=False, runtime_maintenance=True)
+    operations.RECOVERABLE.add(KIND)
 
 
 ROUTES = {
     ('POST','/api/disks/runtime/review'):('admin', lambda r: review(r.body)),
     ('POST','/api/disks/runtime/start'):('admin', lambda r: start(r.body)),
     ('GET','/api/disks/runtime/status'):('admin', lambda r: status(r.query.get('id',[''])[0])),
-    ('POST','/api/disks/runtime/recheck'):('admin', lambda r: recheck(r.body.get('id'))),
+    ('POST','/api/disks/runtime/recheck'):('admin', lambda r: recheck(r.body.get('id'), r.user)),
     ('POST','/api/disks/runtime/retirement-review'):('admin', lambda r: retirement_review(r.body.get('id'))),
     ('POST','/api/disks/runtime/retire'):('admin', lambda r: retire(r.body)),
 }

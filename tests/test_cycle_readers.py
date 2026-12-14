@@ -606,7 +606,7 @@ class WhatDropsTheKeptPagesTests(unittest.TestCase):
                                    (ALLOCATION, "start", "/api/disks/allocation/start"),
                                    (ALLOCATION, "finish", "/api/disks/allocation/finish")):
             self.keep("disks")
-            with mock.patch.object(module, name, lambda body: {"ok": True}):
+            with mock.patch.object(module, name, lambda body, *actor: {"ok": True}):
                 self.table[("POST", path)].handler(mock.Mock(body={}))
             self.assertTrue(self.dropped("disks"), path)
 
