@@ -82,8 +82,7 @@ sudo sh install.sh --console
 sudo sh install.sh --no-console
 ```
 
-In Homestead, the host console is an add-on for the whole cluster: **Settings →
-Cluster → Add-ons → Host console**, with one On/Off switch. While it's on, Homestead keeps
+In Homestead, the host console is an add-on for the whole cluster: **Settings → Hardware and storage → Add-ons → Host console**, with one On/Off switch. While it's on, Homestead keeps
 every Ready host on the console bundled with the running Homestead:
 
 - it installs the console on hosts that don't have it, including hosts that
@@ -199,7 +198,7 @@ The setup guide walks through all of these; in short:
 2. **Check node telemetry.** Homestead installs the node probe automatically,
    unless explicitly declined in the installer. It adds temperatures, host
    devices, disks and SMART drive health. Review its status in **Settings → Homestead**.
-3. **Networking → Workload VIPs** - keep a few addresses for apps (Harvester, or
+3. **Networking → Virtual IPs** - keep a few addresses for apps (Harvester, or
    MetalLB). See [Networking](Networking).
 4. **Data protection → Plans** - snapshots and backups in one go. See
    [Data protection](Data-protection).

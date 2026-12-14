@@ -94,7 +94,7 @@ same.
 **Who changed this, and when?** Every change is one JSON line in the Homestead
 pods' log (`kubectl logs` on them, the lines starting `{"v":1`) and in
 `audit.jsonl` on Homestead's data volume. See
-[Settings › Audit log](Settings#audit-log).
+[Settings › Homestead › Homestead's health › Audit log](Settings#audit-log).
 
 ### Homestead does not come back after a restart
 
@@ -339,8 +339,7 @@ Use **Restart** in Homestead, whose mark Flux keeps.
 
 **New volumes come up degraded, or growing one is refused.** Longhorn has run out
 of allocation on a node - see [Longhorn allocation](Storage#longhorn-allocation).
-Add a disk, remove old copies, or raise over-provisioning in **Settings →
-Cluster**.
+Add a disk, remove old copies, or raise over-provisioning in **Settings → Hardware and storage**.
 
 **A volume is degraded for hours.** Its row says why - usually a copy that
 cannot be placed because too few hosts have room.
@@ -359,8 +358,8 @@ the disk as failed.
 ## Networking
 
 **"No free address"** when exposing an app or making a share. Nothing is
-handing out addresses: add some under **Networking → Workload VIPs**. See
-[Networking](Networking#add-default-and-choose-workload-vips).
+handing out addresses: add some under **Networking → Virtual IPs**. See
+[Networking](Networking#add-default-and-choose-virtual-ips).
 
 **New hosts cannot join, though the dashboard works.** Something else is on the
 cluster's own address - the VIP hosts join through on port 9345. Homestead

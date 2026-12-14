@@ -28,7 +28,7 @@ network, dependency and hardware questions it will ask.
 - **Passwords.** Default passwords in public templates are thrown away and new
   ones generated. Secret values are hidden in previews.
 - **Network.** The template's web port becomes the container's main port. The
-  address is automatic unless you pick a **Specific VIP**.
+  address is automatic unless you pick a **Specific virtual IP**.
 - **Privileges.** A template marked Privileged, or asking for `--cap-add` or
   `/dev/net/tun`, fills in [Privileges](Containers#privileges) - check them.
 - **Hardware.** Devices the template asks for are matched to your hardware

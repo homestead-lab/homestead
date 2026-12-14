@@ -115,8 +115,8 @@ The form asks, in order:
   that reserves nothing, and has no limit Kubernetes would take instead, is
   placed as if it used nothing.
 - **Network.** Which ports are reachable from your LAN, and on which address:
-  automatic (the next free VIP), a **Specific VIP** you picked out under
-  [Networking](Networking#add-default-and-choose-workload-vips), or shared with other apps on one address.
+  automatic (the next free VIP), a **Specific virtual IP** you picked out under
+  [Networking](Networking#add-default-and-choose-virtual-ips), or shared with other apps on one address.
   Ports that stay inside the cluster need nothing.
 - **Storage.** Each path the app writes to becomes a folder in a volume: a new
   one, one that exists, a folder inside another app's volume, or a RAM disk for
@@ -597,7 +597,7 @@ the disk keeps reading from it.
 ## Monitoring
 
 Every minute Homestead asks each running app at its address whether it answers,
-as a browser would - and VMs too (see [Virtual machines](Virtual-machines#monitoring)). Three misses in a row and it is **Down**, which raises an
+as a browser would - and VMs too (see [Virtual machines](Virtual-machines#logo-monitoring-and-schedule)). Three misses in a row and it is **Down**, which raises an
 alert; its first answer brings it back up. The **Monitoring** page (Apps ›
 Monitoring) shows each app's last 24 hours hour by hour or 30 days day by day,
 problems first; the Dashboard has a Monitoring widget in four widths; and the

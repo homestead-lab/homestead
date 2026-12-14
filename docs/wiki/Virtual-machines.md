@@ -123,7 +123,7 @@ guest calls it), checked against everything already on the network, and
 recorded in IP addresses under the VM's name. Cloud-init - the password
 included - is kept in a Secret, not in the VM's own definition.
 
-No VM network yet? **Networking → ＋ LAN network** makes one. On Harvester:
+No VM network yet? **Networking → LAN networks → ＋ LAN network** makes one. On Harvester:
 untagged, on the same LAN as the hosts, or on a VLAN your switch carries to
 them - the same network Harvester's dashboard makes under *Networks → VM
 Networks*, so it shows there too. On k3s or RKE2: on a host bridge, or on the
