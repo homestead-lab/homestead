@@ -9,6 +9,7 @@ import shlex
 import urllib.error
 
 import homestead_capacity_review as REVIEW
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_disk_v2 as V2
 import homestead_disk_region as REGION
 import homestead_disk_allocation as ALLOCATION
@@ -155,7 +156,8 @@ def start(body):
     cfg = {k:body.get(k) for k in ('node','disk','request_id','capacity_token')}
     if body.get('confirm_capacity') is not True or not re.fullmatch('[a-f0-9]{24}', str(cfg['request_id'])):
         raise ValueError('Review and confirm runtime maintenance first')
-    with ops.transaction():
+    # The host first, as a disk change takes it: none runs there while this starts.
+    with HOST_LOCK.held(cfg['node'], 'The start of Longhorn runtime maintenance'), ops.transaction():
         existing = _pending(cfg['node'])
         if existing:
             if existing['ref'].get('approval') != cfg['capacity_token']: raise ValueError('Open the saved runtime maintenance job')
@@ -287,9 +289,11 @@ def retire(body):
 def protect_mutations(disks):
     @contextmanager
     def scope(node, disk, device):
+        # The check only: the disk change holds the host (homestead_disk_host_lock),
+        # and starting this job takes the same lock, so none starts meanwhile.
         with ops.transaction():
             if _pending(node): raise ValueError('Finish the saved Longhorn runtime maintenance before changing this host’s disks')
-            yield
+        yield
     disks.add_guard('longhorn_runtime', scope)
 
 

@@ -15,6 +15,7 @@ import urllib.error
 from urllib.parse import quote
 
 import homestead_capacity_review as REVIEW
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_hostrun as HOST
 import homestead_disk_setup as SETUP
 import homestead_disk_region as REGION
@@ -407,7 +408,8 @@ def start(body):
     node, disk, request_id = _name(body.get('node')), _name(body.get('disk')), str(body.get('request_id', ''))
     if body.get('confirm_capacity') is not True or not re.fullmatch(r'[a-f0-9]{24}', request_id):
         raise ValueError('Review and confirm disk evacuation first')
-    with ops.transaction():
+    # The host first, as a disk change takes it: none runs there while this starts.
+    with HOST_LOCK.held(node, 'The start of a V2 preparation'), ops.transaction():
         saved = ops.stored()
         prior = next((i for i in saved if i.get('kind') == KIND and i.get('ref', {}).get('request_id') == request_id), None)
         if prior:
@@ -965,9 +967,10 @@ def protect_mutations(disks):
     """Keep the saved approval and ordinary disk writes mutually exclusive."""
     @contextmanager
     def scope(node, disk, device):
-        with ops.transaction():
-            mutation_guard(node, disk, device)
-            yield
+        # The check only: the disk change holds the host (homestead_disk_host_lock),
+        # and starting a preparation takes the same lock, so none starts meanwhile.
+        mutation_guard(node, disk, device)
+        yield
     disks.add_guard('disk_v2', scope)
     disks.v2_tasks = tasks
 

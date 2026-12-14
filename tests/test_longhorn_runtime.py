@@ -47,6 +47,17 @@ class Store(JobStore):
         self.items[index]=copy.deepcopy(item)
 
 
+def setUpModule():
+    # Starting a job takes its host's disk lock (homestead_disk_host_lock),
+    # whose file lives in the data folder: a temporary one, never /data.
+    import tempfile
+    import homestead_operations
+    folder = tempfile.TemporaryDirectory()
+    patch = mock.patch.object(homestead_operations, "DATA_DIR", folder.name)
+    patch.start()
+    unittest.addModuleCleanup(folder.cleanup)
+    unittest.addModuleCleanup(patch.stop)
+
 class RuntimeContentsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)

@@ -483,6 +483,13 @@ Making room that way needs a rescue boot. MBR disks are not partitioned either
 On the system's drive a copy there shares the drive with the system's own
 Longhorn folder, so pair it with another drive or host for redundancy.
 
+One disk change runs on a host at a time. While a disk is set up, erased or
+given free space there, another disk change on that host, or starting a V2
+preparation, storage allocation or runtime maintenance there, is refused at
+once and names what is running. Jobs on other hosts, and every other job,
+start and stop as usual. V2 disks added by their stable name show on the drive
+they are on once the host's node probe has been updated with Homestead.
+
 ### Room for the system
 
 New installations use `/mnt/longhorn-os` for replica data and keep runtime

@@ -432,7 +432,8 @@ class DiskV2Tests(unittest.TestCase):
         for apply in (lambda: DISKS.set_up({'node': 'node-1', 'device': '/dev/sdc'}), lambda: DISKS.remove('node-2', 'data')):
             reached.clear()
             with self.assertRaises(Exception): apply()
-            self.assertTrue(reached and all(reached), reached)
+            # The job store's lock is held for the check only, not across the change.
+            self.assertTrue(reached and not any(reached), reached)
     def test_rebinding_the_disk_reader_keeps_the_guards_and_the_saved_task(self):
         self.c.awaiting(); reached = self._guarded_disks()
         self.assertTrue(DISKS.v2_tasks())
