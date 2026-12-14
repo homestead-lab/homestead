@@ -30,6 +30,7 @@ from homestead_console import read_frame
 import homestead_pod_exec as POD_EXEC
 import homestead_names as NAMES
 import homestead_routes as ROUTER
+import homestead_transfer_jobs as JOBS
 
 kget = ksend = None
 API = None
@@ -239,7 +240,7 @@ def close_session(namespace, pvc, wait=20, sleep=time.sleep):
     namespace, pvc = _name(namespace, "namespace"), _name(pvc, "volume name")
     if pvc.startswith("homestead-snapshot-files-"):
         raise PermissionError("Close snapshot copies through their snapshot browser")
-    if (namespace, pvc) in BUSY_CLAIMS:
+    if _busy(namespace, pvc):
         return {"ok": True, "stopped": False, "busy": True}
     pod = pod_name(pvc)
     _stop_old_helper(namespace, pvc)
@@ -292,6 +293,12 @@ def cleanup(now=None):
     now = time.time() if now is None else now
     selector = urllib.parse.quote(NAMES.key("task") + "=files")
     pods = kget(f"/api/v1/pods?labelSelector={selector}").get("items", [])
+    try:
+        busy, unknown = JOBS.busy_claims(now) | BUSY_CLAIMS, False
+    except JOBS.Unknown:
+        # Which helpers other copies' jobs use is not known: none is removed
+        # until the job file reads again.
+        busy, unknown = BUSY_CLAIMS, True
     removed = []
     for pod in pods:
         meta, spec = pod.get("metadata", {}), pod.get("spec", {})
@@ -317,6 +324,10 @@ def cleanup(now=None):
         idle = bool(seen) and now - seen >= IDLE_SECONDS
         if not terminal and not idle and now - created < max(1, deadline):
             continue
+        # A copy, move or restore through it, in any copy of Homestead, keeps
+        # it: a Move's removal step touches nothing for up to ten minutes.
+        if not terminal and (unknown or (namespace, claim) in busy):
+            continue
         preconditions = {"uid": meta["uid"]}
         if meta.get("resourceVersion"):
             preconditions["resourceVersion"] = meta["resourceVersion"]
@@ -332,9 +343,9 @@ def cleanup(now=None):
 # run (ExecTimeout, with what it printed), output cut at 4 MiB, exit code kept.
 
 
-def _exec(namespace, pod, argv, stdin=b"", timeout=30, container="files"):
+def _exec(namespace, pod, argv, stdin=b"", timeout=30):
     """Run one command in the helper pod and read all of its output."""
-    return POD_EXEC.run(namespace, pod, argv, stdin=stdin, timeout=timeout, container=container)
+    return POD_EXEC.run(namespace, pod, argv, stdin=stdin, timeout=timeout, container="files")
 
 
 def _sh(namespace, pod, script, stdin=b"", timeout=30):
@@ -603,10 +614,10 @@ def copy_within(namespace, pvc, paths, folder, move=False):
 _frame = POD_EXEC.frame
 
 
-def _open_exec(namespace, pod, argv, stdin=False, container="files"):
+def _open_exec(namespace, pod, argv, stdin=False):
     """An exec websocket, open: the socket, for streaming in either direction.
     Each wait on it may take five minutes; a stream has no total deadline."""
-    sock = POD_EXEC.connect(namespace, pod, argv, stdin=stdin, container=container)
+    sock = POD_EXEC.connect(namespace, pod, argv, stdin=stdin, container="files")
     sock.settimeout(300)
     return sock
 
@@ -615,16 +626,25 @@ def _close_exec(sock):
     POD_EXEC.close(sock)
 
 
+ENDED = "The connection to the volume's helper ended before it finished."
+STALLED = "Nothing arrived from the volume's helper for 5 minutes."
+
+
 def _stdout(sock, errors):
     """Yield what the command writes, as it writes it; stderr is gathered.
-    Raises when the command ends unsuccessfully."""
+    Returns only when Kubernetes says the command succeeded (its channel-3
+    status, which v4.channel.k8s.io always sends). A stream that ends any
+    other way - closed, cut, or silent for five minutes - raises, so a copy,
+    move or download cut off between two files is never taken as whole."""
     while True:
         try:
             _, opcode, payload = read_frame(sock, require_mask=False, max_size=MAX_CHUNK * 4)
+        except TimeoutError:
+            raise ValueError(STALLED) from None
         except (EOFError, OSError):
-            return
+            raise ValueError(ENDED) from None
         if opcode == 0x8:
-            return
+            raise ValueError(ENDED)
         if not payload:
             continue
         channel, data = payload[0], payload[1:]
@@ -780,11 +800,23 @@ def upload(namespace, pvc, path, name, data, offset=0, final=False, token=""):
 
 
 # Copies and moves between two volumes run in the background: the helper of
-# one sends a tar, the other's unpacks it. Progress is what has passed.
+# one sends a tar, the other's unpacks it. Progress is what has passed. Each
+# job is in this copy's memory and, for the other copies of Homestead, in
+# homestead_transfer_jobs on the data volume.
 _JOBS, _JOBS_LOCK = {}, threading.Lock()
-# Claims a restore is writing into (homestead_snapshot_restore): closing the
-# file manager leaves their helper running until the restore ends.
+# Claims a copy, move or restore in this copy is using: closing the file
+# manager leaves their helpers running until it ends. Other copies' jobs
+# count through homestead_transfer_jobs.
 BUSY_CLAIMS = set()
+
+
+def _busy(namespace, pvc):
+    if (namespace, pvc) in BUSY_CLAIMS:
+        return True
+    try:
+        return (namespace, pvc) in JOBS.busy_claims()
+    except JOBS.Unknown:
+        return True
 
 
 def transfer(source, target, paths, move=False):
@@ -806,18 +838,39 @@ def transfer(source, target, paths, move=False):
     if clash.strip():
         raise ValueError(f"{clash.decode('utf-8', 'replace').split()[0]} is already there")
     job = {"id": secrets.token_hex(8), "status": "running", "bytes": 0, "error": "", "move": bool(move),
-           "from": f"{src_pvc}", "to": f"{dst_pvc}", "names": names, "started": time.time()}
+           "from": f"{src_pvc}", "to": f"{dst_pvc}", "names": names, "started": time.time(),
+           "uses": JOBS.uses(claims=[(src_ns, src_pvc), (dst_ns, dst_pvc)])}
+    claims = {(src_ns, src_pvc), (dst_ns, dst_pvc)}
     with _JOBS_LOCK:
         _JOBS[job["id"]] = job
-    threading.Thread(target=_transfer, args=(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder),
+        BUSY_CLAIMS.update(claims)
+    JOBS.put(job)
+    threading.Thread(target=_run_transfer, args=(job, claims, src_ns, src_pod, sources, dst_ns, dst_pod, folder),
                      name="files-transfer", daemon=True).start()
-    return {"ok": True, "job": dict(job)}
+    return {"ok": True, "job": _shown(job)}
+
+
+def _run_transfer(job, claims, *args):
+    """A copy between volumes; its helpers are kept until it ends."""
+    try:
+        with JOBS.running(job):
+            _transfer(job, *args)
+    finally:
+        with _JOBS_LOCK:
+            running = {claim for other in _JOBS.values() if other is not job and other.get("status") == "running"
+                       for claim in map(tuple, (other.get("uses") or {}).get("claims", []))}
+            BUSY_CLAIMS.difference_update(claims - running)
+
+
+def _shown(job):
+    return {key: value for key, value in job.items() if key != "uses"}
 
 
 def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_argv=None, touch_source=True):
     """reader_argv, when given, is what writes the tar instead of the source
     helper's tar (a restore's snapshot reader, which is not a files helper)."""
     reader = writer = None
+    copied = False
     try:
         reader = _open_exec(src_ns, src_pod, reader_argv or _tar_argv(sources))
         writer = _open_exec(dst_ns, dst_pod, ["sh", "-c", f"cd {_quote(_full(folder))} && tar -xpf -"], stdin=True)
@@ -834,6 +887,10 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
         received = bytearray()
         for _ in _stdout(writer, received):
             pass
+        if not reader_argv:
+            _same_on_both(job, (src_ns, src_pod, posixpath.dirname(_full(sources[0])), dst_ns, dst_pod,
+                                _full(folder), [posixpath.basename(_full(p)) for p in sources]))
+        copied = True
         if job["move"]:
             targets = " ".join(_quote(_full(p)) for p in sources)
             out, err = _sh(src_ns, src_pod, f"rm -rf -- {targets} && printf removed", timeout=600)
@@ -841,7 +898,8 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
                 raise ValueError(f"copied, but the originals could not be removed: {err[:200]}")
         job["status"] = "done"
     except Exception as error:
-        job["status"], job["error"] = "failed", str(error)[:300]
+        why = str(error)[:300]
+        job["status"], job["error"] = "failed", why if copied or reader_argv else _unconfirmed(job, why)
     finally:
         for sock in (reader, writer):
             if sock:
@@ -849,14 +907,79 @@ def _transfer(job, src_ns, src_pod, sources, dst_ns, dst_pod, folder, reader_arg
         job["finished"] = time.time()
 
 
+# What is under the chosen entries, links not followed: run as python3 in the
+# helper (BusyBox find has no -printf). Fails on an entry that is not there.
+TALLY = r"""
+import json, os, stat, sys
+folder, names = sys.argv[1], sys.argv[2:]
+count = {"files": 0, "dirs": 0, "links": 0, "bytes": 0}
+todo = [os.path.join(folder, name) for name in names]
+while todo:
+    path = todo.pop()
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        count["links"] += 1
+    elif stat.S_ISDIR(info.st_mode):
+        count["dirs"] += 1
+        todo.extend(os.path.join(path, entry) for entry in os.listdir(path))
+    elif stat.S_ISREG(info.st_mode):
+        count["files"] += 1
+        count["bytes"] += info.st_size
+print(json.dumps(count, sort_keys=True))
+"""
+
+
+def _tally(namespace, pod, folder, names, volume):
+    answer = _exec(namespace, pod, ["python3", "-c", TALLY, folder, *names], timeout=600)
+    out, err = answer
+    try:
+        if answer.exit_code == 0:
+            return json.loads(out)
+    except ValueError:
+        pass
+    raise ValueError(f"Homestead could not count the files on {volume}. The helper said: "
+                     f"{(err or out.decode('utf-8', 'replace') or 'nothing')[:200]}")
+
+
+def _said(count):
+    def n(value, word):
+        return f"{value} {word}{'' if value == 1 else 's'}"
+    return (f"{n(count['files'], 'file')}, {n(count['dirs'], 'folder')}, {n(count['links'], 'link')} "
+            f"and {n(count['bytes'], 'byte')}")
+
+
+def _same_on_both(job, where):
+    """Both helpers said Success; what arrived must also match what was sent:
+    files, folders, links and file bytes, counted on each volume."""
+    src_ns, src_pod, src_folder, dst_ns, dst_pod, dst_folder, names = where
+    sent = _tally(src_ns, src_pod, src_folder, names, job["from"])
+    arrived = _tally(dst_ns, dst_pod, dst_folder, names, job["to"])
+    if sent != arrived:
+        raise ValueError(f"{job['to']} has {_said(arrived)}, but {job['from']} has {_said(sent)}")
+
+
+def _unconfirmed(job, why):
+    """A copy between volumes that did not end as confirmed: why, then what
+    is where. A Move never removes its originals then."""
+    why = why.rstrip(".") + "."
+    if job["move"]:
+        return (f"{why} The originals were kept because the copy could not be confirmed. "
+                f"What was copied is on {job['to']}. Check it, then delete it or copy again.")
+    return f"{why} The copy could not be confirmed. Check what arrived on {job['to']}."
+
+
 def transfer_status(job_id):
     with _JOBS_LOCK:
         for key in [k for k, v in _JOBS.items() if v.get("finished") and time.time() - v["finished"] > 3600]:
             del _JOBS[key]
         job = _JOBS.get(str(job_id or ""))
+    if job:
+        return _shown(job)
+    # Started in another copy of Homestead: as that copy last saved it.
+    job = JOBS.get(job_id)
     if not job:
         raise ValueError("that copy is no longer known here")
-    return dict(job)
+    return job
 
 
 # Its routes and who may use them (homestead_routes.py): a volume's files

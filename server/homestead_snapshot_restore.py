@@ -27,6 +27,7 @@ import homestead_names as NAMES
 import homestead_pod_exec as POD_EXEC
 import homestead_routes as ROUTER
 import homestead_snapshot_files as SNAP
+import homestead_transfer_jobs as JOBS
 
 ENDED = "This snapshot's browsing session ended. Open it again."
 IN_USE = ("{app} is running and using this volume, so it sees these files change while it runs. "
@@ -384,7 +385,8 @@ def restore(body):
         count = len(send)
         job = {"id": secrets.token_hex(8), "status": "running", "bytes": 0, "error": "", "move": False,
                "from": f"snapshot {plan['snapshot']}", "to": pvc, "names": send[:50], "started": time.time(),
-               "title": f"Restore {count} file{'s' if count != 1 else ''} from snapshot {plan['snapshot']}"}
+               "title": f"Restore {count} file{'s' if count != 1 else ''} from snapshot {plan['snapshot']}",
+               "uses": JOBS.uses(claims=[key], sessions=[(namespace, session)])}
         with FILES._JOBS_LOCK:
             FILES._JOBS[job["id"]] = job
         # Held together from here until _finished: the claim (no second
@@ -394,8 +396,9 @@ def restore(body):
             SNAP.ACTIVE_RESTORES[(namespace, session)] += 1
             FILES.BUSY_CLAIMS.add(key)
         reader = ["python3", "-c", SNAP.READER, "/data", "tarlist", folder, json.dumps(send)]
+        JOBS.put(job)
         _launch(job, namespace, session, dst_ns, dst_pod, target_folder, reader)
-        return ROUTER.Reply(202, {"ok": True, "job": dict(job)})
+        return ROUTER.Reply(202, {"ok": True, "job": FILES._shown(job)})
     except Exception as error:
         if job and _RUNNING.get(key) == job["id"]:
             job.update(status="failed", error=str(error)[:300], finished=time.time())
@@ -422,16 +425,19 @@ def _refuse(error, plan, key):
 def _launch(job, namespace, session, dst_ns, dst_pod, folder, reader):
     def run():
         try:
-            FILES._transfer(job, namespace, session, [], dst_ns, dst_pod, folder, reader_argv=reader, touch_source=False)
-            # A copy cut off mid-file is worse than one that finishes, so a
-            # lost claim does not stop the copy: the job says what happened.
-            hold = _HOLDERS.get((dst_ns, job["to"]))
-            if hold and not hold["lost"] and _clock() - hold["renewed"] > RENEW_EVERY + RENEW_GRACE:
-                # Renewals were failing: another copy may have taken the claim
-                # since the last one. One more look before calling it done.
-                hold["lost"] = _renew(dst_ns, job["to"], hold["holder"]) is not True
-            if hold and hold["lost"]:
-                job.update(status="failed", error=f"{LOST} {job['error']}".strip())
+            # Its end is saved for the other copies before _finished, so a
+            # close waiting for this restore finds it ended.
+            with JOBS.running(job):
+                FILES._transfer(job, namespace, session, [], dst_ns, dst_pod, folder, reader_argv=reader, touch_source=False)
+                # A copy cut off mid-file is worse than one that finishes, so a
+                # lost claim does not stop the copy: the job says what happened.
+                hold = _HOLDERS.get((dst_ns, job["to"]))
+                if hold and not hold["lost"] and _clock() - hold["renewed"] > RENEW_EVERY + RENEW_GRACE:
+                    # Renewals were failing: another copy may have taken the claim
+                    # since the last one. One more look before calling it done.
+                    hold["lost"] = _renew(dst_ns, job["to"], hold["holder"]) is not True
+                if hold and hold["lost"]:
+                    job.update(status="failed", error=f"{LOST} {job['error']}".strip())
         finally:
             _finished(job, dst_ns, job["to"], namespace, session)
     threading.Thread(target=run, name="snapshot-restore", daemon=True).start()

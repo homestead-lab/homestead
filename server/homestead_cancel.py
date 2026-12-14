@@ -45,7 +45,6 @@ import homestead_names as NAMES
 import homestead_network_services as SERVICES
 import homestead_operations as OPS
 import homestead_reclass as RECLASS
-import homestead_restructure as RESTRUCTURE
 import homestead_smart as SMART
 import homestead_updates as UPDATES
 
@@ -214,19 +213,16 @@ def rollout_target(ns, name, since):
     return dep, older[-1], ""
 
 
-def roll_back(ns, name, replicaset, replicas=None, job=""):
+def roll_back(ns, name, replicaset, job=""):
     """Put a Deployment's pod template back to a ReplicaSet's, as kubectl
-    rollout undo does; with a replica count, it is started at that too. job marks
-    the Deployment as rolled back by it, in the same write."""
+    rollout undo does. job marks the Deployment as rolled back by it, in the
+    same write."""
     dep = kget(_deployment_path(ns, name))
     if job:
         dep["metadata"]["annotations"] = {**(dep["metadata"].get("annotations") or {}), CANCEL_ROLLBACK: job}
     template = copy.deepcopy((replicaset.get("spec") or {}).get("template") or {})
     (template.setdefault("metadata", {}).get("labels") or {}).pop("pod-template-hash", None)
     dep["spec"]["template"] = template
-    if replicas is not None:
-        dep["spec"]["replicas"] = int(replicas)
-        (dep["metadata"].get("annotations") or {}).pop(RESTRUCTURE.HELD, None)
     dep["metadata"].pop("managedFields", None)
     ksend("PUT", _deployment_path(ns, name), dep)
 
