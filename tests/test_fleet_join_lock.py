@@ -48,7 +48,7 @@ class SlowAcceptTests(unittest.TestCase):
                 pass
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Accept)
         server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         slow = f"http://127.0.0.1:{server.server_address[1]}"

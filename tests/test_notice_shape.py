@@ -8,8 +8,12 @@ Names are counted as eight characters, wherever they are filled in.
 """
 import ast
 import re
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_scan as SS
 
 SERVER = Path(__file__).resolve().parents[1] / "server"
 SHORT_CHARS = 90
@@ -54,7 +58,7 @@ class NoticeShapeTests(unittest.TestCase):
     def test_every_warning_blocker_and_error_opens_with_a_short_sentence(self):
         long = []
         for path in sorted(SERVER.glob("*.py")):
-            for line, message in _messages(ast.parse(path.read_text(encoding="utf-8"))):
+            for line, message in _messages(SS.tree(path)):
                 if message and len(first_sentence(message)) > SHORT_CHARS:
                     long.append(f"{path.name}:{line} ({len(first_sentence(message))}) {message[:90]}")
         self.assertEqual([], long, "Open each with a sentence under "

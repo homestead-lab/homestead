@@ -6,6 +6,7 @@ answered with an error, or the read failed otherwise. Built on real
 exceptions and on homestead_kube's own client against a local server, not on
 hand-written strings only."""
 import errno
+import functools
 import http.client
 import http.server
 import os
@@ -164,7 +165,7 @@ class ThroughTheClientTests(unittest.TestCase):
 
     def serve(self, mode):
         api = Api(mode)
-        threading.Thread(target=api.serve_forever, daemon=True).start()
+        threading.Thread(target=api.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(api.server_close)
         self.addCleanup(api.shutdown)
         host, port = api.server_address
@@ -343,6 +344,18 @@ def outcomes(raw):
                 branch.add(o)
     return dev_out, dev, "".join(named), "".join(marked), branch | kept_at, kept_at, aside
 
+
+
+@functools.lru_cache(maxsize=4)
+def outcomes_kept(text):
+    """outcomes(text), kept for the last few texts, with read-only sets: the
+    cut-position tests ask about the same whole text, and often the same head,
+    twice in a row (#1749). The answers are outcomes()' own, so nothing is
+    checked less: the second ask of the same text gets the same answer.
+    Keyed on the text alone, while outcomes() also reads ALERTS._PLAIN: don't
+    call it under a patched _PLAIN."""
+    dev_out, dev, named, marked, branch, kept_at, aside = outcomes(text)
+    return dev_out, frozenset(dev), named, marked, frozenset(branch), frozenset(kept_at), aside
 
 class SecretsStayHiddenTests(unittest.TestCase):
     """The branch shows exactly what dev shows (_PLAIN's rules, then
@@ -667,8 +680,8 @@ class LongTextTests(unittest.TestCase):
         on the head (dev's rules, which plain_error returns when nothing is
         kept or its check fails) is always compared; the pass with names set
         aside only when it is what plain_error returns (as fault() does)."""
-        dev = outcomes(text)[1]
-        dev_out, plain, named, marked, branch, kept_at, _ = outcomes(head)
+        dev = outcomes_kept(text)[1]
+        dev_out, plain, named, marked, branch, kept_at, _ = outcomes_kept(head)
         shown = plain - dev
         out = ALERTS.plain_error(head, limit=10 ** 7)
         if out != dev_out:

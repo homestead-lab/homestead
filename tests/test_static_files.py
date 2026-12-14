@@ -50,7 +50,7 @@ class Served(unittest.TestCase):
         STATIC.forget()
         self.addCleanup(STATIC.forget)
         listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)
         self.address = listener.server_address

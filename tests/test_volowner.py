@@ -202,7 +202,7 @@ def fake_registry(test, blobs, manifests=None):
 
     registry = http.server.HTTPServer(("127.0.0.1", 0), Registry)
     for srv in (storage, registry):
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         test.addCleanup(srv.server_close)
         test.addCleanup(srv.shutdown)
     # The transport fixture is HTTP loopback; realm trust/TLS policy has

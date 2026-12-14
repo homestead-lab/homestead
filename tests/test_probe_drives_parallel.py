@@ -96,7 +96,7 @@ class SmartHelperBase(unittest.TestCase):
 
     def serve(self):
         server = BoundedHTTPServer(("127.0.0.1", 0), self.smart.H, max_connections=8)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
 
         def stop():
@@ -442,7 +442,7 @@ class DiskRateTests(unittest.TestCase):
         # Two Homestead copies are two pods with two addresses. 127.0.0.2 is
         # loopback too on Linux, so a real connection can come from either.
         server = BoundedHTTPServer(("127.0.0.1", 0), probe.H, max_connections=8)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
         port = server.server_address[1]

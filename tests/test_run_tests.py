@@ -1,4 +1,5 @@
 import contextlib
+import os
 import pathlib
 import sys
 import tempfile
@@ -99,6 +100,51 @@ class PodNameTests(unittest.TestCase):
                     RUN.os.environ.pop("HOSTNAME", None)
                 RUN.run([])
                 self.assertEqual([RUN.POD_NAME], seen)
+
+
+class DataDirTests(unittest.TestCase):
+    """Homestead keeps its data under DATA_DIR (/data when unset). On CI's runner /data
+    cannot be made, so a test that writes to the shared store without a folder of its own
+    fails there. A run gives every machine the same: a DATA_DIR that cannot be made, so such
+    a test fails everywhere and never writes into a real Homestead's data (#1749)."""
+
+    def run_one(self, machine, test):
+        import io
+        one = unittest.TestSuite([unittest.FunctionTestCase(test)])
+        with mock.patch.dict(RUN.os.environ, machine), \
+                mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
+                own_guard(), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            if "DATA_DIR" not in machine:
+                RUN.os.environ.pop("DATA_DIR", None)
+            passed = RUN.run([])
+            after = RUN.os.environ.get("DATA_DIR")
+        return passed, after
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes past folder permissions")
+    def test_a_test_that_writes_to_the_data_folder_fails_whatever_the_machine_has(self):
+        with tempfile.TemporaryDirectory() as real:
+            pathlib.Path(real, "settings.json").write_text("{}")
+            for machine in ({}, {"DATA_DIR": real}):
+                seen = []
+                with self.subTest(machine=machine):
+                    def write():
+                        folder = RUN.os.environ["DATA_DIR"]
+                        seen.append(folder)
+                        RUN.os.makedirs(folder, exist_ok=True)
+                        pathlib.Path(folder, "leak.json").write_text("{}")
+                    passed, after = self.run_one(machine, write)
+                    self.assertFalse(passed, "the write fails, as it does on CI")
+                    [folder] = seen
+                    self.assertNotIn(folder, ("/data", real))
+                    self.assertFalse(pathlib.Path(folder).parent.exists(), "the run's folder is removed at its end")
+                    self.assertEqual(machine.get("DATA_DIR"), after, "the machine's own setting comes back")
+            self.assertEqual(["settings.json"], RUN.os.listdir(real))
+
+    def test_a_test_with_its_own_folder_is_unaffected(self):
+        def own():
+            with tempfile.TemporaryDirectory() as folder:
+                pathlib.Path(folder, "usage.json").write_text("{}")
+        self.assertEqual((True, None), self.run_one({}, own))
 
 
 class GuardInEveryRunTests(unittest.TestCase):
