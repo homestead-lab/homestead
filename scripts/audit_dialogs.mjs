@@ -11,6 +11,7 @@
 import { chromium } from "playwright";
 import { mkdir, writeFile } from "node:fs/promises";
 import { captureDialog, openAuditPage } from "./audit_ready.mjs";
+import { hiddenConsents } from "./dialog_consents.mjs";
 
 const output = process.env.DIALOG_OUTPUT || "release-assets/dialogs";
 await mkdir(output, { recursive: true });
@@ -566,6 +567,8 @@ async function audit([label, width, height, mobile], items) {
           squeezed: [...new Set(squeezed)].slice(0, 6),
         };
       }, NOTICE_CHARS);
+      // What the main button waits on, hidden in one section (#1705; scripts/dialog_consents.mjs).
+      metrics.hiddenConsents = await page.locator("#mbody").evaluate(hiddenConsents);
       await captureDialog(page, `${output}/${name}-${label}.png`);
       report.push({ name, label, ...metrics });
       if (metrics.overflow.length) failures.push(`${name} (${label}): content wider than the dialog: ${metrics.overflow.join(", ")}`);
@@ -573,6 +576,7 @@ async function audit([label, width, height, mobile], items) {
       if (metrics.squeezed.length) failures.push(`${name} (${label}): text squeezed into a narrow column: ${metrics.squeezed.join(", ")}`);
       if (metrics.unnamed.length) failures.push(`${name} (${label}): fields with no name: ${metrics.unnamed.join(", ")}`);
       if (metrics.footer.length) failures.push(`${name} (${label}): footer: ${metrics.footer.join("; ")}`);
+      if (metrics.hiddenConsents.length) failures.push(`${name} (${label}): the main button waits on a tick or typed name inside one section: ${metrics.hiddenConsents.join(", ")}. Put it in the confirmation area (noticeHtml), which stays in view`);
       // design.md, Verbosity budget: what a dialog shows before Details is opened.
       const limit = Math.max(REVIEW.test(name) ? REVIEW_WORDS : DIALOG_WORDS, WORD_CAPS[name] || 0);
       if (metrics.words > limit) failures.push(`${name} (${label}): ${metrics.words} visible words, over ${limit}: move explanations, identifiers and calculations into UI.more`);
