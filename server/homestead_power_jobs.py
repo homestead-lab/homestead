@@ -924,6 +924,18 @@ def _drain_parts(rows):
     parts = []
     for kind, these in kinds.items():
         count = len(these) if kind in COUNTED_BY_ROWS else None
+        if kind == "other-orphans":
+            count = sum(row.get("replica_data", 0) for row in these)
+            if count:
+                part = _part("drain-replica-data", f"{_counted(count, 'old copy needs', 'old copies need')} review.",
+                             "Review cleanup before upgrading. Keep anything Homestead cannot verify.", count=count)
+                parts.append(part)
+                if not any(row.get("other_count") for row in these):
+                    continue
+            parts.append(_part("drain-other-orphans", "Longhorn has unresolved storage records.",
+                               "Inspect the remaining orphan records in Longhorn, then check again.",
+                               [said[row["id"]] for row in these]))
+            continue
         if kind == "engine-orphans":
             count = sum(len(row.get("records") or []) for row in these)
             text = f"{_counted(count, 'Longhorn orphan record keeps', 'Longhorn orphan records keep')} this host from draining."

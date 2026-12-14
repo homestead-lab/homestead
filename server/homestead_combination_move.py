@@ -226,9 +226,16 @@ def preview(body):
             if not rolling:
                 raise
             blockers.append({"node": "Cluster", "reason": str(error)})
+        disks = None
+        if "blocked_volumes" in target or "tested_topology" in target:
+            try:
+                disks = CONDITIONAL.headroom(COMPONENTS.kget, topology=observed["topology"])
+            except ValueError as error:
+                blockers.append({"node": "Storage", "reason": str(error), "kind": "disk-space"})
         if blockers:
             # A blocked preview has no approval ID and cannot be submitted.
-            return {"steps": steps, "blocked": blockers, "target_pin": target}
+            return {"steps": steps, "blocked": blockers, "target_pin": target,
+                    "downtime": downtime, "remaining": remaining}
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
         if first:
@@ -242,8 +249,8 @@ def preview(body):
             pin["remaining"] = remaining
         if downtime:
             pin["downtime"] = downtime
-        if "blocked_volumes" in target or "tested_topology" in target:
-            pin["disks"] = CONDITIONAL.headroom(COMPONENTS.kget, topology=observed["topology"])
+        if disks is not None:
+            pin["disks"] = disks
         key = _digest(pin)
         now = int(time.time())
         with OPS.transaction() as txn:

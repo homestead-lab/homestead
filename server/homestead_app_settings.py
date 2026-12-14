@@ -62,7 +62,7 @@ DEFAULTS = {
     "catalog_url": "",
     # Rebuild missing copies of detached volumes. Longhorn's own setting where
     # it has one; this drives Homestead's stand-in where it has not.
-    "longhorn": {"offline_rebuilding": True},
+    "longhorn": {"offline_rebuilding": True, "cleanup_verified_replicas": False},
     # How hosts share the work (homestead_placement_mode): "" until chosen,
     # default, spread, or standby with the hosts kept in reserve - and what
     # happens when a host comes back: off, suggest (an alert to review
@@ -156,7 +156,10 @@ def validate(value):
     rebuild = ((value or {}).get("longhorn") or {}).get("offline_rebuilding", True)
     if not isinstance(rebuild, bool):
         raise ValueError("offline rebuilding must be true or false")
-    out["longhorn"] = {"offline_rebuilding": rebuild}
+    cleanup = ((value or {}).get("longhorn") or {}).get("cleanup_verified_replicas", False)
+    if not isinstance(cleanup, bool):
+        raise ValueError("automatic replica cleanup must be true or false")
+    out["longhorn"] = {"offline_rebuilding": rebuild, "cleanup_verified_replicas": cleanup}
     rebalance = ((value or {}).get("placement") or {}).get("rebalance", out["placement"]["rebalance"])
     if rebalance not in RECOVERY.MODES:
         raise ValueError("after a host comes back must be off, suggest or window")
