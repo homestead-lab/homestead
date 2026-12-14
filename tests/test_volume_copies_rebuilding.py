@@ -21,17 +21,14 @@ def engine(volume, modes, state="running"):
             "status": {"currentState": state, "replicaModeMap": modes}}
 
 
-def copies(replicas, engines=None, engines_fail=False):
+def copies(replicas, engines=None, state="attached"):
     def kget(path):
         if path.endswith("/replicas"):
             return {"items": replicas}
-        if path.endswith("/engines"):
-            if engines_fail:
-                raise RuntimeError("engines could not be read")
-            return {"items": engines or []}
         return {"items": []}
     with mock.patch.object(STORAGE, "kget", side_effect=kget):
-        return STORAGE.volume_copies()
+        volumes = [{"metadata": {"name": r["spec"]["volumeName"]}, "status": {"state": state}} for r in replicas]
+        return STORAGE.volume_copies(volumes=volumes, engines=engines or [])
 
 
 class RebuildingCopyTests(unittest.TestCase):
@@ -74,13 +71,23 @@ class RebuildingCopyTests(unittest.TestCase):
 
     def test_a_stopped_engines_map_is_not_read(self):
         got = copies([replica("v-r-1", "v", "node-a")], [engine("v", {"v-r-1": "WO"}, state="stopped")])
-        self.assertTrue(got["v"][0]["healthy"])
+        self.assertFalse(got["v"][0]["healthy"])
+        self.assertEqual("unknown", got["v"][0]["state"])
         self.assertFalse(got["v"][0]["rebuilding"])
 
-    def test_engines_that_cannot_be_read_leave_the_copies_as_their_state_says(self):
-        got = copies([replica("v-r-1", "v", "node-a")], engines_fail=True)
-        self.assertTrue(got["v"][0]["healthy"])
-        self.assertFalse(got["v"][0]["rebuilding"])
+    def test_missing_engine_evidence_never_proves_a_running_copy_is_healthy(self):
+        row = replica("v-r-1", "v", "node-a")
+        for stamp in ("", "2026-12-04T05:00:00Z"):
+            row["spec"]["healthyAt"] = stamp
+            result = copies([row])["v"][0]
+            self.assertFalse(result["healthy"] or result["whole"] or result["rebuilding"])
+            self.assertEqual("unknown", result["state"])
+
+    def test_only_explicit_detachment_allows_a_stopped_copy(self):
+        row = replica("v-r-1", "v", "node-a")
+        row["status"]["currentState"] = "stopped"
+        for state in ("attached", "attaching", "", "detached"):
+            self.assertEqual(state == "detached", copies([row], state=state)["v"][0]["healthy"])
 
 
 if __name__ == "__main__":

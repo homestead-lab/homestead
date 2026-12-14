@@ -94,6 +94,7 @@ if (typeof window === "object") window.volumeNeedsOnly = on => { STATE.volNeeds 
 function volumeCopyDots(x) {
   if (x.copies === null) return `<span class="dim xs" data-tip="${esc(volumeCopiesTip(x))}">Unknown</span>`;
   const copies = x.copies || [], short = x.copies_short;
+  if (copies.some(c => c.state === "unknown")) return '<span class="dim xs" data-tip="Longhorn has not confirmed which copies are usable.">Unknown</span>';
   if (!copies.length && !short) return `<span class="dim xs" data-tip="${esc(volumeCopiesTip(x))}">No copies listed</span>`;
   // A detached volume short of copies says how many are whole; Longhorn may list none.
   const want = Math.max(+x.replicas || 0, copies.length, short?.wanted || 0), whole = short ? short.whole : null;

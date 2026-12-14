@@ -17,7 +17,6 @@ import urllib.parse
 import homestead_copy_holds as COPY_HOLDS
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
-import homestead_lhrebuild as LHREBUILD
 import homestead_whole_copy as WHOLE
 import homestead_nodes as NODES
 import homestead_rebuild_failures as REBUILD_FAILURES
@@ -457,7 +456,7 @@ def other_volumes():
     return sorted(out, key=lambda row: (row["phase"] == "Bound", row["namespace"], row["name"]))
 
 
-def volume_copies(faulted=(), recovery=None):
+def volume_copies(faulted=(), recovery=None, *, volumes=(), engines=()):
     """Longhorn volume -> where each copy of it is: host, disk folder, and the
     disk's name as Homestead set it up (/mnt/<device>), the OS disk said so."""
     base = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
@@ -480,19 +479,14 @@ def volume_copies(faulted=(), recovery=None):
         pass
     # A retry can leave a running process that the active engine no longer
     # uses. Apply the restart review's copy check whenever we have an engine.
-    try:
-        engines = kget(f"{base}/engines").get("items", [])
-    except Exception:
-        engines = []
+    states = {(v.get("metadata") or {}).get("name"): (v.get("status") or {}).get("state") for v in volumes}
     active = {}
     for e in engines:
         if ((e.get("status") or {}).get("currentState") == "running"
                 and not (e.get("metadata") or {}).get("deletionTimestamp")):
             active.setdefault((e.get("spec") or {}).get("volumeName"), []).append(e)
     out = {}
-    # A volume with no running copy is detached. Its copies are stopped, not
-    # lost: Longhorn counts one that was healthy and has not failed as whole,
-    # and so does the reboot review (homestead_power) - so here too (#379).
+    # Stopped replicas alone cannot distinguish an outage from a detached volume.
     attached = {(r.get("spec") or {}).get("volumeName") for r in replicas
                 if (r.get("status") or {}).get("currentState") == "running"}
     for r in replicas:
@@ -500,13 +494,14 @@ def volume_copies(faulted=(), recovery=None):
         if not spec.get("volumeName"):
             continue
         live = active.get(spec["volumeName"], [])
-        detached = not live and spec["volumeName"] not in attached
+        detached = states.get(spec["volumeName"]) == "detached" and not live and spec["volumeName"] not in attached
         path = (spec.get("diskPath") or "").rstrip("/")
         disk_tags = tags.get(spec.get("diskID"), [])
         os_disk = "os" in disk_tags or path in ("/var/lib/longhorn", "/var/lib/harvester/defaultdisk")
         label = ("OS disk" if os_disk else path.rsplit("/", 1)[-1] if path.startswith("/mnt/") else path) or "?"
         name = (r.get("metadata") or {}).get("name")
-        whole = (WHOLE.whole_copy(r, live, detached_ok=False) if live else LHREBUILD.whole(r))
+        whole = WHOLE.whole_copy(r, live, detached_ok=detached, volume_state=states.get(spec["volumeName"]))
+        unknown = not live and not detached and not spec.get("failedAt") and status.get("currentState") != "error"
         rebuilding = not whole and any((e["status"].get("replicaModeMap") or {}).get(name) == "WO" for e in live)
         running = status.get("currentState") == "running"
         unused = bool(live) and running and not whole and not rebuilding
@@ -516,7 +511,7 @@ def volume_copies(faulted=(), recovery=None):
             "detached": detached,
             "whole": whole,
             "rebuilding": rebuilding,
-            "state": "rebuilding" if rebuilding else "not in use by Longhorn" if unused else
+            "state": "unknown" if unknown else "rebuilding" if rebuilding else "not in use by Longhorn" if unused else
                      status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
     for rows in out.values():
         rows.sort(key=lambda c: (c["node"], c["disk"]))
@@ -555,10 +550,6 @@ def get_volumes(pods=None):
     recovery = {}
     faulted = [v for v in vols if (v.get("status") or {}).get("robustness") == "faulted"]
     try:
-        copies = volume_copies(faulted, recovery) if faulted else volume_copies()
-    except Exception:
-        copies = None
-    try:
         refs = claim_references(pods)
     except Exception:
         refs = None
@@ -568,6 +559,11 @@ def get_volumes(pods=None):
         progress = _engine_progress(engines)
     except Exception:
         progress = {}
+    # Share the same engine inventory between copy health and rebuild progress.
+    try:
+        copies = volume_copies(faulted, recovery, volumes=vols, engines=engines)
+    except Exception:
+        copies = None
     degraded = {v["metadata"]["name"]: since for v in vols
                 if (since := _degraded_since(v.get("status") or {})) is not None}
     try:
@@ -627,8 +623,9 @@ def get_volumes(pods=None):
             wls = []
         filesystem = filesystems.get((ks.get("namespace", ""), ks.get("pvcName", ""))) if not unclaimed and st.get("state") == "attached" else None
         mine = None if copies is None else copies.get(v["metadata"]["name"], [])
-        whole = None if mine is None else len({c["node"] for c in mine if c.get("whole")})
-        moving = _moving_copy(v, whole)
+        uncertain = any(c.get("state") == "unknown" for c in mine or [])
+        whole = None if mine is None or uncertain else len({c["node"] for c in mine if c.get("whole")})
+        moving = 0 if uncertain else _moving_copy(v, whole)
         failure = None if moving else failures.get(v["metadata"]["name"])
         if failure:
             label = ks.get("pvcName") or v["metadata"]["name"]

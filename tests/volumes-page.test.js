@@ -134,6 +134,12 @@ test("the Copies cell says under the dots what is missing or how far a rebuild i
   assert.match(c.volumeUsageCell(volume("cam")), /forecast-tag[\s\S]*Full in about 9 days/);
 });
 
+test("unconfirmed copies do not show a green dot or claim all copies are lost", () => {
+  const c = page(), row = volume("archive", { copies: [{ node: "host", healthy: false, state: "unknown" }] });
+  assert.match(c.volumeCopiesCell(row), />Unknown</);
+  assert.doesNotMatch(c.volumeCopiesCell(row), /copydot ok|0 of 1 copies whole/);
+});
+
 test("ready snapshot counts open the right history beside the copy dots and keep progress visible", () => {
   const c = page(), row = volume("db", { ready_snapshot_count: 1, snapshot_cleanup: { active: true, percent: 42 } });
   const html = c.volumeCopiesCell(row);
