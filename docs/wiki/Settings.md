@@ -644,10 +644,10 @@ most recent 5,000 entries are kept.
 file on your device: settings, users and roles, hardware features, VIPs, IP
 addresses, MQTT, Portal, network shares and SMB users, import sources, the VM
 image store, the UPS, alerts (the alert webhook, log alerts and each person's
-quiet hours), OS update settings, the weekly trim, the ISO library's folders
-and the platform version policy. Pick which parts to include. **Backup target**
-(where volume backups go, with every access key it uses) is included only when
-ticked.
+quiet hours), OS update settings, the weekly trim, the ISO library's folders,
+whether hosts have the console and the platform version policy. Pick which
+parts to include. **Backup target** (where volume backups go, with every access
+key it uses) is included only when ticked.
 
 The file holds password hashes and keys, so it is always encrypted with a
 passphrase you choose - at least 8 characters - which Homestead does not keep.
