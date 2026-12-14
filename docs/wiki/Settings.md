@@ -164,9 +164,12 @@ is upgraded with Harvester.
 ## Validated versions
 
 In **Settings → Updates**, **Validated only** applies to the host kernel and the
-managed platform together. The installed combination shows the versions, host
-settings, Homestead release and cluster layout. **Browse tested combinations**
-shows the signed results and links to the passing CI runs.
+managed platform together. **Kernel & platform updates** shows the next tested
+update for this cluster. Choose **Review update** to see what would change.
+If there is no eligible update, the card says **No newer tested update**.
+If a host is unavailable, bring it back online and choose **Check now**.
+Expand **Installed versions** to check the current versions. Under **Update
+policy**, expand **Tested versions** to browse the signed list.
 
 The installer selects a passing combination for the chosen components and host.
 **Tested together** means CI installed that exact set and exercised it. For
@@ -179,7 +182,7 @@ starting set. At **Apply**, Homestead reads the cluster again. A changed version
 or withdrawn result sends you back to review. Missing evidence for the resulting
 set holds the update. Other eligible OS fixes can proceed.
 
-When several updates are needed to reach a tested set, choose **Review move**
+When several updates are needed to reach a tested set, choose **Review update**
 or select a destination in **Browse tested combinations**. Your starting set
 can be tested or untested. Homestead prefers a route through tested sets.
 The review shows each version change, its expected impact and any untested
@@ -836,13 +839,13 @@ The test record shows which Homestead release ran the checks. Updating Homestead
 
 CI can publish a passing fresh installation independently of the paths that reach it. It samples current releases and sets that differ by one component, and maintainers can request an exact set. Separate upgrade rehearsals can add evidence for a particular move. A maintainer reviews the evidence before a passing combination appears in the signed list.
 
-Settings → Updates shows the latest completed rehearsal and links to its checks. When apps and a normal restart pass but the low-space restart fails, expand **Versions in this test** to see the exact platform and kernel. The report alone cannot enable updates. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
+Settings uses the signed list to offer the next update for this cluster. The project keeps individual test failures and recovery times in GitHub Actions.
 
 ### Disk space on this cluster and Homestead test results
 
 **This cluster** uses your hosts’ storage readings. A low-space warning identifies a host reporting disk pressure or a disk that needs more space. If a reading is missing, Homestead holds the update until it can verify the disks.
 
-Expand **Homestead test results** to see the simulated low-space test and its recovery time. These timings describe Homestead’s test cluster. A set that failed this test can still qualify as **Validated** if it passed normal operation, recovered both original files once space was available, and passed a separate three-host rolling restart test. Each host must return with Homestead running, the original files intact and all copies healthy.
+Some tested sets require extra free space on every storage disk. **Storage requirements** explains why. The review checks the disks on your cluster and asks you to accept the risk before starting. Homestead checks the available space again before each step.
 
 Choose **Review update** to check the disks and confirm the risk. This validates the destination on the same kernel package. Changing kernels requires a separately tested upgrade path. Automatic updates and unattended installs skip sets with storage warnings.
 

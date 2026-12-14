@@ -2029,7 +2029,7 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combination-change{color:var(--ok);font-weight:700}
 /* Tested sets use the same numbered steps in the review and in Jobs. */
 .modalbox:has(.combo-review,#mbody>.combo-timeline,#mbody>.combo-notice,#cmp_upgrade_status){width:min(620px,100%)}
-.combo-review,.combo-policy,.combo-versions,.combo-test{display:grid;gap:12px;min-width:0}
+.combo-review,.combo-policy,.combo-versions{display:grid;gap:12px;min-width:0}
 .combo-line,.combo-timeline .ui-step-title{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px}
 .combo-line{font-size:14px}
 .combo-line>.linkish{font-size:13px}
@@ -2073,11 +2073,11 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-switch{display:flex;gap:3px;padding:3px;background:var(--surf2);border:1px solid var(--line2);border-radius:12px}
 .combo-switch .btn{border:0;background:transparent;color:var(--mut);box-shadow:none;min-height:34px}
 .combo-switch .btn[aria-pressed="true"]{background:var(--surf3);color:var(--tx);box-shadow:0 1px 4px #0002;opacity:1}
-.combo-test{padding:14px 16px;border:1px solid var(--line2);border-radius:14px;background:var(--surf2);gap:6px}
-.combo-test ul{padding:0;margin:4px 0;list-style:none}
-.combo-test li{display:grid;gap:7px;padding:12px 0;border-block:1px solid var(--line2);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
-.combo-test li+li{border-top:0}
-.combo-test .combo-profile{font-weight:600;font-size:12px}
+.combo-next{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:14px 16px;border-radius:14px;background:var(--surf2);border:1px solid var(--line2);font-size:14px}
+.combo-next>div{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.combo-next .combo-hint{margin-top:5px;font-size:13px}
+.combo-next .combo-impact{color:var(--tone-warn);margin-top:5px}
+@media(max-width:540px){.combo-next>.btn{width:100%}}
 .combo-catalogue{margin-top:14px}
 .combo-versions{margin-block:6px;container-type:inline-size}
 .combo-versions .ui-facts{grid-template-columns:repeat(2,minmax(0,1fr))}

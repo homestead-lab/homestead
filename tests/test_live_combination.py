@@ -83,6 +83,17 @@ class AdmissionTests(Store):
     def row(self):
         return next(r for r in COMPONENTS.report()["components"] if r["id"] == "longhorn")
 
+    def test_unsupported_catalogue_and_offline_host_are_distinct_from_an_update_offer(self):
+        with mock.patch.object(VALIDATED, "combination_catalog", return_value={}):
+            empty = COMPONENTS.report()["installed_combination"]
+        self.assertTrue(empty["no_catalogue"])
+        self.assertNotIn("move", empty)
+        with mock.patch.object(LIVE, "current", side_effect=LIVE.HostNotReady("one")):
+            pending = COMPONENTS.report()["installed_combination"]
+        self.assertEqual("one", pending["waiting_for"])
+        self.assertNotIn("move", pending)
+        self.assertNotIn("no_catalogue", pending)
+
     def test_admin_write_rechecks_and_accepts_only_the_signed_edge(self):
         with mock.patch.object(LIVE, "current", return_value=self.source), mock.patch.object(LIVE, "host_reader") as host:
             row = self.row()
@@ -242,8 +253,9 @@ class InventoryTests(unittest.TestCase):
 
     def test_unready_or_unknown_host_refuses_comparison(self):
         self.nodes[0]["status"]["conditions"][0]["status"] = "Unknown"
-        with self.assertRaisesRegex(ValueError, "must be Ready"):
+        with self.assertRaisesRegex(LIVE.HostNotReady, "must be Ready") as pending:
             self.spec()
+        self.assertEqual("n1", pending.exception.node)
         with mock.patch.object(LIVE.HOST_OS, "facts_by_host", return_value={}):
             with self.assertRaisesRegex(ValueError, "Refresh Host OS"):
                 LIVE.host_reader()("n1", {})

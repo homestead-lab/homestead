@@ -45,6 +45,12 @@ def sysctl_script(document):
     return "\n".join(lines) + "\n"
 
 
+class HostNotReady(ValueError):
+    def __init__(self, node):
+        self.node = node
+        super().__init__(f"{node} must be Ready to verify its running versions.")
+
+
 class HostUpdatePending(ValueError):
     def __init__(self, node, updating, packages=""):
         self.restart_node = None if updating else node
@@ -244,7 +250,7 @@ def current(read, network_parts, host_facts, *, kernel_hosts=None):
         status = node["status"]
         info = status["nodeInfo"]
         if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
-            raise ValueError(f"{name} must be Ready to verify its running versions.")
+            raise HostNotReady(name)
         observed_host = dict(host_facts(name, info))
         revision = observed_host.pop("kernel_package_version", "")
         revisions.add(revision)
