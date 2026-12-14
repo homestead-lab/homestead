@@ -124,15 +124,72 @@ test("resource quiet reads respect kind, namespace and manual refreshes", async 
   assert.equal(reads.length,5);
 });
 
+// Containers with its side reads stubbed: each draw records whether the
+// update badges had arrived by then. `answer` decides when the side reads
+// answer: "now", or a promise the test resolves itself.
+function containers(answer = "now") {
+  const draws = [], counts = {updates:0, git:0}, modal = {hidden:true};
+  const side = value => answer === "now" ? value : answer.then(() => value);
+  const t = page({$:()=>({classList:{contains:()=>modal.hidden}}),
+    renderWorkloads(){ draws.push(Boolean(t.ctx.STATE.data.imageUpdateMap)); }, loadUptime(){},
+    loadImageUpdates(){
+      counts.updates++;
+      const badges = () => { t.ctx.STATE.data.imageUpdateMap = {"lab/app":{available:true}}; };
+      return answer === "now" ? badges() : answer.then(badges);
+    },
+    gitopsLoad(){ counts.git++; return side({}); }, releasedVolumesLoad(){ return side([]); }});
+  t.load("views-workloads","async function viewWorkloads()", "const workloadReleasedRow");
+  t.ctx.STATE.view = "workloads";
+  return {...t, draws, counts, modal};
+}
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
 test("Containers renders once per refresh and reuses update and GitOps results for a minute", async () => {
-  let draws=0, updates=0, git=0;
-  const {ctx, load, minute} = page({renderWorkloads(){draws++;},loadUptime(){},
-    loadImageUpdates(){updates++;},gitopsLoad(){git++;},releasedVolumesLoad(){return [{}];}});
-  load("views-workloads","async function viewWorkloads()", "const workloadReleasedRow");
-  await ctx.viewWorkloads();
+  // Side reads that answer before the list: one draw, already with the badges.
+  const {ctx, minute, draws, counts} = containers();
+  await ctx.viewWorkloads(); await settled();
   ctx.STATE.refreshRead = {quiet:true};
-  await ctx.viewWorkloads();
-  assert.deepEqual([draws,updates,git],[2,1,1]);
-  minute(); await ctx.viewWorkloads();
-  assert.deepEqual([draws,updates,git],[3,2,2]);
+  await ctx.viewWorkloads(); await settled();
+  assert.deepEqual([draws.length,counts.updates,counts.git],[2,1,1]);
+  assert.deepEqual(draws, [true, true]);
+  minute(); await ctx.viewWorkloads(); await settled();
+  assert.deepEqual([draws.length,counts.updates,counts.git],[3,2,2]);
+});
+
+test("Containers draws the list before its side reads answer, then again with the update badges", async () => {
+  let answer;
+  const {ctx, draws} = containers(new Promise(resolve => { answer = resolve; }));
+  // The first open: no refresh tick, so nothing gives up on a hung side read.
+  await Promise.race([ctx.viewWorkloads(), settled()]);
+  await settled();
+  assert.deepEqual(draws, [false]);
+  answer(); await settled();
+  assert.deepEqual(draws, [false, true]);
+});
+
+test("Containers skips the second draw once a dialog opens, the page is left or visited again", async () => {
+  const cases = {
+    "nothing changed": () => {},
+    "a dialog opened": t => { t.modal.hidden = false; },
+    "another page": t => { t.ctx.STATE.view = "nodes"; },
+    "a new visit": t => { t.ctx.NAV_TOKEN++; },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    let answer;
+    const t = containers(new Promise(resolve => { answer = resolve; }));
+    await Promise.race([t.ctx.viewWorkloads(), settled()]); await settled();
+    change(t);
+    answer(); await settled();
+    assert.deepEqual(t.draws, name === "nothing changed" ? [false, true] : [false], name);
+  }
+});
+
+test("a side read that never answers leaves Containers drawn and refreshing", async () => {
+  const {ctx, draws, counts} = containers(new Promise(() => {}));
+  await Promise.race([ctx.viewWorkloads(), settled()]);
+  ctx.STATE.refreshRead = {quiet:true};
+  await Promise.race([ctx.viewWorkloads(), settled()]);
+  await settled();
+  assert.deepEqual(draws, [false, false]);
+  assert.equal(counts.updates, 1);
 });

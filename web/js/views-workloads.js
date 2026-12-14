@@ -5,12 +5,20 @@ async function viewWorkloads() {
   const data = STATE.data, now = Date.now();
   const check = !STATE.refreshRead?.quiet || data.workloadVisit !== window.NAV_TOKEN ||
     !data.workloadChecked || now - data.workloadChecked >= 60000;
-  const [rows] = await Promise.all([api("/api/workloads"), loadUptime(),
-    check && loadImageUpdates(false, true), check && gitopsLoad(),
-    typeof releasedVolumesLoad === "function" && releasedVolumesLoad(STATE.refreshRead?.signal)]);
-  if (check) { data.workloadVisit = window.NAV_TOKEN; data.workloadChecked = now; }
-  data.wl = rows;
+  const visit = window.NAV_TOKEN;
+  if (check) { data.workloadVisit = visit; data.workloadChecked = now; }
+  // Update badges, GitOps and leftovers start beside the list but never hold
+  // it: the list is drawn when it answers, and drawn again once they settle.
+  // The paint skip makes that second draw free when nothing changed.
+  let sideDone = false;
+  const side = Promise.allSettled([check && loadImageUpdates(false, true), check && gitopsLoad(),
+    typeof releasedVolumesLoad === "function" && releasedVolumesLoad(STATE.refreshRead?.signal)])
+    .then(() => { sideDone = true; });
+  [data.wl] = await Promise.all([api("/api/workloads"), loadUptime()]);
   renderWorkloads();
+  if (!sideDone) side.then(() => {
+    if (STATE.view === "workloads" && window.NAV_TOKEN === visit && $("#modal").classList.contains("hidden")) renderWorkloads();
+  });
 }
 
 /* An app's old Released volumes and the space they hold (storage-leftovers.js). */
