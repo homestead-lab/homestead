@@ -85,3 +85,9 @@ test("the strip has its own row in the stylesheet, so words never come out of it
   assert.doesNotMatch(rule(".node-upstrip .uptime-strip.mini"), /flex:/);
   assert.match(rule(".comparison-table .node-upstrip .mini"), /grid-column:1\/-1/);
 });
+
+test("a host up for under a minute reads just started, not up under a minute", () => {
+  const { c } = setup(uptime());
+  assert.equal(c.nodeUpFor({ status: "Ready", uptime_s: 30 }), "just started");
+  assert.equal(c.nodeUpFor({ status: "Ready", uptime_s: 3600 }), "up 3600s");
+});

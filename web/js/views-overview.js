@@ -426,7 +426,8 @@ function consumerRow(workload, metric) {
    had it Ready. Availability is from the samples Homestead keeps. */
 function nodeUpFor(n) {
   if (n.status !== "Ready") return "";
-  if (n.uptime_s) return `up ${fmtUp(n.uptime_s)}`;
+  // Not "up under a minute" (deep sweep 20-6).
+  if (n.uptime_s) return n.uptime_s < 60 ? "just started" : `up ${fmtUp(n.uptime_s)}`;
   if (n.ready_since) return `Ready ${fmtAgo((Date.now() - Date.parse(n.ready_since)) / 1000).replace(" ago", "")}`;
   return "";
 }
