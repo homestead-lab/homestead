@@ -33,6 +33,7 @@ import urllib.parse
 
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
+import homestead_memory as MEMORY
 import homestead_longhorn_volumes as LHVOL
 import homestead_names as NAMES
 import homestead_operations as OPS
@@ -91,12 +92,8 @@ def _pin(fences, path, obj):
     fences[path] = {"uid": meta["uid"], "resourceVersion": meta["resourceVersion"]}
 
 
-def _bytes(quantity):
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|K|M|G|T)?", str(quantity or "").strip())
-    if not match:
-        return 0
-    scale = {"Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40, "K": 10**3, "M": 10**6, "G": 10**9, "T": 10**12}
-    return int(float(match.group(1)) * scale.get(match.group(2) or "", 1))
+# A size as Kubernetes stores it, in bytes; 0 when unreadable (#20-8).
+_bytes = MEMORY.quantity_bytes
 
 
 def _gb(value):

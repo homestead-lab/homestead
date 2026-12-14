@@ -164,6 +164,14 @@ class ReclassTests(unittest.TestCase):
         c.pvcs["frigate-config"]["spec"].update(storageClassName="longhorn-r3", accessModes=["ReadWriteMany"])
         self.assertIn("migratable", RC.plan("lab", "frigate-config", "longhorn-r2")["blockers"][0])
 
+    def test_a_size_kubernetes_stores_in_milli_units_is_read(self):
+        # #20-8: 20 GiB stored as 21474836480000m is 20 GiB, not an unknown capacity.
+        c = Cluster()
+        c.pvcs["frigate-config"]["status"]["capacity"]["storage"] = f"{20 * 1024 ** 3}000m"
+        plan = RC.plan("lab", "frigate-config", "longhorn-r3")
+        self.assertTrue(plan["ok"], plan["blockers"])
+        self.assertEqual(20.0, plan["space"]["size_gb"])
+
     def test_a_class_with_disk_or_host_tags_counts_only_the_room_its_tags_allow(self):
         # #16-4: 2 TB on untagged disks, 10 GiB on the ssd ones: a 20 GiB move to the ssd class
         # cannot be placed, so the review refuses it before any app is stopped.

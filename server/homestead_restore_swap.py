@@ -55,6 +55,7 @@ import homestead_kube as KUBE
 import homestead_leader as LEADER
 import homestead_longhorn_restore as RESTORE
 import homestead_longhorn_volumes as LHVOL
+import homestead_memory as MEMORY
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_reclass as RECLASS
@@ -226,18 +227,7 @@ def _until(at, days):
 
 def _gib(quantity):
     """A claim's requested size in whole GiB (rounded up), 0 when unreadable."""
-    text = str(quantity or "").strip()
-    units = {"Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3, "Ti": 1024 ** 4, "K": 1000, "M": 1000 ** 2, "G": 1000 ** 3, "T": 1000 ** 4}
-    for unit, factor in sorted(units.items(), key=lambda u: -len(u[0])):
-        if text.endswith(unit):
-            text, scale = text[:-len(unit)], factor
-            break
-    else:
-        scale = 1
-    try:
-        return -(-int(float(text) * scale) // 1024 ** 3)
-    except ValueError:
-        return 0
+    return -(-MEMORY.quantity_bytes(quantity) // 1024 ** 3)       # every Kubernetes suffix (#20-8)
 
 
 def _volumes(dep):

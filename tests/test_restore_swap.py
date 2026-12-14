@@ -325,6 +325,11 @@ class PlanTests(Base):
         self.started(accept_gitops=True)
         self.assertEqual("restore-swap", self.ops.started[-1]["kind"])
 
+    def test_a_claim_size_kubernetes_stores_in_k_is_read(self):
+        # #20-8: 12 GiB stored in k units is offered as 12 GiB, not the backup's 10.
+        self.kube.objs[OLD]["spec"]["resources"]["requests"]["storage"] = f"{12 * 1024 ** 3 // 1000}k"
+        self.assertEqual(12, self.plan()["size_gb"])
+
 
 class RefusedClassTests(Base):
     """A class a restore cannot use: the review says why, and another class can
