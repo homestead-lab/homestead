@@ -189,7 +189,12 @@ class DetachedCopiesTests(unittest.TestCase):
         def kget(path):
             return {"items": replicas if path.endswith("/replicas") else []}
         with mock.patch.object(STORAGE, "kget", side_effect=kget):
-            return STORAGE.volume_copies()
+            state = "attached" if any(r["status"]["currentState"] == "running" for r in replicas) else "detached"
+            volumes = [{"metadata": {"name": r["spec"]["volumeName"]}, "status": {"state": state}} for r in replicas]
+            engines = [{"spec": {"volumeName": r["spec"]["volumeName"]},
+                        "status": {"currentState": "running", "replicaModeMap": {r["metadata"]["name"]: "RW"}}}
+                       for r in replicas if r["status"]["currentState"] == "running"]
+            return STORAGE.volume_copies(volumes=volumes, engines=engines)
 
     def test_a_detached_volumes_stopped_copies_are_whole(self):
         got = self.copies([self.replica("pg-dumps", "k3s-01", "stopped"), self.replica("pg-dumps", "k3s-02", "stopped")])

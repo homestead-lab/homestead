@@ -190,6 +190,9 @@ class VolumesListTests(unittest.TestCase):
         def kget(path):
             if path.endswith("/engines"):
                 raise PermissionError("forbidden")
+            if path.endswith("/replicas"):
+                return {"items": [{"metadata": {"name": "copy"}, "spec": {"volumeName": "pvc-a", "nodeID": "host"},
+                                   "status": {"currentState": "running"}}]}
             return {"items": [lh_volume("pvc-a")] if path.endswith("/volumes") else []}
         server.KUBE_HELPERS.kget = kget
 
@@ -197,6 +200,9 @@ class VolumesListTests(unittest.TestCase):
 
         self.assertEqual(["pvc-a"], [row["name"] for row in rows])
         self.assertIsNone(rows[0]["rebuild"])
+        copy, = rows[0]["copies"]
+        self.assertFalse(copy["healthy"] or copy["whole"])
+        self.assertEqual("unknown", copy["state"])
 
 
 if __name__ == "__main__":

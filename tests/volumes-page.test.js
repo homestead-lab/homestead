@@ -116,6 +116,14 @@ test("the volume summary, copies row and overview carry the diagnosis ahead of r
   assert.doesNotMatch(c.volumeCopiesCell(row), /Current attempt/);
 });
 
+test("a cleanup conflict keeps the engine log behind the error disclosure", () => {
+  const c = page(), row = volume("archive", { rebuild_failure: { headline: "Rebuild failed", count: 1,
+    reason: "Snapshot cleanup was running.", advice: "Wait for cleanup.", technical_detail: "volume-snap-123.img <raw>" } });
+  c.STATE.data.vols = [row];
+  assert.doesNotMatch(c.volumeProblem(row).line, /volume-snap/);
+  assert.match(c.volumeOverview(row.name), /Snapshot cleanup was running[\s\S]*Latest error[\s\S]*volume-snap-123.img &lt;raw/);
+});
+
 test("the Copies cell says under the dots what is missing or how far a rebuild is", () => {
   const c = page();
   assert.doesNotMatch(c.volumeCopiesCell(volume("web")), /ui-reason/);
@@ -124,6 +132,12 @@ test("the Copies cell says under the dots what is missing or how far a rebuild i
   c.STATE.data.forecast = forecast([{ key: "volume:pvc-cam", kind: "volume", volume: "pvc-cam", label: "cam", days_left: 9, per_day: 1, full_on: "2026-12-01", pct: 80 }]);
   assert.doesNotMatch(c.volumeCopiesCell(volume("cam")), /ui-reason/, "filling up is under the usage");
   assert.match(c.volumeUsageCell(volume("cam")), /forecast-tag[\s\S]*Full in about 9 days/);
+});
+
+test("unconfirmed copies do not show a green dot or claim all copies are lost", () => {
+  const c = page(), row = volume("archive", { copies: [{ node: "host", healthy: false, state: "unknown" }] });
+  assert.match(c.volumeCopiesCell(row), />Unknown</);
+  assert.doesNotMatch(c.volumeCopiesCell(row), /copydot ok|0 of 1 copies whole/);
 });
 
 test("ready snapshot counts open the right history beside the copy dots and keep progress visible", () => {
