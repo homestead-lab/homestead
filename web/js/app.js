@@ -215,7 +215,10 @@ function go(v, options = {}) {
   // quiet refresh waiting on it never finishes (its reads are abandoned), so
   // it no longer counts as running. Its reads are cancelled, so they stop
   // holding the browser's connections the new page needs.
+  searchClose();
+  clearTimeout(networkFilterTimer);
   window.NAV_TOKEN++;
+  delete STATE.refreshRead;
   window.abortPageReads?.();
   // Its polls (page: true) end with it; a poll's reads do not use the page's signal alone.
   window.UI?.stopPagePolls?.();
@@ -300,7 +303,7 @@ function pageLoading(page) {
 window.go = go;
 
 /* quiet refresh — repaints in place, never rebuilds the view */
-async function refresh(force) {
+async function refresh(force, signal) {
   // Phone resume/visibility events also run while the sign-in gate is open.
   if (!$("#gate").classList.contains("hidden")) return false;
   const [, fn, live] = VIEWS[STATE.view];
@@ -313,9 +316,25 @@ async function refresh(force) {
   // asked for on purpose waits and runs once the load has finished.
   if (pageLoading(page)) { if (force) STATE.refreshAfterLoad = page; return false; }
   STATE.busy = true; STATE.busyFor = page;
-  try { await fn(); return true; }
+  if (!signal && typeof AbortSignal !== "undefined") signal = AbortSignal.timeout?.(75000);
+  const owner = STATE.refreshRead = {page, signal, quiet: !force};
+  // Even a page helper waiting on something other than fetch must release
+  // the refresh lock when this tick ends. Navigation has its own guard.
+  let cancel;
+  try {
+    if (signal?.aborted) return false;
+    if (!signal) { await fn(); return true; }
+    const ended = new Promise(resolve => {
+      cancel = () => resolve(false);
+      signal.addEventListener("abort", cancel, {once:true});
+    });
+    return await Promise.race([Promise.resolve(fn()).then(() => true), ended]);
+  }
   catch (e) { if (force) toast(e.message || "This page could not be refreshed", "bad"); return false; }
-  finally { if (STATE.busyFor === page) STATE.busy = false; }
+  finally {
+    if (cancel) signal.removeEventListener("abort", cancel);
+    if (STATE.refreshRead === owner) { STATE.busy = false; delete STATE.refreshRead; }
+  }
 }
 window.refresh = refresh;
 
@@ -330,7 +349,7 @@ function startLoop() {
       if (!$("#modal").classList.contains("hidden")) return; // modal open
       if (STATE.settingsDirty?.size) return;              // settings being edited
     }
-    await refresh();       // false means "skipped", which must not end the poll
+    await refresh(false, signal); // a skipped refresh must not end the poll
   }, s * 1000, { later: true, dialog: false });
 }
 
@@ -350,8 +369,11 @@ $("#hamburger").onclick = () => document.body.classList.toggle("navopen");
 $("#navscrim").onclick = closeNav;
 
 let searchTimer = null, searchHits = [], searchActive = -1;
+let searchRequest, networkFilterTimer;
 const SEARCH_ICONS = { Container: "box", VM: "vm", Node: "node", Volume: "disk", Share: "share", "App Store": "store", Page: "list", Settings: "gear" };
 function searchClose() {
+  clearTimeout(searchTimer);
+  searchRequest?.abort();
   const out = $("#searchResults"), input = $("#globalSearch");
   out?.classList.add("hidden");
   input?.setAttribute("aria-expanded", "false");
@@ -381,13 +403,16 @@ async function searchOpen(index) {
   return go(open.view, open.tab ? { params: { tab: open.tab } } : {});
 }
 async function globalSearch(q) {
+  searchRequest?.abort();
+  const request = searchRequest = typeof AbortController === "function" ? new AbortController() : null;
+  const signal = request?.signal;
   const out = $("#searchResults"), input = $("#globalSearch");
   if (!q) { out.innerHTML = ""; searchHits = []; return searchClose(); }
   out.classList.remove("hidden");
   input.setAttribute("aria-expanded", "true");
   out.innerHTML = '<div class="searchloading" role="presentation"><span class="spin2"></span> searching…</div>';
   try {
-    const cached = (key, path) => STATE.data[key] ? Promise.resolve(STATE.data[key]) : api(path);
+    const cached = (key, path) => STATE.data[key] ? Promise.resolve(STATE.data[key]) : api(path, {signal});
     // Optional parts: one that could not be read is said under the results, and
     // the rest is still searched; it is not kept as none for the pages (#620).
     const unread = [];
@@ -397,10 +422,10 @@ async function globalSearch(q) {
       part(cached("vms", "/api/vms"), "the VMs"),
       // Shares are an admin's to see: for anyone else they are not a read that failed.
       can("admin") ? part(cached("shares", "/api/shares"), "the shares") : Promise.resolve(null),
-      part(api("/api/appstore?q=" + encodeURIComponent(q)), "the App Store"),
+      part(api("/api/appstore?q=" + encodeURIComponent(q) + "&limit=5", {signal}), "the App Store"),
     ]);
+    if (signal?.aborted || q !== STATE.q) return;
     Object.assign(STATE.data, { wl: wls, nodes, vols }, vms ? { vms } : {}, shares ? { shares } : {});
-    if (q !== STATE.q) return; // a newer search has started
     const pages = Object.entries(HomesteadRouter.ROUTES).filter(([view]) => VIEWS[view])
       .map(([view, route]) => ({ view, label: route.label, section: route.section }))
       .concat(typeof NETWORK_SECTIONS !== "undefined" ? NETWORK_SECTIONS.filter(([tab]) => tab !== "overview")
@@ -417,7 +442,7 @@ async function globalSearch(q) {
       option.addEventListener("mousedown", e => e.preventDefault()); // keep focus in the search box
       option.onclick = () => searchOpen(+option.dataset.index);
     });
-  } catch (e) { out.innerHTML = `<div class="searchloading" role="presentation">Search unavailable · ${esc(e.message)}</div>`; }
+  } catch (e) { if (!signal?.aborted && q === STATE.q) out.innerHTML = `<div class="searchloading" role="presentation">Search unavailable · ${esc(e.message)}</div>`; }
 }
 $("#globalSearch").addEventListener("input", e => {
   STATE.q = e.target.value.trim();
@@ -425,11 +450,21 @@ $("#globalSearch").addEventListener("input", e => {
     const url = HomesteadRouter.urlFor(STATE.view, routeParamsForView(STATE.view));
     window.history.replaceState({ view: STATE.view }, "", url);
   }
+  searchRequest?.abort();
+  clearTimeout(networkFilterTimer);
   if (STATE.view === "workloads") renderWorkloads();
-  else if (STATE.view === "storage") viewStorage();
-  else if (STATE.view === "images") viewImages();
-  else if (STATE.view === "events") viewEvents();
-  else if (STATE.view === "network") viewNetworking();
+  else if (STATE.view === "storage") filterStorageRows();
+  else if (STATE.view === "images") renderImageCache();
+  else if (STATE.view === "events" && eventTab() !== "audit") {
+    const input = $(".evf-text");
+    if (input) input.value = STATE.q;
+    eventsRender();
+  } else if (STATE.view === "network") {
+    const visit = window.NAV_TOKEN;
+    networkFilterTimer = setTimeout(() => {
+      if (visit === window.NAV_TOKEN && STATE.view === "network") viewNetworking().catch(e => toast(e.message, "bad"));
+    }, 200);
+  }
   clearTimeout(searchTimer); searchTimer = setTimeout(() => globalSearch(STATE.q), 180);
 });
 $("#globalSearch").addEventListener("keydown", e => {

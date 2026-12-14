@@ -52,8 +52,25 @@ function operationAge(value) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
+// Compare the source we rendered. The browser normalises HTML and the user
+// may have opened disclosures or moved focus since the last paint.
+const jobMarkup = new WeakMap();
+function writeJobMarkup(host, html) {
+  if (jobMarkup.get(host) === html) return false;
+  if (typeof paintPart === "function") paintPart(host, html);
+  else host.innerHTML = html;
+  jobMarkup.set(host, html);
+  return true;
+}
+
 function renderOperations() {
   const tray = $("#jobTray"), items = STATE.data.operations || [];
+  // Restart impact depends on jobs starting and finishing, not progress ticks.
+  const jobs = JSON.stringify(items.map(job => [job.id, operationActive(job)]));
+  if (STATE.data.impactJobs !== jobs) {
+    STATE.data.impactJobs = jobs;
+    STATE.data.jobRevision = (STATE.data.jobRevision || 0) + 1;
+  }
   window.HealthInsights?.liveJobs(items,STATE.operationsStale);
   const active = items.filter(operationActive);
   // Clearing one at a time is fine for a stray failure and tedious after a
@@ -69,7 +86,7 @@ function renderOperations() {
   }
   if (!items.length) {
     tray.classList.add("hidden");
-    $("#jobList").innerHTML = "";
+    writeJobMarkup($("#jobList"), "");
     paintJobsDialog();
     if (window.paintBell) paintBell();
     if (window.uvmCopiesPaint) uvmCopiesPaint();
@@ -78,14 +95,14 @@ function renderOperations() {
   tray.classList.remove("hidden");
   tray.classList.toggle("open", operationPanelOpen);
   const latest = active[0] || items[0];
-  $("#jobSummary").innerHTML = `<span class="jobpulse ${active.length ? "" : "idle"}"></span>
+  writeJobMarkup($("#jobSummary"), `<span class="jobpulse ${active.length ? "" : "idle"}"></span>
     <span class="jobsummarycopy"><b>${active.length ? `${active.length} active job${active.length === 1 ? "" : "s"}` : "Recent jobs"}</b>
     <small>${esc(latest.title)} · ${esc(latest.message || latest.status)}</small></span>
     ${active.length ? `<span class="jobsummarypct">${Math.round(latest.progress || 0)}%</span>` : ""}
-    <span class="jobchev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></span>`;
+    <span class="jobchev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></span>`);
   $("#jobSummary").setAttribute("aria-expanded", String(operationPanelOpen));
   const list = items.slice(0, 12).map(operationCard).join("");
-  $("#jobList").innerHTML = list;
+  writeJobMarkup($("#jobList"), list);
   paintJobsDialog();
   if (window.paintBell) paintBell();
   if (window.uvmCopiesPaint) uvmCopiesPaint();
@@ -131,11 +148,12 @@ function paintJobsDialog() {
   const rows = items => items.map(item => ({key:item.id, title:item.title,
     tone:({succeeded:"ok",failed:"bad",cancelled:"neutral"})[item.status] || "warn", detail:`${moveNeedsAttention(item) ? "Paused" : item.status}${item.resource?.namespace ? ` · ${item.resource.namespace}` : ""}`, attention:item.status === "failed" || moveNeedsAttention(item)}));
   const stale = STATE.operationsStale ? UI.callout("warn", "Connection lost", "The last known status is shown. Homestead keeps checking, and does not assume the jobs have finished.") : "";
-  host.innerHTML = stale + (selected ? UI.masterDetail([
+  const html = stale + (selected ? UI.masterDetail([
     {key:"attention", title:`Needs attention · ${attention.length}`, items:rows(attention)},
     {key:"active", title:`Running · ${active.length}`, items:rows(active)},
     {key:"Completed", title:`Completed · ${completed.length}`, items:rows(completed), collapsed:true}
   ], selectedJobId, operationCard(selected), {label:"Jobs", detailLabel:"Selected job", onSelect:id => `selectJob(${jsArg(id)})`}) : '<div class="empty small">No jobs.</div>');
+  if (!writeJobMarkup(host, html)) return;
   if (selected) {
     // A running job is never cleared; only a finished one kept back is a record.
     if (selected.dismissible === false && !operationActive(selected)) {
@@ -215,7 +233,8 @@ async function refreshOperations(immediate = false) {
     // keep: the tray outlives every page. A read abandoned by navigating away
     // never settles, which stopped this loop for good - the job an App Store
     // install started sat at "queued" while its container ran.
-    STATE.data.operations = await api("/api/operations", { keep: true });
+    const wasStale = STATE.operationsStale;
+    STATE.data.operations = await api("/api/operations", { keep: true, timeout:30000 });
     STATE.operationsStale = false;
     const currentMove = window.currentCombinationMove?.();
     if (previousMove?.id !== currentMove?.id || previousMove?.move.completed !== currentMove?.move.completed) {
@@ -224,8 +243,10 @@ async function refreshOperations(immediate = false) {
     if (previousMove?.updated_at !== currentMove?.updated_at || previousMove?.move.phase !== currentMove?.move.phase)
       window.refreshCombinationMove?.();
     const seen = JSON.stringify(STATE.data.operations);
-    if (seen !== operationsSeen) { operationsSeen = seen; operationsChangedAt = Date.now(); }
-    renderOperations();
+    if (seen !== operationsSeen || wasStale || immediate || STATE.data.impactJobs === undefined) {
+      operationsSeen = seen; operationsChangedAt = Date.now();
+      renderOperations();
+    }
   } catch (_) { STATE.operationsStale = true; paintJobsDialog(); }
   if (!ME) return;
   scheduleOperations(operationPollDelay(immediate));
@@ -760,17 +781,25 @@ window.operationLog = async id => {
   const poll = async signal => {
     if ($("#modal").classList.contains("hidden") || !$("#oplogBody")) return false;
     if (polling || window.__logSequence !== sequence) return window.__logSequence === sequence;
+    const selected = () => {
+      const selection = window.getSelection?.();
+      if (!selection || selection.isCollapsed || !selection.containsNode($("#oplogBody"), true)) return false;
+      $("#oplogState").textContent = "Updates paused while text is selected";
+      return true;
+    };
+    if (selected()) return;
     polling = true;
     let d;
     try { d = await api(`/api/operations/log?id=${encodeURIComponent(id)}`, signal ? { keep: true, signal } : undefined); }
     catch (e) { if (!UI.pollCancelled(signal) && window.__logSequence === sequence && $("#oplogState")) $("#oplogState").textContent = e.message; return; }
     finally { polling = false; }
     if (window.__logSequence !== sequence || $("#modal").classList.contains("hidden") || !$("#oplogBody")) return;
+    if (selected()) return;
     const follow = $("#oplogFollow")?.checked;
     const box = $(".modalbox"), outerScroll = box?.scrollTop || 0;
     const stepScroll = $("#oplogBody .oplog-steps")?.scrollTop || 0;
     const kept = new Map([...$$("#oplogBody pre")].map(pre => [pre.dataset.source, pre.scrollTop]));
-    $("#oplogBody").innerHTML = `<div class="between oplog-head">${UI.chip(d.status, operationTone(d.status))}
+    const html = `<div class="between oplog-head">${UI.chip(d.status, operationTone(d.status))}
         <span class="small">${esc(d.message || "")}</span><b class="mono">${Math.round(d.progress || 0)}%</b></div>
       <div class="jobmeter"><span class="${d.status === "failed" ? "failed" : ""}" style="width:${Math.max(2, Math.min(100, d.progress || 0))}%"></span></div>
       <div class="ctitle" style="margin-top:14px">Steps</div>
@@ -781,10 +810,12 @@ window.operationLog = async id => {
         ${src.kind === "disk-copy" ? operationCopyProgress(src.progress, operationActive(d)) : ""}
         ${src.text ? `<pre class="logview oplog-pre${src.kind === "disk-copy" ? " oplog-copy" : ""}" data-source="${esc(JSON.stringify([src.pod || "", src.title]))}">${esc(src.text)}</pre>` : ""}`).join("")}
       ${d.sources?.length ? "" : '<p class="dim xs" style="margin-top:12px">This kind of job has no process of its own, so the steps above are its log.</p>'}`;
-    const steps = $("#oplogBody .oplog-steps");
-    if (steps) steps.scrollTop = follow ? steps.scrollHeight : stepScroll;
-    $$("#oplogBody pre").forEach(pre => { pre.scrollTop = follow ? pre.scrollHeight : (kept.get(pre.dataset.source) || 0); });
-    if (box) box.scrollTop = outerScroll;
+    if (writeJobMarkup($("#oplogBody"), html) || follow) {
+      const steps = $("#oplogBody .oplog-steps");
+      if (steps) steps.scrollTop = follow ? steps.scrollHeight : stepScroll;
+      $$("#oplogBody pre").forEach(pre => { pre.scrollTop = follow ? pre.scrollHeight : (kept.get(pre.dataset.source) || 0); });
+      if (box) box.scrollTop = outerScroll;
+    }
     active = operationActive(d);
     $("#oplogState").innerHTML = active ? '<span class="ld"></span> Live · refreshes every 3 seconds' : `${esc(d.status)} · ${esc(stamp(d.finished_at || d.updated_at))}`;
     if (!active) return false;

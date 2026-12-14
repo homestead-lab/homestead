@@ -48,7 +48,7 @@ test("lists' rows put their buttons in an actionBar, not loose in the row (#506)
   // What is left is the list's own heading, note or footer buttons.
   const lists = [
     ["web/js/views-storage-volumes.js", /function storagePaint\(/, ["＋ Create volume"]],
-    ["web/js/views-lifecycle-images.js", /async function viewImages\(/, ["Scan every host", "Stop download"]],
+    ["web/js/views-lifecycle-images.js", /function renderImageCache\(/, ["Scan every host", "Stop download"]],
     // The image store: the dialog around the lists (to the end of vmStore), then the lists alone.
     ["web/js/views-vms.js", /const vmStoreFrame = /, ["Check for newer builds"]],
     ["web/js/views-vms.js", /function vmStoreList\(/, []],

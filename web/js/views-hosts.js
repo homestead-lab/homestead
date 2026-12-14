@@ -4,7 +4,7 @@
    views-overview.js, whose helpers it uses. A phone keeps the comparison. */
 
 // What a restart of each host would stop (/api/nodes/impact, as "If this host
-// fails" reads it), read beside the page and kept until the next visit.
+// fails" reads it), read beside the page and reused for a minute or until jobs change.
 const HOST_IMPACT = new Map();
 const hostSentence = text => { const s = String(text || "").trim(); return s ? `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? "" : "."}` : ""; };
 const hostNames = names => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -95,14 +95,30 @@ function hostCard(n) {
 
 /* Reads what a restart of each host would stop, then fills each card's
    verdict and the summary line, without drawing the page again. */
+let impactPending, impactLast;
 async function hostsReadImpact(nodes) {
   if (nodes.length < 2) return;
-  await Promise.all(nodes.map(n => api(`/api/nodes/impact?node=${encodeURIComponent(n.name)}`, { keep: true })
-    .then(p => HOST_IMPACT.set(n.name, p), e => HOST_IMPACT.set(n.name, { unread: e.message }))));
-  if (typeof document === "undefined") return;
-  document.querySelectorAll("[data-host-verdict]").forEach(slot => { slot.innerHTML = hostVerdictHtml(slot.dataset.hostVerdict); });
+  const data = STATE.data;
+  const key = JSON.stringify([nodes.map(n => n.name).sort(), data.jobRevision]);
+  if (impactPending) {
+    await impactPending;
+    if (data === STATE.data && STATE.view === "nodes" && nodes === data.nodes) return hostsReadImpact(nodes);
+    return;
+  }
+  if (impactLast?.data === data && impactLast.key === key && Date.now() - impactLast.at < 60000) return;
+  const load = Promise.all(nodes.map(n => api(`/api/nodes/impact?node=${encodeURIComponent(n.name)}`, { keep:true, timeout:30000 })
+    .catch(e => ({unread:e.message}))));
+  impactPending = load;
+  let answers;
+  try { answers = await load; } finally { impactPending = null; }
+  if (data !== STATE.data) return;
+  impactLast = {data, key, at:Date.now()};
+  HOST_IMPACT.clear();
+  nodes.forEach((n,i) => HOST_IMPACT.set(n.name, answers[i]));
+  if (typeof document === "undefined" || STATE.view !== "nodes") return;
+  document.querySelectorAll("[data-host-verdict]").forEach(slot => paintPart(slot,hostVerdictHtml(slot.dataset.hostVerdict)));
   const line = document.querySelector("#views .phead > div:first-child > p");
-  if (line && STATE.view === "nodes") line.innerHTML = hostsSummary(nodes);
+  if (line) paintPart(line, hostsSummary(data.nodes || nodes) + metricsNotice(data.nodes || nodes));
 }
 
 /* The disks' card: each disk, what it holds and how full, the space Longhorn

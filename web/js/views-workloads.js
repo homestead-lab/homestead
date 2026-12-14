@@ -2,19 +2,15 @@
 /* Containers, Deploy, App Store */
 
 async function viewWorkloads() {
-  [STATE.data.wl] = await Promise.all([api("/api/workloads"), loadUptime()]);
+  const data = STATE.data, now = Date.now();
+  const check = !STATE.refreshRead?.quiet || data.workloadVisit !== window.NAV_TOKEN ||
+    !data.workloadChecked || now - data.workloadChecked >= 60000;
+  const [rows] = await Promise.all([api("/api/workloads"), loadUptime(),
+    check && loadImageUpdates(false, true), check && gitopsLoad(),
+    typeof releasedVolumesLoad === "function" && releasedVolumesLoad(STATE.refreshRead?.signal)]);
+  if (check) { data.workloadVisit = window.NAV_TOKEN; data.workloadChecked = now; }
+  data.wl = rows;
   renderWorkloads();
-  loadImageUpdates(false, true).then(() => {
-    if (STATE.view === "workloads" && $("#modal").classList.contains("hidden")) renderWorkloads();
-  });
-  // Whether Flux is applying each app (#742): the details show it once read.
-  gitopsLoad().then(report => {
-    if (Object.keys(report?.apps || {}).length && STATE.view === "workloads" && $("#modal").classList.contains("hidden")) renderWorkloads();
-  });
-  // Old Released volumes of each app's claims (#932): shown once read.
-  if (typeof releasedVolumesLoad === "function") releasedVolumesLoad().then(rows => {
-    if (rows.length && STATE.view === "workloads" && $("#modal").classList.contains("hidden")) renderWorkloads();
-  });
 }
 
 /* An app's old Released volumes and the space they hold (storage-leftovers.js). */

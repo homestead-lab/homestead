@@ -85,6 +85,16 @@ class FeedTests(unittest.TestCase):
     def test_only_containers_are_offered(self):
         self.assertEqual({"Plain", "Spotlit", "Earlier spotlight", "Newest"}, {a["name"] for a in self.apps})
 
+    def test_limit_bounds_summaries_but_keeps_total_and_defaults(self):
+        with mock.patch.object(DEPLOY, "_catalogue", return_value=(self.apps, None)), \
+                mock.patch.object(APPSTORE, "search_appstore", return_value=self.apps * 20):
+            search = lambda **query: DEPLOY.appstore(mock.Mock(query={"q": ["app"], **query}))
+            self.assertEqual(60, len(search()["apps"]))
+            result = search(limit=["5"])
+            self.assertEqual((80, 5), (result["total"], len(result["apps"])))
+            for bad in ("", "-1", "0", "61", "x"):
+                self.assertIn("limit", search(limit=[bad]).body["error"])
+
     def test_spotlights_come_newest_first_with_why(self):
         spot = APPSTORE.rank_appstore(self.apps, "spotlight")
         self.assertEqual(["Spotlit", "Earlier spotlight"], [a["name"] for a in spot])

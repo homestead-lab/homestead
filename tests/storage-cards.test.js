@@ -38,6 +38,20 @@ function page() {
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 60));
 
+test("search redraws the loaded volume rows without reading the cluster again", async () => {
+  const {ctx, reads, answer, last} = page();
+  const loaded = ctx.viewStorage();
+  PATHS.forEach(path => answer(path));
+  await loaded;
+  ctx.STATE.q = "no-match";
+  ctx.filterStorageRows();
+  assert.doesNotMatch(last(), /paperless-data/);
+  ctx.STATE.q = "paperless";
+  ctx.filterStorageRows();
+  assert.match(last(), /paperless-data/);
+  assert.equal(reads.length, PATHS.length);
+});
+
 test("every read of the page starts at once, not in two waves", async () => {
   const { ctx, reads } = page();
   ctx.viewStorage();
