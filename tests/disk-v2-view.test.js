@@ -125,3 +125,17 @@ test('whole-disk PV renders its OS and selected logical volumes without invented
   assert.match(html,/Contains selected volume/);assert.match(html,/Erase contents/);
   assert.doesNotMatch(html,/pmap-seg free/);
 });
+
+test('the disk bar shows the filesystem against its whole capacity and never passes 100 percent',()=>{
+  // Longhorn's default disk on a 100 GiB root: a 30 GiB reserve and 75 GiB used, the host's files included.
+  const t=setup();t.c.STATE={data:{}};const pairs=[],bars=[];
+  t.c.sizePair=(a,b)=>{pairs.push([a,b]);return `${a} of ${b}`;};t.c.sizeText=v=>`${v} GiB`;t.c.meter=pct=>{bars.push(pct);return '';};
+  vm.runInContext(require("./helpers/storage-source")(),t.c);
+  const store={id:'default',path:'/var/lib/longhorn',type:'filesystem',ready:true,scheduling:true,tags:[],replicas:3,
+    capacity_gb:100,reserved_gb:30,size_gb:70,used_gb:75,allocated_gb:40,on_root:true};
+  const html=t.c.diskRowsHtml('node-1',[{device:'nvme0n1',mounts:['/'],system:true,role:'longhorn',longhorn:[store]}],false);
+  assert.deepEqual(bars,[75]);assert.deepEqual(pairs,[[75,100]]);
+  assert.doesNotMatch(html,/does not include Longhorn/);assert.match(html,/whole filesystem/);
+  bars.length=0;Object.assign(store,{used_gb:0,capacity_gb:0,size_gb:0});t.c.diskRowsHtml('node-1',[{device:'nvme0n1',mounts:[],role:'longhorn',longhorn:[store]}],false);
+  assert.deepEqual(bars,[0]);
+});

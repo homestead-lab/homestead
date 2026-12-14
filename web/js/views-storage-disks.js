@@ -9,16 +9,19 @@ function diskRowsHtml(node, disks, harvester) {
   return disks.map(d => {
     const [word, tone] = DISK_ROLE[d.role] || [d.role, "neutral"];
     const lh = d.longhorn.map(x => {
-      const pct = x.size_gb ? Math.round(x.used_gb / x.size_gb * 100) : 0;
+      // The filesystem's whole use against its whole capacity, as df shows it: Longhorn's
+      // reserve is not taken off, so the bar cannot pass 100 percent.
+      const whole = x.capacity_gb || x.size_gb;
+      const pct = whole ? Math.min(100, Math.round(x.used_gb / whole * 100)) : 0;
       return `<div class="disk-lh">
         <div class="between"><span class="mono xs">${esc(x.path)}${x.type === "block" ? ` ${UI.chip("V2", "info")}` : ""}</span>
-          <span class="mono xs">${esc(sizePair(x.used_gb, x.size_gb))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${x.replicas} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
+          <span class="mono xs">${esc(sizePair(x.used_gb, whole))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${x.replicas} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
         ${meter(pct, "", "disk")}
         ${x.reserved_gb > 0 ? UI.more('Capacity breakdown',UI.facts([
           [x.type==='block'?'Store capacity':'Filesystem capacity',esc(sizeText(x.capacity_gb))],
           ['Reserved by Longhorn',esc(sizeText(x.reserved_gb))],
           ['Capacity after reserve',esc(sizeText(x.size_gb))]
-        ])+`<p class="ui-help">The usage bar does not include Longhorn’s reserve.${x.type==='block'?'':' The filesystem capacity is smaller than the device because the filesystem uses some space itself.'} Making the system partition larger does not make this store larger.</p>`) : ''}
+        ])+`<p class="ui-help">The usage bar is the whole ${x.type==='block'?'store':'filesystem'} against its full capacity${x.type==='block'?'':', including the host’s own files when Longhorn shares it'}. Longhorn does not place new copies in its reserve.${x.type==='block'?'':' The filesystem capacity is smaller than the device because the filesystem uses some space itself.'} Making the system partition larger does not make this store larger.</p>`) : ''}
         ${!x.ready ? `<div class="badtext xs disk-why">${esc(x.missing || x.problem || "Longhorn reports that this disk is not ready")}</div>` : ""}
         <div class="row disk-tags">${(x.tags || []).map(t => UI.chip(t, "info")).join("")
           || '<span class="dim xs">No tags</span>'}
