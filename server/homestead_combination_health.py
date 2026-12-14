@@ -52,7 +52,8 @@ def _hosts(read, snapshot, now):
     for node in nodes:
         name, meta = _key(node, False), node["metadata"]
         _required(name not in snapshot["hosts"] and not meta.get("deletionTimestamp"), f"Host {name} must be Ready and available for scheduling.")
-        _settling(not node["spec"].get("unschedulable") and _ready(node), f"Host {name} must be Ready and available for scheduling.")
+        _settling(_ready(node), f"Host {name} is still coming back online.")
+        _settling(not node["spec"].get("unschedulable"), f"Host {name} is online but cannot accept workloads yet.")
         conditions = {c["type"]: c["status"] for c in node["status"]["conditions"]}
         for issue in ("DiskPressure", "MemoryPressure", "PIDPressure"):
             _settling(conditions.get(issue) == "False", f"Host {name} has not cleared {issue}.")
@@ -94,7 +95,8 @@ def _workloads(read, snapshot):
                     start = (spec.get("ordinals") or {}).get("start", 0)
                     partition = (strategy.get("rollingUpdate") or {}).get("partition", 0)
                     ok = ok and status.get("updatedReplicas", 0) >= max(0, min(wanted, start + wanted - partition))
-            _settling(ok, f"Wait for {kind} {name} to finish rolling out and recover its {wanted} ready replicas.")
+            ready = status.get("numberReady" if kind == "DaemonSet" else "readyReplicas") or 0
+            _settling(ok, f"Waiting for {name} to finish updating ({kind}, {ready} of {wanted} ready).")
             # A platform release can legitimately replace its own controller.
             # Retain the stable identity and requested scale of user workloads.
             system = NAMESPACES.is_system({"metadata": {"name": meta["namespace"]}})
@@ -202,6 +204,25 @@ def _claims(read, names, snapshot):
     return handles
 
 
+def _storage_wait(busy, labels):
+    """Show the fault first, otherwise the slowest operation and its live progress."""
+    work = []
+    for volume, operations in busy.items():
+        for key, title in (("rebuild", "copy rebuild"), ("restore", "restore"), ("snapshot_cleanup", "snapshot cleanup")):
+            row = operations.get(key)
+            if not row:
+                continue
+            name = labels.get(volume, volume)
+            if row.get("error") or row.get("errors"):
+                raise ValueError(f"The {title} failed for {name}. Check this volume in Storage before continuing.")
+            percent = row.get("pct", row.get("percent"))
+            progress = "" if percent is None else f" ({percent}%)"
+            work.append((percent if percent is not None else 101, f"{name} · {title}{progress}"))
+    if work:
+        more = f" and {len(work) - 1} more" if len(work) > 1 else ""
+        raise NotSettled(f"Waiting for {min(work)[1]}{more}.")
+
+
 def _storage(read, handles, snapshot):
     engines = KUBE.items(LH + "engines", read=read)
     volumes = KUBE.items(LH + "volumes", read=read)
@@ -212,34 +233,36 @@ def _storage(read, handles, snapshot):
             if disk.get("diskUUID"):
                 disks[(_key(node, False), disk["diskUUID"])] = {c["type"]: c for c in disk["conditions"]}
     busy = STORAGE._engine_progress(engines)
-    # A rebuild, restore or clean-up that reports an error is a fault, not settling.
-    failed = sorted(name for name, work in busy.items()
-                    if any((work.get(kind) or {}).get("error") for kind in ("rebuild", "restore"))
-                    or (work.get("snapshot_cleanup") or {}).get("errors"))
-    if busy:
-        name = (failed or sorted(busy))[0]
-        raise (ValueError if failed else NotSettled)(f"Longhorn volume {name} has an active or failed storage operation ({', '.join(busy[name])}).")
+    labels = {identity[2]: claim for claim, identity in snapshot["claims"].items() if identity[2]}
+    for volume in volumes:
+        claim = volume["status"].get("kubernetesStatus") or {}
+        if claim.get("namespace") and claim.get("pvcName"):
+            labels.setdefault(_key(volume, False), f"{claim['namespace']}/{claim['pvcName']}")
+    _storage_wait(busy, labels)
     for engine in engines:
         for backup in (engine["status"].get("backupStatus") or {}).values():
+            handle = engine["spec"]["volumeName"]
             _settling(backup.get("state", "").lower() in ("complete", "completed", "error"),
-                      f"Wait for the Longhorn backup on {engine['spec']['volumeName']} to finish.")
+                      f"Waiting for the backup of {labels.get(handle, handle)} to finish.")
     for volume in volumes:
         name, meta, status = _key(volume, False), volume["metadata"], volume["status"]
         state, robustness = status.get("state"), status.get("robustness")
-        _required(not PAUSE.summary(volume), f"Longhorn rebuild retries are paused or unverified for volume {name}.")
+        label = labels.get(name, name)
+        _required(not PAUSE.summary(volume), f"Longhorn rebuild retries are paused or unverified for volume {label}.")
         if state == "detached" and name not in handles and robustness in ("healthy", "unknown"):
             continue
         wanted = volume["spec"]["numberOfReplicas"]
         _required(not meta.get("deletionTimestamp") and type(wanted) is int and wanted > 0 and not status.get("restoreRequired"),
-                  f"Longhorn volume {name} must finish recovery and have all its copies.")
-        _required(robustness != "faulted", f"Longhorn volume {name} must finish recovery and have all its copies.")
-        _settling(state == "attached" and robustness == "healthy", f"Longhorn volume {name} must finish recovery and have all its copies.")
+                  f"Longhorn volume {label} must finish recovery and have all its copies.")
+        _required(robustness != "faulted", f"Longhorn volume {label} has failed. Check the volume in Storage.")
+        _settling(state == "attached", f"Waiting for {label} to reconnect.")
+        _settling(robustness == "healthy", f"Waiting for {label} to recover all required copies.")
         def owned(obj):
             return (obj["spec"].get("volumeName") == name and obj["spec"].get("active") is True
                     and not obj["metadata"].get("deletionTimestamp")
                     and any(o.get("uid") == meta["uid"] for o in obj["metadata"].get("ownerReferences", [])))
         current = [e for e in engines if owned(e)]
-        _settling(len(current) == 1 and current[0]["status"].get("currentState") == "running", f"Cannot verify the active engine for {name}.")
+        _settling(len(current) == 1 and current[0]["status"].get("currentState") == "running", f"Waiting for the storage engine for {label} to start.")
         modes = current[0]["status"].get("replicaModeMap") or {}
         copies = [r for r in replicas if owned(r) and REBUILD.whole(r) and r["status"].get("currentState") == "running"
                   and r["spec"].get("healthyAt") and r["spec"].get("diskID")
@@ -247,12 +270,12 @@ def _storage(read, handles, snapshot):
         _settling(len(copies) == wanted and len({r["spec"]["nodeID"] for r in copies}) == wanted
                   and len({r["spec"]["diskID"] for r in copies}) == wanted
                   and set(modes.values()) == {"RW"} and len(modes) == wanted,
-                  f"Wait for {wanted} independent ready copies of Longhorn volume {name}.")
+                  f"Waiting for {wanted} independent healthy copies of {label}.")
         for replica in copies:
             spec = replica["spec"]
             conditions = disks.get((spec["nodeID"], spec["diskID"]), {})
             _required(conditions.get("Ready", {}).get("status") == "True" and conditions.get("Schedulable", {}).get("status") == "True",
-                      f"Longhorn disk {spec['diskID']} on {spec['nodeID']} must be ready and have space for volume {name}.")
+                      f"Longhorn disk {spec['diskID']} on {spec['nodeID']} must be ready and have space for volume {label}.")
         snapshot["volumes"][name] = [meta["uid"], wanted]
     _required(handles <= snapshot["volumes"].keys(), "A mounted claim has no matching healthy Longhorn volume.")
 

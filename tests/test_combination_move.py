@@ -122,6 +122,21 @@ class MoveTests(Store):
         self.assertIn("Volume still rebuilding", paused["message"])
         self.assertEqual(1, len(self.submitted))
 
+    def test_active_host_health_reason_reaches_the_move_without_the_private_review(self):
+        self.enterContext(patch.dict(OPS.VIEWS, {M.KIND: M.job_view}))
+        draft = self.review()
+        self.accept(draft)
+        child = self.next(draft["id"])["child"]
+        reason = "Waiting for lab/nas-media · copy rebuild (35%)."
+        with OPS.transaction() as txn:
+            next(j for j in txn.items if j["id"] == child)["ref"]["health_wait"] = reason
+            txn.save()
+        self.next(draft["id"])
+        job = next(j for j in OPS.snapshot() if j["id"] == draft["id"])
+        self.assertTrue(job["move"]["checking"])
+        self.assertEqual(reason, job["message"])
+        self.assertNotIn("ref", job)
+
     def settling_move(self):
         import homestead_combination_health as HEALTH
         clock = [M.time.time()]
@@ -140,7 +155,7 @@ class MoveTests(Store):
         draft, clock = self.settling_move()
         state = self.next(draft["id"])
         self.assertEqual(("running", "waiting", 0), (state["status"], state["phase"], state["step"]), state["message"])
-        self.assertIn("Waiting up to 20 minutes for the cluster to settle", state["message"])
+        self.assertIn("Checking every 15 seconds for up to 20 minutes", state["message"])
         self.assertIn("lab/app-1", state["message"])
         checks, inventories, releases = self.health_checks(), COMPONENTS.report.call_count, COMPONENTS.releases.call_count
         clock[0] += 10  # inside the 15 s between checks: the cluster is not read again
@@ -408,7 +423,7 @@ class MoveTests(Store):
                 with patch.object(M.time, "time", return_value=M.time.time() - 2 * M.SETTLE_RECHECK):
                     held = self.next(body["id"])
                 self.assertEqual(("ready", 1), (held["phase"], held["step"]), held["message"])
-                self.assertIn("Waiting up to 20 minutes", held["message"])
+                self.assertIn("up to 20 minutes", held["message"])
                 self.health.side_effect = None
             self.assertEqual(index+1, status["step"], status["message"])
         self.assertEqual("succeeded", status["status"])

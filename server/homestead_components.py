@@ -602,7 +602,8 @@ def _dispatch_component(component, found, target, options, reserve):
         if plans_ready and not _helmchart(SUC_CHART):
             raise ValueError("system-upgrade-controller is managed outside Homestead. Use what manages it to upgrade "
                              "k3s or RKE2, so that the upgrade Plans do not compete.")
-        result["phase"] = "nodes" if plans_ready else "controller"
+        # A reviewed move authorizes each host separately from its durable child.
+        result["phase"] = ("host-check" if found.get("reviewed_controller") else "nodes") if plans_ready else "controller"
         if not plans_ready and found.get("tested_upgrade"):
             result["combination_review"] = {k: options[k] for k in ("source_id", "target_id")}
     elif component == "longhorn":
@@ -740,7 +741,10 @@ def dispatch_reviewed_step(operation_id):
 def _submit_upgrade(found, result):
     component, target = result["component"], result["to"]
     if component == "cluster":
-        detail = _start_cluster(target, result["phase"] == "nodes", reviewed=found.get("reviewed_controller", False))
+        if result["phase"] == "host-check":
+            detail = "Checking cluster health before updating the first host."
+        else:
+            detail = _start_cluster(target, result["phase"] == "nodes")
     elif component == "longhorn":
         import homestead_lhv2_upgrade as V2
         mode = result["v2_mode"]
@@ -817,12 +821,12 @@ def _controller_ready():
             and all(status.get(key) == wanted for key in ("readyReplicas", "availableReplicas", "updatedReplicas")))
 
 
-def _start_cluster(target, plans_ready, *, reviewed=False):
+def _start_cluster(target, plans_ready):
     if not plans_ready:
         _install_controller()
         return (f"Installing Rancher's system-upgrade-controller first. Then the servers move to {target} "
                 "one at a time, and the agents after them.")
-    _write_plans(target, reviewed=reviewed)
+    _write_plans(target)
     return f"The servers move to {target} one at a time, then the agents"
 
 
@@ -861,17 +865,26 @@ def plan_bodies(distribution, target):
              "spec": spec} for name, spec in zip(PLAN_NAMES, (server, agent))]
 
 
-def _write_plans(target, *, reviewed=False):
+def _write_plans(target, *, reviewed=False, host=None, operation=None):
     controller = _helmchart(SUC_CHART)
     if not controller or OPERATOR_MANIFESTS.external(controller) or (reviewed and _operator_chart_owner(controller)):
         raise ValueError("Homestead no longer manages system-upgrade-controller. No upgrade Plans were changed.")
     distribution = (platform(False) or {}).get("distribution", "")
     bodies = plan_bodies(distribution, target)
-    current_plans = {body["metadata"]["name"]: _get(f"{PLANS}/{body['metadata']['name']}") for body in bodies}
+    current_plans = {name: KUBE.get_optional(f"{PLANS}/{name}", read=kget) for name in PLAN_NAMES}
     for name, current in current_plans.items():
         if current:
             if ((current.get("metadata") or {}).get("labels") or {}).get("homestead.io/managed") != "true" or OPERATOR_MANIFESTS.external(current):
                 raise ValueError(f"upgrade Plan {name} exists but is not owned by Homestead")
+            if reviewed and (current["metadata"].get("annotations") or {}).get(PLAN_OWNER) != operation:
+                raise ValueError("An earlier Kubernetes upgrade still has a plan. Check Jobs before continuing.")
+    if reviewed:
+        if not host or not operation or distribution != host["distribution"]:
+            raise ValueError("Cannot confirm the selected host and Kubernetes distribution.")
+        body = bodies[0 if host["server"] else 1]
+        body["spec"]["nodeSelector"]["matchLabels"] = {"kubernetes.io/hostname": host["hostname"]}
+        body["metadata"]["annotations"] = {PLAN_OWNER: operation}
+        bodies = [body]
     for body in bodies:
         current = current_plans[body["metadata"]["name"]]
         if current:
@@ -882,18 +895,32 @@ def _write_plans(target, *, reviewed=False):
             ksend("POST", PLANS, body)
 
 
-def remove_plans():
+PLAN_OWNER = NAMES.key("upgrade-operation")
+
+
+def _our_plan(current, item):
+    meta = current.get("metadata") or {}
+    if (meta.get("labels") or {}).get("homestead.io/managed") != "true":
+        return False
+    return not item or not item["ref"].get("host_order") or (
+        (meta.get("annotations") or {}).get(PLAN_OWNER) == item["id"] and not OPERATOR_MANIFESTS.external(current))
+
+
+def remove_plans(item=None):
     for name in PLAN_NAMES:
         try:
             current = kget(f"{PLANS}/{name}")
-            if ((current.get("metadata") or {}).get("labels") or {}).get("homestead.io/managed") == "true":
-                ksend("DELETE", f"{PLANS}/{name}")
+            if _our_plan(current, item):
+                if item and item["ref"].get("host_order"):
+                    RERUN._delete_same(f"{PLANS}/{name}", current["metadata"]["uid"], ksend)
+                else:
+                    ksend("DELETE", f"{PLANS}/{name}")
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
 
 
-def _failed_upgrade_job():
+def _failed_upgrade_job(*, strict=False):
     """An upgrade job Kubernetes has given up on: what the job says, and the
     last lines its newest pod wrote, for the job's Log.
 
@@ -901,7 +928,7 @@ def _failed_upgrade_job():
     the binary and then stops the server - its own pod with it - so the first
     pod of a server's job routinely ends failed and the Job runs another,
     which finds the binary in place and completes. That retry is the plan."""
-    for job in _items(f"/apis/batch/v1/namespaces/{SUC_NS}/jobs"):
+    for job in (_strict_items if strict else _items)(f"/apis/batch/v1/namespaces/{SUC_NS}/jobs"):
         meta = job.get("metadata") or {}
         labels = meta.get("labels") or {}
         conditions = (job.get("status") or {}).get("conditions") or []
@@ -955,7 +982,7 @@ def _upgrade_jobs_running():
 
 def _strict_items(path):
     """A list that must be read: a failed read raises instead of reading as empty."""
-    return (kget(path) or {}).get("items", [])
+    return KUBE.items(path, read=kget)
 
 
 def _when(stamp):
@@ -1348,7 +1375,7 @@ def _end(item, outcome):
     if first:
         ref.update(phase="releasing", outcome=list(outcome), released_at=time.time())
         _save(item)
-    remove_plans()  # every round: a restart may have come between the record and the removal
+    remove_plans(item)  # every round: a restart may have come between the record and the removal
     freed, left = _release(item)
     ref["freed"] = sorted(set(ref.get("freed") or []) | set(freed))
     status, progress, message = ref["outcome"]
@@ -1499,26 +1526,22 @@ def status(item):
                 if _elapsed(item) > CONTROLLER_WAIT:
                     return "failed", 5, "The system-upgrade-controller did not start. Its Helm job in kube-system says why."
                 return "running", 3, "Installing the system-upgrade-controller"
-            try:
-                with VALIDATED.POLICY_LOCK:
-                    if ref.get("move_id"):
-                        import homestead_combination_move as MOVE
-                        approval, step, found, _ = _reviewed_move_step(ref["move_id"], child_id=item["id"])
-                        if found["id"] != "cluster" or step["to"] != target or approval["idx"] != ref.get("move_step"):
-                            raise ValueError("The delayed Kubernetes Plans differ from the approved move step.")
-                        MOVE.recheck_current(approval)
-                        with OPS.dispatch_guard():
-                            MOVE.authorized_step(ref["move_id"], pending_child_id=item["id"])
-                            _write_plans(target, reviewed=True)
-                    else:
+            if ref.get("move_id"):
+                ref["phase"] = "host-check"
+            else:
+                try:
+                    with VALIDATED.POLICY_LOCK:
                         current = _component("cluster")
                         if current["next"] != target:
                             raise ValueError("The available upgrade changed while the upgrade controller was starting. Review Updates again.")
                         _check_combination_review(current, ref.get("combination_review"))
                         _write_plans(target)
-            except ValueError as error:
-                return "failed", 5, str(error)
-            ref["phase"] = "nodes"
+                except ValueError as error:
+                    return "failed", 5, str(error)
+                ref["phase"] = "nodes"
+        if ref.get("phase") == "host-check":
+            import homestead_move_distribution as DISTRIBUTION
+            return DISTRIBUTION.advance(item)
         versions = node_versions()
         done = sum(1 for v in versions.values() if v == target)
         # A deadline on the node wait: one more node done restarts it.
@@ -1613,7 +1636,7 @@ def _remove_saved_plans(item, plans):
     uids = item["ref"].get("cancel_uids") or {}
     for path in plans:
         current = KUBE.get_optional(path, read=kget)
-        if current and uids.get(path) and ((current.get("metadata") or {}).get("labels") or {}).get("homestead.io/managed") == "true":
+        if current and uids.get(path) and _our_plan(current, item):
             RERUN._delete_same(path, uids[path], ksend)
 
 
@@ -1634,6 +1657,8 @@ def cancel_run(item, _options):
         return "Paused before the next V2 host. The manager and the current host's upgrade can still finish."
     if item["ref"].get("component") == "cluster":
         # Before anything goes: run again, a Plan made since is a later upgrade's.
+        if item["ref"].get("move_id") and item["ref"].get("phase") in ("controller", "host-check") and not item["ref"].get("hosts_sent"):
+            return "Stopped before the first host was updated."
         plans = [f"{PLANS}/{name}" for name in PLAN_NAMES]
         RERUN.remember(item, kget, *plans)
         # Marks first: removing the Plans removes the jobs that say which cordons are ours.

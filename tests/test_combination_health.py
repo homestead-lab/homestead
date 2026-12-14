@@ -105,7 +105,7 @@ class HealthTests(unittest.TestCase):
             (lambda a:a["/api/v1/nodes"][0]["spec"].update(unschedulable=True), "Host host-0"),
             (lambda a:a["/api/v1/nodes"][2]["metadata"].update(labels={}), "control-plane layout"),
             (lambda a:a["/api/v1/nodes"][2]["status"]["conditions"].append({"type":"MemoryPressure","status":"Unknown"}), "MemoryPressure"),
-            (lambda a:a[health.LH+"volumes"][0]["status"].update(robustness="degraded"), "backend"),
+            (lambda a:a[health.LH+"volumes"][0]["status"].update(robustness="degraded"), "lab/nas-data"),
             (lambda a:a[health.LH+"volumes"][0]["metadata"].update(annotations={health.PAUSE.KEY:"broken"}), "retries are paused"),
             (lambda a:a[health.LH+"replicas"][1]["spec"].update(nodeID="host-0"), "independent"),
             (lambda a:a[health.LH+"replicas"][1]["spec"].update(failedAt="last"), "independent"),
@@ -135,6 +135,21 @@ class HealthTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"snapshot"):
             observe(cluster(), jobs=[{"kind":"snapshot-delete","status":"running","title":"delete snapshot"}])
         observe(cluster(), jobs=[{"kind":"combination-move","status":"running"},{"kind":"platform-upgrade","status":"succeeded"}])
+
+    def test_live_storage_wait_names_the_claim_and_progress_and_prioritizes_faults(self):
+        api = cluster()
+        status = api[health.LH+"engines"][0]["status"]
+        status["rebuildStatus"] = {"copy": {"isRebuilding": True, "progress": 41}}
+        with self.assertRaisesRegex(health.NotSettled, "lab/nas-data .*copy rebuild .*41%"):
+            observe(api)
+        status["purgeStatus"] = {"copy": {"isPurging": True, "progress": 12}}
+        with self.assertRaisesRegex(health.NotSettled, "snapshot cleanup .*12%.*1 more"):
+            observe(api)
+        status["restoreStatus"] = {"copy": {"error": "raw diagnostic"}}
+        with self.assertRaisesRegex(ValueError, "restore failed for lab/nas-data") as failure:
+            observe(api)
+        self.assertNotIsInstance(failure.exception, health.NotSettled)
+        self.assertNotIn("raw diagnostic", str(failure.exception))
 
     def test_a_cluster_still_settling_after_a_step_is_told_apart_from_a_real_problem(self):
         # A move waits a while for these after a step; anything else pauses it at once.

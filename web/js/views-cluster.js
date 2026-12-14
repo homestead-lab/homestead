@@ -474,7 +474,7 @@ function combinationMoveStatus(installed, job) {
     const title = phase === "paused" ? "Move paused" : job.move.custom ? "Upgrading cluster" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
     const progress = phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
-      `<div class="combo-current">${progress}</div><div>${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
+      `<div class="combo-current">${progress}</div>${job.move.checking && phase !== "paused" ? UI.chip("Checking health", "info") : ""}<div class="combo-wait">${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
       {className:"combo-notice", actions:UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
   }
   const route = installed.move;

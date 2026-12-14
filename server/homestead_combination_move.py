@@ -156,7 +156,9 @@ def _settled(ref, index):
     if waiting and now - window["checked"] < SETTLE_RECHECK:
         return window["message"]
     try:
-        if waiting:
+        # A distribution restart can report its new version before apps and
+        # storage return. Check readiness before trying to inventory that host.
+        if waiting or (index and ref["plan"]["steps"][index - 1]["part"] in ("k3s", "rke2")):
             _check_health(ref, index)
         _check_live(ref, index)
     except HEALTH.NotSettled as error:
@@ -164,8 +166,7 @@ def _settled(ref, index):
         if now - since >= SETTLE_SECONDS:
             ref.pop("settling", None)
             raise ValueError(f"The cluster did not settle within {SETTLE_SECONDS // 60} minutes. {error}") from error
-        message = (("Step completed. " if index else "") + f"Waiting up to {SETTLE_SECONDS // 60} minutes for the cluster to settle. "
-                   f"{OPS.plain_message(str(error))}")
+        message = f"{OPS.plain_message(str(error))} Checking every {SETTLE_RECHECK} seconds for up to {SETTLE_SECONDS // 60} minutes."
         ref["settling"] = {"idx": index, "since": since, "checked": now, "message": message}
         return message
     if window:
@@ -371,6 +372,7 @@ def resolve(item):
             return "cancelled", progress, "The approval expired. Open a new review for remaining steps."
         if stage in ("review", "paused"):
             return item["status"], progress, item["message"]
+        ref.pop("checking", None)
         try:
             plan = _review(ref)
             index = ref["idx"]
@@ -389,13 +391,19 @@ def resolve(item):
                 child = children[0]
                 ref.update(child=child["id"], stage="waiting")
                 if child["status"] not in OPS.TERMINAL:
+                    if child["ref"].get("health_wait"):
+                        ref["checking"] = True
+                        return "running", progress, OPS.plain_message(child["ref"]["health_wait"])
+                    if child["ref"].get("phase") == "host-check" and child.get("message"):
+                        return "running", progress, OPS.plain_message(child["message"])
                     return "running", progress, f"Waiting for the {plan['steps'][index]['part']} upgrade in Jobs."
                 if child["status"] != "succeeded":
-                    raise ValueError("The component upgrade did not finish successfully. Check its job before continuing.")
+                    raise ValueError(child.get("message") or "The component upgrade did not finish successfully. Check its job before continuing.")
                 if plan["steps"][index]["part"] == "kernel":
                     try:
                         _check_live(ref, index + 1)
                     except ValueError as error:
+                        ref["checking"] = True
                         return "running", progress, f"Waiting for recovery after restart. {OPS.plain_message(str(error))}"
                 elif waiting := _settled(ref, index + 1):
                     return "running", progress, waiting
@@ -483,6 +491,8 @@ def job_view(item, out):
     out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
                    "steps": [{"name": f"Restart {s['node']}" if s["part"] == "kernel" else PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
+    if ref.get("checking") or (ref.get("settling") or {}).get("message"):
+        out["move"]["checking"] = True
     if "disks" in ref.get("plan", {}):
         out["move"]["conditional"] = True
         if ref["plan"]["target_pin"].get("rolling_run") or ref["plan"]["target_pin"].get("tested_topology"):

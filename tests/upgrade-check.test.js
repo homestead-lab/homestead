@@ -91,6 +91,24 @@ test("a paused move shows the step that needs attention and links to its child j
   assert.match(run("combinationMoveStatus")({},job),/Step 2 of 2 · Multus/);
 });
 
+test("the active step shows the specific health wait once, including during a host rollout", () => {
+  const run = page();
+  run("$ = () => ({})");
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  run('STATE.data.operations = [{id:"child",status:"running"}]');
+  const job = {id:"parent",kind:"combination-move",status:"running", message:"Waiting for lab/nas-data (42%) <check>",
+    move:{checking:true,child:"child",phase:"waiting",completed:0,steps:[
+      {name:"k3s",from:"v1",to:"v2",tested:true},{name:"Multus",from:"v3",to:"v4",tested:true}]}};
+  for (const html of [run("operationCard")(job),run("combinationMoveStatus")({},job)]) {
+    assert.match(html,/Checking health[\s\S]*lab\/nas-data \(42%\)/);
+    assert.doesNotMatch(html,/<check>/);
+    assert.equal(html.split("nas-data").length,2);
+  }
+  Object.assign(job.move,{phase:"observing",completed:1,checking:false,child:null});
+  job.message = "23 hours left";
+  assert.match(run("moveProgress")(job),/Monitoring first host[\s\S]*23 hours left[\s\S]*Multus[\s\S]*Waiting/);
+});
+
 test("the review shows risks before approval and only asks for an exception on untested steps", async () => {
   const run = page();
   run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;

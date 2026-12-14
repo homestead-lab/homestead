@@ -11,6 +11,7 @@ import homestead_addons as ADDONS
 import homestead_combination_move as MOVE
 import homestead_components as COMPONENTS
 import homestead_helm as HELM
+import test_combination_health as fixtures
 
 
 class ReviewedAdmissionTests(unittest.TestCase):
@@ -174,16 +175,47 @@ class ReviewedAdmissionTests(unittest.TestCase):
                 self.assertFalse(self.events)
                 self.doCleanups()
 
+    def prepare_hosts(self, phase="host-check"):
+        self.setup_route("k3s")
+        self.ref["stage"] = "waiting"
+        self.api = fixtures.cluster()
+        self.nodes = self.api["/api/v1/nodes"]
+        for node in self.nodes:
+            node["metadata"]["labels"]["kubernetes.io/hostname"] = "dns-" + node["metadata"]["name"]
+            node["status"]["nodeInfo"] = {"kubeletVersion": self.steps[0]["from"]}
+        self.ref["plan"]["health"] = fixtures.observe(self.api)
+        self.ref["checksum"] = MOVE._digest(self.ref["plan"])
+        self.child = {"id": "child", "kind": "platform-upgrade", "status": "running",
+                      "ref": {"component": "cluster", "to": self.steps[0]["to"], "from": self.steps[0]["from"],
+                              "phase": phase, "move_id": "parent", "move_step": 0}}
+        self.jobs.append(self.child)
+        self.plans = {}
+        def read(path):
+            if path.startswith(COMPONENTS.PLANS + "/"):
+                return copy.deepcopy(self.plans.get(path))
+            return {"items": self.api[path]}
+        def send(method, path, body):
+            name = body["metadata"]["name"]
+            key = COMPONENTS.PLANS + "/" + name
+            self.assertEqual(method, "PUT" if key in self.plans else "POST")
+            self.plans[key] = copy.deepcopy(body)
+        self.stub(COMPONENTS, "kget", side_effect=read)
+        self.send = self.stub(COMPONENTS, "ksend", side_effect=send)
+        self.stub(COMPONENTS, "platform", return_value={"distribution": "k3s"})
+        self.chart.return_value = {"metadata": {"labels": {COMPONENTS.NAMES.key("managed"): "true"}}}
+        self.stub(COMPONENTS, "_controller_ready", return_value=True)
+        self.work = self.stub(COMPONENTS, "_upgrade_work", return_value={})
+        self.stub(COMPONENTS, "_failed_upgrade_job", return_value=("", []))
+        self.stub(COMPONENTS, "_end", side_effect=lambda item, outcome: outcome)
+        self.stub(COMPONENTS.OPS, "checkpoint")
+        self.stub(COMPONENTS.LIVE_COMBINATION, "host_reader")
+        self.inventory = self.stub(COMPONENTS.LIVE_COMBINATION, "current", return_value=self.source)
+        self.stub(MOVE, "_health", side_effect=lambda spec, baseline: fixtures.observe(self.api, baseline=baseline))
+
     def test_delayed_plans_need_the_same_unexpired_approval_and_fresh_health_at_write(self):
         for change in ("cancel", "health", "drift", "ok"):
             with self.subTest(change=change):
-                self.setup_route("k3s")
-                self.ref["stage"] = "waiting"
-                child = {"id": "child", "kind": "platform-upgrade", "status": "running",
-                         "ref": {"component": "cluster", "to": self.steps[0]["to"], "phase": "controller",
-                                 "move_id": "parent", "move_step": 0}}
-                self.jobs.append(child)
-                self.stub(COMPONENTS, "_controller_ready", return_value=True)
+                self.prepare_hosts("controller")
                 write = self.stub(COMPONENTS, "_write_plans")
                 self.stub(COMPONENTS, "node_versions", return_value={})
                 self.stub(COMPONENTS, "_newest_upgrade_pod", return_value=0)
@@ -194,11 +226,12 @@ class ReviewedAdmissionTests(unittest.TestCase):
                     health.side_effect = ValueError("Volume unavailable")
                 elif change == "drift":
                     self.live["installed_combination"]["spec"]["parts"]["multus"] = "v4.3.119"
-                state = COMPONENTS.status(child)[0]
+                state = COMPONENTS.status(self.child)[0]
                 if change == "ok":
                     self.assertEqual("running", state)
                     health.assert_called_once_with(self.ref)
-                    write.assert_called_once_with(self.steps[0]["to"], reviewed=True)
+                    write.assert_called_once_with(self.steps[0]["to"], reviewed=True, operation="child",
+                                                  host=self.child["ref"]["host_order"][0])
                 else:
                     self.assertEqual("failed", state)
                     write.assert_not_called()
@@ -218,8 +251,118 @@ class ReviewedAdmissionTests(unittest.TestCase):
         owned = {"labels": {"homestead.io/managed": "true"}}
         self.stub(COMPONENTS, "_helmchart", return_value={"metadata": owned})
         self.stub(COMPONENTS, "platform", return_value={"distribution": "k3s"})
-        self.stub(COMPONENTS, "_get", side_effect=[None, {"metadata": owned | {"ownerReferences": [{"uid": "other"}]}}])
+        self.stub(COMPONENTS, "kget", side_effect=[None, {"metadata": owned | {"ownerReferences": [{"uid": "other"}]}}])
         write = self.stub(COMPONENTS, "ksend")
         with self.assertRaisesRegex(ValueError, "not owned"):
             COMPONENTS._write_plans("v1.31.6+k3s1", reviewed=True)
         write.assert_not_called()
+
+    def test_controller_only_receives_the_next_host_after_recovery(self):
+        self.prepare_hosts()
+        self.stub(MOVE, "recheck_current")
+        def tick():
+            return COMPONENTS.status(self.child)
+        for index, node in enumerate(self.nodes):
+            self.assertEqual("running", tick()[0])
+            self.assertEqual(index + 1, self.send.call_count)
+            self.assertEqual(1, len(self.plans))
+            body = next(iter(self.plans.values()))
+            self.assertEqual({"kubernetes.io/hostname": f"dns-host-{index}"}, body["spec"]["nodeSelector"]["matchLabels"])
+            self.assertEqual("homestead-server", body["metadata"]["name"])
+            self.assertIn(f"host-{index}", tick()[2])
+            node["status"]["nodeInfo"]["kubeletVersion"] = self.steps[0]["to"]
+            if index == 0:
+                self.work.return_value = {"host-0": True}
+                self.assertIn("finish updating", tick()[2])
+                self.work.return_value = {}
+                self.child = copy.deepcopy(self.child)  # new worker, same durable state
+                self.jobs[-1] = self.child
+                engine = self.api[fixtures.health.LH + "engines"][0]["status"]
+                engine["rebuildStatus"] = {"one": {"isRebuilding": True, "progress": 37}}
+                self.assertIn("lab/nas-data · copy rebuild (37%)", tick()[2])
+                self.assertIn("host-1 starts when checks pass", self.child["ref"]["health_wait"])
+                engine.pop("rebuildStatus")
+                self.assertIn("37%", tick()[2])
+                self.child["ref"]["checked_at"] = 0
+            elif index == 1:
+                node["status"]["conditions"][0] = {"type": "Ready", "status": "False"}
+                self.assertIn("host-1 is still coming back online", tick()[2])
+                self.child["ref"]["checked_at"] = 0
+                node["status"]["conditions"][0] = {"type": "Ready", "status": "True"}
+                node["spec"]["unschedulable"] = True
+                self.assertIn("Host host-1", tick()[2])
+                node["spec"].clear()
+                self.child["ref"]["checked_at"] = 0
+            self.assertEqual(index + 1, self.send.call_count)
+        self.assertEqual("succeeded", tick()[0])
+        self.assertEqual(3, self.send.call_count)
+
+    def test_uncertain_submission_does_not_reissue_or_broaden_the_plan(self):
+        self.prepare_hosts()
+        self.stub(MOVE, "recheck_current")
+        self.send.side_effect = TimeoutError("lost reply")
+        with self.assertRaises(TimeoutError):
+            COMPONENTS.status(self.child)
+        COMPONENTS.OPS.checkpoint.assert_called_once_with(self.child)
+        self.assertEqual(1, self.child["ref"]["hosts_sent"])
+        self.assertIn("host-0", COMPONENTS.status(self.child)[2])
+        self.child["ref"]["sent_at"] -= COMPONENTS.NODE_WAIT
+        self.assertEqual("failed", COMPONENTS.status(self.child)[0])
+        self.send.assert_called_once()
+
+    def test_controller_ready_at_submission_never_receives_a_role_wide_plan(self):
+        for distribution in ("rke2", "k3s"):
+            with self.subTest(distribution=distribution):
+                self.stub(COMPONENTS, "_plans_ready", return_value=True)
+                self.stub(COMPONENTS, "_helmchart", return_value={"metadata": {}})
+                self.stub(COMPONENTS, "cordoned", return_value=[])
+                write = self.stub(COMPONENTS, "_write_plans")
+                found = {"name": distribution, "reviewed_controller": True, "installed": "old"}
+                result = COMPONENTS._dispatch_component("cluster", found, "new", {}, None)
+                self.assertEqual("host-check", result["phase"])
+                write.assert_not_called()
+                self.doCleanups()
+
+    def test_unrelated_plan_is_never_removed_when_a_review_stops(self):
+        self.prepare_hosts()
+        self.child["ref"]["host_order"] = ["host-0"]
+        self.plans[COMPONENTS.PLANS + "/homestead-server"] = {"metadata": {
+            "uid": "elsewhere", "labels": {"homestead.io/managed": "true"},
+            "annotations": {COMPONENTS.PLAN_OWNER: "another-job"}}}
+        self.plans[COMPONENTS.PLANS + "/homestead-agent"] = {"metadata": {
+            "uid": "ours", "labels": {"homestead.io/managed": "true"},
+            "annotations": {COMPONENTS.PLAN_OWNER: "child"}}}
+        self.send.side_effect = None
+        COMPONENTS.remove_plans(self.child)
+        self.send.assert_called_once()
+        self.assertEqual({"uid": "ours"}, self.send.call_args.args[2]["preconditions"])
+
+    def test_stop_before_next_host_on_cancellation_drift_lost_approval_or_fault(self):
+        for problem in ("cancelled", "expired", "duplicate", "changed", "disk", "app", "other version", "withdrawn"):
+            with self.subTest(problem=problem):
+                self.prepare_hosts()
+                self.stub(MOVE, "recheck_current")
+                self.assertEqual("running", COMPONENTS.status(self.child)[0])
+                self.nodes[0]["status"]["nodeInfo"]["kubeletVersion"] = self.steps[0]["to"]
+                if problem == "cancelled":
+                    self.jobs[0]["cancel_request"] = {"by": "admin"}
+                elif problem == "expired":
+                    self.ref["deadline"] = 0
+                elif problem == "duplicate":
+                    self.nodes[1]["metadata"]["labels"]["kubernetes.io/hostname"] = "dns-host-0"
+                elif problem == "changed":
+                    self.nodes[1]["metadata"]["uid"] = "new"
+                elif problem == "disk":
+                    self.api[fixtures.health.LH+"volumes"][0]["status"]["robustness"] = "faulted"
+                elif problem == "app":
+                    self.api[fixtures.health.APPS+"deployments"][0]["status"]["readyReplicas"] = 0
+                elif problem == "other version":
+                    self.nodes[2]["status"]["nodeInfo"]["kubeletVersion"] = self.steps[0]["to"]
+                else:
+                    self.doc[C.STATIC].clear()
+                status, _, message = COMPONENTS.status(self.child)
+                self.assertEqual("running" if problem == "app" else "failed", status, message)
+                if problem == "app":
+                    self.assertIn("lab/radarr", message)
+                self.assertEqual(1, self.send.call_count)
+                self.doCleanups()

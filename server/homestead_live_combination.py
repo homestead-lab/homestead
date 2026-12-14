@@ -263,7 +263,7 @@ def _helm(read, part, agents, chart):
     raise ValueError(f"Waiting for a deployed {registered.label} chart and its running agents.")
 
 
-def current(read, network_parts, host_facts, *, kernel_hosts=None):
+def current(read, network_parts, host_facts, *, kernel_hosts=None, rolling=None):
     if os.environ.get("HOMESTEAD_VERSION", VERSION.VERSION) != VERSION.VERSION:
         raise ValueError("This Homestead build reports a different release than its source.")
     nodes = KUBE.items("/api/v1/nodes", read=read)
@@ -295,7 +295,15 @@ def current(read, network_parts, host_facts, *, kernel_hosts=None):
         if mismatch.differences.keys() != {"kernel"}:
             raise mismatch
     host.pop("kernel_package_version", None)
-    distribution_version = _one((node["status"]["nodeInfo"].get("kubeletVersion") for node in nodes), "Kubernetes distribution version")
+    versions = {node["metadata"]["name"]: node["status"]["nodeInfo"].get("kubeletVersion") for node in nodes}
+    if rolling is None:
+        distribution_version = _one(versions.values(), "Kubernetes distribution version")
+    else:
+        # Private comparison against the pre-step inventory only. A partially
+        # updated cluster must never appear as a signed combination in discovery.
+        expected, distribution_version = rolling
+        if versions != expected or distribution_version not in versions.values():
+            raise ValueError("The hosts no longer match the reviewed Kubernetes update order.")
     distribution = _one((p for p in PARTS.DISTRIBUTIONS if PARTS.REGISTRY[p].accepts(distribution_version)), "supported Kubernetes distribution")
     components[distribution] = distribution_version
     groups = read("/apis")["groups"]
