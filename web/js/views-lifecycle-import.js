@@ -171,7 +171,8 @@ window.importRemoveNow = async (name, button, namespace = defaultNamespace()) =>
   const body = { name, namespace, remove_workload: !!$("#imr_workload")?.checked,
     remove_volume: volumes.length > 0, remove_volumes: volumes };
   if (volumes.length && !(await ask(`Delete ${volumes.length === 1 ? volumes[0] : volumes.join(" and ")} `
-      + "and everything copied into " + (volumes.length === 1 ? "it" : "them") + "?\n\nThis cannot be undone.", { title: volumes.length === 1 ? "Delete volume" : "Delete volumes", ok: "Delete", danger: true }))) return;
+      + "and everything copied into " + (volumes.length === 1 ? "it" : "them") + "?\n\nThis cannot be undone.", { title: volumes.length === 1 ? "Delete volume" : "Delete volumes", ok: "Delete", danger: true,
+        typed: volumes.length === 1 ? volumes[0] : name }))) return;
   if (button) { button.disabled = true; button.textContent = "Removing…"; }
   try {
     const result = await api("/api/imports/delete", { method: "POST", headers: { "Content-Type": "application/json" },
