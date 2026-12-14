@@ -592,6 +592,47 @@ class AnonymousVolumeTests(unittest.TestCase):
         self.assertTrue(any("/cache has no source" in n["message"] for n in row["notes"]))
 
 
+class SamePortTwiceTests(unittest.TestCase):
+    """80:80 and 8080:80 is one container port reached on two Service ports (#1754)."""
+
+    def build(self, ports):
+        import server
+        import homestead_deploy_manifests as MANIFESTS
+        from unittest import mock
+        cfg = {"name": "web", "image": "nginx:1", "namespace": "lab", "ports": ports, "volumes": [],
+               "hardware": [], "network_mode": "internal"}
+        with mock.patch.object(server.HW, "features", return_value=[]), \
+                mock.patch("homestead_vip_registry.registered", return_value=[]):
+            return MANIFESTS.build_deployment(cfg)
+
+    def test_one_container_port_and_two_service_ports_with_their_own_names(self):
+        ports = service(convert("services:\n  web:\n    image: nginx\n    ports:\n      - 80:80\n      - 8080:80\n"),
+                        "web")["config"]["ports"]
+        deployment, svc = self.build(ports)
+
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual([{"containerPort": 80, "name": "p80-tcp", "protocol": "TCP"}], container["ports"])
+        self.assertEqual([("p80-tcp", 80, 80), ("p8080-tcp", 8080, 80)],
+                         [(p["name"], p["port"], p["targetPort"]) for p in svc["spec"]["ports"]])
+
+    def test_a_renamed_port_does_not_take_a_name_already_used(self):
+        ports = service(convert("services:\n  web:\n    image: nginx\n    ports:\n      - 9000:8080\n      - 80:80\n"
+                                "      - 8080:80\n"), "web")["config"]["ports"]
+        _, svc = self.build(ports)
+
+        names = [p["name"] for p in svc["spec"]["ports"]]
+        self.assertEqual(len(names), len(set(names)), names)
+        self.assertEqual(["p8080-tcp", "p80-tcp"], names[:2], "names that were unique stay the same")
+
+    def test_ports_that_differ_keep_todays_names(self):
+        deployment, svc = self.build([{"container": 80, "host": 8080, "protocol": "TCP", "expose": True},
+                                      {"container": 443, "host": 8443, "protocol": "TCP", "expose": True}])
+
+        self.assertEqual(["p80-tcp", "p443-tcp"], [p["name"] for p in svc["spec"]["ports"]])
+        self.assertEqual(["p80-tcp", "p443-tcp"],
+                         [p["name"] for p in deployment["spec"]["template"]["spec"]["containers"][0]["ports"]])
+
+
 class SizeTests(unittest.TestCase):
     def test_memory(self):
         self.assertEqual([512, 1024, 1536, 256, 2048],
