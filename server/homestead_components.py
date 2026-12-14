@@ -798,6 +798,25 @@ def _plans_ready():
         return False
 
 
+def _controller_ready():
+    """The controller can act on Plans: its API answers and its Deployment has
+    rolled out with every replica ready. The API answers about 0.2 s before the
+    Deployment exists, which then stays unready while its image downloads
+    (seconds on a first install), and a reviewed move's health check fails the
+    step on an unready Deployment."""
+    if not _plans_ready():
+        return False
+    try:
+        found = kget(f"/apis/apps/v1/namespaces/{SUC_NS}/deployments/system-upgrade-controller")
+    except Exception:
+        return False
+    meta, status = found.get("metadata") or {}, found.get("status") or {}
+    wanted = (found.get("spec") or {}).get("replicas", 1)
+    return (not meta.get("deletionTimestamp") and type(wanted) is int and wanted > 0
+            and status.get("observedGeneration") == meta.get("generation")
+            and all(status.get(key) == wanted for key in ("readyReplicas", "availableReplicas", "updatedReplicas")))
+
+
 def _start_cluster(target, plans_ready, *, reviewed=False):
     if not plans_ready:
         _install_controller()
@@ -1476,7 +1495,7 @@ def status(item):
         if ref.get("phase") == "releasing":
             return _end(item, tuple(ref.get("outcome") or ("failed", 0, "The upgrade ended")))
         if ref.get("phase") == "controller":
-            if not _plans_ready():
+            if not _controller_ready():
                 if _elapsed(item) > CONTROLLER_WAIT:
                     return "failed", 5, "The system-upgrade-controller did not start. Its Helm job in kube-system says why."
                 return "running", 3, "Installing the system-upgrade-controller"

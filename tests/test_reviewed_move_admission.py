@@ -183,7 +183,7 @@ class ReviewedAdmissionTests(unittest.TestCase):
                          "ref": {"component": "cluster", "to": self.steps[0]["to"], "phase": "controller",
                                  "move_id": "parent", "move_step": 0}}
                 self.jobs.append(child)
-                self.stub(COMPONENTS, "_plans_ready", return_value=True)
+                self.stub(COMPONENTS, "_controller_ready", return_value=True)
                 write = self.stub(COMPONENTS, "_write_plans")
                 self.stub(COMPONENTS, "node_versions", return_value={})
                 self.stub(COMPONENTS, "_newest_upgrade_pod", return_value=0)

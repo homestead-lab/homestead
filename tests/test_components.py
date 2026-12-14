@@ -150,9 +150,18 @@ class Cluster:
     def sent(self):
         return [(method, path, body) for method, path, body, _ in self.kube.writes]
 
-    def upgrade_api(self):
+    def upgrade_api(self, controller="ready"):
+        """The controller's API answers. Its Deployment is "ready", "pulling"
+        (made, its image still downloading) or "missing" (not made yet)."""
         self.kube.react("GET", "/apis/upgrade.cattle.io/v1", lambda *_: {
             "kind": "APIResourceList", "groupVersion": "upgrade.cattle.io/v1", "resources": []})
+        if controller != "missing":
+            ready = 1 if controller == "ready" else 0
+            self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment",
+                           "metadata": {"name": "system-upgrade-controller", "namespace": C.SUC_NS, "generation": 1},
+                           "spec": {"replicas": 1},
+                           "status": {"observedGeneration": 1, "replicas": 1, "updatedReplicas": 1,
+                                      "readyReplicas": ready, "availableReplicas": ready}})
 
     def helm(self, cfg):
         self.helm_calls.append(cfg)
@@ -269,7 +278,14 @@ class K3sTests(unittest.TestCase):
         self.assertEqual(("POST", "homestead-system-upgrade"), (method, chart["metadata"]["name"]))
         item = {"ref": {"component": "cluster", "to": "v1.32.8+k3s1", "phase": "controller", "started": time.time()}}
         self.assertEqual("running", C.status(item)[0])
-        # The controller's chart is in the cluster now (the POST made it); its API comes up.
+        # The controller's chart is in the cluster now (the POST made it); its API comes up
+        # a moment before its Deployment, which is then unready while its image downloads.
+        # Plans wait for it: a reviewed move's health check would fail the step on it.
+        for controller in ("missing", "pulling"):
+            self.c.upgrade_api(controller)
+            self.assertEqual(("running", "Installing the system-upgrade-controller"), (C.status(item)[0], C.status(item)[2]))
+            self.assertEqual("controller", item["ref"]["phase"])
+            self.assertFalse([p for m, p, body in self.c.sent if p == C.PLANS])
         self.c.upgrade_api()
         status, _, message = C.status(item)
         plans = [body for m, p, body in self.c.sent if p == C.PLANS]
