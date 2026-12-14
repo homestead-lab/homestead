@@ -214,7 +214,7 @@ const HealthInsights = (() => {
       const visible=Math.max(3,critical);
       const title=open.length ? `${open.length} recommendation${open.length===1?"":"s"}` : "No open recommendations";
       const group=(id,label,entries)=>`<details id="cluster-${id}" class="cluster-more"><summary>${esc(label)}</summary>${list(entries,Infinity,true)}</details>`;
-      return `<div class="cluster-review-title"><h3>${esc(title)}</h3>${Number.isFinite(max)?`<span class="cluster-temperature">Highest temperature ${esc(max)}°C${where?` (${esc(where)})`:""}</span>`:""}</div>`
+      return `<div class="cluster-review-title insight-summary"><h3>${esc(title)}</h3>${Number.isFinite(max)?`<span class="cluster-temperature">Highest temperature ${esc(max)}°C${where?` (${esc(where)})`:""}</span>`:""}</div>`
         + (open.length?list(open,visible,true):"")
         + (open.length>visible?group("remaining",`Show ${open.length-visible} more`,open.slice(visible)):"")
         + (acked?group("acknowledged",`Acknowledged (${acked})`,rows.slice(-acked)):"");
