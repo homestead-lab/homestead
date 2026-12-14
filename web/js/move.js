@@ -2,10 +2,6 @@
    The picker shows live headroom so the choice is informed, and flags the two
    things that actually bite: losing the iGPU, and RWO volume downtime. */
 
-function nodesNow() {
-  return (STATE.data.ov && STATE.data.ov.nodes) || STATE.data.nodes || [];
-}
-
 /* find a workload's namespace from whatever view we happen to be in */
 function findWl(name) {
   const lists = [STATE.data.wl || [],
@@ -16,15 +12,6 @@ function findWl(name) {
     if (hit) return hit;
   }
   return { name, ns: "lab" };
-}
-
-/* headroom after this workload lands, so "will it fit" is visible up front */
-function fitAfter(node, wl) {
-  const cpu = (wl && wl.cpu) || 0;
-  const mem = (wl && wl.mem_mb) || 0;
-  const cpuPct = node.cpu_cap ? Math.min(100, (node.cpu_used + cpu) / node.cpu_cap * 100) : 0;
-  const memPct = node.mem_cap_gb ? Math.min(100, (node.mem_used_gb + mem / 1024) / node.mem_cap_gb * 100) : 0;
-  return { cpuPct: Math.round(cpuPct), memPct: Math.round(memPct) };
 }
 
 /* The Move review (#909) on the shared review flow, which keeps the sequence, the
