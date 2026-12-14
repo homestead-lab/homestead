@@ -12,6 +12,7 @@ import homestead_operations as OPS
 import homestead_validated as POLICY
 import homestead_validation_parts as PARTS
 import homestead_move_kernel as KERNEL
+import homestead_move_storage as STORAGE
 import homestead_custom_move as CUSTOM
 
 KIND = "combination-move"
@@ -156,7 +157,9 @@ def _settled(ref, index):
     if waiting and now - window["checked"] < SETTLE_RECHECK:
         return window["message"]
     try:
-        if waiting:
+        # A distribution restart can report its new version before apps and
+        # storage return. Check readiness before trying to inventory that host.
+        if waiting or (index and ref["plan"]["steps"][index - 1]["part"] in ("k3s", "rke2")):
             _check_health(ref, index)
         _check_live(ref, index)
     except HEALTH.NotSettled as error:
@@ -164,8 +167,7 @@ def _settled(ref, index):
         if now - since >= SETTLE_SECONDS:
             ref.pop("settling", None)
             raise ValueError(f"The cluster did not settle within {SETTLE_SECONDS // 60} minutes. {error}") from error
-        message = (("Step completed. " if index else "") + f"Waiting up to {SETTLE_SECONDS // 60} minutes for the cluster to settle. "
-                   f"{OPS.plain_message(str(error))}")
+        message = f"{OPS.plain_message(str(error))} Checking every {SETTLE_RECHECK} seconds for up to {SETTLE_SECONDS // 60} minutes."
         ref["settling"] = {"idx": index, "since": since, "checked": now, "message": message}
         return message
     if window:
@@ -251,6 +253,8 @@ def preview(body):
             pin["downtime"] = downtime
         if disks is not None:
             pin["disks"] = disks
+        if rolling and "longhorn" in observed["parts"]:
+            pin["storage_prep"] = STORAGE.review(steps)
         key = _digest(pin)
         now = int(time.time())
         with OPS.transaction() as txn:
@@ -275,7 +279,7 @@ def preview(body):
 
 def start(body):
     if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk", "accept_restarts",
-                    "accept_one_remaining", "accept_destination", "accept_downtime"}:
+                    "accept_one_remaining", "accept_destination", "accept_downtime", "preparation", "create_snapshot"}:
         raise ValueError("Start accepts only the stored review and its confirmations. Open a new review to change the plan.")
     with POLICY.POLICY_LOCK:
         current = _job(OPS.stored(), body.get("id"))
@@ -295,7 +299,11 @@ def start(body):
             raise ValueError("Confirm the temporary loss of a second copy on the listed volumes.")
         if plan.get("downtime") and body.get("accept_downtime") is not True:
             raise ValueError("Confirm the listed downtime and temporary Longhorn policy for this upgrade.")
+        mode = STORAGE.selection(plan, body)
+        preparing = mode in ("check", "snapshot")
         if ref.get("approved"):
+            if ref.get("preparation") != mode:
+                raise ValueError("This upgrade has already started with another storage choice. Check Jobs.")
             return _public(current)
         if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
                 or current.get("cancel_request")):
@@ -319,8 +327,10 @@ def start(body):
                                accept_one_remaining=body.get("accept_one_remaining") is True,
                                accept_downtime=bool(plan.get("downtime")) and body.get("accept_downtime") is True,
                                accept_disk_risk=body.get("accept_disk_risk") is True,
-                               deadline=int(time.time()) + plan["run_seconds"], platform_part=KIND, stage="ready")
-            OPS._finish(item, "running", 0, "Approved. Checking health before the first step.")
+                               deadline=int(time.time()) + plan["run_seconds"] + (STORAGE.PREP.TIMEOUT if preparing else 0),
+                               platform_part=KIND, stage="preparing" if preparing else "ready", preparation=mode)
+            OPS._finish(item, "running", 0, "Checking health before preparing storage." if preparing else
+                        "Approved. Checking health before the first step.")
             txn.save()
             return _public(item)
 
@@ -371,9 +381,12 @@ def resolve(item):
             return "cancelled", progress, "The approval expired. Open a new review for remaining steps."
         if stage in ("review", "paused"):
             return item["status"], progress, item["message"]
+        ref.pop("checking", None)
         try:
             plan = _review(ref)
             index = ref["idx"]
+            if stage == "preparing":
+                return STORAGE.advance(item)
             if stage == "observing":
                 verdict, message = rollout.CANARY.watch(ref["observation"])
                 if verdict == "wait":
@@ -389,13 +402,19 @@ def resolve(item):
                 child = children[0]
                 ref.update(child=child["id"], stage="waiting")
                 if child["status"] not in OPS.TERMINAL:
+                    if child["ref"].get("health_wait"):
+                        ref["checking"] = True
+                        return "running", progress, OPS.plain_message(child["ref"]["health_wait"])
+                    if child["ref"].get("phase") == "host-check" and child.get("message"):
+                        return "running", progress, OPS.plain_message(child["message"])
                     return "running", progress, f"Waiting for the {plan['steps'][index]['part']} upgrade in Jobs."
                 if child["status"] != "succeeded":
-                    raise ValueError("The component upgrade did not finish successfully. Check its job before continuing.")
+                    raise ValueError(child.get("message") or "The component upgrade did not finish successfully. Check its job before continuing.")
                 if plan["steps"][index]["part"] == "kernel":
                     try:
                         _check_live(ref, index + 1)
                     except ValueError as error:
+                        ref["checking"] = True
                         return "running", progress, f"Waiting for recovery after restart. {OPS.plain_message(str(error))}"
                 elif waiting := _settled(ref, index + 1):
                     return "running", progress, waiting
@@ -483,6 +502,12 @@ def job_view(item, out):
     out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
                    "steps": [{"name": f"Restart {s['node']}" if s["part"] == "kernel" else PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
+    if ref.get("checking") or (ref.get("settling") or {}).get("message"):
+        out["move"]["checking"] = True
+    if ref.get("preparation"):
+        out["move"]["preparation"] = "done" if ref.get("prepared") else ref["preparation"]
+    if item["status"] == "succeeded" and ref.get("temporary"):
+        out["move"]["cleanup"] = {"hosts": ref["plan"]["storage_prep"]["hosts"], "names": ref["temporary"]}
     if "disks" in ref.get("plan", {}):
         out["move"]["conditional"] = True
         if ref["plan"]["target_pin"].get("rolling_run") or ref["plan"]["target_pin"].get("tested_topology"):

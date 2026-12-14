@@ -17,6 +17,22 @@ function demo() {
   return {c,nodes,requests,plan};
 }
 
+test("cleanup only offers this completed move's remaining snapshots and sends no writes",async()=>{
+  const {c,nodes,requests,plan}=demo();
+  const job={id:"move",status:"running",move:{cleanup:{hosts:["host","b"],names:["restart-abc"]}}};
+  c.STATE={data:{operations:[job]}};
+  plan.volumes[0].saved=["restart-abc","restart-not-ours"];
+  nodes["#prep_cleanup"]={};
+  await c.reviewMoveCleanup("move");
+  assert.equal(requests.length,0);
+  job.status="succeeded";
+  await c.reviewMoveCleanup("move");
+  assert.match(nodes["#prep_cleanup"].innerHTML,/restart-abc/);
+  assert.doesNotMatch(nodes["#prep_cleanup"].innerHTML,/restart-not-ours/);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0][1],undefined);
+});
+
 test("snapshot requires consent and double clicks submit one scoped job",async()=>{
   const {c,nodes,requests}=demo();
   await c.restartPrep("host");

@@ -91,6 +91,24 @@ test("a paused move shows the step that needs attention and links to its child j
   assert.match(run("combinationMoveStatus")({},job),/Step 2 of 2 · Multus/);
 });
 
+test("the active step shows the specific health wait once, including during a host rollout", () => {
+  const run = page();
+  run("$ = () => ({})");
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  run('STATE.data.operations = [{id:"child",status:"running"}]');
+  const job = {id:"parent",kind:"combination-move",status:"running", message:"Waiting for lab/nas-data (42%) <check>",
+    move:{checking:true,child:"child",phase:"waiting",completed:0,steps:[
+      {name:"k3s",from:"v1",to:"v2",tested:true},{name:"Multus",from:"v3",to:"v4",tested:true}]}};
+  for (const html of [run("operationCard")(job),run("combinationMoveStatus")({},job)]) {
+    assert.match(html,/Checking health[\s\S]*lab\/nas-data \(42%\)/);
+    assert.doesNotMatch(html,/<check>/);
+    assert.equal(html.split("nas-data").length,2);
+  }
+  Object.assign(job.move,{phase:"observing",completed:1,checking:false,child:null});
+  job.message = "23 hours left";
+  assert.match(run("moveProgress")(job),/Monitoring first host[\s\S]*23 hours left[\s\S]*Multus[\s\S]*Waiting/);
+});
+
 test("the review shows risks before approval and only asks for an exception on untested steps", async () => {
   const run = page();
   run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;
@@ -353,6 +371,31 @@ test("downtime review names the host, explains the cluster rule and requires its
   assert.equal(run("sent.length"),0);
   await run('allow.checked=true;startCombinationMove(button,"review","check",false,false,true,true,false,true)');
   assert.equal(run("sent[0].accept_downtime"),true);
+});
+
+test("storage review estimates bytes, defaults to existing snapshots and requires explicit permission to take new ones", async () => {
+  const run = page();
+  const html = run("moveStorageReview")({volumes:[
+    {namespace:"lab",claim:"media",head:4*2**30,unchecked:2**30,check:true,snapshot:true},
+    {namespace:"lab",claim:"data",head:2**30,unchecked:0,check:false,snapshot:true}]});
+  assert.match(html,/value="check"[\s\S]*value="snapshot"[\s\S]*value="skip"/);
+  assert.match(html,/1.0 GiB to check per copy/);
+  assert.match(html,/6.0 GiB to check per copy/);
+  assert.match(html,/Create 2 one-time snapshots/);
+  run(`globalThis.sent=[]; globalThis.els={"#comboPreparation":{value:"check"},"#comboSnapshotConsent":{checked:false},
+    "#comboMoveStart":{},"#comboRestarts":{checked:true},"#comboMoveResult":{}};
+    $=id=>els[id]; api=async(_,opts)=>{sent.push(JSON.parse(opts.body));throw Error("done")};
+    globalThis.start=()=>startCombinationMove(els["#comboMoveStart"],"id","pin",false,false,true,false,false,false,true);`);
+  await run("moveConsentChanged(); start()");
+  assert.equal(run("sent[0].preparation"),"check");
+  assert.equal(run("sent[0].create_snapshot"),undefined);
+  await run('els["#comboPreparation"].value="snapshot"; moveConsentChanged(); start()');
+  assert.equal(run("sent.length"),1);
+  await run('els["#comboSnapshotConsent"].checked=true; moveConsentChanged(); start()');
+  assert.equal(run("sent[1].create_snapshot"),true);
+  await run('els["#comboPreparation"].value="skip"; moveConsentChanged(); start()');
+  assert.equal(run("sent[2].preparation"),"skip");
+  assert.equal(run("sent[2].create_snapshot"),undefined);
 });
 
 test("rolling reviews name each host, require restart approval and withhold Start when blocked", async () => {

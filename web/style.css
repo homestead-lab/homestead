@@ -2064,6 +2064,7 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-line>.linkish{font-size:13px}
 .combo-profile,.combo-hint,.combo-safety,.combo-impact,.combo-notice.ui-callout{color:color-mix(in srgb,var(--tx) 27%,var(--mut));font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .combo-hint{font-size:12px}
+.combo-wait{margin-top:5px;color:var(--tx);font-size:13px;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
 .combo-hint .btnicon{margin-right:6px;vertical-align:-2px}
 .combo-safety{display:flex;align-items:flex-start;gap:9px}
 .combo-safety .btnicon{flex:none;margin-top:2px;color:var(--tone-info)}
@@ -2100,6 +2101,9 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-planned-step span{font-variant-numeric:tabular-nums}
 @media(max-width:540px){.combo-planned-step span{flex-basis:100%}}
 .combo-copy-block p{color:var(--mut);margin:6px 0 10px;line-height:1.5}
+.combo-prep>label{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.combo-prep select{width:100%;min-width:0;max-width:100%;margin-bottom:6px}
+.combo-prep [hidden]{display:none}
 .combo-review .ui-ack:has(:checked){border-color:var(--low);background:var(--tone-info-bg)}
 .combo-review .ui-ack:focus-within{outline:2px solid var(--focus);outline-offset:2px}
 #comboMoveResult:empty{display:none}

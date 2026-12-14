@@ -21,6 +21,7 @@ class MoveTests(Store):
         super().setUp()
         self.enterContext(patch.object(OPS, "DATA_DIR", POLICY.DATA_DIR))
         self.enterContext(patch.dict(OPS.RESOLVERS, {M.KIND: M.resolve}))
+        self.storage = self.enterContext(patch.object(M.STORAGE.PREP, "review", return_value={"volumes":[]}))
         self.source = entry(parts={"k3s": "v1.37.1+k3s1", "multus": "v4.3.117", "kube-vip": "0.11.1"})
         self.source = {k: self.source[k] for k in M.COMBINATIONS.FIELDS} | {"kernel_package_version": "7.0.0-44.44"}
         self.target = entry(parts=self.source["parts"] | {"multus": "v4.3.118", "kube-vip": "0.11.2"})
@@ -122,6 +123,21 @@ class MoveTests(Store):
         self.assertIn("Volume still rebuilding", paused["message"])
         self.assertEqual(1, len(self.submitted))
 
+    def test_active_host_health_reason_reaches_the_move_without_the_private_review(self):
+        self.enterContext(patch.dict(OPS.VIEWS, {M.KIND: M.job_view}))
+        draft = self.review()
+        self.accept(draft)
+        child = self.next(draft["id"])["child"]
+        reason = "Waiting for lab/nas-media · copy rebuild (35%)."
+        with OPS.transaction() as txn:
+            next(j for j in txn.items if j["id"] == child)["ref"]["health_wait"] = reason
+            txn.save()
+        self.next(draft["id"])
+        job = next(j for j in OPS.snapshot() if j["id"] == draft["id"])
+        self.assertTrue(job["move"]["checking"])
+        self.assertEqual(reason, job["message"])
+        self.assertNotIn("ref", job)
+
     def settling_move(self):
         import homestead_combination_health as HEALTH
         clock = [M.time.time()]
@@ -140,7 +156,7 @@ class MoveTests(Store):
         draft, clock = self.settling_move()
         state = self.next(draft["id"])
         self.assertEqual(("running", "waiting", 0), (state["status"], state["phase"], state["step"]), state["message"])
-        self.assertIn("Waiting up to 20 minutes for the cluster to settle", state["message"])
+        self.assertIn("Checking every 15 seconds for up to 20 minutes", state["message"])
         self.assertIn("lab/app-1", state["message"])
         checks, inventories, releases = self.health_checks(), COMPONENTS.report.call_count, COMPONENTS.releases.call_count
         clock[0] += 10  # inside the 15 s between checks: the cluster is not read again
@@ -344,6 +360,77 @@ class MoveTests(Store):
                     accept_disk_risk=True, accept_untested=True)
         return draft, body
 
+    def storage_move(self):
+        rows = [dict(node="one", volume="disk", namespace="lab", claim="library", token="pinned",
+                     head=5, unchecked=4, actions=["snapshot", "check"])]
+        self.storage.return_value = {"volumes":rows}
+        draft, body = self.rolling_plan()
+        self.assertEqual(["one","three","two"], draft["storage_prep"]["hosts"])
+        self.prep = self.enterContext(patch.object(M.STORAGE.PREP, "inventory", return_value=[
+            rows[0] | dict(actions=["snapshot", "check"], uid="uid", targets=[], topology="stable", requested="")]))
+        self.enterContext(patch.dict(OPS.VIEWS, {M.KIND: M.job_view}))
+        return body
+
+    def test_preparation_precedes_all_writes_and_requires_fresh_health(self):
+        body = self.storage_move()
+        for options in ({}, {"preparation":"snapshot"}, {"preparation":"check","create_snapshot":True}):
+            with self.assertRaises(ValueError):
+                self.call("start", body | options)
+        body.update(preparation="snapshot", create_snapshot=True)
+        self.assertEqual("preparing", self.call("start", body)["phase"])
+        child = self.next(body["id"])["child"]
+        self.assertTrue(child)
+        self.assertEqual(child, self.next(body["id"])["child"])
+        self.assertEqual(child, self.call("start", body)["child"])
+        self.assertEqual(1, self.prep.call_count)
+        with OPS.transaction() as txn:
+            job = next(j for j in txn.items if j["id"] == child)
+            self.assertEqual("restart-prep", job["kind"])
+            name = job["ref"]["snapshot"]
+            self.assertTrue(name.startswith("restart-"))
+            OPS._finish(job, "succeeded", 100, "Prepared")
+            txn.save()
+        with self.assertRaises(ValueError):
+            OPS.dismiss(child)
+        self.assertEqual("ready", self.next(body["id"])["phase"])
+        self.health.side_effect = ValueError("A host changed.")
+        self.assertEqual("paused", self.next(body["id"])["phase"])
+        self.assertFalse(any(j["kind"] == "os-rollout" for j in OPS.stored()))
+        parent = M._job(OPS.stored(), body["id"])
+        view = {}
+        M.job_view(parent, view)
+        self.assertNotIn("cleanup", view["move"])
+        M.job_view(dict(parent, status="succeeded"), view)
+        self.assertEqual([name], view["move"]["cleanup"]["names"])
+
+    def test_skip_is_explicit_and_cannot_be_changed_after_start(self):
+        body = self.storage_move()
+        self.assertEqual("ready", self.call("start", body | {"preparation":"skip"})["phase"])
+        self.prep.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.call("start", body | {"preparation":"check"})
+
+    def test_changed_storage_cannot_start_the_reviewed_queue(self):
+        body = self.storage_move()
+        self.call("start", body | {"preparation":"check"})
+        self.prep.return_value[0]["token"] = "changed"
+        self.assertEqual("paused", self.next(body["id"])["phase"])
+        self.assertFalse(any(j["kind"] in ("os-rollout","restart-prep") for j in OPS.stored()))
+
+    def test_failed_checksum_holds_the_first_host(self):
+        body = self.storage_move()
+        self.call("start", body | {"preparation":"check"})
+        child = self.next(body["id"])["child"]
+        with OPS.transaction() as txn:
+            job = next(j for j in txn.items if j["id"] == child)
+            self.assertFalse(job["ref"]["snapshot"])
+            OPS._finish(job, "failed", 10, "Checksum failed")
+            txn.save()
+        state = self.next(body["id"])
+        self.assertEqual("paused", state["phase"])
+        self.assertIn("Checksum failed", state["message"])
+        self.assertFalse(any(j["kind"] == "os-rollout" for j in OPS.stored()))
+
     def test_roll_mixed_kernels_then_complete_the_reviewed_platform_move(self):
         draft, body = self.rolling_plan()
         self.assertEqual(["one", "three", "two"], [step["node"] for step in draft["steps"][:3]])
@@ -408,7 +495,7 @@ class MoveTests(Store):
                 with patch.object(M.time, "time", return_value=M.time.time() - 2 * M.SETTLE_RECHECK):
                     held = self.next(body["id"])
                 self.assertEqual(("ready", 1), (held["phase"], held["step"]), held["message"])
-                self.assertIn("Waiting up to 20 minutes", held["message"])
+                self.assertIn("up to 20 minutes", held["message"])
                 self.health.side_effect = None
             self.assertEqual(index+1, status["step"], status["message"])
         self.assertEqual("succeeded", status["status"])

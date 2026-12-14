@@ -157,7 +157,7 @@ def _pending_move_updates(items):
     """
     active = {(j["id"], j["ref"]["idx"]) for j in items if j.get("kind") == "combination-move"
               and j.get("status") not in TERMINAL and j.get("ref", {}).get("approved")}
-    return {j["id"] for j in items if j.get("kind") in ("platform-upgrade", "os-rollout")
+    return {j["id"] for j in items if j.get("kind") in ("platform-upgrade", "os-rollout", "restart-prep")
             and (j.get("ref", {}).get("move_id"), j.get("ref", {}).get("move_step")) in active}
 
 

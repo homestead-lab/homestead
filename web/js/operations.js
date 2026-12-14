@@ -10,33 +10,46 @@ function moveNeedsAttention(job) {
 
 function moveProgress(job) {
   if (job.kind !== "combination-move" || !job.move) return "";
-  const {steps, completed, child} = job.move;
+  const {steps, completed, child, checking, phase} = job.move;
   const paused = moveNeedsAttention(job);
   const component = child && STATE.data.operations?.find(item => item.id === child);
-  const link = component ? UI.button("View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
+  const prep = job.move.preparation;
+  const preparing = prep === "check" || prep === "snapshot";
+  const link = component ? UI.button(preparing ? "View storage checks" : "View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
   const reason = (job.message || "").replace(/^Move paused\. /, "");
-  const notice = paused ? UI.callout("warn", `Paused at step ${completed + 1} of ${steps.length}`,
+  const notice = paused ? UI.callout("warn", preparing ? "Storage preparation stopped" : `Paused at step ${completed + 1} of ${steps.length}`,
     `<div>${esc(reason)}</div>`, {className:"combo-notice", actions:link}) : "";
+  const storage = preparing && !paused && operationActive(job) ? UI.callout("info","Preparing storage",esc(reason))
+    : prep === "done" ? UI.chip("Storage prepared","ok") : prep === "skip" ? UI.chip("Storage preparation skipped","neutral") : "";
+  const cleanup = job.move.cleanup && job.status === "succeeded" ? UI.callout("ok","Final health checks passed",
+    "One-time snapshots are still kept. Review them before reclaiming space.",
+    {actions:UI.button("Review snapshot cleanup",`reviewMoveCleanup(${jsArg(job.id)})`,{size:"sm",attrs:'data-need="admin"'})}) : "";
   const timeline = UI.steps(steps.map((step, index) => {
     let status = "Waiting", tone = "neutral";
-    if (index < completed) {
+    const observing = phase === "observing";
+    const active = operationActive(job) && !paused && !preparing && index === completed - (observing ? 1 : 0);
+    if (active && observing) {
+      status = "Monitoring first host";
+      tone = "info";
+    } else if (index < completed) {
       status = "Health checks passed";
       tone = "ok";
-    } else if (index === completed && paused) {
+    } else if (index === completed && paused && !preparing) {
       status = "Needs attention";
       tone = "warn";
     } else if (!operationActive(job)) {
       status = index === completed && child ? "Check update job" : "Stopped";
-    } else if (index === completed) {
+    } else if (active) {
       const stopped = component && ["failed", "cancelled"].includes(component.status);
-      status = stopped ? "Check update job" : component?.status === "succeeded" ? "Checking health" : child ? "Updating" : "Checking";
+      status = stopped ? "Check update job" : checking || component?.status === "succeeded" ? "Checking health" : child ? "Updating" : "Checking";
       tone = stopped ? "warn" : "info";
     }
     return {title:step.name, asideHtml:UI.chip(status,tone),
       detailHtml:`<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
+        + (active && reason ? `<div class="combo-wait">${esc(reason)}</div>` : "")
         + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
   }));
-  return `${notice}<div class="combo-timeline">${timeline}</div>${paused ? "" : link}`;
+  return `${notice}${storage}<div class="combo-timeline">${timeline}</div>${cleanup}${paused ? "" : link}`;
 }
 
 // A job's chip tone (UI.chip), here and in the VM imports list.
@@ -115,7 +128,7 @@ function operationCard(operation) { return `<article class="jobitem${operation.m
       ${UI.chip(moveNeedsAttention(operation) ? "Paused" : operation.status, operationTone(operation.status))}</div>
     ${moveProgress(operation)}
     ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
-    <div class="jobfoot"><span>${moveNeedsAttention(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
+    <div class="jobfoot"><span>${operation.move && operationActive(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
     <div class="jobactions">
       <span class="jobactions-side"><button class="btn sm" data-tip="Every step the job has taken, and the output of the process doing the work" onclick="operationLog(${jsq(operation.id)})">${icon("log")}Log</button>${operationActive(operation) || operation.dismissible === false ? "" : `<button class="btn sm" data-need="operator" data-tip="Remove this finished job from the list. Volumes and the records needed for recovery are kept." onclick="dismissOperation(${jsq(operation.id)})">Dismiss</button>`}</span>
       <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">${operation.move ? "Updates" : "Open"}</button>

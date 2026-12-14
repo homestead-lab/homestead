@@ -236,6 +236,24 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single Kubernetes distribution"):
             self.spec()
 
+    def test_rolling_distribution_accepts_only_the_exact_intermediate_inventory(self):
+        for name in ("n2", "n3"):
+            other = copy.deepcopy(self.nodes[0])
+            other["metadata"]["name"] = name
+            other["status"]["nodeInfo"]["kubeletVersion"] = "v1.37.2+k3s1"
+            self.nodes.append(other)
+        for node in self.nodes:
+            node["metadata"]["labels"] = {"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"}
+        versions = {n["metadata"]["name"]: n["status"]["nodeInfo"]["kubeletVersion"] for n in self.nodes}
+        def rolling():
+            return LIVE.current(self.read, COMPONENTS.NETWORK_PARTS, lambda *_: self.host, rolling=(versions, versions["n2"]))
+        self.assertEqual({"k3s": versions["n2"]}, rolling()["parts"])
+        with self.assertRaisesRegex(ValueError, "single Kubernetes distribution"):
+            self.spec()
+        self.nodes[2]["status"]["nodeInfo"]["kubeletVersion"] = versions["n1"]
+        with self.assertRaisesRegex(ValueError, "update order"):
+            rolling()
+
     def test_mixed_kernels_list_every_host_and_preserve_rolling_checks(self):
         for name in ("n2", "n3"):
             item = copy.deepcopy(self.nodes[0])

@@ -105,6 +105,19 @@ class Preparation(unittest.TestCase):
         self.assertEqual([r["volume"] for r in rows], ["disk", "disk2"])
         return [dict(node=r["node"], volume=r["volume"], token=r["token"], action="check") for r in rows]
 
+    def test_managed_queue_deduplicates_and_stops_writes_when_parent_stops(self):
+        import homestead_move_storage as storage
+        plan = storage.review([{"part":"kernel","node":"a"},{"part":"kernel","node":"b"},{"part":"cdi"}])
+        self.assertEqual(["disk"], [v["volume"] for v in plan["volumes"]])
+        self.assertTrue(plan["volumes"][0]["check"])
+        self.assertTrue(plan["volumes"][0]["snapshot"])
+        self.assertNotIn("targets", plan["volumes"][0])
+        prep._batch(lh, storage._queue(plan, "snapshot"), move_id="move")
+        ref = self.start.call_args.args[4]
+        self.assertEqual([ref["snapshot"]], ref["temporary"])
+        self.assertEqual("failed", self.step(dict(ref=ref, progress=0)))
+        self.assertFalse(self.writes)
+
     def test_queue_serializes_checks_survives_reload_and_blocks_power(self):
         items = self.queue()
         prep.start(lh, {"items":items})

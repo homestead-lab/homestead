@@ -261,7 +261,7 @@ def _approved(row, cfg, consent):
     return ref
 
 
-def _batch(lh, cfg):
+def _batch(lh, cfg, *, move_id=None):
     items = cfg["items"]
     if (not isinstance(items, list) or not 1 <= len(items) <= 256
             or any(not isinstance(i, dict) or not isinstance(i.get("volume"), str) for i in items)
@@ -276,10 +276,14 @@ def _batch(lh, cfg):
         queue.append(_approved(row, i, cfg.get("create_snapshot")))
     ref = queue.pop(0)
     ref.update(pending=queue, total=len(items), creates=any(i["action"] == "snapshot" for i in items))
+    if move_id:
+        ref["move_id"] = move_id
+        ref["move_step"] = 0
+        ref["temporary"] = [r["snapshot"] for r in [ref, *queue] if r["snapshot"]]
     title = f"Prepare storage for restart · {len(items)} volumes" if queue else f"Prepare {ref['claim']} for restart"
     return OPS.start(KIND, title,
                      {"kind": "Cluster", "name": "Storage"}, "/volumes", ref,
-                     "Checking volumes one at a time. No hosts will restart.",
+                     "Checking storage before the first host update." if move_id else "Checking volumes one at a time. No hosts will restart.",
                      unless=(KIND, "node-power", "cluster-shutdown", "os-rollout"))
 
 
@@ -294,6 +298,15 @@ def _snapshot(lh, ref):
     return snap
 
 
+def _require_move(ref):
+    if not ref.get("move_id"):
+        return
+    parent = next((j for j in OPS.stored() if j["id"] == ref["move_id"] and j["kind"] == "combination-move"), None)
+    if (not parent or parent["status"] != "running" or parent.get("cancel_request")
+            or parent["ref"].get("stage") != "preparing" or parent["ref"].get("deadline", 0) <= time.time()):
+        raise ValueError("The upgrade stopped. No further storage preparation will start.")
+
+
 def _request(lh, ref, row):
     if row["topology"] != ref["topology"] or row["requested"] != ref["requested"]:
         raise ValueError(CHANGED)
@@ -303,11 +316,12 @@ def _request(lh, ref, row):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     if stamp <= ref["requested"]:
         raise ValueError("Check the cluster clock before trying again.")
+    _require_move(ref)
     lh.ksend("PATCH", f"{API}/volumes/{ref['volume']}",
              {"metadata": {"resourceVersion": row["version"], "uid": row["uid"]},
               "spec": {"snapshotHashingRequestedAt": stamp}}, "application/merge-patch+json")
     ref.update(phase="hash", stamp=stamp)
-    return "running", 25, "Longhorn is checking the snapshots. This can take hours. No restart is scheduled."
+    return "running", 25, "Longhorn is checking the snapshots. This can take hours. Hosts stay online during preparation."
 
 
 def _step(lh, ref):
@@ -352,6 +366,7 @@ def _prepare(lh, ref):
                 if (_identity(latest)[1] != ref["uid"]
                         or latest["metadata"].get("resourceVersion") != row["version"]):
                     raise ValueError(CHANGED)
+                _require_move(ref)
                 made = lh.VOLUMES.create_snapshot(ref["volume"], ref["snapshot"], annotations={OWNER: ref["uid"]})
             ref.update(phase="wait", snapshot_uid=made["uid"], snapshot_at=time.time())
             return "running", 10, "Waiting for the one-time snapshot to become available."
@@ -395,11 +410,15 @@ def resolve(item):
         status, progress, note = result
         if status == "succeeded":
             if not ref["pending"]:
+                if ref.get("move_id"):
+                    return "succeeded", 100, f"{total} of {total} volumes prepared. New writes still need syncing."
                 cleanup = " Review one-time snapshots after all copies recover." if ref["creates"] else ""
                 return "succeeded", 100, f"{total} of {total} prepared. Review hosts before restarting. New writes still need syncing." + cleanup
             # Persist the next approved identity before making any changes to it.
             next_ref, *remaining = ref["pending"]
             item["ref"] = dict(next_ref, pending=remaining, total=total, creates=ref["creates"], since=ref["since"])
+            if ref.get("move_id"):
+                item["ref"].update(move_id=ref["move_id"], move_step=0, temporary=ref["temporary"])
             return "running", 100 * index // total, prefix + "Checks complete."
         result = status, (100 * (index - 1) + progress) // total, prefix + note
     ref["poll_after"] = now + (30 if ref["phase"] == "hash" else 5)
