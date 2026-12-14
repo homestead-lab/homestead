@@ -18,6 +18,12 @@ KIND = "combination-move"
 PREVIEW_SECONDS = 600
 RUN_SECONDS = 4 * 3600
 MAX_STEPS = 12
+# After a step the cluster is often still settling: VMs migrating after a
+# KubeVirt update, pods and Longhorn engines restarted by a k3s restart. A move
+# waits this long for that before it pauses, and reads the cluster's health at
+# most every SETTLE_RECHECK seconds meanwhile, not every jobs round.
+SETTLE_SECONDS = 20 * 60
+SETTLE_RECHECK = 15
 # New handlers must declare whether their native workflow needs separate choices.
 SUPPORTED = {"k3s", "rke2", "cdi", "kubevirt", "multus", "kube-vip", "macvtap"}
 
@@ -122,6 +128,49 @@ def check_health(plan, observed):
     _health(observed, plan["health"])
     if "disks" in plan:
         CONDITIONAL.headroom(COMPONENTS.kget, plan["disks"], topology=observed["topology"])
+
+
+def _check_health(ref, index):
+    """Only the cluster's health (and disk headroom) against the review, for the
+    reviewed versions at this step: no inventory, catalogue or release lists."""
+    plan = _review(ref)
+    check_health(plan, plan["steps"][index - 1]["spec"] if index else plan["source"])
+
+
+def _settled(ref, index):
+    """_check_live(ref, index), giving a cluster still settling SETTLE_SECONDS from
+    its first such result at this step boundary. Returns the message to show while
+    it waits, or None once every check passes. A real change, or a cluster that
+    has not settled in time, raises and pauses the move as before.
+
+    One window per boundary: it starts at the first unsettled result after the
+    step and is kept until the next step is dispatched, so a boundary waits at
+    most SETTLE_SECONDS however often its result flips. While it waits only the
+    health is read, every SETTLE_RECHECK seconds; the full check (inventory,
+    signed catalogue, published releases) runs when the window starts and again
+    once the health passes."""
+    import homestead_combination_health as HEALTH
+    now = time.time()
+    window = ref.get("settling") if (ref.get("settling") or {}).get("idx") == index else None
+    waiting = bool(window and window.get("message"))
+    if waiting and now - window["checked"] < SETTLE_RECHECK:
+        return window["message"]
+    try:
+        if waiting:
+            _check_health(ref, index)
+        _check_live(ref, index)
+    except HEALTH.NotSettled as error:
+        since = window["since"] if window else now
+        if now - since >= SETTLE_SECONDS:
+            ref.pop("settling", None)
+            raise ValueError(f"The cluster did not settle within {SETTLE_SECONDS // 60} minutes. {error}") from error
+        message = (("Step completed. " if index else "") + f"Waiting up to {SETTLE_SECONDS // 60} minutes for the cluster to settle. "
+                   f"{OPS.plain_message(str(error))}")
+        ref["settling"] = {"idx": index, "since": since, "checked": now, "message": message}
+        return message
+    if window:
+        window.update(message="", checked=now)  # passed; its start stays for this boundary's next check
+    return None
 
 
 def recheck_current(ref):
@@ -325,12 +374,13 @@ def resolve(item):
                     return "running", progress, f"Waiting for the {plan['steps'][index]['part']} upgrade in Jobs."
                 if child["status"] != "succeeded":
                     raise ValueError("The component upgrade did not finish successfully. Check its job before continuing.")
-                try:
-                    _check_live(ref, index + 1)
-                except ValueError as error:
-                    if plan["steps"][index]["part"] != "kernel":
-                        raise
-                    return "running", progress, f"Waiting for recovery after restart. {OPS.plain_message(str(error))}"
+                if plan["steps"][index]["part"] == "kernel":
+                    try:
+                        _check_live(ref, index + 1)
+                    except ValueError as error:
+                        return "running", progress, f"Waiting for recovery after restart. {OPS.plain_message(str(error))}"
+                elif waiting := _settled(ref, index + 1):
+                    return "running", progress, waiting
                 ref.pop("child", None)
                 ref.update(idx=index + 1, stage="ready")
                 if index == 0 and plan.get("first_host"):
@@ -350,7 +400,9 @@ def resolve(item):
                 return "running", int(100 * ref["idx"] / len(plan["steps"])), "Step completed and health checks passed."
             if stage != "ready":
                 raise ValueError("This move has no valid next step. Open a new review.")
-            _check_live(ref, index)
+            if waiting := _settled(ref, index):
+                return "running", progress, waiting
+            ref.pop("settling", None)
             ref["stage"] = "dispatching"
             OPS.checkpoint(item)
             try:
