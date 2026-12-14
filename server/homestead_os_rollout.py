@@ -887,7 +887,9 @@ def step(state, now=None):
                         raise ValueError(f"Cannot verify the reviewed kernel package on {name}.")
                     copies = staged.get("reviewed_copies")
                     try:
-                        node["op"] = reboot(name, False, **({"reviewed_copies": copies} if copies else {}))
+                        downtime = staged.get("reviewed_downtime")
+                        node["op"] = reboot(name, False, **({"reviewed_copies": copies} if copies else {}),
+                                            **({"reviewed_downtime": downtime} if downtime else {}))
                     except DRAIN_BLOCKERS.AsksOneCopy as error:
                         # A move never takes the one-copy setting: copies its review did not
                         # pin are a change since then, not a question for Settings (#1696).

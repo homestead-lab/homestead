@@ -2068,6 +2068,8 @@ class RestartReasonsFromRealPlansTests(FakeCluster):
                  self.longhorn("Engine", "vol-one-e-0", spec={"volumeName": "vol-one", "nodeID": "node-a"},
                                status={"currentState": "running", "replicaModeMap": {"vol-one-r-1": "RW"}}))
         text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertEqual({"name": "vol-one", "claim": "apps/uploads", "copies_wanted": 1, "state": "attached",
+                          "detached": False}, reasons[0]["storage"])
         self.assertEqual("apps/uploads keeps one copy, on this host. Longhorn will not let the host drain: give it a second copy "
                          "in Volumes, or restart without draining (Force)", text, "said once, by Longhorn's rule")
         self.assertFalse(may_clear)

@@ -218,7 +218,8 @@ def preview(body):
         rolling = "kernels" in observed
         first = KERNEL.first_host(steps) if rolling else None
         steps = KERNEL.order_first(observed, steps, first)
-        blockers, remaining = KERNEL.preflight(steps) if rolling else ([], {})
+        downtime = {}
+        blockers, remaining = KERNEL.preflight(steps, downtime=downtime) if rolling else ([], {})
         try:
             evidence = _health(observed)
         except ValueError as error:
@@ -239,6 +240,8 @@ def preview(body):
             pin["untested"] = pin["untested"] or bool(target.get("untested"))
         if remaining:
             pin["remaining"] = remaining
+        if downtime:
+            pin["downtime"] = downtime
         if "blocked_volumes" in target or "tested_topology" in target:
             pin["disks"] = CONDITIONAL.headroom(COMPONENTS.kget, topology=observed["topology"])
         key = _digest(pin)
@@ -264,7 +267,8 @@ def preview(body):
 
 
 def start(body):
-    if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk", "accept_restarts", "accept_one_remaining", "accept_destination"}:
+    if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk", "accept_restarts",
+                    "accept_one_remaining", "accept_destination", "accept_downtime"}:
         raise ValueError("Start accepts only the stored review and its confirmations. Open a new review to change the plan.")
     with POLICY.POLICY_LOCK:
         current = _job(OPS.stored(), body.get("id"))
@@ -282,6 +286,8 @@ def start(body):
             raise ValueError("Confirm the listed kernel changes and host restarts.")
         if plan.get("remaining") and body.get("accept_one_remaining") is not True:
             raise ValueError("Confirm the temporary loss of a second copy on the listed volumes.")
+        if plan.get("downtime") and body.get("accept_downtime") is not True:
+            raise ValueError("Confirm the listed downtime and temporary Longhorn policy for this upgrade.")
         if ref.get("approved"):
             return _public(current)
         if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
@@ -290,6 +296,9 @@ def start(body):
         _check_live(ref, 0)
         if rolling:
             KERNEL.check_restarts(plan, plan["steps"])
+        if plan.get("downtime"):
+            import homestead_restart_downtime as DOWNTIME
+            DOWNTIME.require_permission(COMPONENTS.ksend)
         with OPS.transaction() as txn:
             item = _job(txn.items, current["id"])
             if item != current or time.time() >= plan["expires"]:
@@ -301,6 +310,7 @@ def start(body):
                                accept_restarts=rolling,
                                accept_destination=body.get("accept_destination") is True,
                                accept_one_remaining=body.get("accept_one_remaining") is True,
+                               accept_downtime=bool(plan.get("downtime")) and body.get("accept_downtime") is True,
                                accept_disk_risk=body.get("accept_disk_risk") is True,
                                deadline=int(time.time()) + plan["run_seconds"], platform_part=KIND, stage="ready")
             OPS._finish(item, "running", 0, "Approved. Checking health before the first step.")
@@ -319,6 +329,7 @@ def authorized_step(operation_id, *, pending_child_id=None):
             or ("disks" in plan and ref.get("accept_disk_risk") is not True)
             or ("kernels" in plan["source"] and ref.get("accept_restarts") is not True)
             or (plan.get("remaining") and ref.get("accept_one_remaining") is not True)
+            or (plan.get("downtime") and ref.get("accept_downtime") is not True)
             or (plan["target_pin"].get("untested") and ref.get("accept_destination") is not True)
             or time.time() >= ref.get("deadline", 0) or not 0 <= ref["idx"] < len(plan["steps"])):
         raise ValueError("The move no longer authorizes this step.")

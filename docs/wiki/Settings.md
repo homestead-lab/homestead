@@ -943,6 +943,14 @@ CI can publish a passing fresh installation independently of the paths that reac
 
 Settings uses the signed list to offer the next update for this cluster. The project keeps individual test failures and recovery times in GitHub Actions.
 
+### Restarting a host with a single copy
+
+During a reviewed cluster upgrade, **one copy remaining** means another host keeps the volume available. A second failure during that time could cause data loss.
+
+**Temporary downtime** means the host being restarted holds the only copy. The review lists the host and each affected volume. A detached disk can stay offline. Leave its VM or app stopped. Homestead can also pause its own backup storage when no backups, restores or transfers are active. Other running apps need a second copy or must be stopped first. If the only copy fails, data may be lost.
+
+Approval applies to the listed disks for this upgrade only. Homestead checks that the copies have stopped, temporarily changes Longhorn’s cluster-wide drain rule from `block-if-contains-last-replica` to `allow-if-replica-is-stopped`, then restores the original rule before sending the restart. Avoid other maintenance during this window. If the rule cannot be restored, the restart stops and Jobs shows recovery progress. Homestead starts the backup storage it paused when its host returns and checks health before continuing.
+
 ### Disk space on this cluster and Homestead test results
 
 **This cluster** uses your hosts’ storage readings. A low-space warning identifies a host reporting disk pressure or a disk that needs more space. If a reading is missing, Homestead holds the update until it can verify the disks.

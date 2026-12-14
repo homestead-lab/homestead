@@ -296,6 +296,38 @@ test("Custom compares stable and tested versions and submits only the selected c
   assert.equal(run("sent[2].accept_destination && sent[2].accept_untested"), true);
 });
 
+test("restart review separates idle disks from active volumes and links to the exact copy settings", () => {
+  const issues = page()("combinationRestartIssues");
+  const disk = (claim, detached) => ({ storage:{claim, copies_wanted:1, detached, state: detached ? "detached" : "attached"} });
+  const html = issues([{node:"k3s-2",checks:[disk("lab/store",false)]},
+    {node:"k3s-3",checks:[disk("lab/vm-disk",true),{text:"A second issue <unread>"}]}]);
+  assert.match(html,/Longhorn prevents a restart/);
+  assert.match(html,/lab\/store[\s\S]*In use[\s\S]*interrupt access/);
+  assert.match(html,/lab\/vm-disk[\s\S]*Detached[\s\S]*start the VM/);
+  assert.equal(html.split("Review copies").length-1,2);
+  assert.match(html,/volume:.*vm-disk/);
+  assert.match(html,/A second issue/);
+  assert.doesNotMatch(html,/<unread>|startCombinationMove|accept_one_remaining/);
+});
+
+test("downtime review names the host, explains the cluster rule and requires its own confirmation", async () => {
+  const run = page();
+  const html = run("combinationDowntimeReview")({
+    "k3s-2":{a:{claim:"lab/homestead-objectstore",workload:"Deployment/lab/homestead-objectstore"}},
+    "k3s-3":{b:{claim:"lab/w11-test-disk"}}
+  });
+  assert.match(html,/lab\/homestead-objectstore.*k3s-2[\s\S]*Backup storage pauses/);
+  assert.match(html,/lab\/w11-test-disk.*k3s-3[\s\S]*Disk already detached/);
+  assert.match(html,/across the cluster[\s\S]*comboDowntime/);
+  run(`globalThis.sent=[]; globalThis.result={}; globalThis.button={}; globalThis.allow={checked:false};
+    $=id=>id==="#comboMoveResult"?result:id==="#comboDowntime"?allow:{checked:true};
+    api=async(path,opts)=>{sent.push(JSON.parse(opts.body));throw Error('stopped')}`);
+  await run('startCombinationMove(button,"review","check",false,false,true,true,false,true)');
+  assert.equal(run("sent.length"),0);
+  await run('allow.checked=true;startCombinationMove(button,"review","check",false,false,true,true,false,true)');
+  assert.equal(run("sent[0].accept_downtime"),true);
+});
+
 test("rolling reviews name each host, require restart approval and withhold Start when blocked", async () => {
   const run = page();
   run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;

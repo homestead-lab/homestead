@@ -2090,6 +2090,11 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-versions .ui-more:not([open])>summary::before{transform:rotate(-45deg)}
 .combo-review .ui-ack{color:var(--tx);font-size:14px;line-height:1.45;cursor:pointer;background:var(--surf2)}
 .combo-review .ui-ack input{accent-color:var(--low)}
+.combo-copy-block{padding:13px 15px;border:1px solid var(--line);border-radius:12px;background:var(--surf);overflow-wrap:anywhere}
+.combo-copy-block>div:first-child{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
+.combo-copy-block .combo-outage-row{border-top:1px solid var(--line);padding-top:9px;margin:9px 0;font-size:13px}
+.combo-copy-block .combo-outage-row span{display:block;margin-top:3px}
+.combo-copy-block p{color:var(--mut);margin:6px 0 10px;line-height:1.5}
 .combo-review .ui-ack:has(:checked){border-color:var(--low);background:var(--tone-info-bg)}
 .combo-review .ui-ack:focus-within{outline:2px solid var(--focus);outline-offset:2px}
 #comboMoveResult:empty{display:none}

@@ -514,7 +514,7 @@ function combinationMoveRequest(action, body) {
 
 window.moveConsentChanged = () => {
   const button = $("#comboMoveStart");
-  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts","#comboOneCopy","#comboDestination"].some(id => $(id) && !$(id).checked);
+  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts","#comboOneCopy","#comboDestination","#comboDowntime"].some(id => $(id) && !$(id).checked);
 };
 
 let clusterUpgradeOptions, clusterSelection;
@@ -589,6 +589,58 @@ window.clusterUpgradeChanged = (editing = false) => {
 
 window.reviewClusterUpgrade = () => clusterSelection && reviewCombinationMove("", clusterSelection);
 
+function combinationRestartIssues(blocked) {
+  const rows = [];
+  let protectedDisks = false;
+  for (const b of blocked) {
+    for (const check of b.checks?.length ? b.checks : [{text:b.reason}]) {
+      const disk = check.storage;
+      if (disk?.copies_wanted === 1 && disk.rebuilding_pct == null) {
+        protectedDisks = true;
+        const [ns, volume, extra] = disk.claim.split("/");
+        const idle = disk.detached && disk.state === "detached";
+        const action = ns && volume && extra == null
+          ? UI.button("Review copies", `go('storage',{params:{panel:'edit',ns:${jsArg(ns)},volume:${jsArg(volume)}}})`, {kind:"sm"})
+          : UI.button("Open Volumes", "go('storage')", {kind:"sm"});
+        const impact = idle ? "This disk is detached. No running app needs to stop."
+          : disk.state === "attached" ? "Restarting this host would interrupt access to the volume."
+          : "Homestead could not confirm that this volume is offline.";
+        const next = idle ? "Set Copies to 2, then start the VM or app that uses the disk so Longhorn can build the second copy."
+          : "Set Copies to 2 and wait for the second copy to finish.";
+        rows.push(`<section class="combo-copy-block"><div><strong>${esc(disk.claim)}</strong>
+          <span class="dim small">${esc(b.node)} · ${idle ? "Detached" : disk.state === "attached" ? "In use" : "Check volume"}</span></div>
+          <p>${impact} ${esc(check.downtime_error || "")} ${next}</p>${action}</section>`);
+      } else if (check.kind === "one-copy-left") {
+        rows.push(UI.more("Other volumes will stay available", esc(check.text) + " You can approve these when the other checks pass."));
+      } else {
+        const names = check.names?.length ? `<div>${check.names.map(esc).join(", ")}</div>` : "";
+        rows.push(UI.callout("warn", esc(b.node), esc(check.text || b.reason) + names
+          + (check.clears ? `<div>${esc(check.clears)}</div>` : "")));
+      }
+    }
+  }
+  const intro = protectedDisks
+    ? UI.callout("warn", "Upgrade paused before any changes", "Longhorn prevents a restart when the host has the only copy of a volume, even if the disk is detached. Accepting downtime alone cannot override this rule.")
+      + UI.lead("An extra copy uses storage on another host. Review each volume, then return here and check again.")
+    : UI.lead("Resolve these issues, then review again. No changes have started.");
+  return intro + rows.join("");
+}
+
+function combinationDowntimeReview(downtime) {
+  const rows = Object.entries(downtime || {}).flatMap(([node, disks]) => Object.values(disks).map(disk =>
+    `<div class="combo-outage-row"><div><b>${esc(disk.claim)}</b> · ${esc(node)}</div>
+    <span class="dim">${disk.workload ? "Backup storage pauses. Backups and transfers wait until the host returns."
+      : "Disk already detached. Leave it unused until the host returns."}</span></div>`));
+  if (!rows.length) return "";
+  return `<section class="combo-copy-block">
+    <strong>Temporary downtime · ${rows.length} ${rows.length === 1 ? "volume" : "volumes"}</strong>
+    ${rows.join("")}
+    <p>Each disk has one copy. If its host fails to return, the data may be lost.</p>
+    <p>While preparing each affected host, Homestead temporarily allows stopped copies across the cluster. It restores Longhorn’s original rule before restarting the host. Avoid other maintenance during this time.</p>
+    ${UI.ack("comboDowntime", "Allow this downtime and temporary rule change for this upgrade only.", {onchange:"moveConsentChanged()"})}
+    </section>`;
+}
+
 window.reviewCombinationMove = async (targetId, custom = null) => {
   modal("Review update", '<p id="comboMoveLoading">Checking the plan and cluster health…</p>');
   const loading = $("#comboMoveLoading");
@@ -599,8 +651,7 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
     const rolling = restarts.length > 0;
     if (plan.blocked?.length) {
       modal(custom ? "Before upgrading the cluster" : "Before moving to a tested set", `<div class="combo-review">
-        ${UI.lead("Resolve these issues, then review again. No changes have started.")}
-        ${plan.blocked.map(b => UI.callout("warn", esc(b.node), esc(b.reason))).join("")}
+        ${combinationRestartIssues(plan.blocked)}
         ${UI.more("Planned updates", combinationPlanSteps(plan.steps, false, false))}</div>`
         + UI.actions(UI.cancel("Close") + UI.button("Check again", custom ? "reviewClusterUpgrade()" : `reviewCombinationMove(${jsArg(targetId)})`, {kind:"pri"})));
       return;
@@ -630,7 +681,8 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       + UI.ack("comboOneCopy", "Allow one healthy copy on another host during each restart.", {onchange:"moveConsentChanged()"}) : "";
     const destinationConsent = untestedDestination ? UI.ack("comboDestination",
       "Accept the untested steps and final combination for this upgrade.", {onchange:"moveConsentChanged()"}) : "";
-    const button = UI.button(custom ? "Start upgrade" : "Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected},${untestedDestination})`,
+    const downtime = combinationDowntimeReview(plan.downtime);
+    const button = UI.button(custom ? "Start upgrade" : "Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected},${untestedDestination},${!!downtime})`,
       {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || untestedDestination || conditional || rolling ? " disabled" : ""}`});
     const expires = plan.expires ? `<span>${icon("clock")}Review expires at ${esc(fmtClock(plan.expires * 1000))}</span>` : "";
     const notice = untestedDestination ? UI.callout("warn", "Untested destination",
@@ -648,7 +700,7 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       ${combinationPlanSteps(plan.steps, conditional, validated)}
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
-      ${copyReview}${restartConsent}${diskConsent}${consent}${destinationConsent}
+      ${downtime}${copyReview}${restartConsent}${diskConsent}${consent}${destinationConsent}
       <div class="combo-line combo-hint"><span>${plan.strategy === "latest" ? "Latest stable stays on." : custom ? "Custom stays on." : "Validated only stays on."}</span>${expires}</div>
       <div id="comboMoveResult" role="status"></div></div>`
       + UI.actions(UI.cancel("Close") + button));
@@ -657,13 +709,18 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
   }
 };
 
-window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false, oneCopy = false, untestedDestination = false) => {
+window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false, oneCopy = false, untestedDestination = false, downtime = false) => {
   const result = $("#comboMoveResult");
   const consent = hasUntested && $("#comboMoveConsent");
   const disk = conditional && $("#comboDiskConsent");
   const restarts = rolling && $("#comboRestarts");
   const copies = oneCopy && $("#comboOneCopy");
   const destination = untestedDestination && $("#comboDestination");
+  const outage = downtime && $("#comboDowntime");
+  if (downtime && !outage?.checked) {
+    if (result) result.textContent = "Confirm the listed downtime and temporary Longhorn rule change.";
+    return;
+  }
   if (untestedDestination && !destination?.checked) {
     if (result) result.textContent = "Confirm the untested destination before starting.";
     return;
@@ -692,9 +749,11 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     if (restarts) restarts.disabled = true;
     if (copies) copies.disabled = true;
     if (destination) destination.disabled = true;
+    if (outage) outage.disabled = true;
     const started = await combinationMoveRequest("start", {id,checksum,confirm:true,accept_untested:hasUntested || untestedDestination,
       ...(conditional ? {accept_disk_risk:true} : {}), ...(rolling ? {accept_restarts:true} : {}),
-      ...(oneCopy ? {accept_one_remaining:true} : {}), ...(untestedDestination ? {accept_destination:true} : {})});
+      ...(oneCopy ? {accept_one_remaining:true} : {}), ...(untestedDestination ? {accept_destination:true} : {}),
+      ...(downtime ? {accept_downtime:true} : {})});
     if (result && $("#comboMoveResult") === result) {
       closeModal();
       if (started.operation && window.openJob) openJob(started.operation);
@@ -708,6 +767,7 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     if (restarts) restarts.disabled = false;
     if (copies) copies.disabled = false;
     if (destination) destination.disabled = false;
+    if (outage) outage.disabled = false;
     button.disabled = false;
   }
 };
