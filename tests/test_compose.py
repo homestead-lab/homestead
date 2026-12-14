@@ -312,15 +312,188 @@ class VariableTests(unittest.TestCase):
         self.assertEqual({"A": "1", "B": "two words", "C": "x"}, values)
 
     def test_dollar_dollar_is_a_literal_dollar(self):
-        text, used, missing, errors = compose.interpolate("cmd: echo $$HOME\n", {})
+        report = convert("services:\n  app:\n    image: app\n    command: echo $$HOME\n")
 
-        self.assertEqual("cmd: echo $HOME\n", text)
-        self.assertEqual([], missing)
+        self.assertEqual(["echo", "$HOME"], service(report, "app")["config"]["args"])
+        self.assertEqual([], report["variables"]["missing"])
 
     def test_a_commented_line_is_not_interpolated(self):
-        _, used, missing, _ = compose.interpolate("# image: ${NOPE}\na: 1\n", {})
+        report = convert("services:\n  app:\n    # image: ${NOPE}\n    image: app\n")
 
-        self.assertEqual([], missing)
+        self.assertEqual([], report["variables"]["missing"])
+        self.assertEqual([], report["warnings"])
+
+
+def env_of(report, name):
+    return service(report, name)["config"]["env"]
+
+
+DB = "services:\n  db:\n    image: postgres\n    environment:\n      POSTGRES_PASSWORD: {value}\n"
+
+
+class ValuesReachTheAppAsWrittenTests(unittest.TestCase):
+    """Compose reads the YAML first and fills variables into the values it read (#1754)."""
+
+    def test_a_space_and_hash_in_a_value_is_kept(self):
+        report = convert(DB.format(value="${DB_PASSWORD}"), variables_text='DB_PASSWORD="hunter2 #1"\n')
+
+        self.assertEqual({"POSTGRES_PASSWORD": "hunter2 #1"}, env_of(report, "db"))
+
+    def test_a_backslash_inside_double_quotes_is_kept(self):
+        report = convert(DB.format(value='"${V}"'), variables_text="V='a\\bc'\n")
+
+        self.assertEqual({"POSTGRES_PASSWORD": "a\\bc"}, env_of(report, "db"))
+
+    def test_a_double_quote_inside_double_quotes_is_kept(self):
+        report = convert(DB.format(value='"${V}"'), variables_text="V='a\"b'\n")
+
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual({"POSTGRES_PASSWORD": 'a"b'}, env_of(report, "db"))
+
+    def test_values_that_look_like_yaml_are_kept(self):
+        for value in ("!Secret9", "&x9", "*x9", "a: b", "[1, 2]", "{x}", "1.50", "0x1F", "~", "- dash"):
+            with self.subTest(value=value):
+                report = convert(DB.format(value="${P}"), variables_text=f"P='{value}'\n")
+                self.assertTrue(report["ok"], report["errors"])
+                self.assertEqual({"POSTGRES_PASSWORD": value}, env_of(report, "db"))
+                self.assertEqual([], service(report, "db")["warnings"])
+
+    def test_a_value_in_the_list_form_is_kept(self):
+        text = "services:\n  db:\n    image: postgres\n    environment:\n      - POSTGRES_PASSWORD=${P}\n"
+        report = convert(text, variables_text="P='a: b #c'\n")
+
+        self.assertEqual({"POSTGRES_PASSWORD": "a: b #c"}, env_of(report, "db"))
+
+    def test_a_value_is_filled_into_a_flow_mapping(self):
+        text = "services:\n  db:\n    image: postgres\n    environment: {POSTGRES_PASSWORD: ${P}, B: x}\n"
+        report = convert(text, variables_text="P=s3cret\n")
+
+        self.assertEqual({"POSTGRES_PASSWORD": "s3cret", "B": "x"}, env_of(report, "db"))
+
+    def test_a_value_used_twice_through_an_anchor_is_filled_once_each(self):
+        text = ("x-env: &env\n  A: ${P}\n  B: $${P}\nservices:\n  a:\n    image: a\n    environment: *env\n"
+                "  b:\n    image: b\n    environment: *env\n")
+        report = convert(text, variables_text="P=one\n")
+
+        self.assertEqual({"A": "one", "B": "${P}"}, env_of(report, "a"))
+        self.assertEqual({"A": "one", "B": "${P}"}, env_of(report, "b"))
+
+    def test_a_missing_variable_in_a_list_item_is_named_with_its_line(self):
+        report = convert("services:\n  app:\n    image: app\n    command:\n      - run\n      - ${MODE}\n")
+
+        self.assertEqual(["MODE"], report["variables"]["missing"])
+        self.assertEqual([6], [w["line"] for w in report["warnings"]])
+
+    def test_a_key_is_not_filled_in_as_compose_leaves_keys(self):
+        text = "services:\n  app:\n    image: app\n    environment:\n      ${K}: v\n"
+        report = convert(text, variables_text="K=NAME\n")
+
+        self.assertEqual({"${K}": "v"}, env_of(report, "app"))
+
+    def test_a_filled_in_false_is_not_privileged(self):
+        text = "services:\n  app:\n    image: app\n    privileged: ${PRIV}\n"
+
+        self.assertNotIn("privileged", service(convert(text, variables_text="PRIV=false\n"), "app")["config"])
+        self.assertTrue(service(convert(text, variables_text="PRIV=true\n"), "app")["config"]["privileged"])
+
+    def test_a_yes_no_setting_takes_only_what_compose_takes(self):
+        text = "services:\n  app:\n    image: app\n    privileged: ${PRIV}\n"
+
+        self.assertTrue(service(convert(text, variables_text="PRIV=yes\n"), "app")["config"]["privileged"])
+        row = service(convert(text, variables_text="PRIV=maybe\n"), "app")
+        self.assertNotIn("privileged", row["config"])
+        self.assertIn('privileged "maybe" is not true or false', [e["message"] for e in row["errors"]])
+
+    def test_an_unset_replica_count_says_so(self):
+        text = "services:\n  app:\n    image: app\n    deploy:\n      replicas: ${N}\n"
+        row = service(convert(text), "app")
+
+        self.assertIn('replicas "" is not a whole number', [e["message"] for e in row["errors"]])
+
+    def test_braces_in_a_default_are_counted_as_compose_counts_them(self):
+        text = "services:\n  app:\n    image: app\n    environment:\n      J: ${A:-{\"k\":1}}\n"
+
+        self.assertEqual("x", env_of(convert(text, variables_text="A=x\n"), "app")["J"])
+        self.assertEqual('{"k":1}', env_of(convert(text), "app")["J"])
+
+    def test_numbers_filled_in_still_read_as_numbers(self):
+        text = ("services:\n  app:\n    image: app\n    ports:\n      - ${PORT}:80\n"
+                "    deploy:\n      replicas: ${N}\n")
+        cfg = service(convert(text, variables_text="PORT=8080\nN=2\n"), "app")["config"]
+
+        self.assertEqual((8080, 80, 2), (cfg["ports"][0]["host"], cfg["ports"][0]["container"], cfg["replicas"]))
+
+
+class NestedVariableTests(unittest.TestCase):
+    TEXT = "services:\n  db:\n    image: postgres:${PG:-${DEFAULT_TAG}}\n"
+
+    def test_an_unset_variable_takes_the_inner_variable(self):
+        report = convert(self.TEXT, variables_text="DEFAULT_TAG=15\n")
+
+        self.assertEqual("postgres:15", service(report, "db")["config"]["image"])
+
+    def test_a_set_variable_wins_with_no_stray_brace(self):
+        report = convert(self.TEXT, variables_text="PG=16\nDEFAULT_TAG=15\n")
+
+        self.assertEqual("postgres:16", service(report, "db")["config"]["image"])
+        self.assertEqual([], report["variables"]["missing"], "the unused default is not read")
+
+    def test_nesting_in_the_alternative_and_the_message(self):
+        text = ("services:\n  app:\n    image: app\n    environment:\n      A: ${X:+on-${Y:-y}}\n"
+                "      B: ${Z:?set Z or ${Y}}\n")
+        report = convert(text, variables_text="X=1\nY=why\n")
+
+        self.assertEqual("on-why", env_of(report, "app")["A"])
+        self.assertIn("set Z or why", report["errors"][0]["message"])
+
+
+class EnvFileTests(unittest.TestCase):
+    """The Variables box reads lines the way Compose reads a .env file (#1754)."""
+
+    def test_a_quoted_value_with_a_comment_after_it_loses_its_quotes(self):
+        values = compose.parse_variables('DB_PASSWORD="s3cret" # rotated monthly\nB=\'x\'  # note\n')
+
+        self.assertEqual({"DB_PASSWORD": "s3cret", "B": "x"}, values)
+
+    def test_double_quotes_turn_escapes_into_characters(self):
+        values = compose.parse_variables('A="one\\ntwo\\tthree \\"q\\" \\\\ \\$HOME"\n')
+
+        self.assertEqual({"A": 'one\ntwo\tthree "q" \\ $HOME'}, values)
+
+    def test_single_quotes_are_literal(self):
+        values = compose.parse_variables("A='one\\ntwo ${B} # not a comment'\nB=b\n")
+
+        self.assertEqual("one\\ntwo ${B} # not a comment", values["A"])
+
+    def test_a_quoted_value_can_run_over_lines(self):
+        values = compose.parse_variables('KEY="-----BEGIN-----\nabc\n-----END-----"\nNEXT=1\n')
+
+        self.assertEqual({"KEY": "-----BEGIN-----\nabc\n-----END-----", "NEXT": "1"}, values)
+
+    def test_a_value_over_lines_keeps_the_spaces_at_the_end_of_its_first_line(self):
+        values = compose.parse_variables('KEY="one  \r\ntwo"\r\nNEXT=1\r\n')
+
+        self.assertEqual({"KEY": "one  \ntwo", "NEXT": "1"}, values)
+
+    def test_an_octal_escape_past_a_byte_is_kept_as_written(self):
+        self.assertEqual({"A": "S\\0777"}, compose.parse_variables('A="\\0123\\0777"\n'))
+
+    def test_a_variable_is_filled_from_the_lines_above(self):
+        values = compose.parse_variables('BASE=/srv\nDATA=${BASE}/data\nLOG="${BASE}/log"\nRAW=\'${BASE}\'\n')
+
+        self.assertEqual(("/srv/data", "/srv/log", "${BASE}"), (values["DATA"], values["LOG"], values["RAW"]))
+
+    def test_a_filled_variable_reaches_the_app(self):
+        text = "services:\n  app:\n    image: app\n    environment:\n      DATA: ${DATA}\n"
+        report = convert(text, variables_text="BASE=/srv\nDATA=${BASE}/data\n")
+
+        self.assertEqual({"DATA": "/srv/data"}, env_of(report, "app"))
+
+    def test_a_variable_with_nothing_above_it_is_said(self):
+        report = convert("services:\n  app:\n    image: app\n", variables_text="DATA=${BASE}/data\n")
+
+        self.assertTrue(any("BASE" in w["message"] and "Variables line 1" in w["message"]
+                            for w in report["warnings"]), report["warnings"])
 
 
 class SizeTests(unittest.TestCase):

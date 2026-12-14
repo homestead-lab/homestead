@@ -168,6 +168,11 @@ created in `depends_on` order:
 - a service other services reach by name, such as a database, keeps that name;
 - `cap_add`, `tmpfs`, `devices`, `user`, `command` carry across.
 
+Variables are filled in after the file is read, as Compose does, so a value
+such as a password reaches the app exactly as written. The Variables box reads
+`.env` lines as Compose does: quotes, a comment after a value, escapes such as
+`\n` in double quotes, and `${VAR}` from the lines above.
+
 `build:` without an image, the Docker socket, and Compose `secrets`/`configs`
 are refused. **Edit in form** opens one service in the Deploy form first.
 
