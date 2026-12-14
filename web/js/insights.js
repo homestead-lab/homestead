@@ -16,9 +16,9 @@ const HealthInsights = (() => {
       else if (cp.etcd_total === 1)
         rows.push(item("quorum","low","One voting host","This cluster's state is stored on one host, so there is no failover. If that host fails, the cluster can be restored only from an etcd snapshot. This is normal for a single-host cluster. Keep snapshots (k3s takes one every 12 hours, and the host doctor can take one now) and copy them to another machine. Three server hosts would survive the loss of one.","cluster"));
       else if (cp.etcd_total === 2)
-        rows.push(item("quorum","medium","Two voting hosts, so neither can fail","Add a third server, or a small machine as a tiebreaker, which votes and runs no apps (Cluster → Add a host). Both current voting hosts are needed for the cluster to work.","cluster"));
+        rows.push(item("quorum","medium","Two voting hosts must stay online","Add a third voting host so the cluster can keep working when one goes offline.","cluster"));
       else if (cp.quorum_margin === 0)
-        rows.push(item("quorum","medium","No voting host can fail",`${cp.etcd_ready} of ${cp.etcd_total} voting hosts are ready, the fewest that keep the cluster working. Losing one more stops the control plane. Bring the others back before changing hosts.`,"cluster"));
+        rows.push(item("quorum","medium","Keep the remaining voting hosts online",`${cp.etcd_ready} of ${cp.etcd_total} voting hosts are ready. Bring the others back before restarting another host.`,"cluster"));
     }
     if (data.cluster?.unavailable?.length) rows.push(item("cluster-partial","low","Some platform checks are unavailable","Open Cluster to see what could not be checked.","cluster"));
     for (const n of data.cluster?.nodes || []) {
@@ -185,11 +185,15 @@ const HealthInsights = (() => {
     if(route.startsWith("iscsi:"))return staleSessionsReview(route.slice(6));
     if(route.startsWith("network:"))return go("network",{params:{tab:route.slice(8)}});
     return go(route); };
-  const list = (rows,limit=Infinity) => UI.insightList(rows.slice(0,limit).map(r=>{
-    const acked=r.alert?.acknowledged, review=`HealthInsights.open(${jsArg(r.route)})`;
-    const actionsHtml=r.alert ? UI.button("Review",review)+UI.button(acked?"Undo":"Acknowledge",`HealthInsights.acknowledge(${jsArg(r.alert.key)},${jsArg(r.alert.version)},${acked})`,
+  const list = (rows,limit=Infinity,full=false) => UI.insightList(rows.slice(0,limit).map(r=>{
+    const acked=r.alert?.acknowledged, votes=full && r.id==="quorum", partial=full && r.id==="cluster-partial";
+    const review=votes?"clusterReviewVotes()":partial?"focusInPage('cluster-missing')":`HealthInsights.open(${jsArg(r.route)})`;
+    const action=votes?"View votes":partial?"View checks":full && r.id==="self-loops"?"View health":
+      full && r.route?.startsWith("node:")?"View host":full && r.route==="storage"?"View volumes":"Review";
+    const actionsHtml=r.alert ? UI.button(action,review)+UI.button(acked?"Undo":"Acknowledge",`HealthInsights.acknowledge(${jsArg(r.alert.key)},${jsArg(r.alert.version)},${acked})`,
       {attrs:`data-tip="${acked?"Show this finding as active again":"Mark as reviewed until it gets worse"}"`}) : "";
-    return {...r,tone:acked?"":r.tone || tone(r.severity),label:acked?"Acknowledged":r.label || r.severity,action:"Review",onclick:review,actionsHtml};
+    const label=full?({critical:"Critical",medium:"Warning",low:"Info"})[r.severity]:r.severity;
+    return {...r,tone:acked?"":r.tone || tone(r.severity),label:acked?"Acknowledged":r.label || label,action,onclick:review,actionsHtml};
   }));
   async function acknowledge(key,version,undo=false) {
     try{await api("/api/alerts/acknowledge",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key,version,undo})});
@@ -205,6 +209,19 @@ const HealthInsights = (() => {
     // Where the hottest reading is: which host, and which of its sensors.
     const hottest=current.find(n=>n.temps?.max_c===max), where=hottest?[hottest.name,hottest.temps?.max_source].filter(Boolean).join(" · "):"";
     const open=rows.filter(r=>!r.alert?.acknowledged), acked=rows.length-open.length;
+    if(!compact){
+      const critical=open.filter(r=>r.severity==="critical").length;
+      const visible=Math.max(3,critical);
+      const title=open.length ? `${open.length} recommendation${open.length===1?"":"s"}` : "No open recommendations";
+      // A Health review can refer to any open recommendation. Keep the
+      // ordinary Cluster overview compact, even when a review lists more.
+      const reviewing=window.location?.search && new URLSearchParams(window.location.search).get("section")==="health";
+      const group=(id,label,entries)=>`<details id="cluster-${id}" class="cluster-more"${reviewing && id==="remaining"?" open":""}><summary>${esc(label)}</summary>${list(entries,Infinity,true)}</details>`;
+      return `<div class="cluster-review-title insight-summary"><h3>${esc(title)}</h3>${Number.isFinite(max)?`<span class="cluster-temperature">Highest temperature ${esc(max)}°C${where?` (${esc(where)})`:""}</span>`:""}</div>`
+        + (open.length?list(open,visible,true):"")
+        + (open.length>visible?group("remaining",reviewing?`Other recommendations (${open.length-visible})`:`Show ${open.length-visible} more`,open.slice(visible)):"")
+        + (acked?group("acknowledged",`Acknowledged (${acked})`,rows.slice(-acked)):"");
+    }
     const counts=["critical","medium","low"].map(level=>`${open.filter(r=>r.severity===level).length} ${level}`).join(" · ")+(acked?` · ${acked} acknowledged`:"");
     return `<div class="insight-summary">${esc(counts)}${Number.isFinite(max)?`<span>Highest temperature ${esc(max)}°C${where?` (${esc(where)})`:""}</span>`:""}</div>`+
       (rows.length?list(rows,compact?3:Infinity):'<div class="empty small">No suggestions from the available checks.</div>')+

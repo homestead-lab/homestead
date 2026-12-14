@@ -523,16 +523,21 @@ on a host that has it. See [Containers](Containers#hardware).
 
 ## Cluster
 
-**System → Cluster** is the platform's health rather than your apps': versions,
-control plane and etcd (and how many servers can fail before it stops), node
-pressure, core services, and platform warnings from the last day.
+Open **System → Cluster → Health** to see recommendations, with critical
+issues first. Expand a row under **System checks** to see individual hosts,
+service copies, voting hosts, certificate requests or the last day's warnings.
+**Unknown** means Homestead could not verify the result.
+
+If a host has gone offline, open **Voting hosts** before restarting another.
+The cluster needs a majority of votes to save changes. **Host cleanup**
+lists offline hosts and resources left behind after a removal.
 
 ![Cluster](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-cluster.jpg)
 
 - **Add a host** walks through adding a machine, for the cluster you have:
   Harvester's installer screens, or k3s/RKE2's join command, and shows the new
   host arriving.
-- **Remove a host** (beside **Add a host**) takes out a host that has failed
+- **More → Remove a host** takes out a host that has failed
   or is being retired - on Harvester, k3s, RKE2 or plain Kubernetes. It lists
   the hosts, failed ones first, and checks before anything changes: etcd
   quorum, volumes whose only copy it held (named by claim and the apps using
@@ -561,8 +566,10 @@ pressure, core services, and platform warnings from the last day.
 
 ### Platform versions
 
-**Platform versions**, on the Cluster page and under **Settings > Updates**,
-lists what runs under your apps: the cluster itself
+On k3s and RKE2, choose **Updates** beside **System checks** to open
+**Settings → Updates**. This page uses your selected update strategy.
+On Harvester, platform versions remain on the Cluster page.
+The version list includes the cluster itself
 (k3s or RKE2), Longhorn, KubeVirt, CDI, and the network components kube-vip
 and Multus. For each it shows the version
 running and the newest release, with a link to the release notes. Homestead

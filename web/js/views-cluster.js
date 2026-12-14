@@ -5,73 +5,90 @@ function clusterPill(state, text) {
   return UI.chip(text || state || "unknown", tone);
 }
 
-function clusterMetric(value, suffix = "%") {
-  return value === null || value === undefined ? "—" : `${Number(value).toFixed(1)}${suffix}`;
+// A single line per check. The summary carries the problem even when closed.
+// Use native disclosures so keyboard and touch users get the same detail.
+function clusterHealthCheckRow(id, glyph, title, note, tone, status, body) {
+  return `<details id="cluster-${id}" class="cluster-check">
+    <summary><span class="cluster-symbol">${icon(glyph)}</span><b>${esc(title)}</b>
+      <span class="cluster-note">${esc(note)}</span>
+      <span class="cluster-result">${UI.statusDot(tone)}${esc(status)}</span></summary>
+    <div class="cluster-detail">${body}</div></details>`;
 }
 
-function clusterNodeCard(node) {
-  const health = !node.ready ? "critical" : node.pressure?.length ? "attention" : "healthy";
-  return `<article class="cluster-node-card">
-    <div class="between"><div><b>${esc(node.name)}</b><div class="dim xs">${esc((node.roles || []).join(" · "))}</div></div>
-      ${clusterPill(health, node.ready ? node.pressure?.length ? "Pressure" : "Ready" : "Not ready")}</div>
-    <div class="cluster-node-metrics">
-      <span><small>CPU</small><b>${clusterMetric(node.cpu_pct)}</b></span>
-      <span><small>Memory</small><b>${clusterMetric(node.memory_pct)}</b></span>
-      <span><small>Disk</small><b>${clusterMetric(node.disk_pct)}</b></span>
-      <span><small>Pods ${tip("Kubernetes runs each copy of an app as a pod.")}</small><b>${node.pods ?? "—"}</b></span>
-    </div>
-    <div class="cluster-node-foot"><span>${node.schedulable ? "Accepting apps and VMs" : "Cordoned"}</span>
-      ${node.pressure?.length ? `<span class="warntext">${esc(node.pressure.join(", "))}</span>` : `<span>${esc(node.version || "Version unavailable")}</span>`}</div>
-  </article>`;
+function clusterCheckList(rows) {
+  return `<ul class="cluster-readings">${rows.map(([label, value, tone]) =>
+    `<li><span>${tone ? UI.statusDot(tone) : ""}${esc(label)}</span><span>${esc(value)}</span></li>`).join("")}</ul>`;
 }
 
-/* The page's one line (Nov 2026 mockup): how the platform is, how many hosts
-   are ready and how many voting hosts can fail, and the versions. */
-function clusterSummary(report) {
-  const cp = report.control_plane || {}, versions = report.versions || {}, nodes = report.nodes || [];
-  const ready = nodes.filter(n => n.ready).length, margin = cp.quorum_margin;
-  const head = report.state === "healthy" ? "The platform is healthy." : report.state === "critical" ? "The platform needs action." : "The platform has items to check.";
-  const votes = margin === null || margin === undefined ? "" : margin === 0 ? ", and no voting host can fail" : `, and ${margin} voting host${margin === 1 ? "" : "s"} can fail`;
-  const platform = STATE.platform && !STATE.platform.harvester ? (STATE.platform.version ? `${platformName(STATE.platform)} v${STATE.platform.version}` : "")
-    : versions.harvester ? `Harvester v${versions.harvester}` : "";
-  const kube = versions.kubernetes ? `Kubernetes v${String(versions.kubernetes).replace(/\+.*$/, "")}` : "";
-  return UI.summary({ head: `<b>${head}</b>`, parts: [
-    { text: `${ready} of ${nodes.length} host${nodes.length === 1 ? " is" : "s are"} ready${votes}.${[platform, kube].filter(Boolean).length ? ` ${[platform, kube].filter(Boolean).join(", ")}.` : ""}`, note: true }],
-    narrow: { parts: [] } });
+function clusterHostsCheck(report, missing) {
+  const nodes = report.nodes || [], ready = nodes.filter(n => n.ready).length;
+  const paused = nodes.filter(n => n.ready && n.schedulable === false);
+  const problems = nodes.filter(n => !n.ready || n.pressure?.length);
+  const status = n => !n.ready ? "Not ready" : n.pressure?.length
+    ? n.pressure.join(", ").replace(/Pressure/g, " pressure") : n.schedulable === false ? "New apps and VMs paused" : "Ready";
+  const issues = [...new Set([...problems, ...paused])];
+  const unknown = missing.has("Hosts") || !nodes.length;
+  return clusterHealthCheckRow("hosts", "node", "Hosts", unknown ? "Host status unavailable" :
+    issues.length ? issues.map(n => `${n.name} · ${status(n)}`).join(", ") : "Accepting apps and VMs",
+    unknown ? "neutral" : ready < nodes.length ? "bad" : issues.length ? "warn" : "ok",
+    unknown ? "Unknown" : `${ready} of ${nodes.length} ready`,
+    (unknown ? "" : clusterCheckList(nodes.map(n => [n.name, status(n), !n.ready ? "bad" : issues.includes(n) ? "warn" : "ok"])))
+    + UI.button("View hosts", "go('nodes')"));
 }
 
-/* The hosts in one line, as the Hosts page has them in full: how many are
-   ready and take apps, and each one that is not, or is under pressure. */
-function clusterHostsLine(report) {
-  const nodes = report.nodes || [], ready = nodes.filter(n => n.ready && n.schedulable !== false);
-  const trouble = nodes.filter(n => !n.ready || n.pressure?.length || n.schedulable === false);
-  const words = n => !n.ready ? "is not ready" : n.pressure?.length ? `is under ${n.pressure.join(" and ").replace(/Pressure/g, " pressure").toLowerCase()}` : "is cordoned";
-  return `<div class="card flat cluster-hosts-line"><i class="share-dot ${trouble.some(n => !n.ready) ? "bad" : ""}" aria-hidden="true"></i>
-    <div><b>${ready.length} of ${nodes.length} host${nodes.length === 1 ? " is" : "s are"} ready</b> <span class="dim">and accept${ready.length === 1 ? "s" : ""} apps and VMs.</span>
-      ${trouble.map(n => `<span class="${!n.ready ? "sum-bad" : "sum-warn"}">${esc(`${n.name} ${words(n)}.`)}</span>`).join(" ")}</div>
-    <button type="button" class="linkish" onclick="go('nodes')">Hosts ›</button></div>`;
+function clusterServicesCheck(report, missing) {
+  const services = (report.services || []).filter(s => s.pods || s.required);
+  const unknown = missing.has("System services") || !services.length;
+  const healthy = services.filter(s => s.state === "healthy").length;
+  const issues = services.filter(s => s.state !== "healthy");
+  const tone = s => !s.pods ? "neutral" : s.state === "healthy" ? "ok" : s.state === "critical" ? "bad" : "warn";
+  const detail = s => s.pods ? `${s.ready} of ${s.pods} ready` : "Not found";
+  const note = unknown ? "Service status unavailable" : issues.length
+    ? issues.map(s => `${s.name} · ${detail(s)}`).join(", ") : "All copies running";
+  return clusterHealthCheckRow("services", "layers", "Platform services", note,
+    unknown ? "neutral" : issues.some(s => tone(s) === "bad") ? "bad" : issues.length ? "warn" : "ok",
+    unknown ? "Unknown" : `${healthy} of ${services.length} healthy`,
+    unknown ? "Refresh the page to check again." :
+      clusterCheckList(services.map(s => [s.name, detail(s), tone(s)]))
+      + (issues.some(s => !s.pods) ? "<p>Some versions use different service names. A missing name alone does not confirm a failure.</p>" : ""));
 }
 
-/* A platform service as a chip: its health as a dot, its copies on hover. */
-function clusterServiceChip(service) {
-  const tone = service.state === "healthy" ? "ok" : service.state === "attention" ? "warn" : service.pods ? "bad" : "neutral";
-  return `<span class="cluster-service-chip" tabindex="0" data-card="cluster-service|${esc(service.id || service.name)}"><i class="share-dot ${tone === "ok" ? "" : tone === "neutral" ? "off" : "bad"}" aria-hidden="true"></i>${esc(service.name)}</span>`;
+function clusterVotesCheck(report, missing) {
+  const cp = report.control_plane || {}, margin = cp.quorum_margin;
+  const unknown = missing.has("Hosts") || !cp.etcd_total || margin == null;
+  const note = unknown ? "Voting information unavailable" : margin < 0 ? "Too few hosts to save changes"
+    : margin === 0 ? "All online votes are needed" : `${cp.quorum_needed} votes needed to save changes`;
+  const role = report.onboarding;
+  return clusterHealthCheckRow("votes", "shield", "Voting hosts", note,
+    unknown ? "neutral" : margin < 0 ? "bad" : margin === 0 ? "warn" : "ok",
+    unknown ? "Unknown" : `${cp.etcd_ready} of ${cp.etcd_total} online`,
+    `<p>Voting hosts store cluster settings in etcd. A majority must be online to make changes.</p>
+     ${unknown ? "" : etcdMembersHtml(cp, can("admin"))}
+     ${cp.total ? `<p>Control plane · ${esc(cp.ready)} of ${esc(cp.total)} hosts ready</p>` : ""}
+     ${report.versions?.kubernetes ? `<p>Kubernetes v${esc(String(report.versions.kubernetes).replace(/^v/, ""))}</p>` : ""}
+     ${role?.recommended_role && can("admin") ? `<p>Suggested role for a new host · <b>${esc(role.recommended_role)}</b></p>` : ""}`);
 }
-if (typeof HOVER_CARDS === "object") HOVER_CARDS["cluster-service"] = id => {
-  const s = ((STATE.data.cluster || {}).services || []).find(x => (x.id || x.name) === id);
-  if (!s) return "";
-  return UI.card({ title: s.name, chipHtml: clusterPill(s.state, s.state === "attention" ? "Partial" : s.state), rows: [
-    ["Copies ready", s.pods ? esc(`${s.ready} of ${s.pods} pods`) : "Not found", "layers"],
-    ["Needed", s.required ? "Yes: the cluster depends on it" : "No: only some features use it", "info"],
-  ] });
-};
 
-function clusterServiceCard(service) {
-  const detail = service.pods ? `${service.ready} of ${service.pods} pods ready` : "Not found";
-  return `<article class="cluster-service ${esc(service.state)}">
-    <div><b>${esc(service.name)}</b><span>${esc(detail)}</span></div>
-    ${clusterPill(service.state, service.state === "attention" ? "Partial" : service.state)}
-  </article>`;
+function clusterOtherChecks(report, missing) {
+  const certs = report.certificates, warnings = report.warnings;
+  const noCerts = missing.has("Certificate requests") || !certs;
+  const noEvents = missing.has("Cluster warnings") || !warnings;
+  const counts = noCerts ? [] : [[certs.failed, "denied or failed"], [certs.pending, "pending"], [certs.expiring, "near expiry"]]
+    .filter(([n]) => n).map(([n, label]) => `${n} ${label}`);
+  const requests = certs?.entries || [];
+  return clusterHealthCheckRow("certificates", "guide", "Certificate requests",
+    noCerts ? "Request status unavailable" : counts.join(" · ") || "No pending or failed requests",
+    noCerts ? "neutral" : certs.failed ? "bad" : counts.length ? "warn" : "ok",
+    noCerts ? "Unknown" : counts.length ? "Review" : "Clear",
+    noCerts ? "Refresh the page to check again." : (requests.length ?
+      clusterCheckList(requests.map(r => [r.name, [r.signer, r.state].filter(Boolean).join(" · ")])) : "No requests on record.")
+      + (certs.note ? `<p>${esc(certs.note)}</p>` : ""))
+    + clusterHealthCheckRow("warnings", "clock", "Recent warnings", "Last 24 hours",
+      noEvents ? "neutral" : warnings.length ? "warn" : "ok",
+      noEvents ? "Unknown" : warnings.length ? `${warnings.length} warning${warnings.length === 1 ? "" : "s"}` : "None",
+      (!noEvents && warnings.length ? `<ul class="cluster-events">${warnings.slice(0,8).map(w =>
+        `<li><b>${esc(w.reason)} · ${esc(w.object)}</b> ${esc(fmtAgo(w.age_seconds))}<p>${esc(w.namespace)} · ${esc(w.message)}</p></li>`).join("")}</ul>` : "")
+      + UI.button("View events", "go('events')"));
 }
 
 /* The etcd members, a tiebreaker told apart (homestead_roles): with two there
@@ -88,66 +105,53 @@ function etcdMembersHtml(cp, admin) {
 }
 window.etcdMembersHtml = etcdMembersHtml;
 
+window.clusterReviewVotes = () => {
+  const votes = document.getElementById("cluster-votes");
+  if (!votes) return;
+  votes.open = true;
+  votes.querySelector("summary").focus({preventScroll:true});
+  votes.scrollIntoView({block:"center"});
+};
+
 async function viewCluster() {
   const report = await api("/api/cluster");
   STATE.data.cluster = report;
-  const cp = report.control_plane || {};
-  const certs = report.certificates || {};
-  const warnings = report.warnings || [];
-  const versions = report.versions || {};
-  const margin = cp.quorum_margin;
-  const marginCopy = margin === null || margin === undefined ? "Unknown" : margin === 0 ? "None can fail" : `${margin} can fail`;
-  const serviceRows = (report.services || []).filter(service => service.pods || service.required);
-  const healthyServices = serviceRows.filter(s => s.state === "healthy").length;
-  paint(`${UI.pageHeader(`Cluster`, clusterSummary(report), `${moreMenu([{ label: "Shut down cluster…", icon: "power", run: "clusterShutdown()", need: "admin", danger: true }, { label: "Remove a host", icon: "trash", run: "clusterRemovePick()", need: "admin", danger: true }])}
-      <button class="btn pri" data-need="admin" onclick="clusterOnboarding()">${icon("plus")}Add a host</button>`)}
-
-  ${(report.unavailable || []).length ? `<div class="note"><b>Some platform data is missing.</b> ${esc(report.unavailable.map(row => row.section).join(", "))} could not be read. The other sections are current.</div>` : ""}
-
-
-
-  <section class="card flat" id="clusterHealth">${UI.moduleHeader("Suggestions", "For the cluster, most important first")}<div data-insight="full">${HealthInsights.fullBody()}</div></section>
-  ${clusterHostsLine(report)}
-  <div class="cluster-layout">
-    <section class="card flat cluster-wide">${UI.moduleHeader(`Platform services`, ``)}
-      <div class="cluster-service-chips">${serviceRows.map(clusterServiceChip).join("") || '<div class="empty">The list of system services is unavailable.</div>'}</div>
-      <div class="dim xs cluster-legend">${healthyServices === serviceRows.length ? `All ${serviceRows.length} services are healthy.` : `${healthyServices} of ${serviceRows.length} services are healthy.`} A service's copies show on hover.${serviceRows.some(s => !s.pods) ? " “Not found” is not treated as failed: some Harvester releases package or label components differently." : ""}</div></section>
-
-    <div class="cluster-wide">${UI.more("Control plane and votes", `<p class="dim small" style="margin:0 0 10px">${esc(report.summary)}</p>
-      <div class="cluster-facts">
-        ${STATE.platform && !STATE.platform.harvester
-          ? `<section><span>${esc(platformName(STATE.platform))}</span><b>${STATE.platform.version ? `v${esc(STATE.platform.version)}` : "Not reported"}</b><small>Kubernetes distribution</small></section>`
-          : `<section><span>Harvester</span><b>${versions.harvester ? `v${esc(versions.harvester)}` : "Not reported"}</b><small>Host operating platform</small></section>`}
-        <section><span>Kubernetes</span><b>${versions.kubernetes ? `v${esc(versions.kubernetes)}` : "Not reported"}</b><small>Cluster API version</small></section>
-        <section><span>Control plane</span><b>${cp.ready ?? 0}/${cp.total ?? 0} ready</b><small>API and scheduling hosts</small></section>
-        <section><span>Cluster votes ${tip("How many more voting hosts can fail before the cluster stops working. Kubernetes stores the cluster state in etcd, and a majority of its members (quorum) must be running.")}</span><b>${esc(marginCopy)}</b><small>${cp.etcd_ready ?? 0} of ${cp.etcd_total ?? 0} ready · ${cp.quorum_needed ?? "—"} needed</small>${etcdMembersHtml(cp, can("admin"))}</section>
-      </div>`)}</div>
-
-    <section class="card flat">${UI.moduleHeader(`Certificates and requests`, `Kubernetes certificate signing requests. Secret material is never shown.`, `${clusterPill(certs.state, certs.state)}`)}
-      <div class="cluster-mini-stats"><span><b>${certs.pending || 0}</b> pending</span><span><b>${certs.failed || 0}</b> denied / failed</span><span><b>${certs.expiring || 0}</b> nearing requested lifetime</span></div>
-      ${(certs.entries || []).length ? `<div class="cluster-csr-list">${certs.entries.slice(0, 5).map(row => `<div><span><b>${esc(row.name)}</b><small>${esc(row.signer || "Unknown signer")}</small></span>${clusterPill(row.state === "approved" ? "healthy" : row.state === "pending" ? "attention" : "critical", row.state)}</div>`).join("")}</div>` : '<div class="empty small">No certificate-signing requests are currently retained.</div>'}
-      <div class="dim xs">${esc(certs.note || "")}</div></section>
-
-    <section class="card flat">${UI.moduleHeader(`Recent platform warnings`, `Warning events from system namespaces and hosts in the last 24 hours`, `${clusterPill(warnings.length ? "attention" : "healthy", warnings.length ? `${warnings.length} warning${warnings.length === 1 ? "" : "s"}` : "clear")}`)}
-      <div class="cluster-warning-list">${warnings.slice(0, 8).map(row => `<div>${UI.chip(row.reason, "warn")}<span><b>${esc(row.object)}</b><small>${esc(row.namespace)} · ${esc(row.message)}</small></span><time>${esc(fmtAgo(row.age_seconds))}</time></div>`).join("") || '<div class="empty small">No recent platform warnings.</div>'}</div>
-      ${warnings.length ? '<button class="btn sm" onclick="go(\'events\')">View all events</button>' : ""}</section>
-
-    <section class="card flat cluster-wide cluster-onboard-preview"><div><span class="cluster-kicker">NEXT NODE</span>
-      <div class="ctitle">Recommended role: ${esc(report.onboarding?.recommended_role || "Needs review")}</div>
-      <div class="csub">${esc(report.onboarding?.reason || "Review the current control plane before adding another host.")}</div></div>
-      <div class="row"><button class="btn" data-need="admin" onclick="clusterRemovePick()">Remove a host</button>
-        <button class="btn" data-need="admin" onclick="clusterOnboarding()">Add a host</button></div></section>
-  </div>
-  <div id="clusterUps">${STATE.data.upsHtml || ""}</div>
-  <div id="clusterGitops"></div>
-  <div id="clusterComponents">${STATE.data.componentsHtml || ""}</div>
-  <div id="clusterUpgrades">${STATE.data.upgradeHtml || ""}</div>
-  <div id="clusterCleanup">${STATE.data.cleanupHtml || ""}</div>`);
-  // Admin only, and a round trip of its own: the page does not wait for it.
+  HealthInsights.seed?.("cluster", report);
+  const missing = new Set((report.unavailable || []).map(r => r.section === "Nodes" ? "Hosts" : r.section));
+  const harvester = !STATE.platform || STATE.platform.harvester;
+  const name = harvester ? "Harvester" : platformName(STATE.platform);
+  const version = harvester ? report.versions?.harvester : STATE.platform.version;
+  const platform = version ? `${name} v${String(version).replace(/^v/, "")}` : name;
+  const actions = moreMenu([
+    { label: "Shut down cluster…", icon: "power", run: "clusterShutdown()", need: "admin", danger: true },
+    { label: "Remove a host", icon: "trash", run: "clusterRemovePick()", need: "admin", danger: true }
+  ]) + `<button class="btn pri" data-need="admin" onclick="clusterOnboarding()">${icon("plus")}Add a host</button>`;
+  paint(`${UI.pageHeader("Cluster", esc(platform), actions, {descriptionAttrs:'class="cluster-phone-version"'})}
+  <div class="cluster-overview">
+    ${report.state === "critical" ? UI.callout("bad", "Wait before restarting hosts", "Resolve critical issues before maintenance.") : ""}
+    ${missing.size ? `<div id="cluster-missing" tabindex="-1">${UI.callout("warn", "Some checks are unavailable", esc([...missing].join(", ")))}</div>` : ""}
+    <section class="card flat" id="clusterHealth"><div data-insight="full">${HealthInsights.fullBody()}</div></section>
+    <section class="card flat cluster-checks">
+      <div class="cluster-checks-title"><h3>System checks</h3>
+        <div><span class="cluster-wide-version">${esc(platform)}</span>${!harvester ? UI.button("Updates", "settingsTab('updates');go('settings')") : ""}</div>
+      </div>
+      ${clusterHostsCheck(report, missing)}
+      ${clusterServicesCheck(report, missing)}
+      ${clusterVotesCheck(report, missing)}
+      ${clusterOtherChecks(report, missing)}
+    </section>
+    <div id="clusterGitops"></div>
+    <div id="clusterUps">${STATE.data.upsHtml || ""}</div>
+    ${harvester ? `<div id="clusterUpgrades">${STATE.data.upgradeHtml || ""}</div>
+      <div id="clusterComponents">${STATE.data.componentsHtml || ""}</div>` : ""}
+    ${can("admin") ? `<div id="clusterCleanup">${STATE.data.cleanupHtml || ""}</div>` : ""}
+  </div>`);
   if (window.can && can("admin")) clusterCleanupPaint();
-  // GitHub is asked at most hourly, so this is cheap; still, the page does not wait.
-  clusterUpgradesPaint();
-  clusterComponentsPaint();
+  // k3s and RKE2 have a single strategy-aware upgrade path in Settings.
+  if (harvester) {
+    clusterUpgradesPaint();
+    clusterComponentsPaint();
+  }
   clusterGitopsPaint();
   upsClusterPaint();
   HealthInsights.load();
