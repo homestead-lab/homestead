@@ -87,6 +87,8 @@ class FakeLonghorn:
     def send(self, method, path, body=None, **kwargs):
         self.sent.append((method, path, copy.deepcopy(body)))
         if method == "PATCH" and "/volumes/" in path:
+            if path.rsplit("/", 1)[-1] not in self.volumes:
+                raise urllib.error.HTTPError(path, 404, "missing", None, None)
             labels = self.volumes[path.rsplit("/", 1)[-1]]["metadata"]["labels"]
             for key, value in body["metadata"]["labels"].items():
                 if value is None:
@@ -153,6 +155,21 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(["/api/v1/namespaces/lab/persistentvolumeclaims/plex"], pvc_patches)
         VOLUMES.assign("pvc-a", "cameras")
         self.assertEqual(1, sum("persistentvolumeclaims" in path for method, path, _ in self.lh.sent if method == "PATCH"))
+
+    def test_putting_volumes_in_a_group_says_which_changed(self):
+        result = VOLUMES.bulk_assign(["pvc-a", "pvc-gone"], "cameras")
+        self.assertTrue(result["ok"])
+        self.assertEqual(["pvc-a"], result["updated"])
+        self.assertEqual(1, len(result["failed"]))
+        self.assertEqual({G + "default": "enabled", G + "cameras": "enabled"}, self.labels("pvc-a"))
+
+    def test_putting_volumes_in_a_group_that_changes_none_is_not_ok(self):
+        """#1709: every volume failed and the answer still said ok."""
+        result = VOLUMES.bulk_assign(["pvc-gone", "pvc-lost"], "cameras")
+        self.assertFalse(result["ok"])
+        self.assertEqual([], result["updated"])
+        self.assertEqual(["pvc-gone", "pvc-lost"], [f.split(":")[0] for f in result["failed"]])
+        self.assertIn("No volume was changed", result["error"])
 
     def test_deleting_says_what_it_leaves_behind(self):
         result = VOLUMES.delete_group("media")

@@ -39,6 +39,7 @@ import homestead_agent_audit as AUDIT
 import homestead_audit as AUDIT_LOG
 import homestead_agent_requests as REQUESTS
 import homestead_agent_tools as TOOLS
+import homestead_mcp_args as ARGS
 import homestead_alerts as ALERTS
 import homestead_auth as AUTH
 
@@ -174,12 +175,21 @@ def _run_now(request, key):
     return done.get("result")
 
 
+def _checked(name, args, schema):
+    """The arguments as the tool will see them, or refused before anything
+    runs: a wrong type (the text "false" for a yes/no) is never guessed at (#1709)."""
+    try:
+        return ARGS.check(args, schema)
+    except ARGS.ArgumentError as error:
+        raise TOOLS.ToolError(f"{name}: {error}") from None
+
+
 def call_tool(name, args, key, addr):
     """One tools/call: the tool's answer, or a request filed for a person."""
     if not isinstance(args, dict):
         raise TOOLS.ToolError("arguments must be an object")
     if name == FOLLOW["name"]:
-        return REQUESTS.public(REQUESTS.get(args.get("id"), key))
+        return REQUESTS.public(REQUESTS.get(_checked(name, args, FOLLOW["inputSchema"])["id"], key))
     tool = TOOLS.BY_NAME.get(name)
     if tool is None or tool not in TOOLS.offered(key["scopes"]):
         raise TOOLS.ToolError(f"there is no tool {name} for this key; tools/list shows what it has")
@@ -187,6 +197,7 @@ def call_tool(name, args, key, addr):
     unknown = sorted(set(args) - set(tool.schema["properties"]))
     if unknown:
         raise TOOLS.ToolError(f"{name} takes no {', '.join(unknown)}")
+    args = _checked(name, args, tool.schema)
     if _limited(key["id"], tool.kind):
         raise TOOLS.ToolError(f"too many {tool.kind} calls from this key in the last minute; wait a little")
     ctx = {"user": f"api-key:{key['name']}", "role": key["role"], "auth": key, "addr": addr}

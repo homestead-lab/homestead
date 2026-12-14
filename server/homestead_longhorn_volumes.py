@@ -104,6 +104,9 @@ def bulk_assign(volumes_list, name, kind="group", enabled=True):
             done.append(v)
         except Exception as e:
             failed.append(f"{v}: {e}")
+    if not done:   # every volume failed: not ok, as the caller would otherwise read success (#1709)
+        return {"ok": False, "updated": done, "failed": failed,
+                "error": "No volume was changed. " + "; ".join(failed) if failed else "No volume was given."}
     return {"ok": True, "updated": done, "failed": failed}
 
 
