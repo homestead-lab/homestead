@@ -156,7 +156,7 @@ function condenseDialogProse(body) {
       onclick="const r=this.previousElementSibling,o=r.hidden;r.hidden=!o;this.setAttribute('aria-expanded',o);this.textContent=o?'Less':'More'">More</button>`;
   }
 }
-if (typeof MutationObserver === "function" && $("#mbody")) new MutationObserver(() => syncDialogHead()).observe($("#mbody"), { childList: true, subtree: true });
+if (typeof MutationObserver === "function" && $("#mbody")) new MutationObserver(() => { syncDialogHead(); keepDialogFocus(); }).observe($("#mbody"), { childList: true, subtree: true });
 
 /* Build the same outline for older markup and UI.dialog. Leave controls
    in their original forms, including unsaved fields and live job output.
@@ -329,6 +329,7 @@ if (typeof MutationObserver === "function" && typeof requestAnimationFrame === "
       if (modalIsOpen()) {
         syncDialogRequirement(body);
         dialogOutline(body);
+        announceDialogNews(body);
         if ($("#toast")?.childElementCount) liftToasts();
       }
     });
@@ -366,6 +367,58 @@ document.addEventListener("keydown", event => {
   else if (event.shiftKey && (here === first || here === $("#mtitle"))) { event.preventDefault(); last.focus(); }
   else if (!event.shiftKey && here === last) { event.preventDefault(); first.focus(); }
 });
+/* A dialog that redraws keeps focus and says what changed. Many dialogs
+   rewrite their body - a Try again, a Check again, a read that arrives - and
+   a rewrite that removes the focused control drops focus to the page. Focus
+   goes back to that control as redrawn (the same id, or the same kind and
+   words), else to the title. A new notice or heading in the same dialog is
+   read out through a polite status line; a warning or error notice is an
+   alert, which the browser reads out itself, and a new dialog's title is read
+   when it takes focus. */
+let MODAL_FOCUS = null;
+let MODAL_HEARD = { title: null, news: "" };
+const dialogWords = el => String(el?.textContent || "").replace(/\s+/g, " ").trim();
+const dialogShown = el => !el.closest("[hidden], .hidden") && el.getClientRects().length > 0;
+function keepDialogFocus() {
+  const lost = MODAL_FOCUS, here = document.activeElement;
+  if (!lost || lost.isConnected || !modalIsOpen() || document.querySelector(".askdlg")) return;
+  MODAL_FOCUS = null;
+  if (here && here !== document.body && here !== document.documentElement) return;
+  const words = dialogWords(lost);
+  const same = [...$("#mbody").querySelectorAll(lost.tagName.toLowerCase())].filter(el => !el.disabled && dialogShown(el));
+  const again = (lost.id && same.find(el => el.id === lost.id)) || (words && same.find(el => dialogWords(el) === words));
+  (again || $("#mtitle")).focus({ preventScroll: true });
+  // A field redrawn while a person types keeps the caret where it was, or at the end when its text changed.
+  if (again && typeof again.setSelectionRange === "function" && typeof again.value === "string") {
+    const kept = again.value === lost.value && Number.isInteger(lost.selectionStart), end = again.value.length;
+    try { again.setSelectionRange(kept ? lost.selectionStart : end, kept ? lost.selectionEnd : end); } catch (_) { /* a field with no caret (number, email) */ }
+  }
+}
+function dialogNews(body) {
+  const first = selector => [...body.querySelectorAll(selector)].find(dialogShown);
+  const part = first(".ui-callout") || first("h2, h3, h4, .sec");
+  if (!part || part.closest('[role="alert"], [role="status"], [aria-live]')) return "";
+  // A notice's title and text are separate sentences: "Last run succeeded. 3 hosts done", not "…succeeded3 hosts".
+  const head = part.matches(".ui-callout") && dialogWords(part.querySelector("b")), rest = head && dialogWords(part.querySelector(".ui-callout-body"));
+  return rest ? `${head}${/[.!?:]$/.test(head) ? "" : "."} ${rest}` : dialogWords(part);
+}
+function announceDialogNews(body) {
+  const title = $("#mtitle").textContent, news = dialogNews(body), heard = MODAL_HEARD;
+  MODAL_HEARD = { title, news };
+  const status = $("#mstatus");
+  if (status && heard.title === title && news && news !== heard.news) status.textContent = news;
+}
+if ($("#mbody")) $("#mbody").addEventListener("focusin", event => { MODAL_FOCUS = event.target; });
+if ($(".modalbox") && !$("#mstatus") && typeof document.createElement === "function") {
+  const status = document.createElement("div");
+  status.id = "mstatus";
+  status.className = "sr-only";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.setAttribute("aria-atomic", "true");
+  $(".modalbox").appendChild(status);
+}
+
 /* What a person has changed in the open dialog (#459). A field's value is
    noted when a person first reaches for it - after any code has filled it
    in - so only their own edits count, and a field put back as it was is not
@@ -581,6 +634,9 @@ function closeModal(updateRoute = true) {
   window.__modalGuard = null;
   MODAL_EDITS = new Map();
   MODAL_STACK.length = 0;
+  MODAL_FOCUS = null;
+  MODAL_HEARD = { title: null, news: "" };
+  if ($("#mstatus")) $("#mstatus").textContent = "";
   paintModalBack();
   $("#modal").classList.add("hidden");
   const opener = MODAL_OPENER; MODAL_OPENER = null; restoreFocus(opener);
@@ -601,7 +657,7 @@ function closeModal(updateRoute = true) {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   toast, liftToasts, modal, setModalTitle, dialogShape, syncDialogHead, PROSE_CHARS, PROSE, condenseDialogProse, dialogOutline, dialogRequirement, syncDialogRequirement,
-  MODAL_OPENER, MODAL_FOCUSABLE, focusModal, restoreFocus, MODAL_EDITS, MODAL_UNKNOWN,
+  MODAL_OPENER, MODAL_FOCUSABLE, focusModal, restoreFocus, MODAL_FOCUS, MODAL_HEARD, dialogWords, dialogShown, keepDialogFocus, dialogNews, announceDialogNews, MODAL_EDITS, MODAL_UNKNOWN,
   fieldValue, noteModalField, modalChanged, modalHeadHeight, MODAL_STACK, modalIsOpen, pushModal, childModal,
   modalBack, paintModalBack, LAYOUT_DEFAULT, viewLayout, askDialog, dismissModal, closeModal
 };
