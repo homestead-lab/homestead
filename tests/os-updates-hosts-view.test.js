@@ -206,6 +206,17 @@ test("one host's review says what installs and what the checks say today", async
   assert.doesNotMatch(html, /Homestead runs|runs on this host/);
 });
 
+test("a pending kernel keeps storage warnings visible without recommending a manual restart", async () => {
+  const t = await reviewed(preview([previewHost("node-a", { reboot: true, restart_refusal: "Pending kernel",
+    restart_reasons: [{ kind: "pending-kernel", text: "Another kernel is installed." },
+      { kind: "storage", text: "A volume has one copy." }] })]));
+  const html = t.html();
+  assert.match(html, /Automatic restart paused on node-a/);
+  assert.match(html, /A volume has one copy/);
+  assert.match(html, /Review the pending kernel/);
+  assert.doesNotMatch(html, /Manual restart required/);
+});
+
 test("a restart the checks would refuse: the review offers no restart, and says the row will", async () => {
   const t = await reviewed(preview([previewHost("node-a", { restart_refusal: "Something would keep this host from draining: 3 orphan records." })]));
   const html = t.html();

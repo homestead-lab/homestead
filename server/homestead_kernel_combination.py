@@ -27,7 +27,7 @@ def offer(document, spec, hosts, name):
     return {"no_match": True, "reason": "No signed kernel upgrade matches the versions running on these hosts."}
 
 
-def updates(names, *, live=False):
+def updates(names, *, live=False, restarting=None):
     import homestead_components as COMPONENTS
     import homestead_live_combination as LIVE
     if not names or VALIDATED.settings()["host"] != "validated":
@@ -36,7 +36,8 @@ def updates(names, *, live=False):
     if any(row.get("kernel_upgrades_from") for row in COMBINATIONS.rows(document)):
         try:
             hosts = {}
-            spec = LIVE.current(COMPONENTS.kget, COMPONENTS.NETWORK_PARTS, LIVE.host_reader(live, document),
+            reader = LIVE.host_reader(live, document, restarting=restarting) if restarting else LIVE.host_reader(live, document)
+            spec = LIVE.current(COMPONENTS.kget, COMPONENTS.NETWORK_PARTS, reader,
                                 kernel_hosts=hosts)
             return {name: offer(document, spec, hosts, name) for name in names}
         except Exception as error:

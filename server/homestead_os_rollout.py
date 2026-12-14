@@ -434,8 +434,8 @@ def _hold_round(now):
     """Before every step of a run: automatic updates held on every Ready host, so
     one that comes back at any point is caught, and a hold that failed or a host
     not read yet is tried again. A host already held costs no command. A run goes
-    on without a hold: a hold keeps a host from restarting itself, which is a risk
-    to name, not a reason to stop the host in hand.
+    on installing ordinary fixes while a hold is retried. No drain may start
+    until the holds have been verified on a fresh read.
 
     The tries are outside the lock, so Stop, a start and Save settings don't wait
     on a host that doesn't answer. That is safe because tick is the one place that
@@ -447,10 +447,20 @@ def _hold_round(now):
         rollout = _load().get("rollout") or {}
     if rollout.get("status") != "running":
         return
+    restarting = rollout.get("phase") == "restart"
     try:
         ready = sorted(name for name, item in _nodes().items() if _ready(item))
+        if not ready:
+            raise ValueError("Cannot identify the Ready hosts.")
     except Exception:
-        return    # the node list is read again next step
+        if restarting:
+            with _lock:
+                state = _load()
+                current = state.get("rollout") or {}
+                if current.get("id") == rollout["id"] and current.get("phase") == "restart":
+                    current["hold_unread"] = True
+                    _save(state)
+        return
     base = now or time.time()
     failed = {name: row for name, row in (rollout.get("hold_failed") or {}).items() if name in ready}
     # Those not failing first, so that a host that keeps failing doesn't keep them waiting.
@@ -458,9 +468,18 @@ def _hold_round(now):
     started, held, failure = clock(), [], None
     for name in todo:
         try:
-            auto = (host_os.stored(name) or host_os.read(name) or {}).get("auto") or {}
+            facts = host_os.read(name) if restarting else host_os.stored(name) or host_os.read(name)
+            if restarting and (not facts or "auto" not in facts):
+                raise ValueError("Cannot confirm automatic update settings.")
+            auto = (facts or {}).get("auto") or {}
             if auto.get("tool") == "unattended-upgrades" and not auto.get("held"):
                 host_os.set_hold(name, True)
+                if restarting:
+                    auto = host_os.read(name)["auto"]
+                    if not auto.get("held"):
+                        raise ValueError("The automatic update pause did not take effect.")
+            if restarting and (auto.get("unconfirmed") or auto.get("tool") == "dnf-automatic"):
+                raise ValueError("Cannot confirm automatic updates are paused.")
             held.append(name)
         except Exception as error:
             failure = (name, " ".join(str(error).split())[:200])
@@ -487,10 +506,11 @@ def _hold_round(now):
                 row["noted"] = True
                 _alert({"key": f"os-update-hold:{current.get('id')}:{name}", "category": "degraded", "severity": "degraded", "event": True,
                         "title": f"Automatic updates could not be held on {name} during an OS update",
-                        "body": f"{row['error']}. Its automatic updates could restart it while another host is drained. Homestead keeps trying.",
+                        "body": f"{row['error']}. Homestead will not start another restart until it can confirm automatic updates are paused.",
                         "href": "/nodes"})
         current["hold_failed"] = failed
-        if json.dumps([current.get("held_hosts"), failed, current.get("error_last")], sort_keys=True) != before:
+        cleared = restarting and current.pop("hold_unread", False)
+        if cleared or json.dumps([current.get("held_hosts"), failed, current.get("error_last")], sort_keys=True) != before:
             _save(state)
 
 
@@ -605,6 +625,34 @@ def _not_in_maintenance(name):
     if declared is None:
         raise ValueError(f"Whether {name} is in maintenance could not be read")
     return not declared
+
+
+def _pending_kernel(facts):
+    return facts.get("kernel_pending") or any(
+        package.startswith(("linux-image-", "linux-modules-", "kernel-", "kernel.")) or package == "kernel"
+        for package in (facts.get("reboot_for") or "").split())
+
+
+def _ordinary_restart(rollout, node, name, config):
+    """An ordinary OS update can encounter an image installed outside this run."""
+    with VALIDATED.POLICY_LOCK:
+        policy = VALIDATED.settings()["host"]
+        if rollout.get("kernel_policy", policy) != policy:
+            raise ValueError("The kernel policy changed. Review the host restart again.")
+        if policy == "validated":
+            facts = host_os.read(name)
+            staged = node.get("staged_kernel")
+            if not facts or facts.get("upgrading"):
+                raise ValueError(f"Cannot verify the update state on {name}. Check Host updates.")
+            if staged:
+                offer = KERNEL_COMBINATION.updates([name], live=True, restarting=name).get(name)
+                package = f"linux-image-{staged['kernel']}={staged['version']}"
+                if (staged != offer or not facts.get("kernel_pending") or facts.get("boot_kernel") != staged["kernel"]
+                        or package not in facts.get("kernels", [])):
+                    raise ValueError(f"Cannot verify the tested kernel on {name}. Review Host updates before restarting.")
+            elif _pending_kernel(facts):
+                raise ValueError(f"{name} has a pending kernel outside this update. Review the restart in Host updates.")
+        return reboot(name, config["single_copy"])
 
 
 def step(state, now=None):
@@ -776,8 +824,11 @@ def step(state, now=None):
             rollout["phase"], node["since"] = "restarting", now
             rollout["message"] = f"Draining and restarting {name}"
             return True
-        if rollout.get("move") and rollout.get("hold_failed"):
-            _result(rollout, False, "Could not pause automatic updates. Review the restart.", restart_needed=True)
+        if rollout.get("hold_failed") or rollout.get("hold_unread"):
+            peers = ", ".join(sorted(rollout.get("hold_failed") or {})) or "all hosts"
+            _uncordon(rollout)
+            _result(rollout, False, f"Cannot confirm automatic updates are paused on {peers}. Review the restart.",
+                    restart_needed=True)
             rollout.update(stop=True, failed=True)
             return True
         if rollout.get("stop") and node.get("waiting"):
@@ -799,12 +850,13 @@ def step(state, now=None):
                     facts = host_os.read(name)
                     package = f"linux-image-{staged['kernel']}={staged['version']}"
                     if (staged != node.get("staged_kernel") or not facts.get("kernel_pending")
+                            or facts.get("boot_kernel") != staged["kernel"]
                             or package not in facts.get("kernels", [])):
                         raise ValueError(f"Cannot verify the reviewed kernel package on {name}.")
                     copies = staged.get("reviewed_copies")
                     node["op"] = reboot(name, False, **({"reviewed_copies": copies} if copies else {}))
             else:
-                node["op"] = reboot(name, config["single_copy"])
+                node["op"] = _ordinary_restart(rollout, node, name, config)
         except Exception as error:
             wait_why = str(error)[:NOTE_LIMIT]
             if _transient(error) and now - node.setdefault("busy_since", now) < TRANSIENT_WAIT:
@@ -1250,6 +1302,13 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
                 reasons = list(reasons)
             except Exception as error:
                 unread = str(error)[:200]
+        if name in offers and _pending_kernel(facts):
+            note = "A kernel installed outside this update could start on the next restart."
+            if refusal and not reasons:
+                reasons.append({"kind": "restart", "text": refusal})
+            reasons.insert(0, {"kind": "pending-kernel", "text": note})
+            refusal = " ".join(filter(None, (note, refusal)))
+            may_clear = False
         hosts.append({"node": name, "ready": ready, "updates": facts.get("updates") or [], "security": facts.get("security", 0),
                       "kernel_update": offer,
                       "reboot": bool(facts.get("reboot")), "reboot_for": facts.get("reboot_for") or "", "at": facts.get("at"),
