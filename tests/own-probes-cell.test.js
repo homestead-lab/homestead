@@ -46,6 +46,8 @@ test("checks that differ say so, with what the newer check changes and the comma
   assert.match(cell.outerHTML, /^<div id="ownProbesCell">/);
   assert.match(cell.outerHTML, /Health checks/);
   assert.match(cell.outerHTML, /<b>differ from this release<\/b>/);
+  assert.match(cell.outerHTML, /restarts Homestead[\s\S]*<details><summary>Review changes and instructions<\/summary>[\s\S]*<pre>[\s\S]*<\/details>/);
+  assert.match(source, /<div class="installation-checks">[\s\S]*permissionsCell\(info.permissions\)[\s\S]*ownProbesCell\(\)/);
   assert.match(cell.outerHTML, /asks \/healthz\. This release asks \/readyz\?check=data\./);
   assert.match(cell.outerHTML, /cannot write its data stops taking requests/);
   assert.match(cell.outerHTML, /Homestead restarts once/);

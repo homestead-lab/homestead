@@ -331,18 +331,22 @@ async function viewSettings() {
         ${UI.moduleHeader(`About this installation`, `The version, components and name of this installation`, ``)}
         <div class="srows">${settingRow(`Site name ${tip("Shown under the Homestead name and at the bottom of the page. Leave it empty to show nothing.")}`, "",
           `<input type="text" id="set_site_name" maxlength="40" placeholder="e.g. Main site" value="${esc(STATE.data.appSettings?.site_name || "")}" ${can("admin") ? "" : "disabled"}>`)}</div>
-        <div class="about-grid">
+        <div class="installation-overview">
+        <div class="about-grid installation-facts">
           <div><span>Homestead</span><b>v${esc(info.version || HOMESTEAD_VERSION)}</b></div>
           <div><span>Kubernetes</span><b>${esc(info.kubernetes || "—")}</b></div>
           <div><span>Default namespace</span><b class="mono">${esc(info.namespace || "lab")}</b></div>
           <div><span>Storage class</span><b class="mono">${esc(info.storage_class || "—")}</b></div>
           <div><span>Cluster VIP</span><b class="mono">${esc(clusterVipText(overview, info, hostsUnread))}</b></div>
           <div><span>Hosts ready</span><b>${hostsUnread ? `<span class="dim" title="${esc(hostsUnread)}">not read</span>` : `${overview.nodes_ready}/${overview.nodes_total}`}</b></div>
-          <div><span>Node probe ${tip("Homestead updates the probe together with its own release, so no manual step is needed. It is installed and removed under Cluster → Add-ons, because its drive-health part needs extra permissions.")}</span>
+        </div>
+        <div class="installation-checks">
+          <div><span>Node probe version ${tip("Homestead updates the probe with each release. Check which probes are ready under Homestead’s health.")}</span>
             <b>${esc(probeWord(info.node_probe?.state))}</b><small>${esc(info.node_probe?.detail || "")}</small>
             ${(info.node_probe?.account_command || info.node_probe?.account_note) && can("admin") ? `<div class="dim xs" style="margin-top:6px">One feature needs a one-time step: freeing Homestead's data volume when it is stuck after a restart. ${esc(info.node_probe.account_note || "Run once, wherever you use kubectl:")}</div>${info.node_probe.account_command ? commandBlock(info.node_probe.account_command) : ""}` : ""}</div>
           ${permissionsCell(info.permissions)}
           ${can("admin") ? ownProbesCell() : ""}
+        </div>
         </div>
         <div class="row" style="margin-top:12px"><button class="btn sm" onclick="welcomeCheck(true)">Open setup guide</button></div>
       `, {tab:`about`, save:`app`})}
@@ -937,9 +941,10 @@ function ownProbesCell(state) {
   const fix = state.state === "differs" ? state.fix || {} : {};
   const line = text => text ? `<div class="dim xs" style="margin-top:6px">${esc(text)}</div>` : "";
   return `<div id="ownProbesCell">${label}
-    <b>${esc(OWN_PROBE_WORDS[state.state] || state.state)}</b><small>${esc(state.detail || "")}</small>
-    ${state.state === "differs" ? line(state.effect) : ""}${line(fix.note)}
-    ${fix.command ? commandBlock(fix.command) : ""}${fix.values ? commandBlock(fix.values) : ""}</div>`;
+    <b>${esc(OWN_PROBE_WORDS[state.state] || state.state)}</b>${state.state === "differs" ? `<small>Updating these checks restarts Homestead. Your hosts and apps keep running.</small>
+    <details><summary>Review changes and instructions</summary>
+      ${line(state.detail)}${line(state.effect)}${line(fix.note)}
+      ${fix.command ? commandBlock(fix.command) : ""}${fix.values ? commandBlock(fix.values) : ""}</details>` : `<small>${esc(state.detail || "")}</small>`}</div>`;
 }
 
 async function ownProbesPaint() {
@@ -1316,8 +1321,21 @@ async function selfHealthPaint(signal) {
     return `<div class="health-row">${UI.chip(word, tone)}
     <div${fine ? ' class="health-working"' : ""}><b>${esc(label)}</b>${detail ? `<div class="dim xs">${detail}</div>` : ""}</div>${action ? `<div class="row">${action}</div>` : ""}</div>`;
   };
+  const probeBehind = probe.installed && probe.ready < probe.desired;
+  const missingReadings = probe.installed && probe.reporting < probe.desired;
+  const probeWarning = probeBehind || missingReadings;
+  const probeStatus = probe.installed == null && probe.error ? "unknown" : !probe.installed ? "not installed"
+    : `${probe.ready}/${probe.desired} probes ready`;
+  const hostCount = n => `${n} host${n === 1 ? "" : "s"}`;
+  const probeDetail = probe.installed == null && probe.error ? esc(probe.error)
+    : !probe.installed ? "Temperatures, host devices, every disk and drive health come from it."
+    : [`Recent readings from ${hostCount(probe.reporting)}. Drive health available on ${hostCount(probe.smart)}.`,
+       probe.reporting > probe.ready ? "A host’s last reading can remain visible while its probe is unavailable." : "",
+       probeBehind ? "If this persists, check the node probe under Cluster → Add-ons."
+         : missingReadings ? "Some probes are ready but have not sent recent readings." : "",
+       probe.state === "current" ? "" : esc(probe.detail || "")].filter(Boolean).join(" ");
   const problems = h.loops.filter(l => ["failing", "late"].includes(l.state)).length + (h.api.ok ? 0 : 1)
-    + (probe.installed && probe.ready < probe.desired ? 1 : 0) + (samba.enabled && samba.ready < samba.desired ? 1 : 0);
+    + (probeWarning ? 1 : 0) + (samba.enabled && samba.ready < samba.desired ? 1 : 0);
   const rows = `
       ${row("Kubernetes API", h.api.ok ? (h.api.ms > 2000 ? "warn" : "ok") : "bad", h.api.ok ? `${h.api.ms} ms` : "no answer",
         h.api.ok ? (h.api.ms > 2000 ? "Slow to respond, so pages and actions are slow." : "Responding normally.") : esc(h.api.error || ""))}
@@ -1326,12 +1344,7 @@ async function selfHealthPaint(signal) {
         + (h.leader ? "" : " · this copy is standing by"))}
       ${h.loops.map(l => row(l.label, HEALTH_TONE[l.state] || "", l.state === "ok" ? "running" : l.state,
         l.state === "standby" ? "Runs on the leader copy of Homestead." : `Last done ${esc(agoText(l.last_ok))}` + (l.error ? ` · <span class="badtext">${esc(l.error)}</span>` : ""))).join("")}
-      ${row("Node probe", !probe.installed ? "neutral" : probe.ready < probe.desired || probe.reporting < probe.desired ? "warn" : "ok",
-        probe.installed == null && probe.error ? "unknown" : !probe.installed ? "not installed" : `${probe.ready}/${probe.desired} hosts`,
-        probe.installed == null && probe.error ? esc(probe.error)
-          : !probe.installed ? "Temperatures, host devices, every disk and drive health come from it."
-          : `${probe.reporting} reporting · drive health on ${probe.smart} · ${esc(probe.detail || "")}`,
-        "")}
+      ${row("Node probe", !probe.installed ? "neutral" : probeWarning ? "warn" : "ok", probeStatus, probeDetail)}
       ${row("Samba (network shares)", !samba.installed || !samba.enabled ? "neutral" : samba.ready < samba.desired ? "warn" : "ok",
         !samba.installed ? "not installed" : !samba.enabled ? "off" : samba.ready < samba.desired ? "starting" : "serving",
         (samba.installed ? `${samba.shares} share${samba.shares === 1 ? "" : "s"}${samba.address ? ` at <span class="mono">\\\\${esc(samba.address)}</span>` : ""} · ${esc(samba.image || "")}`
