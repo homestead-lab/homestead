@@ -239,6 +239,7 @@ class BoundedHTTPServer(ThreadingHTTPServer):
         try:
             request.settimeout(0.5)
             request.sendall(REFUSED)
+            _sent(503)
         except OSError:
             pass
         self.shutdown_request(request)
@@ -270,6 +271,17 @@ class BoundedHTTPServer(ThreadingHTTPServer):
 # per request on the thread (homestead_routes' notes) is cleared, so nothing from
 # one request on a kept-alive connection is read as the next one's.
 REQUEST_STARTED = []
+# Called with the status of every answer as it is sent (homestead_metrics counts
+# them). A list, not an import: the node probe ships this file on its own.
+RESPONSE_SENT = []
+
+
+def _sent(code):
+    for hook in RESPONSE_SENT:
+        try:
+            hook(code)
+        except Exception:
+            pass    # a hook never changes what is answered
 
 
 class LimitedHandler(BaseHTTPRequestHandler):
@@ -398,6 +410,7 @@ class LimitedHandler(BaseHTTPRequestHandler):
 
     def send_response(self, code, message=None):
         self._status = code
+        _sent(code)
         super().send_response(code, message)
 
     def parse_request(self):

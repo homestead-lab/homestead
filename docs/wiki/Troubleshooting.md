@@ -265,17 +265,30 @@ do: it needs the `read` scope, and every key includes it. It gives:
   (`homestead_loop_state`);
 - jobs by state, open alerts by severity, hosts and apps by state, and when the
   newest backup finished (`homestead_backup_last_success_timestamp_seconds`);
+- counters of what failed since this copy started: jobs by kind
+  (`homestead_jobs_failed_total`), Kubernetes API requests by HTTP status, `none`
+  when there was no answer (`homestead_kube_api_errors_total`), and alerts and
+  app webhooks or push notifications that could not be sent, by channel
+  (`homestead_notifications_failed_total`: `alert_webhook`, `app_webhook`,
+  `push`). Also every answer this copy sent, by class
+  (`homestead_http_responses_total`: `2xx`, `4xx`, `5xx` and so on);
+- the memory this copy uses (`homestead_process_resident_bytes`);
 - `homestead_metrics_source_up`: 0 for any of these that could not be read
   this time, which are then left out.
 
 Times are Unix timestamps: in a query, `time() - x` is the age. No app, host,
 namespace or volume names appear, only counts. The answer is rebuilt at most
-every 10 seconds.
+every 10 seconds. A counter starts again at 0 when Homestead restarts, which
+Prometheus's `increase()` and `rate()` allow for: for example,
+`increase(homestead_jobs_failed_total[1h]) > 0` for a job that failed in the
+last hour. Every kind of job, `none` and the usual Kubernetes codes are there
+at 0 from the start, so such a rule sees the first failure too.
 
 Each copy of Homestead answers for itself: whether it leads, its own background
-tasks and its own readiness. The cluster's figures are the same from any copy.
-Scrape through the Service for one view of the cluster, or each pod for each
-copy. A Prometheus scrape config, with the key in a file:
+tasks, its own readiness, its counters and its memory. The cluster's figures
+are the same from any copy. Scrape through the Service for one view of the
+cluster, or each pod for each copy; the counters are only right per pod. A
+Prometheus scrape config, with the key in a file:
 
 ```yaml
 scrape_configs:
