@@ -760,10 +760,10 @@ function moveStorageReview(prep) {
   };
   return `<section class="combo-copy-block combo-prep">
     <label for="comboPreparation"><strong>Prepare storage before restarts</strong> ${UI.chip("Recommended","info")}</label>
-    <p>Checking snapshots can reduce copying after restarts. Checks can take hours. Hosts stay online and updates start automatically once checks pass.</p>
+    <p>Checking snapshots can reduce copying after restarts. This can take hours and slow apps. Hosts stay online until checks pass, then updates start automatically.</p>
     <select id="comboPreparation" onchange="movePreparationChanged(this)">
       ${checks.length ? option("check","Check existing snapshots") : ""}
-      ${snapshots.length ? option("snapshot", checks.length ? "Check existing and take new snapshots" : "Take and check one-time snapshots") : ""}
+      ${snapshots.length ? option("snapshot", checks.length ? "Include new snapshots" : "Create new snapshots") : ""}
       ${option("skip", "Skip preparation")}</select>
     ${checks.length ? details(checks,false) : ""}${snapshots.length ? details(rows,true) : ""}
     <p data-prep-mode="skip" hidden>Volumes may take longer to recover. Health checks still run before the next host.</p>
