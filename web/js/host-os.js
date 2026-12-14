@@ -400,7 +400,7 @@ const osUpdatesSkipLine = (r, before = "") => !r.window_skip ? "" : r.window_ski
 function osUpdatesHoldsHtml(run) {
   const failing = Object.entries(run.hold_failed || {}).filter(([, row]) => row.noted);
   return failing.length ? UI.callout("bad", `Automatic updates could not be held on ${failing.map(([name]) => name).join(", ")}`,
-    `${failing.length === 1 ? "It" : "They"} could restart by ${failing.length === 1 ? "itself" : "themselves"} during this run; Homestead keeps trying. ${esc(failing[0][1].error || "")}`, { className: "small" }) : "";
+    `Homestead will only restart the next host once automatic updates are paused. ${esc(failing[0][1].error || "")}`, { className: "small" }) : "";
 }
 // A run of the hosts someone chose, not of every host.
 const osuSmaller = run => run.reason === "asked-hosts" && (run.nodes || []).length;
@@ -516,14 +516,18 @@ function osUpdatesReasonNames(r) {
   return `${names.length < count ? `The first ${names.length}: ` : ""}${names.join(", ")}.`;
 }
 function osUpdatesVerdict(h, plain) {
-  if (h.restart_refusal && !h.restart_unread) {
-    const title = h.restart_may_clear ? `A restart on ${h.node} may wait up to 15 minutes.`
+  const pending = h.restart_reasons?.some(r => r?.kind === "pending-kernel");
+  if (h.restart_refusal && (!h.restart_unread || pending)) {
+    const title = pending ? `Automatic restart paused on ${h.node}.`
+      : h.restart_may_clear ? `A restart on ${h.node} may wait up to 15 minutes.`
       : `Manual restart required if prompted on ${h.node}.`;
     const reasons = (h.restart_reasons || []).filter(r => r && r.text);
     // Plain text: UI.notices and the lines below escape it.
     const lines = reasons.length ? reasons.map(r => ({ short: r.text, more: [r.clears, osUpdatesReasonNames(r)].filter(Boolean).join(" ") }))
       : [{ short: `${h.restart_refusal.replace(/^./, c => c.toUpperCase()).replace(/\.$/, "")}.`, whole: true }];
-    const next = h.restart_may_clear ? `This can clear by itself. ${OSU_NEXT_IF}` : OSU_NEXT;
+    if (pending && h.restart_unread) lines.push({ short: "Other restart checks could not be read.", more: h.restart_unread });
+    const next = pending ? "Other updates can still install. Review the pending kernel in Host updates before restarting."
+      : h.restart_may_clear ? `This can clear by itself. ${OSU_NEXT_IF}` : OSU_NEXT;
     // The next step stays under the bar, read before it is opened. An older
     // server's one sentence: the notice cuts its short line itself.
     if (!plain) return UI.notices(lines.map(line => [h.restart_may_clear ? "info" : "warn", line.whole ? line.short : line]), title,

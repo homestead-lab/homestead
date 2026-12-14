@@ -61,7 +61,25 @@ echo "KERNEL $(uname -r)"
 echo "ARCH $(uname -m)"
 echo "UP $(cut -d. -f1 /proc/uptime)"
 [ -f /var/run/reboot-required ] && echo "REBOOT $(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null | cut -c1-300)"
-[ -f /run/homestead-kernel-restart ] && echo KERNEL_PENDING
+if [ -f /run/homestead-kernel-restart ] ||
+   grep -Eq '^linux-(image|modules)-' /var/run/reboot-required.pkgs 2>/dev/null; then
+  echo KERNEL_PENDING
+  # Check the effective GRUB selection, including one-boot overrides. Only
+  # report an explicit entry that is still in the generated menu.
+  G=/boot/grub/grub.cfg
+  if [ -r "$G" ] && ENVLIST=$(grub-editenv - list 2>/dev/null); then
+    ENTRY=$(printf '%s\n' "$ENVLIST" | sed -n 's/^next_entry=//p')
+    if [ -z "$ENTRY" ]; then
+      ENTRY=$(sed -n 's/^[[:space:]]*set default="\(gnulinux-[^"]*\)".*/\1/p' "$G")
+    fi
+    if [ -n "$ENTRY" ] && [ "$(printf '%s\n' "$ENTRY" | wc -l)" -eq 1 ]; then
+      ID=${ENTRY##*>}
+      if grep -Fq "'$ID'" "$G"; then
+        printf '%s\n' "$ID" | sed -nE 's/^gnulinux-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9]+)-advanced-.+$/BOOT_KERNEL \1/p'
+      fi
+    fi
+  fi
+fi
 [ -f /etc/apt/apt.conf.d/91-homestead-tested-kernel ] && echo KERNEL_FILTER
 if command -v apt-get >/dev/null 2>&1; then
   echo "PKG apt"
@@ -100,6 +118,7 @@ if command -v unattended-upgrade >/dev/null 2>&1; then
   U=$(apt-config dump 2>/dev/null | awk -F'"' '/^APT::Periodic::Unattended-Upgrade /{v=$2} END{print v}')
   B=$(apt-config dump 2>/dev/null | awk -F'"' '/^Unattended-Upgrade::Automatic-Reboot /{v=$2} END{print v}')
   echo "AUTO unattended-upgrades ${U:-0} ${B:-false} $(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null || echo unknown)"
+  if [ -f __HOLD__ ] && { [ "$U" != 0 ] || [ "$B" != false ]; }; then echo HOLD_UNCONFIRMED; fi
 elif systemctl is-enabled --quiet dnf-automatic-install.timer 2>/dev/null || systemctl is-enabled --quiet dnf-automatic.timer 2>/dev/null; then
   echo "AUTO dnf-automatic 1 unknown enabled"
 fi
@@ -176,6 +195,8 @@ def parse(out, now=None):
             facts["kernel_package_version"] = value
         elif key == "KERNEL_PENDING":
             facts.update(kernel_pending=True, reboot=True)
+        elif key == "BOOT_KERNEL":
+            facts["boot_kernel"] = value
         elif key == "KERNEL_FILTER":
             facts["kernel_filter"] = True
         elif key == "KINST":
@@ -221,6 +242,8 @@ def parse(out, now=None):
                                  reboots=parts[2].lower() == "true")
         elif key == "HELD":
             facts["auto"]["held"] = True
+        elif key == "HOLD_UNCONFIRMED":
+            facts["auto"]["unconfirmed"] = True
         elif key == "UPGRADING":
             facts["upgrading"] = True
         elif key == "BLK":

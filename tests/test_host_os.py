@@ -1,4 +1,5 @@
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -11,6 +12,28 @@ import homestead_host_os as HOST_OS
 import homestead_hostrun as HOSTRUN
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rebind import keep_bound
+
+
+class BootChoiceTests(unittest.TestCase):
+    def test_pending_kernel_reads_the_actual_grub_choice_and_rejects_ambiguous_defaults(self):
+        # Run only the read-only selection fragment against a temporary menu.
+        command = HOST_OS.SCRIPT.split("  G=/boot/grub/grub.cfg\n", 1)[1].split("\nfi\n", 1)[0]
+        menu = "gnulinux-advanced-disk>gnulinux-7.0.0-48-generic-advanced-disk"
+        other = menu.replace("-48-", "-50-")
+        with tempfile.TemporaryDirectory() as tmp:
+            grub = Path(tmp, "grub.cfg")
+            entries = "".join(f"menuentry 'Linux' '{item.split('>')[1]}' {{\n" for item in (menu,other))
+            def observe(defaults, override=""):
+                grub.write_text(entries + "".join(f'  set default="{entry}"\n' for entry in defaults))
+                script = 'G="$1"; grub_editenv() { printf "%s\\n" "$TEST_ENV"; }\n' + command.replace("grub-editenv", "grub_editenv")
+                read = subprocess.run(["sh","-c",script,"test",str(grub)], text=True, check=True,
+                                      capture_output=True, env={"TEST_ENV":"next_entry="+override,"PATH":"/usr/bin:/bin"})
+                return HOST_OS.parse("KERNEL_PENDING\n" + read.stdout).get("boot_kernel")
+            self.assertEqual("7.0.0-48-generic", observe([menu]))
+            self.assertEqual("7.0.0-50-generic", observe([menu],other))
+            self.assertIsNone(observe([menu,other]))
+            self.assertIsNone(observe([menu],"missing-entry"))
+            self.assertIsNone(observe([]))
 
 UBUNTU = """OS Ubuntu 24.04.3 LTS
 OSID ubuntu 24.04

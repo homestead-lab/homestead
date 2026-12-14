@@ -253,6 +253,16 @@ settings control both choices. Even with a zero-hour wait, the first host
 must pass its checks. A critical alert can pause the remaining steps.
 Homestead keeps Ubuntu automatic updates paused between these restarts.
 
+Before a scheduled or requested host restart, Homestead checks that it can
+pause automatic updates on the other hosts. If a pause fails, the restart
+stops and Host updates names the affected host. Check its automatic update
+settings, then review the restart again.
+
+In **Validated only**, ordinary security fixes can still install when a kernel
+is waiting to start. Homestead leaves the host online if the pending kernel
+was staged outside this update. For a kernel it staged, Homestead rechecks
+the signed upgrade, installed package and GRUB boot choice before restarting.
+
 Review the affected hosts, restarts and component changes before starting.
 An untested destination needs explicit approval. Homestead checks health
 between changes and stops if a check fails. Review a fresh plan to continue

@@ -205,6 +205,7 @@ class Runs(FakeCluster):
         self.data = tempfile.TemporaryDirectory()
         self.addCleanup(self.data.cleanup)
         for patcher in (mock.patch.object(ROLLOUT.OPS, "DATA_DIR", self.data.name),
+                        mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data.name),
                         mock.patch.object(ROLLOUT.OPS, "WRITE_GUARD", None)):
             patcher.start()
             self.addCleanup(patcher.stop)

@@ -105,6 +105,7 @@ class RolloutTests(unittest.TestCase):
     def setUp(self):
         keep_bound(self, ROLLOUT)
         self.data = tempfile.mkdtemp()
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
         self.nodes = {"node-1": node("node-1"), "node-2": node("node-2"), "node-3": node("node-3")}
         self.hosts = Hosts({"node-1": facts(["curl", "linux-image-6.8"]), "node-2": facts(["curl"]), "node-3": facts()})
         self.restarts, self.cordons, self.ops, self.refuse = [], [], {}, {}
@@ -128,6 +129,73 @@ class RolloutTests(unittest.TestCase):
         ops = SimpleNamespace(RESOLVERS={})
         ROLLOUT.register(ops)
         return ops.RESOLVERS["os-rollout"](item)
+
+    def restart_state(self, policy="validated"):
+        return {"rollout":{"id":"test", "reason":"schedule", "status":"running", "phase":"restart",
+                           "nodes":["node-2","node-3"], "index":0, "results":[], "kernel_policy":policy,
+                           "node":{"name":"node-2"}, "held_hosts":list(self.nodes)}}
+
+    @own_history
+    def test_weekly_and_requested_updates_leave_an_unverified_kernel_online(self):
+        with mock.patch.object(ROLLOUT.VALIDATED, "settings", return_value={"host":"validated"}):
+            for reason in ("schedule","asked-hosts"):
+                for marker in ({"kernel_pending":True}, {"reboot_for":"libc6 linux-image-7.0.0-99-generic"}):
+                    with self.subTest(reason=reason, marker=marker):
+                        self.hosts.facts["node-2"] = dict(facts(reboot=True), **marker)
+                        state = self.restart_state()
+                        run = state["rollout"]
+                        run["reason"] = reason
+                        ROLLOUT.step(state)
+                        self.assertEqual([], self.restarts)
+                        self.assertTrue(run["results"][0]["restart_needed"])
+                        self.assertIn("pending kernel", run["results"][0]["note"])
+
+    @own_history
+    def test_restart_rechecks_the_signed_offer_and_exact_installed_package(self):
+        offer = {"kernel":"7.0.0-48-generic","version":"7.0.0-48.48","target_id":"signed","source_id":"old"}
+        self.hosts.facts["node-2"].update(kernel_pending=True, reboot=True, boot_kernel=offer["kernel"],
+                                         kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+        with mock.patch.object(ROLLOUT.VALIDATED, "settings", return_value={"host":"validated"}), \
+             mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates") as check:
+            for changed, boot in ((None, offer["kernel"]), ({**offer,"target_id":"new"}, offer["kernel"]),
+                                  ({**offer,"version":"7.0.0-48.99"}, offer["kernel"]),
+                                  (offer, "7.0.0-99-generic"), (offer, None), (offer, offer["kernel"])):
+                self.hosts.facts["node-2"]["boot_kernel"] = boot
+                state = self.restart_state()
+                state["rollout"]["node"]["staged_kernel"] = offer
+                check.return_value = {"node-2":changed}
+                ROLLOUT.step(state)
+                check.assert_called_with(["node-2"],live=True,restarting="node-2")
+                self.assertEqual(["node-2"] if changed == offer and boot == offer["kernel"] else [], self.restarts)
+
+    @own_history
+    def test_ordinary_restart_checks_all_peers_again_and_stops_on_a_lost_hold(self):
+        for marker in ("lost", "unconfirmed", "unreadable"):
+            with self.subTest(marker=marker):
+                state = self.restart_state()
+                ROLLOUT._save(state)
+                self.hosts.facts["node-3"] = facts()
+                if marker == "lost":
+                    self.hosts.hold_errors["node-3"] = TimeoutError("busy")
+                elif marker == "unconfirmed":
+                    self.hosts.facts["node-3"]["auto"].update(held=True,unconfirmed=True)
+                with mock.patch.object(ROLLOUT, "_nodes", return_value={} if marker=="unreadable" else self.nodes):
+                    ROLLOUT._hold_round(1000)
+                state = ROLLOUT._load()
+                ROLLOUT.step(state)
+                self.assertFalse(self.restarts)
+                self.assertTrue(state["rollout"]["stop"])
+                self.assertIn("automatic updates", state["rollout"]["results"][0]["note"])
+
+    @own_history
+    def test_a_restart_already_dispatched_is_followed_even_if_a_peer_hold_is_lost(self):
+        state = self.restart_state()
+        state["rollout"]["hold_failed"] = {"node-3":{"error":"busy"}}
+        with mock.patch.object(ROLLOUT, "power_job", return_value="existing"):
+            ROLLOUT.step(state)
+        self.assertEqual("restarting", state["rollout"]["phase"])
+        self.assertEqual("existing", state["rollout"]["node"]["op"])
+        self.assertFalse(self.restarts)
 
     def test_move_refuses_a_failed_automatic_update_hold_before_install_or_restart(self):
         for phase in ("hold", "check", "restart"):
@@ -153,7 +221,8 @@ class RolloutTests(unittest.TestCase):
             self.assertNotIn("curl", command)
             ref["run"] = "reviewed"
             self.hosts.facts[name].update(updates=[{"name":"linux-image-7.0.0-48-generic"}],
-                                          kernel_pending=True, kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+                                          kernel_pending=True, boot_kernel=package["kernel"],
+                                          kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
         self.enterContext(mock.patch.object(HOST_OS, "_launch_command", side_effect=launch))
         ROLLOUT.start("asked-hosts", only=[name], restart="when-needed", reviewed_policy="validated",
                       move={"move_id":"test","move_step":1})
@@ -169,6 +238,16 @@ class RolloutTests(unittest.TestCase):
         ROLLOUT.step(state)
         self.assertTrue(run["failed"])
         self.assertIn("different kernel", run["results"][0]["note"])
+
+    def test_pending_kernel_preserves_the_other_restart_warnings(self):
+        self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
+        self.hosts.facts["node-1"] = dict(facts(["curl"], reboot=True), kernel_pending=True)
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": {"reason": "waiting"}}), \
+                mock.patch.object(ROLLOUT, "restart_check", return_value=("One copy left.", True, [])):
+            host = ROLLOUT.preview(["node-1"])["hosts"][0]
+        self.assertFalse(host["restart_may_clear"])
+        self.assertIn("One copy left.", host["restart_refusal"])
+        self.assertEqual(["pending-kernel", "restart"], [row["kind"] for row in host["restart_reasons"]])
 
     def test_review_of_kernel_only_host_shows_the_exact_signed_package(self):
         self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
