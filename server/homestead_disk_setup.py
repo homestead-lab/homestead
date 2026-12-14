@@ -99,7 +99,8 @@ lsblk -rno NAME,TYPE,FSTYPE,MOUNTPOINT "$D" 2>/dev/null | while read -r n t f m;
 FS=$(blkid -s TYPE -o value "$D" 2>/dev/null)
 echo "FS $FS"
 echo "UUID $(blkid -s UUID -o value "$D" 2>/dev/null)"
-for l in /dev/disk/by-id/*; do case "$l" in *-part*) continue;; esac; [ "$(readlink -f "$l")" = "$D" ] && {{ echo "BYID $l"; break; }}; done
+# The drive's own name (model and serial, WWN): not one made from what is on it.
+for l in /dev/disk/by-id/*; do case "$l" in *-part*|*/lvm-pv-uuid-*|*/md-uuid-*|*/dm-*) continue;; esac; [ "$(readlink -f "$l")" = "$D" ] && {{ echo "BYID $l"; break; }}; done
 # What holds it or its partitions open: a multipath map, LVM, RAID, dm-crypt.
 B=${{D##*/}}
 for h in /sys/block/$B/holders/* /sys/block/$B/$B*/holders/*; do
@@ -161,7 +162,7 @@ def parse(device, out):
         elif key == "UUID":
             facts["uuid"] = value
         elif key == "BYID":
-            facts["by_id"] = value
+            facts["by_id"] = value if hardware_id(value) else ""
         elif key == "LONGHORN":
             facts["longhorn"] = value[:300]
         elif key == "REPLICAS":
@@ -254,6 +255,18 @@ def _wipe_reasons(facts, pvs):
     return list(dict.fromkeys(reasons))
 
 
+# by-id names made from what is on a disk, not from the drive itself: another
+# drive given the same contents would have the same one.
+CONTENT_IDS = ("lvm-pv-uuid-", "md-uuid-", "dm-")
+
+
+def hardware_id(by_id):
+    """True for a /dev/disk/by-id name the drive itself gives: its model and
+    serial number, or its WWN."""
+    name = str(by_id or "").removeprefix("/dev/disk/by-id/")
+    return bool(name) and "/" not in name and not name.startswith(CONTENT_IDS)
+
+
 def identity(facts):
     """What tells this drive from another that later gets its kernel name: the
     dialog shows it, sends it back, and nothing is done to a disk that no
@@ -267,10 +280,13 @@ def _described(seen):
         f", {seen['fstype']} {seen['uuid']}".rstrip() if seen["fstype"] else ", no filesystem")
 
 
-def check_reviewed(facts, reviewed):
+def check_reviewed(facts, reviewed, erases=True):
     """Refuse unless the disk at this name is the one the person reviewed.
     Kernel names move after a restart or a hot-plug; the reviewed identity
-    does not."""
+    does not. Two blank drives of one size look alike without the drive's
+    own name, so a disk that is erased or given raw to Longhorn must have one
+    (erases); keeping Longhorn's data writes nothing to the disk, and its
+    filesystem UUID tells it apart."""
     device = facts["device"]
     if not isinstance(reviewed, dict) or not {"by_id", "size_gb", "fstype", "uuid"} <= set(reviewed):
         raise ValueError(f"Reload the page and check {device} again. This request does not say which disk you reviewed.")
@@ -283,6 +299,11 @@ def check_reviewed(facts, reviewed):
     if before != {**now, "size_gb": float(now["size_gb"])}:
         raise ValueError(f"{device} has changed since you reviewed it. It was {_described(before)}, now {_described(now)}. "
                          "Check it again.")
+    if not hardware_id(now["by_id"]) and (erases or not now["uuid"]):
+        raise ValueError(f"{device} cannot be identified safely, so nothing is changed. The host shows no serial number "
+                         "or WWN for it under /dev/disk/by-id, and another drive could take its name after a restart. "
+                         "Give the drive a serial number (for a virtual disk, in the virtual machine's disk settings), "
+                         "or set it up on the host by hand.")
 
 
 def inspect(node, device):
@@ -418,7 +439,7 @@ def setup(node, device, mode, fstype="ext4", confirm="", reviewed=None):
         raise ValueError("format it as ext4 or XFS")
     if mode in ("format", "erase", "wipe") and confirm.strip() != device:
         raise ValueError(f"type {device} to confirm: formatting erases it")
-    check_reviewed(facts, reviewed)
+    check_reviewed(facts, reviewed, erases=mode in ("format", "erase", "wipe"))
     if mode in ("format", "erase", "wipe") and f"mkfs.{fstype}" not in facts["tools"]:
         raise ValueError(f"{node} has no mkfs.{fstype}. Install {'xfsprogs' if fstype == 'xfs' else 'e2fsprogs'} there, or choose the other filesystem.")
     if mode in ("erase", "wipe"):

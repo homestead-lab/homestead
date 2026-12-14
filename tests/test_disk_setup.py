@@ -196,6 +196,34 @@ class SetupTests(unittest.TestCase):
         self.assertEqual({"by_id": "/dev/disk/by-id/nvme-Samsung_990_S123", "size_gb": 1000.0, "fstype": "ext4", "uuid": "5a1b"},
                          facts["identity"])
 
+    def test_a_same_size_disk_with_no_hardware_id_is_never_erased(self):
+        # Two blank drives of one size, neither with a /dev/disk/by-id name: after a
+        # swap the other one takes /dev/nvme0n1 and looks exactly the same.
+        for mode, out in (("format", seen(BYID="")), ("erase", seen(BYID="", FS="ext4", ENTRIES="4")),
+                          ("erase", seen(BYID="/dev/disk/by-id/lvm-pv-uuid-Ab12Cd-34Ef", FS="ext4", ENTRIES="4")),
+                          ("wipe", old_ubuntu().replace("BYID /dev/disk/by-id/nvme-Samsung_990_S123", "BYID "))):
+            with self.subTest(mode=mode, by_id=out.split("BYID ", 1)[1].split("\n", 1)[0]):
+                host = Host(out)
+                SETUP.bind(host)
+                with self.assertRaisesRegex(ValueError, "^/dev/nvme0n1 cannot be identified safely, so nothing is changed"):
+                    SETUP.setup("k3s", "/dev/nvme0n1", mode, "ext4", "/dev/nvme0n1", reviewed(out))
+                self.assertFalse(any("set -e" in s or "WIPED" in s for s in host.scripts), "nothing was written")
+
+    def test_a_hardware_id_seen_at_review_but_gone_now_is_refused(self):
+        host = Host(seen(BYID=""))
+        SETUP.bind(host)
+        with self.assertRaisesRegex(ValueError, "^/dev/nvme0n1 has changed since you reviewed it"):
+            SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1", reviewed(seen()))
+        self.assertFalse(any("set -e" in s for s in host.scripts), "nothing was written")
+
+    def test_longhorn_data_on_a_disk_with_no_hardware_id_is_kept_by_its_filesystem_uuid(self):
+        # Keeping the data writes nothing to the disk, and the filesystem UUID tells it apart.
+        out = seen(BYID="", FS="ext4", UUID="5a1b", LONGHORN='{"diskUUID":"8f1c"}')
+        host = Host(out)
+        SETUP.bind(host)
+        self.assertTrue(SETUP.setup("k3s", "/dev/nvme0n1", "import", "ext4", "", reviewed(out))["kept_data"])
+        self.assertNotIn("mkfs", host.scripts[-1])
+
     def test_a_mount_that_is_not_this_disk_stops_it(self):
         SETUP.bind(Host(seen(), setup_out="ERR /mnt/nvme0n1 is not /dev/nvme0n1 after mounting (/dev/sda1)\n"))
         with self.assertRaisesRegex(ValueError, "is not /dev/nvme0n1"):
@@ -472,6 +500,24 @@ class LonghornTests(unittest.TestCase):
                 DISKS.set_up({"node": "k3s", "device": "/dev/nvme0n1", "confirm": "/dev/nvme0n1", **body})
         self.assertEqual([], self.patched, "Longhorn was not changed")
         self.assertFalse(any("set -e" in s or "WIPED" in s for s in SETUP.hostrun.scripts), "the host was only looked at")
+
+    def test_a_disk_with_no_hardware_id_is_not_erased_or_given_to_longhorn(self):
+        # The same-size swap with empty IDs: what was reviewed and what is there now look alike.
+        blank = seen(BYID="")
+        self.enterContext(mock.patch.object(SETUP, "hostrun", Host(blank)))
+        self.enterContext(mock.patch.object(DISKS, "_row", return_value={"device": "nvme0n1", "kind": "NVMe", "system": False}))
+        for body in ({"engine": "v2"}, {"engine": "v1", "mode": "format"}):
+            with self.subTest(**body), self.assertRaisesRegex(ValueError, "^/dev/nvme0n1 cannot be identified safely"):
+                DISKS.set_up({"node": "k3s", "device": "/dev/nvme0n1", "confirm": "/dev/nvme0n1",
+                              "reviewed": reviewed(blank), **body})
+        self.assertEqual([], self.patched, "no disk was registered with Longhorn")
+        self.assertFalse(any("set -e" in s or "WIPED" in s for s in SETUP.hostrun.scripts), "the host was only looked at")
+
+    def test_a_v2_disk_whose_hardware_id_matches_is_given_to_longhorn_by_it(self):
+        self.enterContext(mock.patch.object(DISKS, "_row", return_value={"device": "nvme0n1", "kind": "NVMe", "system": False}))
+        DISKS.set_up({"node": "k3s", "device": "/dev/nvme0n1", "engine": "v2", "reviewed": reviewed(seen())})
+        added = [d for body in self.patched for d in body["spec"]["disks"].values() if d]
+        self.assertIn("/dev/disk/by-id/nvme-Samsung_990_S123", [d.get("path") for d in added])
 
     def test_a_new_v2_partition_on_the_system_disk_is_added_raw_and_tagged_os(self):
         made = {"path": "/dev/disk/by-partuuid/6f1c", "device": "/dev/sda4", "size_gb": 100, "engine": "v2"}

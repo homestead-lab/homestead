@@ -410,6 +410,18 @@ plugged in. If the disk at that name has changed since you reviewed it, nothing
 is changed and the dialog asks you to check it again. When an attempt fails, the
 dialog looks at the disk again and shows it as it is now.
 
+A disk is erased, formatted or given raw to the V2 engine only when it has a
+name of its own under `/dev/disk/by-id`: its model and serial number, or its
+WWN. Two blank drives of the same size otherwise look the same, so a drive
+that took the reviewed one's name could be erased in its place. Homestead
+refuses such a disk and says it cannot be identified safely. Give the drive a
+serial number (for a virtual disk, in the virtual machine's disk settings), or
+set it up on the host by hand. Keeping a disk's Longhorn data writes nothing to
+it, so that still works without one: its filesystem UUID tells it apart.
+A V2 disk added by hand (**Add a disk**) is taken only by its `/dev/disk/by-id`
+name, or a partition by its `/dev/disk/by-partuuid` name. A kernel name such as
+`/dev/sdb` is refused.
+
 A disk something else holds open is found first, rather than failing in
 `wipefs` as "Device or resource busy". `multipathd`, which Ubuntu Server runs,
 claims plain SATA and SAS disks as maps of its own: setting such a disk up

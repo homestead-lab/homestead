@@ -186,7 +186,7 @@ window.diskAdd = async (node, blockdevice = "", path = "", needsWipe = false) =>
   childModal(title, `
     ${blockdevice ? `<p>Harvester formats <b class="mono">${esc(path)}</b> and gives it to Longhorn, which starts placing volume copies on it.</p>`
       : `${diskMountGuide(path)}
-        <div class="f"><label>Disk location ${tip("For the V1 engine, the folder where a formatted disk is mounted on the host, such as /mnt/disk2. For V2, the raw device, such as /dev/sdb.")}</label>
+        <div class="f"><label>Disk location ${tip("For the V1 engine, the folder where a formatted disk is mounted on the host, such as /mnt/disk2. For V2, the raw device by its stable name, such as /dev/disk/by-id/wwn-0x5000c500a1b2c3d4. A name such as /dev/sdb is refused, because it can move to another drive.")}</label>
         <input id="da_path" class="mono" placeholder="/mnt/disk2" value="${path ? `/mnt/${esc(path.replace("/dev/", ""))}` : ""}"></div>`}
     <div class="f"><label>Engine</label><select id="da_engine">
       <option value="v1">V1 — ${blockdevice ? "formatted and mounted" : "a mounted folder"}</option>
