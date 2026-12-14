@@ -208,21 +208,6 @@ function vmAddress(v, withNetwork = true) {
    last half minute. Anything not measured is left out, not guessed. */
 const vmBytes = b => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GiB` : b >= 1024 ** 2 ? `${Math.round(b / 1024 ** 2)} MiB` : `${Math.round(b / 1024)} KiB`;
 const vmRate = b => b >= 1024 ** 2 ? `${(b / 1024 ** 2).toFixed(1)} MiB/s` : b >= 1024 ? `${Math.round(b / 1024)} KiB/s` : `${Math.round(b || 0)} B/s`;
-function vmIo(u) {
-  if (!u || u.read_bps == null) return `<span class="dim" data-tip="${esc(u?.io_note || "Measured from the second reading, 30 seconds after Homestead starts.")}">—</span>`;
-  return `<span class="vm-io"><span class="mono" title="Read from its disks">↓ ${vmRate(u.read_bps)}</span><span class="mono" title="Written to its disks">↑ ${vmRate(u.write_bps)}</span></span>`;
-}
-function vmUsage(v) {
-  const u = v.usage;
-  if (!v.running) return "";
-  if (!u) return '<div class="dim xs vm-usage-none">Usage is shown once Kubernetes reports it</div>';
-  const cell = (label, pct, text, metric) => `<div><div class="between"><span>${label}</span><b class="mono">${text}</b></div>
-    ${pct != null ? meter(pct, "", metric) : '<div class="meter"><span style="width:0"></span></div>'}</div>`;
-  return `<div class="vm-usage">
-    ${cell("CPU", u.cpu_pct, u.cpu_pct != null ? `${u.cpu_pct}%` : "—", "cpu")}
-    ${cell("RAM", u.mem_pct, u.mem != null ? vmBytes(u.mem) : "—", "memory")}
-    <div><span>DISK</span>${vmIo(u)}</div></div>`;
-}
 const vmClusterTag = v => v.cluster ? `<span class="tag cluster-tag" data-tip="A VM of the k3s cluster ${esc(v.cluster)}, made here">${esc(v.cluster)}${v.cluster_role ? ` · ${esc(v.cluster_role)}` : ""}</span>` : "";
 
 function vmActions(v) {
@@ -274,14 +259,6 @@ function vmDialogActions(v) {
     { label: "Schedule", icon: "clock", run: `vmSchedule(${jsq(v.ns)},${jsq(v.name)})`, need: "operator" },
     { label: "Delete", icon: "trash", run: `vmDelete(${jsq(v.ns)},${jsq(v.name)})`, need: "operator", danger: true },
   ], { shown: (main ? 1 : 0) + (console ? 1 : 0), label: `More actions for ${v.name}` });
-}
-
-function vmActionButton(v, action, primary = false, iconOnly = false, extra = "") {
-  const [label, iconName, title] = action === "stop" && v.stop_retries
-    ? ["Stop retries", "power", "Stop retrying the start, and keep the VM off until it is started."]
-    : VM_ACTIONS[action];
-  return `<button class="btn sm ${primary ? "pri" : ""} ${iconOnly ? "vm-iconbtn" : ""} ${extra}" data-need="operator" title="${esc(iconOnly ? `${label}: ${title}` : title)}"
-    aria-label="${esc(label)}" onclick="vmPower(${jsq(v.ns)},${jsq(v.name)},${jsq(action)})">${icon(iconName)}${iconOnly ? "" : label}</button>`;
 }
 
 /* A VM at a glance. Its address has a line of its own, whole - it is what
@@ -603,7 +580,6 @@ window.vmIsolationChanged = () => {
     else if (!isolated && el.dataset.isolationDisabled) { el.disabled = false; delete el.dataset.isolationDisabled; }
   });
 };
-window.vmEditTab = (button, pane) => UI.selectSection("ve", pane);
 window.vmYaml = (ns, name) => {
   RES.pick = { group: "kubevirt.io", version: "v1", resource: "virtualmachines", kind: "VirtualMachine", namespaced: true };
   resOpen(ns, name);

@@ -106,18 +106,24 @@ test("stop force stop and pause stay available without capacity review", async()
     assert.equal(t.sent[0].path,"/api/vm/power");
   }
 });
-test("failed boot without a guest offers Stop retries in detail and compact views",()=>{
+test("failed boot without a guest offers Stop retries in the dialog and the list menu",()=>{
   const t=setup();
-  t.ctx.icon=()=>"";
-  for(const compact of [false,true]){
-    const html=t.ctx.vmActionButton({ns:"lab",name:"guest",stop_retries:true},"stop",false,compact);
-    assert.match(html,/aria-label="Stop retries"/);
-    assert.match(html,/keep the VM off until it is started/);
-    assert.doesNotMatch(html,/Ask the guest/);
+  vm.runInContext(fs.readFileSync("web/js/views-vms-details.js","utf8"),t.ctx);
+  t.ctx.actionBar=items=>items; t.ctx.FLEET={view:null};
+  const dialog=v=>t.ctx.vmDialogActions(v).filter(Boolean).filter(i=>/,"stop"\)/.test(i.run));
+  const menu=v=>t.ctx.vmActionItems(v).filter(i=>/,"stop"\)/.test(i.run));
+  const failed={ns:"lab",name:"guest",stop_retries:true,actions:["stop","console"]};
+  const running={ns:"lab",name:"guest",stop_retries:false,actions:["stop","console"]};
+  for(const items of [dialog(failed),menu(failed)]){
+    assert.equal(items.length,1);
+    assert.equal(items[0].label,"Stop retries");
+    assert.match(items[0].tip,/keep the VM off until it is started/);
   }
-  const running=t.ctx.vmActionButton({ns:"lab",name:"guest",stop_retries:false},"stop");
-  assert.match(running,/aria-label="Shut down"/);
-  assert.match(running,/Ask the guest system to shut down/);
+  for(const items of [dialog(running),menu(running)]){
+    assert.equal(items.length,1);
+    assert.match(items[0].label,/Shut down/);
+    assert.match(items[0].tip,/Ask the guest system to shut down/);
+  }
 });
 test("a stale preview cannot replace a newer VM review", async()=>{
   const t=setup();
