@@ -24,9 +24,12 @@ def _number(kernel):
     return tuple(map(int, match.groups()))
 
 
-def project(document, observed, target_id):
+def project(document, observed, target_id, *, custom=None):
     """Pin each host and its exact package. A mixed state carries no uniform kernel identity."""
-    target = next((row for row in C.rows(document) if row["id"] == target_id), None)
+    target = custom or next((row for row in C.rows(document) if row["id"] == target_id), None)
+    if custom and (POLICY.settings() != POLICY.POLICIES["custom"] or not custom.get("untested")
+                   or target_id != "custom-" + C.observed_identity(custom) or custom["id"] != target_id):
+        raise ValueError("The custom kernel selection has changed. Review it again.")
     if not target:
         raise ValueError("The tested destination is no longer available.")
     kernel = target["host"]["kernel"]
@@ -97,21 +100,31 @@ def authorize(rollout, name, *, restarting=False):
     link = rollout["move"]
     children = [job for job in ops.stored() if job["kind"] == "os-rollout"
                 and job["ref"].get("rollout") == rollout["id"] and job["ref"].get("move_id") == link["move_id"]]
-    if len(children) != 1 or POLICY.settings() != POLICY.POLICIES["validated"]:
+    if len(children) != 1:
         raise ValueError("The reviewed host job or update policy changed.")
     child = children[0]["id"]
     ref, step = move.authorized_step(link["move_id"], pending_child_id=child)
+    plan = ref["plan"]
+    policy = POLICY.POLICIES["custom" if "custom" in plan else "validated"]
+    if POLICY.settings() != policy or rollout.get("kernel_policy") != policy["host"]:
+        raise ValueError("The update policy changed. Review the move again.")
     if (step["part"] != "kernel" or step["node"] != name or ref["idx"] != link["move_step"]
             or rollout["nodes"] != [name] or not ref.get("accept_restarts")):
         raise ValueError("The host or restart approval does not match the reviewed step.")
     POLICY.require_idle_platform([j for j in ops.stored() if j["id"] not in (link["move_id"], child)], ops.TERMINAL)
     if restarting:
-        plan = ref["plan"]
-        doc = GUARDED.scoped(POLICY.combination_catalog(), plan["target_id"], C.HA)
+        custom = None
+        if "custom" in plan:
+            target, doc = move.CUSTOM.destination(move.CUSTOM.catalogue(), plan["steps"][-1]["spec"])
+            if target != plan["target_pin"]:
+                raise ValueError("The selected destination changed before restart.")
+            custom = target if target.get("untested") else None
+        else:
+            doc = GUARDED.scoped(POLICY.combination_catalog(), plan["target_id"], C.HA)
         expected = plan["steps"][ref["idx"] - 1]["spec"] if ref["idx"] else plan["source"]
         actual = inventory(components.kget, components.NETWORK_PARTS, doc, restarting=name)
-        if (actual != expected or plan["target_pin"] not in C.rows(doc)
-                or project(doc, actual, plan["target_id"])[0][0] != step):
+        if (actual != expected or not custom and plan["target_pin"] not in C.rows(doc)
+                or project(doc, actual, plan["target_id"], custom=custom)[0][0] != step):
             raise ValueError("Host versions or signed destination changed before restart.")
         move.check_health(plan, actual)
     else:

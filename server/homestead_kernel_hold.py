@@ -80,7 +80,7 @@ def custom_fallback(facts):
     return ""
 
 
-def install_command(facts, offer):
+def install_command(facts, offer, *, once=False):
     """Stage the exact image and select its boot entry after the live combination check."""
     if not offer.get("kernel") or not applies(facts):
         return ""
@@ -91,9 +91,12 @@ def install_command(facts, offer):
     for family in ("linux-headers-", "linux-modules-extra-"):
         if any(item.startswith(family) for item in facts.get("kernels", [])):
             packages.append(f"{family}{abi}={version}")
-    select = ('reply=$(\n' + boot_script(abi, rolling=True) + '\n) && case "$reply" in "SET "*) '
+    select = ('reply=$(\n' + boot_script(abi, rolling=True, once=once) + '\n) && case "$reply" in "SET "*) '
               'touch /run/homestead-kernel-restart ;; *) echo "Cannot select tested boot entry: $reply"; exit 1 ;; esac')
-    return ("DEBIAN_FRONTEND=noninteractive apt-get --no-remove -y -o DPkg::Lock::Timeout=300 "
+    # Custom mode leaves future kernel selection to the host. Wait for any
+    # previous policy hold to clear before installing a new image.
+    guard = (f"test ! -e {GRUB_FILE} && command -v grub-reboot >/dev/null && " if once else "")
+    return (guard + "DEBIAN_FRONTEND=noninteractive apt-get --no-remove -y -o DPkg::Lock::Timeout=300 "
             "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install " + " ".join(packages)
             + " && " + select)
 
@@ -175,17 +178,21 @@ def _reconcile(node, facts, now):
     return detail
 
 
-def boot_script(abi, *, rolling=False):
+def boot_script(abi, *, rolling=False, once=False):
     """GRUB's default set to this kernel's entry under Advanced options, by the
     entry ids grub.cfg gives them."""
     if not ABI.fullmatch(abi):
         raise ValueError(f"{abi} is not a kernel release like 7.0.0-38-generic.")
     label = "rolling kernel" if rolling else "boot the last validated kernel"
-    return f"""G=/boot/grub/grub.cfg
+    entries = f"""G=/boot/grub/grub.cfg
 [ -r "$G" ] && command -v update-grub >/dev/null || {{ echo "NOGRUB"; exit 0; }}
 SUB=$(grep -o "^submenu .*\\$menuentry_id_option '[^']*'" "$G" | head -n 1 | sed -E "s/.*'([^']*)'$/\\1/")
 ENT=$(grep -o "\\$menuentry_id_option 'gnulinux-{abi}-advanced-[^']*'" "$G" | head -n 1 | sed -E "s/.*'([^']*)'$/\\1/")
 [ -n "$SUB" ] && [ -n "$ENT" ] || {{ echo "NOENTRY"; exit 0; }}
+"""
+    if once:
+        return entries + 'grub-reboot "$SUB>$ENT" && echo "SET $ENT" || echo "FAILED"\n'
+    return entries + f"""
 mkdir -p /etc/default/grub.d
 printf '# Homestead: {label} ({abi}).\\nGRUB_DEFAULT="%s>%s"\\n' "$SUB" "$ENT" > {GRUB_FILE}
 update-grub >/dev/null 2>&1 && touch /run/homestead-kernel-restart && echo "SET $ENT" || echo "FAILED"

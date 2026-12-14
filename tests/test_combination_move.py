@@ -274,6 +274,21 @@ class MoveTests(Store):
             with self.assertRaises(ValueError):
                 self.call("start", {**body, key:False})
         self.call("start", body)
+        self.finish_rolling_plan(draft, body)
+
+    def test_custom_untested_kernel_then_platform_rechecks_every_step(self):
+        self.rolling_plan()
+        self.custom_mode()
+        self.enterContext(patch.object(M.CUSTOM, "packages", return_value={("7.0.0-48-generic","7.0.0-48.48")}))
+        choice = self.call("preview", {"choices":True})["latest"]
+        draft = self.call("preview", {"custom":choice})
+        self.assertTrue(draft["target_pin"]["untested"])
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_restarts=True,
+                    accept_destination=True, accept_untested=True)
+        self.call("start", body)
+        self.finish_rolling_plan(draft, body)
+
+    def finish_rolling_plan(self, draft, body):
         for index, step in enumerate(draft["steps"]):
             pending = self.next(body["id"])
             self.assertEqual("waiting", pending["phase"], pending["message"])
@@ -410,6 +425,92 @@ class MoveTests(Store):
             with self.assertRaisesRegex(ValueError, "Longhorn update separately"):
                 self.review()
         self.assertFalse(OPS.stored())
+
+    def custom_mode(self):
+        return self.enterContext(patch.object(POLICY, "settings", return_value=POLICY.POLICIES["custom"]))
+
+    def test_custom_latest_and_individual_versions_never_masquerade_as_signed(self):
+        with self.assertRaisesRegex(ValueError, "Custom updates are off"):
+            self.call("preview", {"choices":True})
+        self.custom_mode()
+        def releases(key):
+            choices = [self.target["parts"][key]]
+            if key == "multus":
+                choices.extend(["v4.3.120", "v4.3.119", "v4.3.122-rc1", "v5.0.1"])
+            return choices, ""
+        self.enterContext(patch.object(COMPONENTS, "releases", side_effect=releases))
+        choices = self.call("preview", {"choices":True})
+        self.assertEqual(self.target["id"], choices["tested"]["tested_id"])
+        self.assertEqual("v4.3.120", choices["latest"]["parts"]["multus"])
+        tested = self.call("preview", {"custom":choices["tested"]})
+        self.assertNotIn("untested", tested["target_pin"])
+        self.assertEqual(self.target["id"], tested["target_id"])
+        picked = copy.deepcopy(choices["latest"])
+        picked["parts"]["multus"] = "v4.3.119"
+        draft = self.call("preview", {"custom":picked})
+        self.assertTrue(draft["target_pin"]["untested"])
+        self.assertIsNone(draft["steps"][-1]["combination"])
+        with self.assertRaisesRegex(ValueError, "final versions"):
+            self.accept(draft)
+        self.call("start", dict(id=draft["id"], checksum=draft["checksum"], confirm=True,
+                                accept_untested=True, accept_destination=True))
+        for step in draft["steps"]:
+            pending = self.next(draft["id"])
+            self.assertEqual("waiting", pending["phase"], pending["message"])
+            self.settle(pending["child"], step)
+            state = self.next(draft["id"])
+        self.assertEqual("succeeded", state["status"], state)
+        self.assertEqual(picked["parts"], self.live["parts"])
+        self.assertEqual("custom", POLICY.settings()["platform"])
+
+    def test_custom_rejects_invented_releases_downgrades_and_policy_changes(self):
+        mode = self.custom_mode()
+        choice = self.call("preview", {"choices":True})["latest"]
+        for changed in ({"parts":{}}, {"parts":dict(choice["parts"], multus="v4.3.999")},
+                        {"parts":dict(choice["parts"], multus="v4.3.100")},
+                        {"tested_id":"forged"}, {"kernel":["bogus","1"]}, {"steps":[]}):
+            with self.subTest(change=changed), self.assertRaises(ValueError):
+                self.call("preview", {"custom": choice | changed})
+        draft = self.call("preview", {"custom":choice})
+        mode.return_value = POLICY.POLICIES["validated"]
+        with self.assertRaisesRegex(ValueError, "Custom updates are off"):
+            self.accept(draft)
+        self.assertFalse(self.submitted)
+
+    def test_custom_rolling_uses_common_kernel_and_retains_guarded_destination(self):
+        self.rolling_plan()
+        self.custom_mode()
+        packages = {("7.0.0-44-generic","7.0.0-44.44")}
+        def available(name):
+            return packages if name == "two" else packages | {("7.0.0-48-generic","7.0.0-48.48")}
+        self.enterContext(patch.object(M.CUSTOM, "packages", side_effect=available))
+        choices = self.call("preview", {"choices":True})
+        self.assertIsNone(choices["current"])
+        self.assertEqual([["7.0.0-44-generic","7.0.0-44.44"]], choices["kernels"])
+        draft = self.call("preview", {"custom":choices["tested"]})
+        self.assertEqual(3, len(draft["disks"]))
+        self.assertEqual("kernel", draft["steps"][0]["part"])
+        with self.assertRaisesRegex(ValueError, "low disk space"):
+            self.accept(draft)
+        self.call("start", dict(id=draft["id"],checksum=draft["checksum"],confirm=True,
+                                accept_untested=True,accept_disk_risk=True,accept_restarts=True))
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        run = ROLL._load()["rollout"]
+        self.assertEqual("any", run["kernel_policy"])
+        self.assertEqual("7.0.0-44-generic", M.KERNEL.authorize(run,"one",restarting=True)["kernel"])
+        packages.clear()
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            M.KERNEL.authorize(run,"one")
+
+    def test_custom_kernel_requires_the_exact_package_family_on_each_host(self):
+        records = "need linux-headers-generic\nneed linux-modules-extra-7.0.0-38-generic\n"
+        records += "".join(f"linux-{kind}-7.0.0-44-generic 7.0.0-44.44\n"
+                           for kind in ("image","modules","headers","modules-extra"))
+        runner = SimpleNamespace(run=lambda *a, **kw:(records, ""))
+        with patch.object(M.CUSTOM.HOST, "hostrun", runner):
+            self.assertEqual({("7.0.0-44-generic","7.0.0-44.44")}, M.CUSTOM.packages("one"))
+            records = records.rsplit(".",1)[0] + ".99\n"
+            self.assertFalse(M.CUSTOM.packages("one"))
 
     def test_unapproved_draft_expires_without_blocking_the_cluster(self):
         draft = self.review()

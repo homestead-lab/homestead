@@ -456,7 +456,7 @@ function combinationMoveStatus(installed, job) {
   if (job) {
     const {phase, completed, steps} = job.move;
     const step = steps[completed];
-    const title = phase === "paused" ? "Move paused" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
+    const title = phase === "paused" ? "Move paused" : job.move.custom ? "Upgrading cluster" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
     const progress = step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
       `<div class="combo-current">${progress}</div><div>${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
@@ -498,27 +498,100 @@ function combinationMoveRequest(action, body) {
 
 window.moveConsentChanged = () => {
   const button = $("#comboMoveStart");
-  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts","#comboOneCopy"].some(id => $(id) && !$(id).checked);
+  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts","#comboOneCopy","#comboDestination"].some(id => $(id) && !$(id).checked);
 };
 
-window.reviewCombinationMove = async targetId => {
+let clusterUpgradeOptions, clusterSelection;
+
+window.openClusterUpgrade = async () => {
+  modal("Upgrade cluster", '<p id="clusterUpgradeLoading">Checking host packages and component releases…</p>');
+  const loading = $("#clusterUpgradeLoading");
+  try {
+    const choices = await combinationMoveRequest("preview", {choices:true});
+    if (!loading || $("#clusterUpgradeLoading") !== loading || !modalIsOpen()) return;
+    clusterUpgradeOptions = choices;
+    const choice = (id, label, detail, disabled = false) =>
+      `<label class="cluster-upgrade-choice"><input type="radio" name="clusterUpgrade" value="${id}" onchange="clusterUpgradeChanged()"${disabled ? " disabled" : ""}${id === "latest" ? " checked" : ""}>
+        <span><b>${label}</b><span class="combo-hint">${detail}</span></span></label>`;
+    modal("Upgrade cluster", `<div class="combo-review">
+      <div class="cluster-upgrade-choices">
+        ${choice("latest","Latest stable versions","Use available releases for managed components.")}
+        ${choice("tested","Latest tested combination",choices.tested ? "Use the newest matching set tested together." : "No newer matching set is available.",!choices.tested)}
+        ${choice("select","Choose individual versions","Keep or change each component.")}
+      </div>
+      <div id="clusterUpgradeFields"></div>
+      <div id="clusterUpgradeSummary" aria-live="polite"></div>
+      ${choices.installed.longhorn ? UI.lead("Longhorn stays on its current version. Storage upgrades have a separate review.") : ""}
+      </div>` + UI.actions(UI.cancel("Cancel") + UI.button("Review upgrade", "reviewClusterUpgrade()",
+        {kind:"pri",attrs:'id="clusterUpgradeReview" data-need="admin"'})));
+    clusterUpgradeChanged();
+  } catch (error) {
+    if (loading && $("#clusterUpgradeLoading") === loading) loading.textContent = error.message;
+  }
+};
+
+function clusterUpgradeFields(choices) {
+  const field = (key, values) => `<label><span>${esc(combinationLabel(key))}</span>
+    <select data-upgrade-part="${esc(key)}" onchange="clusterUpgradeChanged(true)">
+    ${values.map((value, i) => `<option value="${i}">${esc(value)}</option>`).join("")}</select></label>`;
+  const fields = [];
+  if (choices.kernels.length) fields.push(field("kernel", [
+    choices.current ? `Keep ${choices.current[0]}` : "Choose a shared kernel", ...choices.kernels.map(pair => pair[0])]));
+  for (const [part, versions] of Object.entries(choices.versions)) {
+    if (versions.length) fields.push(field(part, [`Keep ${choices.installed[part]}`, ...versions]));
+  }
+  return fields.length ? `<div class="cluster-upgrade-fields">${fields.join("")}</div>` : "";
+}
+
+window.clusterUpgradeChanged = (editing = false) => {
+  const choices = clusterUpgradeOptions;
+  const mode = $('input[name="clusterUpgrade"]:checked').value;
+  if (!editing) $("#clusterUpgradeFields").innerHTML = mode === "select" ? clusterUpgradeFields(choices) : "";
+  const selected = mode === "select" ? {kernel:choices.current,parts:{...choices.installed},tested_id:""} : choices[mode];
+  if (mode === "select") {
+    for (const el of $$("#clusterUpgradeFields select")) {
+      const key = el.dataset.upgradePart, i = Number(el.value) - 1;
+      if (i < 0) continue;
+      if (key === "kernel") selected.kernel = choices.kernels[i];
+      else selected.parts[key] = choices.versions[key][i];
+    }
+  }
+  const changes = Object.entries(selected.parts).filter(([key,v]) => choices.installed[key] !== v)
+    .map(([key,v]) => [combinationLabel(key), `${esc(choices.installed[key])} → <b>${esc(v)}</b>`]);
+  if (selected.kernel && selected.kernel[0] !== choices.current?.[0]) {
+    const before = [...new Set(Object.values(choices.hosts).map(p => p[0]))].join(", ");
+    changes.unshift(["Host kernel", `${esc(before)} → <b>${esc(selected.kernel[0])}</b>`]);
+  }
+  const message = !selected.kernel ? (choices.kernels.length ? "Choose a shared kernel before updating the platform."
+    : "No common kernel package is available. Refresh Host updates and check again.")
+    : !changes.length ? "No version changes selected." : "";
+  $("#clusterUpgradeSummary").innerHTML = message ? UI.lead(message)
+    : mode === "select" ? "" : UI.facts(changes, {rows:true,icons:false});
+  $("#clusterUpgradeReview").disabled = !!message;
+  clusterSelection = message ? null : selected;
+};
+
+window.reviewClusterUpgrade = () => clusterSelection && reviewCombinationMove("", clusterSelection);
+
+window.reviewCombinationMove = async (targetId, custom = null) => {
   modal("Review update", '<p id="comboMoveLoading">Checking the plan and cluster health…</p>');
   const loading = $("#comboMoveLoading");
   try {
-    const plan = await combinationMoveRequest("preview", {target_id:targetId});
+    const plan = await combinationMoveRequest("preview", custom ? {custom} : {target_id:targetId});
     if (!loading || $("#comboMoveLoading") !== loading || !modalIsOpen()) return;
     const restarts = plan.steps.filter(step => step.part === "kernel");
     const rolling = restarts.length > 0;
     if (plan.blocked?.length) {
-      modal("Before moving to a tested set", `<div class="combo-review">
+      modal(custom ? "Before upgrading the cluster" : "Before moving to a tested set", `<div class="combo-review">
         ${UI.lead("Resolve these issues, then review again. No changes have started.")}
         ${plan.blocked.map(b => UI.callout("warn", esc(b.node), esc(b.reason))).join("")}
         ${UI.more("Planned updates", combinationPlanSteps(plan.steps, false, false))}</div>`
-        + UI.actions(UI.cancel("Close") + UI.button("Check again", `reviewCombinationMove(${jsArg(targetId)})`, {kind:"pri"})));
+        + UI.actions(UI.cancel("Close") + UI.button("Check again", custom ? "reviewClusterUpgrade()" : `reviewCombinationMove(${jsArg(targetId)})`, {kind:"pri"})));
       return;
     }
+    const untestedDestination = !!plan.target_pin?.untested;
     const untested = plan.steps.filter(step => !step.combination).length;
-    const hasUntested = untested > 0;
+    const hasUntested = untested > 0 && !untestedDestination;
     const conditional = !!plan.disks?.length;
     const gib = n => (n / 2 ** 30).toFixed(1) + " GiB";
     const shared = !!plan.target_pin?.tested_topology;
@@ -539,19 +612,24 @@ window.reviewCombinationMove = async targetId => {
       UI.facts(copies.map(([node, volumes]) => [node, esc(Object.values(volumes).sort().join(", "))]), {rows:true}))
       + UI.lead("A second failure during a restart could cause data loss.")
       + UI.ack("comboOneCopy", "Allow one healthy copy on another host during each restart.", {onchange:"moveConsentChanged()"}) : "";
-    const button = UI.button("Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected})`,
-      {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || conditional || rolling ? " disabled" : ""}`});
+    const destinationConsent = untestedDestination ? UI.ack("comboDestination",
+      "Accept the untested steps and final combination for this upgrade.", {onchange:"moveConsentChanged()"}) : "";
+    const button = UI.button(custom ? "Start upgrade" : "Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected},${untestedDestination})`,
+      {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || untestedDestination || conditional || rolling ? " disabled" : ""}`});
     const expires = plan.expires ? `<span>${icon("clock")}Review expires at ${esc(fmtClock(plan.expires * 1000))}</span>` : "";
-    const notice = hasUntested ? UI.callout("warn", `${untested} untested ${untested === 1 ? "step" : "steps"}`,
+    const notice = untestedDestination ? UI.callout("warn", "Untested destination",
+      "Homestead has not tested these final versions together. Services could stop working.", {className:"combo-notice"})
+      : hasUntested ? UI.callout("warn", `${untested} untested ${untested === 1 ? "step" : "steps"}`,
       "An untested step could interrupt services.", {className:"combo-notice"}) : "";
     const evidence = conditional ? "" : platformRunLink(plan.target_pin?.install_run, "View final test");
-    modal(rolling ? "Move to a tested set" : validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${rolling ? UI.lead("The final versions passed testing. Hosts will temporarily run different kernels.") : ""}${diskReview}${notice}
+    const intro = rolling ? UI.lead((untestedDestination ? "" : "The final versions passed testing. ") + "Hosts will temporarily run different kernels.") : "";
+    modal(custom ? "Review cluster upgrade" : rolling ? "Move to a tested set" : validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${intro}${diskReview}${notice}
       <div class="combo-line"><strong>Update order · ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}</strong>${evidence}</div>
       ${combinationPlanSteps(plan.steps, conditional, validated)}
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
-      ${copyReview}${restartConsent}${diskConsent}${consent}
-      <div class="combo-line combo-hint"><span>Validated only stays on.</span>${expires}</div>
+      ${copyReview}${restartConsent}${diskConsent}${consent}${destinationConsent}
+      <div class="combo-line combo-hint"><span>${custom ? "Custom stays on." : "Validated only stays on."}</span>${expires}</div>
       <div id="comboMoveResult" role="status"></div></div>`
       + UI.actions(UI.cancel("Close") + button));
   } catch (error) {
@@ -559,12 +637,17 @@ window.reviewCombinationMove = async targetId => {
   }
 };
 
-window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false, oneCopy = false) => {
+window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false, oneCopy = false, untestedDestination = false) => {
   const result = $("#comboMoveResult");
   const consent = hasUntested && $("#comboMoveConsent");
   const disk = conditional && $("#comboDiskConsent");
   const restarts = rolling && $("#comboRestarts");
   const copies = oneCopy && $("#comboOneCopy");
+  const destination = untestedDestination && $("#comboDestination");
+  if (untestedDestination && !destination?.checked) {
+    if (result) result.textContent = "Confirm the untested destination before starting.";
+    return;
+  }
   if (oneCopy && !copies?.checked) {
     if (result) result.textContent = "Confirm the temporary storage risk before starting.";
     return;
@@ -588,9 +671,10 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     if (disk) disk.disabled = true;
     if (restarts) restarts.disabled = true;
     if (copies) copies.disabled = true;
-    const started = await combinationMoveRequest("start", {id,checksum,confirm:true,accept_untested:hasUntested,
+    if (destination) destination.disabled = true;
+    const started = await combinationMoveRequest("start", {id,checksum,confirm:true,accept_untested:hasUntested || untestedDestination,
       ...(conditional ? {accept_disk_risk:true} : {}), ...(rolling ? {accept_restarts:true} : {}),
-      ...(oneCopy ? {accept_one_remaining:true} : {})});
+      ...(oneCopy ? {accept_one_remaining:true} : {}), ...(untestedDestination ? {accept_destination:true} : {})});
     if (result && $("#comboMoveResult") === result) {
       closeModal();
       if (started.operation && window.openJob) openJob(started.operation);
@@ -603,6 +687,7 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     if (disk) disk.disabled = false;
     if (restarts) restarts.disabled = false;
     if (copies) copies.disabled = false;
+    if (destination) destination.disabled = false;
     button.disabled = false;
   }
 };
@@ -859,6 +944,9 @@ function componentsCard(r, settings = false) {
     const updateRows = updates.map(c => c.versions_note && c.versions_note === installed.reason && !c.next
       ? componentRow({...c, versions_note: c.newest ? `${c.newest} held` : "Update held"}) : componentRow(c));
     return UI.settingsCard(UI.moduleHeader("Installed combination", "", status)
+      + (!move && STATE.data.validated?.settings?.platform === "custom" ? `<div class="combo-next"><div><strong>Upgrade cluster</strong>
+        <div class="combo-hint">Choose stable, tested or individual versions. Review each restart and update.</div></div>
+        ${UI.button("Upgrade cluster", "openClusterUpgrade()", {kind:"pri",attrs:'data-need="admin"'})}</div>` : "")
       + (installed.storage_warning ? (installed.storage_warning.tested_topology ? UI.lead("These versions were tested on three hosts.") : "")
         + localDiskStatus(installed.disk_check) + storageEvidence(installed.storage_warning) : "")
       + `<div id="combinationMoveStatus">${combinationMoveStatus(installed, move)}${move ? "" : conditionalOffer(installed)}</div>`

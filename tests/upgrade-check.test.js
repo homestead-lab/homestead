@@ -263,6 +263,39 @@ test("conditional updates show recovery evidence and need their own consent", as
   assert.equal(run("sent[0].accept_disk_risk"), true);
 });
 
+test("Custom compares stable and tested versions and submits only the selected changes for review", async () => {
+  const run = page();
+  run(`globalThis.nodes = {}; globalThis.mode = {value:"latest"};
+    $ = id => id.startsWith("input") ? mode : (nodes[id] ||= {});
+    $$ = () => [{dataset:{upgradePart:"cdi"},value:"1"}];
+    modalIsOpen = () => true; modal = (_, html) => {globalThis.rendered = html};
+    globalThis.choices = {installed:{cdi:"v1.66.1",longhorn:"v1.13.0"},versions:{cdi:["v1.67.0"]},
+      current:["7.0.0-43-generic","7.0.0-43.43"],kernels:[],tested:null,
+      latest:{parts:{cdi:"v1.67.0",longhorn:"v1.13.0"},kernel:["7.0.0-43-generic","7.0.0-43.43"],tested_id:""}};
+    globalThis.sent=[]; api = async (_,o) => {
+      const body = JSON.parse(o.body); sent.push(body);
+      return body.choices ? choices : {id:"review",checksum:"pin",target_pin:{untested:true},
+        steps:[{part:"cdi",from:"v1.66.1",to:"v1.67.0",combination:null}]};
+    }`);
+  await run("openClusterUpgrade()");
+  assert.match(run("rendered"), /Latest stable versions[\s\S]*value="tested"[^>]*disabled[\s\S]*Choose individual versions/);
+  assert.match(run("nodes['#clusterUpgradeSummary'].innerHTML"), /v1.67.0/);
+  run("mode.value='select';clusterUpgradeChanged()");
+  assert.match(run("nodes['#clusterUpgradeFields'].innerHTML"), /Keep v1.66.1/);
+  await run("reviewClusterUpgrade()");
+  assert.equal(run("sent[1].custom.parts.longhorn"),"v1.13.0");
+  assert.equal(run("sent[1].custom.parts.cdi"),"v1.67.0");
+  assert.match(run("rendered"), /Untested destination[\s\S]*comboDestination[\s\S]*comboMoveStart[^>]*disabled/);
+  assert.doesNotMatch(run("rendered"), /comboMoveConsent|Validated only stays on/);
+  run("globalThis.button={};toast=closeModal=clusterComponentsPaint=()=>{}");
+  const start = 'startCombinationMove(button,"review","pin",false,false,false,false,true)';
+  await run(start);
+  assert.equal(run("sent.length"), 2);
+  run("nodes['#comboDestination'].checked=true");
+  await run(start);
+  assert.equal(run("sent[2].accept_destination && sent[2].accept_untested"), true);
+});
+
 test("rolling reviews name each host, require restart approval and withhold Start when blocked", async () => {
   const run = page();
   run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;

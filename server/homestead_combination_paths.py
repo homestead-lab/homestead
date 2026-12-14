@@ -34,7 +34,7 @@ def _no_destination(records, observed, target_id):
     return "No tested set can be reached with the available forward updates."
 
 
-def plan(document, observed, versions, next_step, target_id=None):
+def plan(document, observed, versions, next_step, target_id=None, *, custom_parts=None):
     """Plan using an already verified catalogue and the same per-part next_step as Updates.
 
     A missing upstream list freezes that part. Untested intermediate sets
@@ -100,6 +100,13 @@ def plan(document, observed, versions, next_step, target_id=None):
     goals = {state: row for state, row in signed.items() if state != start and (target_id is None or row["id"] == target_id)
              and all(v == start[i] or (v in upstream[i] and parse(v) > parse(start[i])
                      and parse(v)[0] == parse(start[i])[0]) for i, v in enumerate(state))}
+    if custom_parts is not None:
+        # An explicitly requested Custom goal is never a signed state, even for the last step.
+        goal = tuple(custom_parts[name] for name in names)
+        if (goal in signed or goal in withdrawn or not all(
+                value == start[i] or value in upstream[i] for i, value in enumerate(goal))):
+            return _result("unavailable", "Choose available forward updates for managed components.")
+        goals = {goal: {"id": target_id}}
     if not goals:
         if current and not target_id:
             return _result("current", "The installed combination is already tested.", current["id"])
@@ -110,6 +117,8 @@ def plan(document, observed, versions, next_step, target_id=None):
     for allow_missing in (False, True):
         result = _search(document, observed, names, start, goals, signed, withdrawn, upstream, next_step, parse, allow_missing)
         if result is not None:
+            if custom_parts is not None and result["steps"]:
+                result.update(status="custom", reason="This destination has no matching test.")
             return result
     return _result("unavailable", "No supported forward steps reach a tested combination.")
 

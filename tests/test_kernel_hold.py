@@ -108,6 +108,13 @@ class InstallTests(Base):
         self.assertEqual(0, subprocess.run(["sh", "-n"], input=command, text=True).returncode)
         self.assertEqual("", KERNEL.install_command(FACTS, {}))
 
+    def test_custom_kernel_move_selects_one_boot_without_overwriting_a_pin(self):
+        command = KERNEL.install_command(FACTS, self.offer(), once=True)
+        self.assertIn('grub-reboot "$SUB>$ENT"', command)
+        self.assertNotIn("GRUB_DEFAULT=", command)
+        self.assertLess(command.index("test ! -e " + KERNEL.GRUB_FILE), command.index("apt-get"))
+        self.assertEqual(0, subprocess.run(["sh", "-n"], input=command, text=True).returncode)
+
 
 class UpgradeLaunchTests(Base):
     def test_the_host_s_update_installs_the_kernel_after_refreshing_and_after_the_filtered_upgrade(self):

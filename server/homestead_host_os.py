@@ -538,7 +538,7 @@ def stage_move_kernel(node, facts, rollout):
     import homestead_move_kernel as MOVE
     with VALIDATED.POLICY_LOCK:
         offer = MOVE.authorize(rollout, node)
-        command = KERNEL_HOLD.install_command(facts, offer)
+        command = KERNEL_HOLD.install_command(facts, offer, once=rollout["kernel_policy"] == "any")
         if not command or facts.get("upgrading") or facts.get("kernel_pending"):
             raise ValueError(f"Cannot stage the reviewed kernel on {node}. Check host updates.")
         ref = rollout["node"]

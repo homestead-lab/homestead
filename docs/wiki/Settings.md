@@ -233,10 +233,21 @@ still checks known-bad platform releases. Existing installations keep an explici
 custom choice covering both host and platform. Mixed preferences migrate to
 **Validated only**.
 
+In **Custom**, select **Upgrade cluster** to compare the latest stable releases
+with the latest reachable tested combination, or choose individual versions.
+The wizard keeps Longhorn at its installed version. Use the separate Longhorn
+review for storage upgrades. On three Ubuntu servers it offers a rolling kernel
+update when every host can run the same package. It skips hosts already there.
+
+Review the affected hosts, restarts and component changes before starting.
+An untested destination needs explicit approval. Homestead checks health
+between changes and stops if a check fails. Review a fresh plan to continue
+from the installed versions. An approved Custom upgrade stays in Custom mode.
+
 The **Host OS** section also reports known kernel issues and workarounds. For
 example, on Ubuntu 26.04 the AppArmor setting
 `kernel.apparmor_restrict_unprivileged_unconfined` affects KubeVirt on kernel
-7.0.0-43. A rolling upgrade requires evidence for the whole combination, even
+7.0.0-43. In **Validated only**, rolling upgrades require evidence for the whole combination, even
 when CI has tested a kernel separately.
 
 ## Homestead updates

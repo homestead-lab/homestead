@@ -364,7 +364,7 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
                    # must not restart it while this one is drained.
                    "held_hosts": ready, "kernel_policy": reviewed_policy or VALIDATED.settings()["host"]}
         if move:
-            if len(names) != 1 or restart != "when-needed" or reviewed_policy != "validated":
+            if len(names) != 1 or restart != "when-needed" or reviewed_policy not in ("validated", "any"):
                 raise ValueError("A reviewed kernel step must restart one host.")
             rollout.update(move=move, id=f"os-{move['move_id']}-{move['move_step']}")
         if restart:
@@ -840,7 +840,7 @@ def step(state, now=None):
             if staged:
                 facts = host_os.read(name)
                 if (facts.get("kernel"), facts.get("kernel_package_version")) != (staged["kernel"], staged["version"]):
-                    _result(rollout, False, f"{name} restarted on a different kernel than the tested package {staged['version']}")
+                    _result(rollout, False, f"{name} restarted on a different kernel than the reviewed package {staged['version']}")
                     rollout["stop"], rollout["failed"] = True, True
                     return True
             _uncordon(rollout)
