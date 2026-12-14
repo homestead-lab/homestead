@@ -117,13 +117,19 @@ configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings
 or refreshing its status installs nothing.
 
+A run in the weekly window installs kernel updates too, with no review of each
+run. Under **Validated only**, only tested kernels install. An update started
+from **OS updates** shows the kernel in its review first.
+
 **Restart a host when every volume keeps a healthy copy on another host** lets
 an update restart a host whose volumes keep one healthy copy elsewhere until it
 is back. They stay available while it restarts. Off by default. With it off,
 the review of an update asks, **Allow this time** or **Always allow**, and a run
 with nobody there skips that host's restart, goes on, and raises an alert. No
 setting lets an update restart a host that holds a volume's only healthy copy,
-or a volume that keeps one copy: restart that host from **Host actions**.
+or a volume that keeps one copy: restart that host from **Host actions**. A
+reviewed cluster upgrade can approve that downtime for the volumes its review
+lists, for that upgrade only.
 
 **Restart hosts with apps that keep data on the host** lets an update restart a
 host whose apps keep data on the host's own disk, such as a local-path volume.
