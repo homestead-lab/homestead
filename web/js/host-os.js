@@ -293,7 +293,7 @@ window.osUpdatesCardPaint = async signal => {
       ? UI.button("Manage host updates", "osUpdates()", { attrs: 'data-need="admin"' }) : UI.chip("admin managed")}`) +
       `<div class="ui-stack">
         ${needsReview ? UI.callout("warn", "Security updates need manual review",
-          "The weekly window is off. " + (moving ? "Wait for the cluster upgrade to finish. " : "") + action) : ""}
+          (moving ? "Wait for the cluster upgrade to finish. " : "") + "The weekly window is off. " + action) : ""}
         ${run ? UI.progress(Math.round((run.index || 0) * 100 / Math.max(1, (run.nodes || []).length)),
           {label: "Updating hosts one at a time", detail: run.message || ""}) : ""}
         ${last ? UI.callout(osLastTone(last), osUpdatesLastRun(last), `${esc(last.message || "")}${osUpdatesSkipLine(r, "<br>")}`)

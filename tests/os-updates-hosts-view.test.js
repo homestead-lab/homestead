@@ -71,7 +71,7 @@ test("Host updates explains when security fixes need a manual run and when to wa
   };
   const html = await paint();
   assert.match(html, /Security updates need manual review/);
-  assert.match(html, /Wait for the cluster upgrade to finish/);
+  assert.match(html, /ui-notice-first">Wait for the cluster upgrade to finish/);
   assert.match(html, /Open Manage host updates/);
   assert.match(html, /only if required and safety checks pass/);
   assert.match(await paint({}, "viewer"), /Ask an administrator/);
