@@ -603,8 +603,10 @@ window.lhAssignSave = async vol => {
   if (!calls.length) { closeModal(); return toast("Nothing changed"); }
   try {
     for (const c of calls) {
-      await api("/api/lh/assign", { method: "POST", headers: { "Content-Type": "application/json" },
+      const answer = await api("/api/lh/assign", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(c) });
+      // ok:false is a refusal with HTTP 200 (#1709: no volume was changed): say why, as an HTTP error is said (#1737).
+      if (answer && answer.ok === false) throw new Error(answer.error || "The volume could not be changed.");
     }
     toast(`${plural(calls.length, "change")} applied`, "ok"); closeModal(); resetPaint(); viewProtect();
   } catch (e) { toast(e.message, "bad"); }

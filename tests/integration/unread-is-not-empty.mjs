@@ -1231,6 +1231,46 @@ try {
     console.log(`Unread reads say so passed ${width}px`);
     await context.close();
   }
+  // A page of its own: the steps above change what the page knows about the platform.
+  {
+    const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
+    const page = await context.newPage(), errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.goto(`${base}/?demo=1`);
+    await page.waitForSelector(".dashboard-widget");
+    await page.evaluate(() => window.__loopTimer?.stop());
+    // Protect a volume: an answer of ok:false (#1709: no volume was changed, say
+    // because it was just deleted) is a failure, not "changes applied" (#1737).
+    await page.evaluate(() => {
+      window.__realApi = window.__realApi || window.api;
+      const read = window.__realApi;
+      window.__assignCalls = 0;
+      window.__assignAnswer = { ok: false, updated: [], failed: ["pvc-gone: not found"], error: "No volume was changed. pvc-gone: not found" };
+      window.api = (asked, ...rest) => {
+        if (String(asked).split("?")[0] !== "/api/lh/assign") return read(asked, ...rest);
+        window.__assignCalls++;
+        return Promise.resolve(window.__assignAnswer);
+      };
+    });
+    await page.evaluate(() => go("protect"));
+    await page.waitForFunction(() => STATE.data.lh?.volumes?.length);
+    await page.evaluate(() => lhAssign("pvc-demo-frigate", "frigate"));
+    await page.locator("#pa_groups .pg:not(:checked)").first().check();
+    await page.locator("#pa_newgroup").fill("extra-group");   // a second change: the first refusal must stop the loop
+    await page.getByRole("button", {name: "Save"}).click();
+    await page.waitForSelector("#toast .tst.bad");
+    assert.match(await page.locator("#toast .tst.bad").innerText(), /No volume was changed\. pvc-gone: not found/);
+    assert.doesNotMatch(await page.locator("#toast").innerText(), /applied/, "a refused change is not called applied");
+    assert.equal(await page.evaluate(() => window.__assignCalls), 1, "the first refusal stops the rest");
+    assert.ok(await page.locator("#pa_groups").isVisible(), "the dialog stays open so the change can be tried again");
+    // The same dialog, answered ok:true, still says what it applied.
+    await page.evaluate(() => { window.__assignAnswer = { ok: true, updated: ["x"], failed: [] }; });
+    await page.getByRole("button", {name: "Save"}).click();
+    await page.waitForFunction(() => /2 changes applied/.test(document.querySelector("#toast")?.innerText || ""));
+    assert.deepEqual(errors, []);
+    console.log("A refused protect change passed");
+    await context.close();
+  }
 } finally {
   await browser.close();
 }
