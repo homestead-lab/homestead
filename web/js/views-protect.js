@@ -269,7 +269,8 @@ const PROTECT_SHOWS = [
   ["uncovered", "Not covered", v => Array.isArray(v.protected_by) && !v.protected_by.length],
   ["protected", "Protected", v => (v.protected_by || []).length > 0],
   ["never", "Never backed up", v => !v.last_backup_at],
-  ["unhealthy", "Unhealthy", v => v.robustness !== "healthy"],
+  // A detached volume reports robustness unknown while it rests; that is not unhealthy.
+  ["unhealthy", "Unhealthy", v => ["degraded", "faulted"].includes(v.robustness) || (v.state === "attached" && v.robustness !== "healthy")],
   // What the summary line names: a volume whose protection needs a person (views-protect-volumes.js).
   ["attention", "Needing attention", v => !!protectProblem(v)],
 ];

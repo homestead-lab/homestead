@@ -94,3 +94,16 @@ test("deleting a schedule that leaves every volume covered, or a snapshot schedu
     assert.doesNotMatch(await deleteSchedule(name, jobs), /no backup schedule/);
   }
 });
+
+// Unhealthy lists volumes whose copies are in trouble, not every stopped app's
+// volume: Longhorn reports a detached volume's robustness as unknown.
+test("the Unhealthy filter leaves out a resting detached volume and keeps a faulted one", () => {
+  const ctx = { document: { addEventListener() {} }, STATE: { data: {} }, esc: String, window: {} };
+  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx); vm.runInContext(src, ctx);
+  const unhealthy = v => vm.runInContext("protectMatches", ctx)(v, { show: "unhealthy", group: "", q: "" });
+  assert.equal(unhealthy({ state: "detached", robustness: "unknown" }), false);
+  assert.equal(unhealthy({ state: "attached", robustness: "healthy" }), false);
+  assert.equal(unhealthy({ state: "detached", robustness: "faulted" }), true);
+  assert.equal(unhealthy({ state: "attached", robustness: "degraded" }), true);
+  assert.equal(unhealthy({ state: "attached", robustness: "unknown" }), true);
+});
