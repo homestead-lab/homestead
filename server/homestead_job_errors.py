@@ -112,6 +112,7 @@ KEEPS_GUARDS = {
     "set-restart": "a pod and its volume are being moved to another host",
     "share-remove": "a share and its data are being removed",
     "snapshot-delete": "a snapshot is being removed",
+    "restart-prep": "volume copies are being prepared for a restart",
     "snapshot-revert": "a volume is being put back to a snapshot",
     "unraid-vm-import": "data is being copied into a disk",
     "vm-create": "a VM and its disks are being made",
@@ -166,11 +167,12 @@ DEADLINES = {
     "self-data-handoff": ("homestead_self_data_worker", "HOST_LIMIT"),
     "self-data-prepare": ("homestead_self_data_prepare", "manifests", 3600),  # the binding pod's activeDeadlineSeconds
     "set-priority": ("homestead_priority", "PER_POD"),
-    "set-requests": ("homestead_requests", "PER_COPY"),  # per copy for a StatefulSet
+    "set-requests": ("homestead_requests", "PER_COPY"),  # a turn: a StatefulSet's copy, a Deployment's (_waves)
     "set-restart": ("homestead_set_restart", "LIMIT"),
     "share-remove": ("homestead_shares", "removal_progress", 1200),
     "smart-test": ("homestead_smart", "_progress", 600),  # once the drive no longer says the test runs
     "snapshot-delete": ("homestead_snapshot_delete", "TIMEOUT"),
+    "restart-prep": ("homestead_restart_prep", "TIMEOUT"),
     "snapshot-revert": ("homestead_revert", "WAIT"),  # one limit per phase
     "unraid-vm-import": ("homestead_unraid_vms", "FINISH_LIMIT"),  # and READY_LIMIT
     "volume-copy-move": ("homestead_copy_move", "status", 3600),  # plus 120 s a GiB

@@ -1,4 +1,5 @@
 name: Rehearse tested platform combinations
+run-name: ${{ inputs.mode == 'kernel-preview' && 'Rolling kernel preview (diagnostic only)' || 'Rehearse tested platform combinations' }}
 
 on:
   pull_request:
@@ -23,20 +24,20 @@ on:
         default: auto
         options: [auto, k3s-single, k3s-ha3, rke2-single]
       combination:
-        description: "Exact install spec, or source_id and target_id for a separately tested transition"
+        description: "Install spec, source_id and target_id for a transition, or complete source and target sets for a kernel preview"
         type: string
         required: false
       mode:
-        description: "Test a complete installation or an optional transition between tested installations"
+        description: "A kernel preview alone cannot validate a set or authorize a kernel change."
         type: choice
-        options: [auto, install, transition]
+        options: [auto, install, transition, kernel-preview]
         default: auto
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('qualify-validator-{0}', github.ref) || 'tested-combinations-catalogue' }}
+  group: ${{ inputs.mode == 'kernel-preview' && format('kernel-preview-{0}', github.run_id) || github.event_name == 'pull_request' && format('qualify-validator-{0}', github.ref) || 'tested-combinations-catalogue' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -74,7 +75,7 @@ jobs:
             echo 'phases=[]' >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             echo "phases=$(jq -c keys <<< "$controls")" >> "$GITHUB_OUTPUT"
-          elif jq -e '.kind == "transition"' <<< "$trial" >/dev/null; then
+          elif jq -e '.kind == "transition" or .kind == "kernel-preview"' <<< "$trial" >/dev/null; then
             echo 'phases=["upgrade"]' >> "$GITHUB_OUTPUT"
           elif jq -e '.source != null' <<< "$trial" >/dev/null; then
             echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
@@ -92,6 +93,8 @@ jobs:
             if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
               jq -r '(.kind // "combined") as $kind | .target as $t |
                 "### " + (if $kind == "install" then "Fresh install of a complete platform set"
+                          elif .warning_id then "Rolling restart check for a set with a recorded low-space failure"
+                          elif $kind == "kernel-preview" then "Rolling kernel preview only · no pressure test or catalogue approval"
                           elif $kind == "transition" then "Optional upgrade between tested installations"
                           else "Combined installation and upgrade rehearsal" end) +
                 "\n\n" + $t.topology + " · Homestead " + $t.homestead + " · " + $t.host.os + " " + $t.host.release +
@@ -188,7 +191,7 @@ jobs:
             ${{ runner.temp }}/rehearsal/*console.log
           if-no-files-found: warn
       - name: Keep the small release receipt separately from the diagnostic logs
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && inputs.mode != 'kernel-preview'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: combination-receipt-${{ github.run_attempt }}-${{ matrix.phase }}
@@ -230,7 +233,7 @@ jobs:
 
   propose:
     needs: [discover, rehearse]
-    if: needs.rehearse.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
+    if: inputs.mode != 'kernel-preview' && needs.rehearse.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -254,6 +257,45 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git add data/validated-versions.json
-          git commit -s -m 'Record verified platform combination and upgrade evidence'
+          if jq -e '.warning_id' <<< "$TRIAL" >/dev/null; then
+            git commit -s -m 'Validate normal operation and rolling restarts with a storage warning'
+            echo "Low-space recovery remains a warning. This result cannot approve a kernel change." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git commit -s -m 'Record verified platform combination and upgrade evidence'
+          fi
           git push origin "$branch"
           echo "[Review the tested combination and open a pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+
+  conditional:
+    name: Review a recovered low-space failure separately
+    needs: [discover, rehearse]
+    if: >-
+      failure() && needs.discover.result == 'success' && needs.rehearse.result == 'failure' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')) &&
+      fromJSON(needs.discover.outputs.trial).kind == 'install' && fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: combination-diagnostics-${{ github.run_attempt }}-fresh
+          path: ${{ runner.temp }}/failure
+      - name: Require every normal check and verified recovery of both original files
+        env:
+          TRIAL: ${{ needs.discover.outputs.trial }}
+          TEST_REVISION: ${{ needs.discover.outputs.revision }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/tested_combinations.py record-conditional --receipts "$RUNNER_TEMP/failure"
+          branch="validated/conditional-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add data/validated-versions.json
+          git commit -s -m 'Record conditional result with failed pressure restart and recovery'
+          git push origin "$branch"
+          echo "[Review conditional result and failed test]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"

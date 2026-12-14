@@ -185,17 +185,21 @@ class TestedCombinationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.transition(self.target, self.source)
 
-    def test_empty_catalogue_discovers_every_supported_layout_and_falls_back_after_a_failed_latest(self):
+    def test_automatic_k3s_uses_three_servers_and_single_host_is_still_explicit(self):
         versions = {p: [v] for p, v in self.source["parts"].items()}
         versions["cdi"] = ["v1.67.0", "v1.66.1"]
         versions["rke2"] = ["v1.37.3+rke2r1"]
         with patch.object(ci, "environments", side_effect=self.one_environment), patch.object(
                 ci.candidates, "releases", side_effect=lambda p, *_: versions[p]):
             trials = [ci.discover({}, day=d) for d in range(6)]
+            single = ci.discover({}, day=0, profile="k3s-single")
             excluded = {"platform": {"cdi": [{"version": "v1.67.0", "status": "bad"}]}}
             older = ci.discover(excluded, day=0, profile="k3s-ha3")
         self.assertTrue(all(t["source"] is None for t in trials))
-        self.assertEqual({("k3s", ci.combinations.HA), ("k3s", "single-node"), ("rke2", "single-node")},
+        self.assertEqual("single-node", single["target"]["topology"])
+        self.assertIn("k3s", single["target"]["parts"])
+        self.assertEqual(4, sum("k3s" in t["target"]["parts"] for t in trials))
+        self.assertEqual({("k3s", ci.combinations.HA), ("rke2", "single-node")},
                          {(next(iter(t["target"]["parts"].keys() & ci.parts.DISTRIBUTIONS.keys())), t["target"]["topology"]) for t in trials})
         self.assertEqual({"v1.67.0", "v1.66.1"}, {t["target"]["parts"]["cdi"] for t in trials})
         self.assertEqual("v1.66.1", older["target"]["parts"]["cdi"])
@@ -213,6 +217,21 @@ class TestedCombinationTests(unittest.TestCase):
         self.assertEqual({"2.8.0", "2.7.1", "2.9.0-dev.10", "2.9.0-dev.2"}, {r for r, _ in envs})
         self.assertEqual({"7.0.0-45-generic", "7.0.0-44-generic"}, {h["kernel"] for _, h in envs})
         self.assertEqual({"0", "1"}, {h["sysctls"][ci.APPARMOR] for _, h in envs})
+        self.assertEqual("0", envs[0][1]["sysctls"][ci.APPARMOR])
+
+    def test_ha_reports_a_changed_host_setting_separately_from_a_kubelet_mismatch(self):
+        members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
+        node = {"metadata": {"name": "node-1", "labels": {"node-role.kubernetes.io/control-plane": "",
+                                                         "node-role.kubernetes.io/etcd": ""}},
+                "status": {"addresses": [{"type": "InternalIP", "address": members[0].address}],
+                           "conditions": [{"type": "Ready", "status": "True"}],
+                           "nodeInfo": {"machineID": "machine", "bootID": "boot",
+                                        "kubeletVersion": self.source["parts"]["k3s"]}}}
+        members[0].kubectl.return_value = json.dumps({"items": [node] * 3})
+        members[0].ssh.return_value = "machine boot"
+        host = self.source["host"] | {"sysctls": {ci.APPARMOR: "1"}}
+        with self.assertRaisesRegex(RuntimeError, "node-1 host mismatch: sysctls expected .*observed .*1"):
+            runner.ha.members(members, self.source, Mock(return_value=host))
 
     def test_ha_requires_three_independent_servers_after_both_restarts(self):
         source = copy.deepcopy(self.source)
@@ -371,12 +390,49 @@ class TestedCombinationTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "30 minutes.*ServiceUnavailable"):
             runner.wait_for_deployment(guest, image)
 
-    def test_verify_runtime_identity_and_real_release_installer(self):
+    def test_two_ready_replicas_are_accepted_when_both_were_requested(self):
+        svc = Mock()
+        app = {"spec": {"replicas": 2, "template": {"spec": {"containers": [{"name": "homestead", "image": "im"}]}}},
+               "status": {"readyReplicas": 2}}
+        svc.kubectl.return_value = json.dumps(app)
+        svc.wait.side_effect = lambda what, probe, timeout: self.assertIs(probe(), True)
+        runner.wait_for_deployment(svc, "im")
+
+    def test_pod_selection_ignores_handoff_jobs_stale_owners_and_unready_replicas(self):
+        svc = Mock()
+        def item(kind, name, owner=None, image="im", ready="True"):
+            ref = [{"controller": True, "kind": owner[0], "uid": owner[1]}] if owner else []
+            spec = {"containers": [{"name": "homestead", "image": image}]}
+            return {"kind": kind, "metadata": {"name": name, "uid": name, "ownerReferences": ref},
+                    "spec": {"template": {"spec": spec}} if kind == "Deployment" else spec,
+                    "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": ready}]}}
+        owner = ("ReplicaSet", "current")
+        starting = item("Pod", "starting", owner, ready="False")
+        starting["status"]["containerStatuses"] = [{"state": {"waiting": {"reason": "ContainerCreating"}}}]
+        rows = [item("Deployment", "homestead"), item("ReplicaSet", "current", ("Deployment", "homestead")),
+                item("ReplicaSet", "old", ("Deployment", "other")),
+                item("Pod", "homestead-handoff", ("Job", "handoff")), item("Pod", "stale", ("ReplicaSet", "old")),
+                starting, item("Pod", "wrong", owner, image="previous")]
+        ending = item("Pod", "ending", owner)
+        ending["metadata"]["deletionTimestamp"] = "2026-12-12T01:00:00Z"
+        rows.append(ending)
+        svc.kubectl.return_value = json.dumps({"items": rows})
+        with self.assertRaisesRegex(RuntimeError, "ready Homestead pod.*starting Running ContainerCreating") as failure:
+            runner.vm.homestead_pod(svc)
+        self.assertNotIn("handoff", str(failure.exception))
+        self.assertNotIn("stale", str(failure.exception))
+        svc.kubectl.return_value = json.dumps({"items": rows + [item("Pod", "right", owner)]})
+        self.assertEqual("pod/right", runner.vm.homestead_pod(svc))
+
+    @patch.object(runner.vm, "homestead_pod", return_value="pod/active")
+    def test_verify_runtime_identity_and_real_release_installer(self, select_pod):
         svc = Mock(rke2=False)
         svc.ssh.side_effect = ["ubuntu\n26.04\n", "amd64\n", "7.0.0-44-generic\n", "0\n"]
         svc.kubectl.side_effect = [json.dumps({"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}), " ".join([self.target["homestead"]] * 2)]
         with patch.object(runner.platform, "inventory", return_value=self.target["parts"]):
             self.assertEqual(self.target, runner.observed(svc, self.target))
+        select_pod.assert_called_once_with(svc)
+        self.assertIn("exec pod/active -c homestead", svc.kubectl.call_args.args[0])
         svc.ssh.side_effect = ["ubuntu\n26.04\n", "amd64", "7.0.0-44-generic", "0"]
         svc.kubectl.side_effect = [json.dumps({"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}),
                                    self.target["homestead"] + " dev"]

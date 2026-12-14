@@ -62,7 +62,7 @@ class HistoryTests(unittest.TestCase):
         signins.record("signin", "robin")     # no exception
 
 
-class LoginRouteTests(unittest.TestCase):
+class LoginRouteFixture(unittest.TestCase):
     def setUp(self):
         import server
         self.server = server
@@ -84,6 +84,8 @@ class LoginRouteTests(unittest.TestCase):
             h.do_POST()
         return h
 
+
+class LoginRouteTests(LoginRouteFixture):
     def test_a_failed_sign_in_records_the_name_tried_not_the_password(self):
         def refuse(*a, **k):
             raise PermissionError("incorrect username or password")
@@ -107,7 +109,7 @@ class LoginRouteTests(unittest.TestCase):
         self.assertEqual(("signin", "robin", True, "kept signed in"), (row["event"], row["user"], row["ok"], row["detail"]))
 
 
-class UserAdminHistoryTests(LoginRouteTests):
+class UserAdminHistoryTests(LoginRouteFixture):
     """Who added, changed or removed an account reads in words, also when it was
     an administrator using this Homestead from a linked one."""
 

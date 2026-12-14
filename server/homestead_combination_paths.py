@@ -4,6 +4,7 @@ import itertools
 from functools import lru_cache
 
 import homestead_combinations as C
+import homestead_conditional as GUARDED
 import homestead_validation_parts as PARTS
 
 
@@ -22,10 +23,6 @@ def _no_destination(records, observed, target_id):
     rows = [r for r in records if not r.get("withdrawn") and (not target_id or r["id"] == target_id)]
     if not rows:
         return "No matching set is available in the signed catalogue."
-    release = observed["homestead"]
-    rows = [r for r in rows if r["homestead"] == release]
-    if not rows:
-        return f"No tested set is published for Homestead {release}. Platform updates are held until a matching set passes."
     rows = [r for r in rows if r["topology"] == observed["topology"] and r["parts"].keys() == observed["parts"].keys()]
     if not rows:
         return "No tested set covers this host layout and the same installed components."
@@ -80,7 +77,7 @@ def plan(document, observed, versions, next_step, target_id=None):
     signed, withdrawn = {}, set()
     for row in records:
         if (row["parts"].keys() != observed["parts"].keys()
-                or row["topology"] != observed["topology"] or row["homestead"] != observed["homestead"]
+                or row["topology"] != observed["topology"]
                 or not C.host_matches(row["host"], observed["host"])):
             continue
         state = tuple(row["parts"][name] for name in names)
@@ -88,6 +85,13 @@ def plan(document, observed, versions, next_step, target_id=None):
             withdrawn.add(state)
         elif row.get("kernel_package_version") == revision and C.available(document, row):
             signed[state] = row  # transition() prefers the last matching available record.
+    # A low-space failure is not a missing test. Never cross one under the
+    # generic consent for untested steps. Only an explicitly scoped target
+    # or an independently passing full result can be in the signed graph.
+    for row in GUARDED.guarded_steps(document, observed["topology"]):
+        if (row["parts"].keys() == observed["parts"].keys() and row["topology"] == observed["topology"]
+                and row["kernel_package_version"] == revision and C.host_matches(row["host"], observed["host"])):
+            withdrawn.add(tuple(row["parts"][name] for name in names))
     if len(signed) + len(withdrawn) > MAX_ROWS:
         return _result("unavailable", "The catalogue exceeds the route search limit.")
     current = signed.get(start)

@@ -1,4 +1,4 @@
-import json, sys, time, unittest
+import json, ssl, sys, time, unittest
 from tempfile import TemporaryDirectory
 from unittest import mock
 from pathlib import Path
@@ -74,12 +74,24 @@ class VersionTests(unittest.TestCase):
         responses = [page(1, ["v1.67.0", "v1.66.1"], True), page(2, ["v1.66.2"], False)]
         limited = C.urllib.error.HTTPError("https://api.github.com", 403, "limit reached", {}, None)
         self.addCleanup(C._releases.pop, "cdi", None)
-        with mock.patch.object(C, "fetch_json", side_effect=[limited, *responses]) as request:
-            versions, error = C.releases("cdi", force=True)
-        self.assertEqual("", error)
-        self.assertEqual("v1.66.2", C.next_step("v1.66.1", versions))
-        self.assertEqual([C.GITHUB.format(repo), *(f"https://github.com/{repo}/releases?expanded=false&page={i}&q=prerelease%3Afalse"
-                                                  for i in (1, 2))], [call.args[0] for call in request.call_args_list])
+        refused = C.urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        for failure in (limited, refused):
+            with mock.patch.object(C, "fetch_json", side_effect=[failure, *responses]) as request:
+                versions, error = C.releases("cdi", force=True)
+            self.assertEqual("", error)
+            self.assertEqual("v1.66.2", C.next_step("v1.66.1", versions))
+            self.assertEqual(f"https://github.com/{repo}/releases?q=prerelease%3Afalse", C._releases["cdi"]["source"])
+            self.assertEqual([C.GITHUB.format(repo), *(f"https://github.com/{repo}/releases?expanded=false&page={i}&q=prerelease%3Afalse"
+                                                      for i in (1, 2))], [call.args[0] for call in request.call_args_list])
+        for errors in ([refused, responses[0], refused],
+                       [C.urllib.error.URLError(ssl.SSLCertVerificationError("verification failed"))],
+                       [C.urllib.error.HTTPError(C.GITHUB.format(repo), 404, "not found", {}, None)]):
+            C._releases.clear()
+            with mock.patch.object(C, "fetch_json", side_effect=errors) as request:
+                versions, error = C.releases("cdi", force=True)
+            self.assertEqual(len(errors), request.call_count)
+            self.assertTrue(error)
+            self.assertEqual([], versions)
         for corrupt in (lambda p: p["releasesIndexRoute"].update(filterPhrase=""), lambda p: p["releasesIndexRoute"].update(page=2),
                         lambda p: p["releasesIndexRoute"]["repository"].update(name="other"),
                         lambda p: p["releasesIndexRoute.Results"].update(value='<a href="/other/releases/tag/v1.67.0">')):

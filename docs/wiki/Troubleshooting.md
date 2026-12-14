@@ -313,7 +313,7 @@ this installation → Permissions** gives the one `kubectl` command that brings
 them up to date.
 
 **Set reservations from use stopped part way.** One app did not run again
-within ten minutes of its new reservation; the job names it and what it
+within ten minutes for each turn of its restart; the job names it and what it
 reserved before, and the apps after it were not changed. That app keeps its new
 reservation: look at its events, and if the reservation is why (its new pod
 waits for room, say), set what it had back in **Edit**. Then review again: apps

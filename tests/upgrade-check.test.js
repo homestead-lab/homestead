@@ -31,13 +31,15 @@ test("a move through a missing test shows the CI versions and offers no apply ac
   assert.doesNotMatch(run("rendered"), /Review first update|Apply update/);
 });
 
-test("a storage hold and a different Homestead release explain why a move cannot start", async () => {
+test("a move across Homestead releases requires the exact kernel package", async () => {
   const run = page();
   const spec = {homestead:"2.9.1-dev.26", topology:"three-server-ha", parts:{k3s:"v1.37.3+k3s1"}, host:{kernel:"7.0.0-44",sysctls:{}}};
   const installed = {spec,move:{status:"unavailable",reason:"No tested set is published for Homestead 2.9.1-dev.26."}};
   run(`STATE.data.components = {installed_combination:${JSON.stringify(installed)}}; STATE.data.validated = {settings:{platform:"validated"}}`);
   const catalogue = run("combinationCatalogue")([{...spec, homestead:"2.9.1-dev.24",id:"old",upgrades_from:[]}]);
-  assert.match(catalogue, /This test covers Homestead 2.9.1-dev.24. You are running 2.9.1-dev.26/);
+  assert.match(catalogue, /did not record the exact kernel package/);
+  const pinned = {...spec,kernel_package_version:"7.0.0-44.44"};
+  assert.equal(run("combinationEligibility")({...pinned, id:"new", homestead:"2.9.1-dev.24"}, {spec:pinned}), "");
   assert.doesNotMatch(catalogue, /Plan a move/);
   const status = run("combinationMoveStatus");
   assert.match(status(installed), /No tested set is published/);
@@ -84,9 +86,65 @@ test("test cluster failures keep recovery details visible and escape profile and
   const status = page()("rehearsalStatus");
   const latest = {outcome:"failure",date:"2026-12-11",run:"javascript:bad",reasons:["<profile> — Low disk space. Both files verified after 2m 28s. <script>"]};
   const result = status({latest});
+  const normal_profile = {topology:"three-server-ha",homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1",longhorn:"v1.13.0"},
+    host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},kernel_package_version:"7.0.0-48.48"};
+  const mixed = status({latest:{...latest,outcome:"failure",normal_profile}});
+  assert.match(mixed,/Apps and restart with enough space[\s\S]*Passed[\s\S]*low disk space[\s\S]*Failed/);
+  assert.match(mixed,/Versions in this test[\s\S]*7.0.0-48.48[\s\S]*v1.13.0/);
+  assert.doesNotMatch(mixed,/Plan a move|Apply update/);
+  assert.doesNotMatch(result,/Apps and restart with enough space/);
   assert.match(result,/Did not pass[\s\S]*separate test cluster[\s\S]*Low disk space\.<\/div><div>Both files verified after 2m 28s/);
   assert.doesNotMatch(result,/<profile>|<script>|javascript:bad/);
   assert.match(status({latest:{...latest,outcome:"success",reasons:[]}}), /Passed/);
+});
+
+test("validated sets keep the storage failure, both test links and a guarded review", () => {
+  const run = page();
+  const target = {id:"guarded", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},
+    kernel_package_version:"7.0.0-48.48",homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1"},blocked_volumes:["rwx"],recovery_seconds:129,
+    install_run:"https://github.com/homestead-lab/homestead/actions/runs/42",rolling_run:"https://github.com/homestead-lab/homestead/actions/runs/43",
+    upgrades_from:[], tested:"2026-12-13"};
+  const installed = {spec:target,move:{status:"unavailable",reason:"No tests"},conditional:[{target,disk_count:3}]};
+  const offer = run("conditionalOffer")(installed);
+  assert.match(offer,/Validated update/);
+  assert.match(offer,/This cluster[\s\S]*Enough space/);
+  assert.match(offer,/<details[^>]*data-disclosure="test-guarded">\s*<summary>Homestead test results[\s\S]*separate three-host cluster[\s\S]*simulated low disk space[\s\S]*2m 9s/);
+  assert.doesNotMatch(offer,/ui-callout warn|This cluster needs more/);
+  const local = run("localDiskStatus");
+  assert.equal(local(null),"");
+  assert.match(local({state:"low",reason:"disk3 needs 5 GiB more free space."}),/ui-callout warn[\s\S]*This cluster[\s\S]*disk3 needs 5 GiB/);
+  assert.doesNotMatch(local({state:"unknown",reason:"No readings"}),/ui-callout warn|Enough space|needs more disk space/);
+  assert.match(offer,/runs\/42[\s\S]*runs\/43/);
+  assert.match(offer,/Review update/);
+  assert.equal(run("combinationMoveStatus")(installed), "");
+  run(`STATE.data.components = {installed_combination:${JSON.stringify(installed)}}; STATE.data.validated = {settings:{platform:"validated"}}`);
+  const html = run("combinationCatalogue")([target]);
+  assert.match(html,/Validated/);
+  assert.match(html,/reviewCombinationMove/);
+  assert.doesNotMatch(html,/showCombinationPath|Conditional set/);
+  run('STATE.data.components.installed_combination.conditional[0].disk_check = {state:"low",reason:"disk3 needs 5 GiB more free space."}');
+  const blocked = run("combinationCatalogue")([target]);
+  assert.match(blocked,/disk3 needs 5 GiB/);
+  assert.doesNotMatch(blocked,/reviewCombinationMove/);
+});
+
+test("conditional updates show recovery evidence and need their own consent", async () => {
+  const run = page();
+  const target = {id:"conditional", topology:"three-server-ha",host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-48-generic"},
+    homestead:"2.9.0",parts:{k3s:"v1.37.3+k3s1"},blocked_volumes:["rwx"],recovery_seconds:121};
+  const offer = run("conditionalOffer");
+  assert.match(offer({conditional:[{target,disk_count:6}]}), /Conditional set[\s\S]*Enough space[\s\S]*2m 1s[\s\S]*Review conditional update/);
+  const held = offer({conditional:[{target,reason:"Need 20 GiB more space."}]});
+  assert.match(held,/Need 20 GiB/);
+  assert.doesNotMatch(held,/Review conditional update/);
+  run(`globalThis.result = {}; globalThis.disk = {checked:false}; globalThis.button = {};
+    globalThis.sent = []; $ = id => id === "#comboMoveResult" ? result : disk;
+    api = async (path, options) => { sent.push(JSON.parse(options.body)); return {operation:"conditional"} };
+    toast = () => {}; closeModal = () => {}; clusterComponentsPaint = () => {};`);
+  await run('startCombinationMove(button,"move","hash",false,true)');
+  assert.equal(run("sent.length"), 0);
+  await run('disk.checked=true; startCombinationMove(button,"move","hash",false,true)');
+  assert.equal(run("sent[0].accept_disk_risk"), true);
 });
 
 test("starting a move with an untested step requires consent tied to the reviewed plan", async () => {

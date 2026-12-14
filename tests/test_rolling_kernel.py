@@ -54,6 +54,28 @@ class KernelRollTests(unittest.TestCase):
         self.document = {"ha_combinations": [source]}
         self.receipts = [proof(self.trial, phase) for phase in ("fresh", "upgrade")]
 
+    def test_preview_needs_no_signed_source_but_cannot_publish_even_with_one(self):
+        request = dict(source=self.src, target=self.dst)
+        trial = ci.kernel_preview({}, request, PACKAGES)
+        preview = proof(trial, "upgrade")
+        del preview["guests"]["pressure"]
+        ci.validate_preview(preview, trial, "upgrade", RUN, REVISION)
+        with self.assertRaises(ValueError):
+            ci.record(self.document, trial, [preview], RUN, REVISION)
+        with self.assertRaises(ValueError):
+            ci.trial_phases(trial)
+        preview["guests"]["smoke"]["kernel_roll"].pop()
+        with self.assertRaises(ValueError):
+            ci.validate_preview(preview, trial, "upgrade", RUN, REVISION)
+        for invalid in (dict(source=self.dst, target=self.src), dict(request, target=self.dst | {"homestead": "1.2.3"})):
+            with self.assertRaises(ValueError):
+                ci.kernel_preview({}, invalid, PACKAGES)
+        with self.assertRaises(ValueError):
+            ci.kernel_preview({}, request, {})
+        self.document["ha_combinations"][0]["withdrawn"] = True
+        with self.assertRaises(ValueError):
+            ci.kernel_preview(self.document, request, PACKAGES)
+
     def test_discover_publish_and_resolve_only_the_proven_path(self):
         versions = {p: [v] for p, v in self.src["parts"].items()}
         static = ci.candidates_for_profile(self.document, [(self.dst["homestead"], self.dst["host"])], ci.combinations.HA,
@@ -156,6 +178,36 @@ class KernelRollTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "did not agree"):
                 runner.rolling.witness(machines, "node1")
 
+    def test_incomplete_roll_diagnoses_the_actual_claims_without_reusing_prior_success(self):
+        from unittest.mock import MagicMock, patch
+        guest, work = Mock(), MagicMock()
+        row = {"kernel_roll": [{"volumes": {"rwx": {"verified": True}}}, {"node": "third"}]}
+        with patch.object(runner.checks, "recovery_diagnostics", return_value="") as diagnostic:
+            runner.record_recovery(guest, work, "smoke", row, {}, True)
+            diagnostic.assert_called_once_with(guest, "edge", {})
+            row["checks"] = []
+            runner.record_recovery(guest, work, "smoke", row, {}, True)
+            diagnostic.assert_called_with(guest, "smoke", {})
+
+    def test_first_storage_read_retries_api_disconnect_without_skipping_any_copy(self):
+        import json
+        from unittest.mock import patch
+        guest = runner.vm.Guest(None, None)
+        volume = json.dumps({"metadata": {"uid": "original"}, "spec": {"numberOfReplicas": 2},
+                             "status": {"robustness": "healthy"}})
+        engines = json.dumps({"items": [{"spec": {}, "status": {"currentState": "running",
+                              "replicaModeMap": {"a": "RW", "b": "RW"}}}]})
+        replicas = json.dumps({"items": [{"metadata": {"name": n}, "spec": {"nodeID": n},
+                                         "status": {"currentState": "running"}} for n in ("a", "b")]})
+        replies = [RuntimeError("connection refused")] + ["pv", volume, engines, replicas] * 2
+        with patch.object(guest, "kubectl", side_effect=replies) as query, patch.object(runner.vm.time, "sleep"):
+            checked = runner.rolling.volumes(guest, True)
+        self.assertEqual(query.call_args_list[0], query.call_args_list[1])
+        self.assertEqual({"rwo", "rwx"}, set(checked))
+        self.assertTrue(all(row["copies"] == ["a", "b"] for row in checked.values()))
+        with patch.object(guest, "kubectl", return_value=""), self.assertRaisesRegex(ValueError, "no bound volume"):
+            runner.rolling.volumes(guest, True)
+
     def test_failed_storage_reads_stop_the_runner_before_upgrading_the_next_host(self):
         from unittest.mock import patch
         members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
@@ -176,6 +228,25 @@ class KernelRollTests(unittest.TestCase):
         self.assertIn("homestead-kernel-restart", install)
         for peer in members[1:]:
             peer.ssh.assert_not_called()
+
+    def test_healthy_test_volumes_do_not_let_a_roll_pass_an_unavailable_app(self):
+        from unittest.mock import patch
+        members = [Mock(address=f"192.0.2.{n}") for n in (1, 2, 3)]
+        first = members[0]
+        state = {g.address: {"boot_id": g.address, "host": self.src["host"]} for g in members}
+        first.kubectl.return_value = "ok"
+        first.wait = runner.vm.Guest(None, None).wait
+        steps = []
+        with patch.object(runner.rolling, "snapshot", return_value=state), patch.object(runner.rolling, "volumes"), \
+                patch.object(runner.rolling, "stage") as stage, patch.object(runner.rolling, "witness"), \
+                patch.object(runner.vm, "new_boot", return_value=True), patch.object(runner.checks, "read_holders"), \
+                patch.object(runner.vm, "homestead_pod", side_effect=RuntimeError("ContainerCreating")), \
+                patch.object(runner.vm.time, "sleep"), patch.object(runner.vm.time, "time", side_effect=[0, 0, 1, 1, 2, 2, 1203]), \
+                self.assertRaisesRegex(RuntimeError, "Homestead to return after rebooting 192.0.2.1.*ContainerCreating"):
+            runner.rolling.run(first, members, self.trial, "marker", steps, Mock(), Mock())
+        stage.assert_called_once()
+        self.assertEqual(1, len(steps))
+        self.assertNotIn("homestead_pod", steps[0])
 
     def test_rebooted_server_must_rejoin_with_its_own_api_ready(self):
         from unittest.mock import patch

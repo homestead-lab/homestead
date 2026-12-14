@@ -5,6 +5,7 @@ import re
 import time
 
 import homestead_fetch as FETCH
+import homestead_combinations as COMBINATIONS
 import homestead_shared as SHARED
 
 REPO = "homestead-lab/homestead"
@@ -100,11 +101,30 @@ def _runs(fetch):
                     or not re.fullmatch("[0-9a-f]{40}", r["head_sha"])
                     or any((r.get(k) or {}).get("full_name") != REPO for k in ("repository", "head_repository"))):
                 raise ValueError("GitHub returned a different release workflow or repository.")
+            if event == "workflow_dispatch" and r.get("display_title") == "Rolling kernel preview (diagnostic only)":
+                continue
             runs.append(r)
     return sorted(runs, key=lambda r: r["id"], reverse=True)
 
 
-def _reasons(job, fetch):
+def workload_profile(spec):
+    """Only accept public version fields, never arbitrary guest data or instructions."""
+    if not isinstance(spec, dict) or set(spec) != {*COMBINATIONS.FIELDS, "kernel_package_version"}:
+        return None
+    try:
+        COMBINATIONS.check_spec(spec)
+    except (ValueError, TypeError):
+        return None
+    parts = COMBINATIONS.PARTS
+    if (spec["topology"] not in ("single-node", COMBINATIONS.HA)
+            or not COMBINATIONS.valid_kernel_package_version(spec["kernel_package_version"])
+            or spec["host"]["sysctls"].keys() != {"kernel.apparmor_restrict_unprivileged_unconfined"}
+            or parts.REGISTRY.keys() - spec["parts"].keys() - parts.DISTRIBUTIONS.keys()):
+        return None
+    return spec
+
+
+def _reasons(job, fetch, profiles=None):
     name = _text(job.get("name"), 180)
     steps = [s for s in job.get("steps", []) if s.get("conclusion") in FAILED]
     step = _text(steps[0].get("name"), 120) if steps else ""
@@ -118,7 +138,7 @@ def _reasons(job, fetch):
     matched = re.fullmatch(re.escape(API) + r"check-runs/([1-9][0-9]{0,17})", check)
     if not matched:
         return [reason]
-    # Diagnostic annotations contain only check/stage names; never read raw guest logs.
+    # Read only structured diagnostics. Never fetch raw guest logs.
     try:
         notes = fetch(f"check-runs/{matched[1]}/annotations?per_page=32")
         codes = [n.get("message") for n in notes if n.get("annotation_level") == "failure"
@@ -129,6 +149,15 @@ def _reasons(job, fetch):
                          and (detail := recovery_explanation(n.get("message")))), "")
         pressure = "pressure/disk-pressure-restart"
         relief = "pressure/pressure-relief"
+        if profiles is not None and pressure in codes and name.lower().startswith("rehearse (fresh)"):
+            reports = [n.get("message") for n in notes if n.get("annotation_level") == "notice"
+                       and n.get("title") == "Homestead workload checks"]
+            if len(reports) == 1 and isinstance(reports[0], str) and len(reports[0]) <= 2048:
+                try:
+                    if profile := workload_profile(json.loads(reports[0])):
+                        profiles.append(profile)
+                except (ValueError, RecursionError):
+                    pass  # A bad optional annotation must not hide a failure.
         if recovery and (pressure in codes or relief in codes):
             reasons = [explanation(pressure if pressure in codes else relief) + " " + recovery] + [
                 reason for code in codes if code not in (pressure, relief) and (reason := explanation(code))]
@@ -153,10 +182,11 @@ def latest(fetch, previous=None):
             j["name"].lower().startswith("rehearse") and j["conclusion"] == "success" for j in jobs
         ):
             continue  # Discovery completed without an eligible candidate.
-        reasons = []
+        reasons, profiles = [], []
         for job in [j for j in jobs if j["conclusion"] in FAILED][:3]:
-            reasons.extend(_reasons(job, fetch))
+            reasons.extend(_reasons(job, fetch, profiles))
         return {"id": run_id, "attempt": attempt, "run": f"https://github.com/{REPO}/actions/runs/{run_id}/attempts/{attempt}",
+                **({"normal_profile": profiles[0]} if len(profiles) == 1 and r["conclusion"] == "failure" else {}),
                 "date": r["updated_at"], "outcome": r["conclusion"], "reasons": reasons}
     return previous  # Keep the last candidate across nights without a new one.
 

@@ -74,7 +74,11 @@ function modal(t, h, wide, contextClass = "") {
   $("#modal").classList.remove("hidden");
   paintModalBack();
   syncDialogHead();
-  if (opening || retitled) focusModal();
+  if (opening || retitled) {
+    // The shared box can retain the previous dialog's scroll position.
+    $(".modalbox").scrollTop = 0;
+    focusModal();
+  }
 }
 
 /* Every dialog is drawn by the dialog engine (design.md, Dialog shapes).

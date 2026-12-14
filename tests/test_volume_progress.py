@@ -83,15 +83,36 @@ class VolumesListTests(unittest.TestCase):
     def tearDown(self):
         server.KUBE_HELPERS.kget = self._kget
 
-    def serve(self, volumes, engines):
+    def serve(self, volumes, engines, snapshots=None):
         def kget(path):
             if path.endswith("/volumes"):
                 return {"items": volumes}
             if path.endswith("/engines"):
                 return {"items": engines}
+            if path.endswith("/snapshots") and snapshots is not None:
+                return snapshots
             return {"items": []}
         server.KUBE_HELPERS.kget = kget
         return {row["name"]: row for row in STORAGE.get_volumes()}
+
+    def test_snapshot_badge_counts_ready_entries_per_volume(self):
+        def snap(name, **status):
+            return {"metadata": {"name": name}, "spec": {"volume": "a"}, "status": status}
+
+        deleting = snap("deleting", readyToUse=True)
+        deleting["metadata"]["deletionTimestamp"] = "now"
+        rows = self.serve([lh_volume("a"), lh_volume("b")], [], {"items": [
+            snap("daily", readyToUse=True, userCreated=True), snap("system", readyToUse=True),
+            snap("creating"), snap("removed", readyToUse=True, markRemoved=True),
+            snap("failed", readyToUse=True, error="failed"), deleting]})
+        self.assertEqual(2, rows["a"]["ready_snapshot_count"])
+        self.assertEqual({"cleanup": 1}, rows["a"]["pending_snapshots"])
+        self.assertEqual(0, rows["b"]["ready_snapshot_count"])
+
+    def test_unread_snapshot_counts_are_not_zero(self):
+        for listing in ({}, {"metadata": {"continue": "more"}, "items": []}):
+            rows = self.serve([lh_volume("a")], [], listing)
+            self.assertIsNone(rows["a"]["ready_snapshot_count"])
 
     def test_the_list_carries_rebuild_and_restore_progress(self):
         rows = self.serve(

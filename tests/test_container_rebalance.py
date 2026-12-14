@@ -722,7 +722,7 @@ class PickedTests(unittest.TestCase):
         self.assertEqual("viewer", C.ROUTES[("POST", "/api/workloads/rebalance/review")][0])
 
 
-class PickedJobTests(unittest.TestCase):
+class PickedJobFixture(unittest.TestCase):
     def setUp(self):
         self.c = Hosts(self)
         for name in ("frigate", "ha", "tiny"):
@@ -740,6 +740,12 @@ class PickedJobTests(unittest.TestCase):
             reply = C.start_run(ROUTES.Request("POST", "/api/workloads/rebalance", {}, body, "op", "admin"))
         return reply, start
 
+    def item(self, picks):
+        _, start = self.started(picks)
+        return {"id": "op1", "ref": start.call_args[0][4]}
+
+
+class PickedJobTests(PickedJobFixture):
     def test_picks_start_a_job_that_stops_on_failure(self):
         reply, start = self.started([{"id": "lab/ha", "to": "k1"}])
         self.assertEqual(202, reply.code)
@@ -754,10 +760,6 @@ class PickedJobTests(unittest.TestCase):
             reply = C.start_run(ROUTES.Request("POST", "/api/workloads/rebalance", {}, body, "op", "admin"))
         self.assertEqual(409, reply.code)
         self.assertIn("rows", reply.body["plan"])
-
-    def item(self, picks):
-        _, start = self.started(picks)
-        return {"id": "op1", "ref": start.call_args[0][4]}
 
     def test_a_change_before_a_move_fails_the_job_and_leaves_the_rest(self):
         item = self.item([{"id": "lab/ha", "to": "k1"}, {"id": "lab/tiny", "to": "k3"}])
@@ -787,7 +789,7 @@ class PickedJobTests(unittest.TestCase):
         self.assertEqual("moved", item["ref"]["results"][0]["result"])
 
 
-class ReviewFixTests(PickedJobTests):
+class ReviewFixTests(PickedJobFixture):
     """The final review's findings (#366)."""
     def test_a_budget_tightened_after_the_start_stops_a_chosen_move(self):
         item = self.item([{"id": "lab/ha", "to": "k1"}])

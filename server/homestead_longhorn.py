@@ -41,6 +41,7 @@ import homestead_longhorn_target as BACKUP_TARGET
 import homestead_longhorn_backups as BACKUPS
 import homestead_longhorn_restore as RESTORE
 import homestead_schedule_clashes as CLASHES
+import homestead_restart_prep as PREP
 
 kget = ksend = None
 LHNS = "longhorn-system"
@@ -226,6 +227,8 @@ def restore_reviewed(b):
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
+    ("GET", "/api/lh/restart-prep"): ("admin", PREP.preview),
+    ("POST", "/api/lh/restart-prep"): ("admin", PREP.submit),
     ("POST", "/api/lh/restore"): ("admin", lambda request: restore_reviewed(request.body)),
     ("POST", "/api/lh/job"): ("operator", lambda request: JOBS.save_job(request.body)),
     ("POST", "/api/lh/job/delete"): ("admin", lambda request: JOBS.delete_job(request.body["name"])),
@@ -252,6 +255,7 @@ ROUTES = {
 def register(ops):
     """The job store's entry for a protection run (#622)."""
     ops.RESOLVERS["protect-run"] = JOBS.run_status
+    ops.RESOLVERS[PREP.KIND] = PREP.resolve
 
 
 # What the move source and the move engine read through this module, which

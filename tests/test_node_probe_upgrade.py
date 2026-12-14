@@ -153,7 +153,7 @@ class ProbeAccountTests(unittest.TestCase):
                          rules)
 
 
-class ReconcileTests(unittest.TestCase):
+class ReconcileFixture(unittest.TestCase):
     def setUp(self):
         self.objects = {}
         self.sent = []
@@ -184,6 +184,8 @@ class ReconcileTests(unittest.TestCase):
         self.objects[f"/api/v1/namespaces/lab/configmaps/{name}"] = {
             "metadata": {"name": name}, "data": scripts}
 
+
+class ReconcileTests(ReconcileFixture):
     def test_an_out_of_date_probe_is_updated_and_restarted(self):
         self._install("homestead-nodeprobe", {"probe.py": "print(0)" + chr(10) + "",
                                               "smart.py": "print(0)" + chr(10) + ""})
@@ -268,7 +270,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual("keep me", written["data"]["local.conf"])
 
 
-class PodSpecTests(ReconcileTests):
+class PodSpecTests(ReconcileFixture):
     """An installed probe's pod spec follows the release too: its images, and
     the watchdog's record folder (homestead_watchdog.py)."""
     def _patches(self):
