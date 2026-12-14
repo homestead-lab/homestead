@@ -17,8 +17,11 @@ function toast(msg, kind = "") {
     close.addEventListener("click", () => d.remove());
     // It stays while the person looks away, and goes at their next action:
     // toasts sit where a dialog's main button is, so it must not stay on top.
+    // Typing and Tab are not that action: a keyboard user fixing the cause
+    // still reads it, and Tab reaches Dismiss. Enter and Escape are.
     const leave = event => {
       if (box.contains(event.target)) return;
+      if (event.type === "keydown" && event.key !== "Enter" && event.key !== "Escape") return;
       d.remove();
       document.removeEventListener("pointerdown", leave, true);
       document.removeEventListener("keydown", leave, true);
