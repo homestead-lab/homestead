@@ -233,7 +233,7 @@ function osUpdatesHostsHtml(r, actions = false) {
   const rows = Object.entries(r.hosts || {}).sort(([a], [b]) => a.localeCompare(b)).map(([name, f]) => [
     `${actions ? `${osUpdatesRowPick(name, f, r)}<button type="button" class="linkish" onclick="closeModal();nodeDetail(${jsq(name)})"><b>${esc(name)}</b></button>` : `<b>${esc(name)}</b>`}<div class="dim xs">${esc(f.os || "")}${busy.includes(name) ? " · checking now…"
       : f.at ? ` · read ${esc(hostOsAge(f.at))}${actions ? "" : esc(hostOsNext(f.at, r.every_s))}` : ""}${check.failed?.[name] ? ` · <span class="bad">${esc(check.failed[name])}</span>` : ""}</div>${actions ? osUpdatesRowWaiting(name, f, r) : ""}`,
-    (f.updates || []).length ? `${f.updates.length}${f.security ? ` ${UI.chip(`${f.security} security`, "warn")}` : ""}` : "up to date",
+    (f.updates || []).length ? `${f.updates.length}${f.security ? ` ${UI.chip(`${f.security} security`, "warn")}` : ""}` : f.reboot ? "Installed" : "up to date",
     f.reboot ? UI.chip("needed", "warn") : "—",
     hostOsAuto(f.auto),
     ...(actions ? [osUpdatesRowAction(name, f, r)] : []),
@@ -289,7 +289,7 @@ window.osUpdatesCardPaint = async signal => {
       `<div class="ui-stack">
         ${run ? UI.progress(Math.round((run.index || 0) * 100 / Math.max(1, (run.nodes || []).length)),
           {label: "Updating hosts one at a time", detail: run.message || ""}) : ""}
-        ${last ? UI.callout(last.status === "failed" ? "bad" : "info", osUpdatesLastRun(last), `${esc(last.message || "")}${osUpdatesSkipLine(r, "<br>")}`)
+        ${last ? UI.callout(osLastTone(last), osUpdatesLastRun(last), `${esc(last.message || "")}${osUpdatesSkipLine(r, "<br>")}`)
           : !run && r.window_skip ? UI.callout("warn", "", osUpdatesSkipLine(r)) : ""}
         ${check.running ? UI.progress(Math.round(check.done.length * 100 / Math.max(1, check.hosts.length)),
           { label: "Reading every host again", detail: `${check.done.length} of ${check.hosts.length} · Each host refreshes its package lists first.` }) : ""}
@@ -387,7 +387,7 @@ function osUpdatesStatusHtml(r) {
     ${results(run) ? `<ul class="osu-results small">${results(run)}</ul>` : ""}
     ${osUpdatesHoldsHtml(run)}`;
   // The last run as a notice: a failed one is an error, the rest information (UI.callout).
-  return last ? UI.callout(last.status === "failed" ? "bad" : "info",
+  return last ? UI.callout(osLastTone(last),
       { html: `${esc(osUpdatesLastRun(last))}${last.finished ? ` · ${esc(hostOsAge(last.finished))}` : ""}` },
       `${esc(last.message || "")}${osUpdatesSkipLine(r, last.message ? "<br>" : "")}`, { className: "small" })
     : r.window_skip ? `<div class="note small">${osUpdatesSkipLine(r)}</div>` : "";
@@ -404,7 +404,10 @@ function osUpdatesHoldsHtml(run) {
 }
 // A run of the hosts someone chose, not of every host.
 const osuSmaller = run => run.reason === "asked-hosts" && (run.nodes || []).length;
-const osUpdatesLastRun = last => osuSmaller(last) ? `Last run: ${last.nodes.join(", ")}, ${last.status || "finished"}` : `Last run ${last.status || "finished"}`;
+const osRestartDeferred = last => last.status === "succeeded" && last.results?.some(row => row.restart_needed);
+const osLastTone = last => last.status === "failed" ? "bad" : osRestartDeferred(last) ? "warn" : "info";
+const osUpdatesLastRun = last => osRestartDeferred(last) ? "Last update left a restart pending"
+  : osuSmaller(last) ? `Last run: ${last.nodes.join(", ")}, ${last.status || "finished"}` : `Last run ${last.status || "finished"}`;
 // A run that stopped after its first host (homestead_os_rollout.stopped_after_first), which Continue finishes.
 const osUpdatesContinuable = r => {
   const last = r?.rollout;
@@ -539,8 +542,8 @@ function osUpdatesReviewHost(h, several, plain) {
   const restart = h.reboot ? `${UI.chip("needed", "warn")} <span class="dim xs">${esc(h.reboot_for || "to finish an update")}</span>`
     : h.kernel_update?.kernel ? `${UI.chip("needed", "warn")} <span class="dim xs">to start the tested kernel</span>`
     : h.updates.some(u => HOS_KERNEL.test(u.name)) ? `${UI.chip("likely", "warn")} <span class="dim xs">a kernel update is in the list</span>`
-    : "Only if an update asks for one";
-  return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : h.kernel_update?.kernel ? "Tested kernel update" : "Up to date"], ["Restart", restart],
+    : "Only if needed";
+  return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : h.kernel_update?.kernel ? "Tested kernel update" : h.reboot ? "Installed" : "Up to date"], ["Restart", restart],
       h.homestead_here ? ["Homestead's leader", `${UI.chip("runs on this host", "info")} <span class="dim xs">This page may go offline briefly during restart. Updates continue.${several ? " It is updated last." : ""}</span>`] : null])}
     ${h.kernel_update?.reason && h.kernel_update.pending_package ? UI.callout("warn", "Kernel held",
       `${esc(h.kernel_update.pending_package)} requires a tested update for this cluster. Other OS fixes can proceed.`) : ""}
@@ -577,6 +580,7 @@ function osUpdatesReviewHtml(review, restart, chosen) {
     ${UI.lead(several
       ? `Update <span id="osu_review_order">${osuOrder(review, first)}</span>, one at a time. A failure stops the run. Other hosts pause automatic updates.`
       : `Update <b>${esc(names[0])}</b>. ${others}`)}
+    ${several && osuWait(review.soak_s) ? `<p class="small">Monitor the first host for ${esc(osuSpan(osuWait(review.soak_s)))}.</p>` : ""}
     ${kernels.map(kernelUpdateReview).join("")}
     ${several ? UI.button("Prepare storage for faster restarts", `restartPrep(${JSON.stringify(names)})`, {attrs:'data-need="admin"'}) : ""}
     ${review.hosts.map(h => several ? UI.section(h.node, osUpdatesReviewHost(h, true, true)) : osUpdatesReviewHost(h, false, !!review.blocked)).join("")}

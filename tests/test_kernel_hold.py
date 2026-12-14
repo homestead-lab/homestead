@@ -91,7 +91,12 @@ class InstallTests(Base):
         del self.dest["withdrawn"], self.dest["kernel_upgrades_from"]
         self.assertIn("reason", self.offer())
         self.listing(VALIDATED_45)
-        self.assertIn("reason", EDGES.updates(["one"], live=True)["one"])
+        held = EDGES.updates(["one"], live=True)["one"]
+        self.assertIn("reason", held)
+        self.assertTrue(held["no_match"])
+        self.assertTrue(self.offer()["no_match"])
+        self.hosts["one"] = ("7.0.0-44-generic", "")
+        self.assertNotIn("no_match", self.offer())
         self.assertEqual("", KERNEL.fallback(FACTS))
 
     def test_stages_only_the_pinned_kernel_and_selects_its_boot_entry(self):
@@ -102,6 +107,13 @@ class InstallTests(Base):
         self.assertIn("homestead-kernel-restart", command)
         self.assertEqual(0, subprocess.run(["sh", "-n"], input=command, text=True).returncode)
         self.assertEqual("", KERNEL.install_command(FACTS, {}))
+
+    def test_custom_kernel_move_selects_one_boot_without_overwriting_a_pin(self):
+        command = KERNEL.install_command(FACTS, self.offer(), once=True)
+        self.assertIn('grub-reboot "$SUB>$ENT"', command)
+        self.assertNotIn("GRUB_DEFAULT=", command)
+        self.assertLess(command.index("test ! -e " + KERNEL.GRUB_FILE), command.index("apt-get"))
+        self.assertEqual(0, subprocess.run(["sh", "-n"], input=command, text=True).returncode)
 
 
 class UpgradeLaunchTests(Base):

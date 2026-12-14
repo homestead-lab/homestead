@@ -447,6 +447,8 @@ test("a refused restart's reason shows under the host, and the row offers Restar
   const t = await opened({ state: { rollout: { id: "os-2", status: "succeeded", reason: "asked-hosts", nodes: ["node-b"], message: "x",
     results: [{ node: "node-b", ok: true, note: "updates installed; restart not done: Something would keep this host from draining: 3 orphan records", restart_needed: true }] } } });
   const b = row(t.html(), "node-b");
+  assert.match(t.html(), /Last update left a restart pending/);
+  assert.doesNotMatch(b, /up to date/i);
   assert.match(b, /Something would keep this host from draining: 3 orphan records/);
   assert.doesNotMatch(b, /updates installed; restart not done/);
   assert.match(b, />Restart host…</);

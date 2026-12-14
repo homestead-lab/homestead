@@ -530,6 +530,23 @@ def _launch_upgrade(node, facts, ref):
         command += " && " + KERNEL_HOLD.install_command(facts, offer)
         if ref is not None:
             ref["staged_kernel"] = offer
+    return _launch_command(node, manager, command, _title(node, facts), ref)
+
+
+def stage_move_kernel(node, facts, rollout):
+    """Only the durable rollout can request an exact kernel. Do not run an ordinary OS upgrade."""
+    import homestead_move_kernel as MOVE
+    with VALIDATED.POLICY_LOCK:
+        offer = MOVE.authorize(rollout, node)
+        command = KERNEL_HOLD.install_command(facts, offer, once=rollout["kernel_policy"] == "any")
+        if not command or facts.get("upgrading") or facts.get("kernel_pending"):
+            raise ValueError(f"Cannot stage the reviewed kernel on {node}. Check host updates.")
+        ref = rollout["node"]
+        ref["staged_kernel"] = offer
+        return _launch_command(node, "apt", command, f"Install kernel {offer['kernel']} on {node}", ref)
+
+
+def _launch_command(node, manager, command, what, ref):
     # This launch's own id goes into the result, so a result left by an
     # earlier install is never read as this one's (upgrade_state(run=)).
     run = secrets.token_hex(6)
@@ -540,7 +557,6 @@ def _launch_upgrade(node, facts, ref):
               f"job=$(mktemp {STATUS}.{run}.XXXXXX) && "
               f"printf '%s\\n' {shlex.quote(unit)} > \"$job\" && "
               f"if systemd-run --unit={UNIT} --collect --quiet sh \"$job\"; then echo STARTED; else rm -f \"$job\"; fi")
-    what = _title(node, facts)
     lease = hostrun.hold(node, what, seconds=UPGRADE_HOLD)
     try:
         out, err = hostrun.run(node, script, timeout=60, change=what, holder=lease)

@@ -167,6 +167,27 @@ In **Settings → Updates**, **Validated only** applies to the host kernel and t
 managed platform together. **Kernel & platform updates** shows the next tested
 update for this cluster. Choose **Review update** to see what would change.
 If there is no eligible update, the card says **No newer tested update**.
+Hosts running different kernels are grouped by version. A tested kernel
+upgrade takes priority. When a newer set needs an untested upgrade on
+three Ubuntu servers, choose **Move to tested set** to review the steps.
+Opening the review makes no changes.
+
+Homestead lists the hosts to restart and the platform updates in order.
+Resolve any restart or storage issues and check again. Confirm the restarts,
+the untested steps and any disk space warning before starting. This approval
+applies only to the listed steps. **Validated only** stays on.
+
+If a restart would leave a volume with one healthy copy on another host,
+review the affected volumes and confirm the temporary risk separately.
+A second failure could cause data loss. The move cannot restart a host
+that holds the last healthy copy.
+
+Homestead installs the selected kernel package and restarts one host at a
+time using the usual drain checks. A host already running the exact package
+is skipped. The next host waits for the expected kernel, healthy apps and
+VMs, and all storage copies to recover. Platform updates follow the last
+restart. Follow progress in **Jobs**. Cancelling stops remaining steps.
+Completed changes stay in place and a submitted job can still finish.
 If a host is unavailable, bring it back online and choose **Check now**.
 Expand **Installed versions** to check the current versions. Under **Update
 policy**, expand **Tested versions** to browse the signed list.
@@ -205,17 +226,42 @@ Longhorn volumes. The signed result names both kernel revisions. The host
 update review shows which servers will move. The existing restart, drain,
 volume-health and canary checks still apply.
 
-The **Helm** page links to the same review for managed chart upgrades. An
-administrator can select **Custom** to allow platform upgrades without matching
-combination evidence and let the host package manager choose kernels. Homestead
-still checks known-bad platform releases. Existing installations keep an explicit
-custom choice covering both host and platform. Mixed preferences migrate to
-**Validated only**.
+The **Helm** page links to the same review for managed chart upgrades.
+An administrator chooses the **Cluster upgrade strategy** in Settings → Updates.
+Homestead remembers the choice for the cluster.
+
+- **Validated only** offers a tested destination for the installed cluster.
+- **Latest stable** shows one coordinated upgrade when the latest supported
+  stable versions are reachable. If they are already installed, no upgrade is
+  offered. A failed check explains what to resolve before reviewing an update.
+- **Custom** keeps individual controls and the optional cluster wizard.
+
+Latest stable and Custom allow untested combinations and let the host package
+manager choose kernels for ordinary OS updates. Both block known-bad releases.
+Changing the strategy starts no upgrades. Existing Custom installations keep
+their individual controls. Mixed preferences migrate to **Validated only**.
+
+In **Custom**, select **Upgrade cluster** to compare the latest stable releases
+with the latest reachable tested combination, or choose individual versions.
+The wizard keeps Longhorn at its installed version. Use the separate Longhorn
+review for storage upgrades. On three Ubuntu servers it offers a rolling kernel
+update when every host can run the same package. It skips hosts already there.
+
+When several hosts need a new kernel, the review shows which host goes first
+and how long Homestead will monitor it before continuing. The host update
+settings control both choices. Even with a zero-hour wait, the first host
+must pass its checks. A critical alert can pause the remaining steps.
+Homestead keeps Ubuntu automatic updates paused between these restarts.
+
+Review the affected hosts, restarts and component changes before starting.
+An untested destination needs explicit approval. Homestead checks health
+between changes and stops if a check fails. Review a fresh plan to continue
+from the installed versions. An approved Custom upgrade stays in Custom mode.
 
 The **Host OS** section also reports known kernel issues and workarounds. For
 example, on Ubuntu 26.04 the AppArmor setting
 `kernel.apparmor_restrict_unprivileged_unconfined` affects KubeVirt on kernel
-7.0.0-43. A rolling upgrade requires evidence for the whole combination, even
+7.0.0-43. In **Validated only**, rolling upgrades require evidence for the whole combination, even
 when CI has tested a kernel separately.
 
 ## Homestead updates

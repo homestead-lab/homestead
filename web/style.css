@@ -2077,6 +2077,20 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-next>div{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 .combo-next .combo-hint{margin-top:5px;font-size:13px}
 .combo-next .combo-impact{color:var(--tone-warn);margin-top:5px}
+.combo-hosts{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:12px;font-variant-numeric:tabular-nums}
+.combo-hosts span{min-width:0}
+.combo-hosts b{color:var(--tx);margin-right:5px}
+.combo-guidance{margin-top:10px}
+.cluster-upgrade-choices,.cluster-upgrade-fields{display:grid;gap:8px}
+.cluster-upgrade-choice{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line2);border-radius:12px;cursor:pointer}
+.cluster-upgrade-choice:has(:checked){background:var(--surf2);border-color:var(--tx)}
+.cluster-upgrade-choice:has(:disabled){opacity:.65;cursor:default}
+.cluster-upgrade-choice input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--tx)}
+.cluster-upgrade-choice span{display:block}
+.cluster-upgrade-fields label{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,2fr);gap:8px;align-items:center}
+.cluster-upgrade-fields select{width:100%;min-width:0}
+@media(max-width:480px){.cluster-upgrade-fields label{grid-template-columns:minmax(0,1fr);gap:4px}}
+.combo-storage-links{margin-top:12px;flex-wrap:wrap}
 @media(max-width:540px){.combo-next>.btn{width:100%}}
 .combo-catalogue{margin-top:14px}
 .combo-versions{margin-block:6px;container-type:inline-size}
@@ -2097,7 +2111,8 @@ html[data-theme="light"] .compose-editor{background:#fff}
 #combinationMoveStatus>.btn{margin-top:10px}
 @media(max-width:640px){
  .combo-timeline .ui-step-detail>.ui-more>summary{min-height:40px}
- .combo-switch .btn{min-height:40px}
+ .combo-switch{width:100%;display:grid;grid-template-columns:1fr 1fr 1fr}
+ .combo-switch .btn{min-height:44px;min-width:0;padding:6px 3px;white-space:normal;line-height:1.25}
  .combo-review .combo-hint{gap:4px 10px}
  .combo-review .combo-line strong{font-size:13px}
 }

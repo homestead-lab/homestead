@@ -147,6 +147,38 @@ test("Validated only offers one planned destination and ignores untested upstrea
   assert.match(card(report,true),/Available updates/);
 });
 
+test("mixed kernels show which hosts differ, what to do and only a real signed offer", () => {
+  const run = page(), card = run("componentsCard");
+  const kernel = {"k3s-1":"7.0.0-43-generic","k3s-3":"7.0.0-38-generic","k3s-2":"7.0.0-38-generic"};
+  const hosts = Object.fromEntries(Object.entries(kernel).map(([name,k]) => [name,{kernel:k,kernel_update:{no_match:true,reason:"held"}}]));
+  const report = {installed_combination:{host_differences:{kernel},reason:"Hosts differ."},
+    components:[{name:"Longhorn",id:"longhorn",installed:"v1.13.0",installed_validation:{status:"unknown"}}],
+    pairs:[finding("info","Unknown compatibility"),{status:"outside",title:"Known risk"}]};
+  report.pairs[0].status = "unchecked";
+  run(`STATE.data.validated = {settings:{platform:"validated"}}; STATE.data.kernelUpdates = {hosts:${JSON.stringify(hosts)}}`);
+  const html = card(report,true);
+  assert.match(html,/No newer tested update[\s\S]*k3s-1[\s\S]*7.0.0-43-generic[\s\S]*k3s-2, k3s-3[\s\S]*7.0.0-38-generic/);
+  assert.match(html,/Keep the current versions/);
+  assert.match(html,/Known risk/);
+  assert.match(html,/lhV2Upgrade/);
+  assert.doesNotMatch(html,/osUpdatesReview|Unknown compatibility|No test result|Hosts differ/);
+  report.installed_combination.newer_set = {id:"candidate",kernel:"7.0.0-48-generic",changes:{cdi:"v1.67.0",multus:"4.3.214"},requires_disk_check:true};
+  const preview = card(report,true);
+  assert.match(preview,/Newer tested set[\s\S]*7.0.0-48-generic · CDI v1.67.0 · Multus 4.3.214[\s\S]*reviewCombinationMove[\s\S]*Move to tested set/);
+  assert.doesNotMatch(preview,/osUpdatesReview|componentUpgrade|startCombinationMove|No newer/);
+  run('STATE.data.kernelUpdates.hosts["k3s-3"].kernel = "old"');
+  assert.doesNotMatch(card(report,true), /No newer tested update/);
+  run('STATE.data.kernelUpdates.hosts["k3s-3"].kernel = "7.0.0-38-generic"; STATE.data.kernelUpdates.checking = {running:true}');
+  assert.match(card(report,true), /Checking for tested updates/);
+  run('STATE.data.kernelUpdates.checking = {}; STATE.data.kernelUpdates.hosts["k3s-2"].kernel_update = {from:"7.0.0-38-generic",kernel:"7.0.0-43-generic",source_id:"a",target_id:"b"}');
+  assert.match(card(report,true), /Tested kernel update available[\s\S]*osUpdatesReview/);
+  assert.doesNotMatch(card(report,true), /Upgrade unavailable/);
+  report.installed_combination.host_differences.arch = {"<host>":"amd64","k3s-2":"<arm64>"};
+  const blocked = card(report,true);
+  assert.match(blocked,/Update check paused[\s\S]*CPU architecture/);
+  assert.doesNotMatch(blocked,/<host>|<arm64>|osUpdatesReview|No newer/);
+});
+
 test("a direct offer uses the component review and an ongoing job replaces the action", () => {
   const run = page(), card = run("componentsCard");
   run('STATE.data.validated = {settings:{platform:"validated"},combinations:[{id:"new",parts:{cdi:"v2"}}]}');
@@ -231,6 +263,64 @@ test("conditional updates show recovery evidence and need their own consent", as
   assert.equal(run("sent[0].accept_disk_risk"), true);
 });
 
+test("Custom compares stable and tested versions and submits only the selected changes for review", async () => {
+  const run = page();
+  run(`globalThis.nodes = {}; globalThis.mode = {value:"latest"};
+    $ = id => id.startsWith("input") ? mode : (nodes[id] ||= {});
+    $$ = () => [{dataset:{upgradePart:"cdi"},value:"1"}];
+    modalIsOpen = () => true; modal = (_, html) => {globalThis.rendered = html};
+    globalThis.choices = {installed:{cdi:"v1.66.1",longhorn:"v1.13.0"},versions:{cdi:["v1.67.0"]},
+      current:["7.0.0-43-generic","7.0.0-43.43"],kernels:[],tested:null,
+      latest:{parts:{cdi:"v1.67.0",longhorn:"v1.13.0"},kernel:["7.0.0-43-generic","7.0.0-43.43"],tested_id:""}};
+    globalThis.sent=[]; api = async (_,o) => {
+      const body = JSON.parse(o.body); sent.push(body);
+      return body.choices ? choices : {id:"review",checksum:"pin",target_pin:{untested:true},
+        steps:[{part:"cdi",from:"v1.66.1",to:"v1.67.0",combination:null}]};
+    }`);
+  await run("openClusterUpgrade()");
+  assert.match(run("rendered"), /Latest stable versions[\s\S]*value="tested"[^>]*disabled[\s\S]*Choose individual versions/);
+  assert.match(run("nodes['#clusterUpgradeSummary'].innerHTML"), /v1.67.0/);
+  run("mode.value='select';clusterUpgradeChanged()");
+  assert.match(run("nodes['#clusterUpgradeFields'].innerHTML"), /Keep v1.66.1/);
+  await run("reviewClusterUpgrade()");
+  assert.equal(run("sent[1].custom.parts.longhorn"),"v1.13.0");
+  assert.equal(run("sent[1].custom.parts.cdi"),"v1.67.0");
+  assert.match(run("rendered"), /Untested destination[\s\S]*comboDestination[\s\S]*comboMoveStart[^>]*disabled/);
+  assert.doesNotMatch(run("rendered"), /comboMoveConsent|Validated only stays on/);
+  run("globalThis.button={};toast=closeModal=clusterComponentsPaint=()=>{}");
+  const start = 'startCombinationMove(button,"review","pin",false,false,false,false,true)';
+  await run(start);
+  assert.equal(run("sent.length"), 2);
+  run("nodes['#comboDestination'].checked=true");
+  await run(start);
+  assert.equal(run("sent[2].accept_destination && sent[2].accept_untested"), true);
+});
+
+test("rolling reviews name each host, require restart approval and withhold Start when blocked", async () => {
+  const run = page();
+  run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;
+    modal = (_, html) => { globalThis.rendered = html };
+    globalThis.plan = {id:"review",checksum:"pin",target_pin:{},steps:[
+      {part:"kernel",node:"k3s-1",from:"7.0.0-43",to:"7.0.0-48",combination:null}]};
+    api = async () => plan`);
+  await run("reviewCombinationMove('candidate')");
+  assert.match(run("rendered"), /Restart k3s-1[\s\S]*Untested upgrade[\s\S]*comboRestarts[\s\S]*comboMoveConsent[\s\S]*comboMoveStart[^>]*disabled/);
+  await run('plan.first_host={name:"k3s-1",wait:86400};reviewCombinationMove("candidate")');
+  assert.match(run("rendered"), /checks k3s-1 for 24 hours before updating the next host/);
+  await run('plan.remaining={"k3s-1":{"pvc-1":"lab/media"}};reviewCombinationMove("candidate")');
+  assert.match(run("rendered"),/lab\/media[\s\S]*second failure[\s\S]*comboOneCopy/);
+  await run('plan.blocked = [{node:"k3s-1",reason:"Wait for storage"}];reviewCombinationMove("candidate")');
+  assert.match(run("rendered"), /Wait for storage[\s\S]*Check again/);
+  assert.doesNotMatch(run("rendered"), /comboMoveStart|startCombinationMove/);
+  run(`globalThis.sent=[]; globalThis.result={}; globalThis.button={};
+    globalThis.restart={checked:false}; $ = id => id==="#comboMoveResult" ? result : id==="#comboRestarts" ? restart : {checked:true};
+    api = async (path,opts) => {sent.push(JSON.parse(opts.body));throw Error("stopped")}`);
+  await run('startCombinationMove(button,"review","pin",true,true,true)');
+  assert.equal(run("sent.length"),0);
+  await run('restart.checked=true;startCombinationMove(button,"review","pin",true,true,true)');
+  assert.equal(run("sent[0].accept_restarts"),true);
+});
+
 test("starting a move with an untested step requires consent tied to the reviewed plan", async () => {
   const run = page();
   run(`globalThis.result = {}; globalThis.consent = {checked:false}; globalThis.button = {};
@@ -249,6 +339,28 @@ const check = (verdict, findings) => ({ to: "v1.37.1+k3s1", verdict, findings, c
 const row = c => ({ id: "cluster", name: "k3s", installed: "v1.36.4+k3s1", newest: "v1.37.1+k3s1", next: "v1.37.1+k3s1",
   behind: true, how: "suc", ...c });
 
+test("Latest stable shows one reachable plan, hides individual prompts and keeps failed checks distinct", async () => {
+  const run = page();
+  run(`globalThis.host={}; globalThis.counter=0; $ = () => host; can = () => true;
+    globalThis.report=STATE.data.components={strategy:"latest",installed_combination:{},components:[
+      {id:"cdi",name:"CDI",installed:"v1.66.1",next:"v1.66.2",behind:true,how:"helmchart"}]};
+    globalThis.result={installed:{cdi:"v1.66.1"},current:["abi","1"],latest:{kernel:["abi","1"],parts:{cdi:"v1.67.0"}}};
+    api = async (_,o) => {counter++; if(!JSON.parse(o.body).latest)throw Error("wrong request");return result}`);
+  await run("checkStableUpgrade()");
+  await run("checkStableUpgrade()");
+  assert.equal(run("counter"),1);
+  const html = run("componentsCard(report,true)");
+  assert.match(html,/Stable cluster upgrade available[\s\S]*v1.67.0[\s\S]*reviewStableUpgrade/);
+  for (const view of [html,run("componentsCard(report)")]) assert.doesNotMatch(view,/v1.66.2|componentUpgrade\(|openClusterUpgrade/);
+  run('stableOffers.set(report,{latest:null})');
+  assert.match(run("componentsCard(report,true)"),/No newer stable cluster upgrade/);
+  run('stableOffers.set(report,{error:"No common kernel"})');
+  assert.match(run("componentsCard(report,true)"),/Upgrade check paused[\s\S]*No common kernel/);
+  assert.doesNotMatch(run("componentsCard(report,true)"),/reviewStableUpgrade|No newer stable/);
+  run('STATE.data.validated={settings:{platform:"custom",host:"any"},strategy:"custom"}');
+  assert.match(run("componentsCard(report,true)"),/openClusterUpgrade[\s\S]*componentUpgrade/);
+});
+
 test("the Updates settings use one policy and confirm custom before enabling it", async () => {
   const run = page();
   run("globalThis.card = {}; $ = () => card; globalThis.api = async () => ({settings:{platform:'validated',host:'any'},generated:'2026-12-10',source:'built-in'})");
@@ -256,6 +368,7 @@ test("the Updates settings use one policy and confirm custom before enabling it"
   const html = run("card.innerHTML");
   assert.match(html, /aria-pressed="true"[^>]*>Validated only/);
   assert.match(html, /aria-pressed="false"[^>]*>Custom/);
+  assert.match(html, /Cluster upgrade strategy[\s\S]*aria-pressed="false"[^>]*>Latest stable/);
   assert.doesNotMatch(html, /name="vv_host"|Newest kernels/);
   assert.match(html, /kernel and platform versions tested together/);
   assert.match(html, /Kernel updates also require a test that restarts one host at a time/);
@@ -263,6 +376,12 @@ test("the Updates settings use one policy and confirm custom before enabling it"
   assert.match(run("card.innerHTML"), /Keep validated only/);
   assert.match(run("card.innerHTML"), /Allow custom versions/);
   assert.match(run("card.innerHTML"), /interrupt apps, VMs or storage/);
+  run('chooseVersionPolicy("latest")');
+  assert.match(run("card.innerHTML"), /Use latest stable/);
+  run(`api = async () => ({strategy:'latest',settings:{platform:'custom',host:'any'},generated:'2026-12-13'})`);
+  await run("validatedVersionsPaint()");
+  assert.match(run("card.innerHTML"), /aria-pressed="true"[^>]*>Latest stable/);
+  assert.match(run("card.innerHTML"), /may not have been tested together/);
 });
 
 test("catalogue distinguishes identical component versions on different kernels and only lists outgoing signed tests", () => {

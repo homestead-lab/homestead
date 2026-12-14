@@ -51,6 +51,29 @@ class HostNotReady(ValueError):
         super().__init__(f"{node} must be Ready to verify its running versions.")
 
 
+class HostDifferences(ValueError):
+    """Only report differences after every host has supplied current facts."""
+    def __init__(self, observations):
+        self.differences = {}
+        self.platform = None
+
+        def compare(field, values):
+            if len(set(values.values())) > 1:
+                self.differences[field] = values
+
+        for field in ("kernel", "os", "release", "arch"):
+            compare(field, {name: h.get(field) for name, h in observations.items()})
+        if "kernel" not in self.differences:
+            compare("kernel_package_version", {name: h.get("kernel_package_version") for name, h in observations.items()})
+        settings = sorted({key for h in observations.values() for key in h.get("sysctls", {})})
+        for key in settings:
+            compare(key, {name: h.get("sysctls", {}).get(key) for name, h in observations.items()})
+        labels = {"kernel": "kernel version", "os": "operating system", "release": "OS version",
+                  "arch": "CPU architecture", "kernel_package_version": "kernel package version"}
+        fields = ", ".join(labels.get(key, key) for key in self.differences)
+        super().__init__(f"Hosts differ in {fields}." if fields else "Host settings differ.")
+
+
 class HostUpdatePending(ValueError):
     def __init__(self, node, updating, packages=""):
         self.restart_node = None if updating else node
@@ -60,7 +83,7 @@ class HostUpdatePending(ValueError):
                          f"{change} is pending on {node}. Compatibility after restart is unconfirmed.")
 
 
-def host_reader(live=False, document=None):
+def host_reader(live=False, document=None, *, restarting=None):
     saved = {} if live else HOST_OS.facts_by_host()
 
     def observe(name, info):
@@ -83,8 +106,10 @@ def host_reader(live=False, document=None):
                 or kernel != info.get("kernelVersion") or arch != info.get("architecture")
                 or os_id == "ubuntu" and sysctls.get(APPARMOR) not in ("0", "1")):
             raise ValueError(f"Refresh Host OS for {name} to identify its current boot, kernel and settings.")
-        if updating or pending:
+        if updating or (pending and not (live and name == restarting)):
             raise HostUpdatePending(name, updating, facts.get("reboot_for"))
+        if name == restarting and not pending:
+            raise ValueError(f"{name} no longer reports the reviewed restart.")
         return {"os": os_id, "release": release, "arch": arch, "kernel": kernel, "sysctls": sysctls,
                 "kernel_package_version": facts.get("kernel_package_version", "")}
     return observe
@@ -243,7 +268,7 @@ def current(read, network_parts, host_facts, *, kernel_hosts=None):
         raise ValueError("This Homestead build reports a different release than its source.")
     nodes = KUBE.items("/api/v1/nodes", read=read)
     components = {}
-    host = None
+    observations = {}
     revisions = set()
     for node in nodes:
         name = node["metadata"]["name"]
@@ -252,17 +277,24 @@ def current(read, network_parts, host_facts, *, kernel_hosts=None):
         if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
             raise HostNotReady(name)
         observed_host = dict(host_facts(name, info))
-        revision = observed_host.pop("kernel_package_version", "")
+        revision = observed_host.get("kernel_package_version", "")
         revisions.add(revision)
         if kernel_hosts is not None:
             # Keep each actual kernel for the rolling-edge check. Every other
             # attribute and the entire platform must still agree across nodes.
             kernel_hosts[name] = (observed_host["kernel"], revision)
             observed_host["kernel"] = ""
-        if not host:
-            host = observed_host
-        elif observed_host != host:
-            raise ValueError("Hosts run different operating systems, kernels, architectures or kernel settings.")
+            observed_host.pop("kernel_package_version", None)
+        if name in observations:
+            raise ValueError("The cluster reported the same host twice.")
+        observations[name] = observed_host
+    host = next(iter(observations.values()), {})
+    mismatch = None
+    if any(observed != host for observed in observations.values()):
+        mismatch = HostDifferences(observations)
+        if mismatch.differences.keys() != {"kernel"}:
+            raise mismatch
+    host.pop("kernel_package_version", None)
     distribution_version = _one((node["status"]["nodeInfo"].get("kubeletVersion") for node in nodes), "Kubernetes distribution version")
     distribution = _one((p for p in PARTS.DISTRIBUTIONS if PARTS.REGISTRY[p].accepts(distribution_version)), "supported Kubernetes distribution")
     components[distribution] = distribution_version
@@ -336,7 +368,11 @@ def current(read, network_parts, host_facts, *, kernel_hosts=None):
     topology = COMBINATIONS.layout(len(nodes), sum(server_keys <= n["metadata"].get("labels", {}).keys() for n in nodes))
     if not topology:
         raise ValueError("No tests cover this number of hosts and control-plane roles.")
-    if kernel_hosts is None and len(revisions) != 1:
-        raise ValueError("Hosts run different kernel package revisions.")
+    if mismatch:
+        # Finish observing the platform for a read-only destination comparison.
+        # Never return an installed spec using the first host's kernel.
+        mismatch.platform = {"parts": components, "host": {**host, "kernel": ""},
+                             "topology": topology, "homestead": VERSION.VERSION}
+        raise mismatch
     return {"parts": components, "host": host, "topology": topology, "homestead": VERSION.VERSION,
             "kernel_package_version": revisions.pop() if len(revisions) == 1 else ""}

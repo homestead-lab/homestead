@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+from contextlib import nullcontext
 
 import homestead_components as COMPONENTS
 import homestead_combination_paths as PATHS
@@ -10,6 +11,8 @@ import homestead_conditional as CONDITIONAL
 import homestead_operations as OPS
 import homestead_validated as POLICY
 import homestead_validation_parts as PARTS
+import homestead_move_kernel as KERNEL
+import homestead_custom_move as CUSTOM
 
 KIND = "combination-move"
 PREVIEW_SECONDS = 600
@@ -42,24 +45,30 @@ def _live(target_id):
         raise ValueError("Choose Validated only before reviewing a managed move.")
     report = COMPONENTS.report(force=True, live=True)
     inventory = report.get("installed_combination", {})
-    if not inventory.get("spec"):
+    mixed = set(inventory.get("host_differences", {})) == {"kernel"}
+    if not inventory.get("spec") and not mixed:
         raise ValueError(inventory.get("reason") or "Could not verify all installed versions.")
     doc = POLICY.combination_catalog()
     if not doc:
         raise ValueError("The signed catalogue is unavailable.")
-    doc = CONDITIONAL.scoped(doc, target_id, inventory["spec"]["topology"])
+    observed = inventory.get("spec")
+    doc = CONDITIONAL.scoped(doc, target_id, COMBINATIONS.HA if mixed else observed["topology"])
     target = next((r for r in COMBINATIONS.rows(doc) if r["id"] == target_id), None)
     if not target:
         raise ValueError("The reviewed target is no longer in the signed catalogue.")
+    if mixed or observed["host"]["kernel"] != target["host"]["kernel"]:
+        if POLICY.settings() != POLICY.POLICIES["validated"]:
+            raise ValueError("Choose Validated only for kernel and platform updates.")
+        observed = KERNEL.inventory(COMPONENTS.kget, COMPONENTS.NETWORK_PARTS, doc)
     versions = {}
     for row in report["components"]:
         part = row.get("validation_part")
-        if part and row["how"] in PARTS.MANAGED and target["parts"].get(part) != inventory["spec"]["parts"].get(part):
+        if part and row["how"] in PARTS.MANAGED and target["parts"].get(part) != observed["parts"].get(part):
             releases, error = COMPONENTS.releases(part)
             if error:
                 raise ValueError(f"Could not verify the published versions of {part}.")
             versions[part] = releases
-    return inventory["spec"], doc, versions
+    return observed, doc, versions
 
 
 def _health(spec, baseline=None):
@@ -68,11 +77,14 @@ def _health(spec, baseline=None):
 
 
 def _route(spec, doc, versions, target_id):
+    kernels = []
+    if "kernels" in spec:
+        kernels, spec = KERNEL.project(doc, spec, target_id)
     result = PATHS.plan(doc, spec, versions, COMPONENTS.next_step, target_id=target_id)
     if result["status"] not in ("direct", "tested-steps", "needs-tests", "current"):
         raise ValueError(result["reason"])
     target = next(r for r in COMBINATIONS.rows(doc) if r["id"] == result["target_id"])
-    return result["steps"], target
+    return kernels + result["steps"], target
 
 
 def _review(ref):
@@ -84,13 +96,29 @@ def _review(ref):
 
 def _check_live(ref, index):
     plan = _review(ref)
-    observed, doc, versions = _live(plan["target_id"])
+    report = None
+    if "custom" in plan:
+        if plan.get("strategy", "custom") != POLICY.strategy() and POLICY.settings() == POLICY.POLICIES["custom"]:
+            raise ValueError("The upgrade strategy changed. Review the update again.")
+        observed, remaining, target, report = CUSTOM.plan(plan["custom"], check_latest=(
+            plan.get("strategy") == "latest" and not ref.get("approved")))
+    else:
+        observed, doc, versions = _live(plan["target_id"])
     expected = plan["steps"][index - 1]["spec"] if index else plan["source"]
     if observed != expected:
         raise ValueError("The installed versions or host settings differ from the reviewed step. Review the cluster again.")
-    remaining, target = _route(observed, doc, versions, plan["target_id"])
+    if "custom" not in plan:
+        remaining, target = _route(observed, doc, versions, plan["target_id"])
+    if index == 0 and plan.get("first_host"):
+        KERNEL.check_first(plan["first_host"])
+        remaining = KERNEL.order_first(observed, remaining, plan["first_host"])
     if target != plan["target_pin"] or remaining != plan["steps"][index:]:
-        raise ValueError("The signed destination or remaining steps changed. Open a new review.")
+        raise ValueError("The destination or remaining steps changed. Open a new review.")
+    check_health(plan, observed)
+    return report
+
+
+def check_health(plan, observed):
     _health(observed, plan["health"])
     if "disks" in plan:
         CONDITIONAL.headroom(COMPONENTS.kget, plan["disks"], topology=observed["topology"])
@@ -98,13 +126,15 @@ def _check_live(ref, index):
 
 def recheck_current(ref):
     """Cover a child's delayed upstream write with fresh inventory, evidence and workload health."""
-    _check_live(ref, ref["idx"])
+    return _check_live(ref, ref["idx"])
 
 
 def review_blocker(steps):
     if not 1 <= len(steps) <= MAX_STEPS:
         return "This move needs between one and twelve component changes."
     for step in steps:
+        if step["part"] == "kernel":
+            continue
         if step["part"] == "longhorn":
             return ("Review the Longhorn update separately in Settings > Updates. "
                     "Storage upgrades require their own backup and upgrade choices. "
@@ -116,16 +146,50 @@ def review_blocker(steps):
 
 def preview(body):
     target_id = body.get("target_id")
-    if set(body) != {"target_id"} or not isinstance(target_id, str) or not target_id:
+    custom = set(body) == {"custom"}
+    if body == {"choices": True} or body == {"latest": True}:
+        with POLICY.POLICY_LOCK:
+            latest = POLICY.strategy() == "latest"
+            if latest != ("latest" in body):
+                raise ValueError("The upgrade strategy changed. Refresh Settings.")
+            return CUSTOM.options(latest_only=latest)
+    if not custom and (set(body) != {"target_id"} or not isinstance(target_id, str) or not target_id):
         raise ValueError("Choose the tested destination first.")
     with POLICY.POLICY_LOCK:
-        observed, doc, versions = _live(target_id)
-        steps, target = _route(observed, doc, versions, target_id)
+        if custom:
+            strategy = POLICY.strategy()
+            observed, steps, target, _ = CUSTOM.plan(body["custom"], check_latest=strategy == "latest")
+            if not steps:
+                raise ValueError("These versions are already installed.")
+        else:
+            observed, doc, versions = _live(target_id)
+            steps, target = _route(observed, doc, versions, target_id)
         if reason := review_blocker(steps):
             raise ValueError(reason)
-        evidence = _health(observed)
+        rolling = "kernels" in observed
+        first = KERNEL.first_host(steps) if rolling else None
+        steps = KERNEL.order_first(observed, steps, first)
+        blockers, remaining = KERNEL.preflight(steps) if rolling else ([], {})
+        try:
+            evidence = _health(observed)
+        except ValueError as error:
+            if not rolling:
+                raise
+            blockers.append({"node": "Cluster", "reason": str(error)})
+        if blockers:
+            # A blocked preview has no approval ID and cannot be submitted.
+            return {"steps": steps, "blocked": blockers, "target_pin": target}
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
+        if first:
+            pin["first_host"] = first
+            pin["run_seconds"] += first["wait"]
+        if custom:
+            pin["custom"] = body["custom"]
+            pin["strategy"] = strategy
+            pin["untested"] = pin["untested"] or bool(target.get("untested"))
+        if remaining:
+            pin["remaining"] = remaining
         if "blocked_volumes" in target or "tested_topology" in target:
             pin["disks"] = CONDITIONAL.headroom(COMPONENTS.kget, topology=observed["topology"])
         key = _digest(pin)
@@ -141,13 +205,17 @@ def preview(body):
             title = "Conditional platform update" if "disks" in pin else "Move to a tested combination"
             if "rolling_run" in target or "tested_topology" in target:
                 title = "Validated platform update"
+            if rolling:
+                title = "Move to a tested set"
+            if custom:
+                title = "Upgrade cluster"
             job = OPS.start(KIND, title, {"kind": "Cluster", "name": "Platform"},
                             "/settings?tab=updates#settingsComponents", ref, "Waiting for approval of these exact steps.")
             return {**plan, "id": job["id"], "checksum": ref["checksum"]}
 
 
 def start(body):
-    if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk"}:
+    if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk", "accept_restarts", "accept_one_remaining", "accept_destination"}:
         raise ValueError("Start accepts only the stored review and its confirmations. Open a new review to change the plan.")
     with POLICY.POLICY_LOCK:
         current = _job(OPS.stored(), body.get("id"))
@@ -158,18 +226,32 @@ def start(body):
             raise ValueError("Confirm the exact move and explicitly accept every untested intermediate combination.")
         if "disks" in plan and body.get("accept_disk_risk") is not True:
             raise ValueError("Confirm that a restart with low disk space could leave volumes offline.")
+        rolling = "kernels" in plan["source"]
+        if plan["target_pin"].get("untested") and body.get("accept_destination") is not True:
+            raise ValueError("Confirm that the final versions have not been tested together.")
+        if rolling and body.get("accept_restarts") is not True:
+            raise ValueError("Confirm the listed kernel changes and host restarts.")
+        if plan.get("remaining") and body.get("accept_one_remaining") is not True:
+            raise ValueError("Confirm the temporary loss of a second copy on the listed volumes.")
         if ref.get("approved"):
             return _public(current)
         if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
                 or current.get("cancel_request")):
             raise ValueError("This review has ended. Open a new review.")
         _check_live(ref, 0)
+        if rolling:
+            KERNEL.check_restarts(plan, plan["steps"])
         with OPS.transaction() as txn:
             item = _job(txn.items, current["id"])
             if item != current or time.time() >= plan["expires"]:
                 raise ValueError("This review changed or expired. Open a new review.")
             POLICY.require_idle_platform(txn.items, OPS.TERMINAL)
+            if rolling and any(j["kind"] in ("host-os", "os-rollout", "node-power") and j["status"] not in OPS.TERMINAL for j in txn.items):
+                raise ValueError("Wait for the current host update or restart to finish.")
             item["ref"].update(approved=True, accept_untested=body.get("accept_untested") is True,
+                               accept_restarts=rolling,
+                               accept_destination=body.get("accept_destination") is True,
+                               accept_one_remaining=body.get("accept_one_remaining") is True,
                                accept_disk_risk=body.get("accept_disk_risk") is True,
                                deadline=int(time.time()) + plan["run_seconds"], platform_part=KIND, stage="ready")
             OPS._finish(item, "running", 0, "Approved. Checking health before the first step.")
@@ -186,6 +268,9 @@ def authorized_step(operation_id, *, pending_child_id=None):
     if (item["status"] != "running" or item.get("cancel_request") or ref.get("approved") is not True
             or ref.get("platform_part") != KIND or (plan["untested"] and ref.get("accept_untested") is not True)
             or ("disks" in plan and ref.get("accept_disk_risk") is not True)
+            or ("kernels" in plan["source"] and ref.get("accept_restarts") is not True)
+            or (plan.get("remaining") and ref.get("accept_one_remaining") is not True)
+            or (plan["target_pin"].get("untested") and ref.get("accept_destination") is not True)
             or time.time() >= ref.get("deadline", 0) or not 0 <= ref["idx"] < len(plan["steps"])):
         raise ValueError("The move no longer authorizes this step.")
     children = _children(items, item)
@@ -200,15 +285,20 @@ def authorized_step(operation_id, *, pending_child_id=None):
 
 
 def _children(items, item):
-    return [j for j in items if j["kind"] == "platform-upgrade" and j["ref"].get("move_id") == item["id"]
+    step = item["ref"]["plan"]["steps"][item["ref"]["idx"]]
+    kind = "os-rollout" if step["part"] == "kernel" else "platform-upgrade"
+    return [j for j in items if j["kind"] == kind and j["ref"].get("move_id") == item["id"]
             and j["ref"].get("move_step") == item["ref"]["idx"]]
 
 
 def resolve(item):
+    import homestead_os_rollout as rollout
     ref = item["ref"]
     stage = ref["stage"]
     progress = item["progress"]
-    with POLICY.POLICY_LOCK:
+    # Rollout ticks acquire these locks in this order, including across leader handoff.
+    dispatch_host = stage == "ready" and ref["plan"]["steps"][ref["idx"]]["part"] == "kernel"
+    with rollout._lock if dispatch_host else nullcontext(), POLICY.POLICY_LOCK:
         if time.time() >= ref.get("deadline", ref["plan"]["expires"]):
             ref["stage"] = "expired"
             return "cancelled", progress, "The approval expired. Open a new review for remaining steps."
@@ -217,6 +307,14 @@ def resolve(item):
         try:
             plan = _review(ref)
             index = ref["idx"]
+            if stage == "observing":
+                verdict, message = rollout.CANARY.watch(ref["observation"])
+                if verdict == "wait":
+                    return "running", progress, OPS.plain_message(message)
+                if verdict != "go":
+                    raise ValueError(message)
+                ref["stage"] = "ready"
+                return "running", progress, "First host checks passed. Checking the next host."
             if stage in ("waiting", "dispatching"):
                 children = _children(OPS.stored(), item)
                 if len(children) != 1 or (ref.get("child") and ref["child"] != children[0]["id"]):
@@ -227,11 +325,23 @@ def resolve(item):
                     return "running", progress, f"Waiting for the {plan['steps'][index]['part']} upgrade in Jobs."
                 if child["status"] != "succeeded":
                     raise ValueError("The component upgrade did not finish successfully. Check its job before continuing.")
-                _check_live(ref, index + 1)
+                try:
+                    _check_live(ref, index + 1)
+                except ValueError as error:
+                    if plan["steps"][index]["part"] != "kernel":
+                        raise
+                    return "running", progress, f"Waiting for recovery after restart. {OPS.plain_message(str(error))}"
                 ref.pop("child", None)
                 ref.update(idx=index + 1, stage="ready")
+                if index == 0 and plan.get("first_host"):
+                    first = plan["first_host"]
+                    ref.update(stage="observing", observation={"name": first["name"], "wait": first["wait"],
+                                                              "since": time.time()})
+                    return "running", int(100 / len(plan["steps"])), f"Checking {first['name']} before updating other hosts."
                 if ref["idx"] == len(plan["steps"]):
                     ref["stage"] = "complete"
+                    if "custom" in plan:
+                        return "succeeded", 100, "The selected versions are installed. Final health checks passed."
                     if "rolling_run" in plan["target_pin"] or "tested_topology" in plan["target_pin"]:
                         return "succeeded", 100, "Validated update complete. Health checks passed."
                     if "disks" in plan:
@@ -244,7 +354,13 @@ def resolve(item):
             ref["stage"] = "dispatching"
             OPS.checkpoint(item)
             try:
-                COMPONENTS.dispatch_reviewed_step(item["id"])
+                if dispatch_host:
+                    authorized_step(item["id"])
+                    rollout.start("asked-hosts", only=[plan["steps"][index]["node"]], restart="when-needed",
+                                  reviewed_policy="any" if "custom" in plan else "validated",
+                                  move={"move_id": item["id"], "move_step": index})
+                else:
+                    COMPONENTS.dispatch_reviewed_step(item["id"])
             except Exception:
                 if len(_children(OPS.stored(), item)) != 1:
                     raise
@@ -295,13 +411,16 @@ def job_view(item, out):
     ref = item["ref"]
     steps = ref.get("plan", {}).get("steps", [])
     out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
-                   "steps": [{"name": PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
+                   "steps": [{"name": f"Restart {s['node']}" if s["part"] == "kernel" else PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
     if "disks" in ref.get("plan", {}):
         out["move"]["conditional"] = True
         if ref["plan"]["target_pin"].get("rolling_run") or ref["plan"]["target_pin"].get("tested_topology"):
             out["move"]["validated_with_warning"] = True
-            out["move"]["steps"][-1]["tested"] = True
+            if steps[-1]["part"] != "kernel":
+                out["move"]["steps"][-1]["tested"] = True
+    if "custom" in ref.get("plan", {}):
+        out["move"]["custom"] = True
 
 
 def register(ops):

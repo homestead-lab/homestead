@@ -260,11 +260,14 @@ def _rebalancing():
         return False
 
 
-def _busy_cluster():
+def _busy_cluster(move_id=None):
     """Why no chosen host can start: a job across the cluster, or Balance hosts
     moving containers onto the hosts this would drain. "" when none. An
     unreadable job list raises: it is no proof that nothing runs."""
     for item in OPS.stored():
+        if (item.get("kind") == "combination-move" and item.get("ref", {}).get("approved")
+                and item.get("status") not in OPS.TERMINAL and item.get("id") != move_id):
+            return "Wait for the move to a tested set to finish."
         if item.get("kind") in CLUSTER_JOBS and item.get("status") not in OPS.TERMINAL:
             return f"{item.get('title') or item.get('kind')} is running. It must end first."
     return "Containers are being rebalanced. That must end first." if _rebalancing() else ""
@@ -306,7 +309,7 @@ def _busy_host(name):
 
 
 def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues="", soak=None,
-          reviewed_kernels=None, reviewed_policy=None):
+          reviewed_kernels=None, reviewed_policy=None, move=None):
     """Begin a rollout over every Ready host, or the hosts in only, all or
     none. restart ("when-needed" or "never") is this run's own answer, over the
     settings. Returns it. A run whose job can't be made does not start: what was
@@ -336,7 +339,7 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
             if missing:
                 raise ValueError("Not Ready, so left alone: " + ", ".join(missing))
         # The window too: _in_the_way does not cover host jobs, and _open_window turns this refusal into a skip and a retry.
-        why = _busy_cluster() or next(filter(None, (_busy_host(name) for name in names)), "")
+        why = (_busy_cluster(move["move_id"]) if move else _busy_cluster()) or next(filter(None, (_busy_host(name) for name in names)), "")
         if why:
             raise ValueError(why)
         # The host Homestead's leader runs on goes last: draining it moves Homestead.
@@ -360,6 +363,10 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
                    # Not only the run's hosts: another host's own automatic update
                    # must not restart it while this one is drained.
                    "held_hosts": ready, "kernel_policy": reviewed_policy or VALIDATED.settings()["host"]}
+        if move:
+            if len(names) != 1 or restart != "when-needed" or reviewed_policy not in ("validated", "any"):
+                raise ValueError("A reviewed kernel step must restart one host.")
+            rollout.update(move=move, id=f"os-{move['move_id']}-{move['move_step']}")
         if restart:
             rollout["restart"] = restart
         if reviewed_kernels is not None:
@@ -610,6 +617,9 @@ def step(state, now=None):
     if rollout.get("restart"):
         config["reboot"] = rollout["restart"]
     phase, node = rollout["phase"], rollout.get("node") or {}
+    if rollout.get("move") and rollout.get("hold_failed") and phase in ("hold", "check"):
+        rollout.update(stop=True, failed=True, phase="next", message="Could not pause automatic updates.")
+        return True
     if phase == "hold":
         rollout["phase"] = "next"
         rollout["message"] = rollout.get("canary_fallback") or "Starting with " + rollout["nodes"][0]
@@ -666,12 +676,34 @@ def step(state, now=None):
         rollout["phase"], rollout["message"] = "check", f"Refreshing the package lists on {name}"
         return True
     name = node["name"]
+    if phase == "staging-kernel":
+        # A lost reply cannot authorize a second launch.
+        _left_installing(state, name, now)
+        _result(rollout, False, "Kernel installation was interrupted. Check Host updates before reviewing again.")
+        rollout["stop"], rollout["failed"] = True, True
+        return True
     if phase == "check":
         facts = host_os.read(name, refresh=True)
         if facts.get("upgrading"):
             # An install Homestead is not following: upgrade_begin would refuse it (#1540).
             _left_installing(state, name, now)
             _result(rollout, False, f"an earlier install is still running, so left alone. See {host_os.LOG} there")
+            return True
+        if rollout.get("move"):
+            if rollout.get("stop"):
+                _result(rollout, False, "Stopped before installing the kernel.")
+                rollout["failed"] = True
+                return True
+            rollout["phase"] = "staging-kernel"
+            _save(state)
+            try:
+                host_os.stage_move_kernel(name, facts, rollout)
+            except Exception as error:
+                _result(rollout, False, str(error)[:NOTE_LIMIT])
+                rollout["stop"], rollout["failed"] = True, True
+                return True
+            node.update(updates=1, security=0, since=now)
+            rollout.update(phase="installing", message=f"Installing kernel {node['staged_kernel']['kernel']} on {name}")
             return True
         if "reviewed_kernels" in rollout:
             node["reviewed_kernel"] = rollout["reviewed_kernels"].get(name, {})
@@ -696,7 +728,7 @@ def step(state, now=None):
     if phase == "installing":
         # A launch that timed out is read only by its own id: an older result
         # on the host must not move the rollout on to a restart.
-        state_now = host_os.upgrade_state(name, **({"run": node.get("run", "")} if node.get("unconfirmed") else {}))
+        state_now = host_os.upgrade_state(name, **({"run": node.get("run", "")} if node.get("unconfirmed") or rollout.get("move") else {}))
         if not state_now["running"]:
             host_os.upgrade_done(name, node)
         if state_now["running"]:
@@ -744,6 +776,10 @@ def step(state, now=None):
             rollout["phase"], node["since"] = "restarting", now
             rollout["message"] = f"Draining and restarting {name}"
             return True
+        if rollout.get("move") and rollout.get("hold_failed"):
+            _result(rollout, False, "Could not pause automatic updates. Review the restart.", restart_needed=True)
+            rollout.update(stop=True, failed=True)
+            return True
         if rollout.get("stop") and node.get("waiting"):
             # Stop during a wait ends the run at once (Andreas, 5 Nov): nobody asked
             # for this host to restart later by itself, even if what held it clears.
@@ -754,7 +790,21 @@ def step(state, now=None):
             return True
         node["attempts"] = node.get("attempts", 0) + 1
         try:
-            node["op"] = reboot(name, config["single_copy"])
+            if rollout.get("move"):
+                import homestead_move_kernel as MOVE
+                with VALIDATED.POLICY_LOCK:
+                    if rollout.get("stop"):
+                        return _stopped_waiting(rollout, "Stopped before the kernel restart.")
+                    staged = MOVE.authorize(rollout, name, restarting=True)
+                    facts = host_os.read(name)
+                    package = f"linux-image-{staged['kernel']}={staged['version']}"
+                    if (staged != node.get("staged_kernel") or not facts.get("kernel_pending")
+                            or package not in facts.get("kernels", [])):
+                        raise ValueError(f"Cannot verify the reviewed kernel package on {name}.")
+                    copies = staged.get("reviewed_copies")
+                    node["op"] = reboot(name, False, **({"reviewed_copies": copies} if copies else {}))
+            else:
+                node["op"] = reboot(name, config["single_copy"])
         except Exception as error:
             wait_why = str(error)[:NOTE_LIMIT]
             if _transient(error) and now - node.setdefault("busy_since", now) < TRANSIENT_WAIT:
@@ -797,7 +847,7 @@ def step(state, now=None):
             if staged:
                 facts = host_os.read(name)
                 if (facts.get("kernel"), facts.get("kernel_package_version")) != (staged["kernel"], staged["version"]):
-                    _result(rollout, False, f"{name} restarted on a different kernel than the tested package {staged['version']}")
+                    _result(rollout, False, f"{name} restarted on a different kernel than the reviewed package {staged['version']}")
                     rollout["stop"], rollout["failed"] = True, True
                     return True
             _uncordon(rollout)
@@ -839,10 +889,30 @@ def _held_hosts(rollout):
     return rollout.get("held_hosts") or rollout["nodes"]
 
 
+def _move_holds(now):
+    """Keep automatic OS changes paused between reviewed restarts, including the first-host wait."""
+    try:
+        jobs = OPS.stored()
+    except (OSError, SHARED.Unreadable):
+        # Retain an existing move's holds until its approval can be checked.
+        return True
+    for job in jobs:
+        if job["kind"] != "combination-move" or job["status"] in OPS.TERMINAL:
+            continue
+        ref = job["ref"]
+        if (ref.get("approved") and ref.get("stage") in ("ready", "dispatching", "waiting", "observing")
+                and ref.get("deadline", 0) > now and ref.get("plan", {}).get("first_host")
+                and any(s["part"] == "kernel" for s in ref["plan"]["steps"][ref["idx"]:])):
+            return True
+    return False
+
+
 def _finish(state, rollout, now):
-    if settings(state)["manage"] != "homestead":
+    if settings(state)["manage"] != "homestead" and not (rollout.get("move") and _move_holds(now)):
         _holds(state, False, _held_hosts(rollout))
     results = rollout["results"]
+    if rollout.get("move") and not (len(results) == 1 and results[0]["ok"] and results[0].get("restarted")):
+        rollout["failed"] = True
     restarted = sum(1 for r in results if r.get("restarted"))
     waiting = [r for r in results if r.get("restart_needed")]
     rollout["status"] = "failed" if rollout.get("failed") else "stopped" if rollout.get("stop") and \
@@ -1006,7 +1076,8 @@ def tick(now=None):
         config = settings(state)
         if not running:
             ready = [name for name, item in _nodes().items() if _ready(item)]
-            _holds(state, config["manage"] == "homestead", ready)
+            between_hosts = bool((state.get("rollout") or {}).get("move")) and _move_holds(now or time.time())
+            _holds(state, config["manage"] == "homestead" or between_hosts, ready)
         _save(state)
     if not running and due(state, now):
         _open_window(state, now or time.time())
@@ -1117,6 +1188,8 @@ def report(choices=False):
 def title(rollout):
     """The job tray's name for a rollout."""
     names = rollout["nodes"]
+    if rollout.get("move"):
+        return f"Update the kernel and restart {names[0]}"
     if rollout.get("continues"):
         return f"Continue the OS update ({len(names)} host{'s' if len(names) != 1 else ''})"
     if rollout.get("reason") != "asked-hosts":

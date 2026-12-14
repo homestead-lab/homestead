@@ -371,7 +371,40 @@ def _row(component, name, installed, kind, how, note="", extra=None):
     return row
 
 
-def report(force=False, *, live=False):
+def _newer_kernel_set(document, observed, kernels):
+    """Select a destination for review. Only a fresh server-side plan permits changes."""
+    import homestead_conditional as guarded
+    catalogue = VALIDATED.COMBINATIONS
+    if not observed or observed["topology"] != catalogue.HA or observed["host"]["os"] != "ubuntu":
+        return None
+    candidates = []
+    for row in [*catalogue.rows(document), *guarded.validated(document)]:
+        revision = row.get("kernel_package_version")
+        if (row["topology"] != observed["topology"] or row["parts"].keys() != observed["parts"].keys()
+                or not catalogue.valid_kernel_package_version(revision) or not catalogue.available(document, row)
+                or not catalogue.covers_release(row, observed["homestead"], revision)):
+            continue
+        kernel = row["host"]["kernel"]
+        host = {**observed["host"], "kernel": kernel}
+        if not catalogue.host_matches(row["host"], host):
+            continue
+        target = {**observed, "host": host}
+        if not any(old != kernel for old in kernels) or not all(
+                old == kernel or catalogue.kernel_pair({**observed, "host": {**host, "kernel": old}}, target)
+                for old in kernels):
+            continue
+        changes = {key: version for key, version in row["parts"].items() if version != observed["parts"][key]}
+        if any(not parse(v) or not parse(observed["parts"][key]) or parse(v) <= parse(observed["parts"][key])
+               for key, v in changes.items()):
+            continue
+        candidates.append(row)
+    if candidates:
+        latest = max(candidates, key=lambda row: row["tested"])
+        return {"id": latest["id"], "kernel": latest["host"]["kernel"], "requires_disk_check": "rolling_run" in latest,
+                "changes": {k: v for k, v in latest["parts"].items() if v != observed["parts"][k]}}
+
+
+def report(force=False, *, live=False, for_move=False):
     p = platform(30) or {}
     if force:
         _releases.clear()
@@ -425,15 +458,21 @@ def report(force=False, *, live=False):
     kube = {parse(v)[:2] for v in (list(versions.values()) or [p.get("version", "")]) if parse(v)}
     catalog, _ = VALIDATED.current()
     mode = VALIDATED.settings()["platform"]
-    combinations = VALIDATED.combination_catalog() if not live or mode != "custom" else {}
+    combinations = VALIDATED.combination_catalog() if for_move or not live or mode != "custom" else {}
     spec, unavailable, restart_node, waiting_for = None, "", None, None
-    if combinations and (VALIDATED.COMBINATIONS.rows(combinations) or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL)):
+    host_differences = None
+    newer_set = None
+    if for_move or combinations and (VALIDATED.COMBINATIONS.rows(combinations) or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL)):
         try:
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
         except LIVE_COMBINATION.HostUpdatePending as error:
             unavailable, restart_node = str(error), error.restart_node
         except LIVE_COMBINATION.HostNotReady as error:
             unavailable, waiting_for = str(error), error.node
+        except LIVE_COMBINATION.HostDifferences as error:
+            unavailable, host_differences = str(error), error.differences
+            if not live and mode == "validated" and error.platform:
+                newer_set = _newer_kernel_set(combinations, error.platform, error.differences["kernel"].values())
         except Exception as error:
             unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
     move_versions = {}
@@ -480,6 +519,10 @@ def report(force=False, *, live=False):
                     {"reason": unavailable or no_match})
     if waiting_for:
         installation["waiting_for"] = waiting_for
+    if host_differences:
+        installation["host_differences"] = host_differences
+    if newer_set:
+        installation["newer_set"] = newer_set
     if not combinations and mode == "validated":
         installation["no_catalogue"] = True
     if restart_node:
@@ -491,6 +534,9 @@ def report(force=False, *, live=False):
     if spec:
         installation["spec"] = spec
         if not live and mode == "validated":
+            candidate = _newer_kernel_set(combinations, spec, [spec["host"]["kernel"]])
+            if candidate:
+                installation["newer_set"] = candidate
             route = _move_path(combinations, spec, move_versions)
             if single or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL):
                 import homestead_combination_move as move
@@ -500,7 +546,7 @@ def report(force=False, *, live=False):
                                     "target_id": route["target_id"], "steps": len(route["steps"]),
                                     "untested": sum(s["combination"] is None for s in route["steps"])}
     return {"distribution": distribution, "harvester": bool(p.get("harvester")), "components": rows, "pairs": pairs,
-            "installed_combination": installation,
+            "installed_combination": installation, "strategy": VALIDATED.strategy(),
             "checked": max((entry["at"] for entry in _releases.values()), default=0)}
 
 
@@ -617,17 +663,26 @@ def _reviewed_move_step(move_id, child_id=None):
     """Read the durable authority, signed destination and complete live installation under POLICY_LOCK."""
     import homestead_combination_move as MOVE
     ref, step = MOVE.authorized_step(move_id, pending_child_id=child_id)
-    if VALIDATED.settings() != VALIDATED.POLICIES["validated"]:
+    custom = "custom" in ref["plan"]
+    if VALIDATED.settings() != VALIDATED.POLICIES["custom" if custom else "validated"]:
         raise ValueError("The reviewed move requires Validated only.")
     VALIDATED.require_idle_platform([j for j in OPS.stored() if j["id"] not in (move_id, child_id)], OPS.TERMINAL)
-    report_now = report(force=True, live=True)
-    observed = report_now["installed_combination"].get("spec")
-    document = VALIDATED.combination_catalog()
-    if "disks" in ref["plan"]:
-        layout = ref["plan"]["source"]["topology"]
-        document = MOVE.CONDITIONAL.scoped(document, ref["plan"]["target_id"], layout)
-        MOVE.CONDITIONAL.headroom(kget, ref["plan"]["disks"], topology=layout)
-    _check_move_destination(document, observed, ref, step)
+    if custom:
+        # Rebuild the exact remaining path from live inventory, including delayed child writes.
+        report_now = MOVE.recheck_current(ref)
+        observed = report_now["installed_combination"]["spec"]
+        document = MOVE.CUSTOM.catalogue()
+        if step["part"] == "kernel" or not step.get("combination") and not ref.get("accept_untested"):
+            raise ValueError("Review the exact platform step again.")
+    else:
+        report_now = report(force=True, live=True)
+        observed = report_now["installed_combination"].get("spec")
+        document = VALIDATED.combination_catalog()
+        if "disks" in ref["plan"]:
+            layout = ref["plan"]["source"]["topology"]
+            document = MOVE.CONDITIONAL.scoped(document, ref["plan"]["target_id"], layout)
+            MOVE.CONDITIONAL.headroom(kget, ref["plan"]["disks"], topology=layout)
+        _check_move_destination(document, observed, ref, step)
     part, target, current = step["part"], step["to"], step["from"]
     found = next((r for r in report_now["components"] if r.get("validation_part") == part), {})
     if (found.get("how") not in PARTS.MANAGED or found.get("installed") != current
@@ -645,7 +700,8 @@ def _reviewed_move_step(move_id, child_id=None):
             raise ValueError("Review the Kubernetes controller separately. Homestead cannot confirm who manages it.")
         found = found | {"reviewed_controller": True}
     upstream, error = releases(part)
-    allowed = [v for v in upstream if v == target or VALIDATED.COMBINATIONS.transition(document, observed, part, v)]
+    allowed = [v for v in upstream if v == target or
+               (not custom and VALIDATED.COMBINATIONS.transition(document, observed, part, v))]
     if error or target not in upstream or next_step(current, allowed) != target:
         raise ValueError("The upstream releases or supported next step changed. Review the move again.")
     distribution = report_now["distribution"]

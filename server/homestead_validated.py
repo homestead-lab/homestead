@@ -355,16 +355,38 @@ def settings():
     return dict(POLICIES["validated"])
 
 
+def strategy(policy=None):
+    """Older replicas still read the original two-field permission file."""
+    if (policy or settings()) != POLICIES["custom"]:
+        return "validated"
+    try:
+        if SHARED.read_json(os.path.join(_dir(), "cluster-upgrade-strategy.json"), {}) == {"strategy": "latest"}:
+            return "latest"
+    except (SHARED.Unreadable, OSError):
+        pass
+    return "custom"
+
+
+def preferences():
+    with POLICY_LOCK:
+        policy = settings()
+        return {"settings": policy, "strategy": strategy(policy)}
+
+
 def save_settings(body):
     if isinstance(body, dict) and set(body) == {"policy"} and isinstance(body["policy"], str):
-        chosen = POLICIES.get(body["policy"])
+        chosen = POLICIES.get("custom" if body["policy"] == "latest" else body["policy"])
     else:
         chosen = next((pair for pair in POLICIES.values() if pair == body), None)
     if not chosen:
-        raise ValueError("Choose one update policy for the kernel and platform. Select Validated only or Custom.")
+        raise ValueError("Choose one update policy for the kernel and platform. Select Validated only, Latest stable or Custom.")
     with POLICY_LOCK:
+        selected = "latest" if body.get("policy") == "latest" else chosen["platform"]
+        SHARED.write_json(os.path.join(_dir(), "cluster-upgrade-strategy.json"), {"strategy": selected}, indent=1)
         SHARED.write_json(_settings_path(), chosen, indent=1, sort_keys=True)
-    return {**summary(), "settings": chosen}
+        import homestead_routes
+        homestead_routes.forget("components")
+    return {**summary(), "settings": chosen, "strategy": selected}
 
 
 # ------------------------------------------------------------------ platform
@@ -441,6 +463,6 @@ def kernel_alert(node, facts, href):
 
 
 ROUTES = {
-    ("GET", "/api/updates/validated"): ("viewer", lambda request: {**summary(), "settings": settings()}),
+    ("GET", "/api/updates/validated"): ("viewer", lambda request: {**summary(), **preferences()}),
     ("POST", "/api/updates/validated/settings"): ("admin", lambda request: save_settings(request.body)),
 }

@@ -129,6 +129,47 @@ class RolloutTests(unittest.TestCase):
         ROLLOUT.register(ops)
         return ops.RESOLVERS["os-rollout"](item)
 
+    def test_move_refuses_a_failed_automatic_update_hold_before_install_or_restart(self):
+        for phase in ("hold", "check", "restart"):
+            rollout = {"status":"running","move":{"move_id":"parent"},"phase":phase,"nodes":["node-2"],
+                       "node":{"name":"node-2"},"index":0,"results":[],"hold_failed":{"node-1":{"error":"busy"}}}
+            ROLLOUT.step({"rollout":rollout})
+            self.assertTrue(rollout["failed"])
+            self.assertTrue(rollout["stop"])
+            self.assertEqual("next", rollout["phase"])
+            self.assertEqual([], self.restarts)
+
+    def test_move_installs_only_pinned_kernel_and_checks_restart_and_actual_boot(self):
+        import homestead_move_kernel as move
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        name = "node-2"
+        package = {"kernel":"7.0.0-48-generic", "version":"7.0.0-48.48"}
+        self.hosts.facts[name].update(id="ubuntu", version="26.04", arch="x86_64", package_manager="apt")
+        self.hosts.stage_move_kernel = HOST_OS.stage_move_kernel
+        self.enterContext(mock.patch.object(move, "authorize", return_value=package))
+        def launch(node, manager, command, title, ref):
+            self.assertIn("linux-image-7.0.0-48-generic=7.0.0-48.48", command)
+            self.assertNotIn("upgrade --with-new-pkgs", command)
+            self.assertNotIn("curl", command)
+            ref["run"] = "reviewed"
+            self.hosts.facts[name].update(updates=[{"name":"linux-image-7.0.0-48-generic"}],
+                                          kernel_pending=True, kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+        self.enterContext(mock.patch.object(HOST_OS, "_launch_command", side_effect=launch))
+        ROLLOUT.start("asked-hosts", only=[name], restart="when-needed", reviewed_policy="validated",
+                      move={"move_id":"test","move_step":1})
+        state = ROLLOUT._load()
+        run = state["rollout"]
+        for phase in ("next","check","installing","restart","restarting"):
+            ROLLOUT.step(state)
+            self.assertEqual(phase, run["phase"], run)
+        self.assertEqual([(name,"reviewed")], self.hosts.asked_run)
+        self.assertEqual([name], self.restarts)
+        self.ops[run["node"]["op"]]["status"] = "succeeded"
+        self.hosts.facts[name].update(kernel=package["kernel"],kernel_package_version="7.0.0-48.99")
+        ROLLOUT.step(state)
+        self.assertTrue(run["failed"])
+        self.assertIn("different kernel", run["results"][0]["note"])
+
     def test_review_of_kernel_only_host_shows_the_exact_signed_package(self):
         self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
         self.hosts.facts["node-1"] = {**facts(["linux-generic", "linux-image-7.0.0-55-generic"]), "package_manager": "apt"}

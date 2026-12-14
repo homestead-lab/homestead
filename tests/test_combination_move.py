@@ -11,6 +11,7 @@ import homestead_combination_move as M
 import homestead_components as COMPONENTS
 import homestead_operations as OPS
 import homestead_validated as POLICY
+import homestead_os_rollout as ROLL
 from test_combinations import entry
 from test_validated_versions import Store, T, newer, signed
 
@@ -239,6 +240,180 @@ class MoveTests(Store):
         self.assertEqual(len(draft["disks"]), 1 if single else 3)
         return data, dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True)
 
+    def rolling_plan(self):
+        self.conditional_plan(validated=True)
+        self.live["host"]["kernel"] = "7.0.0-38-generic"
+        self.live["kernel_package_version"] = "7.0.0-38.38"
+        self.hosts = {"one": ["7.0.0-43-generic", "7.0.0-43.43"],
+                      "two": ["7.0.0-38-generic", "7.0.0-38.38"],
+                      "three": ["7.0.0-38-generic", "7.0.0-38.38"]}
+        def inventory(*args, **kwargs):
+            return {**self.live, "host": self.live["host"] | {"kernel": ""}, "kernel_package_version": "",
+                    "kernels": copy.deepcopy(self.hosts)}
+        self.enterContext(patch.object(M.KERNEL, "inventory", side_effect=inventory))
+        self.check = self.enterContext(patch.object(ROLL, "restart_check", return_value=("", False, [])))
+        self.enterContext(patch.object(ROLL, "DATA_DIR", POLICY.DATA_DIR))
+        self.enterContext(patch.object(ROLL, "platform", return_value={"distribution":"k3s"}))
+        self.enterContext(patch.object(ROLL, "own_node", return_value="two"))
+        self.enterContext(patch.object(ROLL.CANARY, "pick", side_effect=lambda names, own: names[0]))
+        self.watch = self.enterContext(patch.object(ROLL.CANARY, "watch", return_value=("go", "passed")))
+        self.enterContext(patch.object(ROLL, "_nodes", return_value={
+            n: {"status":{"conditions":[{"type":"Ready","status":"True"}]}} for n in self.hosts}))
+        self.enterContext(patch.object(ROLL, "_rebalancing", return_value=False))
+        def announce(run):
+            return OPS.start("os-rollout", ROLL.title(run), {"kind":"Node", "name":run["nodes"][0]},
+                             "/nodes", dict(rollout=run["id"], **run["move"]))
+        self.enterContext(patch.object(ROLL, "announce", side_effect=announce))
+        draft = self.review()
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_restarts=True,
+                    accept_disk_risk=True, accept_untested=True)
+        return draft, body
+
+    def test_roll_mixed_kernels_then_complete_the_reviewed_platform_move(self):
+        draft, body = self.rolling_plan()
+        self.assertEqual(["one", "three", "two"], [step["node"] for step in draft["steps"][:3]])
+        for key in ("accept_restarts", "accept_disk_risk", "accept_untested"):
+            with self.assertRaises(ValueError):
+                self.call("start", {**body, key:False})
+        self.call("start", body)
+        self.finish_rolling_plan(draft, body)
+
+    def test_custom_untested_kernel_then_platform_rechecks_every_step(self):
+        self.rolling_plan()
+        self.custom_mode()
+        self.enterContext(patch.object(M.CUSTOM, "packages", return_value={("7.0.0-48-generic","7.0.0-48.48")}))
+        choice = self.call("preview", {"choices":True})["latest"]
+        draft = self.call("preview", {"custom":choice})
+        self.assertTrue(draft["target_pin"]["untested"])
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_restarts=True,
+                    accept_destination=True, accept_untested=True)
+        self.call("start", body)
+        self.finish_rolling_plan(draft, body)
+
+    def finish_rolling_plan(self, draft, body):
+        for index, step in enumerate(draft["steps"]):
+            pending = self.next(body["id"])
+            self.assertEqual("waiting", pending["phase"], pending["message"])
+            child = pending["child"]
+            if step["part"] == "kernel":
+                self.assertFalse(self.submitted)
+                state = ROLL._load()
+                run = state["rollout"]
+                self.assertEqual([step["node"]], run["nodes"])
+                self.assertEqual(step["to"], M.KERNEL.authorize(run, step["node"])["kernel"])
+                with self.assertRaises(ValueError):
+                    M.KERNEL.authorize(run, "wrong")
+                self.assertEqual(step["to"], M.KERNEL.authorize(run, step["node"], restarting=True)["kernel"])
+                self.hosts[step["node"]] = [step["to"], step["version"]]
+                run["status"] = "succeeded"
+                ROLL._save(state)
+                if index == 2:
+                    self.live = copy.deepcopy(step["spec"])
+                with OPS.transaction() as txn:
+                    OPS._finish(next(j for j in txn.items if j["id"] == child), "succeeded", 100, "Restarted")
+                    txn.save()
+                if index == 0:
+                    self.health.side_effect = ValueError("Wait for all copies.")
+                    self.assertIn("Waiting for recovery", self.next(body["id"])["message"])
+                    self.health.side_effect = None
+            else:
+                self.settle(child, step)
+            status = self.next(body["id"])
+            if index == 0:
+                self.assertEqual("observing", status["phase"], status)
+                self.assertEqual(24 * 3600, draft["first_host"]["wait"])
+                self.assertEqual(M.RUN_SECONDS + 24 * 3600, draft["run_seconds"])
+                self.watch.return_value = ("wait", "Checking the first host")
+                self.assertEqual("observing", self.next(body["id"])["phase"])
+                self.watch.return_value = ("go", "passed")
+                self.assertEqual("ready", self.next(body["id"])["phase"])
+            self.assertEqual(index+1, status["step"], status["message"])
+        self.assertEqual("succeeded", status["status"])
+        self.assertEqual(self.target["parts"], self.live["parts"])
+        self.assertEqual(2, len(self.submitted))
+
+    def test_restart_blockers_and_cancelled_move_cannot_install_or_reboot(self):
+        draft, body = self.rolling_plan()
+        self.check.return_value = ("Only healthy copy of media", False, [])
+        held = self.review()
+        self.assertNotIn("id", held)
+        self.assertEqual(3, len(held["blocked"]))
+        with self.assertRaisesRegex(ValueError, "healthy copy"):
+            self.call("start", body)
+        self.check.return_value = ("", False, [])
+        self.call("start", body)
+        self.next(body["id"])
+        run = ROLL._load()["rollout"]
+        self.call("cancel", {"id":draft["id"]})
+        for restarting in (True, False):
+            with self.assertRaises(ValueError):
+                M.KERNEL.authorize(run, "one", restarting=restarting)
+
+    def test_one_remaining_copy_consent_is_bound_to_the_affected_volumes(self):
+        self.rolling_plan()
+        remaining = {"pvc-1": "lab/media"}
+        self.check.return_value = ("One copy left", True, [{"kind":"one-copy-left","remaining":remaining}])
+        draft = self.review()
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True,
+                    accept_disk_risk=True, accept_restarts=True)
+        with self.assertRaisesRegex(ValueError, "second copy"):
+            self.call("start", body)
+        body["accept_one_remaining"] = True
+        remaining["pvc-2"] = "lab/other"
+        with self.assertRaisesRegex(ValueError, "volumes affected"):
+            self.call("start", body)
+        remaining.pop("pvc-2")
+        self.call("start", body)
+        self.next(body["id"])
+        run = ROLL._load()["rollout"]
+        self.assertEqual(remaining, M.KERNEL.authorize(run, "one")["reviewed_copies"])
+        self.check.return_value = ("Last copy", False, [{"kind":"single-copy"}])
+        with self.assertRaisesRegex(ValueError, "Last copy"):
+            M.KERNEL.authorize(run, "one")
+
+    def test_saved_first_host_and_alert_stop_survive_separate_restart_jobs(self):
+        _, body = self.rolling_plan()
+        ROLL._save({"settings":{"canary":"three","soak_h":0}})
+        with self.assertRaisesRegex(ValueError, "observation period"):
+            self.call("start", body)
+        draft = self.review()
+        first = draft["steps"][0]
+        self.assertEqual("three", first["node"])
+        self.assertEqual(0, draft["first_host"]["wait"])
+        self.call("start", dict(body,id=draft["id"],checksum=draft["checksum"]))
+        pending = self.next(draft["id"])
+        self.assertEqual("waiting", pending["phase"], pending["message"])
+        state = ROLL._load()
+        run = state["rollout"]
+        self.assertEqual(first["to"], M.KERNEL.authorize(run,"three",restarting=True)["kernel"])
+        self.hosts["three"] = [first["to"], first["version"]]
+        run["status"] = "succeeded"
+        ROLL._save(state)
+        with OPS.transaction() as txn:
+            OPS._finish(next(j for j in txn.items if j["id"] == pending["child"]), "succeeded", 100, "Restarted")
+            txn.save()
+        self.assertEqual("observing", self.next(draft["id"])["phase"])
+        self.assertTrue(ROLL._move_holds(M.time.time()))
+        self.watch.return_value = ("stop", "A new critical storage alert")
+        result = self.next(draft["id"])
+        self.assertEqual("paused", result["phase"])
+        self.assertIn("critical storage alert", result["message"])
+        self.assertFalse(ROLL._move_holds(M.time.time()))
+        self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+
+    def test_rolling_move_rejects_downgrades_wrong_revisions_and_a_changed_peer(self):
+        draft, body = self.rolling_plan()
+        self.hosts["two"] = ["7.0.0-45-generic", "7.0.0-45.45"]
+        with self.assertRaises(ValueError):
+            self.review()
+        self.hosts["two"] = ["7.0.0-44-generic", "7.0.0-44.99"]
+        with self.assertRaises(ValueError):
+            self.review()
+        self.hosts["two"] = ["7.0.0-44-generic", "7.0.0-44.44"]
+        with self.assertRaisesRegex(ValueError, "differ"):
+            self.call("start", body)
+        self.assertEqual(2, len([s for s in self.review()["steps"] if s["part"] == "kernel"]))
+
     def test_single_host_reuses_ha_platform_only_through_the_reviewed_disk_gate(self):
         data, body = self.conditional_plan(validated=True, single=True)
         with self.assertRaisesRegex(ValueError, "low disk space"):
@@ -290,6 +465,115 @@ class MoveTests(Store):
             with self.assertRaisesRegex(ValueError, "Longhorn update separately"):
                 self.review()
         self.assertFalse(OPS.stored())
+
+    def custom_mode(self):
+        return self.enterContext(patch.object(POLICY, "settings", return_value=POLICY.POLICIES["custom"]))
+
+    def test_latest_strategy_offers_only_a_complete_forward_route_and_pins_approval(self):
+        POLICY.save_settings({"policy": "latest"})
+        self.assertEqual("latest", POLICY.preferences()["strategy"])
+        with self.assertRaisesRegex(ValueError, "strategy changed"):
+            self.call("preview", {"choices": True})
+        selected = self.call("preview", {"latest": True})["latest"]
+        partial = copy.deepcopy(selected)
+        partial["parts"]["multus"] = self.live["parts"]["multus"]
+        with self.assertRaisesRegex(ValueError, "latest stable"):
+            self.call("preview", {"custom":partial})
+        draft = self.call("preview", {"custom":selected})
+        self.assertEqual("latest", draft["strategy"])
+        POLICY.save_settings({"policy":"custom"})
+        self.assertEqual("custom", POLICY.preferences()["strategy"])
+        with self.assertRaisesRegex(ValueError, "strategy changed"):
+            self.accept(draft)
+        POLICY.save_settings({"policy":"latest"})
+        self.live["parts"] = selected["parts"]
+        self.assertIsNone(self.call("preview", {"latest":True})["latest"])
+        POLICY.save_settings({"policy":"validated"})
+        self.assertEqual("validated", POLICY.preferences()["strategy"])
+        self.assertFalse(self.submitted)
+
+    def test_custom_latest_and_individual_versions_never_masquerade_as_signed(self):
+        with self.assertRaisesRegex(ValueError, "Custom updates are off"):
+            self.call("preview", {"choices":True})
+        self.custom_mode()
+        def releases(key):
+            choices = [self.target["parts"][key]]
+            if key == "multus":
+                choices.extend(["v4.3.120", "v4.3.119", "v4.3.122-rc1", "v5.0.1"])
+            return choices, ""
+        self.enterContext(patch.object(COMPONENTS, "releases", side_effect=releases))
+        choices = self.call("preview", {"choices":True})
+        self.assertEqual(self.target["id"], choices["tested"]["tested_id"])
+        self.assertEqual("v4.3.120", choices["latest"]["parts"]["multus"])
+        tested = self.call("preview", {"custom":choices["tested"]})
+        self.assertNotIn("untested", tested["target_pin"])
+        self.assertEqual(self.target["id"], tested["target_id"])
+        picked = copy.deepcopy(choices["latest"])
+        picked["parts"]["multus"] = "v4.3.119"
+        draft = self.call("preview", {"custom":picked})
+        self.assertTrue(draft["target_pin"]["untested"])
+        self.assertIsNone(draft["steps"][-1]["combination"])
+        with self.assertRaisesRegex(ValueError, "final versions"):
+            self.accept(draft)
+        self.call("start", dict(id=draft["id"], checksum=draft["checksum"], confirm=True,
+                                accept_untested=True, accept_destination=True))
+        for step in draft["steps"]:
+            pending = self.next(draft["id"])
+            self.assertEqual("waiting", pending["phase"], pending["message"])
+            self.settle(pending["child"], step)
+            state = self.next(draft["id"])
+        self.assertEqual("succeeded", state["status"], state)
+        self.assertEqual(picked["parts"], self.live["parts"])
+        self.assertEqual("custom", POLICY.settings()["platform"])
+
+    def test_custom_rejects_invented_releases_downgrades_and_policy_changes(self):
+        mode = self.custom_mode()
+        choice = self.call("preview", {"choices":True})["latest"]
+        for changed in ({"parts":{}}, {"parts":dict(choice["parts"], multus="v4.3.999")},
+                        {"parts":dict(choice["parts"], multus="v4.3.100")},
+                        {"tested_id":"forged"}, {"kernel":["bogus","1"]}, {"steps":[]}):
+            with self.subTest(change=changed), self.assertRaises(ValueError):
+                self.call("preview", {"custom": choice | changed})
+        draft = self.call("preview", {"custom":choice})
+        mode.return_value = POLICY.POLICIES["validated"]
+        with self.assertRaisesRegex(ValueError, "Custom updates are off"):
+            self.accept(draft)
+        self.assertFalse(self.submitted)
+
+    def test_custom_rolling_uses_common_kernel_and_retains_guarded_destination(self):
+        self.rolling_plan()
+        self.custom_mode()
+        packages = {("7.0.0-44-generic","7.0.0-44.44")}
+        def available(name):
+            return packages if name == "two" else packages | {("7.0.0-48-generic","7.0.0-48.48")}
+        self.enterContext(patch.object(M.CUSTOM, "packages", side_effect=available))
+        choices = self.call("preview", {"choices":True})
+        self.assertIsNone(choices["current"])
+        self.assertEqual([["7.0.0-44-generic","7.0.0-44.44"]], choices["kernels"])
+        draft = self.call("preview", {"custom":choices["tested"]})
+        self.assertEqual(3, len(draft["disks"]))
+        self.assertEqual("kernel", draft["steps"][0]["part"])
+        with self.assertRaisesRegex(ValueError, "low disk space"):
+            self.accept(draft)
+        self.call("start", dict(id=draft["id"],checksum=draft["checksum"],confirm=True,
+                                accept_untested=True,accept_disk_risk=True,accept_restarts=True))
+        self.assertEqual("waiting", self.next(draft["id"])["phase"])
+        run = ROLL._load()["rollout"]
+        self.assertEqual("any", run["kernel_policy"])
+        self.assertEqual("7.0.0-44-generic", M.KERNEL.authorize(run,"one",restarting=True)["kernel"])
+        packages.clear()
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            M.KERNEL.authorize(run,"one")
+
+    def test_custom_kernel_requires_the_exact_package_family_on_each_host(self):
+        records = "need linux-headers-generic\nneed linux-modules-extra-7.0.0-38-generic\n"
+        records += "".join(f"linux-{kind}-7.0.0-44-generic 7.0.0-44.44\n"
+                           for kind in ("image","modules","headers","modules-extra"))
+        runner = SimpleNamespace(run=lambda *a, **kw:(records, ""))
+        with patch.object(M.CUSTOM.HOST, "hostrun", runner):
+            self.assertEqual({("7.0.0-44-generic","7.0.0-44.44")}, M.CUSTOM.packages("one"))
+            records = records.rsplit(".",1)[0] + ".99\n"
+            self.assertFalse(M.CUSTOM.packages("one"))
 
     def test_unapproved_draft_expires_without_blocking_the_cluster(self):
         draft = self.review()
