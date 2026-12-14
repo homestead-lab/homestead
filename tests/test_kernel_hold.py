@@ -91,7 +91,12 @@ class InstallTests(Base):
         del self.dest["withdrawn"], self.dest["kernel_upgrades_from"]
         self.assertIn("reason", self.offer())
         self.listing(VALIDATED_45)
-        self.assertIn("reason", EDGES.updates(["one"], live=True)["one"])
+        held = EDGES.updates(["one"], live=True)["one"]
+        self.assertIn("reason", held)
+        self.assertTrue(held["no_match"])
+        self.assertTrue(self.offer()["no_match"])
+        self.hosts["one"] = ("7.0.0-44-generic", "")
+        self.assertNotIn("no_match", self.offer())
         self.assertEqual("", KERNEL.fallback(FACTS))
 
     def test_stages_only_the_pinned_kernel_and_selects_its_boot_entry(self):

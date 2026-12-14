@@ -94,6 +94,15 @@ class AdmissionTests(Store):
         self.assertNotIn("move", pending)
         self.assertNotIn("no_catalogue", pending)
 
+    def test_differing_hosts_never_offer_an_individual_platform_upgrade(self):
+        mismatch = LIVE.HostDifferences({"one": {"kernel": "k1"}, "two": {"kernel": "k2"}})
+        with mock.patch.object(LIVE, "current", side_effect=mismatch):
+            installed = COMPONENTS.report()["installed_combination"]
+            self.assertFalse(self.row()["next"])
+        self.assertEqual({"kernel": {"one": "k1", "two": "k2"}}, installed["host_differences"])
+        self.assertNotIn("spec", installed)
+        self.assertNotIn("move", installed)
+
     def test_admin_write_rechecks_and_accepts_only_the_signed_edge(self):
         with mock.patch.object(LIVE, "current", return_value=self.source), mock.patch.object(LIVE, "host_reader") as host:
             row = self.row()
@@ -226,6 +235,45 @@ class InventoryTests(unittest.TestCase):
         self.nodes.append(other)
         with self.assertRaisesRegex(ValueError, "single Kubernetes distribution"):
             self.spec()
+
+    def test_mixed_kernels_list_every_host_and_preserve_rolling_checks(self):
+        for name in ("n2", "n3"):
+            item = copy.deepcopy(self.nodes[0])
+            item["metadata"]["name"] = name
+            self.nodes.append(item)
+        for node in self.nodes:
+            node["metadata"]["labels"] = {"node-role.kubernetes.io/control-plane": "", "node-role.kubernetes.io/etcd": ""}
+        versions = {"n1": "7.0.0-43-generic", "n2": "7.0.0-38-generic", "n3": "7.0.0-38-generic"}
+        def facts(name, info):
+            return {**self.host, "kernel": versions[name], "kernel_package_version": versions[name] + ".1"}
+        with self.assertRaises(LIVE.HostDifferences) as mismatch:
+            LIVE.current(self.read, COMPONENTS.NETWORK_PARTS, facts)
+        self.assertEqual({"kernel": versions}, mismatch.exception.differences)
+        target = entry(parts={"k3s":"v1.37.4+k3s1"}, topology="three-server-ha")
+        target["kernel_package_version"] = "7.0.0-44.44"
+        compare = lambda row: COMPONENTS._newer_kernel_set({"ha_combinations":[row]}, mismatch.exception)
+        self.assertEqual({"kernel":"7.0.0-44-generic", "changes":target["parts"], "requires_disk_check":False},
+                         compare(target))
+        self.assertIsNone(compare(dict(target, withdrawn=True)))
+        self.assertIsNone(compare(dict(target, parts={"k3s":"v1.37.2+k3s1"})))
+        self.assertIsNone(compare(dict(target, host=dict(self.host, kernel="7.0.0-42-generic"))))
+        self.assertIsNone(compare(dict(target, host=dict(self.host, arch="arm64"))))
+        self.assertIsNone(compare(dict(target, kernel_package_version=None)))
+        self.assertIsNone(compare(dict(target, topology="single-node")))
+        self.assertIsNone(compare(dict(target, parts={**target["parts"], "cdi":"v1.67.0"})))
+        hosts = {}
+        LIVE.current(self.read, COMPONENTS.NETWORK_PARTS, facts, kernel_hosts=hosts)
+        self.assertEqual({n: (v, v + ".1") for n, v in versions.items()}, hosts)
+        self.nodes[-1]["status"]["conditions"] = []
+        with self.assertRaises(LIVE.HostNotReady):
+            LIVE.current(self.read, COMPONENTS.NETWORK_PARTS, facts)
+
+    def test_only_changed_host_fields_are_reported(self):
+        other = {**self.host, "arch": "arm64", "kernel_package_version": "different",
+                 "sysctls": {**self.host["sysctls"], "net.example": "1"}}
+        fields = LIVE.HostDifferences({"one": self.host, "two": other}).differences
+        self.assertEqual({"arch", "kernel_package_version", "net.example"}, set(fields))
+        self.assertEqual({"one": None, "two": "1"}, fields["net.example"])
 
     def test_unread_optional_chart_never_means_not_installed(self):
         def denied(path):

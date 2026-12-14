@@ -371,6 +371,39 @@ def _row(component, name, installed, kind, how, note="", extra=None):
     return row
 
 
+def _newer_kernel_set(document, mismatch):
+    """Display only. No target ID, plan or update permission crosses this boundary."""
+    import homestead_conditional as guarded
+    catalogue = VALIDATED.COMBINATIONS
+    observed = mismatch.platform
+    if not observed:
+        return None
+    candidates = []
+    for row in [*catalogue.rows(document), *guarded.validated(document)]:
+        revision = row.get("kernel_package_version")
+        if (row["topology"] != observed["topology"] or row["parts"].keys() != observed["parts"].keys()
+                or not catalogue.valid_kernel_package_version(revision) or not catalogue.available(document, row)
+                or not catalogue.covers_release(row, observed["homestead"], revision)):
+            continue
+        kernel = row["host"]["kernel"]
+        host = {**observed["host"], "kernel": kernel}
+        if not catalogue.host_matches(row["host"], host):
+            continue
+        target = {**observed, "host": host}
+        if not all(catalogue.kernel_pair({**observed, "host": {**host, "kernel": old}}, target)
+                   for old in mismatch.differences["kernel"].values()):
+            continue
+        changes = {key: version for key, version in row["parts"].items() if version != observed["parts"][key]}
+        if any(not parse(v) or not parse(observed["parts"][key]) or parse(v) <= parse(observed["parts"][key])
+               for key, v in changes.items()):
+            continue
+        candidates.append(row)
+    if candidates:
+        latest = max(candidates, key=lambda row: row["tested"])
+        return {"kernel": latest["host"]["kernel"], "requires_disk_check": "rolling_run" in latest,
+                "changes": {k: v for k, v in latest["parts"].items() if v != observed["parts"][k]}}
+
+
 def report(force=False, *, live=False):
     p = platform(30) or {}
     if force:
@@ -427,6 +460,8 @@ def report(force=False, *, live=False):
     mode = VALIDATED.settings()["platform"]
     combinations = VALIDATED.combination_catalog() if not live or mode != "custom" else {}
     spec, unavailable, restart_node, waiting_for = None, "", None, None
+    host_differences = None
+    newer_set = None
     if combinations and (VALIDATED.COMBINATIONS.rows(combinations) or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL)):
         try:
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
@@ -434,6 +469,10 @@ def report(force=False, *, live=False):
             unavailable, restart_node = str(error), error.restart_node
         except LIVE_COMBINATION.HostNotReady as error:
             unavailable, waiting_for = str(error), error.node
+        except LIVE_COMBINATION.HostDifferences as error:
+            unavailable, host_differences = str(error), error.differences
+            if not live and mode == "validated":
+                newer_set = _newer_kernel_set(combinations, error)
         except Exception as error:
             unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
     move_versions = {}
@@ -480,6 +519,10 @@ def report(force=False, *, live=False):
                     {"reason": unavailable or no_match})
     if waiting_for:
         installation["waiting_for"] = waiting_for
+    if host_differences:
+        installation["host_differences"] = host_differences
+    if newer_set:
+        installation["newer_set"] = newer_set
     if not combinations and mode == "validated":
         installation["no_catalogue"] = True
     if restart_node:

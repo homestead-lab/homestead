@@ -167,6 +167,15 @@ In **Settings → Updates**, **Validated only** applies to the host kernel and t
 managed platform together. **Kernel & platform updates** shows the next tested
 update for this cluster. Choose **Review update** to see what would change.
 If there is no eligible update, the card says **No newer tested update**.
+If hosts run different kernels, the card groups hosts by version. Platform
+updates wait until the kernels match. A tested kernel update appears here
+when one is available for the versions in use. Keep the current kernels
+until **Review kernel update** appears. Manually matching the kernels
+does not establish that the upgrade has been tested.
+**Newer set tested · Upgrade unavailable** shows the newer kernel and
+changed components when a tested destination exists but no tested kernel
+upgrade connects the running versions to it. This comparison cannot start
+an update.
 If a host is unavailable, bring it back online and choose **Check now**.
 Expand **Installed versions** to check the current versions. Under **Update
 policy**, expand **Tested versions** to browse the signed list.

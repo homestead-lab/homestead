@@ -671,6 +671,21 @@ window.validatedVersionsSave = async policy => {
 
 // The signed list describes possible destinations. Only the live planner can
 // offer one here, including the checks for intermediate steps and disk space.
+function hostDifferenceDetails(differences) {
+  const labels = {kernel:"Kernel", kernel_package_version:"Kernel package", os:"Operating system",
+    release:"OS version", arch:"CPU architecture"};
+  return Object.entries(differences).map(([field, values]) => {
+    const groups = new Map();
+    for (const name of Object.keys(values).sort()) {
+      const value = values[name];
+      if (!groups.has(value)) groups.set(value, []);
+      groups.get(value).push(name);
+    }
+    return `<div class="combo-hosts">${[...groups].map(([value, names]) =>
+      `<span><b>${esc(names.join(", "))}</b> ${esc(labels[field] || field)} ${esc(value || "Unknown")}</span>`).join("")}</div>`;
+  }).join("");
+}
+
 function nextValidatedUpdate(installed, rows, kernels, move) {
   if (move || installed.restart_node) return combinationMoveStatus(installed, move);
   const route = installed.move;
@@ -699,6 +714,12 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
     return offer("Tested update available", changes(row),
       `reviewCombinationMove(${jsArg(row.id)})`, "Review update and disk space");
   }
+  const differences = installed.host_differences;
+  const kernelVersions = differences?.kernel || differences?.kernel_package_version;
+  if (differences && (!kernelVersions || Object.keys(differences).length > 1)) {
+    return offer("Update check paused", "These host settings must match before Homestead can check platform updates."
+      + hostDifferenceDetails(differences));
+  }
   const kernel = kernels.find(({update:k}) => k.kernel && k.source_id && k.target_id && !k.reason);
   if (kernel) return offer("Tested kernel update available",
     `${esc(kernel.update.from)} → ${esc(kernel.update.kernel)} · ${esc(kernel.names.join(", "))}`,
@@ -708,6 +729,29 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
     `componentUpgrade(${jsArg(component.id)})`);
   if (route?.status === "separate-review") return combinationMoveStatus(installed);
   if (guarded?.disk_check && !installed.disk_check) return localDiskStatus(guarded.disk_check);
+  if (kernelVersions) {
+    const details = hostDifferenceDetails(differences);
+    const updates = STATE.data.kernelUpdates;
+    const requirement = differences.kernel ? "Platform updates need the same kernel on every host."
+      : "Platform updates need the same kernel package version on every host.";
+    if (STATE.data.kernelUpdateError || rows.some(c => c.error)) return offer("Update check incomplete", "Try checking again." + details);
+    if (!updates || updates.checking?.running) return offer("Checking for tested updates…", details);
+    const noMatch = Object.entries(kernelVersions).every(([name, version]) => {
+      const host = updates.hosts?.[name];
+      return host?.kernel_update?.no_match && (differences.kernel ? host.kernel : host.kernel_package_version) === version;
+    });
+    if (!noMatch) return offer("Update check paused", requirement + details);
+    const destination = installed.newer_set;
+    if (destination) {
+      const versions = [`Kernel ${esc(destination.kernel)}`, ...Object.entries(destination.changes)
+        .map(([key, value]) => `${esc(combinationLabel(key))} ${esc(value)}`)];
+      return offer("Newer set tested · Upgrade unavailable",
+        versions.join(" · ") + (destination.requires_disk_check ? " · Requires a disk space check" : "") + details +
+        `<div class="combo-guidance">No tested upgrade connects these kernels to the new set. Keep the current versions until <b>Review kernel update</b> appears.</div>`);
+    }
+    return offer("No newer tested update", requirement + details +
+      `<div class="combo-guidance">Keep the current versions. Choose <b>Review kernel update</b> when a tested update is available.</div>`);
+  }
   if (!installed.spec && installed.reason && !installed.no_catalogue) return offer("Update check paused", esc(installed.reason));
   if (STATE.data.kernelUpdateError || rows.some(c => c.error)) return offer("Update check incomplete", "Try checking again.");
   if (!STATE.data.kernelUpdates || STATE.data.kernelUpdates.checking?.running) return offer("Checking for tested updates…");
@@ -757,11 +801,16 @@ function componentsCard(r, settings = false) {
       const disk = installed.disk_check && installed.disk_check.state !== "ready" ? localDiskStatus(installed.disk_check) : "";
       const versions = spec ? combinationVersions(spec, null, true)
         : UI.facts(rows.map(c => [c.name, esc(c.installed || "Unknown")]), {icons:false});
-      const manage = rows.filter(c => c.can_manage || c.id === "longhorn" || c.installed_validation?.status === "bad");
+      const manage = rows.filter(c => c.can_manage || c.installed_validation?.status === "bad");
+      const storage = rows.find(c => c.id === "longhorn" && !manage.includes(c));
+      const storageLinks = storage ? `<div class="row combo-storage-links">
+        ${UI.button("Longhorn V2 upgrade status", "lhV2Upgrade()", {size:"sm"})}
+        ${storage.notes_url ? `<a class="btn sm" href="${safeHref(storage.notes_url)}" target="_blank" rel="noopener noreferrer">${icon("ext")}Longhorn release notes</a>` : ""}</div>` : "";
+      const warnings = (r.pairs || []).filter(p => p.status !== "unchecked" && p.status !== "supported");
       return UI.settingsCard(UI.moduleHeader("Kernel &amp; platform updates", "",
         UI.button("Check now", "clusterComponentsPaint(true);osUpdatesCardPaint();validatedVersionsPaint()", {size:"sm"}))
         + `<div id="combinationMoveStatus" data-validated>${status}</div>` + disk + failedChecks
-        + UI.more("Installed versions", versions + manage.map(componentRow).join("") + componentPairsLine(r.pairs)),
+        + UI.more("Installed versions", versions + manage.map(componentRow).join("") + componentPairsLine(warnings) + storageLinks),
         {tab:"updates", id:"settingsComponents"});
     }
     const kernels = [...kernelGroups.values()].map(({update, names}) => `<div class="release-row"><div><b>Host kernel</b>

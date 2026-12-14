@@ -2077,6 +2077,11 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-next>div{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 .combo-next .combo-hint{margin-top:5px;font-size:13px}
 .combo-next .combo-impact{color:var(--tone-warn);margin-top:5px}
+.combo-hosts{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:12px;font-variant-numeric:tabular-nums}
+.combo-hosts span{min-width:0}
+.combo-hosts b{color:var(--tx);margin-right:5px}
+.combo-guidance{margin-top:10px}
+.combo-storage-links{margin-top:12px;flex-wrap:wrap}
 @media(max-width:540px){.combo-next>.btn{width:100%}}
 .combo-catalogue{margin-top:14px}
 .combo-versions{margin-block:6px;container-type:inline-size}

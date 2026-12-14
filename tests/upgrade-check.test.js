@@ -147,6 +147,38 @@ test("Validated only offers one planned destination and ignores untested upstrea
   assert.match(card(report,true),/Available updates/);
 });
 
+test("mixed kernels show which hosts differ, what to do and only a real signed offer", () => {
+  const run = page(), card = run("componentsCard");
+  const kernel = {"k3s-1":"7.0.0-43-generic","k3s-3":"7.0.0-38-generic","k3s-2":"7.0.0-38-generic"};
+  const hosts = Object.fromEntries(Object.entries(kernel).map(([name,k]) => [name,{kernel:k,kernel_update:{no_match:true,reason:"held"}}]));
+  const report = {installed_combination:{host_differences:{kernel},reason:"Hosts differ."},
+    components:[{name:"Longhorn",id:"longhorn",installed:"v1.13.0",installed_validation:{status:"unknown"}}],
+    pairs:[finding("info","Unknown compatibility"),{status:"outside",title:"Known risk"}]};
+  report.pairs[0].status = "unchecked";
+  run(`STATE.data.validated = {settings:{platform:"validated"}}; STATE.data.kernelUpdates = {hosts:${JSON.stringify(hosts)}}`);
+  const html = card(report,true);
+  assert.match(html,/No newer tested update[\s\S]*k3s-1[\s\S]*7.0.0-43-generic[\s\S]*k3s-2, k3s-3[\s\S]*7.0.0-38-generic/);
+  assert.match(html,/Keep the current versions/);
+  assert.match(html,/Known risk/);
+  assert.match(html,/lhV2Upgrade/);
+  assert.doesNotMatch(html,/osUpdatesReview|Unknown compatibility|No test result|Hosts differ/);
+  report.installed_combination.newer_set = {kernel:"7.0.0-48-generic",changes:{cdi:"v1.67.0",multus:"4.3.214"},requires_disk_check:true};
+  const preview = card(report,true);
+  assert.match(preview,/Upgrade unavailable[\s\S]*7.0.0-48-generic · CDI v1.67.0 · Multus 4.3.214 · Requires a disk space check/);
+  assert.doesNotMatch(preview,/osUpdatesReview|componentUpgrade|reviewCombinationMove|No newer/);
+  run('STATE.data.kernelUpdates.hosts["k3s-3"].kernel = "old"');
+  assert.doesNotMatch(card(report,true), /No newer tested update/);
+  run('STATE.data.kernelUpdates.hosts["k3s-3"].kernel = "7.0.0-38-generic"; STATE.data.kernelUpdates.checking = {running:true}');
+  assert.match(card(report,true), /Checking for tested updates/);
+  run('STATE.data.kernelUpdates.checking = {}; STATE.data.kernelUpdates.hosts["k3s-2"].kernel_update = {from:"7.0.0-38-generic",kernel:"7.0.0-43-generic",source_id:"a",target_id:"b"}');
+  assert.match(card(report,true), /Tested kernel update available[\s\S]*osUpdatesReview/);
+  assert.doesNotMatch(card(report,true), /Upgrade unavailable/);
+  report.installed_combination.host_differences.arch = {"<host>":"amd64","k3s-2":"<arm64>"};
+  const blocked = card(report,true);
+  assert.match(blocked,/Update check paused[\s\S]*CPU architecture/);
+  assert.doesNotMatch(blocked,/<host>|<arm64>|osUpdatesReview|No newer/);
+});
+
 test("a direct offer uses the component review and an ongoing job replaces the action", () => {
   const run = page(), card = run("componentsCard");
   run('STATE.data.validated = {settings:{platform:"validated"},combinations:[{id:"new",parts:{cdi:"v2"}}]}');

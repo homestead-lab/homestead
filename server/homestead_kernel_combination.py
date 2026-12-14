@@ -24,7 +24,7 @@ def offer(document, spec, hosts, name):
                     and edge["from_version"] == source[1] and edge["to_version"] == target[1]):
                 return {"from": source[0], "from_version": source[1], "kernel": target[0], "version": target[1],
                         "source_id": edge["id"], "target_id": row["id"], "run": edge["run"]}
-    return {"reason": "No signed kernel upgrade matches the versions running on these hosts."}
+    return {"no_match": True, "reason": "No signed kernel upgrade matches the versions running on these hosts."}
 
 
 def updates(names, *, live=False):
@@ -42,7 +42,8 @@ def updates(names, *, live=False):
         except Exception as error:
             reason = f"Cannot verify the installed combination. {str(error)[:200]}"
     else:
-        reason = "CI has not published a signed kernel upgrade for this cluster."
+        return {name: {"no_match": True, "reason": "No tested kernel update is available for this cluster."}
+                for name in names}
     return {name: {"reason": reason} for name in names}
 
 
