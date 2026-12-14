@@ -114,7 +114,7 @@
       ${UI.facts([["Hosts",esc([plan.node].flat().join(", "))],["Volumes",String(rows.length)],["Data to read per copy",size(bytes)]], {rows:true})}
       <ul class="prep-queue">${list}</ul>
       ${UI.lead("Checks run one at a time and can slow apps for several hours. No updates or restarts will start.")}
-      ${count ? UI.callout("warn", "New writes use extra space", "Keep the snapshots through all restarts. Review cleanup once all copies recover.")
+      ${count ? UI.callout("warn", "Space used by new snapshots", "New snapshots let Longhorn check recent changes too. They start small. Each copy keeps the old data as apps overwrite it. Once all hosts and copies recover, return here and choose Review cleanup for each snapshot.")
         + UI.ack("prep_allow", `Create and keep ${count} one-time snapshot${count === 1 ? "" : "s"}`, {onchange:"prepReady()"})
         : UI.lead("No new snapshots will be taken.")}
       ${UI.actions(back() + UI.button("Start preparation", "submitPrep()", {id:"prep_start",kind:"pri",disabled:!!count}))}</div>`);
@@ -133,7 +133,7 @@
     pushModal(() => refreshPrep());
     modal(take ? "Take a one-time snapshot" : "Check existing snapshots",
       `<div id="prep_review">${details}${UI.lead("Longhorn will read the snapshots on each copy. This can slow apps for several hours. The host stays online.")}
-      ${take ? UI.callout("warn", "Space used by new writes", "The snapshot keeps older data as files change. Review cleanup after all hosts and copies recover. No schedule is added.")
+      ${take ? UI.callout("warn", "Space used by a new snapshot", "A snapshot lets Longhorn check recent changes too. It starts small. Each copy keeps the old data as apps overwrite it. Once all hosts and copies recover, return here and choose Review cleanup. No schedule is added.")
         + UI.ack("prep_allow", "Create and keep this snapshot until I remove it", {onchange:"prepReady()"})
         : UI.lead("No new snapshot will be taken.")}
       ${UI.actions(back() + UI.button(take ? "Create and check" : "Start checks", "submitPrep()", {id:"prep_start", kind:"pri", disabled:take}))}</div>`);

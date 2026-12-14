@@ -282,11 +282,18 @@ window.osUpdatesCardPaint = async signal => {
     const days = OSU_DAYS.filter(([id]) => (schedule.days || []).includes(id)).map(([, label]) => label).join(", ");
     const windowText = schedule.enabled ? `${days} at ${String(schedule.hour ?? 0).padStart(2, "0")}:00 ${schedule.tz || ""}` : "Weekly window off";
     const check = r.checking || {};
+    const manual = s.manage === "homestead" && schedule.enabled === false;
+    const needsReview = manual && !run && !check.running && Object.values(r.hosts || {}).some(h => h.security > 0 && !h.upgrading);
+    const moving = needsReview && typeof currentCombinationMove === "function" && currentCombinationMove();
+    const action = can("admin") ? "Open Manage host updates to review packages or set a weekly window."
+      : "Ask an administrator to review the waiting packages.";
     card.innerHTML = header(`${can("admin")
       ? UI.button(check.running ? "Checking hosts…" : "Check now", "osUpdatesCheckAll()", { icon: check.running ? "" : "refresh", id: "osuCheckAll", attrs: `data-need="admin"${check.running ? " disabled" : ""}` })
       : UI.button("Reload", "osUpdatesCardPaint()")}${can("admin")
       ? UI.button("Manage host updates", "osUpdates()", { attrs: 'data-need="admin"' }) : UI.chip("admin managed")}`) +
       `<div class="ui-stack">
+        ${needsReview ? UI.callout("warn", "Security updates need manual review",
+          (moving ? "Wait for the cluster upgrade to finish. " : "") + "The weekly window is off. " + action) : ""}
         ${run ? UI.progress(Math.round((run.index || 0) * 100 / Math.max(1, (run.nodes || []).length)),
           {label: "Updating hosts one at a time", detail: run.message || ""}) : ""}
         ${last ? UI.callout(osLastTone(last), osUpdatesLastRun(last), `${esc(last.message || "")}${osUpdatesSkipLine(r, "<br>")}`)
@@ -294,9 +301,9 @@ window.osUpdatesCardPaint = async signal => {
         ${check.running ? UI.progress(Math.round(check.done.length * 100 / Math.max(1, check.hosts.length)),
           { label: "Reading every host again", detail: `${check.done.length} of ${check.hosts.length} · Each host refreshes its package lists first.` }) : ""}
         ${osUpdatesHostsHtml(r)}
-        <p class="dim small">${s.manage === "homestead" ? "Managed by Homestead, one host at a time" : "Managed by each host's automatic updates"}
-          · ${esc(windowText)} · ${s.reboot === "never" ? "Restarts during updates: manual" : "Restarts during updates: when needed, drained first"}.
-          Manage host updates to change the schedule or start a reviewed update.</p>
+        <p class="dim small">${manual ? "Homestead installs packages only when you start a host update."
+          : (s.manage === "homestead" ? "Managed by Homestead" : "Each host controls its own automatic updates") + " · " + esc(windowText) + "."}
+          ${s.reboot === "never" ? "Homestead leaves restarts to you." : "Homestead restarts a host only if required and safety checks pass."}</p>
       </div>`;
     if (window.applyRole) applyRole();
     return following ? undefined : false;
