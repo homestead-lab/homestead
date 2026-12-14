@@ -52,7 +52,7 @@ function upsRuleNotice(s, now) {
   }
   if (r.hold === "cancelled") {
     return UI.callout("bad", "The cluster runs on battery",
-      `${esc(String(r.reason || "The UPS shutdown is cancelled for this power cut").replace(/\.$/, ""))}. It counts again after a fresh mains reading.`);
+      `${esc(String(r.reason || "The UPS shutdown is cancelled for this power cut").replace(/\.$/, ""))}. It counts again after three fresh mains readings in a row.`);
   }
   if (r.hold === "blocked") {
     // A count only: viewers read this status. Check shutdown (admins) shows what blocks it.
@@ -67,23 +67,29 @@ function upsRuleNotice(s, now) {
   }
   if (r.countdown && (r.phase === "held" || s.stale)) {
     const why = s.stale ? "The last UPS reading is late" : String(r.reason || "The UPS cannot be read").replace(/\.$/, "");
+    // Silence is still time on battery (homestead_ups_rule.decide); OL OB and CAL pause the count.
+    if (s.stale || r.hold === "silent") {
+      return UI.callout("bad", "The UPS cannot be read during the countdown",
+        `${esc(why)}. The time on battery is still counted. The shutdown starts only on a fresh battery reading.`, { actions: cancel });
+    }
     return UI.callout("bad", "The UPS shutdown countdown is on hold",
       `${esc(why)}. Nothing starts without a fresh battery reading.`, { actions: cancel });
   }
   if (s.state === "battery" && r.phase === "counting" && typeof r.left === "number") {
     const at = (s.read_at || now) + r.left;
     return UI.callout("bad", "The cluster runs on battery",
-      `The cluster shutdown starts at about ${esc(fmtClock(at))} unless power returns.`, { actions: cancel });
+      `The cluster shutdown starts at about ${esc(fmtClock(at))} unless power returns.${r.reads_failing ? " UPS reads keep failing." : ""}`,
+      { actions: cancel });
   }
   return "";
 }
 
 /* The rule's warnings that hold while on mains too (homestead_ups_rule.facts
-   raises them as alerts): a runtime limit the UPS no longer meets, and low
+   raises them as alerts): a runtime limit the UPS does not meet on mains now, and low
    battery reported on mains. Fixed words, the same as the alerts'. */
 function upsRuleWarnings(r) {
   if (!r?.on) return "";
-  return (r.runtime_held ? '<p class="dim small">The UPS runtime limit is above what the UPS reports on mains. The runtime trigger is off until the limit is saved again.</p>' : "") +
+  return (r.runtime_held ? '<p class="dim small">On mains, the UPS reported less runtime than the runtime limit. This happens while the battery recharges after a power cut, or with an ageing battery. The runtime trigger is off until the UPS reports clearly more than the limit on mains.</p>' : "") +
     (r.lb_on_mains ? '<p class="dim small">The UPS reports low battery while on mains. The battery may need replacing.</p>' : "");
 }
 
@@ -218,6 +224,20 @@ const upsRuntimeNow = s => typeof s?.runtime === "number" && isFinite(s.runtime)
 const upsDriverFact = s => s?.driver
   ? ["UPS driver", `${esc(s.driver)}${s.driver === "dummy-ups" ? ", a test driver, not a real UPS" : ""}`] : null;
 const upsFlagsFact = s => ["Status words", s?.flags?.length ? esc(s.flags.join(" ")) : "none"];
+/* A time limit the battery may not reach (homestead_ups_rule._time_limit_warning, the
+   same words): only against a fresh mains reading, whose runtime is a full battery's. */
+const upsMinutes = n => n === 1 ? "1 minute" : `${n} minutes`;
+function upsTimeLimitWarning(s, minutes) {
+  const runtime = s?.state === "mains" && !s.stale ? upsRuntimeNow(s) : null;
+  if (runtime === null || !(minutes * 60 >= runtime)) return "";
+  return `The battery may run out before the time limit. The UPS reports about ${upsMinutes(Math.max(1, Math.round(runtime / 60)))} of runtime on mains, and the limit is ${upsMinutes(minutes)} on battery.`;
+}
+window.upsTimeLimitWarning = upsTimeLimitWarning;
+const upsAfterNote = (s, minutes) => { const w = upsTimeLimitWarning(s, minutes); return w ? `<p class="dim small">${esc(w)}</p>` : ""; };
+window.upsAfterNoteRefresh = () => {
+  const box = $("#ups_after_note");
+  if (box) box.innerHTML = upsAfterNote(STATE.data.ups?.status || {}, +($("#ups_after")?.value || 0));
+};
 /* Turn on or edit: what the shutdown does, the plan it would run now (as the
    Shut down cluster review reads it), what the UPS reports now and the limits.
    Each paragraph's first sentence is what a person consents to; the rest
@@ -240,11 +260,14 @@ window.upsRuleOpen = async () => {
       upsFlagsFact(s), ["Runtime now", runtime === null ? "not reported" : esc(upsRuntime(runtime))], upsDriverFact(s),
       kept === null ? null : ["Below minutes of runtime", esc(kept)]]) +
     UI.fields(
-      UI.field("Minutes on battery", `<input id="ups_after" type="number" min="1" max="120" value="${esc(r.after_minutes ?? 5)}">`),
+      UI.field("Minutes on battery", `<input id="ups_after" type="number" min="1" max="120" value="${esc(r.after_minutes ?? 5)}" oninput="upsAfterNoteRefresh()">`),
       runtime === null ? "" : UI.field("Below minutes of runtime", `<input id="ups_runtime" type="number" min="0" max="120" value="${esc(r.runtime_below_minutes ?? 0)}">`,
         { tipHtml: ` ${tip("0 turns this limit off. Set it below the runtime the UPS reports now.")}` })) +
     (runtime === null ? `<p class="dim small">${kept === null ? "The UPS reports no runtime, so a runtime limit cannot work."
       : "The UPS reports no runtime now, so the limit stays as saved."}</p>` : "") +
+    `<div id="ups_after_note">${upsAfterNote(s, +(r.after_minutes ?? 5))}</div>` +
+    // A changed limit counts this power cut again (homestead_ups_rule.fingerprint): said when it applies.
+    (on && s.state === "battery" ? '<p class="dim small">The UPS is on battery now. Saving a changed limit restarts this power cut\'s count from zero.</p>' : "") +
     '<p class="dim small">A shutdown can take up to 30 minutes, all on battery. Set the time so the battery lasts through it. Low battery (LB) and a forced shutdown (FSD) never start it. A UPS reports them too late.</p>' +
     // What a shutdown cut short leaves (docs/wiki/Cluster-shutdown.md, Starting again).
     '<p class="dim small">An empty battery during a shutdown leaves the hosts cordoned until someone recovers them. Once power returns, uncordon a host from a control-plane console so Homestead can start, then open Shut down cluster and recover scheduling.</p>' +
@@ -261,8 +284,11 @@ window.upsRuleSave = async () => {
   const body = { on: true, after_minutes: +($("#ups_after")?.value || 5),
     ...(field ? { runtime_below_minutes: +(field.value || 0) } : {}), ack: !on };
   try {
-    await api("/api/ups/rule", upsInit(body));
-    toast(on ? "UPS rule saved" : "UPS shutdown turned on", "ok"); closeModal(); upsRepaint();
+    const got = await api("/api/ups/rule", upsInit(body));
+    // Saved either way; a time limit the battery may not reach is said (homestead_ups_rule.save_rule).
+    if (got?.warning) toast(`${on ? "UPS rule saved" : "UPS shutdown turned on"}. ${got.warning}`, "warn");
+    else toast(on ? "UPS rule saved" : "UPS shutdown turned on", "ok");
+    closeModal(); upsRepaint();
   } catch (e) { toast(e.message, "bad"); }
 };
 window.upsRuleOff = async () => {
@@ -270,7 +296,7 @@ window.upsRuleOff = async () => {
   catch (e) { toast(e.message, "bad"); }
 };
 window.upsCancel = async () => {
-  if (!(await ask("The cluster does not shut down by itself for the rest of this power cut. The power cut ends with a fresh mains reading.",
+  if (!(await ask("The cluster does not shut down by itself for the rest of this power cut. The power cut ends after three fresh mains readings in a row.",
     { title: "Cancel UPS shutdown", ok: "Cancel UPS shutdown", cancel: "Keep countdown", danger: true }))) return;
   try { await api("/api/ups/cancel", upsInit({})); toast("UPS shutdown cancelled for this power cut", "ok"); upsRepaint(); }
   catch (e) { toast(e.message, "bad"); }
