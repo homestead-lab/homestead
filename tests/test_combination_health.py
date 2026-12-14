@@ -136,8 +136,67 @@ class HealthTests(unittest.TestCase):
             observe(cluster(), jobs=[{"kind":"snapshot-delete","status":"running","title":"delete snapshot"}])
         observe(cluster(), jobs=[{"kind":"combination-move","status":"running"},{"kind":"platform-upgrade","status":"succeeded"}])
 
+    def test_a_cluster_still_settling_after_a_step_is_told_apart_from_a_real_problem(self):
+        # A move waits a while for these after a step; anything else pauses it at once.
+        settling = [
+            lambda a:a[health.LEASES][1]["spec"].update(renewTime="2025-01-01T00:00:00Z"),
+            lambda a:a["/api/v1/nodes"][1]["status"].update(conditions=[{"type":"Ready","status":"Unknown"}]),
+            lambda a:a["/api/v1/nodes"][0]["spec"].update(unschedulable=True),
+            lambda a:a["/api/v1/nodes"][2]["status"]["conditions"].append({"type":"MemoryPressure","status":"Unknown"}),
+            lambda a:a[health.LH+"volumes"][0]["status"].update(robustness="degraded"),
+            lambda a:a[health.LH+"replicas"][1]["spec"].update(failedAt="last"),
+            lambda a:a[health.LH+"engines"][0]["status"]["replicaModeMap"].update({"copy-0":"WO"}),
+            lambda a:a[health.LH+"engines"][0]["status"].update(currentState="starting"),
+            lambda a:a[health.LH+"engines"][0]["status"].update(rebuildStatus={"copy":{"isRebuilding":True,"progress":40}}),
+            lambda a:a[health.LH+"engines"][0]["status"].update(restoreStatus={"copy":{"isRestoring":True,"progress":10}}),
+            lambda a:a[health.LH+"engines"][0]["status"].update(backupStatus={"b":{"state":"in_progress"}}),
+            lambda a:a[health.APPS+"daemonsets"][0]["status"].update(numberAvailable=1),
+            lambda a:a[health.APPS+"statefulsets"][0]["status"].update(observedGeneration=0),
+            lambda a:a[health.APPS+"deployments"][0]["status"].update(readyReplicas=0),
+            lambda a:a["/api/v1/pods"][0]["status"].update(conditions=[]),
+            lambda a:a["/api/v1/pods"].pop(0),
+            lambda a:a[health.KV+"virtualmachines"][0]["status"].update(ready=False),
+            lambda a:a[health.KV+"virtualmachineinstances"][0]["status"].update(conditions=[]),
+            lambda a:a[health.KV+"virtualmachineinstances"][0]["status"].update(migrationState={"completed":False}),
+            lambda a:a["/api/v1/pods"].pop(3),
+        ]
+        for index, change in enumerate(settling):
+            api = cluster()
+            change(api)
+            with self.subTest(settling=index), self.assertRaises(health.NotSettled):
+                observe(api)
+        with self.assertRaises(health.NotSettled):
+            observe(cluster(), ready="datastore unavailable")
+        def unreadable(path):
+            raise OSError("connection refused")
+        with self.assertRaises(health.NotSettled):
+            health.observe(unreadable, {"k3s":"v1"}, jobs=[], readyz=lambda _:"ok", now=NOW)
+        problems = [
+            lambda a:a["/api/v1/nodes"][2]["metadata"].update(labels={}),
+            lambda a:a[health.LH+"volumes"][0]["metadata"].update(annotations={health.PAUSE.KEY:"broken"}),
+            lambda a:a[health.LH+"nodes"][0]["status"]["diskStatus"]["hdd"]["conditions"][1].update(status="False"),
+            lambda a:a["/api/v1/persistentvolumes"][0]["spec"]["claimRef"].update(uid="other"),
+            # A faulted volume, or a rebuild or restore that reports an error, is a fault: it pauses at once.
+            lambda a:a[health.LH+"volumes"][0]["status"].update(robustness="faulted"),
+            lambda a:a[health.LH+"engines"][0]["status"].update(rebuildStatus={"copy":{"error":"disk error"}}),
+            lambda a:a[health.LH+"engines"][0]["status"].update(restoreStatus={"copy":{"error":"backup unreadable"}}),
+            lambda a:a[health.KV+"virtualmachines"][0]["spec"].update(runStrategy="Sometimes"),
+        ]
+        for index, change in enumerate(problems):
+            api = cluster()
+            change(api)
+            with self.subTest(problem=index), self.assertRaises(ValueError) as caught:
+                observe(api)
+            self.assertNotIsInstance(caught.exception, health.NotSettled, str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            observe(cluster(), jobs=[{"kind":"snapshot-delete","status":"running","title":"delete snapshot"}])
+        self.assertNotIsInstance(caught.exception, health.NotSettled)
+
     def test_reviewed_healthy_objects_must_not_silently_disappear_or_be_replaced(self):
-        for change in (lambda a:a[health.APPS+"deployments"][0]["metadata"].update(uid="other"),
+        def replaced(a):
+            a[health.APPS+"deployments"][0]["metadata"].update(uid="other")
+            a[health.APPS+"replicasets"][0]["metadata"]["ownerReferences"][0].update(uid="other")
+        for change in (replaced,
                        lambda a:a[health.APPS+"deployments"][0]["spec"].update(replicas=0),
                        lambda a:a[health.APPS+"deployments"].pop(2),
                        lambda a:a[health.KV+"virtualmachineinstances"].clear(),
@@ -146,8 +205,10 @@ class HealthTests(unittest.TestCase):
             api = cluster()
             baseline = observe(api)
             change(api)
-            with self.subTest(change=change), self.assertRaises(ValueError):
+            with self.subTest(change=change), self.assertRaises(ValueError) as caught:
                 observe(api, baseline=baseline)
+            # A real change since the review pauses a move at once; it never counts as settling.
+            self.assertNotIsInstance(caught.exception, health.NotSettled, str(caught.exception))
 
     def test_incomplete_or_unreadable_data_cannot_look_healthy(self):
         api = cluster()

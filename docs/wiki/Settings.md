@@ -213,7 +213,11 @@ separate review for storage and backup choices.
 
 Opening a review makes no changes. After you choose **Start this move**, follow
 each step in **Jobs**. Homestead checks the versions and cluster health before
-continuing. If the move pauses, open **Needs attention** in Jobs and choose
+continuing. After a platform update step, it waits up to 20 minutes for apps,
+virtual machines, hosts and Longhorn volumes to recover before it pauses. A
+change since the review, such as a replaced app or host, or a faulted Longhorn
+volume, pauses the move at once. After a host restart it waits for the host to
+recover, as above. If the move pauses, open **Needs attention** in Jobs and choose
 **View component update** to see the individual update, if one started.
 **Cancel remaining steps** leaves completed changes in place and lets an
 update already underway finish. Resolve the problem and review a fresh plan
