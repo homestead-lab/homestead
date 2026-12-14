@@ -41,12 +41,23 @@ window.markUpdatesElsewhere = async (ns, name) => {
   await setUpdateOwner(ns, name, by.trim());
 };
 window.clearUpdatesElsewhere = (ns, name) => setUpdateOwner(ns, name, "");
-async function setUpdateOwner(ns, name, by) {
+/* An admin's override of a wrong Flux or Argo CD detection (#1796): marks
+   left behind after a move away from GitOps, or a label another tool sets.
+   Homestead then updates the app; the tool's marks stay as they are. */
+window.overrideMarks = async (ns, name, by) => {
+  if (!(await ask(`Homestead then offers updates, tiers, reservations and start order, and ignores the ${by} marks on the app.\n\nIf ${by} still applies the app, ${by} puts back its own version at its next sync.`,
+    {title:`Override marks · ${name}`, ok:"Override marks"}))) return;
+  await setUpdateOwner(ns, name, null, true);
+};
+window.handBackUpdates = (ns, name) => setUpdateOwner(ns, name, null, false);
+async function setUpdateOwner(ns, name, by, here) {
+  const body = here === undefined ? {ns, name, by} : {ns, name, here};
   try {
-    const result = await api("/api/image-updates/managed", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ns, name, by})});
+    const result = await api("/api/image-updates/managed", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
     const row = (STATE.data.imageUpdates?.workloads || []).find(w => w.ns === ns && w.name === name);
-    if (row) row.managed = result.managed || {};
-    toast(by ? `${name} is marked as updated elsewhere` : `${name} can be updated here again`, "ok");
+    if (row) { row.managed = result.managed || {}; if ("overridden" in result) row.overridden = result.overridden || {}; }
+    toast(here === true ? `Homestead updates ${name}` : here === false ? `${name} is updated by ${result.managed?.by || "its owner"} again`
+      : by ? `${name} is marked as updated elsewhere` : `${name} can be updated here again`, "ok");
     if ($("#mtitle")?.textContent === "Image updates") imageUpdateCenter();
     if (STATE.view === "workloads") renderWorkloads();
   } catch (error) { toast(error.message, "bad"); }
@@ -247,7 +258,8 @@ window.imageUpdateCenter = async () => {
     return;
   }
   // Updates first: a failed check beside them is a note, not the headline.
-  const affected = (report.workloads || []).filter(w => !w.homestead && (w.available || w.images?.some(image => image.error)))
+  // An app an admin has taken from Flux or Argo CD stays listed, so it can be handed back.
+  const affected = (report.workloads || []).filter(w => !w.homestead && (w.available || w.overridden?.by || w.images?.some(image => image.error)))
     .sort((a, b) => Number(!!b.available) - Number(!!a.available));
   const available = HomesteadUpdateState.availableWorkloads(report);
   // What Homestead updates first; what Flux, Argo CD or a mark says is updated elsewhere after, apart (#296).
@@ -264,12 +276,14 @@ window.imageUpdateCenter = async () => {
       const failures = (w.images || []).filter(image => image.error);
       const owner = updateOwner(w), pick = w.available && !owner;
       return `<div class="settings-list-row update-center-row">${pick ? `<label class="update-pick" title="Select ${esc(w.name)}"><input class="update-select" type="checkbox" aria-label="Select ${esc(w.name)}" checked data-ns="${esc(w.ns)}" data-name="${esc(w.name)}" onchange="syncImageUpdateSelection()"><span></span></label>` : '<span class="update-pick-spacer"></span>'}<div><b>${esc(w.name)}</b><div class="dim xs mono">${esc(w.ns)}${updateVersions(w) ? ` · ${esc(updateVersions(w))}` : ""}</div>
-        ${owner ? `<div class="dim xs">${esc(updateOwnerTip(owner))}</div>` : ""}
+        ${owner ? `<div class="dim xs">${esc(updateOwnerTip(owner))}</div>` : w.overridden?.by ? `<div class="dim xs" data-update-override>${esc(`The ${w.overridden.by} marks on it are ignored. Homestead updates it.`)}</div>` : ""}
         ${failures.map(image => `<div class="updateerror">${esc(image.container)} · ${esc(image.error)}</div>`).join("")}</div>
         <div class="row">${owner ? updateOwnerPill(w) : w.available ? UI.chip("update available", "warn") : ""}
         ${failures.length ? UI.chip("check failed", "bad") : ""}
         ${owner && !owner.detected ? `<button class="btn sm" data-need="operator" onclick="clearUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})">Update here</button>`
           : !owner && w.available ? `<button class="btn sm" data-need="operator" onclick="markUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})">Updated elsewhere…</button>` : ""}
+        ${owner?.detected ? `<button class="btn sm" data-need="admin" onclick="overrideMarks(${jsq(w.ns)},${jsq(w.name)},${jsq(owner.by)})">Override marks…</button>`
+          : w.overridden?.by ? `<button class="btn sm" data-need="admin" onclick="handBackUpdates(${jsq(w.ns)},${jsq(w.name)})">${esc(`Hand back to ${w.overridden.by}`)}</button>` : ""}
         ${owner && w.yaml ? gitopsCopyButton(w.yaml) : ""}
         <button class="btn sm" onclick="openUpdateWorkload(${jsq(w.name)})">Open</button></div></div>`;
     }).join("")}</div>`).join("") : '<div class="empty small">Images are current and registry checks succeeded.</div>'}

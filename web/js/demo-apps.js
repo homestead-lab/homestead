@@ -721,10 +721,16 @@
     },
     "/api/image-updates/apply": {uid: "demo-rollout", generation: 4, phase: "progressing", desired: 1, ready: 0},
     "/api/image-updates/rollback": {uid: "demo-rollout", generation: 4, phase: "progressing", desired: 1, ready: 0},
-    // An administrator marking an app as updated elsewhere, or clearing it.
+    // An administrator marking an app as updated elsewhere, or clearing it;
+    // with "here", an admin setting Flux's or Argo CD's marks aside, or not (#1796).
     "/api/image-updates/managed": (url, init) => {
       const body = JSON.parse(init?.body || "{}"), by = String(body.by || "").trim();
       const row = (responses["/api/image-updates"].workloads || []).find(w => w.ns === body.ns && w.name === body.name);
+      if (row && "here" in body) {
+        const detected = row.managed?.detected ? row.managed : row.overridden || {};
+        [row.managed, row.overridden] = body.here ? [{}, detected] : [detected, {}];
+        return {ok: true, ns: body.ns, name: body.name, managed: row.managed, overridden: row.overridden};
+      }
       if (row) row.managed = by ? {by, source: "", detected: false} : {};
       return {ok: true, ns: body.ns, name: body.name, managed: row?.managed || {}};
     },
