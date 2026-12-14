@@ -1189,7 +1189,7 @@ const menuButton = (label, items) => moreMenu(items, label, "btn pri");
 if (typeof window !== "undefined") { window.moreMenu = moreMenu; window.menuButton = menuButton; }
 
 /* A "…" menu opens against the screen, not its row: below its button when
-   there is room, above when not. A card's blur or overflow still clips a
+   there is room, above when not. A card's overflow still clips a
    fixed box inside it - the card, not the screen, is what it is placed in -
    so an open menu moves to the page itself, in an open <details> of its own
    so its items' this.closest('details').open=false still closes it, and goes

@@ -446,11 +446,13 @@ b.uptime-ok{color:var(--ok)}b.uptime-warn{color:var(--med)}b.uptime-bad{color:va
 .card{
   position:relative;border-radius:var(--r);padding:16px;overflow:hidden;
   background:linear-gradient(158deg,rgba(255,255,255,.085) 0%,rgba(255,255,255,.028) 42%,rgba(255,255,255,.012) 100%);
-  backdrop-filter:blur(var(--blur,26px)) saturate(1.25);-webkit-backdrop-filter:blur(var(--blur,26px)) saturate(1.25);
   border:1px solid var(--line);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.07), 0 10px 34px rgba(0,0,0,.45);
   transition:transform .3s var(--e),border-color .3s var(--e),box-shadow .3s var(--e);
 }
+/* Gold's rays used to be frosted away by the card's blur; a dark base keeps text clear of them. :where keeps it at the specificity of .card, so modifiers such as .portal-list .portal-tile can still set their own background. */
+:where(html[data-bg="gold"]:not([data-theme="light"])) .card{
+  background:linear-gradient(158deg,rgba(255,255,255,.085) 0%,rgba(255,255,255,.028) 42%,rgba(255,255,255,.012) 100%),rgba(7,7,8,.86)}
 .card::before{
   content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;
   background:radial-gradient(460px 180px at 80% -20%, rgba(255,255,255,.1), transparent 68%);

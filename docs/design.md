@@ -458,7 +458,7 @@ Homestead is a working tool: show more at once, pad less.
   `details.actionmenu` where a card builds its own). Delete always lives in
   `…`, never as a full button in a row. Container and VM cards share one
   shape: name and state, a row of facts, what it runs, then the buttons. An
-  open `…` menu is lifted to the page (`ui.js`), so a card's blur or overflow
+  open `…` menu is lifted to the page (`ui.js`), so a card's overflow
   never clips it; items close it with `this.closest('details').open=false`,
   which still works there.
 - **A list is shorter than its cards.** A table a page offers as the
