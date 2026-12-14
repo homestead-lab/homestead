@@ -169,6 +169,7 @@ class NetworkTests(network_fixture.HostInterfaceFixture):
                              self.sent[-1][2]["metadata"]["annotations"])
             with self.assertRaisesRegex(ValueError, "host bridge"):
                 self.make(interface="eth0", vlan="20", **{"for": "vms"})
+            self.bridge_everywhere()    # a bridge only some hosts have is refused (#1703)
             self.assertEqual("bridge", self.make(interface="br0", **{"for": "vms"})["type"], "a bridge carries VMs as it is")
 
     def test_without_macvtap_it_says_how_to_get_it(self):

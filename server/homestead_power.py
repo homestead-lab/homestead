@@ -201,6 +201,10 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
                                 "until another copy is rebuilt, so review again then.")
     if maintain:
         soft = [why.replace(", or restart without draining (Force)", "") for why in soft]
+    boot_id = ((node_obj.get("status") or {}).get("nodeInfo") or {}).get("bootID", "")
+    if action == "reboot" and not boot_id:
+        # Force cannot get past it, so it is not offered for it (#1703).
+        hard.append("The host's boot ID is unavailable, so the end of the restart cannot be confirmed")
     blockers = hard if force else hard + soft
     warnings = []
     if not force and not planned_outage:
@@ -249,9 +253,6 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
             warnings.append(unclean)
     if not affected and not storage_unknown:
         warnings.append("Non-Longhorn or host-local volumes are not covered by replica checks")
-    boot_id = ((node_obj.get("status") or {}).get("nodeInfo") or {}).get("bootID", "")
-    if action == "reboot" and not boot_id:
-        blockers.append("The host's boot ID is unavailable, so the end of the restart cannot be confirmed")
     drain_pods = MAINTENANCE.pod_snapshot(pods_here)
     # What would keep the drain from finishing, said before anything is
     # cordoned: each one is acknowledged ("drain anyway"), never a stop here.

@@ -45,6 +45,10 @@ def host_interfaces(probes):
             row = seen.setdefault(iface["name"], {"name": iface["name"], "kind": iface.get("kind", ""),
                                                   "nodes": [], "master": iface.get("master", "")})
             row["nodes"].append(node)
+            if iface.get("kind") == "vlan" and iface.get("link"):
+                # A VLAN of its own name (vlan20) says its ID and NIC (#1703).
+                row.setdefault("vlan_id", iface.get("vlan_id"))
+                row.setdefault("link", iface["link"])
             if iface.get("kind") == "bridge":
                 row["kind"] = "bridge"
     rows = list(seen.values())
@@ -86,6 +90,16 @@ def _host_network_config(cfg, options, name):
     if row.get("master") and known.get(row["master"], {}).get("kind") == "bridge":
         # The NIC is inside a bridge already: ride the bridge, as the host does.
         iface, row = row["master"], known[row["master"]]
+    # The bridge plug-in creates a missing bridge, empty, on any other host a
+    # VM or app on this network runs on: no LAN there, and that empty bridge
+    # then blocks moving the host into one (#1703). A host whose probe said
+    # nothing about its interfaces is not counted.
+    probed = sorted({node for r in known.values() for node in r.get("nodes") or []})
+    missing = [node for node in probed if node not in row["nodes"]] if row["kind"] == "bridge" and row.get("nodes") else []
+    if missing:
+        raise ValueError(f"{iface} is only on {', '.join(row['nodes'])}. A VM or app on this network on {', '.join(missing)} "
+                         f"would get an empty {iface} with no LAN. Move the network of {', '.join(missing)} into {iface} first, "
+                         "or choose an interface every host has.")
     if row["kind"] == "bridge":
         config = {"cniVersion": "0.3.1", "name": name, "type": "bridge", "bridge": iface, "promiscMode": True, "ipam": {}}
         if vlan:
@@ -103,6 +117,11 @@ def _host_network_config(cfg, options, name):
         import homestead_macvtap as MACVTAP
         return MACVTAP.nad_config(name), iface, True, {"k8s.v1.cni.cncf.io/resourceName": MACVTAP.resource(iface)}
     master = f"{iface}.{vlan}" if vlan else iface
+    if vlan and known and master not in known:
+        # The hosts' own VLAN device for it, whatever it is called: the kernel
+        # refuses a second one with the same ID on the same NIC (#1703).
+        master = next((r["name"] for r in known.values() if r.get("kind") == "vlan" and r.get("link") == iface
+                       and str(r.get("vlan_id")) == vlan), master)
     if vlan and known and master not in known:
         # macvlan rides a host interface; a VLAN needs the host's own for it.
         raise ValueError(f"the hosts have no interface for VLAN {vlan}. Add {master} on {iface} on each host "

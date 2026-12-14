@@ -351,6 +351,9 @@ def _edit_nics(tspec, edits, adds):
             mac = str(e.get("mac") or "").strip().lower()
             if mac and not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
                 raise ValueError(f"{mac} is not a MAC address")
+            if mac and int(mac.split(":")[0], 16) & 1:
+                # A group (multicast) address, which create refuses too (#1703).
+                raise ValueError("MAC must be a unicast hardware address like 52:54:00:12:34:56")
             if mac != iface.get("macAddress", ""):
                 if mac:
                     iface["macAddress"] = mac

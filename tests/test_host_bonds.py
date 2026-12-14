@@ -4,6 +4,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_host_bonds as BONDS
 import homestead_hostrun as HOSTRUN
 from rebind import keep_bound
+import netplan_stand_in as STAND_IN
 
 try:
     import yaml
@@ -61,6 +62,33 @@ class PlanTests(unittest.TestCase):
         p = BONDS.plan("h1", {"members": ["enp1s0", "enp2s0"]}, facts("bridge", "br0", nics, files, ports=["enp1s0"]))
         self.assertEqual([], p["refusals"])
         self.assertEqual(("br0", False), (p["carries_on"], p["renamed"]))
+
+    def bridged_with_a_vm(self, bond=False):
+        """br0 over enp1s0 (or over bond0), with a VM's veth and tap on it (#1703)."""
+        bonds = {"bond0": {"interfaces": ["enp1s0", "enp2s0"], "parameters": {"mode": "active-backup"}}} if bond else {}
+        files = {"/etc/netplan/50-cloud-init.yaml": {"renderer": "", "cloud_init": False, "bonds": bonds,
+                 "bridges": {"br0": {"interfaces": ["bond0" if bond else "enp1s0"]}},
+                 "ethernets": {"enp1s0": {"match": {}, "set-name": "", "addressed": False}}}}
+        master = "bond0" if bond else "br0"
+        nics = [nic("enp1s0", master=master), nic("enp2s0", master="bond0" if bond else "")]
+        ports = ["bond0" if bond else "enp1s0", "tap0", "veth1a2b3c"]
+        kinds = {"bond0": "bond", "enp1s0": "nic", "tap0": "other", "veth1a2b3c": "other"}
+        return facts("bridge", "br0", nics, files, ports=sorted(ports), bridge_port_kinds=kinds)
+
+    def test_a_vms_veth_on_the_bridge_is_not_taken_for_the_bond(self):
+        shape = BONDS.describe(self.bridged_with_a_vm())
+        self.assertEqual(("bridge", "enp1s0", ""), (shape["shape"], shape["carrier_nic"], shape["bond"]))
+        p = BONDS.plan("h1", {"members": ["enp1s0", "enp2s0"]}, self.bridged_with_a_vm())
+        self.assertEqual([], p["refusals"])
+        self.assertEqual(("create", "br0"), (p["action"], p["carries_on"]))
+
+    def test_the_bond_under_the_bridge_is_found_beside_a_vms_veth(self):
+        shape = BONDS.describe(self.bridged_with_a_vm(bond=True))
+        self.assertEqual(("bridge-bond", "bond0", ["enp1s0", "enp2s0"]), (shape["shape"], shape["bond"], shape["members"]))
+        p = BONDS.plan("h1", {"action": "change", "members": ["enp1s0", "enp2s0"], "mode": "active-backup"},
+                       self.bridged_with_a_vm(bond=True))
+        self.assertEqual([], p["refusals"])
+        self.assertEqual("bond0", p["spec"]["bond"])
 
     def test_refusals(self):
         cases = [
@@ -187,6 +215,74 @@ class EditTests(unittest.TestCase):
         removed = self.run_edit(doc, BONDS.plan("h1", {"action": "remove", "keep": "enp1s0"}, PlanTests.bonded(None))["spec"])
         self.assertNotIn("bonds", removed)
         self.assertEqual((True, "mac"), (removed["ethernets"]["enp1s0"]["dhcp4"], removed["ethernets"]["enp1s0"]["dhcp-identifier"]))
+
+
+CLOUD_INIT_NETPLAN = """network:
+  version: 2
+  ethernets:
+    enp1s0:
+      dhcp4: true
+      match: {macaddress: "52:54:00:00:00:01"}
+      set-name: enp1s0
+"""
+
+
+@unittest.skipIf(yaml is None and os.environ.get("CI", "").lower() not in ("true", "1"), "PyYAML is not installed")
+class ChangeScriptOnAStandInTests(unittest.TestCase):
+    """The whole change script, run by sh against a stand-in root with
+    netplan, systemd-run and systemctl as stubs (tests/netplan_stand_in.py).
+    Until its OK line, a failure leaves the host's netplan as it was, and
+    nothing armed: the job then says the host was not changed (#1703)."""
+
+    def run_change(self, **failure):
+        script = BONDS.change_script(BONDS.plan("h1", {"members": ["enp2s0"]}, facts())["spec"], "1")
+        out, root = STAND_IN.run(script, {"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, **failure)
+        self.addCleanup(STAND_IN.clean, root)
+        return out, root
+
+    def test_a_good_change_arms_the_rollback_before_the_apply_and_clears_failed_units_first(self):
+        out, root = self.run_change()
+        self.assertIn("OK /var/lib/homestead/netplan-1".replace("/var", root.path + "/var"), out)
+        self.assertIn("bond0", root.netplan()["50-cloud-init.yaml"])
+        log = root.log()
+        self.assertLess(log.index("systemctl reset-failed homestead-bond-rollback.service"), log.index("--unit=homestead-bond-rollback"))
+        self.assertLess(log.index("--unit=homestead-bond-rollback"), log.index("--unit=homestead-bond-apply"))
+        self.assertTrue(all("--collect" in line for line in log.splitlines() if line.startswith("systemd-run")))
+        self.assertNotIn("ERR", out)
+        # The rollback leaves a mark the job's check reads after a lost confirm.
+        rollback = next(line for line in log.splitlines() if "--unit=homestead-bond-rollback" in line)
+        self.assertIn(f"touch {root.path}{BONDS.ROLLED_BACK};", rollback)
+
+    def test_a_rollback_that_cannot_be_armed_leaves_the_old_netplan(self):
+        out, root = self.run_change(fail_unit="homestead-bond-rollback")
+        self.assertIn("ERR the rollback could not be set up; the old configuration is back", out)
+        self.assertNotIn("OK ", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+        self.assertFalse(root.exists("/etc/cloud/cloud.cfg.d/99-homestead-bond.cfg"))
+        self.assertNotIn("--unit=homestead-bond-apply", root.log(), "nothing is applied")
+
+    def test_an_apply_that_cannot_be_scheduled_disarms_the_rollback_and_leaves_the_old_netplan(self):
+        out, root = self.run_change(fail_unit="homestead-bond-apply")
+        self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+        self.assertIn("systemctl stop homestead-bond-rollback.timer", root.log(), "no rollback blip 4 minutes later")
+
+    def test_a_done_set_before_the_script_does_not_silence_a_failure(self):
+        out, root = self.run_change(fail_unit="homestead-bond-apply", env={"DONE": "1"})
+        self.assertIn("ERR the change could not be scheduled; the old configuration is back", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+
+    def test_old_files_that_cannot_be_put_back_are_still_reported(self):
+        out, root = self.run_change(fail_unit="homestead-bond-apply", fail_restore=True)
+        self.assertIn("ERR the change could not be scheduled; the old configuration could not be put back, so copy it "
+                      "back from " + root.path + "/var/lib/homestead/netplan-1 by hand", out)
+        self.assertIn("systemctl stop homestead-bond-rollback.timer", root.log())
+
+    def test_netplan_refusing_the_new_files_says_why_and_puts_the_old_ones_back(self):
+        out, root = self.run_change(fail_generate=True)
+        self.assertIn("ERR netplan did not accept the new configuration (bad YAML", out)
+        self.assertEqual({"50-cloud-init.yaml": CLOUD_INIT_NETPLAN}, root.netplan())
+        self.assertNotIn("systemd-run", root.log())
 
 
 class Ops:
@@ -316,6 +412,87 @@ class HostLeaseTests(unittest.TestCase):
             BONDS.start("h1", {"members": ["enp2s0"]}, ops)
         self.assertEqual([("h1", "this-replica/1")], host.let_go_of)
         self.assertFalse(ops.started)
+
+
+class LanNetworksOnTheNicTests(unittest.TestCase):
+    """A NIC that a VM's macvtap or an app's macvlan network uses on this host
+    cannot join a bond: in a VM the kernel refused it ("Device or resource
+    busy"), networkd left it down, and the apps on it, and the host with no
+    other member with link, were off the LAN until the rollback. Review refuses
+    it from Homestead's own records, naming what to move (#1703)."""
+
+    LAN = {"apiVersion": "k8s.cni.cncf.io/v1", "kind": "NetworkAttachmentDefinition",
+           "metadata": {"namespace": "media", "name": "lan"},
+           "spec": {"config": json.dumps({"type": "macvlan", "master": "enp1s0", "mode": "bridge"})}}
+
+    def setUp(self):
+        keep_bound(self, BONDS)
+        self.nads, self.pods = [self.LAN], [{"metadata": {"namespace": "media", "name": "player-1",
+                                                          "annotations": {"k8s.v1.cni.cncf.io/networks": "lan"}},
+                                             "spec": {"nodeName": "h1"}, "status": {"phase": "Running"}}]
+
+        def kget(path):
+            if path.startswith("/apis/k8s.cni.cncf.io/"):
+                return {"items": self.nads}
+            if path.startswith("/api/v1/pods"):
+                return {"items": [p for p in self.pods if path.endswith("%3D" + p["spec"]["nodeName"])]}
+            return {"items": [{}, {}]}
+        BONDS.bind(None, kget, lambda verb, path, *a, **k: None)
+
+    def test_a_bond_over_a_nic_an_app_uses_is_refused_before_anything_changes(self):
+        host = Host(facts(), "")
+        BONDS.hostrun = host
+        with self.assertRaisesRegex(ValueError, "h1: enp1s0 carries the LAN network of app media/player-1 on h1. "
+                                                "The kernel cannot put enp1s0 in a bond while they use it"):
+            BONDS.start("h1", {"members": ["enp2s0"]}, Ops())
+        self.assertEqual([], host.changes)
+
+    def test_a_macvlan_with_no_master_counts_on_the_nic_with_the_default_route(self):
+        self.nads = [dict(self.LAN, spec={"config": json.dumps({"type": "macvlan", "mode": "bridge"})})]
+        BONDS.hostrun = Host(facts(), "")
+        with self.assertRaisesRegex(ValueError, "h1: enp1s0 carries the LAN network of app media/player-1 on h1"):
+            BONDS.start("h1", {"members": ["enp2s0"]}, Ops())
+
+    def test_the_same_nic_on_another_host_is_not_refused(self):
+        self.pods[0]["spec"]["nodeName"] = "h2"
+        BONDS.hostrun = Host(facts(), "")
+        self.assertEqual([], BONDS.plan("h1", {"members": ["enp2s0"]}, facts(), riding=BONDS.riding_on("h1"))["refusals"])
+
+    def test_only_the_nics_that_join_are_checked_and_a_bond_deleted_is_checked_itself(self):
+        self.LAN = dict(self.LAN, spec={"config": json.dumps({"type": "macvlan", "master": "bond0"})})
+        self.nads = [self.LAN]
+        bonded = PlanTests.bonded(None)
+        # enp1s0 is in bond0 already: nothing rides it. Adding enp3s0 keeps bond0.
+        self.assertEqual([], BONDS.plan("h1", {"action": "change", "members": ["enp1s0", "enp2s0", "enp3s0"]}, bonded,
+                                        riding=BONDS.riding_on("h1"))["refusals"])
+        for req in ({"action": "remove", "keep": "enp1s0"},
+                    {"action": "change", "members": ["enp1s0", "enp2s0"], "mode": "802.3ad", "lacp_confirmed": True}):
+            with self.subTest(action=req["action"]):
+                said = " ".join(BONDS.plan("h1", req, bonded, riding=BONDS.riding_on("h1"))["refusals"])
+                self.assertIn("bond0 carries the LAN network of app media/player-1 on h1. The change deletes bond0 and "
+                              "creates it again", said)
+
+    def test_records_that_cannot_be_read_refuse_the_bond(self):
+        def broken(path):
+            raise OSError("the API server did not answer")
+        BONDS.kget = broken
+        said = " ".join(BONDS.plan("h1", {"members": ["enp2s0"]}, facts(), riding=BONDS.riding_on("h1"))["refusals"])
+        self.assertIn("Homestead could not check which VMs and apps on h1 use enp1s0, enp2s0", said)
+
+    def test_a_member_that_never_joined_is_named_when_the_host_puts_itself_back(self):
+        host = Host(facts(), "ADDR\nROUTE\nGATEWAY\nIN enp2s0\nARMED\nEND\n")
+        BONDS.hostrun = host
+        self.nads = []
+        ops = Ops()
+        BONDS.start("h1", {"members": ["enp2s0"]}, ops)
+        ref = ops.started[0][2]
+        self.assertIn("every member in bond0", BONDS.status({"ref": ref}, now=ref["since"] + 30)[2])
+        host.check = ""     # put back by its timer, then silent
+        status, _, message = BONDS.status({"ref": ref}, now=ref["since"] + BONDS.ROLLBACK_SECONDS + 61)
+        self.assertEqual("failed", status)
+        self.assertIn(f"h1 came up with 192.0.2.12/24 on bond0, but enp1s0 never joined bond0, so h1 put its old network "
+                      "back by itself. One possible cause: a VM's or app's LAN network uses it, and the kernel does not put such a "
+                      "NIC in a bond.", message)
 
 
 class TimedOutStartTests(unittest.TestCase):
