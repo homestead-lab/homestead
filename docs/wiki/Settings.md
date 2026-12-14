@@ -117,6 +117,23 @@ configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings
 or refreshing its status installs nothing.
 
+**Restart a host when every volume keeps a healthy copy on another host** lets
+an update restart a host whose volumes keep one healthy copy elsewhere until it
+is back. They stay available while it restarts. Off by default. With it off,
+the review of an update asks, **Allow this time** or **Always allow**, and a run
+with nobody there skips that host's restart, goes on, and raises an alert. No
+setting lets an update restart a host that holds a volume's only healthy copy,
+or a volume that keeps one copy: restart that host from **Host actions**.
+
+**Restart hosts with apps that keep data on the host** lets an update restart a
+host whose apps keep data on the host's own disk, such as a local-path volume.
+Such an app is away while the host restarts. Off by default. With it off, a run
+skips that host's restart and says which setting allows it.
+
+These two settings replaced **Restart a host even when a volume has its only
+healthy copy there**, which allowed both. A cluster that had it on has both on. See
+[Several hosts, or all of them](Dashboard-and-nodes#several-hosts-or-all-of-them).
+
 An update of more than one host starts with one of them, the canary. By
 default it is the host with the fewest apps that is not running Homestead's
 leader. **First host** in the settings names another host, and the review of an

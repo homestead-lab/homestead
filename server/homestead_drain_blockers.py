@@ -130,6 +130,12 @@ class MayClear(ValueError):
     worth waiting a while before leaving the host for a person."""
 
 
+class AsksOneCopy(ValueError):
+    """A restart with nobody there refused only because it would leave volumes on
+    one healthy copy, on another host, until the host is back (#1696): nothing
+    to wait for, and allowed once or by the OS update setting."""
+
+
 def _row(id, kind, what, why, fix, can_remove=False, records=None):
     return {"id": id, "kind": kind, "what": what, "why": why, "fix": fix,
             "can_remove": can_remove, "records": records or []}

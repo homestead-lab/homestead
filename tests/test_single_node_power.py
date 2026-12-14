@@ -231,7 +231,7 @@ class SingleNodePowerTests(unittest.TestCase):
     def test_automatic_os_rollout_cannot_approve_a_whole_cluster_outage(self):
         with mock.patch.object(server.POWER_JOBS, "send_reviewed_power") as send:
             with self.assertRaisesRegex(ValueError, "manual review"):
-                server.POWER_JOBS.rollout_reboot("node1", allow_single_copy=True)
+                server.POWER_JOBS.rollout_reboot("node1", allow_one_copy=True)
         send.assert_not_called()
 
     def test_reboot_observation_does_not_claim_the_host_was_cordoned(self):

@@ -92,6 +92,23 @@ def facts(updates=(), reboot=False, auto=True):
             "auto": {"tool": "unattended-upgrades" if auto else "", "on": auto, "reboots": False, "held": False}}
 
 
+def refusal(kind, names, may_clear=None, asks=False):
+    """A restart refusal as homestead_power_jobs makes one: its sentence and its
+    reasons as parts (#1494, #1696)."""
+    cls = DRAIN_BLOCKERS.AsksOneCopy if asks else DRAIN_BLOCKERS.MayClear if may_clear else ValueError
+    error = cls(f"{kind}: " + ", ".join(names))
+    error.reasons = [{"kind": kind, "text": f"{len(names)} volume.", "count": len(names), "names": list(names), "clears": "."}]
+    return error
+
+
+def rebuilding(*names):
+    return refusal("rebuilding", names, may_clear=True)
+
+
+def one_copy_left(*names):
+    return refusal("one-copy-left", names, asks=True)
+
+
 def own_history(test):
     """The test's own history file, for declaring maintenance (#535)."""
     @functools.wraps(test)
@@ -108,15 +125,22 @@ class RolloutTests(unittest.TestCase):
         self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
         self.nodes = {"node-1": node("node-1"), "node-2": node("node-2"), "node-3": node("node-3")}
         self.hosts = Hosts({"node-1": facts(["curl", "linux-image-6.8"]), "node-2": facts(["curl"]), "node-3": facts()})
-        self.restarts, self.cordons, self.ops, self.refuse = [], [], {}, {}
+        self.restarts, self.cordons, self.ops, self.refuse, self.allowed = [], [], {}, {}, []
+        self.host_data_allowed = []
         self.bind()
 
     def bind(self, own="node-1"):
-        def reboot(name, single_copy):
-            if name in self.refuse:
-                # As the real one: a volume's only copy may clear, the rest won't.
-                may_clear = "only healthy copy" in self.refuse[name]
-                raise (DRAIN_BLOCKERS.MayClear if may_clear else ValueError)(self.refuse[name])
+        def reboot(name, allow_one_copy, allow_host_data=False):
+            self.allowed.append((name, allow_one_copy))
+            self.host_data_allowed.append((name, allow_host_data))
+            refused = self.refuse.get(name)
+            # As the real one: the one-copy question is the one thing allowing answers.
+            if isinstance(refused, DRAIN_BLOCKERS.AsksOneCopy) and allow_one_copy:
+                refused = None
+            if isinstance(refused, Exception):
+                raise refused
+            if refused:
+                raise ValueError(refused)
             self.restarts.append(name)
             self.ops[f"op-{name}-{len(self.restarts)}"] = {"id": f"op-{name}-{len(self.restarts)}", "status": "running"}
             return f"op-{name}-{len(self.restarts)}"
@@ -248,6 +272,52 @@ class RolloutTests(unittest.TestCase):
         self.assertFalse(host["restart_may_clear"])
         self.assertIn("One copy left.", host["restart_refusal"])
         self.assertEqual(["pending-kernel", "restart"], [row["kind"] for row in host["restart_reasons"]])
+
+    def test_a_pending_kernel_is_never_asked_the_one_copy_question(self):
+        # Allow this time / Always allow must not be offered on a host whose
+        # restart could start a kernel nobody verified (#1773 with #1696).
+        self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
+        self.hosts.facts["node-1"] = dict(facts(["curl"], reboot=True), kernel_pending=True)
+        ask = {"kind": "one-copy-left", "text": "1 volume.", "count": 1, "names": ["apps/uploads"], "clears": "."}
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": {"reason": "waiting"}}), \
+                mock.patch.object(ROLLOUT, "restart_check", return_value=("One copy left.", False, [ask])):
+            host = ROLLOUT.preview(["node-1"])["hosts"][0]
+        self.assertIs(False, host["one_copy_ask"])
+        self.assertEqual(["pending-kernel", "one-copy-left"], [row["kind"] for row in host["restart_reasons"]])
+
+    def test_move_restart_that_would_leave_one_copy_asks_for_a_new_review_not_the_setting(self):
+        # A move's review pinned no copies; by the restart a volume is down to one
+        # healthy copy elsewhere. The one-copy setting does not apply to a move,
+        # so neither the summary nor an alert points at it (#1696 review).
+        import homestead_move_kernel as move
+        name = "node-2"
+        package = {"kernel":"7.0.0-48-generic", "version":"7.0.0-48.48"}
+        self.hosts.facts[name].update(id="ubuntu", version="26.04", arch="x86_64", package_manager="apt")
+        self.hosts.stage_move_kernel = HOST_OS.stage_move_kernel
+        self.enterContext(mock.patch.object(move, "authorize", return_value=package))
+        def launch(node, manager, command, title, ref):
+            ref["run"] = "reviewed"
+            self.hosts.facts[name].update(updates=[{"name":"linux-image-7.0.0-48-generic"}],
+                                          kernel_pending=True, boot_kernel=package["kernel"],
+                                          kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+        self.enterContext(mock.patch.object(HOST_OS, "_launch_command", side_effect=launch))
+        self.refuse[name] = one_copy_left("apps/uploads")
+        ROLLOUT.start("asked-hosts", only=[name], restart="when-needed", reviewed_policy="validated",
+                      move={"move_id":"test","move_step":1})
+        state = ROLLOUT._load()
+        run = state["rollout"]
+        for _ in range(8):
+            if run.get("results"):
+                break
+            ROLLOUT.step(state)
+        self.assertEqual([], self.restarts)
+        self.assertEqual([(name, False)], self.allowed)
+        row = run["results"][0]
+        self.assertNotIn("one_copy", row)
+        self.assertIn("Review the move again", row["note"])
+        self.assertNotIn("Settings", row["note"])
+        ROLLOUT._save(state)
+        self.assertEqual([], ROLLOUT.alert_facts())
 
     def test_review_of_kernel_only_host_shows_the_exact_signed_package(self):
         self.enterContext(mock.patch.object(ROLLOUT.LHCAP, "salvage_status", return_value={"rows": []}))
@@ -454,7 +524,7 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual({"node-1", "node-2"}, set(self.hosts.began))
 
     def test_a_host_waits_for_copies_still_rebuilding_then_restarts(self):
-        self.refuse["node-1"] = "a volume has its only healthy copy on this host (the settings do not accept that)"
+        self.refuse["node-1"] = rebuilding("apps/uploads (40%)")
         self.bind(own="node-3")
         ROLLOUT.start(now=1000)
         clock, waited = 1000, False
@@ -462,9 +532,9 @@ class RolloutTests(unittest.TestCase):
             clock += 30
             ROLLOUT.tick(now=clock)
             rollout = ROLLOUT._load().get("rollout") or {}
-            if "waiting for volume copies" in rollout.get("message", ""):
-                self.assertIn("of 15 minutes elapsed", rollout["message"])
-                self.assertIn("stay online", rollout["message"])
+            if rollout.get("message", "").startswith("Restarting node-1 waits for copies to finish rebuilding: apps/uploads (40%). "):
+                self.assertIn("of 240 minutes elapsed", rollout["message"])
+                self.assertIn("stay online and need a manual restart", rollout["message"])
                 waited = True
                 self.refuse.pop("node-1", None)        # the copies are whole again
             self.finish_restarts()
@@ -474,17 +544,108 @@ class RolloutTests(unittest.TestCase):
         self.assertIn("node-1", self.restarts, "and then restarted the host")
         self.assertNotIn("needing a restart", rollout["message"])
 
+    def test_a_rebuild_is_waited_for_past_15_minutes_up_to_its_own_limit(self):
+        self.refuse["node-1"] = rebuilding("apps/uploads (10%)")
+        self.bind(own="node-3")
+        ROLLOUT.start(now=1000)
+        clock = self.tick_for(ROLLOUT.COPIES_WAIT / 60 + 30, 1000)
+        rollout = ROLLOUT._load()["rollout"]
+        self.assertEqual(("running", "restart"), (rollout["status"], rollout["phase"]), "a rebuild is no 15-minute wait")
+        self.assertIn("finish rebuilding", rollout["message"])
+        self.tick_for(ROLLOUT.REBUILD_WAIT / 60, clock)
+        done = ROLLOUT._load()["rollout"]
+        self.assertIn("needing a restart: node-1", done["message"], "a rebuild that never ends is left for a person")
+        self.assertNotIn("node-1", self.restarts)
+
+    def test_the_one_copy_question_skips_the_restart_at_once_and_the_run_goes_on(self):
+        # The issue's case at night: nothing rebuilding, every volume healthy on two hosts.
+        self.hosts.facts["node-2"] = facts(["linux-image-6.8"])
+        self.refuse["node-2"] = one_copy_left("apps/uploads", "data/db-dumps")
+        messages = []
+        ROLLOUT.start("schedule", now=1000)
+        done = self.run_until_done(on_step=lambda: (messages.append(ROLLOUT._load()["rollout"].get("message", "")), self.finish_restarts()))
+        self.assertFalse([m for m in messages if "wait" in m], "no wait: nothing can change by waiting")
+        rows = {r["node"]: r for r in done["results"]}
+        self.assertEqual(["apps/uploads", "data/db-dumps"], rows["node-2"]["one_copy"])
+        self.assertTrue(rows["node-2"]["restart_needed"])
+        self.assertEqual("updates installed, but not restarted: restarting it leaves 2 volumes on one healthy copy until it is "
+                         "back (apps/uploads, data/db-dumps)", rows["node-2"]["note"])
+        self.assertEqual(["node-1"], self.restarts, "the other hosts carry on, and restart")
+        self.assertIn("node-3", rows)
+        self.assertIn("node-2 needs a restart: allow one-copy restarts under Settings on the OS updates card, "
+                      "or restart it from Host actions", done["message"])
+        self.assertNotIn("only healthy copy", done["message"])
+
+    def test_with_the_setting_on_the_restart_is_allowed(self):
+        self.hosts.facts["node-2"] = facts(["linux-image-6.8"])
+        self.refuse["node-2"] = one_copy_left("apps/uploads")
+        ROLLOUT.save_settings({"one_copy": True})
+        ROLLOUT.start("schedule", now=1000)
+        done = self.run_until_done(on_step=self.finish_restarts)
+        self.assertEqual(["node-2", "node-1"], self.restarts)
+        self.assertEqual({("node-2", True), ("node-1", True)}, set(self.allowed))
+        self.assertNotIn("needs a restart", done["message"])
+
+    def test_allowed_this_time_is_for_the_hosts_named_and_this_run_only(self):
+        self.hosts.facts["node-2"] = facts(["linux-image-6.8"])
+        self.hosts.facts["node-3"] = facts(["linux-image-6.8"])
+        for name in ("node-2", "node-3"):
+            self.refuse[name] = one_copy_left("apps/uploads")
+        ROLLOUT.start("asked-hosts", only=["node-2", "node-3"], now=1000, one_copy_once=["node-2", "node-9"])
+        self.assertEqual(["node-2"], ROLLOUT._load()["rollout"]["one_copy_once"], "only hosts of this run")
+        done = self.run_until_done(on_step=self.finish_restarts)
+        self.assertEqual(["node-2"], self.restarts)
+        self.assertEqual({"node-3"}, {r["node"] for r in done["results"] if "one_copy" in r})
+        self.assertFalse(ROLLOUT.settings()["one_copy"], "the setting is left as it was")
+        self.hosts.facts["node-2"] = facts(reboot=True)
+        self.refuse.pop("node-3")
+        again = (ROLLOUT.start("asked-hosts", only=["node-2"], now=2000), self.run_until_done(on_step=self.finish_restarts))[1]
+        self.assertEqual(["node-2"], self.restarts, "a later run asks again")
+        self.assertIn("node-2 needs a restart", again["message"])
+
+    def test_an_old_saved_single_copy_reads_as_the_new_setting(self):
+        # Saved before #1696, "even the only copy" on: one-copy restarts are allowed.
+        ROLLOUT._save({"settings": {"single_copy": True, "reboot": "when-needed"}})
+        self.assertTrue(ROLLOUT.settings()["one_copy"])
+        self.assertTrue(ROLLOUT.settings()["host_data"], "it allowed data on the host too: nobody loses a restart")
+        self.assertNotIn("single_copy", ROLLOUT.settings())
+        self.hosts.facts["node-2"] = facts(["linux-image-6.8"])
+        self.refuse["node-2"] = one_copy_left("apps/uploads")
+        ROLLOUT.start(now=1000)
+        self.run_until_done(on_step=self.finish_restarts)
+        self.assertIn(("node-2", True), self.allowed)
+        self.assertIn(("node-2", True), self.host_data_allowed)
+        self.assertEqual(["node-2", "node-1"], self.restarts)
+        ROLLOUT._save({"settings": {"single_copy": False}})
+        self.assertFalse(ROLLOUT.settings()["one_copy"])
+        self.assertFalse(ROLLOUT.settings()["host_data"])
+
+    def test_the_host_data_setting_is_off_by_default_and_saved_on_its_own(self):
+        self.assertFalse(ROLLOUT.settings()["host_data"])
+        saved = ROLLOUT.save_settings({"one_copy": False, "host_data": True})
+        self.assertEqual((False, True), (saved["one_copy"], saved["host_data"]))
+        self.hosts.facts["node-2"] = facts(["linux-image-6.8"])
+        ROLLOUT.start(now=1000)
+        self.run_until_done(on_step=self.finish_restarts)
+        self.assertIn(("node-2", True), self.host_data_allowed, "the run passes it to each restart")
+
+    def test_an_older_page_saving_single_copy_saves_the_new_setting(self):
+        self.assertTrue(ROLLOUT.save_settings({"single_copy": True})["one_copy"])
+        self.assertTrue(ROLLOUT.settings()["host_data"], "it stood for both")
+        self.assertNotIn("single_copy", ROLLOUT._load()["settings"], "kept under its new name only")
+        self.assertFalse(ROLLOUT.save_settings({"one_copy": False, "single_copy": True})["one_copy"], "the new name wins")
+
     def test_a_busy_api_server_is_waited_out_not_taken_as_a_refusal(self):
         # Right after a host rejoins, the API server can answer 429 for a while.
         busy = urllib.error.HTTPError("/api/v1/nodes/node-1", 429, "Too Many Requests", {}, None)
         self.bind(own="node-3")
         calls = []
         original = ROLLOUT.reboot
-        def reboot(name, single_copy):
+        def reboot(name, *allow):
             calls.append(name)
             if len(calls) < 3:
                 raise busy
-            return original(name, single_copy)
+            return original(name, *allow)
         ROLLOUT.reboot = reboot
         ROLLOUT.start(now=1000)
         clock = 1000
@@ -580,11 +741,11 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual([], self.restarts, "no second restart was asked for")
         self.assertIn("updates installed and restarted", {r["node"]: r["note"] for r in done["results"]}["node-1"])
 
-    def test_a_host_still_holding_the_only_copy_after_the_wait_is_left_for_someone(self):
-        self.refuse["node-1"] = "a volume has its only healthy copy on this host (the settings do not accept that)"
+    def test_a_host_still_missing_copies_after_the_wait_is_left_for_someone(self):
+        self.refuse["node-1"] = refusal("copies-missing", ["apps/uploads"], may_clear=True)
         self.bind(own="node-3")
         ROLLOUT.start(now=1000)
-        clock = 1000
+        clock, said = 1000, []
         for _ in range(200):
             clock += 30
             ROLLOUT.tick(now=clock)
@@ -592,6 +753,12 @@ class RolloutTests(unittest.TestCase):
             rollout = ROLLOUT._load().get("rollout") or {}
             if rollout.get("status") != "running":
                 break
+            said.append(rollout.get("message", ""))
+        waits = [m for m in said if m.startswith("Restarting node-1 waits up to 15 minutes for Longhorn to rebuild copies of apps/uploads. ")]
+        self.assertTrue(waits, said[:12])
+        self.assertTrue(all(m.endswith(" minutes elapsed. If it is still held up then, node-1 will stay online and need a manual restart.")
+                            for m in waits), waits[:3])
+        self.assertTrue(any(" 5 of 15 minutes elapsed." in m for m in waits) or any(" 10 of 15 minutes elapsed." in m for m in waits), waits[:12])
         self.assertIn("needing a restart: node-1", rollout["message"])
         self.assertNotIn("node-1", self.restarts)
 
