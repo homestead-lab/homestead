@@ -281,7 +281,28 @@ def record_recovery(guest, work, prefix, row, fixture, is_ha, members=None):
             (work / "pressure-relief-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, recovery["volumes"]))
 
 
-def run(trial, phase, work, *, checkout=False, qualification=None):
+def daily_packages(packages):
+    if set(packages) != set(candidates.HOST_PACKAGES):
+        raise ValueError("Expected every managed Ubuntu host package")
+    pins = [shlex.quote(f"{name}={packages[name]}") for name in sorted(packages)]
+    return "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + " ".join(pins)
+
+
+def observe_packages(members, packages):
+    result = {}
+    for peer in members:
+        output = peer.ssh("dpkg-query -W -f='${db:Status-Status} ${Package}=${Version}\\n' "
+                          + " ".join(sorted(packages)))
+        installed = dict(line[10:].split("=", 1) for line in output.splitlines() if line.startswith("installed "))
+        if installed != packages:
+            raise ValueError(f"{peer.address} has different host packages: {installed}")
+        result[peer.address] = installed
+    if len(result) != 3:
+        raise ValueError("Expected host package observations from three servers")
+    return result
+
+
+def run(trial, phase, work, *, checkout=False, qualification=None, host_packages=None):
     if qualification and not checkout:
         raise ValueError("PR qualification requires a checkout build")
     target = trial["target"]
@@ -305,6 +326,9 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
     args = SimpleNamespace(release="resolute", kernel=package + "=" + version,
                            sysctl=[f"{k}={v}" for k, v in host["sysctls"].items()],
                            boot_selection=rolling.boot_selection(host["kernel"]))
+    if host_packages is not None:
+        # Stage the host packages in cloud-init before the initial kernel reboot.
+        args.boot_selection = daily_packages(host_packages) + " && " + args.boot_selection
     result = {"trial": trial, "phase": phase, "build": "checkout" if checkout else "release",
               "run": os.environ["RUN_URL"], "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "revision": os.environ["TEST_REVISION"], "guests": {}}
@@ -336,6 +360,8 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
                                         pressure_control=fixture["marker_control"])
                 if fixture["marker_control"].get("marker_mismatch") is True:
                     raise ValueError("A workload reader observed different original file contents")
+                if host_packages is not None:
+                    row["host_packages"] = observe_packages(members, host_packages)
         except Exception as error:
             row["error"] = str(error)[-1500:]
             vm.log(f"{prefix} trial failed: {row['error']}")
@@ -346,7 +372,14 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
         verdict = combos.qualify_checkout(result, trial, phase, result["run"], result["revision"], qualification)
         vm.log(f"PR validator qualification: {verdict}")
     else:
-        combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
+        try:
+            combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
+        except ValueError:
+            if host_packages is None or phase != "fresh":
+                raise
+            # The daily report is diagnostic only. The catalogue workflow
+            # still fails this rehearsal and proposes the warning separately.
+            return combos.conditional_record(result, trial, result["run"], result["revision"])
 
 
 if __name__ == "__main__":

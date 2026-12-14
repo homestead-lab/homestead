@@ -1,16 +1,22 @@
 name: Validate new versions
 
-# Daily: the newest Ubuntu kernels, host packages and supported platform releases
-# (including Multus, kube-vip and macvtap) that data/validated-versions.json does not name yet, each run
-# through the harness (tests/integration/validation_vm.py), and a pull request
-# link to review the branch recording each as validated or bad (#1348, 5.5).
-# A maintainer opens and merges the PR; "Publish the validated-versions list" then signs and
-# publishes the list.
+# main dispatches this workflow on dev. Catalogue approval and the separate
+# RKE2 rotation stay in tested-combinations.yml.
+run-name: ${{ inputs.individual && 'Individual version diagnostics' || 'Latest versions on three hosts' }}
 
 on:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: Test even if the latest set already passed
+        type: boolean
+        default: false
+      individual:
+        description: Diagnose individual versions on single hosts instead
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,7 +26,76 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  latest:
+    if: ${{ !inputs.individual }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      trials: ${{ steps.plan.outputs.trials }}
+      key: ${{ steps.plan.outputs.key }}
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: python3 scripts/latest_validation.py discover
+      - name: Reuse previous three-host checks
+        if: steps.plan.outputs.skip == 'true'
+        run: echo 'The full set is unchanged.'
+
+  cluster:
+    needs: latest
+    if: needs.latest.outputs.skip == 'false'
+    name: Three hosts / ${{ matrix.phase }} / ${{ needs.latest.outputs.key }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the disposable three-host runner
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h "$RUNNER_TEMP"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils libvirt-daemon-system libvirt-clients dnsmasq-base iproute2
+          sudo systemctl start libvirtd
+      - name: Verify workloads, host packages and original files
+        env:
+          TRIALS: ${{ needs.latest.outputs.trials }}
+          PLAN_KEY: ${{ needs.latest.outputs.key }}
+          TEST_REVISION: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PHASE: ${{ matrix.phase }}
+        run: python3 -u scripts/latest_validation.py "$PHASE" "$RUNNER_TEMP/rehearsal"
+      - name: Show workload results and recovery times
+        if: always()
+        run: python3 scripts/rehearsal_diagnostic.py "$RUNNER_TEMP/rehearsal/combination-receipt.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: latest-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: |
+            ${{ runner.temp }}/rehearsal/combination-receipt.json
+            ${{ runner.temp }}/rehearsal/*-recovery.txt
+            ${{ runner.temp }}/rehearsal/*console.log
+          if-no-files-found: error
+
   find:
+    if: inputs.individual
     runs-on: ubuntu-latest
     outputs:
       candidates: ${{ steps.find.outputs.candidates }}
@@ -82,7 +157,7 @@ jobs:
 
   record:
     needs: [find, validate]
-    if: ${{ !cancelled() && needs.validate.result == 'success' }}
+    if: ${{ !cancelled() && needs.validate.result == 'success' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -216,8 +216,12 @@ def _networks(guest, pod):
 def _wait_multus(guest):
     # A deployed chart can precede the node agent and containerd reloading
     # the CNI configuration. Existing sandboxes never gain an attachment.
-    guest.kubectl("-n kube-system wait --for=create ds/multus --timeout=300s", timeout=315)
-    guest.kubectl("-n kube-system rollout status ds/multus --timeout=300s", timeout=315)
+    def agent_ready():
+        guest.kubectl("-n kube-system wait --for=create ds/multus --timeout=300s", timeout=315)
+        guest.kubectl("-n kube-system rollout status ds/multus --timeout=300s", timeout=315)
+        return True
+
+    checks.wait_ready_api(guest, "the Multus daemon set", agent_ready, seconds=360)
     pod = "multus-startup-probe"
 
     def new_sandbox():

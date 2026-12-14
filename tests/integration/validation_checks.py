@@ -63,7 +63,9 @@ def seed(guest, marker, prefix="smoke", storage_class="longhorn"):
     writer = prefix + "-seed"
     mount(guest, writer, claims,
           f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)
-    wait_for(guest, "pod/" + writer, "status.phase", "Succeeded")
+    # Cold Longhorn attachment and NFS startup can take longer than the
+    # recovery window. No disk pressure or restart has been applied yet.
+    wait_for(guest, "pod/" + writer, "status.phase", "Succeeded", seconds=1200)
     guest.kubectl(f"delete pod {writer} --wait=true")
     # Pod deletion can precede CSI detach. A reader racing the old writer's
     # detach can stay Ready on a stale NFS mount. Finish the handoff before
@@ -176,6 +178,8 @@ def pressure_snapshot(guest, members=None, *, blocked=False):
 def recovery_diagnostics(guest, prefix, evidence):
     """Keep controller and workload evidence for each reader, including a reader that succeeded."""
     sections = [json.dumps(evidence, indent=2)]
+    if not evidence:
+        sections.append(guest.kubectl(f"describe pod/{prefix}-seed", check=False, timeout=30))
     ns = "-n longhorn-system"
     for mode in ("rwo", "rwx"):
         pvc = f"{prefix}-{mode}"
