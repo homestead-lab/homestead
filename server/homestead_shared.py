@@ -305,6 +305,44 @@ def parse_json(handle, path, default):
     if not isinstance(value, type(default)):
         raise Unreadable(f"{name} on Homestead's data volume does not hold what Homestead saved there, "
                          "so it changed nothing; the saved data is kept")
+    return _known_format(name, value)
+
+
+# The stores whose files say which format they are in, by file name, and the
+# newest format this release reads (#1788). write_json adds the number as a
+# top-level FORMAT_KEY; read_json and parse_json take it off again and refuse
+# a file with a higher number, so a release that was rolled back does not
+# misread, or save over, a file a newer release wrote. A file with no number
+# was written before its store was listed here and reads as before. Raise a
+# store's number when a release changes the store in a way an older release
+# would misread. Only object stores whose top-level keys are fixed field names
+# are listed: no record can be called "format", and older releases, which
+# read the fields they know, pass over the number. A listed store is read
+# through read_json or parse_json only: load_json leaves the number in, and its
+# callers start afresh from a file they cannot use, which would save over it.
+# A refused file stops what reads it until the newer release is back: for
+# os-rollout.json that is the OS updates loop's whole round, whose one try in
+# homestead_cluster_server also holds kernel holds and the validated-versions
+# refresh. Releases from before this list do not check the number.
+FORMAT_KEY = "format"
+FORMATS = {
+    "os-rollout.json": 1,
+}
+
+
+def _known_format(name, value):
+    """value without its format number; Unreadable for a format this release does not read."""
+    newest = FORMATS.get(name)
+    if newest is None or not isinstance(value, dict) or FORMAT_KEY not in value:
+        return value
+    found = value.pop(FORMAT_KEY)
+    if type(found) is not int or found < 1:
+        raise Unreadable(f"{name} on Homestead's data volume does not hold what Homestead saved there, "
+                         "so it changed nothing; the saved data is kept")
+    if found > newest:
+        raise Unreadable(f"{name} on Homestead's data volume was saved by a newer Homestead release. "
+                         "This release cannot read it, so it changed nothing and kept the file. "
+                         "Install the newer release again.")
     return value
 
 
@@ -353,6 +391,9 @@ def _same(path, text):
 def _write_json(path, value, *, durable=False, mode=None, **dump):
     if WRITE_GUARD is not None:
         WRITE_GUARD(path)
+    newest = FORMATS.get(os.path.basename(path))
+    if newest is not None and isinstance(value, dict):
+        value = {**value, FORMAT_KEY: newest}
     text = json.dumps(value, **dump)
     if not durable and mode is None and _same(path, text):
         return None                  # loops save each round; what has not changed is not written again
