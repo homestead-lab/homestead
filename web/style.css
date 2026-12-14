@@ -1072,6 +1072,10 @@ html[data-theme="light"] .vm-state-confirm .note.warn{color:var(--tx)}
 .abox,.copy{transition:opacity .22s var(--e),filter .22s var(--e),transform .25s var(--e),border-color .25s var(--e)}
 html[data-motion="off"] .flowline,html[data-motion="off"] .livebar::after,
 html[data-motion="off"] .uptime .ld{animation:none}
+/* Motion off (Reduced, or Auto on a device that reduces motion) stops every
+   looping decoration; spinners keep turning, as they say work is going on. */
+html[data-motion="off"] .jobpulse,html[data-motion="off"] .ui-progress.unknown .ui-bar i,
+html[data-motion="off"] .a2flow,html[data-motion="off"] .archsvg path.flowline{animation:none}
 
 /* container cards (replaces the wide table on every width) */
 .cardlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:10px}

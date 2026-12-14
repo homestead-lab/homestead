@@ -193,9 +193,15 @@ function loadAppIcons(root = document) {
 })();
 
 /* ---------------- settings ---------------- */
-const SET = { theme: "dark", bg: "soft", blur: 26, motion: "on", refresh: 15 };
+const SET = { theme: "dark", bg: "soft", blur: 26, motion: "auto", refresh: 15 };
 // Blocked storage or a damaged value: the defaults, not a page that never loads.
 try { Object.assign(SET, JSON.parse(localStorage.getItem("homestead.settings") || "{}")); } catch (e) { /* defaults */ }
+/* Motion: Auto follows the system's reduce-motion setting (deep sweep 13-4).
+   Before Auto, every page load saved the default "on", so a saved "on" with
+   no motionV was never chosen: it becomes Auto once. */
+if (!SET.motionV) { if (SET.motion === "on") SET.motion = "auto"; SET.motionV = 2; }
+const motionOff = () => SET.motion === "off"
+  || (SET.motion !== "on" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 
 function applySettings() {
   const root = document.documentElement;
@@ -204,7 +210,7 @@ function applySettings() {
   root.dataset.theme = dark ? "dark" : "light";
   root.dataset.bg = SET.bg;
   root.style.setProperty("--blur", SET.blur + "px");
-  root.dataset.motion = SET.motion;
+  root.dataset.motion = motionOff() ? "off" : "on";
   try { localStorage.setItem("homestead.settings", JSON.stringify(SET)); } catch (e) { /* this visit only */ }
 }
 applySettings();
@@ -213,5 +219,5 @@ applySettings();
 if (typeof module === "object" && module.exports) module.exports = {
   $, $$, V, STATE, esc, jsArg, jsq, safeHref, copyText, readClipboard, HOMESTEAD_VERSION, ICON_BLOBS, ICON_READY, ICON_FAILED,
   ICON_RETRY_MS, ICON_RETRY_SOON_MS, ICON_FAILS, ICON_PATH, ICON_DATA, ICON_ASSET, ICON_REMOTE, avatarShows, HEALTH_DEFAULTS, HEALTH, healthPair, sev, gcls, worstMetricClass, loadHealthSettings, paintBrand,
-  pageTitle, tip, icon, appAvatar, loadAppIcons, SET, applySettings
+  pageTitle, tip, icon, appAvatar, loadAppIcons, SET, motionOff, applySettings
 };

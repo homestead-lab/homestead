@@ -507,6 +507,10 @@ window.bindAppearance = bindAppearance;
 window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
   if (SET.theme === "auto") applySettings();
 });
+// Motion Auto follows the device's setting as it changes, as Theme Auto does.
+window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener?.("change", () => {
+  if (SET.motion === "auto") { applySettings(); if (STATE.view === "flow") drawArch(); }
+});
 window.addEventListener("resize", () => { if (STATE.view === "flow") drawArch(); });
 
 /* boot is driven by auth.js -> afterAuth(), so the app never renders
