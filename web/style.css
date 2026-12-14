@@ -1139,7 +1139,9 @@ html[data-theme="light"] #net_editor .net-access-choice:has(input:checked),html[
 .volprogress span{transition:width .6s ease}
 /* Keep desktop td elements in table layout. Flex only their contents, so
    multi-line names, usage and health reasons share the same row boundaries. */
-.voltable .volname-content{display:flex;flex-direction:column;gap:3px;min-width:0}
+.voltable .volname-content{display:flex;flex-flow:row wrap;align-items:center;gap:3px 7px;min-width:0;overflow-wrap:anywhere}
+.voltable .volname .vol-open{flex:1 1 100%;min-width:0}
+.voltable .volname .cluster-tag{max-width:100%;width:fit-content;white-space:normal}
 /* Volumes (design.md "Resource list"): the name opens the details sidebar, a
    problem colours the row's edge and says why, copies are dots. */
 .voltable .vol-open{padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
@@ -1793,10 +1795,7 @@ html[data-theme="light"] .compose-editor{background:#fff}
   .voltable .tbl td{border:0;padding:0;width:auto;min-width:0;display:flex;align-items:center;gap:6px}
   .voltable td[data-label]::before{content:none}
   .voltable .volname{grid-area:name}
-  .voltable .volname-content{flex-flow:row wrap;align-items:center;gap:3px 7px;overflow-wrap:anywhere}
-  .voltable .volname .vol-open{flex:1 1 100%;min-width:0}
   .voltable .volname b{font-size:15px}
-  .voltable .volname .cluster-tag{max-width:100%;width:fit-content}
   .voltable .volactions{grid-area:actions;justify-self:end;align-self:start}
   .voltable .volactions .actionbar{flex-wrap:nowrap}
   .voltable .volattach{grid-area:attach;flex-wrap:wrap;overflow-wrap:anywhere}
