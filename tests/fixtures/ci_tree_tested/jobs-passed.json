@@ -1,0 +1,175 @@
+{
+ "total_count": 17,
+ "jobs": [
+  {
+   "id": 151963040315,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "changes",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:40Z",
+   "completed_at": "2026-12-14T19:45:46Z"
+  },
+  {
+   "id": 151963136807,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "backend-tests (3/4)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:48:29Z"
+  },
+  {
+   "id": 151963136819,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "source-copy",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:46:14Z"
+  },
+  {
+   "id": 151963136821,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "test-and-build",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:47:11Z"
+  },
+  {
+   "id": 151963136834,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "backend-tests (2/4)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:49:18Z"
+  },
+  {
+   "id": 151963136943,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (pages)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:50:20Z"
+  },
+  {
+   "id": 151963136967,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (pages-dashboard)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:49Z",
+   "completed_at": "2026-12-14T19:48:29Z"
+  },
+  {
+   "id": 151963137007,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (dialogs-0)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:49Z",
+   "completed_at": "2026-12-14T19:48:13Z"
+  },
+  {
+   "id": 151963137065,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "backend-tests (1/4)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:50:48Z"
+  },
+  {
+   "id": 151963137098,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (pages-setup)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:48:49Z"
+  },
+  {
+   "id": 151963137114,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (pages-live)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:49Z",
+   "completed_at": "2026-12-14T19:48:57Z"
+  },
+  {
+   "id": 151963137143,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (dialogs-2)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:48:08Z"
+  },
+  {
+   "id": 151963137144,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "backend-tests (4/4)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:49:43Z"
+  },
+  {
+   "id": 151963137233,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (dialogs-1)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:49Z",
+   "completed_at": "2026-12-14T19:47:50Z"
+  },
+  {
+   "id": 151963137302,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "dialogs (dialog-flows)",
+   "status": "completed",
+   "conclusion": "success",
+   "started_at": "2026-12-14T19:45:48Z",
+   "completed_at": "2026-12-14T19:50:23Z"
+  },
+  {
+   "id": 151963140018,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "installer-screens",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-14T19:45:46Z",
+   "completed_at": "2026-12-14T19:45:46Z"
+  },
+  {
+   "id": 151963140730,
+   "run_id": 49376457080,
+   "run_attempt": 1,
+   "name": "self-data-k3s",
+   "status": "completed",
+   "conclusion": "skipped",
+   "started_at": "2026-12-14T19:45:47Z",
+   "completed_at": "2026-12-14T19:45:46Z"
+  }
+ ]
+}
