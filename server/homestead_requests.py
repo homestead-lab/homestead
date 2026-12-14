@@ -19,13 +19,13 @@ Containers with no reservation at all are ticked; ones whose reservation only
 differs from their use are offered unticked, since someone may have set them
 on purpose. Each app restarts once, with all its containers' changes in one
 rollout, and the next waits until it is running again. One that does not
-come back within ten minutes - ten minutes a copy for a StatefulSet, which
-restarts one copy at a time - stops the job, so a problem is looked at before
-more restarts follow; so does a StatefulSet copy that no host takes, or that
-is not created again, for a minute. A StatefulSet whose copies wait to be
-deleted (OnDelete, or a partition at or above its copies) or that is stopped
-gets its new reservation written and is not waited for: Homestead never
-deletes its pods.
+come back within ten minutes a turn - a StatefulSet restarts one copy at a
+time, a rolling Deployment maxSurge + maxUnavailable copies at a time - stops
+the job, so a problem is looked at before more restarts follow; so does a
+StatefulSet copy that no host takes, or that is not created again, for a
+minute. A StatefulSet whose copies wait to be deleted (OnDelete, or a
+partition at or above its copies) or that is stopped gets its new
+reservation written and is not waited for: Homestead never deletes its pods.
 """
 import copy
 import datetime
@@ -43,7 +43,7 @@ import homestead_priority as PRIORITY
 
 KIND = "set-requests"
 MAX_APPS = 50
-PER_COPY = 600                   # seconds a restart may take: per copy for a StatefulSet
+PER_COPY = 600                   # seconds a restart may take a turn: a StatefulSet's copy, a Deployment's (_waves)
 UNPLACED_FOR = 60                # seconds a copy is unplaceable, or not created, before the job stops for it
 SYSTEM = ("kube-", "cattle-", "harvester-", "longhorn-", "fleet-")
 
@@ -325,7 +325,7 @@ def check(ns, name, changes, role=None, fit=True, kind="app", seen=None):
     lowered since below the new reservation is refused here, saying so,
     rather than sent for Kubernetes to refuse. kind: "app" for a Deployment,
     "sts" for a StatefulSet. seen, a dict, gets the resourceVersion read, for
-    the write to carry."""
+    the write to carry, and the object as read ("object")."""
     app_id = f"{ns}/{name}"
     try:
         dep = kget(PRIORITY._path(kind, ns, name))
@@ -335,6 +335,7 @@ def check(ns, name, changes, role=None, fit=True, kind="app", seen=None):
         raise
     if seen is not None:
         seen["resourceVersion"] = (dep.get("metadata") or {}).get("resourceVersion")
+        seen["object"] = dep
     if (kind == "app" and (ns, name) == own) or ns in system_ns or ns.startswith(SYSTEM) or managed_by(dep):
         raise ValueError(f"{app_id} is not one Homestead changes")
     # One of the other kind made under its name since the review: their use is
@@ -406,7 +407,10 @@ def room(dep, changes, kind="app"):
     copies are weighed where they run: each copy is taken to stay on its host
     (exact when its volume is local to it), and every copy replaced keeps the
     larger reservation, so each host needs room for all its copies at the new
-    one. A copy not on a host yet is refused rather than guessed."""
+    one. A copy not on a host yet is refused rather than guessed. A Recreate
+    Deployment starts all its copies at once, so the hosts it may use need
+    room for every copy between them (a rule keeping its copies on separate
+    hosts is not weighed)."""
     spec = copy.deepcopy(((dep.get("spec") or {}).get("template") or {}).get("spec") or {})
     for container in spec.get("containers") or []:
         for change in changes:
@@ -451,22 +455,51 @@ def room(dep, changes, kind="app"):
             need = {r: need[r] + overhead.get(r, 0) for r in need}
         _room_where_copies_run(spec, nodes, need, booked, mine, copies)
         return
-    best, allowed = 0, 0
+    # A Recreate rollout stops every old pod, then starts all its copies at
+    # once: they all need room, on one host or spread over several. A rolling
+    # one replaces a few at a time while the rest run, so one has to fit.
+    want = max(1, int((dep.get("spec") or {}).get("replicas") or 1)) if recreate else 1
+    frees, fits = [], 0
     for node in nodes:
         name, status = node["metadata"]["name"], node.get("status") or {}
         ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or [])
         if not ready or (node.get("spec") or {}).get("unschedulable") or not PLACE.may_run_on(spec, node):
             continue
-        allowed += 1
         alloc = status.get("allocatable") or {}
         free = {r: RESOURCES.quantity(alloc.get(r), r) - booked.get(name, {}).get(r, 0) + mine.get(name, {}).get(r, 0) for r in need}
-        if all(free[r] >= need[r] for r in need):
+        frees.append(free)
+        fits += min(_takes(free[r], need[r], want) for r in need)
+        if fits >= want:
             return
-        best = max(best, free["memory"])
-    if not allowed:
+    if not frees:
         raise ValueError("no host it may run on takes apps now. Its pins, selectors or the hosts' taints rule them out")
-    raise ValueError(f"no host it can run on has room for its new reservation of {need['memory'] // 2 ** 20} MiB. "
-                     f"The most any of them has free is {max(0, best) // 2 ** 20} MiB.")
+    # What runs out: memory or CPU when that one alone leaves copies without
+    # a host; both when both do, or when only the two together do (hosts with
+    # memory to spare lack CPU, and the other way round).
+    short = [r for r in ("memory", "cpu") if sum(_takes(f[r], need[r], want) for f in frees) < want]
+    mib = f"{need['memory'] // 2 ** 20} MiB"
+    if len(short) != 1:
+        each = f"{mib} of memory and {_cpu_words(need['cpu'])}"
+        if fits:
+            raise ValueError(f"the hosts it can run on have room for {fits} of its {want} copies. It restarts all its "
+                             f"copies at once, and each needs {each} on one host.")
+        raise ValueError(f"no host it can run on has room for both its new memory and CPU reservations. "
+                         f"It needs {each} on one host.")
+    r = short[0]
+    say = (lambda b: f"{b // 2 ** 20} MiB") if r == "memory" else _cpu_words
+    if fits:
+        raise ValueError(f"the hosts it can run on have room for {fits} of its {want} copies. It restarts all its "
+                         f"copies at once, and each needs {say(need[r])}{' of memory' if r == 'memory' else ''}.")
+    raise ValueError(f"no host it can run on has room for its new {'' if r == 'memory' else 'CPU '}reservation of "
+                     f"{say(need[r])}. The most any of them has free is {say(max(0, max(f[r] for f in frees)))}.")
+
+
+def _takes(free, need, want):
+    """How many copies needing need fit in free, of one resource: want when it
+    needs none (it does not limit them), none when the host is already over."""
+    if free < 0:
+        return 0
+    return free // need if need else want
 
 
 def _room_where_copies_run(spec, nodes, need, booked, mine, copies):
@@ -497,6 +530,39 @@ def _room_where_copies_run(spec, nodes, need, booked, mine, copies):
                 at = f"the new {'' if r == 'memory' else 'CPU '}reservation of {say(need[r])}"
                 raise ValueError(f"{host} has no room for its {copies_there} at {at}. They need "
                                  f"{say(count * need[r])} there, and {say(max(0, free))} is free for them.")
+
+
+def _fence(value, replicas, round_up):
+    """maxSurge or maxUnavailable as a number of copies, resolved as
+    Kubernetes does: a count as it is, a share of the copies rounded up for
+    maxSurge and down for maxUnavailable. One it could not read counts as
+    none, which only makes the wait longer."""
+    if isinstance(value, str) and value.endswith("%"):
+        try:
+            share = replicas * int(value[:-1])
+        except ValueError:
+            return 0
+        return max(0, -(-share // 100) if round_up else share // 100)
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _waves(dep):
+    """How many turns a Deployment's restart takes: a rolling one replaces
+    maxSurge + maxUnavailable copies at a time (25% each unless set; when
+    both come to none Kubernetes still lets one go), a Recreate one all at
+    once."""
+    spec = dep.get("spec") or {}
+    replicas = max(1, int(spec.get("replicas") or 1))
+    strategy = spec.get("strategy") or {}
+    if strategy.get("type") == "Recreate":
+        return 1
+    rolling = strategy.get("rollingUpdate") or {}
+    at_once = (_fence(rolling.get("maxSurge", "25%"), replicas, True)
+               + _fence(rolling.get("maxUnavailable", "25%"), replicas, False))
+    return -(-replicas // max(1, at_once))
 
 
 def _cpu_words(m):
@@ -589,7 +655,7 @@ def status(item):
             ref.setdefault("skipped", []).append(f"{shown}: {why[:160]}")
             ref.update(index=i + 1)
             return "running", progress, f"Skipped {shown}: {why[:160]}"
-        limit = PER_COPY
+        limit = PER_COPY * _waves(seen.get("object") or {}) if kind == "app" else PER_COPY
         if sts is not None:
             if PRIORITY._replicas(sts) == 0 or not PRIORITY._rolls(sts):
                 # Nothing restarts now: stopped, or its copies wait to be deleted.
