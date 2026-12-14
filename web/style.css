@@ -333,14 +333,6 @@ h1{margin:2px 0 0;font-size:22px;font-weight:700;letter-spacing:-.02em}
   background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--mut);transition:all .22s var(--e)
 }
 .iconbtn:hover{color:var(--tx);background:rgba(255,255,255,.1);transform:translateY(-1px)}
-.update-notice{position:relative;color:var(--med)}.update-notice.has-errors{color:var(--crit)}
-.update-notice>span{position:absolute;right:-4px;top:-5px;min-width:18px;height:18px;padding:0 5px;border-radius:99px;
-  display:grid;place-items:center;background:var(--med);color:#15100a;font:750 10px/1 "JetBrains Mono",monospace;
-  box-shadow:0 0 0 2px var(--surf)}.update-notice.only-errors{color:var(--crit)}.update-notice.only-errors>span{display:none}
-/* Failed checks get their own mark beside the update count, never mixed into it. */
-.update-notice>b{position:absolute;right:-4px;bottom:-5px;min-width:16px;height:16px;padding:0 4px;border-radius:99px;display:grid;place-items:center;
-  background:var(--crit);color:#fff;font:750 10px/1 "JetBrains Mono",monospace;box-shadow:0 0 0 2px var(--surf)}
-.update-notice.only-errors>b{bottom:auto;top:-5px}
 .spinning{animation:rot .9s linear infinite}
 @keyframes rot{to{transform:rotate(360deg)}}
 

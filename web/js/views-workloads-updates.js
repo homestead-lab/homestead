@@ -362,7 +362,6 @@ const IMAGE_REVIEW = UI.reviewFlow({
 function reviewImageActions(items, action = "update") { return IMAGE_REVIEW.open({ items, action }); }
 window.imageReviewReady = () => IMAGE_REVIEW.ready();
 window.imageUpdateReview = (ns, name) => reviewImageActions([{ns, name}]);
-window.imageUpdateApply = () => imageReviewedApply();
 window.imageReviewedApply = async () => {
   if (!imageReviewReady()) return toast("First review the image and capacity changes and accept them", "bad");
   IMAGE_QUEUE_RUNNING = null;
@@ -492,36 +491,6 @@ function batchUpdateMarkup(items, states, startFailures = [], reconnecting = fal
     actions: { dismiss: queueMode ? done === items.length ? "Done" : "Close queue" : "Continue in background" } })}</div>`;
 }
 
-window.imageUpdateBatchApply = () => imageReviewedApply();
-
-window.monitorImageRollouts = (items, startFailures = [], initialStates = {}, allItems = items) => {
-  window.__updateTimer?.stop?.();
-  const states = { ...initialStates };
-  let misses = 0;
-  const poll = async signal => {
-    if ($("#modal").classList.contains("hidden")) return false;
-    const results = await Promise.all(items.map(async item => {
-      try {
-        const state = await api(`/api/image-updates/progress?ns=${encodeURIComponent(item.ns)}&name=${encodeURIComponent(item.name)}`, { keep: true, signal });
-        return { item, state };
-      } catch (error) { return { item, error }; }
-    }));
-    if (UI.pollCancelled(signal)) return false;
-    const successful = results.filter(result => result.state);
-    misses = results.some(result=>result.error) ? misses + 1 : 0;
-    successful.forEach(result => { states[rolloutKey(result.item)] = result.state; });
-    if ($("#mbody")) paintRollout($("#mbody"), batchUpdateMarkup(allItems, states, startFailures, misses > 0));
-    if (window.applyRole) window.applyRole();
-    const terminal = items.every(item => ["ready", "failed"].includes(states[rolloutKey(item)]?.phase));
-    if (terminal && !misses) {
-      window.__updateTimer = null;
-      setTimeout(() => loadImageUpdates(true, true), 1000);
-      return false;
-    }
-  };
-  window.__updateTimer = UI.poll(poll, 2000);
-};
-
 function pullElapsed(seconds) {
   const value = Math.max(0, Math.round(seconds || 0));
   return value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${String(value % 60).padStart(2, "0")}s`;
@@ -583,15 +552,6 @@ function rolloutStages(s) {
   const value = current === 1 && pulling && pull.total_bytes ? pull.percent || 0 : null;
   return { list, current, value, ready, failed };
 }
-function rolloutProgress(s) {
-  const st = rolloutStages(s);
-  return UI.dialog({ shape: "watch",
-    steps: { list: st.list, current: st.current }, progress: { value: st.value },
-    issues: [...(st.failed ? [["bad", "Review the failure details before retrying."]] : []), ...(s.problems || []).map(p => ["bad", p])], issuesTitle: st.failed ? "Update needs attention" : "",
-    body: s.pods?.length ? UI.more("Pod details", UI.insightList(s.pods.map(p => ({ title: p.name, detail: [p.node || "Scheduling", p.blocked, p.waiting?.[0]?.reason].filter(Boolean).join(" · "),
-      label: p.pull?.state === "pulling" ? "Pulling image" : p.phase, tone: p.blocked ? "warn" : p.phase === "Running" ? "ok" : "info" })))) : "",
-    actions: { dismiss: false } });
-}
 function rolloutMarkup(s) {
   const st = rolloutStages(s);
   return UI.dialog({ shape: "watch",
@@ -630,7 +590,6 @@ window.monitorImageRollout = (ns, name) => {
 };
 
 window.imageRollback = (ns, name) => reviewImageActions([{ns, name}], "rollback");
-window.imageRollbackApply = () => imageReviewedApply();
 window.wlLogs = (ns, pod, workload = "", fromRoute = false) => {
   if (!fromRoute && window.setModalRoute) setModalRoute({ panel: "logs", ns, workload: workload || pod }, (workload || pod) + " logs");
   if (!pod) return modal("Logs unavailable", '<div class="empty"><b>No running copy</b><br><span class="dim small">Start the container and wait for Kubernetes to start it.</span></div>');
@@ -646,5 +605,5 @@ if (typeof module === "object" && module.exports) module.exports = {
   shortImage, imageVersion, imageChangeWords, imagePlacementBlocker, UNCHANGED_BY_UPDATE, updateConcerns,
   groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, restartsHomestead, rolloutChanged,
   IMAGE_REVIEW_OPEN, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
-  asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutProgress, rolloutMarkup
+  asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutMarkup
 };
