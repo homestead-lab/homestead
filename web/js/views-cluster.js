@@ -7,7 +7,7 @@ function clusterPill(state, text) {
 
 // A single line per check. The summary carries the problem even when closed.
 // Use native disclosures so keyboard and touch users get the same detail.
-function clusterCheck(id, glyph, title, note, tone, status, body) {
+function clusterHealthCheckRow(id, glyph, title, note, tone, status, body) {
   return `<details id="cluster-${id}" class="cluster-check">
     <summary><span class="cluster-symbol">${icon(glyph)}</span><b>${esc(title)}</b>
       <span class="cluster-note">${esc(note)}</span>
@@ -25,10 +25,10 @@ function clusterHostsCheck(report, missing) {
   const paused = nodes.filter(n => n.ready && n.schedulable === false);
   const problems = nodes.filter(n => !n.ready || n.pressure?.length);
   const status = n => !n.ready ? "Not ready" : n.pressure?.length
-    ? n.pressure.join(", ").replace(/Pressure/g, " pressure") : n.schedulable === false ? "New workloads paused" : "Ready";
+    ? n.pressure.join(", ").replace(/Pressure/g, " pressure") : n.schedulable === false ? "New apps and VMs paused" : "Ready";
   const issues = [...new Set([...problems, ...paused])];
-  const unknown = missing.has("Nodes") || !nodes.length;
-  return clusterCheck("hosts", "node", "Hosts", unknown ? "Host status unavailable" :
+  const unknown = missing.has("Hosts") || !nodes.length;
+  return clusterHealthCheckRow("hosts", "node", "Hosts", unknown ? "Host status unavailable" :
     issues.length ? issues.map(n => `${n.name} · ${status(n)}`).join(", ") : "Accepting apps and VMs",
     unknown ? "neutral" : ready < nodes.length ? "bad" : issues.length ? "warn" : "ok",
     unknown ? "Unknown" : `${ready} of ${nodes.length} ready`,
@@ -45,7 +45,7 @@ function clusterServicesCheck(report, missing) {
   const detail = s => s.pods ? `${s.ready} of ${s.pods} ready` : "Not found";
   const note = unknown ? "Service status unavailable" : issues.length
     ? issues.map(s => `${s.name} · ${detail(s)}`).join(", ") : "All copies running";
-  return clusterCheck("services", "layers", "Platform services", note,
+  return clusterHealthCheckRow("services", "layers", "Platform services", note,
     unknown ? "neutral" : issues.some(s => tone(s) === "bad") ? "bad" : issues.length ? "warn" : "ok",
     unknown ? "Unknown" : `${healthy} of ${services.length} healthy`,
     unknown ? "Refresh the page to check again." :
@@ -55,11 +55,11 @@ function clusterServicesCheck(report, missing) {
 
 function clusterVotesCheck(report, missing) {
   const cp = report.control_plane || {}, margin = cp.quorum_margin;
-  const unknown = missing.has("Nodes") || !cp.etcd_total || margin == null;
+  const unknown = missing.has("Hosts") || !cp.etcd_total || margin == null;
   const note = unknown ? "Voting information unavailable" : margin < 0 ? "Too few hosts to save changes"
     : margin === 0 ? "All online votes are needed" : `${cp.quorum_needed} votes needed to save changes`;
   const role = report.onboarding;
-  return clusterCheck("votes", "shield", "Voting hosts", note,
+  return clusterHealthCheckRow("votes", "shield", "Voting hosts", note,
     unknown ? "neutral" : margin < 0 ? "bad" : margin === 0 ? "warn" : "ok",
     unknown ? "Unknown" : `${cp.etcd_ready} of ${cp.etcd_total} online`,
     `<p>Voting hosts store cluster settings in etcd. A majority must be online to make changes.</p>
@@ -76,14 +76,14 @@ function clusterOtherChecks(report, missing) {
   const counts = noCerts ? [] : [[certs.failed, "denied or failed"], [certs.pending, "pending"], [certs.expiring, "near expiry"]]
     .filter(([n]) => n).map(([n, label]) => `${n} ${label}`);
   const requests = certs?.entries || [];
-  return clusterCheck("certificates", "guide", "Certificate requests",
+  return clusterHealthCheckRow("certificates", "guide", "Certificate requests",
     noCerts ? "Request status unavailable" : counts.join(" · ") || "No pending or failed requests",
     noCerts ? "neutral" : certs.failed ? "bad" : counts.length ? "warn" : "ok",
     noCerts ? "Unknown" : counts.length ? "Review" : "Clear",
     noCerts ? "Refresh the page to check again." : (requests.length ?
       clusterCheckList(requests.map(r => [r.name, [r.signer, r.state].filter(Boolean).join(" · ")])) : "No requests on record.")
       + (certs.note ? `<p>${esc(certs.note)}</p>` : ""))
-    + clusterCheck("warnings", "clock", "Recent warnings", "Last 24 hours",
+    + clusterHealthCheckRow("warnings", "clock", "Recent warnings", "Last 24 hours",
       noEvents ? "neutral" : warnings.length ? "warn" : "ok",
       noEvents ? "Unknown" : warnings.length ? `${warnings.length} warning${warnings.length === 1 ? "" : "s"}` : "None",
       (!noEvents && warnings.length ? `<ul class="cluster-events">${warnings.slice(0,8).map(w =>
@@ -117,7 +117,7 @@ async function viewCluster() {
   const report = await api("/api/cluster");
   STATE.data.cluster = report;
   HealthInsights.seed?.("cluster", report);
-  const missing = new Set((report.unavailable || []).map(r => r.section));
+  const missing = new Set((report.unavailable || []).map(r => r.section === "Nodes" ? "Hosts" : r.section));
   const harvester = !STATE.platform || STATE.platform.harvester;
   const name = harvester ? "Harvester" : platformName(STATE.platform);
   const version = harvester ? report.versions?.harvester : STATE.platform.version;

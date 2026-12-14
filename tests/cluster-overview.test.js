@@ -32,7 +32,7 @@ test("the closed checks name problem hosts and services, separate readiness from
   const {html} = await render({state:"critical", nodes:[{name:"host-a",ready:true,schedulable:false}],
     services:[{name:"<api>",required:true,state:"critical",ready:0,pods:2},{name:"etcd",required:true,pods:0}],
     control_plane:{etcd_total:3,etcd_ready:1,quorum_margin:-1}, warnings:[{object:"<thing>",message:"<script>"}]});
-  assert.match(html, /host-a · New workloads paused.*1 of 1 ready/s);
+  assert.match(html, /host-a · New apps and VMs paused.*1 of 1 ready/s);
   assert.match(html, /&lt;api> · 0 of 2 ready, etcd · Not found/);
   assert.match(html, /Too few hosts to save changes/);
   assert.doesNotMatch(html, /<api>|<thing>|<script>|-1 can fail|clusterCleanup/);
