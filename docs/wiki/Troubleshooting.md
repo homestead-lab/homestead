@@ -89,6 +89,45 @@ kubectl -n lab scale deployment/homestead --replicas=1
 Current releases replace Homestead with the Recreate strategy, which avoids
 this.
 
+**Homestead does not start after an update.** With one copy, the old Homestead
+stops before the new one starts, so a release that fails to start leaves no
+page to undo the update from. Kubernetes keeps the release that ran before.
+First keep the failed pod's log and events for the report. The failed pod is
+the newest one listed (`lab` for the manifest install, the release's namespace
+for Helm):
+
+```bash
+kubectl -n lab get pods -l app=homestead --sort-by=.metadata.creationTimestamp
+kubectl -n lab logs <pod> --previous > homestead-start.log   # no previous container: run it without --previous
+kubectl -n lab describe pod <pod> >> homestead-start.log     # an image that cannot be pulled shows here
+```
+
+Then put the earlier release back:
+
+```bash
+kubectl -n lab rollout undo deployment/homestead
+kubectl -n lab rollout status deployment/homestead --timeout=5m
+```
+
+This undoes an update made from the page on any install, Helm included. For
+an update made with `helm upgrade`, roll the release back instead, so Helm's
+record matches what runs (with no revision, `helm rollback` goes to the one
+before):
+
+```bash
+helm -n <namespace> history <release>
+helm -n <namespace> rollback <release>
+```
+
+With two copies (Redundancy), the old copy keeps running until a new one is
+ready, so the page stays up; the same commands undo the update.
+
+After the undo, settings the failed release saved stay as they are. The
+earlier release puts back its own permissions and node probe scripts as it
+starts. Updates may offer the failed release again: leave it until a fixed
+release is out. The update review also warns before a release older than the
+running one.
+
 **Settings says Homestead cannot update its role.** Grant it once, as shown
 there. For the manifest install in `lab`, that is:
 
