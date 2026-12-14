@@ -172,6 +172,7 @@ async function viewSettings() {
 
   const tab = settingsTab();
   paint(`${UI.pageHeader(`Settings`, settingsSummary(), ``, {mobileSummary:"omit"})}
+    ${unacceptedNotice(settings.unaccepted)}
     ${UI.workspace(UI.workspaceNav(SETTINGS_SECTIONS.map(([key,label,description,,group,icon]) => ({key,label,descriptionHtml:esc(description),group,icon})),
       {label:"Settings sections",selected:tab,onSelect:key => `settingsGo(${jsArg(key)})`}),
       UI.settingsGrid(`
@@ -849,6 +850,27 @@ window.namespaceDeleteGo = async name => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
+/* A stored setting this release does not accept (one from a newer release
+   after a rollback, or a hand edit) is used as its default; the stored value
+   is kept by every save that leaves its section alone, until an admin uses
+   the default for it on purpose. */
+function unacceptedNotice(refused) {
+  if (!Array.isArray(refused) || !refused.length) return "";
+  const one = refused.length === 1;
+  const rows = refused.map(r => `<li><b>${esc(r.label || r.section)}</b>: ${esc(r.error || "")}${r.section && can("admin")
+    ? ` ${UI.button("Use the default", `settingsUseDefault(${jsArg(r.section)})`, { kind: "sm" })}` : ""}</li>`).join("");
+  return UI.callout("warn", one ? "A stored setting is not accepted by this release" : `${refused.length} stored settings are not accepted by this release`,
+    `<ul class="small">${rows}</ul><p class="small">Homestead uses ${one ? "its default" : "their defaults"} until ${one ? "it is" : "they are"} changed here. Saving another section keeps the stored value, so a release that accepts it uses it again. Use the default saves the default in its place.</p>`);
+}
+
+window.settingsUseDefault = async section => {
+  try { await settingsWrite({ reset: [section] }); }
+  catch (e) { toast(`The default was not saved. ${e.message}`, "bad"); return; }
+  toast("The default is saved", "ok");
+  STATE.data.appSettings = null;
+  viewSettings();
+};
+
 /* ------------------------------------------------ Homestead's own objects */
 const PERMISSION_WORDS = { current: "up to date", updated: "updated with this release",
   manual: "needs a one-time command", unknown: "could not be checked", pending: "not checked yet" };
@@ -882,11 +904,12 @@ window.settingsWrite = async (change, retry = true) => {
   if (!current || typeof current !== "object") throw new Error("The settings could not be read, so nothing was saved");
   const fresh = { ...current };
   delete fresh.info;
+  delete fresh.unaccepted;
   const body = { ...fresh, ...(typeof change === "function" ? change(fresh) : change), revision: current.revision };
   let saved;
   try { saved = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   catch (e) { if (e.status === 409 && retry) return settingsWrite(change, false); throw e; }
-  STATE.data.appSettings = { ...saved, info: current.info };
+  STATE.data.appSettings = { unaccepted: [], ...saved, info: current.info };
   return saved;
 };
 

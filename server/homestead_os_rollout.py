@@ -135,8 +135,21 @@ def settings(state=None):
     return out
 
 
-def save_settings(cfg):
+def save_settings(cfg, check_host=True):
     """Check and keep the settings. Returns them as kept."""
+    kept = clean_settings(cfg, check_host)
+    with _lock:
+        state = _load()
+        state["settings"] = kept
+        _save(state)
+    return kept
+
+
+def clean_settings(cfg, check_host=True):
+    """The settings as they are kept, checked; ValueError names the field.
+    check_host=False (a configuration restore) leaves the first host
+    unchecked against this cluster, as a saved one is: start() falls back
+    for a first host that is not usable here."""
     cfg = cfg or {}
     schedule = cfg.get("schedule") or {}
     days = [d for d in schedule.get("days") or [] if d in DAYS]
@@ -158,7 +171,7 @@ def save_settings(cfg):
         raise ValueError("the first host is a host's name, or empty for automatic")
     # Checked only when newly chosen: a saved first host the leader has moved onto since
     # (or one that left) must not block saving anything else. start() falls back for it.
-    if canary and canary != settings().get("canary"):
+    if check_host and canary and canary != settings().get("canary"):
         if canary == own_node():
             raise ValueError(_LEADER_FIRST.format(canary))
         try:
@@ -174,10 +187,6 @@ def save_settings(cfg):
                          "tz": str(schedule.get("tz") or "")[:64], "offset_min": max(-900, min(900, offset))},
             "reboot": cfg.get("reboot", "when-needed"), "single_copy": bool(cfg.get("single_copy")),
             "manage": cfg.get("manage", "ubuntu"), "canary": canary, "soak_h": soak}
-    with _lock:
-        state = _load()
-        state["settings"] = kept
-        _save(state)
     return kept
 
 

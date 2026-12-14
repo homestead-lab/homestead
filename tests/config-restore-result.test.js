@@ -89,10 +89,41 @@ test("every part written but the reload after it failed: an error, not a stop", 
   assert.equal(seen.closed, 0);
 });
 
+test("a part refused for something it depends on is listed as not restored, and the others as restored", async () => {
+  const reply = { ok: false, restored: ["os-updates"], skipped: [],
+    detail: "Restored OS updates; not restored: Alerts.",
+    parts: [{ id: "alerts", label: "Alerts", state: "refused",
+      detail: "Not restored: quiet hours cannot be restored while the alert log cannot be read. The other parts went ahead." },
+    { id: "os-updates", label: "OS updates", state: "restored", detail: "" }] };
+  const { c, seen } = load(reply, ["alerts", "os-updates"]);
+  await c.configRestoreGo();
+  const shown = seen.modals.at(-1).html;
+  for (const words of ["Alerts: Not restored", "alert log cannot be read", "OS updates: Restored", "Some parts were not restored"])
+    assert.match(shown, new RegExp(words), words);
+  assert.doesNotMatch(shown, /stopped part way/);
+  assert.equal(seen.closed, 0, "the dialog stays open");
+});
+
 test("a restore that finished closes the dialog as before", async () => {
   const { c, seen } = load({ ok: true, restored: ["ipam"], skipped: [], detail: "restored IP addresses",
     parts: [{ id: "ipam", label: "IP addresses", state: "restored", detail: "" }] }, ["ipam"]);
   await c.configRestoreGo();
   assert.equal(seen.closed, 1);
   assert.deepEqual(seen.toasts, [["restored IP addresses", "ok"]]);
+});
+
+test("the backup dialog leaves the backup target unticked, says why, and names what no backup holds", async () => {
+  const { c } = load([
+    { id: "settings", label: "Settings", detail: "", caution: "", default: true, backup_default: true, present: true },
+    { id: "backup-target", label: "Backup target", detail: "", caution: "Holds the backup target's access keys.",
+      default: false, backup_default: false, present: true },
+  ], []);
+  const body = { innerHTML: "" };
+  c.$ = sel => (sel === "#mbody" ? body : null);
+  await c.configBackup();
+  const rows = body.innerHTML.split("<li>").slice(1);
+  assert.match(rows[0], /data-part="settings" checked/);
+  assert.doesNotMatch(rows[1], /data-part="backup-target" checked/);
+  assert.match(rows[1], /access keys/);
+  assert.match(body.innerHTML, /Not in a backup: apps, VMs and their data[^<]*storage jobs/);
 });

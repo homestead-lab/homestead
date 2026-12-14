@@ -9,6 +9,10 @@ function configCardHtml() {
 }
 window.configCardHtml = configCardHtml;
 
+// What no part holds: said under the part list, as the wiki does.
+const CONFIG_NOT_INCLUDED = "Not in a backup: apps, VMs and their data (volume backups hold those), linked clusters, "
+  + "storage jobs, alert history, push subscriptions and records of previous volumes.";
+
 const CONFIG_STATE_WORDS = { same: ["same as now", ""], differs: ["differs from now", "warn"], empty: ["nothing in it", ""],
   unknown: ["not known here", "bad"] };
 
@@ -41,8 +45,9 @@ window.configBackup = async () => {
   catch (e) { $("#mbody").innerHTML = UI.callout("bad", "The configuration could not be read.", esc(e.message)) + UI.actions(UI.cancel("Close")); return; }
   $("#mbody").innerHTML = `<div class="ui-stack">
     ${UI.lead("Saves the chosen parts to a file on this device, encrypted with a passphrase. Keep the passphrase safe. Without it, nobody can read the file.")}
-    <ul class="cfg-parts compact">${parts.map(p => configPartRow(p, { checked: p.present, disabled: !p.present,
-      chip: p.present ? "" : ` ${UI.chip("nothing set up")}` })).join("")}</ul>
+    <ul class="cfg-parts compact">${parts.map(p => configPartRow(p, { checked: p.present && p.backup_default !== false, disabled: !p.present,
+      chip: p.present ? "" : ` ${UI.chip("nothing set up")}`, note: p.present && p.backup_default === false ? p.caution : "" })).join("")}</ul>
+    <p class="ui-help" id="cfgNotIncluded">${esc(CONFIG_NOT_INCLUDED)}</p>
     ${UI.fields(
       UI.field("Passphrase", '<input id="cfgPass" type="password" autocomplete="new-password" minlength="8">', { help: "At least 8 characters." }),
       UI.field("Passphrase again", '<input id="cfgPass2" type="password" autocomplete="new-password">'))}
@@ -151,17 +156,18 @@ window.configRestoreGo = async () => {
 /* A restore that stopped part way, or whose caches could not be cleared:
    what happened to each part, so nothing restored goes unnoticed. */
 const CONFIG_RESULT_WORDS = { restored: ["Restored", "ok"], failed: ["Failed", "bad"], not_started: ["Not started", "todo"],
-  skipped: ["Nothing in the backup", "skip"] };
+  skipped: ["Nothing in the backup", "skip"], refused: ["Not restored", "bad"] };
 
 window.configRestoreResult = result => {
   const rows = result.parts || [];
-  const failed = rows.some(p => p.state === "failed");
+  const failed = rows.some(p => p.state === "failed"), refused = rows.some(p => p.state === "refused");
   // A users write that failed may still have been applied (a lost reply), so
   // it leads to signing in again too.
   const usersRow = rows.find(p => p.id === "users");
   const users = usersRow && ["restored", "failed"].includes(usersRow.state);
   modal("Restore configuration", `<div class="ui-stack">
-    ${UI.callout("bad", failed ? "The restore stopped part way" : "The restore finished with an error", esc(result.detail || ""))}
+    ${UI.callout("bad", failed ? "The restore stopped part way" : refused ? "Some parts were not restored"
+      : "The restore finished with an error", esc(result.detail || ""))}
     ${UI.checklist(rows.map(p => {
       const [word, state] = CONFIG_RESULT_WORDS[p.state] || CONFIG_RESULT_WORDS.not_started;
       return { state, title: `${p.label}: ${word}`, detailHtml: p.detail ? esc(p.detail) : "" };
