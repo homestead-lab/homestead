@@ -130,6 +130,50 @@ try {
   assert.deepEqual(errors, []);
   await context.close();
   console.log("Navigation cancels the reads of the page left behind");
+
+  // Old data says so (#1797): after three refreshes with no answer, one band
+  // under the header; written once however many more fail, gone with the next
+  // refresh that works, and gone when the page is left.
+  const stale = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
+  const phone = await stale.newPage(), staleErrors = [];
+  phone.on("pageerror", e => staleErrors.push(e.message));
+  await phone.goto(`${base}/?demo=1`);
+  await phone.waitForSelector(".dashboard-widget");
+  await phone.evaluate(() => {
+    window.__loopTimer?.stop(); clearTimeout(window.__operationTimer); window.stopAlertChecks?.();
+    const answer = window.fetch;
+    window.__down = false;
+    window.fetch = (input, init) => window.__down && new URL(typeof input === "string" ? input : input.url, location.origin).pathname.startsWith("/api/")
+      ? Promise.reject(new TypeError("Failed to fetch")) : answer(input, init);
+  });
+  const band = () => phone.evaluate(() => { const el = document.querySelector("#staleNotice");
+    return el && !el.classList.contains("hidden") ? el.innerText.replace(/\s+/g, " ").trim() : ""; });
+  await phone.evaluate(async () => { await refresh(); window.__down = true; await refresh(); await refresh(); });
+  assert.equal(await band(), "", "two failed refreshes show nothing yet");
+  await phone.evaluate(() => refresh());
+  assert.match(await band(), /^No answer from Homestead since \d{1,2}:\d{2}/, "the third shows the band");
+  assert.ok(await phone.locator("#staleNotice").isVisible(), "on a phone too, where the health pill is in the closed menu");
+  // An idle page with the band up: the refresh loop running at its fastest,
+  // failing every tick, and nothing in the band rewritten.
+  const writes = await phone.evaluate(async () => {
+    let n = 0;
+    const seen = new MutationObserver(list => { n += list.length; });
+    seen.observe(document.querySelector("#staleNotice"), {subtree: true, childList: true, attributes: true, characterData: true});
+    SET.refresh = 5; startLoop();
+    await new Promise(done => setTimeout(done, 11500));
+    window.__loopTimer.stop(); seen.disconnect();
+    return n;
+  });
+  assert.equal(writes, 0, "no repaint while the page is idle and Homestead stays silent");
+  await phone.evaluate(async () => { window.__down = false; await refresh(); });
+  assert.equal(await band(), "", "the next refresh that works takes it away");
+  await phone.evaluate(async () => { window.__down = true; for (let i = 0; i < 3; i++) await refresh(); });
+  assert.notEqual(await band(), "");
+  await phone.evaluate(() => { window.__down = false; go("vms"); });
+  assert.equal(await band(), "", "another page starts without it");
+  assert.deepEqual(staleErrors, []);
+  await stale.close();
+  console.log("A page Homestead stops answering says since when it has not updated");
 } finally {
   clearTimeout(watchdog);
   await browser.close();
