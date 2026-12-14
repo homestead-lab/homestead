@@ -25,7 +25,7 @@ test("unread sections do not claim a clean result from empty fallback data", asy
   const {html} = await render({nodes: [], services: [], warnings: [], certificates: {state:"healthy"},
     unavailable: ["System services", "Nodes", "Cluster warnings", "Certificate requests"].map(section => ({section}))});
   assert.equal((html.match(/Unknown<\/span>/g) || []).length, 5);
-  assert.doesNotMatch(html, /0 of 0|No pending|All copies running|>Clear<|>None</);
+  assert.doesNotMatch(html, /0 of 0|No pending|All listed services are ready|>Clear<|>None</);
 });
 
 test("the closed checks name problem hosts and services, separate readiness from scheduling and escape data", async () => {
@@ -56,6 +56,7 @@ test("a fresh k3s install skips absent add-ons but flags installed services with
   services.push({id:"dns",name:"Cluster DNS",pods:1,ready:1,state:"healthy"});
   const fresh = await render({services});
   assert.match(fresh.html, /1 of 1 healthy/);
+  assert.match(fresh.html, /All listed services are ready/);
   assert.doesNotMatch(fresh.html, /No pods found/);
   const configured = await render({services},false,true,{longhorn:true,kubevirt:true,cdi:true,load_balancer:"kube-vip"});
   assert.match(configured.html, /1 of 5 healthy/);

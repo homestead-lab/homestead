@@ -53,13 +53,13 @@ function clusterServicesCheck(report, missing) {
   const tone = s => !s.pods ? "neutral" : s.state === "healthy" ? "ok" : s.state === "critical" ? "bad" : "warn";
   const detail = s => s.pods ? `${s.ready} of ${s.pods} ready` : "No pods found";
   const note = unknown ? "Service status unavailable" : issues.length
-    ? issues.map(s => `${s.name} · ${detail(s)}`).join(", ") : "All copies running";
+    ? issues.map(s => `${s.name} · ${detail(s)}`).join(", ") : "All listed services are ready";
   return clusterHealthCheckRow("services", "layers", "Platform services", note,
     unknown ? "neutral" : issues.some(s => tone(s) === "bad") ? "bad" : issues.length ? "warn" : "ok",
     unknown ? "Unknown" : `${healthy} of ${services.length} healthy`,
     unknown ? "Refresh the page to check again." :
       clusterCheckList(services.map(s => [s.name, detail(s), tone(s)]))
-      + (k3s ? "<p>k3s runs the control plane inside its server process. This list counts services that run as separate pods.</p>" : "")
+      + (k3s ? "<p>k3s runs the control plane internally. Only services that run separately appear here.</p>" : "")
       + (issues.some(s => !s.pods) ? "<p>Check the service deployment and recent events. A missing pod alone does not confirm a failure.</p>" : ""));
 }
 
