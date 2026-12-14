@@ -750,29 +750,29 @@ window.lhBackupDel = async (name, vol, label) => {
     if ($("#mbody")) lhBackupList(vol, label);
   } catch (e) { toast(e.message, "bad"); }
 };
-window.lhSnapNow = async (vol, label) => {
+window.lhSnapNow = (vol, label) => inFlight(`snapshot:${vol}`, async () => {
   try {
     await api("/api/lh/snapshot", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
     toast("Snapshot taken", "ok"); lhSnaps(vol, label);
   } catch (e) { toast(e.message, "bad"); }
-};
+});
 /* Trim one volume now; the weekly job trims every volume. Longhorn trims
    only a volume that is attached, and says so otherwise. */
-window.lhTrimNow = async vol => {
+window.lhTrimNow = vol => inFlight(`trim:${vol}`, async () => {
   try {
     const r = await api("/api/lh/trim", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
     toast(r.detail || "trim started", "ok");
   } catch (e) { toast(e.message, "bad"); }
-};
-window.lhBackupNow = async (vol, label) => {
+});
+window.lhBackupNow = (vol, label) => inFlight(`backup:${vol}`, async () => {
   try {
     await api("/api/lh/backup", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
     toast("Backup started", "ok"); setTimeout(() => lhSnaps(vol, label), 1500);
   } catch (e) { toast(e.message, "bad"); }
-};
+});
 let restoreCheckTimer = 0;
 window.lhRestore = async (backup, label = "") => {
   modal(`Restore backup${label ? ` · ${label}` : ""}`, `<div class="empty"><span class="spin2"></span>checking backup and namespaces</div>`, true);
@@ -867,7 +867,7 @@ window.lhRevert = async (vol, snap, label) => {
         <button class="btn pri" ${p.ready ? "" : "disabled"} onclick="lhRevertGo(${jsq(vol)},${jsq(snap)},${jsq(p.review_token)})">${icon("rollback")}Roll back</button>`)}`;
   } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhRevert(${jsArg(vol)},${jsArg(snap)},${jsArg(label || "")})`, dialog: true }); }
 };
-window.lhRevertGo = async (vol, snap, review) => {
+window.lhRevertGo = (vol, snap, review) => inFlight(`revert:${vol}`, async () => {
   try {
     const r = await api("/api/lh/snapshot/revert", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol, snapshot: snap, review_token: review }) });
@@ -875,7 +875,7 @@ window.lhRevertGo = async (vol, snap, review) => {
     toast(r.detail, "ok");
     if (window.noteOperation) noteOperation(r.operation);
   } catch (e) { toast(e.message, "bad"); }
-};
+});
 
 window.lhSnapDel = async (name, vol, label) => {
   const token = +($("#snapshot_live")?.dataset.token || 0);

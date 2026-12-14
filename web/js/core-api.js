@@ -86,7 +86,25 @@ function mustRead(path, what, opts) {
   return api(path, opts).catch(e => { throw Object.assign(new Error(`Homestead could not read ${what}. ${e.message}`), { status: e.status }); });
 }
 
+/* A write that is already on its way is not sent again (deep sweep 13-3): a
+   double click on Back up now made two backups. `key` names the action and
+   what it acts on, so the same button for another volume still runs. The
+   button pressed (the click that called the handler) shows it is working
+   until the answer. */
+const WRITES_RUNNING = new Set();
+async function inFlight(key, run, button = globalThis.event?.target?.closest?.("button")) {
+  if (WRITES_RUNNING.has(key)) return undefined;
+  WRITES_RUNNING.add(key);
+  if (button) { button.disabled = true; button.setAttribute("aria-busy", "true"); }
+  try { return await run(); }
+  finally {
+    WRITES_RUNNING.delete(key);
+    if (button) { button.disabled = false; button.removeAttribute("aria-busy"); }
+  }
+}
+window.inFlight = inFlight;
+
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  abandoned, pageReads, pageReadSignal, abortPageReads, api, mustRead
+  abandoned, pageReads, pageReadSignal, abortPageReads, api, mustRead, WRITES_RUNNING, inFlight
 };
