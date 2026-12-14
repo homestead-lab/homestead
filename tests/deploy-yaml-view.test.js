@@ -44,7 +44,7 @@ test("A new app's review shows the whole app as YAML for git, with Copy and Down
   const html = t.html();
   assert.match(html, /YAML for git/);
   assert.match(html, /kind: PersistentVolumeClaim/);
-  assert.match(html, /The whole app in one file: its Deployment, Service and new volume claims/);
+  assert.match(html, /Includes the Deployment, Service and new volume claims/);
   assert.doesNotMatch(html, /Services and volumes are not in it/);
   assert.match(html, /Secret <span class="mono">demo-env<\/span> \(keys <span class="mono">demo\.DB_PASSWORD<\/span>\)/);
   assert.doesNotMatch(html, /JSON\.stringify|&quot;deployment&quot;/);

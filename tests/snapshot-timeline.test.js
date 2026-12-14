@@ -14,7 +14,7 @@ test("cleanup shows live volume-wide percentage and never invents completion", (
   const html = context.snapshotCleanupHtml({known: true, active: true, percent: 51, errors: []});
   assert.match(html, /Current merge 51%/);
   assert.match(html, /aria-valuenow="51"/);
-  assert.match(html, /slowest copy in this Longhorn purge/);
+  assert.match(html, /this merge on the slowest copy/);
   assert.match(context.snapshotCleanupHtml({error: "<offline>"}), /&lt;offline>/);
   assert.doesNotMatch(context.snapshotCleanupHtml({known: false, active: false}), /100%|complete/);
   assert.match(context.snapshotCleanupHtml({known: true, active: true, percent: null}), /in progress/);

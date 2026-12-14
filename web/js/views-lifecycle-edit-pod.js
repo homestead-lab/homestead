@@ -340,16 +340,16 @@ function startsAfterBlock(form, ctx = {}) {
     ${UI.button("Retry", "startsAfterRetry()", { kind: "sm" })}`);
   if (ctx.fixed) return wrap(`<div class="dim small">Homestead and its helpers cannot wait for other apps. Other apps can start after Homestead.</div>`);
   const by = form.managed_by;
-  return wrap(`${by ? `<div class="dim small">${esc(by)} manages this app, so Homestead does not change it. Commit the lines below to ${esc(by)}.</div>` : ""}
+  return wrap(`${by ? `<div class="dim small">Commit the lines below to ${esc(by)}. Homestead cannot save them here.</div>` : ""}
     ${form.unreadable ? `<div class="dim small" id="e_starts_unread">Its Starts after setting cannot be read, because it was changed outside Homestead. Set it again below, or ${UI.button("Clear it", "startsAfterClear()", { kind: "sm" })}</div>` : ""}
     <div class="place-grid two">
-      <div class="f"><label id="e_starts_apps">Apps it waits for</label><div id="e_starts_rows" role="group" aria-labelledby="e_starts_apps">${(form.after || []).map(row => startsAfterRow(row, form, ctx)).join("")}</div>
+      <div class="f"><label id="e_starts_apps">Wait for</label><div id="e_starts_rows" role="group" aria-labelledby="e_starts_apps">${(form.after || []).map(row => startsAfterRow(row, form, ctx)).join("")}</div>
         <button class="btn sm" type="button" id="e_starts_add" onclick="startsAfterAdd()">＋ Add</button></div>
       <div class="starts-when"><div class="f"><label for="e_starts_min">Wait up to (minutes)</label><input type="number" id="e_starts_min" min="0.5" max="60" step="0.5" value="${esc((form.timeout || 300) / 60)}"></div>
-      <div class="f"><label for="e_starts_on">If it never comes up</label><select id="e_starts_on">${[["start", "Start anyway"], ["wait", "Keep waiting"]].map(([value, label]) =>
+      <div class="f"><label for="e_starts_on">On timeout</label><select id="e_starts_on">${[["start", "Start anyway"], ["wait", "Keep waiting"]].map(([value, label]) =>
         `<option value="${value}"${(form.on_timeout || "start") === value ? " selected" : ""}>${label}</option>`).join("")}</select></div></div></div>
-    ${by ? `<pre class="mono small starts-git" id="e_starts_git"${form.git && (form.after || []).length ? "" : " hidden"}>${esc(form.git || "")}</pre>
-      ${UI.button("Show the lines to commit", "startsAfterLines()", { kind: "sm", attrs: 'data-need="operator"' })}` : ""}
+    ${by ? UI.more("Configuration for " + by, `<pre class="mono small starts-git" id="e_starts_git"${form.git && (form.after || []).length ? "" : " hidden"}>${esc(form.git || "")}</pre>
+      ${UI.button("Show the lines to commit", "startsAfterLines()", { kind: "sm", attrs: 'data-need="operator"' })}`) : ""}
     <div class="dim small" id="e_starts_note" aria-live="polite"></div>
     ${!by && !form.unreadable && (form.after || []).length && ["differs", "missing"].includes(form.gate)
       ? UI.button("Put the start gate back", "startsAfterRestore()", { kind: "sm", attrs: 'id="e_starts_restore"' }) : ""}

@@ -75,7 +75,7 @@ def _snapshot(item, read, actor, helper_admission, restart_admission, runtime_ch
     inspection = WORKFLOW.inspect(_set_aside(copy.deepcopy(item)), helper_admission, restart_admission, runtime_check=runtime_check)
     rows = _resources(item, read)
     warnings = sorted({warning for d in inspection["decisions"] for warning in d["warnings"]})
-    warnings.append("This review does not delete data. Continuing may restart workloads and never rolls back or repeats an uncertain request.")
+    warnings.append("Apps and VMs may restart. Data stays in place. Homestead will not repeat a request with an unknown outcome.")
     writes = ref.get("storage_writes", [])
     unresolved = [e for e in writes if e.get("state") not in ("accepted", "refused")]
     if any(e.get("state") == "refused" for e in writes):

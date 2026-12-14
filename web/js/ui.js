@@ -155,7 +155,7 @@ const UI = (() => {
   let NOTICE_KEYS = 0;
   const titleHtml = title => title && typeof title === "object" ? String(title.html ?? "") : text(title);
   const GENERIC = new Set(["", "Check first"]);
-  const count = (n, tone) => tone === "bad" ? `${n} problems` : n === 1 ? "1 thing to check" : `${n} things to check`;
+  const count = (n, tone) => tone === "bad" ? `${n} problem${n === 1 ? "" : "s"}` : `${n} warning${n === 1 ? "" : "s"}`;
   const lineHtml = ([short, more], tag) => `<${tag} class="ui-issue"><span class="ui-issue-short">${short}</span>${more ? `<span class="ui-issue-more"> ${more}</span>` : ""}</${tag}>`;
   const noticeInner = (t, title, parts, bodyHtml, groups) => {
     const heading = titleHtml(title);
@@ -166,12 +166,12 @@ const UI = (() => {
     if (!parts) return `${heading ? `<b>${heading}</b>` : ""}${bodyHtml ? `<div class="ui-callout-body">${bodyHtml}</div>` : ""}`;
     let [head, headMore] = issueParts(heading), lines = parts;
     // No title of its own: one concern is its own heading; several are counted.
-    if (!visible(head)) {
+    if (!visible(head) || (t === "warn" && GENERIC.has(visible(head)) && lines.length)) {
       if (lines.length === 1) { [head, headMore] = lines[0]; lines = []; }
       else head = count(lines.length, t);
-    } else if (t === "warn" && GENERIC.has(visible(head)) && lines.length) head = count(lines.length, t);
+    }
     // A title of its own over several concerns says how many are inside.
-    const counted = /^\d+ (things? to check|problems)$/.test(visible(head));
+    const counted = /^\d+ (warnings?|problems?)$/.test(visible(head));
     const tally = groups ? `<span class="ui-issue-counts">${groups.map(g => `<span class="${g.tone}">${text(g.count)}</span>`).join("")}</span>`
       : lines.length > 1 && !counted ? `<span class="ui-notice-count" aria-label="${lines.length} concerns">${lines.length}</span>` : "";
     const opens = !!headMore || lines.length > 1 || lines.some(([, more]) => more);

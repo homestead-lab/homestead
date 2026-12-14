@@ -23,7 +23,9 @@ printf '%s\n' "$ID" "$VERSION_ID" "$(uname -m)" "$(uname -r)" "$(cat /proc/sys/k
 if command -v dpkg-query >/dev/null; then
   printf 'KPKG %s\n' "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "linux-image-$(uname -r)" 2>/dev/null | sed -n 's/^installed //p')"
 fi
-if [ -e /run/homestead-kernel-restart ] || systemctl is-active --quiet homestead-os-upgrade ||
+if systemctl is-active --quiet homestead-os-upgrade; then
+  echo HOST_UPDATING
+elif [ -e /run/homestead-kernel-restart ] ||
    grep -Eq '^linux-(image|modules)-' /run/reboot-required.pkgs 2>/dev/null; then
   echo KERNEL_CHANGE_PENDING
 fi
@@ -43,6 +45,15 @@ def sysctl_script(document):
     return "\n".join(lines) + "\n"
 
 
+class HostUpdatePending(ValueError):
+    def __init__(self, node, updating, packages=""):
+        self.restart_node = None if updating else node
+        images = set(re.findall(r"\blinux-image-(?:unsigned-)?(\d+\.\d+\.\d+-\d+-[a-z0-9-]+)", packages or ""))
+        change = f"Kernel {next(iter(images))}" if len(images) == 1 else "A kernel change"
+        super().__init__(f"Wait for the update on {node} to finish." if updating else
+                         f"{change} is pending on {node}. Compatibility after restart is unconfirmed.")
+
+
 def host_reader(live=False, document=None):
     saved = {} if live else HOST_OS.facts_by_host()
 
@@ -52,20 +63,22 @@ def host_reader(live=False, document=None):
             os_id, release, arch, kernel, boot, *lines = out.strip().splitlines()
             facts = HOST_OS.parse("\n".join(lines))
             sysctls = facts["sysctl"]
+            updating = "HOST_UPDATING" in lines
             pending = "KERNEL_CHANGE_PENDING" in lines
         else:
             facts = saved.get(name) or {}
             os_id, release, arch, kernel, boot = (facts.get(k) for k in ("id", "version", "arch", "kernel", "boot_id"))
             sysctls = facts.get("sysctl") or {}
-            pending = bool(facts.get("upgrading") or facts.get("kernel_pending") or
+            updating = facts.get("upgrading")
+            pending = bool(facts.get("kernel_pending") or
                            re.search(r"\blinux-(?:image|modules)-", facts.get("reboot_for", "")))
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(arch, arch)
         if (not all([os_id, release, arch, kernel, boot]) or boot != info.get("bootID")
                 or kernel != info.get("kernelVersion") or arch != info.get("architecture")
                 or os_id == "ubuntu" and sysctls.get(APPARMOR) not in ("0", "1")):
             raise ValueError(f"Refresh Host OS for {name} to identify its current boot, kernel and settings.")
-        if pending:
-            raise ValueError(f"Finish the host update and restart {name} before changing the kernel or platform.")
+        if updating or pending:
+            raise HostUpdatePending(name, updating, facts.get("reboot_for"))
         return {"os": os_id, "release": release, "arch": arch, "kernel": kernel, "sysctls": sysctls,
                 "kernel_package_version": facts.get("kernel_package_version", "")}
     return observe

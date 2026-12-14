@@ -44,9 +44,9 @@ test("the review shows each check as a fact, every pod and volume, and the typed
   assert.match(html, /data-typed-expect="postgres"/);
   assert.match(html, /id="sr_run"[^>]*disabled/);
   assert.match(html, /data-need="admin"/);
-  assert.match(html, /stuck copy is removed, and the StatefulSet starts it again on another host/i);
+  assert.match(html, /Remove the stuck copy of data\/postgres and restart it on another host/i);
   assert.match(html, /about 6 minutes/);
-  assert.doesNotMatch(html, /overrides that once/);
+  assert.doesNotMatch(html, /Override “Wait for host” once/);
   assert.match(t.requests[0][0], /^\/api\/statefulset\/restart-elsewhere\/plan\?/);
   assert.match(t.requests[0][0], /ns=data&name=postgres&node=node2/);
 });
@@ -72,7 +72,7 @@ test("a review without anything relied on shows no such row", async () => {
 test("a set that waits by its own setting says this overrides that once", async () => {
   const t = setup({ plan: { ...PLAN, set: { ...PLAN.set, wait_mode: true } } });
   await t.ctx.setRestartReview("data", "postgres", "node2");
-  assert.match(t.html(), /this app is set to wait for its host to come back\. This overrides that setting once/i);
+  assert.match(t.html(), /Override “Wait for host” once/i);
 });
 
 test("a blocked plan shows the blockers in a bad callout and no run button", async () => {

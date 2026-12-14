@@ -48,7 +48,7 @@ window.gitopsDownload = index => {
    the patch that adds a container to an app. file names the download. */
 const GITOPS_SCOPES = {
   edit: "Only the fields this change sets. Services and volumes are not in it.",
-  app: "The whole app in one file: its Deployment, Service and new volume claims, without server fields or Homestead's bookkeeping.",
+  app: "Includes the Deployment, Service and new volume claims.",
   added: "Only what adding this container changes in the app, as a patch, and any volume claim it creates.",
 };
 /* What Deploy adds when it runs that the file cannot hold (the server's
@@ -62,15 +62,13 @@ function gitopsDeployAdds(adds = []) {
 }
 function gitopsYamlBlock(yaml, secret = {}, { scope = "edit", file = "", adds = [] } = {}) {
   if (!yaml) return "";
-  const saved = scope === "edit" ? "saved" : "deployed", save = scope === "edit" ? "save" : "deploy";
+  const save = scope === "edit" ? "save" : "deploy";
   // The app's own Secret exists only once Homestead has saved the app, never in git.
-  const needs = secret?.name ? `<p class="ui-help">It refers to Secret <span class="mono">${esc(secret.name)}</span> (keys ${
-    (secret.keys || []).map(key => `<span class="mono">${esc(key)}</span>`).join(", ")}), not to the values. That Secret exists only once
-    Homestead has ${saved} the app. In git, create it first (for example with SOPS), or ${save} here first.</p>` : "";
+  const needs = secret?.name ? `<p class="ui-help">Requires Secret <span class="mono">${esc(secret.name)}</span> (keys ${
+    (secret.keys || []).map(key => `<span class="mono">${esc(key)}</span>`).join(", ")}). Create it with SOPS or ${save} here first.</p>` : "";
   const download = file ? UI.button(`Download ${file}`, `gitopsDownload(${GITOPS_DOWNLOADS.push({ name: file, yaml }) - 1})`, { kind: "sm" }) : "";
   return UI.more("YAML for git", `<p class="ui-help">${GITOPS_SCOPES[scope] || GITOPS_SCOPES.edit}
-    Values Homestead keeps in the app's Secret, and values with a password or token in them, are left out; still check it
-    before committing it to a public repository.</p>${needs}
+    Secret values are omitted. Check for sensitive data before publishing to a public repository.</p>${needs}
     <pre class="mono small agent-raw">${esc(yaml)}</pre>${gitopsDeployAdds(adds)}${gitopsCopyButton(yaml, scope === "app")}${download}`);
 }
 window.downloadText = downloadText;

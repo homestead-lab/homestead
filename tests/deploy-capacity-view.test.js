@@ -27,6 +27,15 @@ function setup(capacity) {
   return { context, fields, sent, notices, html: () => html, setConfig: c => { config = { ...config, ...c }; } };
 }
 
+test("partial capacity reports show known values without inventing missing figures", () => {
+  const { context } = setup({});
+  const html = context.window.capacityHosts([{ name: "host", eligible: true, metrics_available: true,
+    projected_percent: 50, capacity_gb: 8, reservations_known: true, reserved_gb: 0 }]);
+  assert.match(html, /Current memory use unavailable/);
+  assert.match(html, /0 GiB memory/);
+  assert.doesNotMatch(html, /undefined|NaN|null|% CPU|after start/);
+});
+
 const warning = { additional: 1, requires_confirmation: true, blocked: false, pod_request_gb: 1,
   pod_cpu_request_percent: 50, pod_memory_gb: 2, warnings: ["planned <volume>"], candidates: [
     { name: "host<a>", eligible: true, metrics_available: false, reservations_known: false }] };
