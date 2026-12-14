@@ -2094,6 +2094,11 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-copy-block>div:first-child{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
 .combo-copy-block .combo-outage-row{border-top:1px solid var(--line);padding-top:9px;margin:9px 0;font-size:13px}
 .combo-copy-block .combo-outage-row span{display:block;margin-top:3px}
+.combo-planned-step{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:2px 12px;padding:7px 0;overflow-wrap:anywhere}
+.combo-planned-step+.combo-planned-step{border-top:1px solid var(--line)}
+.combo-planned-step b{color:var(--tx)}
+.combo-planned-step span{font-variant-numeric:tabular-nums}
+@media(max-width:540px){.combo-planned-step span{flex-basis:100%}}
 .combo-copy-block p{color:var(--mut);margin:6px 0 10px;line-height:1.5}
 .combo-review .ui-ack:has(:checked){border-color:var(--low);background:var(--tone-info-bg)}
 .combo-review .ui-ack:focus-within{outline:2px solid var(--focus);outline-offset:2px}

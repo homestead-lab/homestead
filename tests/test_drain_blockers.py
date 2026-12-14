@@ -305,7 +305,11 @@ class DrainBlockerTests(unittest.TestCase):
                   pod(deleting_at=NOW - 20 * 60), claim(), attachment()):
             rows = BLOCKERS.for_host("node-a", now=NOW)
         for row in rows:
-            self.assertEqual({"id", "kind", "what", "why", "fix", "can_remove", "records"}, set(row))
+            keys = {"id", "kind", "what", "why", "fix", "can_remove", "records"}
+            if row["kind"] == "other-orphans":
+                keys.update(("replica_data", "other_count"))
+                self.assertEqual((1, 0), (row["replica_data"], row["other_count"]))
+            self.assertEqual(keys, set(row))
             self.assertTrue(row["what"] and row["why"] and row["fix"])
         self.assertEqual(["engine-orphans", "other-orphans", "stuck-pod"], [row["kind"] for row in rows])
 

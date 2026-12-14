@@ -49,6 +49,9 @@ async function lhSettingsPaint() {
       <input id="lh_rebuild" type="number" min="1" max="10" value="${cap.rebuild_limit ?? 5}" ${admin ? "" : "disabled"}></div>
     ${offline ? `<div class="srows" style="margin-top:10px">${settingRow(`Rebuild copies of detached volumes ${tip("Longhorn repairs a missing copy only while its volume is attached. With this on, Homestead attaches a detached volume that is missing a copy, with nothing able to use it, until the copy is rebuilt. It releases the volume as soon as an app asks for it, so an app never waits for a rebuild.")}`, "",
       `<label class="toggle"><input type="checkbox" id="lh_offline" ${offline.enabled ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`)}</div>
+      ${typeof offline.cleanup_verified_replicas === "boolean" ? `<div class="srows">${settingRow("Automatically clean up unused copies",
+        "Permanently delete leftover replica data after one hour and 15 minutes of healthy checks. All requested copies must be available on separate hosts, with at least two copies.",
+        `<label class="toggle"><input type="checkbox" aria-label="Automatically clean up unused copies" id="lh_cleanup" ${offline.cleanup_verified_replicas ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`)}</div>` : ""}
       ${(offline.short || []).length ? `<div class="dim xs">${offline.short.length} detached volume${offline.short.length === 1 ? " is" : "s are"} short of copies now.</div>` : ""}`
       : offlineUnread ? `<div class="dim small" style="margin-top:10px">Homestead could not read whether Longhorn rebuilds copies of detached volumes. ${esc(offlineUnread)}</div>` : ""}
     <div class="srows" style="margin-top:10px">${settingRow(`Allow apps with storage to move off a failed host ${tip("When a host fails, Longhorn keeps its storage attached to it, so apps that use that storage cannot start on another host. With this on, Longhorn deletes the failed host's pods and releases their storage.")}`,
@@ -116,6 +119,9 @@ window.lhSettingsSave = async () => {
     const offline = $("#lh_offline"), was = STATE.data.lhOffline;
     if (offline && was && offline.checked !== !!was.enabled)
       await api("/api/longhorn/offline-rebuilding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: offline.checked }) });
+    const cleanup = $("#lh_cleanup");
+    if (cleanup && was && cleanup.checked !== was.cleanup_verified_replicas)
+      await api("/api/longhorn/replica-cleanup/setting", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({enabled:cleanup.checked})});
     toast(r.detail, "ok"); lhSettingsPaint();
   } catch (e) { toast(e.message, "bad"); throw e; }
 };

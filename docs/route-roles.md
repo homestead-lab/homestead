@@ -294,6 +294,8 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/longhorn/rebuild` | operator |  | homestead_lhrebuild |
 | POST | `/api/longhorn/repair-apply` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/repair-plan` | admin |  | homestead_lhrebuild |
+| POST | `/api/longhorn/replica-cleanup` | admin |  | homestead_lhrebuild |
+| POST | `/api/longhorn/replica-cleanup/setting` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/retry-control` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/retry-plan` | admin |  | homestead_lhrebuild |
 | POST | `/api/longhorn/settings` | admin |  | homestead_lhcapacity |

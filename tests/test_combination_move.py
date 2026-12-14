@@ -415,6 +415,22 @@ class MoveTests(Store):
         self.assertEqual(self.target["parts"], self.live["parts"])
         self.assertEqual(2, len(self.submitted))
 
+    def test_storage_and_restart_problems_are_reviewed_together_without_approval(self):
+        self.rolling_plan()
+        self.check.side_effect = lambda name, _: {
+            "one": ("held", False, [{"kind": "drain-replica-data", "count": 13}]),
+            "two": ("restart", True, [{"kind": "one-copy-left", "remaining": {"vol": "lab/disk"}}]),
+            "three": ("held", False, [{"kind": "not-ready", "storage": {"name": "disk"},
+                                       "downtime": {"claim": "lab/store"}}])}[name]
+        with patch.object(M.CONDITIONAL, "headroom", side_effect=ValueError("Free 80 GiB on host three")):
+            held = self.review()
+        self.assertNotIn("id", held)
+        self.assertEqual(["one", "Storage"], [b["node"] for b in held["blocked"]])
+        self.assertIn("80 GiB", held["blocked"][1]["reason"])
+        self.assertEqual({"vol": "lab/disk"}, held["remaining"]["two"])
+        self.assertEqual("lab/store", held["downtime"]["three"]["disk"]["claim"])
+        self.assertFalse(self.submitted)
+
     def test_restart_blockers_and_cancelled_move_cannot_install_or_reboot(self):
         draft, body = self.rolling_plan()
         self.check.return_value = ("Only healthy copy of media", False, [])

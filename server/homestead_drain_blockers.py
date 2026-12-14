@@ -322,6 +322,8 @@ def _orphan_rows(node, orphans, engines, auto=None, claims=None):
             f"Longhorn keeps what an orphan record names on {node} until the record is removed. An instance "
             f"record can keep {node}'s instance-manager from stopping.{_auto_said([kind for _, kind, _ in other], auto)}",
             fix))
+        rows[-1]["replica_data"] = sum(kind in REPLICA_DATA for _, kind, _ in other)
+        rows[-1]["other_count"] = count - rows[-1]["replica_data"]
     if removing:
         count = len(removing)
         rows.append(_row(

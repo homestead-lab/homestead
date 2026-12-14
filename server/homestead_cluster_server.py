@@ -244,6 +244,11 @@ def _detached_copies_loop():
         except Exception as error:
             print(f"detached volume copies not checked: {str(error)[:160]}", flush=True)
         try:
+            LHREBUILD.CLEANUP.tick(kget, ksend, lambda: LHREBUILD.cleanup_enabled() and LEADER.is_leader()
+                                   and (cluster_shutdown().state() or {}).get("phase") in (None, "released"))
+        except Exception as error:
+            print(f"verified replica cleanup skipped: {str(error)[:160]}", flush=True)
+        try:
             IMAGES.tick()
         except Exception as error:
             print(f"image scans and import clean-up not done: {str(error)[:160]}", flush=True)

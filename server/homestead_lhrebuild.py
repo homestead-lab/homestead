@@ -20,6 +20,7 @@ import homestead_routes
 import homestead_operations as OPS
 import homestead_offline_repair as REPAIR
 import homestead_storage_guard as GUARD
+import homestead_replica_cleanup as CLEANUP
 
 LH = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
 SETTING = "offline-replica-rebuilding"
@@ -123,7 +124,8 @@ def status():
     held = _tickets()
     for row in rows:
         row["rebuilding"] = row["name"] in held
-    return {"supported": True, "enabled": bool(_enabled()), "short": rows}
+    return {"supported": True, "enabled": bool(_enabled()), "short": rows,
+            "cleanup_verified_replicas": cleanup_enabled()}
 
 
 def _tickets():
@@ -268,9 +270,22 @@ def save_preference(enabled):
     if not isinstance(enabled, bool):
         raise ValueError("enabled must be true or false")
     settings = app_settings()
-    settings["longhorn"] = {"offline_rebuilding": enabled}
+    settings.setdefault("longhorn", {})["offline_rebuilding"] = enabled
     save_app_settings(settings)
     return save(enabled)
+
+
+def cleanup_enabled():
+    return bool(app_settings and app_settings().get("longhorn", {}).get("cleanup_verified_replicas") is True)
+
+
+def _cleanup_setting(request):
+    enabled = request.body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise ValueError("Choose whether to clean up verified replicas.")
+    save_app_settings({"longhorn": {"cleanup_verified_replicas": enabled}})
+    homestead_routes.forget("lhrebuild")
+    return {"enabled": enabled}
 
 
 def _retry_control(request):
@@ -288,6 +303,8 @@ def _rebuild(volume):
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
+    ("POST", "/api/longhorn/replica-cleanup"): ("admin", lambda request: CLEANUP.handle(request.body, kget, ksend)),
+    ("POST", "/api/longhorn/replica-cleanup/setting"): ("admin", _cleanup_setting),
     ("POST", "/api/longhorn/repair-plan"): ("admin", lambda request: REPAIR.handle(request.body, request.user, kget, ksend)),
     ("POST", "/api/longhorn/repair-apply"): ("admin", lambda request: REPAIR.handle(request.body, request.user, kget, ksend, apply=True)),
     ("POST", "/api/longhorn/retry-plan"): ("admin", lambda request: PAUSE.preview(request.body, request.user, kget)),

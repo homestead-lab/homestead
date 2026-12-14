@@ -924,6 +924,7 @@ class CatalogueTests(unittest.TestCase):
             "/api/addons/multus", "/api/addons/multus/repair", "/api/addons/nfs/remove", "/api/addons/smb/remove",
             "/api/cluster/components/manage-operator", "/api/cluster/components/upgrade",
             "/api/cluster/upgrades/start", "/api/platform/baseline/install", "/api/gitops/reconcile",
+            "/api/longhorn/replica-cleanup", "/api/longhorn/replica-cleanup/setting",
             "/api/longhorn/settings", "/api/longhorn/offline-rebuilding", "/api/longhorn/v2/cleanup",
             "/api/longhorn/v2/cleanup/recheck", "/api/longhorn/v2/enable", "/api/longhorn/v2/prepare",
             "/api/longhorn/v2/upgrade/review", "/api/longhorn/v2/upgrade/settings", "/api/lh/target",

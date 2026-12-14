@@ -589,15 +589,101 @@ window.clusterUpgradeChanged = (editing = false) => {
 
 window.reviewClusterUpgrade = () => clusterSelection && reviewCombinationMove("", clusterSelection);
 
-function combinationRestartIssues(blocked) {
-  const rows = [];
+function replicaCleanupRows(rows) {
+  return rows.map((r,i) => {
+    const name = r.claim || "Unknown volume";
+    const detail = UI.more("Record details", esc(r.name), false, "cleanup-" + i);
+    return r.why ? `<section class="combo-copy-block"><strong>${esc(name)}</strong>
+      <p>${esc(r.why)}</p>${detail}</section>` :
+      `<section class="combo-copy-block">${UI.ack("copyReview" + i, name,
+        {onchange:"updateReplicaCleanupCount()"})}<p>${esc(r.copies)} healthy copies on separate hosts will remain.</p>${detail}</section>`;
+  }).join("");
+}
+
+let replicaCleanupReview;
+window.updateReplicaCleanupCount = () => {
+  const button = $("#cleanupSubmit");
+  if (!button || !replicaCleanupReview) return;
+  const count = replicaCleanupReview.rows.filter((r,i) => !r.why && $("#copyReview" + i)?.checked).length;
+  button.textContent = count ? `Delete ${count} ${count === 1 ? "directory" : "directories"}` : "Delete selected";
+  button.disabled = !count || !$("#cleanupConfirm")?.checked;
+};
+
+const replicaCleanupRequest = body => api("/api/longhorn/replica-cleanup", {
+  method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+});
+
+window.reviewReplicaCleanup = async (node, targetId) => {
+  const back = targetId ? `reviewCombinationMove(${jsArg(targetId)})` : "reviewClusterUpgrade()";
+  replicaCleanupReview = null;
+  modal("Review storage cleanup", '<p id="cleanupLoading">Checking every copy…</p>');
+  const loading = $("#cleanupLoading");
+  try {
+    const {rows} = await replicaCleanupRequest({node});
+    if (!loading || $("#cleanupLoading") !== loading || !modalIsOpen()) return;
+    const eligible = rows.some(r => !r.why);
+    replicaCleanupReview = {node,rows,back};
+    modal("Review storage cleanup", `<div class="combo-review">
+      ${UI.lead(esc(node) + " · " + (eligible ? "Select unused directories to delete. Each selection removes one old copy."
+        : rows.length ? "Keep these directories until their copies can be verified." : "No leftover replica data found."))}
+      ${replicaCleanupRows(rows)}
+      ${eligible ? UI.ack("cleanupConfirm","Permanently delete the selected copies.",{onchange:"updateReplicaCleanupCount()"}) : ""}
+      </div>` + UI.actions(UI.button("Back to review",back) + (eligible ?
+        UI.button("Delete selected","submitReplicaCleanup()", {kind:"danger",attrs:'id="cleanupSubmit" disabled data-need="admin"'}) : "")));
+  } catch (e) {
+    if (loading && $("#cleanupLoading") === loading && modalIsOpen())
+      modal("Cleanup unavailable", UI.lead(esc(e.message)) + UI.actions(UI.button("Back to review",back)));
+  }
+};
+
+window.submitReplicaCleanup = async () => {
+  const button = $("#cleanupSubmit");
+  if (!replicaCleanupReview || !button || button.disabled || !$("#cleanupConfirm")?.checked) return;
+  const {node,rows,back} = replicaCleanupReview;
+  const records = rows.filter((r,i) => !r.why && $("#copyReview" + i)?.checked)
+    .map(({name,uid,resourceVersion,token}) => ({name,uid,resourceVersion,token}));
+  if (!records.length) return;
+  button.disabled = true;
+  replicaCleanupReview = null;
+  let title, message;
+  try {
+    const result = await replicaCleanupRequest({node,records,confirm:true});
+    title = "Cleanup requested";
+    message = `Longhorn is removing ${result.requested} selected ${result.requested === 1 ? "directory" : "directories"}. Check again when cleanup finishes.`;
+  } catch (e) {
+    title = "Review cleanup again";
+    message = `${e.message} Some deletions may already have started. Check the current list before retrying.`;
+  }
+  if ($("#cleanupSubmit") === button && modalIsOpen())
+    modal(title, UI.lead(esc(message)) + UI.actions(UI.button("Check again", back, {kind:"pri"})));
+};
+
+function combinationBlockedSteps(steps) {
+  return steps.map((s,i) => `<div class="combo-planned-step"><b>${i+1}. ${esc(s.part === "kernel" ? "Restart " + s.node : combinationLabel(s.part))}</b>
+    <span>${esc(s.from)} → ${esc(s.to)}</span></div>`).join("");
+}
+
+function combinationRestartIssues(blocked, targetId = "", plan = {}) {
+  const rows = [], later = [];
+  const remaining = {...plan.remaining};
+  const outage = (disk, host) => later.push(`<p><b>${esc(disk.claim)} · ${esc(host)}</b><br>${
+    disk.workload ? "Backup storage will pause during the restart." : "Leave this disk offline during the restart."}
+    Once the checks pass, approve temporary downtime to continue.</p>`);
+  for (const [host,disks] of Object.entries(plan.downtime || {}))
+    for (const disk of Object.values(disks)) outage(disk,host);
   let protectedDisks = false;
   for (const b of blocked) {
     for (const check of b.checks?.length ? b.checks : [{text:b.reason}]) {
       const disk = check.storage;
       if (check.downtime && disk) {
-        rows.push(UI.more(`${esc(disk.claim)} · ${esc(b.node)}`,
-          "You can approve temporary downtime for this volume once the other checks pass."));
+        outage(check.downtime.workload ? check.downtime : disk,b.node);
+      } else if (check.kind === "drain-replica-data") {
+        rows.push(`<section class="combo-copy-block"><strong>${esc(b.node)} · Leftover replica data</strong>
+          <p>${esc(check.text)} Homestead checks that healthy copies will remain before allowing deletion.</p>
+          ${UI.button("Review cleanup",`reviewReplicaCleanup(${jsArg(b.node)},${jsArg(targetId)})`,{kind:"sm",attrs:'data-need="admin"'})}</section>`);
+      } else if (b.kind === "disk-space") {
+        rows.push(`<section class="combo-copy-block"><strong>Disk space</strong>
+          <p>${esc(b.reason)}</p>${UI.button("Open Volumes","go('storage')",{kind:"sm"})}</section>`);
       } else if (disk?.copies_wanted === 1 && disk.rebuilding_pct == null) {
         protectedDisks = true;
         const [ns, volume, extra] = disk.claim.split("/");
@@ -614,7 +700,8 @@ function combinationRestartIssues(blocked) {
           <span class="dim small">${esc(b.node)} · ${idle ? "Detached" : disk.state === "attached" ? "In use" : "Check volume"}</span></div>
           <p>${impact} ${esc(check.downtime_error || "")} ${next}</p>${action}</section>`);
       } else if (check.kind === "one-copy-left") {
-        rows.push(UI.more("Other volumes will stay available", esc(check.text) + " You can approve these when the other checks pass."));
+        if (check.remaining) remaining[b.node] = check.remaining;
+        else later.push(`<p>${esc(check.text)}</p>`);
       } else {
         const names = check.names?.length ? `<div>${check.names.map(esc).join(", ")}</div>` : "";
         rows.push(UI.callout("warn", esc(b.node), esc(check.text || b.reason) + names
@@ -625,8 +712,10 @@ function combinationRestartIssues(blocked) {
   const intro = protectedDisks
     ? UI.callout("warn", "Upgrade paused before any changes", "Longhorn prevents a restart when the host has the only copy of a volume, even if the disk is detached. Accepting downtime alone cannot override this rule.")
       + UI.lead("An extra copy uses storage on another host. Review each volume, then return here and check again.")
-    : UI.lead("Resolve these issues, then review again. No changes have started.");
-  return intro + rows.join("");
+    : UI.lead(`Upgrade paused · ${rows.length} ${rows.length === 1 ? "issue" : "issues"} to resolve. No updates have started.`);
+  const count = new Set(Object.values(remaining).flatMap(v => Object.keys(v))).size;
+  if (count) later.push(`<p>${count} ${count === 1 ? "volume will" : "volumes will"} temporarily have one healthy copy during a restart. A second failure could cause data loss.</p>`);
+  return intro + rows.join("") + (later.length ? UI.more("Approval needed later",later.join("")) : "");
 }
 
 function combinationDowntimeReview(downtime) {
@@ -654,8 +743,8 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
     const rolling = restarts.length > 0;
     if (plan.blocked?.length) {
       modal(custom ? "Before upgrading the cluster" : "Before moving to a tested set", `<div class="combo-review">
-        ${combinationRestartIssues(plan.blocked)}
-        ${UI.more("Planned updates", combinationPlanSteps(plan.steps, false, false))}</div>`
+        ${combinationRestartIssues(plan.blocked, targetId, plan)}
+        ${UI.more(`Planned updates (${plan.steps.length})`, combinationBlockedSteps(plan.steps))}</div>`
         + UI.actions(UI.cancel("Close") + UI.button("Check again", custom ? "reviewClusterUpgrade()" : `reviewCombinationMove(${jsArg(targetId)})`, {kind:"pri"})));
       return;
     }

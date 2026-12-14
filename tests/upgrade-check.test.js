@@ -296,6 +296,27 @@ test("Custom compares stable and tested versions and submits only the selected c
   assert.equal(run("sent[2].accept_destination && sent[2].accept_untested"), true);
 });
 
+test("upgrade shows cleanup and capacity before the later approvals, with readable steps", () => {
+  const run = page();
+  const html = run("combinationRestartIssues")([
+    {node:"node-b",checks:[{kind:"drain-replica-data",text:"13 directories need review.",names:["pvc-123"]},
+      {kind:"one-copy-left",remaining:{vol:"lab/store"}}]},
+    {node:"Storage",kind:"disk-space",reason:"Free 80 GiB on node-c"}
+  ],"target",{downtime:{host:{disk:{claim:"lab/stopped"}}},remaining:{other:{vol:"lab/store"}}});
+  assert.match(html,/2 issues[\s\S]*13 directories[\s\S]*Review cleanup[\s\S]*80 GiB[\s\S]*Approval needed later/);
+  assert.match(html,/lab\/stopped[\s\S]*1 volume will temporarily/);
+  assert.doesNotMatch(html,/pvc-123|Tick or remove|comboMoveStart/);
+  const steps = run("combinationBlockedSteps")([{node:"host",part:"kernel",from:"old",to:"new"},{part:"cdi",from:"1",to:"2"}]);
+  assert.match(steps,/1\. Restart host[\s\S]*old → new[\s\S]*2\. CDI[\s\S]*1 → 2/);
+});
+
+test("cleanup names the volume, escapes names and only offers verified directories", () => {
+  const html = page()("replicaCleanupRows")([{name:"<id>",claim:"lab/<a>",copies:2},
+    {name:"test",claim:"lab/b",why:"Keep this data for recovery."}]);
+  assert.match(html,/copyReview0[\s\S]*2 healthy copies[\s\S]*lab\/b[\s\S]*Keep this data/);
+  assert.doesNotMatch(html,/<a>|<id>|copyReview1| checked/);
+});
+
 test("restart review separates idle disks from active volumes and links to the exact copy settings", () => {
   const issues = page()("combinationRestartIssues");
   const disk = (claim, detached) => ({ storage:{claim, copies_wanted:1, detached, state: detached ? "detached" : "attached"} });

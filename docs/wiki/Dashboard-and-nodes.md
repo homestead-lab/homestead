@@ -396,7 +396,20 @@ finishing, before anything is cordoned:
   instance-manager, so Longhorn won't let it go. **Remove orphan records**
   (admins) lists each one with its engine and where the engine runs; each is
   checked again before it is removed, and the review then runs again. Records
-  for a volume's data copy are only explained: removing one deletes that copy.
+  for leftover volume data require a separate check. In the cluster upgrade
+  review, choose **Review cleanup** to see the volumes and select old copies.
+  Deleting a directory permanently removes its contents. If the original
+  volume cannot be verified, keep the directory for recovery.
+
+  Under **Settings → Hardware and storage**, admins can enable **Automatically
+  clean up unused copies**. This defaults to off. Homestead waits at least an
+  hour after discovery, then requires 15 minutes of healthy checks. It checks
+  that the original claim still owns the disk, no replica uses the directory,
+  and all requested copies are healthy on separate hosts (at least two).
+  Detached volumes, single copies, paused repairs and incomplete checks are
+  skipped. The leader requests at most one deletion per minute and records
+  each request in the audit log. This leaves Longhorn's own policy unchanged.
+
   A removed record stays, shown as being removed, until Longhorn has cleaned
   up after it; review again a minute later. Each row also says whether
   Longhorn removes such records by itself on this cluster, read from Longhorn's
