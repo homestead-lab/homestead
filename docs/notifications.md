@@ -45,7 +45,7 @@ Two pushes are timed, and a person asks for each: the [summary push](#summary-pu
 | Drive endurance/spares | Existing rated-life or available-spare rules report a warning | Each further percentage point lost, or higher severity |
 | Backup protection | Covered recurring job failed, or configured backup jobs have no usable destination | Recurrence after confirmed recovery |
 | Longhorn disk | Longhorn reports a disk not ready | Recurrence after confirmed recovery |
-| Longhorn capacity | Existing allocation warning or blocked scheduling | Scheduling becomes blocked or allocation enters a higher 5-percentage-point band |
+| Longhorn capacity | Existing allocation warning or blocked scheduling. A host with no Longhorn disks, or with new copies turned off by a setting on the host or every disk, is information, not a warning | Scheduling becomes blocked or allocation enters a higher 5-percentage-point band |
 | Root filesystem | Host usage reaches 90%; root guard separately reports disabled replica placement | Host usage enters a higher 5-percentage-point band; guard recurrence after recovery |
 | Host services | Failed systemd units reported | A newly failed unit |
 | Host updates | Security updates, required restart, or automatic restarts without drain reported | Security-update count increases; other conditions recur after recovery |

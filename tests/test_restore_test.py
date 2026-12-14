@@ -16,6 +16,7 @@ import homestead_host_access as HOSTACCESS
 import homestead_operations as OPS
 import homestead_restore_test as RT
 from fakes.kube import Kube
+from fakes.lhcap import hosts
 from rebind import keep_bound
 
 DEPLOYMENT = "/apis/apps/v1/namespaces/lab/deployments/paperless"
@@ -115,7 +116,7 @@ class Base(unittest.TestCase):
         keep_bound(self, RT)   # put back what RT.bind() sets
         RT.bind(K.kget, K.ksend, NAMES, lambda volume: backups.get(volume, []), restore,
                 lambda item: (self.c.restore_state, 100 if self.c.restore_state == "succeeded" else 40, "restoring"),
-                lambda: [], lambda: {"largest": {"1": 500, "2": 300, "3": 200}}, lambda target: self.c.answer, lambda: "lab")
+                lambda: [], lambda: hosts(500, 300, 200), lambda target: self.c.answer, lambda: "lab")
         self.item = {"id": "abcdef0123456789abcdef", "progress": 0,
                      "ref": {"namespace": "lab", "name": "paperless", "phase": "plan"}}
         self.saves = 0
@@ -160,9 +161,20 @@ class PlanTests(Base):
     def test_room_at_each_volumes_copies(self):
         rows = [{"size_gb": 100, "storage_class": "longhorn"}]
         classes = {"longhorn": {"numberOfReplicas": "3"}}
-        self.assertTrue(RT.room_for(rows, {"largest": {"1": 500, "3": 150}}, classes))
-        self.assertFalse(RT.room_for(rows, {"largest": {"1": 500, "3": 100}}, classes), "120 GB needed at three copies")
-        self.assertFalse(RT.room_for(rows * 5, {"largest": {"1": 500, "3": 150}}, classes), "and the whole test must fit")
+        self.assertTrue(RT.room_for(rows, hosts(500, 150, 150), classes))
+        self.assertFalse(RT.room_for(rows, hosts(500, 150, 100), classes), "120 GB needed at three copies")
+        self.assertFalse(RT.room_for(rows * 5, hosts(500, 150, 150), classes), "and the whole test must fit")
+
+    def test_room_only_on_the_disks_and_hosts_a_class_s_tags_allow(self):
+        # #16-4: the restore goes to its class, so only its tagged disks count.
+        rows = [{"size_gb": 100, "storage_class": "fast"}]
+        cap = hosts(2000)
+        cap["nodes"].append(hosts(50, disk_tags=["ssd"])["nodes"][0] | {"name": "node2"})
+        self.assertFalse(RT.room_for(rows, cap, {"fast": {"numberOfReplicas": "1", "diskSelector": "ssd"}}))
+        self.assertTrue(RT.room_for(rows, cap, {"fast": {"numberOfReplicas": "1"}}))
+        self.assertFalse(RT.room_for(rows, cap, {"fast": {"numberOfReplicas": "1", "nodeSelector": "gpu"}}))
+        self.assertFalse(RT.room_for(rows, hosts(500, 500, 500), {"fast": {"numberOfReplicas": "4"}}),
+                         "four copies need four hosts")
 
 
 class PickTests(Base):

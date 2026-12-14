@@ -325,6 +325,11 @@ class PlanTests(Base):
         self.started(accept_gitops=True)
         self.assertEqual("restore-swap", self.ops.started[-1]["kind"])
 
+    def test_a_claim_size_kubernetes_stores_in_k_is_read(self):
+        # #20-8: 12 GiB stored in k units is offered as 12 GiB, not the backup's 10.
+        self.kube.objs[OLD]["spec"]["resources"]["requests"]["storage"] = f"{12 * 1024 ** 3 // 1000}k"
+        self.assertEqual(12, self.plan()["size_gb"])
+
 
 class RefusedClassTests(Base):
     """A class a restore cannot use: the review says why, and another class can
@@ -467,6 +472,49 @@ class ResolveTests(Base):
         self.assertEqual("succeeded", status)
         self.assertIn("app-1 runs on app-1-data-restore", message)
         self.assertIn("previous volume app-1-data is kept until", message)
+
+    def longhorn_volumes(self, old_labels):
+        """The claims' Longhorn volumes: the old one in its schedules, the new one in
+        default only, as Longhorn leaves a volume with no schedule labels."""
+        lh = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes/"
+        for uid, labels in (("u-old", old_labels), ("u-new", {"recurring-job-group.longhorn.io/default": "enabled"})):
+            self.kube.add(f"/api/v1/persistentvolumes/pv-{uid}", {"metadata": {"name": f"pv-{uid}"}, "spec": {
+                "csi": {"driver": "driver.longhorn.io", "volumeHandle": f"pv-{uid}"}}})
+            self.kube.add(lh + f"pv-{uid}", {"metadata": {"name": f"pv-{uid}", "labels": dict(labels)}, "status": {}})
+        return lambda uid: self.kube.objs[lh + f"pv-{uid}"]["metadata"]["labels"]
+
+    def test_the_restored_volume_takes_the_apps_backup_schedules(self):
+        # #09-5: the app's data stays in its critical group and its own nightly job.
+        schedules = {"recurring-job-group.longhorn.io/critical": "enabled",
+                     "recurring-job.longhorn.io/nightly": "enabled"}
+        labels = self.longhorn_volumes(schedules)
+        _, item = self.started()
+        self.run_until(item, "watching")
+        self.assertEqual(schedules, labels("u-new"))
+        self.assertEqual(schedules, labels("u-old"), "the previous volume keeps its own")
+        self.step(item, NOW + 5)
+        self.uptime = {"lab/app-1": {"state": "up", "last": {"at": NOW + 10}}}
+        status, _, message = self.step(item, NOW + 20)
+        self.assertEqual("succeeded", status)
+        self.assertIn("It keeps the backup schedules of app-1-data: group critical, job nightly.", message)
+
+    def test_schedules_that_cannot_be_copied_are_named_and_the_swap_goes_on(self):
+        self.longhorn_volumes({"recurring-job-group.longhorn.io/critical": "enabled"})
+        send = self.kube.send
+
+        def refuse_longhorn(method, path, body=None, ctype="application/json", **options):
+            if "/longhorn.io/" in path:
+                raise urllib.error.HTTPError(path, 403, "forbidden", {}, None)
+            return send(method, path, body, ctype)
+        RS.ksend = refuse_longhorn
+        _, item = self.started()
+        self.run_until(item, "watching")
+        self.assertEqual("app-1-data-restore", self.template_claim())
+        self.step(item, NOW + 5)
+        self.uptime = {"lab/app-1": {"state": "up", "last": {"at": NOW + 10}}}
+        status, _, message = self.step(item, NOW + 20)
+        self.assertEqual("succeeded", status)
+        self.assertIn("The backup schedules of app-1-data could not be copied to app-1-data-restore", message)
 
     def test_an_app_with_no_check_passes_once_it_stays_ready(self):
         _, item = self.started()
@@ -984,6 +1032,37 @@ class ReviewFixTests(Base):
         RS.expire_tick(NOW)
         self.assertEqual([], self.deleted)
 
+    def test_keep_pressed_on_another_copy_during_the_delete_is_not_confirmed(self):
+        # #10-5: the expiry has passed its recheck and is deleting; a Keep pressed now must
+        # wait for the jobs' lock, then say the volume is gone, never "is kept".
+        import threading
+        put_previous(self, reminded=NOW - 3 * 86400)
+        jobs_lock = threading.Lock()                       # the job store's lock, as on every copy
+        self.ops.transaction = lambda: jobs_lock
+        answers, during = [], []
+
+        def press_keep():
+            try:
+                answers.append(RS.keep({"namespace": NS, "name": "app-1-data-old", "keep": True}, "operator"))
+            except ValueError as error:
+                answers.append(error)
+
+        def delete(cfg):
+            presser = threading.Thread(target=press_keep)
+            presser.start()
+            presser.join(0.5)                              # Keep has every chance to answer mid-delete
+            during.append(list(answers))
+            self.deleted.append(cfg)
+            self.presser = presser
+            return {"ok": True}
+        RS.delete_volume = delete
+        RS.expire_tick(NOW)
+        self.presser.join(5)
+        self.assertEqual("app-1-data-old", self.deleted[0]["name"])
+        self.assertEqual([[]], during, "Keep answered while the delete was under way")
+        self.assertIsInstance(answers[0], ValueError)
+        self.assertNotIn("is kept", str(answers[0]))
+
     def test_a_swap_back_started_while_the_expiry_runs_stops_the_delete(self):
         put_previous(self, reminded=NOW - 3 * 86400)
         plan = RS.deletion_plan
@@ -1001,6 +1080,23 @@ class ReviewFixTests(Base):
         RS.swap_back({"namespace": NS, "name": "app-1-data-old", "digest": row["digest"]})
         self.checkpoints = []
         return {"id": "op2", "status": "running", "ref": self.ops.started[-1]["ref"]}
+
+    def test_a_swap_back_puts_the_previous_volume_in_the_apps_schedules_exactly(self):
+        # #09-5: the schedules follow the app back; ones only the previous volume had go.
+        put_previous(self, at=NOW - 86400)
+        lh = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes/"
+        now_on = {"recurring-job-group.longhorn.io/critical": "enabled", "recurring-job.longhorn.io/nightly": "enabled"}
+        for uid, labels in (("u-old", now_on), ("u-prev", {"recurring-job-group.longhorn.io/default": "enabled",
+                                                           "recurring-job.longhorn.io/weekly": "enabled"})):
+            self.kube.add(f"/api/v1/persistentvolumes/pv-{uid}", {"metadata": {"name": f"pv-{uid}"}, "spec": {
+                "csi": {"driver": "driver.longhorn.io", "volumeHandle": f"pv-{uid}"}}})
+            self.kube.add(lh + f"pv-{uid}", {"metadata": {"name": f"pv-{uid}", "labels": dict(labels)}, "status": {}})
+        item = self.back_job()
+        self.run_until(item, "watching")
+        self.assertEqual("app-1-data-old", self.template_claim())
+        self.assertEqual(now_on, self.kube.objs[lh + "pv-u-prev"]["metadata"]["labels"])
+        self.assertEqual(now_on, self.kube.objs[lh + "pv-u-old"]["metadata"]["labels"], "the one it left keeps its own")
+        self.assertIn("It keeps the backup schedules of app-1-data: group critical, job nightly.", item["ref"]["schedules"])
 
     def test_a_failed_swap_back_keeps_a_kept_volume_kept(self):
         put_previous(self, at=NOW - 86400, kept=True)

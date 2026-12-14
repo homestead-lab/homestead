@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_reclass as RC
+from fakes.lhcap import hosts
 from rebind import keep_bound
 from fakes.job_store import JobStore, Store
 
@@ -39,7 +40,7 @@ class Cluster:
         self.jobs, self.job_log, self.job_ok = {}, job_log, job_ok
         self.sent = []
         RC.bind(self.get, self.send, self.text, lambda: CLASSES,
-                lambda: {"largest": {"1": 200, "2": 150, "3": 100}}, own_ns="homestead")
+                lambda: hosts(200, 150, 100), own_ns="homestead")
 
     # ---- reads
     def get(self, path):
@@ -158,10 +159,73 @@ class ReclassTests(unittest.TestCase):
 
     def test_no_room_or_a_shared_folder_on_a_migratable_class_is_refused(self):
         c = Cluster()
-        RC.capacity = lambda: {"largest": {"3": 10}}
+        RC.capacity = lambda: hosts(500, 500, 10)
         self.assertIn("room for a 10 GiB", RC.plan("lab", "frigate-config", "longhorn-r3")["blockers"][0])
         c.pvcs["frigate-config"]["spec"].update(storageClassName="longhorn-r3", accessModes=["ReadWriteMany"])
         self.assertIn("migratable", RC.plan("lab", "frigate-config", "longhorn-r2")["blockers"][0])
+
+    def test_a_size_kubernetes_stores_in_milli_units_is_read(self):
+        # #20-8: 20 GiB stored as 21474836480000m is 20 GiB, not an unknown capacity.
+        c = Cluster()
+        c.pvcs["frigate-config"]["status"]["capacity"]["storage"] = f"{20 * 1024 ** 3}000m"
+        plan = RC.plan("lab", "frigate-config", "longhorn-r3")
+        self.assertTrue(plan["ok"], plan["blockers"])
+        self.assertEqual(20.0, plan["space"]["size_gb"])
+
+    def test_a_class_with_disk_or_host_tags_counts_only_the_room_its_tags_allow(self):
+        # #16-4: 2 TB on untagged disks, 10 GiB on the ssd ones: a 20 GiB move to the ssd class
+        # cannot be placed, so the review refuses it before any app is stopped.
+        Cluster()
+        ssd = {"name": "longhorn-ssd", "provisioner": "driver.longhorn.io", "replicas": "1", "migratable": False,
+               "internal": False, "reclaim": "Delete", "disk_tags": ["ssd"], "node_tags": []}
+        self.enterContext(mock.patch.object(RC, "storage_classes", lambda: CLASSES + [ssd]))
+        cap = hosts(2000, 2000)
+        cap["nodes"].append(hosts(10, disk_tags=["ssd"])["nodes"][0] | {"name": "node3"})
+        RC.capacity = lambda: cap
+        plan = RC.plan("lab", "frigate-config", "longhorn-ssd")
+        self.assertEqual(10, plan["space"]["room_gb"])
+        self.assertFalse(plan["ok"])
+        self.assertIn("room for a 10 GiB", plan["blockers"][0])
+        # Four copies need four hosts with room, not three.
+        four = dict(CLASSES[1], name="longhorn-r4", replicas="4")
+        self.enterContext(mock.patch.object(RC, "storage_classes", lambda: CLASSES + [four]))
+        RC.capacity = lambda: hosts(500, 500, 500)
+        self.assertEqual(0.0, RC.plan("lab", "frigate-config", "longhorn-r4")["space"]["room_gb"])
+
+    def test_the_moved_volume_keeps_its_backup_schedules(self):
+        # #09-5: the new volume is put in the old copy's groups and jobs, and the result says so.
+        c = Cluster()
+        lh = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes/"
+        schedules = {"recurring-job-group.longhorn.io/critical": "enabled", "recurring-job.longhorn.io/offsite": "enabled"}
+        volumes = {"pv-old": {"metadata": {"name": "pv-old", "labels": dict(schedules)}},
+                   "pv-new": {"metadata": {"name": "pv-new", "labels": {"recurring-job-group.longhorn.io/default": "enabled"}}}}
+        for pv in ("pv-old", "pv-new"):
+            c.pvs.setdefault(pv, {"metadata": {"name": pv, "annotations": {}},
+                                  "spec": {"persistentVolumeReclaimPolicy": "Delete"}, "status": {}})
+            c.pvs[pv]["spec"]["csi"] = {"driver": "driver.longhorn.io", "volumeHandle": pv}
+        get, send = c.get, c.send
+
+        def longhorn_get(path, **kw):
+            return copy.deepcopy(volumes[path[len(lh):]]) if path.startswith(lh) else get(path, **kw)
+
+        def longhorn_send(method, path, body=None, **kw):
+            if path.startswith(lh):
+                labels = volumes[path[len(lh):]]["metadata"]["labels"]
+                for key, value in body["metadata"]["labels"].items():
+                    labels.pop(key, None) if value is None else labels.__setitem__(key, value)
+                return body
+            return send(method, path, body, **kw)
+        RC.kget, RC.ksend = longhorn_get, longhorn_send
+        # Longhorn reads this claim's labels (source=enabled), so the claim is labelled too.
+        c.pvcs["frigate-config"]["metadata"]["labels"]["recurring-job.longhorn.io/source"] = "enabled"
+        item = RC.start("lab", "frigate-config", "longhorn-r3", OPS())
+        run(item)
+        self.assertEqual("succeeded", item["status"], item["message"])
+        self.assertEqual(schedules, volumes["pv-new"]["metadata"]["labels"])
+        self.assertEqual(schedules, volumes["pv-old"]["metadata"]["labels"], "the old copy keeps its own")
+        self.assertIn("frigate-config keeps its backup schedules: group critical, job offsite.", item["message"])
+        claim_patch = [b for m, p, b in c.sent if m == "PATCH" and p.endswith("/persistentvolumeclaims/frigate-config")]
+        self.assertEqual([{"metadata": {"labels": schedules}}], claim_patch)
 
     def test_a_move_copies_checks_swaps_and_starts_everything_again(self):
         c = Cluster()

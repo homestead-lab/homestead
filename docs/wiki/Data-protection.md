@@ -368,7 +368,9 @@ its files may no longer match. Homestead then:
    or Filesystem as the old one is, at its size if it grew after the backup;
 2. stops the app;
 3. points only the mount that used the old volume at the new one - and only
-   if nothing else changed the app while it was stopped;
+   if nothing else changed the app while it was stopped - and puts the new
+   volume in the old one's backup schedules (its groups and its own jobs),
+   which the old one keeps too. The job's result names them;
 4. starts the app;
 5. waits until it is ready and answers its uptime check (or stays ready for
    two minutes when it has no check).
@@ -414,7 +416,8 @@ asks first and says how many become due. Then:
 - a previous volume something mounts again is no longer kept for deletion,
   and an alert says so;
 - one a job is using, or a Keep or Swap back made a moment before, is never
-  deleted.
+  deleted. A Keep pressed while the deletion is under way waits for it, then
+  says the volume is no longer a previous volume.
 
 If Homestead's settings have **never been saved**, the 7-day default applies.
 If they **cannot be read** when the hourly check runs (the cluster does not

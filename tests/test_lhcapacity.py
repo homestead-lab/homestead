@@ -89,7 +89,51 @@ class CapacityTests(unittest.TestCase):
         self.assertIn("scheduling is off", two["blocked"])
         facts = LHCAP.alert_facts(LHCAP.status())
         self.assertEqual(["capacity:node1", "capacity:node2"], [f["key"] for f in facts])
-        self.assertTrue(all("scheduling is blocked" in f["title"] for f in facts))
+        # Longhorn's own refusal is a warning; a setting a person chose is information.
+        self.assertEqual(("degraded", "Longhorn scheduling is blocked on node1"),
+                         (facts[0]["severity"], facts[0]["title"]))
+        self.assertEqual(("info", "New volume copies are turned off on node2"),
+                         (facts[1]["severity"], facts[1]["title"]))
+
+    def test_a_host_with_no_longhorn_disks_is_information_not_blocked_scheduling(self):
+        bare = node("agent1", 100, 0, 100)
+        bare["spec"]["disks"], bare["status"]["diskStatus"] = {}, {}
+        Cluster(self, nodes=[node("node1", 100, 10, 90), bare])
+        facts = LHCAP.alert_facts(LHCAP.status())
+        self.assertEqual(1, len(facts))
+        fact = facts[0]
+        self.assertEqual(("capacity:agent1", "info", "agent1 has no Longhorn disks"),
+                         (fact["key"], fact["severity"], fact["title"]))
+        self.assertNotIn("blocked", fact["body"])
+        self.assertEqual("agent1 has a Longhorn disk now", fact["resolved"])
+
+    def test_a_disk_job_or_a_host_setting_is_not_told_to_allow_new_copies(self):
+        # Homestead's own disk jobs turn copies off with an eviction; a host-level setting is
+        # not on the Disks dialog. Neither entry advises Allow new copies.
+        moving = node("node1", 100, 10, 90)
+        moving["spec"]["disks"]["d"].update(allowScheduling=False, evictionRequested=True)
+        Cluster(self, nodes=[moving, node("node2", 100, 10, 90, allow=False)])
+        facts = {f["key"]: f for f in LHCAP.alert_facts(LHCAP.status())}
+        self.assertIn("A disk job is moving copies off this host", facts["capacity:node1"]["body"])
+        self.assertIn("turned off for this host in Longhorn", facts["capacity:node2"]["body"])
+        self.assertTrue(all("Allow new copies" not in f["body"] and f["severity"] == "info" for f in facts.values()))
+
+    def test_every_disk_turned_off_is_information_and_a_longhorn_refusal_still_warns(self):
+        off = node("node1", 100, 10, 90)
+        off["spec"]["disks"]["d"]["allowScheduling"] = False
+        refused = node("node2", 100, 10, 90)
+        refused["status"]["diskStatus"]["d"]["conditions"] = [
+            {"type": "Schedulable", "status": "False", "message": "the disk is not ready"}]
+        Cluster(self, nodes=[off, refused, node("node3", 100, 10, 90)])
+        facts = {f["key"]: f for f in LHCAP.alert_facts(LHCAP.status())}
+        self.assertEqual(["capacity:node1", "capacity:node2"], sorted(facts))
+        self.assertEqual(("info", "New volume copies are turned off on node1"),
+                         (facts["capacity:node1"]["severity"], facts["capacity:node1"]["title"]))
+        self.assertIn("choose Disks on the Volumes page, then Allow new copies", facts["capacity:node1"]["body"])
+        self.assertEqual("New volume copies are allowed on node1 again", facts["capacity:node1"]["resolved"])
+        self.assertEqual(("degraded", "Longhorn scheduling is blocked on node2", "the disk is not ready"),
+                         (facts["capacity:node2"]["severity"], facts["capacity:node2"]["title"],
+                          facts["capacity:node2"]["body"]))
 
     def test_saving_settings(self):
         c = Cluster(self)
@@ -125,6 +169,57 @@ class CapacityTests(unittest.TestCase):
         method, path, body = c.sent[-1]
         self.assertEqual(("PUT", LHCAP.HARVESTER_V2, "true"), (method, path, body["value"]))
         self.assertEqual("true", c.kube.object(LHCAP.HARVESTER_V2)["value"])
+
+
+def tagged(name, size, scheduled, available, disk_tags=(), node_tags=(), disk_type="filesystem"):
+    n = node(name, size, scheduled, available)
+    n["spec"]["tags"] = list(node_tags)
+    n["spec"]["disks"]["d"].update(tags=list(disk_tags), diskType=disk_type)
+    return n
+
+
+class ClassRoomTests(unittest.TestCase):
+    """#16-4: the room a storage class has is on the disks and hosts its tags
+    allow, of its data engine, as Longhorn places its copies."""
+    def setUp(self):
+        # Three hosts: big untagged disks, one small ssd disk, one ssd host with a block disk.
+        Cluster(self, nodes=[tagged("node1", 2000, 0, 2000), tagged("node2", 2000, 0, 2000),
+                             tagged("node3", 40, 0, 40, disk_tags=["ssd"], node_tags=["fast"]),
+                             tagged("node4", 500, 0, 500, disk_tags=["ssd"], node_tags=["fast"], disk_type="block")])
+        self.cap = LHCAP.status()
+
+    def test_an_untagged_class_uses_every_filesystem_disk(self):
+        self.assertEqual(2000.0, LHCAP.class_room(self.cap, 1))
+        self.assertEqual(2000.0, LHCAP.class_room(self.cap, 2))
+        self.assertEqual(40.0, LHCAP.class_room(self.cap, 3))
+
+    def test_a_disk_tag_counts_only_the_disks_that_carry_it(self):
+        self.assertEqual(40.0, LHCAP.class_room(self.cap, 1, disk_tags=["ssd"]))
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 2, disk_tags=["ssd"]), "one V1 ssd disk only")
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 1, disk_tags=["ssd", "nvme"]), "every tag must match")
+
+    def test_a_host_tag_counts_only_the_hosts_that_carry_it(self):
+        self.assertEqual(40.0, LHCAP.class_room(self.cap, 1, node_tags=["fast"]))
+
+    def test_a_v2_class_uses_block_disks_only(self):
+        self.assertEqual(500.0, LHCAP.class_room(self.cap, 1, engine="v2"))
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 2, engine="v2"))
+
+    def test_with_soft_anti_affinity_copies_may_share_a_host(self):
+        # Longhorn's replica-soft-anti-affinity on: two copies fit on one host's two disks.
+        two = tagged("node1", 300, 0, 300)
+        two["spec"]["disks"]["e"] = {"path": "/mnt/e", "tags": [], "diskType": "filesystem"}
+        two["status"]["diskStatus"]["e"] = tagged("x", 200, 0, 200)["status"]["diskStatus"]["d"]
+        c = Cluster(self, nodes=[two])
+        self.assertEqual(0.0, LHCAP.class_room(LHCAP.status(), 2), "hard anti-affinity: one host, one copy")
+        c.kube.add(setting(LHCAP.SOFT_ANTI_AFFINITY, "true"))
+        cap = LHCAP.status()
+        self.assertEqual(200.0, LHCAP.class_room(cap, 2))
+        self.assertEqual(0.0, LHCAP.class_room(cap, 3), "each copy still needs a disk")
+
+    def test_more_than_three_copies_need_as_many_hosts(self):
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 4))
+        self.assertIsNone(LHCAP.class_room({"largest": {"1": 10}}, 1), "no hosts listed: unknown")
 
 
 class NodeDownTests(unittest.TestCase):

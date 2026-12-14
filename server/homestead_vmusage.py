@@ -23,6 +23,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import homestead_kube_metrics as KUBE_METRICS
+import homestead_memory as MEMORY
 
 kget = None
 PORT = 8443
@@ -55,12 +56,8 @@ def _cores(value):
     return float(value)
 
 
-def _bytes(value):
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|K|M|G|T)?", str(value or "0"))
-    if not match:
-        return 0
-    scale = {"Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40, "K": 10**3, "M": 10**6, "G": 10**9, "T": 10**12}
-    return int(float(match.group(1)) * scale.get(match.group(2) or "", 1))
+# Memory use in bytes, every Kubernetes suffix; 0 when unreadable (#20-8).
+_bytes = MEMORY.quantity_bytes
 
 
 def parse_io(text):
