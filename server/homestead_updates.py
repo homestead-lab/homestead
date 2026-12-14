@@ -12,6 +12,7 @@ rollback cannot accidentally re-pull a broken mutable tag.
 import homestead_names as NAMES
 import json
 import time
+import urllib.error
 import urllib.parse
 import homestead_operations as OPS
 import homestead_routes as ROUTER
@@ -36,6 +37,10 @@ ROLLOUT_AT = NAMES.key("update-rollout-at")
 # An administrator's mark that something else updates this app - plain CI,
 # Renovate - where no GitOps tool leaves a marker of its own (#296).
 MANAGED = NAMES.key("updates-managed")
+# An admin's word that Homestead updates this app although Flux or Argo CD
+# marks it (#1796): marks left behind after a move away from GitOps, or a
+# label another tool also sets. The updated-elsewhere mark still wins.
+HERE = NAMES.key("updates-here")
 
 
 def bind(_kget, _ksend, default_ns="lab", data_dir="/data", system_namespaces=None, smb_namespace="lab", channel=None):
@@ -73,13 +78,30 @@ def _write(annotations, key, value):
 def managed_by(dep):
     """Who updates this app instead of Homestead, if anyone (#296): Flux and
     Argo CD by the marks they leave on what they apply, or an administrator's
-    mark. {} when Homestead does. An update made here would be undone at
+    mark. {} when Homestead does, also when an admin has said so over
+    Flux's or Argo CD's marks (HERE). An update made here would be undone at
     the owner's next sync, so Homestead keeps the notice and not the action."""
-    meta = dep.get("metadata") or {}
-    labels, annotations = meta.get("labels") or {}, meta.get("annotations") or {}
     own = str(_annotation(dep, MANAGED) or "").strip()
     if own:
         return {"by": own, "source": "", "detected": False}
+    return {} if _here(dep) else _detected(dep)
+
+
+def overridden(dep):
+    """The Flux or Argo CD owner an admin's override sets aside, or {}."""
+    if str(_annotation(dep, MANAGED) or "").strip() or not _here(dep):
+        return {}
+    return _detected(dep)
+
+
+def _here(dep):
+    return str(_annotation(dep, HERE) or "").strip().lower() == "true"
+
+
+def _detected(dep):
+    """Flux or Argo CD, by the marks they leave on what they apply, or {}."""
+    meta = dep.get("metadata") or {}
+    labels, annotations = meta.get("labels") or {}, meta.get("annotations") or {}
     for kind, group in (("Kustomization", "kustomize.toolkit.fluxcd.io"), ("HelmRelease", "helm.toolkit.fluxcd.io")):
         if labels.get(f"{group}/name"):
             where = "/".join(x for x in (labels.get(f"{group}/namespace", ""), labels[f"{group}/name"]) if x)
@@ -116,6 +138,30 @@ def set_managed(ns, name, by):
     CHECKS.invalidate()
     return {"ok": True, "ns": ns, "name": name,
             "managed": managed_by(kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"))}
+
+
+def set_override(ns, name, here):
+    """An admin's word that Homestead updates this app although Flux or Argo
+    CD marks it (here True), or taking it back (False). The marks themselves
+    are not changed: the tool that set them would put them back."""
+    if not isinstance(here, bool):
+        raise ValueError("here is true or false")
+    path = f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"
+    dep = kget(path)
+    if here and not _detected(dep):
+        raise ValueError(f"{ns}/{name} has no Flux or Argo CD marks, so there is nothing to override.")
+    # Written against what was read: marks changed since are seen again first.
+    try:
+        ksend("PATCH", path, {"metadata": {"resourceVersion": (dep.get("metadata") or {}).get("resourceVersion"),
+                                           "annotations": {HERE: "true" if here else None}}},
+              ctype="application/merge-patch+json")
+    except urllib.error.HTTPError as error:
+        if error.code == 409:
+            raise ValueError(f"{name} changed while this was saved. Nothing was changed. Try again.") from error
+        raise
+    CHECKS.invalidate()
+    dep = kget(path)
+    return {"ok": True, "ns": ns, "name": name, "managed": managed_by(dep), "overridden": overridden(dep)}
 
 
 def _annotation_json(dep, key):
@@ -168,9 +214,14 @@ def _set_channel(request):
 
 def _set_managed(request):
     b = request.body
+    # "here": the override (#1796). Setting an app aside from Flux or Argo CD
+    # is an admin's call; the mark stays an operator's.
+    if "here" in b and request.role != "admin":
+        return ROUTER.Reply(403, {"error": "Only an admin can set Flux's or Argo CD's marks aside on an app.",
+                                  "role": "admin"})
     ns, name = _dns_name(b.get("ns"), "namespace"), _dns_name(b.get("name"), "workload name")
     guard_managed_smb(ns, name)
-    result = set_managed(ns, name, b.get("by"))
+    result = set_override(ns, name, b["here"]) if "here" in b else set_managed(ns, name, b.get("by"))
     ROUTER.forget("wl")
     return result
 

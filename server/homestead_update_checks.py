@@ -195,6 +195,7 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
             "unchecked": any(x.get("unchecked") for x in images),
             "available": any(x["available"] for x in images),
             "managed": U.managed_by(dep),
+            "overridden": U.overridden(dep),
             # Flux or Argo CD applies it: the bump is made in git, and this is it (#735).
             "yaml": GITOPS.image_yaml(dep, {x["container"]: GITOPS.git_image(x) for x in images if x["available"]})
                     if U.managed_by(dep) and any(x["available"] for x in images) else "",
