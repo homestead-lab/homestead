@@ -84,6 +84,22 @@ class ClusterAdministrationTests(unittest.TestCase):
         self.assertEqual("critical", services["macvtap"]["state"])
         self.assertEqual(1, report["control_plane"]["etcd_ready"])
 
+    def test_new_k3s_install_counts_running_services_not_installer_jobs(self):
+        # The API can report its distribution before the first kubelet registers.
+        pods = [pod("coredns-123"), pod("helm-install-kube-vip-abcde", ready=False),
+                pod("helm-install-harvester-xyzzy", ready=False)]
+        def visible():
+            report = cluster.build_report("v1.37.1+k3s1", [], [], pods, [], [])
+            return {s["id"]: s["state"] for s in report["services"] if s["pods"] or s["required"]}
+
+        self.assertEqual({"dns": "healthy"}, visible())
+        pods.extend([pod("kube-vip-abcde"), pod("longhorn-manager-abcde", "longhorn-system"),
+                     pod("virt-api-abcde", "kubevirt", ready=False), pod("cdi-operator-xyzzy", "cdi"),
+                     pod("kube-multus-ds-abcde"), pod("macvtap-cni-bdcdf")])
+        self.assertEqual({"dns": "healthy", "kubevip": "healthy", "longhorn": "healthy",
+                          "kubevirt": "critical", "cdi": "healthy", "multus": "healthy",
+                          "macvtap": "healthy"}, visible())
+
     def test_harvester_still_requires_its_services_and_plain_rke2_keeps_static_pods(self):
         for os_image, expected in [("Harvester v1.6.0", True), ("Ubuntu", False)]:
             report = self.report([node("one", ["control-plane"], os_image=os_image)])

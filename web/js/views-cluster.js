@@ -44,7 +44,8 @@ function clusterServicesCheck(report, missing) {
     if (k3s && ["api", "controller", "scheduler", "etcd"].includes(s.id)) return false;
     if (s.id === "harvester" && platform.harvester === false) return false;
     // Installed APIs still need a warning if all their service pods disappear.
-    return s.required || platform[s.id] === true;
+    if (s.id === "kubevip" && platform.load_balancer === "kube-vip") return true;
+    return s.required || (["harvester","longhorn","kubevirt","cdi"].includes(s.id) && platform[s.id] === true);
   });
   const unknown = missing.has("System services") || !services.length;
   const healthy = services.filter(s => s.state === "healthy").length;

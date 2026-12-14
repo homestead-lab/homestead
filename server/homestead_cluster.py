@@ -104,7 +104,8 @@ def _service_rows(pods, *, k3s=False, harvester=False):
         phase = (pod.get("status") or {}).get("phase")
         # Replaced static pods and completed system jobs can remain visible in
         # the API briefly. They are history, not part of current availability.
-        if meta.get("deletionTimestamp") or phase in ("Succeeded", "Failed"):
+        if (meta.get("deletionTimestamp") or phase in ("Succeeded", "Failed")
+                or meta.get("name", "").startswith(("helm-install-", "helm-delete-"))):
             continue
         labels = meta.get("labels") or {}
         haystack = " ".join((meta.get("name", ""), labels.get("app", ""),
@@ -198,7 +199,7 @@ def build_report(kubernetes_version, raw_nodes, node_summaries, pods, events, cs
                  harvester_version="", now=None, unavailable=None):
     nodes = _node_rows(raw_nodes, node_summaries)
     harvester_version = _harvester_version(harvester_version, nodes)
-    k3s = "+k3s" in kubernetes_version or any("+k3s" in row["version"] for row in nodes)
+    k3s = "+k3s" in (kubernetes_version or "") or any("+k3s" in (row["version"] or "") for row in nodes)
     services = _service_rows(pods, k3s=k3s and not harvester_version, harvester=bool(harvester_version))
     certificates = _certificate_report(csrs, now)
     warnings = _warning_rows(events, now)

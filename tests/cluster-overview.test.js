@@ -2,11 +2,11 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
 
-async function render(report, harvester = false, admin = false) {
+async function render(report, harvester = false, admin = false, platform = {}) {
   const calls = [];
   let html;
   const ctx = {
-    STATE: { platform: { harvester, distribution: harvester ? "harvester" : "k3s" }, data: {} },
+    STATE: { platform: { harvester, distribution: harvester ? "harvester" : "k3s", ...platform }, data: {} },
     api: path => { calls.push(path); return path === "/api/cluster" ? Promise.resolve(report) : new Promise(() => {}); },
     paint: page => { html = page; }, can: () => admin, icon: () => "", moreMenu: () => "",
     esc: v => String(v ?? "").replaceAll("<", "&lt;"), platformName: () => "k3s",
@@ -49,6 +49,17 @@ test("k3s skips embedded services even with cached inventory, but reports an obs
   Object.assign(services[0], {pods:1,ready:0,state:"critical"});
   assert.match((await render({services})).html, /api · 0 of 1 ready/);
   assert.match((await render({services},true)).html, /harvester · No pods found/);
+});
+
+test("a fresh k3s install skips absent add-ons but flags installed services with no pods", async () => {
+  const services = ["longhorn","kubevirt","cdi","kubevip","multus","macvtap"].map(id => ({id,name:id,pods:0}));
+  services.push({id:"dns",name:"Cluster DNS",pods:1,ready:1,state:"healthy"});
+  const fresh = await render({services});
+  assert.match(fresh.html, /1 of 1 healthy/);
+  assert.doesNotMatch(fresh.html, /No pods found/);
+  const configured = await render({services},false,true,{longhorn:true,kubevirt:true,cdi:true,load_balancer:"kube-vip"});
+  assert.match(configured.html, /1 of 5 healthy/);
+  assert.match(configured.html, /longhorn · No pods found/);
 });
 
 test("use the Settings update strategy on k3s and keep Harvester release controls and admin cleanup", async () => {
