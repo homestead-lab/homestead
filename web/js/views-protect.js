@@ -623,7 +623,7 @@ function snapshotTimeline(snaps, vol, label) {
       <div class="snapshot-marker">${icon("snapshot")}</div><div class="snapshot-content">
       <div class="between"><b class="mono small">${esc(s.name)}</b>${UI.chip(title, source === "system" ? "info" : "neutral")}</div>
       <div class="snapshot-date">${valid ? `<time datetime="${esc(s.created)}" data-tip="${esc(s.created)}">${esc(fmtAt(date))}</time><span class="dim xs">${ago}</span>` : '<span class="dim small">Snapshot time unavailable</span>'}</div>
-      <div class="row small"><span class="dim">${esc(s.size_mb)} MiB</span>${s.deleting || s.removed ? UI.chip("cleanup pending", "warn") : !s.ready ? UI.chip("not ready", "warn") : ""}
+      <div class="row small"><span class="dim">${esc(bytesText((s.size_mb || 0) * 1024 ** 2))}</span>${s.deleting || s.removed ? UI.chip("cleanup pending", "warn") : !s.ready ? UI.chip("not ready", "warn") : ""}
       ${(s.children || []).includes("volume-head") ? UI.chip("newest snapshot", "neutral", { tip: "The live data is built on this snapshot. After it is removed, Longhorn may need a new snapshot before it can free the space." }) : ""}</div>
       ${source === "system" ? '<p class="dim xs">Longhorn-created checkpoint (for example expansion or rebuild), not a user recovery point.</p>' : ""}
       ${s.error ? `<p class="warntext small">${esc(s.error)}</p>` : ""}
@@ -728,7 +728,7 @@ function backupTable(bks, vol, label) {
     ${bks.map(b => `<tr><td class="mono small">${esc(b.name.slice(0, 28))}</td>
       <td>${UI.chip(b.state || "?", b.state === "Completed" ? "ok" : b.state === "Error" ? "bad" : "warn")}
           ${b.error ? `<div class="dim xs">${esc(b.error.slice(0, 80))}</div>` : ""}</td>
-      <td class="mono">${b.size_mb} MiB</td>
+      <td class="mono">${esc(bytesText((b.size_mb || 0) * 1024 ** 2))}</td>
       <td class="small dim">${fmtWhen(b.created)}</td>
       <td data-actions>${b.restorable ? "" : '<span class="dim xs">not ready</span> '}${actionBar([
         b.restorable ? { label: "Restore", icon: "rollback", run: `lhRestore(${jsq(b.name)},${jsq(label)})`, need: "admin" } : null,

@@ -107,3 +107,22 @@ test("the Unhealthy filter leaves out a resting detached volume and keeps a faul
   assert.equal(unhealthy({ state: "attached", robustness: "degraded" }), true);
   assert.equal(unhealthy({ state: "attached", robustness: "unknown" }), true);
 });
+
+// Backup and snapshot sizes are scaled like every other size, not raw MiB.
+test("backup and snapshot sizes read as scaled sizes in Data protection and the volume panel", () => {
+  const ctx = { document: { addEventListener() {} }, STATE: { data: {} }, esc: String, icon: () => "", jsq: JSON.stringify,
+    actionBar: () => "" };
+  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  for (const file of ["web/js/core-format.js", "web/js/metrics-utils.js"]) vm.runInContext(fs.readFileSync(file, "utf8"), ctx);
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync("web/js/views-storage-volume-details.js", "utf8"), ctx);
+  const backup = { name: "b-1", state: "Completed", size_mb: 512000, created: "2026-12-01T02:30:00Z", restorable: true };
+  const snap = { name: "s-1", source: "user", ready: true, size_mb: 1536, created: "2026-12-01T02:30:00Z" };
+  const table = vm.runInContext("backupTable", ctx)([backup], "pvc-a", "a");
+  const timeline = vm.runInContext("snapshotTimeline", ctx)([snap], "pvc-a", "a");
+  const list = vm.runInContext("volumeBackupList", ctx)([backup], "pvc-a", "a");
+  for (const [html, want] of [[table, "500 GiB"], [timeline, "1.5 GiB"], [list, "500 GiB"]]) {
+    assert.ok(seen(html).includes(want), seen(html));
+    assert.doesNotMatch(html, /MiB/);
+  }
+});
