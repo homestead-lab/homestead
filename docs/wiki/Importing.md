@@ -164,7 +164,10 @@ created in `depends_on` order:
 - named volumes become Longhorn volumes; one several services share becomes
   shared (RWX);
 - host folders like `./config` become new volumes - their contents are not
-  copied; use a container source for that;
+  copied; use a container source for that. A folder several services bind
+  becomes one shared (RWX) volume named after the stack (the file's `name:`)
+  and the folder, such as `arr-data`. Where a volume of that name already
+  exists, it is used with what is already on it, and the check warns you;
 - a service other services reach by name, such as a database, keeps that name;
 - `cap_add`, `tmpfs`, `devices`, `user`, `command` carry across.
 

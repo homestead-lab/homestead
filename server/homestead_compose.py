@@ -417,8 +417,12 @@ def _split_volume(item):
         target = item.get("target")
         read_only = _yes(item.get("read_only"), "read_only")
         extra = item.get("tmpfs") or {}
-        if kind == "bind" and source is None:
+        if kind == "bind" and source in (None, ""):
+            # "" is what an unset ${VAR} fills in: refused as Compose refuses it.
             raise ValueError("a bind mount needs a source")
+        if kind == "volume" and source in (None, ""):
+            # Like "- /cache" in the short form: a volume with no name.
+            return "anonymous", None, target, read_only, {}
         return kind, None if source is None else str(source), target, read_only, extra
     text = str(item).strip()
     parts = text.split(":")
@@ -430,6 +434,8 @@ def _split_volume(item):
     if len(parts) != 2:
         raise ValueError(f"\"{text}\" is not source:target[:mode]")
     source, target = parts
+    if not source:
+        raise ValueError(f"\"{text}\" has nothing before the colon, where the source goes")
     kind = "bind" if source.startswith(("/", ".", "~")) else "volume"
     return kind, source, target, "ro" in mode.split(","), {}
 
@@ -439,6 +445,56 @@ _DROPPED_BINDS = {
     "/etc/timezone": "the host's time zone does not carry into a pod. Set TZ in environment instead.",
 }
 _RUNTIME_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock")
+
+
+def _folder(source):
+    """One spelling of a host folder, so ./data and ./data/ are the same one."""
+    return posixpath.normpath(str(source).rstrip("/") or "/")
+
+
+def _named_claim(source, top_volumes):
+    """The claim a named volume becomes: its declared or external name, else its own."""
+    declared = top_volumes.get(source) if isinstance(top_volumes, dict) else None
+    declared = declared if isinstance(declared, dict) else {}
+    external = declared.get("external")
+    return dns_name(declared.get("name") or (external.get("name") if isinstance(external, dict) else "")
+                    or source)
+
+
+def _bind_claims(services, top_volumes, project=""):
+    """The claim each host folder becomes, keyed by _folder.
+
+    A folder one service binds keeps the name it always had, service plus
+    folder name. A folder several services bind is one claim they share,
+    named after the stack and the folder (arr-data): the file's name:, or
+    else the first service that binds it, so two stacks do not meet in one
+    generic name and a re-import of the same stack finds its volume again.
+    Two different folders that would get the same name, or a name a named
+    volume has, take -2, -3 and so on.
+    """
+    users, taken = {}, set()
+    for key, svc in (services or {}).items():
+        for item in _as_list(svc.get("volumes") if isinstance(svc, dict) else None):
+            try:
+                kind, source, _, _, _ = _split_volume(item)
+            except (TypeError, ValueError):
+                continue
+            if kind == "bind":
+                users.setdefault(_folder(source), []).append(dns_name(key))
+            elif kind == "volume":
+                taken.add(_named_claim(source, top_volumes))
+    claims = {}
+    for folder, names in users.items():
+        base = posixpath.basename(folder.rstrip("/")) or "root"
+        shared = len(set(names)) > 1
+        name = dns_name(f"{(dns_name(project) if shared else '') or names[0]}-{base}")
+        claim, number = name, 2
+        while claim in taken:
+            suffix = f"-{number}"
+            claim, number = name[:63 - len(suffix)].rstrip("-") + suffix, number + 1
+        taken.add(claim)
+        claims[folder] = claim
+    return claims
 
 
 def _looks_like_file(path):
@@ -458,6 +514,8 @@ class _Context:
         self.top_volumes = doc.get("volumes") if isinstance(doc.get("volumes"), dict) else {}
         # Which services use each claim, so one used twice becomes shared storage.
         self.claim_users = {}
+        # The claim each host folder becomes, chosen with every service in view.
+        self.bind_claims = _bind_claims(doc.get("services"), self.top_volumes, str(doc.get("name") or ""))
 
 
 def _feature_for(device, features):
@@ -705,20 +763,21 @@ def _service(key, svc, ctx, variables):
             if clean.startswith(("/proc", "/sys")):
                 report.warn(f"{clean} is a view of the Docker host's kernel and is left out", where)
                 continue
-            claim = dns_name(f"{name}-{posixpath.basename(clean.rstrip('/')) or 'root'}")
+            claim = ctx.bind_claims[_folder(clean)]
             if _looks_like_file(clean) and _looks_like_file(target):
                 report.warn(f"{source} looks like a single file. It becomes a folder on a new volume, so the "
                             f"app does not find its file until the file is put on the volume", where)
             cfg["volumes"].append(_claim_row(claim, target, read_only, ctx, name, template_source=source))
-            report.note(f"{source} becomes the new volume {claim}. Its current contents are not copied. "
-                        f"Import › Container source can bring them across", where)
+            if claim in ctx.existing_claims:
+                report.warn(f"{source} uses the existing volume {claim} and what is already on it.", where)
+            else:
+                report.note(f"{source} becomes the new volume {claim}. Its current contents are not copied. "
+                            f"Import › Container source can bring them across", where)
             continue
         # A named volume.
         declared = ctx.top_volumes.get(source) if isinstance(ctx.top_volumes, dict) else None
-        declared = declared if isinstance(declared, dict) else {}
-        external = declared.get("external")
-        claim = dns_name(declared.get("name") or (external.get("name") if isinstance(external, dict) else "")
-                         or source)
+        external = (declared if isinstance(declared, dict) else {}).get("external")
+        claim = _named_claim(source, ctx.top_volumes)
         if source not in (ctx.top_volumes or {}):
             report.warn(f"volume {source} is not declared under the top-level volumes:, but it is created anyway",
                         where)
@@ -890,11 +949,19 @@ def _check_together(rows, configs, ctx):
         if len(users) < 2:
             continue
         for name in users:
+            others = ", ".join(sorted(users - {name}))
+            if claim in ctx.existing_claims:
+                # Not created here, so its access mode is whatever it already has.
+                by_row[name]["warnings"].append({"line": by_row[name]["line"], "message":
+                                                 f"{claim} already exists and is shared with {others}. It must "
+                                                 f"already be shared (RWX) storage, or only one of them can "
+                                                 f"use it at a time"})
+                continue
             for volume in configs[name]["volumes"]:
                 if volume.get("source") == claim and volume.get("create"):
                     volume.update({"kind": "new-rwx", "access_mode": "ReadWriteMany"})
             by_row[name]["notes"].append({"line": by_row[name]["line"], "message":
-                                          f"{claim} is shared with {', '.join(sorted(users - {name}))}, "
+                                          f"{claim} is shared with {others}, "
                                           f"so it is created as shared (RWX) storage"})
 
     # The same port on the shared address cannot be two services.

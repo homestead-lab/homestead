@@ -496,6 +496,102 @@ class EnvFileTests(unittest.TestCase):
                             for w in report["warnings"]), report["warnings"])
 
 
+class HostFolderTests(unittest.TestCase):
+    """A host folder becomes one volume, however many services bind it (#1754)."""
+
+    STACK = "services:\n" + "".join(f"  {n}:\n    image: {n}\n    volumes:\n      - /data:/data\n      - ./{n}:/config\n"
+                                    for n in ("sonarr", "radarr", "qbittorrent"))
+
+    def test_a_folder_several_services_bind_is_one_shared_volume_named_for_the_stack(self):
+        report = convert("name: arr\n" + self.STACK)
+
+        for name in ("sonarr", "radarr", "qbittorrent"):
+            data = next(v for v in service(report, name)["config"]["volumes"] if v["path"] == "/data")
+            self.assertEqual(("arr-data", "new-rwx", "ReadWriteMany", True),
+                             (data["source"], data["kind"], data["access_mode"], data["create"]))
+        self.assertTrue(report["ok"])
+
+    def test_with_no_stack_name_a_shared_folder_takes_its_first_services_name(self):
+        report = convert(self.STACK)
+
+        self.assertEqual({"sonarr-data"}, {v["source"] for name in ("sonarr", "radarr", "qbittorrent")
+                                           for v in service(report, name)["config"]["volumes"] if v["path"] == "/data"})
+
+    def test_an_existing_shared_volume_is_not_called_new_and_must_already_be_shared(self):
+        report = convert("name: arr\n" + self.STACK, existing_claims={"arr-data"})
+
+        row = service(report, "radarr")
+        data = next(v for v in row["config"]["volumes"] if v["path"] == "/data")
+        self.assertEqual(("existing", False), (data["kind"], data["create"]))
+        self.assertFalse(any("created as shared" in n["message"] for n in row["notes"]), row["notes"])
+        self.assertTrue(any("arr-data already exists" in w["message"] and "must already be shared (RWX) storage"
+                            in w["message"] for w in row["warnings"]), row["warnings"])
+
+    def test_a_folder_one_service_binds_keeps_its_name(self):
+        report = convert(self.STACK)
+
+        config = next(v for v in service(report, "sonarr")["config"]["volumes"] if v["path"] == "/config")
+        self.assertEqual(("sonarr-sonarr", "new-rwo"), (config["source"], config["kind"]))
+
+    def test_two_folders_with_one_name_get_two_volumes(self):
+        text = "services:\n  app:\n    image: a\n    volumes:\n      - /mnt/disk1/media:/media1\n      - /mnt/disk2/media:/media2\n"
+        volumes = service(convert(text), "app")["config"]["volumes"]
+
+        self.assertEqual([("app-media", "/media1"), ("app-media-2", "/media2")],
+                         [(v["source"], v["path"]) for v in volumes])
+
+    def test_a_shared_folder_does_not_take_a_named_volumes_name(self):
+        text = ("name: s\nservices:\n  a:\n    image: a\n    volumes:\n      - s-data:/named\n      - /srv/data:/data\n"
+                "  b:\n    image: b\n    volumes:\n      - /srv/data:/data\nvolumes:\n  s-data:\n")
+        report = convert(text)
+
+        a = {v["path"]: v["source"] for v in service(report, "a")["config"]["volumes"]}
+        b = {v["path"]: v["source"] for v in service(report, "b")["config"]["volumes"]}
+        self.assertEqual(("s-data", "s-data-2", "s-data-2"), (a["/named"], a["/data"], b["/data"]))
+
+    def test_the_same_folder_written_two_ways_is_one_volume(self):
+        text = "services:\n  a:\n    image: a\n    volumes:\n      - ./data/:/data\n  b:\n    image: b\n    volumes:\n      - ./data:/data\n"
+        report = convert(text)
+
+        self.assertEqual(["a-data", "a-data"], [service(report, n)["config"]["volumes"][0]["source"] for n in ("a", "b")])
+
+    def test_an_existing_volume_is_said_as_a_warning(self):
+        text = "services:\n  app:\n    image: a\n    volumes:\n      - ./config:/config\n"
+        row = service(convert(text, existing_claims={"app-config"}), "app")
+
+        self.assertEqual(("existing", False), (row["config"]["volumes"][0]["kind"], row["config"]["volumes"][0]["create"]))
+        self.assertIn("./config uses the existing volume app-config and what is already on it",
+                      [w["message"].rstrip(".") for w in row["warnings"]])
+        self.assertFalse(any("becomes the new volume" in n["message"] for n in row["notes"]))
+
+    def test_a_new_volume_still_says_it_is_new(self):
+        text = "services:\n  app:\n    image: a\n    volumes:\n      - ./config:/config\n"
+        row = service(convert(text), "app")
+
+        self.assertTrue(any("./config becomes the new volume app-config" in n["message"] for n in row["notes"]))
+        self.assertFalse(any("existing" in w["message"] for w in row["warnings"]))
+
+
+class AnonymousVolumeTests(unittest.TestCase):
+    def test_a_bind_source_from_an_unset_variable_is_refused(self):
+        for item in ("- type: bind\n        source: ${DATA}\n        target: /data", "- ${DATA}:/data"):
+            with self.subTest(item=item):
+                report = convert(f"services:\n  app:\n    image: a\n    volumes:\n      {item}\n")
+                row = service(report, "app")
+                self.assertFalse(report["ok"])
+                self.assertEqual([], row["config"]["volumes"])
+                self.assertTrue(any("source" in e["message"] for e in row["errors"]), row["errors"])
+
+    def test_a_long_form_volume_with_no_source_is_temporary_storage(self):
+        text = "services:\n  app:\n    image: a\n    volumes:\n      - type: volume\n        target: /cache\n"
+        row = service(convert(text), "app")
+
+        self.assertEqual([{"path": "/cache", "source": "", "kind": "ephemeral", "type": "emptyDir", "read_only": False}],
+                         row["config"]["volumes"])
+        self.assertEqual([], row["warnings"])
+        self.assertTrue(any("/cache has no source" in n["message"] for n in row["notes"]))
+
+
 class SizeTests(unittest.TestCase):
     def test_memory(self):
         self.assertEqual([512, 1024, 1536, 256, 2048],
