@@ -1,0 +1,6 @@
+{
+ "bound_changes_reported": 30,
+ "cluster_reads_turned_away": 519,
+ "tests_turned_away": 373,
+ "threads_left_running": 39
+}

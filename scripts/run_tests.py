@@ -43,6 +43,9 @@ SHARED = {"server/server.py", "requirements-test.txt", "requirements-topology.tx
 GUARD = TESTS / "test_zz_guard_state_clean.py"
 # And every bound name (bind()'s globals) checked the same way, just before it.
 BOUND_GUARD = TESTS / "test_zz_bound_state_clean.py"
+# And the counts of what the tests leave (changed names, stray threads, turned-away cluster
+# reads) that may only go down: before both, so it counts what the whole run left.
+LEAK_GUARD = TESTS / "test_zz_leak_counts.py"
 
 
 def test_files():
@@ -152,12 +155,12 @@ def affected(files, changed, known=None):
 
 
 def without_guards(files):
-    return [path for path in files if path not in (BOUND_GUARD, GUARD)]
+    return [path for path in files if path not in (LEAK_GUARD, BOUND_GUARD, GUARD)]
 
 
 def with_guard(files):
-    """The files, then the two leak guards last (and only there)."""
-    return without_guards(files) + [BOUND_GUARD, GUARD]
+    """The files, then the three leak guards last (and only there)."""
+    return without_guards(files) + [LEAK_GUARD, BOUND_GUARD, GUARD]
 
 
 def run(files):
