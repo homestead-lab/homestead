@@ -120,6 +120,57 @@ class PermissionTests(SelfTest):
                          SELF.missing(narrow, [{"apiGroups": [""], "resources": ["serviceaccounts"], "verbs": ["delete"]}]))
 
 
+class PermissionCommandTests(SelfTest):
+    """The one-time command fits how Homestead was installed (#1698):
+    deploy/rbac.yaml names lab/homestead, so applied to a Helm install in another
+    namespace it would rebind Homestead's role away from Homestead."""
+
+    def manual(self, namespace="lab", release="", version="2.8.73"):
+        self.use(installed(account="someone-else"))
+        self.assertEqual("manual", SELF.reconcile()["state"])
+        # What Settings shows for that state, on an install of this shape.
+        SELF.bind(K.kget, K.ksend, namespace, version, self.dir.name)
+        # The chart sets this variable; a manifest install has none.
+        self.enterContext(mock.patch.dict("os.environ", {"HOMESTEAD_HELM_RELEASE": release} if release else {}))
+        if not release:
+            self.enterContext(mock.patch.dict("os.environ")).pop("HOMESTEAD_HELM_RELEASE", None)
+        return SELF.status()
+
+    def test_a_manifest_install_in_lab_keeps_the_kubectl_command(self):
+        result = self.manual()
+        self.assertEqual("kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.8.73/deploy/rbac.yaml",
+                         result["command"])
+        self.assertNotIn("command_note", result)
+
+    def test_a_helm_install_is_given_the_helm_upgrade_never_the_lab_manifest(self):
+        result = self.manual(namespace="homestead", release="homestead", version="2.9.1")
+        self.assertEqual("helm upgrade homestead oci://ghcr.io/homestead-lab/charts/homestead -n homestead "
+                         "--version 2.9.1 --reset-then-reuse-values --set-string image.tag= --wait --timeout 5m",
+                         result["command"])
+        self.assertIn("Helm", result["command_note"])
+
+    def test_a_helm_install_in_lab_is_also_given_the_helm_upgrade(self):
+        result = self.manual(namespace="lab", release="home-lab", version="2.9.1-dev.4")
+        self.assertTrue(result["command"].startswith("helm upgrade home-lab "), result["command"])
+        self.assertNotIn("rbac.yaml", result["command"])
+
+    def test_a_helm_install_without_a_release_version_gets_a_note_and_no_command(self):
+        result = self.manual(namespace="homestead", release="homestead", version="")
+        self.assertEqual("", result["command"])
+        self.assertIn("Helm", result["command_note"])
+
+    def test_a_release_name_that_is_not_a_plain_name_gives_no_command(self):
+        result = self.manual(namespace="homestead", release="x; rm -rf /", version="2.9.1")
+        self.assertEqual("", result["command"])
+        self.assertNotIn("rm -rf", result["command_note"])
+
+    def test_another_namespace_without_helm_gets_a_note_naming_it_and_no_command(self):
+        result = self.manual(namespace="homestead")
+        self.assertEqual("", result["command"])
+        self.assertIn("homestead", result["command_note"])
+        self.assertIn("deploy/rbac.yaml", result["command_note"])
+
+
 class OldKeyTests(SelfTest):
     def cluster_with_old_keys(self):
         return [

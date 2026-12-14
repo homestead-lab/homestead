@@ -2157,6 +2157,9 @@ authenticated.
 
 ## Configuration
 
+With the Helm chart, a setting that has no chart value of its own is set in
+`extraEnv`, for example `--set 'extraEnv[0].name=SESSION_TTL_HOURS' --set-string 'extraEnv[0].value=24'` (quoted, so zsh leaves the brackets alone).
+
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
@@ -2164,6 +2167,7 @@ authenticated.
 | `DATA_DIR` | `/data` | persistent operation history, audit, and workload-icon cache directory |
 | `DEFAULT_NS` | `lab` | namespace for new workloads |
 | `SMB_NAMESPACE` | `lab` | namespace containing the managed Samba deployment |
+| `SAMBA_UID`, `SAMBA_GID` | `100`, `101` | the user and group Samba uses on shared volumes (the chart's `samba.uid` and `samba.gid`) |
 | `SAMBA_IMAGE` | `dperson/samba:latest` | image Samba is installed from when the first share is created |
 | `NFS_IMAGE` | `pedroetb/nfs-server:v2.4.0` | image used by the optional NFSv4 server |
 | `STORAGE_CLASS` | `longhorn-r2` | default StorageClass for new volumes, VM disks, moves and the object store while it exists and is usable; else the class the cluster marks as default, else the first of `longhorn-r2`, `harvester-longhorn`, `longhorn` (the manifest sets `longhorn`; the chart leaves it empty) |
@@ -2174,8 +2178,12 @@ authenticated.
 | `ENABLE_NODE_POWER` | `true` | Guarded, admin-only reboot/shutdown; set `false` to disable |
 | `COMMUNITY_CATALOG_URL` | AppFeed | the App Store's default catalogue feed; Settings can override it |
 | `FILES_IMAGE` | Homestead's own image | image of the helper pod that browses and edits files on a volume |
-| `FILES_SESSION_SECONDS` | `1800` | how long that helper pod may live |
+| `FILES_SESSION_SECONDS` | `14400` | how long that helper pod may live (4 hours) |
+| `FILES_IDLE_SECONDS` | `60` | how long that helper pod stays after the last action in the file manager |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | empty | require Cloudflare Access's signature on requests through a tunnel |
+| `HOMESTEAD_HELM_RELEASE` | empty | the Helm release Homestead was installed as; the chart sets it, so Settings gives the release's `helm upgrade` for permissions instead of `deploy/rbac.yaml` |
+| `HOMESTEAD_NODEPROBE_AUTO_INSTALL` | `true` | install the node probe at start; `false` leaves it to Cluster → Add-ons (the chart's `nodeprobe.enabled`) |
+| `REGISTRY_AUTH_HOSTS` | empty | comma-separated sign-in servers trusted with registry credentials, for a registry whose sign-in server is on another host |
 | `PUSH_CONTACT` | project URL | the `mailto:` or `https:` contact push services see in Homestead's VAPID token |
 
 ## Local verification

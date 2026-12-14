@@ -220,15 +220,18 @@ updates; see [Settings](Settings#homestead-updates).
 
 Each release carries the permissions it needs, and Homestead brings its own
 role up to date when it starts. An install older than that feature needs to be
-given that right once:
+given that right once. For the manifest install in `lab`:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/main/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v<version>/deploy/rbac.yaml
 ```
 
-Settings shows this line whenever Homestead finds it cannot update its role.
-Use the version-pinned command shown there. The RBAC-only manifest does not
-replace your Deployment, Service address, configuration or volumes. Avoid
+Settings shows the step whenever Homestead finds it cannot update its role.
+Use the version-pinned command shown there. The file names the `lab` namespace:
+on a Helm install, or any install in another namespace, do not apply it as it
+is, because it would take Homestead's permissions away. A Helm install gets its
+permissions from the chart, so Settings shows the `helm upgrade` below instead.
+The RBAC-only manifest does not replace your Deployment, Service address, configuration or volumes. Avoid
 reapplying the full install manifest over a customised installation just to
 gain a new permission.
 
@@ -251,6 +254,21 @@ upgrade can fail) and the old image repository comes back. Check first with
 `helm get values homestead -n homestead`: an image repository or other value set
 there is kept. If a HelmChart controller or GitOps manages the release, update
 its desired version/values there instead of competing with the controller.
+
+The chart keeps what Homestead changed on itself: the number of copies and how
+they are replaced (Redundancy), and the volume its data lives on after a data
+move. It reads them from the running Homestead, so an upgrade does not put
+them back. `persistence.existingClaim` picks the volume at install only. A
+tool that renders the chart without reading the cluster (Argo CD, or `helm
+template`) gets the chart's own values instead: one copy, and the volume
+`homestead-data` or `persistence.existingClaim`.
+
+So after a data move, set `persistence.existingClaim` to the new volume if
+Argo CD applies the chart, and before a `helm rollback` to a revision from
+before the move: a rollback reapplies that revision as it was rendered then,
+with the old volume. Previews that do not read the cluster (`helm diff`, or
+`--dry-run` without `=server`) show the old volume too; the upgrade itself
+keeps the new one.
 
 After updating, check the installed version, **Permissions**, and Homestead's
 ready status. From v2.8.167, host power control defaults on but still requires an
