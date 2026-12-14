@@ -33,6 +33,7 @@ import urllib.error
 import homestead_cancel_rerun as RERUN
 import homestead_cache as CACHE
 import homestead_kube as KUBE
+import homestead_lhcapacity as LHCAP
 import homestead_operations as OPS
 import homestead_value_masks as MASKS
 
@@ -166,14 +167,22 @@ def _approved_deployment(ref, dep):
     return current == approved.get("deployment")
 
 
+def _tags(text):
+    return [t.strip() for t in str(text or "").split(",") if t.strip()]
+
+
 def room_for(rows, cap, classes):
-    """Whether Longhorn has room for every restored volume at its class's copies."""
+    """Whether Longhorn has room for every restored volume at its class's
+    copies, on the disks and hosts its class's tags allow (#16-4)."""
     for row in rows:
-        copies = str((classes.get(row["storage_class"]) or {}).get("numberOfReplicas") or "3")
-        if float((cap.get("largest") or {}).get(copies, 0) or 0) < float(row["size_gb"]) * 1.2:
+        params = classes.get(row["storage_class"]) or {}
+        copies = str(params.get("numberOfReplicas") or "3")
+        room = LHCAP.class_room(cap, int(copies) if copies.isdigit() else 3, _tags(params.get("diskSelector")),
+                                _tags(params.get("nodeSelector")), params.get("dataEngine") or "v1")
+        if float(room or 0) < float(row["size_gb"]) * 1.2:
             return False
     total = sum(float(r["size_gb"]) for r in rows)
-    return float((cap.get("largest") or {}).get("1", 0) or 0) >= total * 1.2
+    return float(LHCAP.class_room(cap, 1) or 0) >= total * 1.2
 
 
 def due(workload, now):

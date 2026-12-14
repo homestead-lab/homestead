@@ -4,6 +4,7 @@ from unittest import mock
 
 from test_storage_recovery import RecoveryFixture
 from test_reclass_handoff import CopyCluster
+from fakes.lhcap import hosts
 import homestead_reclass as rc
 import homestead_volume_recovery as volume
 
@@ -20,7 +21,7 @@ class ManagedVolumeRecovery(RecoveryFixture):
         params = {"numberOfReplicas": "2", "diskSelector": "recovery"}
         sc = {"name": "new", "provisioner": DRIVER, "parameters": params, "replicas": 2}
         self.patch(rc, "storage_classes", return_value=[sc])
-        self.patch(rc, "capacity", return_value={"largest": {"2": 80}})
+        self.patch(rc, "capacity", return_value=hosts(80, 80))
         c.objects["/apis/storage.k8s.io/v1/storageclasses/new"] = {
             "metadata": {"name": "new", "uid": "class-new", "resourceVersion": "1"}, "apiVersion": "storage.k8s.io/v1",
             "kind": "StorageClass", "reclaimPolicy": "Delete", "provisioner": DRIVER, "parameters": params}

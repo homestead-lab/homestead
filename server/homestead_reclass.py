@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 
 import homestead_kube as KUBE
+import homestead_lhcapacity as LHCAP
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_routes
@@ -370,7 +371,8 @@ def plan(ns, claim, target, *, capture=False, recovery=False, seeded=False):
     if space["longhorn"] and capacity:
         try:
             cap = capacity()
-            room = (cap.get("largest") or {}).get(str(min(replicas, 3)))
+            # Only the disks and hosts the class's tags allow, one host per copy (#16-4).
+            room = LHCAP.class_room(cap, replicas, row.get("disk_tags"), row.get("node_tags"), row.get("engine"))
             space["room_gb"] = room
             if not seeded and room is not None and room < space["size_gb"]:
                 blockers.append(f"{target} has room for a {room} GiB volume, and this one is {space['size_gb']} GiB. "

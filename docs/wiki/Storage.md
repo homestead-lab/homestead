@@ -663,9 +663,12 @@ container, VM, share and backup job that uses it by name carries on unchanged.
 ![Change storage class](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-storage-class-change.jpg)
 
 The review lists affected workloads, the new volume's size, replica allocation
-and estimated destination room. Both copies use space until you remove the old
-one. Unknown capacity is labelled unknown, not free space. Approve the downtime
-and warnings once, then choose **Move volume**.
+and estimated destination room. The room counts only the disks and hosts the
+new class's tags allow, of its data engine, with one host for each copy (copies
+may share a host when Longhorn's replica soft anti-affinity is on). A move that
+does not fit there is refused before anything stops. Both copies use space
+until you remove the old one. Unknown capacity is labelled unknown, not free
+space. Approve the downtime and warnings once, then choose **Move volume**.
 
 The initial confirmation expires after ten minutes and is bound to your account,
 the PVC/PV identities, destination class and affected workload versions. A changed

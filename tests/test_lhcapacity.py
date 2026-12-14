@@ -171,6 +171,57 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual("true", c.kube.object(LHCAP.HARVESTER_V2)["value"])
 
 
+def tagged(name, size, scheduled, available, disk_tags=(), node_tags=(), disk_type="filesystem"):
+    n = node(name, size, scheduled, available)
+    n["spec"]["tags"] = list(node_tags)
+    n["spec"]["disks"]["d"].update(tags=list(disk_tags), diskType=disk_type)
+    return n
+
+
+class ClassRoomTests(unittest.TestCase):
+    """#16-4: the room a storage class has is on the disks and hosts its tags
+    allow, of its data engine, as Longhorn places its copies."""
+    def setUp(self):
+        # Three hosts: big untagged disks, one small ssd disk, one ssd host with a block disk.
+        Cluster(self, nodes=[tagged("node1", 2000, 0, 2000), tagged("node2", 2000, 0, 2000),
+                             tagged("node3", 40, 0, 40, disk_tags=["ssd"], node_tags=["fast"]),
+                             tagged("node4", 500, 0, 500, disk_tags=["ssd"], node_tags=["fast"], disk_type="block")])
+        self.cap = LHCAP.status()
+
+    def test_an_untagged_class_uses_every_filesystem_disk(self):
+        self.assertEqual(2000.0, LHCAP.class_room(self.cap, 1))
+        self.assertEqual(2000.0, LHCAP.class_room(self.cap, 2))
+        self.assertEqual(40.0, LHCAP.class_room(self.cap, 3))
+
+    def test_a_disk_tag_counts_only_the_disks_that_carry_it(self):
+        self.assertEqual(40.0, LHCAP.class_room(self.cap, 1, disk_tags=["ssd"]))
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 2, disk_tags=["ssd"]), "one V1 ssd disk only")
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 1, disk_tags=["ssd", "nvme"]), "every tag must match")
+
+    def test_a_host_tag_counts_only_the_hosts_that_carry_it(self):
+        self.assertEqual(40.0, LHCAP.class_room(self.cap, 1, node_tags=["fast"]))
+
+    def test_a_v2_class_uses_block_disks_only(self):
+        self.assertEqual(500.0, LHCAP.class_room(self.cap, 1, engine="v2"))
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 2, engine="v2"))
+
+    def test_with_soft_anti_affinity_copies_may_share_a_host(self):
+        # Longhorn's replica-soft-anti-affinity on: two copies fit on one host's two disks.
+        two = tagged("node1", 300, 0, 300)
+        two["spec"]["disks"]["e"] = {"path": "/mnt/e", "tags": [], "diskType": "filesystem"}
+        two["status"]["diskStatus"]["e"] = tagged("x", 200, 0, 200)["status"]["diskStatus"]["d"]
+        c = Cluster(self, nodes=[two])
+        self.assertEqual(0.0, LHCAP.class_room(LHCAP.status(), 2), "hard anti-affinity: one host, one copy")
+        c.kube.add(setting(LHCAP.SOFT_ANTI_AFFINITY, "true"))
+        cap = LHCAP.status()
+        self.assertEqual(200.0, LHCAP.class_room(cap, 2))
+        self.assertEqual(0.0, LHCAP.class_room(cap, 3), "each copy still needs a disk")
+
+    def test_more_than_three_copies_need_as_many_hosts(self):
+        self.assertEqual(0.0, LHCAP.class_room(self.cap, 4))
+        self.assertIsNone(LHCAP.class_room({"largest": {"1": 10}}, 1), "no hosts listed: unknown")
+
+
 class NodeDownTests(unittest.TestCase):
     """#440: the impact preview needs to know when the policy couldn't be
     read, which _setting hides behind its default."""

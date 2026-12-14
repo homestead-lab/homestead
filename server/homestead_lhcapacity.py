@@ -78,6 +78,8 @@ HELD_GRACE = 180
 # Longhorn reads 0 as never rebuild, which would leave volumes a copy short
 # without a word, so it is not offered.
 REBUILD = "concurrent-replica-rebuild-per-node-limit"
+# On, Longhorn may put a volume's copies on one host when there are too few (#16-4).
+SOFT_ANTI_AFFINITY = "replica-soft-anti-affinity"
 REBUILD_RANGE = (1, 10)
 # How long whether Longhorn removes orphan records by itself is kept (seconds).
 ORPHAN_KEEP = 300
@@ -475,6 +477,7 @@ def settings():
             "rwx_fast_failover": _setting(RWX_FAST, "false").lower() == "true",
             "replenish_wait": _int(_setting(REPLENISH, 600), 600),
             "rebuild_limit": _int(_setting(REBUILD, 5), 5),
+            "soft_anti_affinity": _setting(SOFT_ANTI_AFFINITY, "false").lower() == "true",
             "v2": v2_status()}
 
 
@@ -534,7 +537,33 @@ def capacity(cfg=None):
     rooms = sorted((n["room_gb"] for n in nodes), reverse=True)
     largest = {str(copies): (rooms[copies - 1] if len(rooms) >= copies else 0.0) for copies in (1, 2, 3)}
     return {"over_provisioning": over, "minimal_available": minimal, "nodes": nodes, "largest": largest,
+            "soft_anti_affinity": bool(cfg.get("soft_anti_affinity")),
             "warn_pct": WARN_PCT, "crit_pct": CRIT_PCT}
+
+
+def class_room(cap, copies, disk_tags=(), node_tags=(), engine="v1"):
+    """The biggest new volume, in GiB, a storage class can place with this
+    many copies (#16-4): only disks that carry every one of the class's disk
+    tags, of its data engine (V2 on block disks, V1 on filesystem ones), on
+    hosts that carry every one of its host tags, as Longhorn places them. Each
+    copy needs a host of its own, unless Longhorn's replica soft anti-affinity
+    is on: then copies may share a host, and each needs a disk. capacity()'s
+    "largest" counts every disk. None when cap lists no hosts."""
+    nodes = cap.get("nodes") if isinstance(cap, dict) else None
+    if nodes is None:
+        return None
+    want_disk, want_node = set(disk_tags or ()), set(node_tags or ())
+    kind = "block" if str(engine or "v1").lower() == "v2" else "filesystem"
+    fits = lambda d: (not d.get("blocked") and (d.get("type") or "filesystem") == kind
+                      and want_disk <= set(d.get("tags") or ()))
+    hosts = [n for n in nodes if want_node <= set(n.get("tags") or ())]
+    if cap.get("soft_anti_affinity"):
+        rooms = sorted((d["room_gb"] for n in hosts for d in n.get("disks") or [] if fits(d)), reverse=True)
+    else:
+        rooms = sorted((max((d["room_gb"] for d in n.get("disks") or [] if fits(d)), default=0.0) for n in hosts),
+                       reverse=True)
+    copies = max(1, int(copies or 1))
+    return rooms[copies - 1] if len(rooms) >= copies else 0.0
 
 
 def status():

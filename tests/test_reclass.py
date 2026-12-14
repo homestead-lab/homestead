@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_reclass as RC
+from fakes.lhcap import hosts
 from rebind import keep_bound
 from fakes.job_store import JobStore, Store
 
@@ -39,7 +40,7 @@ class Cluster:
         self.jobs, self.job_log, self.job_ok = {}, job_log, job_ok
         self.sent = []
         RC.bind(self.get, self.send, self.text, lambda: CLASSES,
-                lambda: {"largest": {"1": 200, "2": 150, "3": 100}}, own_ns="homestead")
+                lambda: hosts(200, 150, 100), own_ns="homestead")
 
     # ---- reads
     def get(self, path):
@@ -158,10 +159,30 @@ class ReclassTests(unittest.TestCase):
 
     def test_no_room_or_a_shared_folder_on_a_migratable_class_is_refused(self):
         c = Cluster()
-        RC.capacity = lambda: {"largest": {"3": 10}}
+        RC.capacity = lambda: hosts(500, 500, 10)
         self.assertIn("room for a 10 GiB", RC.plan("lab", "frigate-config", "longhorn-r3")["blockers"][0])
         c.pvcs["frigate-config"]["spec"].update(storageClassName="longhorn-r3", accessModes=["ReadWriteMany"])
         self.assertIn("migratable", RC.plan("lab", "frigate-config", "longhorn-r2")["blockers"][0])
+
+    def test_a_class_with_disk_or_host_tags_counts_only_the_room_its_tags_allow(self):
+        # #16-4: 2 TB on untagged disks, 10 GiB on the ssd ones: a 20 GiB move to the ssd class
+        # cannot be placed, so the review refuses it before any app is stopped.
+        Cluster()
+        ssd = {"name": "longhorn-ssd", "provisioner": "driver.longhorn.io", "replicas": "1", "migratable": False,
+               "internal": False, "reclaim": "Delete", "disk_tags": ["ssd"], "node_tags": []}
+        self.enterContext(mock.patch.object(RC, "storage_classes", lambda: CLASSES + [ssd]))
+        cap = hosts(2000, 2000)
+        cap["nodes"].append(hosts(10, disk_tags=["ssd"])["nodes"][0] | {"name": "node3"})
+        RC.capacity = lambda: cap
+        plan = RC.plan("lab", "frigate-config", "longhorn-ssd")
+        self.assertEqual(10, plan["space"]["room_gb"])
+        self.assertFalse(plan["ok"])
+        self.assertIn("room for a 10 GiB", plan["blockers"][0])
+        # Four copies need four hosts with room, not three.
+        four = dict(CLASSES[1], name="longhorn-r4", replicas="4")
+        self.enterContext(mock.patch.object(RC, "storage_classes", lambda: CLASSES + [four]))
+        RC.capacity = lambda: hosts(500, 500, 500)
+        self.assertEqual(0.0, RC.plan("lab", "frigate-config", "longhorn-r4")["space"]["room_gb"])
 
     def test_a_move_copies_checks_swaps_and_starts_everything_again(self):
         c = Cluster()
