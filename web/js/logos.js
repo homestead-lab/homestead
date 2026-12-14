@@ -170,8 +170,6 @@ window.logoPickInline = i => {
 
 /* Every app with no logo, with a best guess beside each. Image matches are
    ticked; name matches are offered unticked; the rest are chosen one by one. */
-window.logoCanHave = w => !w.icon && !w.has_logo && !w.logo_skipped && !w.platform && !w.self && !w.homestead
-  && !w.managed_smb && !w.managed_nfs && !w.site;
 
 window.logoFixup = async () => {
   modal("Apps without a logo", '<div class="empty"><span class="spin2"></span> Matching apps with the app store…</div>');

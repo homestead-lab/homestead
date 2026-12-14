@@ -45,12 +45,6 @@ function networkAttention(data) {
   }
   return items;
 }
-function networkAttentionCounts(items) {
-  const count = kind => items.filter(i => i.kind === kind).length;
-  const parts = [[count("service"), "service", "unhealthy"], [count("conflict"), "listener conflict", ""], [count("address"), "address", "not reachable"]]
-    .filter(([n]) => n).map(([n, noun, after]) => `${n} ${noun}${n === 1 ? "" : noun.endsWith("s") ? "es" : "s"}${after ? " " + after : ""}`);
-  return parts.join(" · ") || "nothing needs attention";
-}
 /* Opens a section and shows one row in it (an Overview item's Show). */
 window.networkShow = async (section, selector) => {
   if (section && section !== networkTab()) {

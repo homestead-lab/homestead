@@ -81,7 +81,6 @@ function monitorParts(value) {
   if (value === "off" || value === "tcp") return { mode: value, port: "", path: "/" };
   return { mode: "http", port: "", path: value };
 }
-const answerModeOf = value => monitorParts(value).mode;
 
 /* The TCP ports an app publishes, each number once, lowest first. */
 function monitorPorts(ports) {

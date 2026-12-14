@@ -83,7 +83,6 @@ const healthPair = metric => HEALTH.thresholds?.[metric] || { warning: 70, criti
 const sev = (p, metric = "cpu") => {
   const t = healthPair(metric); return p >= t.critical ? "b" : p >= t.warning ? "w" : "";
 };
-const gcls = (p, metric = "cpu") => sev(p, metric) === "b" ? "g-bad" : sev(p, metric) === "w" ? "g-warn" : "g-ok";
 const worstMetricClass = metrics => {
   const levels = metrics.map(x => sev(x.value ?? 0, x.metric));
   return levels.includes("b") ? "g-bad" : levels.includes("w") ? "g-warn" : "g-ok";
@@ -223,6 +222,6 @@ applySettings();
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   $, $$, V, STATE, esc, jsArg, jsq, safeHref, safeUrl, copyText, readClipboard, HOMESTEAD_VERSION, ICON_BLOBS, ICON_READY, ICON_FAILED,
-  ICON_RETRY_MS, ICON_RETRY_SOON_MS, ICON_FAILS, ICON_PATH, ICON_DATA, ICON_ASSET, ICON_REMOTE, avatarShows, HEALTH_DEFAULTS, HEALTH, healthPair, sev, gcls, worstMetricClass, loadHealthSettings, paintBrand,
+  ICON_RETRY_MS, ICON_RETRY_SOON_MS, ICON_FAILS, ICON_PATH, ICON_DATA, ICON_ASSET, ICON_REMOTE, avatarShows, HEALTH_DEFAULTS, HEALTH, healthPair, sev, worstMetricClass, loadHealthSettings, paintBrand,
   pageTitle, tip, icon, appAvatar, loadAppIcons, SET, motionOff, applySettings
 };

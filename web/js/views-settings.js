@@ -1,10 +1,5 @@
 /* Full settings workspace: cluster policy, hardware, access, and installation info. */
 
-const ROLE_COPY = {
-  viewer: "Read-only access to dashboards, apps and VMs, storage, events, and settings.",
-  operator: "Everything a viewer can do, and also deploy, edit, move, start and stop apps and VMs.",
-  admin: "Full access, including users, hosts, hardware mappings, imports, and cluster policy.",
-};
 // What each role adds, in a word or two, beside its name where it is chosen (#350).
 const ROLE_SHORT = { viewer: "can view but not change anything", operator: "can run apps and VMs", admin: "can do everything, including users and hosts" };
 const ROLE_NAMES = { viewer: "Viewer", operator: "Operator", admin: "Admin" };
@@ -1230,10 +1225,6 @@ window.catalogEdit = () => modal("App Store catalogue", UI.lead("Any feed in the
 // A failed save keeps the dialog open, with what was typed in it.
 window.catalogSave = async reset => { if (await saveCatalog(reset)) closeModal(); };
 
-window.updatePolicyFields = () => {
-  const fields = $("#maintenanceFields");
-  if (fields) fields.classList.toggle("muted-policy", $("#set_update_policy").value !== "maintenance_window");
-};
 
 
 /* Look for hardware now rather than at the next 30-second check. */

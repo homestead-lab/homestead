@@ -3621,7 +3621,7 @@ html[data-motion="off"] .iconbtn.setupbtn.pulse svg{animation:none}
 .comparison-table td{padding:10px 12px}
 .comparison-table .selected{background:var(--surf2)}
 .comparison-select{display:block;width:100%;min-height:44px;padding:10px 0;background:none;border:0;color:var(--tx);text-align:left;font:650 13px/1.4 "Inter Tight",sans-serif;cursor:pointer;overflow-wrap:anywhere}
-.comparison-select:focus-visible,.collection-disclosure:focus-visible{outline:2px solid var(--focus);outline-offset:-2px;border-radius:6px}
+.comparison-select:focus-visible{outline:2px solid var(--focus);outline-offset:-2px;border-radius:6px}
 .comparison-select[aria-pressed=true]{text-decoration:underline;text-underline-offset:5px;text-decoration-color:var(--mut)}
 .comparison-short-name{display:none}
 .comparison-table .tag{display:inline-flex;margin:0 4px 4px 0;white-space:normal;max-width:100%}
@@ -3633,11 +3633,6 @@ html[data-motion="off"] .iconbtn.setupbtn.pulse svg{animation:none}
 .comparison-disks .disklabel-row{flex-wrap:wrap}
 .comparison-table .actionbar{justify-content:flex-start}
 .node-comparison-detail{display:none}
-.collection-disclosure{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:0;border:0;background:none;color:var(--tx);text-align:left;font:inherit;cursor:pointer}
-.collection-disclosure .wtitle{flex:1;min-width:0;line-height:1.4;overflow-wrap:anywhere;white-space:normal}
-.collection-chevron{display:grid;place-items:center;flex:0 0 20px;width:20px;height:20px;color:var(--mut);transition:transform .15s var(--e)}
-.collection-chevron .btnicon{width:16px;height:16px}
-.collection-disclosure[aria-expanded=true] .collection-chevron{transform:rotate(180deg)}
 .wltable .wl-row-meta{margin:3px 0 0 37px;overflow-wrap:anywhere;white-space:normal}
 .wltable .wl-name{max-width:none;min-width:160px;width:27%}
 .wltable .wl-state-tags{gap:4px;flex-wrap:wrap}
