@@ -13,21 +13,28 @@ function moveProgress(job) {
   const {steps, completed, child, checking, phase} = job.move;
   const paused = moveNeedsAttention(job);
   const component = child && STATE.data.operations?.find(item => item.id === child);
-  const link = component ? UI.button("View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
+  const prep = job.move.preparation;
+  const preparing = prep === "check" || prep === "snapshot";
+  const link = component ? UI.button(preparing ? "View storage checks" : "View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
   const reason = (job.message || "").replace(/^Move paused\. /, "");
-  const notice = paused ? UI.callout("warn", `Paused at step ${completed + 1} of ${steps.length}`,
+  const notice = paused ? UI.callout("warn", preparing ? "Storage preparation stopped" : `Paused at step ${completed + 1} of ${steps.length}`,
     `<div>${esc(reason)}</div>`, {className:"combo-notice", actions:link}) : "";
+  const storage = preparing && !paused && operationActive(job) ? UI.callout("info","Preparing storage",esc(reason))
+    : prep === "done" ? UI.chip("Storage prepared","ok") : prep === "skip" ? UI.chip("Storage preparation skipped","neutral") : "";
+  const cleanup = job.move.cleanup && job.status === "succeeded" ? UI.callout("ok","Final health checks passed",
+    "One-time snapshots are still kept. Review them before reclaiming space.",
+    {actions:UI.button("Review snapshot cleanup",`reviewMoveCleanup(${jsArg(job.id)})`,{size:"sm",attrs:'data-need="admin"'})}) : "";
   const timeline = UI.steps(steps.map((step, index) => {
     let status = "Waiting", tone = "neutral";
     const observing = phase === "observing";
-    const active = operationActive(job) && !paused && index === completed - (observing ? 1 : 0);
+    const active = operationActive(job) && !paused && !preparing && index === completed - (observing ? 1 : 0);
     if (active && observing) {
       status = "Monitoring first host";
       tone = "info";
     } else if (index < completed) {
       status = "Health checks passed";
       tone = "ok";
-    } else if (index === completed && paused) {
+    } else if (index === completed && paused && !preparing) {
       status = "Needs attention";
       tone = "warn";
     } else if (!operationActive(job)) {
@@ -42,7 +49,7 @@ function moveProgress(job) {
         + (active && reason ? `<div class="combo-wait">${esc(reason)}</div>` : "")
         + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
   }));
-  return `${notice}<div class="combo-timeline">${timeline}</div>${paused ? "" : link}`;
+  return `${notice}${storage}<div class="combo-timeline">${timeline}</div>${cleanup}${paused ? "" : link}`;
 }
 
 // A job's chip tone (UI.chip), here and in the VM imports list.

@@ -472,7 +472,7 @@ function combinationMoveStatus(installed, job) {
     const {phase, completed, steps} = job.move;
     const step = steps[completed];
     const title = phase === "paused" ? "Move paused" : job.move.custom ? "Upgrading cluster" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
-    const progress = phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
+    const progress = phase === "preparing" ? "Preparing storage" : phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
       `<div class="combo-current">${progress}</div>${job.move.checking && phase !== "paused" ? UI.chip("Checking health", "info") : ""}<div class="combo-wait">${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
       {className:"combo-notice", actions:UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
@@ -514,7 +514,9 @@ function combinationMoveRequest(action, body) {
 
 window.moveConsentChanged = () => {
   const button = $("#comboMoveStart");
-  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts","#comboOneCopy","#comboDestination","#comboDowntime"].some(id => $(id) && !$(id).checked);
+  const mode = $("#comboPreparation")?.value;
+  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts","#comboOneCopy","#comboDestination","#comboDowntime"].some(id => $(id) && !$(id).checked)
+    || mode === "" || (mode === "snapshot" && !$("#comboSnapshotConsent")?.checked);
 };
 
 let clusterUpgradeOptions, clusterSelection;
@@ -733,6 +735,50 @@ function combinationDowntimeReview(downtime) {
     </section>`;
 }
 
+function moveStorageReview(prep) {
+  if (!prep) return "";
+  if (prep.unavailable) return UI.callout("warn", "Could not check storage preparation",
+    'Close and review again, or continue without preparing storage. Recovery may take longer.'
+    + '<select id="comboPreparation" aria-label="Storage preparation" onchange="moveConsentChanged()"><option value="">Choose an option</option><option value="skip">Skip preparation</option></select>');
+  const rows = prep.volumes;
+  if (!rows.length) return UI.lead("No volumes need or qualify for faster restart preparation.");
+  const checks = rows.filter(v => v.check), snapshots = rows.filter(v => v.snapshot);
+  const option = (value, text) => `<option value="${value}">${text}</option>`;
+  const details = (list, take) => {
+    const bytes = v => v.unchecked + (take && v.snapshot ? v.head : 0);
+    const size = n => n >= 2**30 ? (n / 2**30).toFixed(1) + " GiB" : Math.ceil(n / 2**20) + " MiB";
+    const amount = size(list.reduce((total, v) => total + bytes(v), 0));
+    const count = snapshots.length;
+    return `<div data-prep-mode="${take ? "snapshot" : "check"}"${take && checks.length ? " hidden" : ""}>
+      ${UI.more(`${list.length} ${list.length === 1 ? "volume" : "volumes"} · about ${amount} to check per copy`,
+        UI.facts(list.map(v => [[v.namespace,v.claim].filter(Boolean).join("/"),
+          (take && v.snapshot ? "New snapshot" : "Existing snapshots") + " · " + size(bytes(v))]), {rows:true})
+          + (prep.excluded ? UI.lead(`${prep.excluded} other volumes need no preparation or are ineligible.`) : ""))}
+      ${take ? UI.lead("New writes use extra space. Review cleanup once all hosts recover.")
+        + UI.ack("comboSnapshotConsent", `Create ${count} one-time ${count === 1 ? "snapshot" : "snapshots"} on the listed volumes.`, {onchange:"moveConsentChanged()"}) : ""}
+      </div>`;
+  };
+  return `<section class="combo-copy-block combo-prep">
+    <label for="comboPreparation"><strong>Prepare storage before restarts</strong> ${UI.chip("Recommended","info")}</label>
+    <p>Checking snapshots can reduce copying after restarts. Checks can take hours. Hosts stay online and updates start automatically once checks pass.</p>
+    <select id="comboPreparation" onchange="movePreparationChanged(this)">
+      ${checks.length ? option("check","Check existing snapshots") : ""}
+      ${snapshots.length ? option("snapshot", checks.length ? "Check existing and take new snapshots" : "Take and check one-time snapshots") : ""}
+      ${option("skip", "Skip preparation")}</select>
+    ${checks.length ? details(checks,false) : ""}${snapshots.length ? details(rows,true) : ""}
+    <p data-prep-mode="skip" hidden>Volumes may take longer to recover. Health checks still run before the next host.</p>
+  </section>`;
+}
+
+window.movePreparationChanged = select => {
+  select.closest(".combo-prep").querySelectorAll("[data-prep-mode]").forEach(el => {
+    el.hidden = el.dataset.prepMode !== select.value;
+  });
+  const consent = $("#comboSnapshotConsent");
+  if (consent) consent.checked = false;
+  moveConsentChanged();
+};
+
 window.reviewCombinationMove = async (targetId, custom = null) => {
   modal("Review update", '<p id="comboMoveLoading">Checking the plan and cluster health…</p>');
   const loading = $("#comboMoveLoading");
@@ -774,7 +820,8 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
     const destinationConsent = untestedDestination ? UI.ack("comboDestination",
       "Accept the untested steps and final combination for this upgrade.", {onchange:"moveConsentChanged()"}) : "";
     const downtime = combinationDowntimeReview(plan.downtime);
-    const button = UI.button(custom ? "Start upgrade" : "Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected},${untestedDestination},${!!downtime})`,
+    const preparation = !!(plan.storage_prep?.unavailable || plan.storage_prep?.volumes.length);
+    const button = UI.button(custom ? "Start upgrade" : "Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected},${untestedDestination},${!!downtime},${preparation})`,
       {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || untestedDestination || conditional || rolling ? " disabled" : ""}`});
     const expires = plan.expires ? `<span>${icon("clock")}Review expires at ${esc(fmtClock(plan.expires * 1000))}</span>` : "";
     const notice = untestedDestination ? UI.callout("warn", "Untested destination",
@@ -788,6 +835,7 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
     const intro = rolling ? UI.lead((untestedDestination ? "" : "The final versions passed testing. ")
       + "Hosts will temporarily run different kernels. " + pause) + (first?.fallback ? UI.lead(esc(first.fallback)) : "") : "";
     modal(custom ? "Review cluster upgrade" : rolling ? "Move to a tested set" : validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${intro}${diskReview}${notice}
+      ${moveStorageReview(plan.storage_prep)}
       <div class="combo-line"><strong>Update order · ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}</strong>${evidence}</div>
       ${combinationPlanSteps(plan.steps, conditional, validated)}
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
@@ -801,8 +849,15 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
   }
 };
 
-window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false, oneCopy = false, untestedDestination = false, downtime = false) => {
+window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false, oneCopy = false, untestedDestination = false, downtime = false, preparation = false) => {
   const result = $("#comboMoveResult");
+  const selector = preparation && $("#comboPreparation");
+  const mode = selector?.value;
+  const snapshots = mode === "snapshot" && $("#comboSnapshotConsent");
+  if (preparation && (!mode || (mode === "snapshot" && !snapshots?.checked))) {
+    if (result) result.textContent = "Confirm the new snapshots or choose another storage option.";
+    return;
+  }
   const consent = hasUntested && $("#comboMoveConsent");
   const disk = conditional && $("#comboDiskConsent");
   const restarts = rolling && $("#comboRestarts");
@@ -835,6 +890,8 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
   }
   if (button.disabled) return;
   button.disabled = true;
+  if (selector) selector.disabled = true;
+  if (snapshots) snapshots.disabled = true;
   if (consent) consent.disabled = true;
   try {
     if (disk) disk.disabled = true;
@@ -843,6 +900,7 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     if (destination) destination.disabled = true;
     if (outage) outage.disabled = true;
     const started = await combinationMoveRequest("start", {id,checksum,confirm:true,accept_untested:hasUntested || untestedDestination,
+      ...(mode ? {preparation:mode} : {}), ...(snapshots ? {create_snapshot:true} : {}),
       ...(conditional ? {accept_disk_risk:true} : {}), ...(rolling ? {accept_restarts:true} : {}),
       ...(oneCopy ? {accept_one_remaining:true} : {}), ...(untestedDestination ? {accept_destination:true} : {}),
       ...(downtime ? {accept_downtime:true} : {})});
@@ -854,6 +912,8 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     clusterComponentsPaint();
   } catch (error) {
     if (result) result.textContent = error.message;
+    if (selector) selector.disabled = false;
+    if (snapshots) snapshots.disabled = false;
     if (consent) consent.disabled = false;
     if (disk) disk.disabled = false;
     if (restarts) restarts.disabled = false;

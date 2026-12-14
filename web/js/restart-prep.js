@@ -54,6 +54,27 @@
       + UI.actions(back() + UI.button("Refresh", "refreshPrep()"));
   }
 
+  window.reviewMoveCleanup = async id => {
+    const job = STATE.data.operations?.find(j => j.id === id && j.status === "succeeded");
+    const cleanup = job?.move?.cleanup;
+    if (!cleanup) return;
+    childModal("Review restart snapshots", '<div id="prep_cleanup" role="status">Checking storage…</div>');
+    const root = $("#prep_cleanup");
+    try {
+      const plan = await api("/api/lh/restart-prep?" + cleanup.hosts.map(n => "node=" + encodeURIComponent(n)).join("&"));
+      if (!root || root !== $("#prep_cleanup")) return;
+      const rows = plan.volumes.flatMap(v => (v.saved || []).filter(name => cleanup.names.includes(name)).map(name =>
+        `<article class="prep-volume"><header><strong>${esc(label(v))}</strong>${v.reason || plan.active
+          ? UI.chip("Wait for storage","warn") : UI.button("Review removal", `lhSnapDel(${jsArg(name)},${jsArg(v.volume)},${jsArg(label(v))})`)}
+        </header><p>${esc(v.reason || name)}</p></article>`));
+      root.innerHTML = UI.lead(rows.length ? "Only snapshots from this upgrade are listed. Review each removal separately."
+        : "No matching snapshots are available for removal. If storage is recovering, check again later.")
+        + `<div class="prep-list">${rows.join("")}</div>` + UI.actions(back());
+    } catch (error) {
+      if (root && root === $("#prep_cleanup")) root.innerHTML = UI.error(error, {dialog:true}) + UI.actions(back());
+    }
+  };
+
   window.restartPrep = async node => {
     if (Array.isArray(node) && node.length === 1) node = node[0];
     childModal(`Prepare for restart · ${Array.isArray(node) ? node.length + " hosts" : node}`, '<div id="prep_list" role="region" aria-label="Storage preparation"></div>');

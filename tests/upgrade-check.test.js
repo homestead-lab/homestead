@@ -373,6 +373,31 @@ test("downtime review names the host, explains the cluster rule and requires its
   assert.equal(run("sent[0].accept_downtime"),true);
 });
 
+test("storage review estimates bytes, defaults to existing snapshots and requires explicit permission to take new ones", async () => {
+  const run = page();
+  const html = run("moveStorageReview")({volumes:[
+    {namespace:"lab",claim:"media",head:4*2**30,unchecked:2**30,check:true,snapshot:true},
+    {namespace:"lab",claim:"data",head:2**30,unchecked:0,check:false,snapshot:true}]});
+  assert.match(html,/value="check"[\s\S]*value="snapshot"[\s\S]*value="skip"/);
+  assert.match(html,/1.0 GiB to check per copy/);
+  assert.match(html,/6.0 GiB to check per copy/);
+  assert.match(html,/Create 2 one-time snapshots/);
+  run(`globalThis.sent=[]; globalThis.els={"#comboPreparation":{value:"check"},"#comboSnapshotConsent":{checked:false},
+    "#comboMoveStart":{},"#comboRestarts":{checked:true},"#comboMoveResult":{}};
+    $=id=>els[id]; api=async(_,opts)=>{sent.push(JSON.parse(opts.body));throw Error("done")};
+    globalThis.start=()=>startCombinationMove(els["#comboMoveStart"],"id","pin",false,false,true,false,false,false,true);`);
+  await run("moveConsentChanged(); start()");
+  assert.equal(run("sent[0].preparation"),"check");
+  assert.equal(run("sent[0].create_snapshot"),undefined);
+  await run('els["#comboPreparation"].value="snapshot"; moveConsentChanged(); start()');
+  assert.equal(run("sent.length"),1);
+  await run('els["#comboSnapshotConsent"].checked=true; moveConsentChanged(); start()');
+  assert.equal(run("sent[1].create_snapshot"),true);
+  await run('els["#comboPreparation"].value="skip"; moveConsentChanged(); start()');
+  assert.equal(run("sent[2].preparation"),"skip");
+  assert.equal(run("sent[2].create_snapshot"),undefined);
+});
+
 test("rolling reviews name each host, require restart approval and withhold Start when blocked", async () => {
   const run = page();
   run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;

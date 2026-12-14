@@ -12,6 +12,7 @@ import homestead_operations as OPS
 import homestead_validated as POLICY
 import homestead_validation_parts as PARTS
 import homestead_move_kernel as KERNEL
+import homestead_move_storage as STORAGE
 import homestead_custom_move as CUSTOM
 
 KIND = "combination-move"
@@ -252,6 +253,8 @@ def preview(body):
             pin["downtime"] = downtime
         if disks is not None:
             pin["disks"] = disks
+        if rolling and "longhorn" in observed["parts"]:
+            pin["storage_prep"] = STORAGE.review(steps)
         key = _digest(pin)
         now = int(time.time())
         with OPS.transaction() as txn:
@@ -276,7 +279,7 @@ def preview(body):
 
 def start(body):
     if set(body) - {"id", "checksum", "confirm", "accept_untested", "accept_disk_risk", "accept_restarts",
-                    "accept_one_remaining", "accept_destination", "accept_downtime"}:
+                    "accept_one_remaining", "accept_destination", "accept_downtime", "preparation", "create_snapshot"}:
         raise ValueError("Start accepts only the stored review and its confirmations. Open a new review to change the plan.")
     with POLICY.POLICY_LOCK:
         current = _job(OPS.stored(), body.get("id"))
@@ -296,7 +299,11 @@ def start(body):
             raise ValueError("Confirm the temporary loss of a second copy on the listed volumes.")
         if plan.get("downtime") and body.get("accept_downtime") is not True:
             raise ValueError("Confirm the listed downtime and temporary Longhorn policy for this upgrade.")
+        mode = STORAGE.selection(plan, body)
+        preparing = mode in ("check", "snapshot")
         if ref.get("approved"):
+            if ref.get("preparation") != mode:
+                raise ValueError("This upgrade has already started with another storage choice. Check Jobs.")
             return _public(current)
         if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
                 or current.get("cancel_request")):
@@ -320,8 +327,10 @@ def start(body):
                                accept_one_remaining=body.get("accept_one_remaining") is True,
                                accept_downtime=bool(plan.get("downtime")) and body.get("accept_downtime") is True,
                                accept_disk_risk=body.get("accept_disk_risk") is True,
-                               deadline=int(time.time()) + plan["run_seconds"], platform_part=KIND, stage="ready")
-            OPS._finish(item, "running", 0, "Approved. Checking health before the first step.")
+                               deadline=int(time.time()) + plan["run_seconds"] + (STORAGE.PREP.TIMEOUT if preparing else 0),
+                               platform_part=KIND, stage="preparing" if preparing else "ready", preparation=mode)
+            OPS._finish(item, "running", 0, "Checking health before preparing storage." if preparing else
+                        "Approved. Checking health before the first step.")
             txn.save()
             return _public(item)
 
@@ -376,6 +385,8 @@ def resolve(item):
         try:
             plan = _review(ref)
             index = ref["idx"]
+            if stage == "preparing":
+                return STORAGE.advance(item)
             if stage == "observing":
                 verdict, message = rollout.CANARY.watch(ref["observation"])
                 if verdict == "wait":
@@ -493,6 +504,10 @@ def job_view(item, out):
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
     if ref.get("checking") or (ref.get("settling") or {}).get("message"):
         out["move"]["checking"] = True
+    if ref.get("preparation"):
+        out["move"]["preparation"] = "done" if ref.get("prepared") else ref["preparation"]
+    if item["status"] == "succeeded" and ref.get("temporary"):
+        out["move"]["cleanup"] = {"hosts": ref["plan"]["storage_prep"]["hosts"], "names": ref["temporary"]}
     if "disks" in ref.get("plan", {}):
         out["move"]["conditional"] = True
         if ref["plan"]["target_pin"].get("rolling_run") or ref["plan"]["target_pin"].get("tested_topology"):
