@@ -62,3 +62,35 @@ test("the delete sends the reviewed backup's identity and the typed name, and on
   assert.deepEqual(r.posted, [["/api/lh/backup/delete", { name: "backup-7f3a91", uid: "uid-7f3a91", confirmation: "backup-7f3a91" }]]);
   assert.deepEqual(r.toasts, [["Backup deleted", "ok"]]);
 });
+
+// Deleting a schedule says which volumes it leaves with no backup schedule.
+async function deleteSchedule(name, jobs) {
+  const asked = [];
+  const ctx = { document: { addEventListener() {} }, setTimeout: () => 0, clearTimeout() {},
+    STATE: { data: { lh: { jobs, volumes: [{ name: "pvc-a", pvc: "frigate-config" }, { name: "pvc-b", pvc: "paperless-data" },
+      { name: "pvc-c", pvc: "notes" }] } } },
+    esc: s => String(s ?? ""), $: () => null, tip: t => t, icon: () => "", jsArg: s => JSON.stringify(String(s)),
+    ask: async text => { asked.push(text); return false; }, toast() {}, api: async () => ({}) };
+  ctx.jsq = s => ctx.esc(ctx.jsArg(s)); ctx.window = ctx;
+  vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  vm.runInContext(src, ctx);
+  await ctx.lhJobDel(name);
+  return asked[0];
+}
+
+test("deleting a backup schedule names the volumes no other backup schedule covers", async () => {
+  const text = await deleteSchedule("daily-backup", [
+    { name: "daily-backup", task: "backup", volumes: ["pvc-a", "pvc-b", "pvc-c"] },
+    { name: "weekly-backup", task: "backup", volumes: ["pvc-b"] },
+    { name: "hourly-snapshot", task: "snapshot", volumes: ["pvc-a", "pvc-c"] }]);
+  assert.match(text, /These volumes will have no backup schedule: frigate-config, notes\./);
+  assert.doesNotMatch(text, /paperless-data/);
+});
+
+test("deleting a schedule that leaves every volume covered, or a snapshot schedule, adds nothing", async () => {
+  for (const [name, jobs] of [
+    ["daily-backup", [{ name: "daily-backup", task: "backup", volumes: ["pvc-a"] }, { name: "other", task: "backup-force-create", volumes: ["pvc-a"] }]],
+    ["hourly-snapshot", [{ name: "hourly-snapshot", task: "snapshot", volumes: ["pvc-a"] }]]]) {
+    assert.doesNotMatch(await deleteSchedule(name, jobs), /no backup schedule/);
+  }
+});

@@ -523,8 +523,18 @@ window.lhJobSave = async () => {
     toast(`Job "${body.name}" saved`, "ok"); closeModal(); resetPaint(); viewProtect();
   } catch (e) { toast(e.message, "bad"); }
 };
+/* The volumes a backup schedule's deletion leaves with no backup schedule at all. */
+function uncoveredAfterDelete(name) {
+  const d = STATE.data.lh || {}, jobs = d.jobs || [], job = jobs.find(j => j.name === name);
+  if (!job || !/^backup/.test(job.task || "")) return [];
+  const covered = new Set(jobs.filter(j => j !== job && /^backup/.test(j.task || "")).flatMap(j => j.volumes || []));
+  const label = v => ((d.volumes || []).find(x => x.name === v) || {}).pvc || v;
+  return (job.volumes || []).filter(v => !covered.has(v)).map(label);
+}
 window.lhJobDel = async name => {
-  if (!(await ask(`Delete the schedule "${name}"?\n\nExisting snapshots and backups are kept.`,
+  const left = uncoveredAfterDelete(name);
+  if (!(await ask(`Delete the schedule "${name}"?\n\nExisting snapshots and backups are kept.`
+      + (left.length ? `\n\nThese volumes will have no backup schedule: ${left.join(", ")}.` : ""),
       { title: "Delete schedule", ok: "Delete schedule", danger: true }))) return;
   try {
     await api("/api/lh/job/delete", { method: "POST", headers: { "Content-Type": "application/json" },
