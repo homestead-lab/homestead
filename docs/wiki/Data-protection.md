@@ -414,7 +414,8 @@ asks first and says how many become due. Then:
 - a previous volume something mounts again is no longer kept for deletion,
   and an alert says so;
 - one a job is using, or a Keep or Swap back made a moment before, is never
-  deleted.
+  deleted. A Keep pressed while the deletion is under way waits for it, then
+  says the volume is no longer a previous volume.
 
 If Homestead's settings have **never been saved**, the 7-day default applies.
 If they **cannot be read** when the hourly check runs (the cluster does not

@@ -984,6 +984,37 @@ class ReviewFixTests(Base):
         RS.expire_tick(NOW)
         self.assertEqual([], self.deleted)
 
+    def test_keep_pressed_on_another_copy_during_the_delete_is_not_confirmed(self):
+        # #10-5: the expiry has passed its recheck and is deleting; a Keep pressed now must
+        # wait for the jobs' lock, then say the volume is gone, never "is kept".
+        import threading
+        put_previous(self, reminded=NOW - 3 * 86400)
+        jobs_lock = threading.Lock()                       # the job store's lock, as on every copy
+        self.ops.transaction = lambda: jobs_lock
+        answers, during = [], []
+
+        def press_keep():
+            try:
+                answers.append(RS.keep({"namespace": NS, "name": "app-1-data-old", "keep": True}, "operator"))
+            except ValueError as error:
+                answers.append(error)
+
+        def delete(cfg):
+            presser = threading.Thread(target=press_keep)
+            presser.start()
+            presser.join(0.5)                              # Keep has every chance to answer mid-delete
+            during.append(list(answers))
+            self.deleted.append(cfg)
+            self.presser = presser
+            return {"ok": True}
+        RS.delete_volume = delete
+        RS.expire_tick(NOW)
+        self.presser.join(5)
+        self.assertEqual("app-1-data-old", self.deleted[0]["name"])
+        self.assertEqual([[]], during, "Keep answered while the delete was under way")
+        self.assertIsInstance(answers[0], ValueError)
+        self.assertNotIn("is kept", str(answers[0]))
+
     def test_a_swap_back_started_while_the_expiry_runs_stops_the_delete(self):
         put_previous(self, reminded=NOW - 3 * 86400)
         plan = RS.deletion_plan

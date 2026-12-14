@@ -950,7 +950,10 @@ def keep(body, role):
         if not now_record or now_record.get("uid") != record.get("uid"):
             raise ValueError(f"{ns}/{name} is not a previous volume")    # dropped or replaced meanwhile
         now_record.update(kept=want, reminded_at=None, held=None)
-    update_records(change)
+    # Under the jobs' lock, as the expiry's recheck and delete are (#10-5): a Keep
+    # pressed on any copy while a delete runs waits for it, then finds no record.
+    with OPS.transaction():
+        update_records(change)
     ksend("PATCH", _pvc_path(ns, name), {"metadata": {"annotations": {KEEP: "true" if want else None, REMINDED: None}}},
           ctype="application/merge-patch+json")
     record = read_records()[f"{ns}/{name}"]
