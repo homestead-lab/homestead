@@ -1325,7 +1325,8 @@ async function viewNodes() {
   const page = new URLSearchParams(location.search).get("node");
   if (page) return nodePage(page);
   // Read beside the page, never waited for: it can take a few cluster-wide lists.
-  const ready = api("/api/nodes/restart-ready").catch(e => ({ unread: e.message }));
+  const read = STATE.data.restartRead = {};
+  const ready = api("/api/nodes/restart-ready", {timeout:30000}).catch(e => ({ unread: e.message }));
   const [n, up] = await Promise.all([api("/api/nodes"), api("/api/nodes/uptime").catch(e => ({ unread: e.message })), loadHardwareFeatures()]);
   STATE.data.nodes = n;
   noteNodeUptime(up);
@@ -1340,10 +1341,15 @@ async function viewNodes() {
         {label:"Hardware features",run:"hardwareFeatureSettings()",need:"admin"}
       ])}
       ${n.length > 1 ? `<button class="btn" data-need="operator" onclick="balanceHosts()" data-tip="Move apps and volume copies so that hosts carry similar loads.">${icon("layers")}Balance hosts…</button>` : ""}`)}
-   <div id="restartReady"></div>
+   <div id="restartReady">${STATE.data.restartNotice || ""}</div>
    ${layout === "cards" ? `<div class="nodegrid hostgrid stagger">${n.map(hostCard).join("")}</div>` : nodeComparison(n, "nodes", { singleCard: false })}`);
   // The last restart's check is said only when something is still wrong; the summary says the rest.
-  ready.then(answer => { const slot = $("#restartReady"); if (slot) slot.innerHTML = answer?.ready ? "" : restartReadyNotice(answer); });
+  ready.then(answer => {
+    if (STATE.data.restartRead !== read) return;
+    STATE.data.restartNotice = answer?.ready ? "" : restartReadyNotice(answer);
+    const slot = $("#restartReady");
+    if (slot) paintPart(slot, STATE.data.restartNotice);
+  });
   hostsReadImpact(n);
 }
 

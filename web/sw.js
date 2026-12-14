@@ -6,8 +6,8 @@
    and shows that. If it cannot ask - signed out, or Cloudflare Access wants a
    fresh sign-in - it reports that notification details could not be fetched.
 
-   Caching is deliberately narrow. Versioned files (?v=) and vendored libraries
-   never change under one address, so they are served from the cache. A page
+   Caching is deliberately narrow. Only assets marked immutable by the server
+   are served from the cache. A page
    load always tries the network first and falls back to the saved shell only
    when there is no network at all. Nothing under /api/ is ever cached.
    A build that is not a release names its files by a hash of the web folder,
@@ -33,7 +33,9 @@ self.addEventListener("activate", event => {
 });
 
 const immutable = url => url.origin === self.location.origin &&
-  (url.searchParams.has("v") || url.pathname.startsWith("/vendor/") || url.pathname.startsWith("/icons/"));
+  (url.searchParams.get("v") || /^\/vendor\/@[^/]+\//.test(url.pathname) || /\.[0-9a-f]{10}\.[a-z0-9]+$/.test(url.pathname));
+const canKeep = response => response?.ok && response.type === "basic" &&
+  /(?:^|,)\s*immutable\s*(?:,|$)/i.test(response.headers.get("Cache-Control") || "");
 
 const BUILD = /\/js\/core\.js\?v=([0-9A-Za-z._+-]+)/; // the server's PAGE_VERSION characters
 const buildOf = url => url.searchParams.get("v") || (/^\/vendor\/@([^/]+)\//.exec(url.pathname) || [])[1] || "";
@@ -70,8 +72,8 @@ self.addEventListener("fetch", event => {
     return;
   }
   if (immutable(url)) {
-    event.respondWith(caches.match(request).then(hit => hit || fetch(request).then(response => {
-      if (response.ok && response.type === "basic") {
+    event.respondWith(caches.match(request).then(hit => canKeep(hit) ? hit : fetch(request).then(response => {
+      if (canKeep(response)) {
         const copy = response.clone();
         caches.open(CACHE).then(cache => cache.put(request, copy)).catch(() => {});
       }

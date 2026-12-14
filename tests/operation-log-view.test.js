@@ -24,6 +24,20 @@ test('Follow latest moves both steps and source output to the bottom after every
   assert.match(t.fields['#oplogBody'].innerHTML,/20\.0%.*ETA 1m 20s/s);
   assert.match(t.fields['#oplogBody'].innerHTML,/oplog-copy/);
 });
+test('an unchanged job log keeps its nodes, and a selection pauses new output',async()=>{
+  const t=setup();await t.ctx.operationLog('import');
+  const original=t.pres()[0];
+  await t.tick()();
+  assert.equal(t.pres()[0],original);
+  t.ctx.getSelection=()=>({isCollapsed:false,containsNode:()=>true});
+  t.getFrame().progress=80;
+  await t.tick()();
+  assert.equal(t.pres()[0],original);
+  assert.match(t.fields['#oplogState'].textContent,/paused/);
+  t.ctx.getSelection=()=>null;
+  await t.tick()();
+  assert.notEqual(t.pres()[0],original);
+});
 test('Pausing follow preserves steps, output identity and outer dialog position',async()=>{
   const t=setup();await t.ctx.operationLog('import');t.fields['#oplogFollow'].checked=false;
   t.steps().scrollTop=52;t.pres()[0].scrollTop=75;t.fields['.modalbox'].scrollTop=90;

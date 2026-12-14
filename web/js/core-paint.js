@@ -344,6 +344,15 @@ function morphKeyed(a, b, report = {}) {
     else focused.focus({ preventScroll: true });
   }
 }
+// Side reads also contribute their latest values to the next page paint.
+// Compare parsed markup so browser-normalised attributes don't cause writes.
+function paintPart(host, html) {
+  if (!host || host.innerHTML === html) return;
+  const next = host.cloneNode(false);
+  next.innerHTML = html;
+  morph(host, next);
+}
+
 function morph(a, b, report = {}) {
   // fast path: identical markup, nothing to do
   if (a.isEqualNode(b)) return;
@@ -392,6 +401,6 @@ function resetPaint() { const h = V(); delete h.dataset.painted; delete h.datase
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   PAGE_SNAPSHOT, PAGE_SNAPSHOT_KEEP, keepSnapshot, snapshotKey, pagePlaceholder, pageSkeleton, filterBar, pageTabs,
-  paint, phoneBar, phoneTitle, phonePrimary, syncPhoneBar, PAGE_HEAD, oneBar, pageActionsSpan, VOID_TAG, topLevelElements, splitPageActions, liftPageBar, paintWatcher, paintSignature, iconRetryDue, mkeyOf, morphNode, morphKeyed, morph, syncAttrs,
+  paint, phoneBar, phoneTitle, phonePrimary, syncPhoneBar, PAGE_HEAD, oneBar, pageActionsSpan, VOID_TAG, topLevelElements, splitPageActions, liftPageBar, paintWatcher, paintSignature, iconRetryDue, mkeyOf, morphNode, morphKeyed, paintPart, morph, syncAttrs,
   resetPaint
 };

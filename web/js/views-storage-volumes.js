@@ -219,12 +219,17 @@ function otherVolumesHtml(rows) {
 let storageLoad = { id: 0, token: null, parts: {}, missed: {} };
 const partReading = what => `<div class="empty small"><span class="spin2"></span> Reading ${what}…</div>`;
 
+function filterStorageRows() {
+  if (storageLoad.token === window.NAV_TOKEN && storageLoad.volumes)
+    storagePaint(storageLoad.volumes, storageLoad.parts, Object.values(storageLoad.missed));
+}
+
 async function viewStorage() {
   if (platformLacks("longhorn", "Volumes")) return;
   const token = window.NAV_TOKEN;
   // Same visit: last answers stay until replaced. Another visit: nothing kept.
   const same = storageLoad.token === token;
-  const load = storageLoad = { id: storageLoad.id + 1, token,
+  const load = storageLoad = { id: storageLoad.id + 1, token, volumes: same && storageLoad.volumes,
     parts: { ...(same ? storageLoad.parts : {}) }, missed: { ...(same ? storageLoad.missed : {}) } };
   const current = () => storageLoad === load;
   // A part of the page that could not be read is named above the page, not
@@ -254,6 +259,7 @@ async function viewStorage() {
     part("/api/volumes/other", "others", "other volumes", [])];
   volumes = await api("/api/volumes");
   if (!current()) return;
+  load.volumes = volumes;
   draw();
   await drawn();
   // Settled when the whole page is drawn, as before, for whoever waits on it.
@@ -953,7 +959,7 @@ if (typeof module === "object" && module.exports) module.exports = {
   volumeUse, volumeCopiesTip, volumeUseCell, volumeBusy, volumeProgressBar,
   volumeHealthCell, volumeActionItems, volumeActions, forecastWhen, forecastDate, forecastTone, forecastFor,
   volumeUsageCell, volumeProgressPoll, volumeProgressWatch, shareGuestWindowsNote, otherVolumesHtml,
-  storageLoad, partReading, viewStorage, storagePaint, volumeDeleteConfirmationValid, releasedBesideCurrent,
+  storageLoad, partReading, filterStorageRows, viewStorage, storagePaint, volumeDeleteConfirmationValid, releasedBesideCurrent,
   volumeDeleteTarget, v2Summary, V2_HOW, v2Mark, v2Item, storageClassesPaint, homesteadClassLine, storageClassCard,
   storageClassOurs, storageClassTags, fileSize, monacoBase, monacoLoading, monacoLanguage, loadMonaco, monacoTheme, mountEditor,
   attachedWorkloads

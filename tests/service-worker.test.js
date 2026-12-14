@@ -47,6 +47,23 @@ function worker({ pending, subscription = { endpoint: "https://fcm.googleapis.co
 
 const answer = body => async () => ({ ok: true, status: 200, json: async () => body });
 
+test("ordinary icons and vendor paths bypass the worker, only server-confirmed immutable files are saved", async () => {
+  let saved = 0, policy = "no-cache";
+  const sw = worker({pending:async () => ({ok:true,type:"basic",headers:{get:()=>policy},clone(){saved++;}})});
+  async function get(path) {
+    let response;
+    await sw.fire("fetch",{request:{method:"GET",url:"https://home.example.com"+path},respondWith:p=>{response=p;}});
+    await response;
+  }
+  await get("/icons/logo.png"); await get("/vendor/font.woff2");
+  assert.equal(sw.fetched.length,0);
+  await get("/icons/logo.png?v=old");
+  assert.equal(saved,0);
+  policy="public, max-age=31536000, immutable";
+  await get("/icons/logo.png?v=current"); await get("/vendor/@current/font.js"); await get("/assets/name.0123456789.svg");
+  assert.equal(saved,3);
+});
+
 test("a push shows what Homestead says happened", async () => {
   const sw = worker({ pending: answer({ active: 1, alerts: [
     { key: "health:Node:h1", title: "Node h1 is down", body: "node is NotReady", severity: "critical",

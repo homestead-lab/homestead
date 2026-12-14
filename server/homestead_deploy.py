@@ -66,6 +66,10 @@ def _loading(error):
 
 def appstore(request):
     term = _arg(request, "q").lower().strip()
+    raw_limit = _arg(request, "limit", "60" if term else "30")
+    if not raw_limit.isascii() or not raw_limit.isdigit() or len(raw_limit) > 2 or not 1 <= int(raw_limit) <= 60:
+        return ROUTER.Reply(400, {"error": "Choose a limit from 1 to 60 apps."})
+    limit = int(raw_limit)
     cat = _arg(request, "cat").lower().strip()
     sort_mode = _arg(request, "sort", "home").lower().strip()
     if sort_mode not in {"home", "spotlight", "popular", "trending", "recent"}:
@@ -77,7 +81,7 @@ def appstore(request):
     if sort_mode == "home" and not term and not cat:
         # The catalogue's front page, as Community Applications lays it out.
         return {"sort": "home", "total": len(apps), "source": source, "sections": {
-            mode: [APPSTORE.appstore_summary(a) for a in APPSTORE.rank_appstore(apps, mode)[:count]]
+            mode: [APPSTORE.appstore_summary(a) for a in APPSTORE.rank_appstore(apps, mode)[:min(count, limit)]]
             for mode, count in (("spotlight", 4), ("recent", 8), ("trending", 8), ("popular", 8))}}
     if sort_mode == "home":
         sort_mode = "popular"
@@ -88,7 +92,6 @@ def appstore(request):
     if cat:
         apps = [a for a in apps if any(cat in value.lower() for value in a.get("categories", []))]
     spotlight = None if term else APPSTORE.appstore_spotlight(apps)
-    limit = 60 if term else 30
     return {"total": len(apps), "apps": [APPSTORE.appstore_summary(a) for a in apps[:limit]],
             "sort": "search" if term else sort_mode, "source": source,
             "spotlight": APPSTORE.appstore_summary(spotlight) if spotlight else None}

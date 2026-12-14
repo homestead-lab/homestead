@@ -54,6 +54,12 @@ async function viewImages({ signal } = {}) {
   // containerd's. Homestead asks for it itself when its last answer is old,
   // so this only waits for a scan that is running to finish.
   imageScanFollow((d.scanning || []).length > 0);
+  renderImageCache();
+}
+
+function renderImageCache() {
+  const {imageCache:d, vmImages:vm, imageCleanupAuto:auto} = STATE.data;
+  if (!d) return;
   const q = STATE.q.toLowerCase();
   const core = n => /(^|\/)(rancher|harvester|longhornio|kubevirt|cdi-|cilium|kube-|metrics-server|registry\.k8s\.io|pause|traefik|fleet|system-upgrade|k8snetworkplumbingwg|multus|whereabouts|kubeovn|calico|canal|flannel|coredns|etcd|rke2|neuvector|suse\/sles\/)/i.test(n);
   const all = d.images.filter(i => !q || i.name.toLowerCase().includes(q));
@@ -254,5 +260,5 @@ window.prepullStop = async name => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  IMAGE_REASONS, IMAGE_KEEPER_PAGES, imageKeeper, imageScanPoll, imageScanFollow, viewImages, imageUnused, imageCleanupRow, vmImagesSection
+  IMAGE_REASONS, IMAGE_KEEPER_PAGES, imageKeeper, imageScanPoll, imageScanFollow, viewImages, renderImageCache, imageUnused, imageCleanupRow, vmImagesSection
 };

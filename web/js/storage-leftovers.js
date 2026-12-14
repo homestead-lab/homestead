@@ -56,9 +56,9 @@ async function releasedVolumeDelete(i) {
    volumes still hold says so, with the space, on its card and its details.
    Read once with the Containers page; an unread list gives no row. */
 let releasedVolumesKnown = [];
-async function releasedVolumesLoad() {
+async function releasedVolumesLoad(signal) {
   try {
-    const r = (await api("/api/storage/leftovers", { keep: true }))?.released;
+    const r = (await api("/api/storage/leftovers", { keep: true, signal, timeout:30000 }))?.released;
     releasedVolumesKnown = r?.state === "ok" ? (r.volumes || []).filter(v => v.longhorn || v.old_copy) : [];
   } catch { releasedVolumesKnown = []; }
   return releasedVolumesKnown;

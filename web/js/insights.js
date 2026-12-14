@@ -290,7 +290,7 @@ const HealthInsights = (() => {
       data={...data,...Object.fromEntries(results)};checkedAt=Date.now();paint();
     })().finally(()=>{if(request===mine)request=null;});return mine;
   }
-  function liveJobs(jobs,stale=false) {data.jobs=stale?null:jobs;for(const el of document.querySelectorAll('[data-insight="jobs"]'))el.innerHTML=body("jobs");window.dropOrphanTooltip?.();}
+  function liveJobs(jobs,stale=false) {data.jobs=stale?null:jobs;for(const el of document.querySelectorAll('[data-insight="jobs"]'))paintPart(el,body("jobs"));window.dropOrphanTooltip?.();}
   return {titles,advice,acknowledge,alertKey,backupRows,pairRows,workloadSummary,resourceRows,filteredRows,groups:()=>data.workloads?.filter(w=>!w.platform).map(w=>w.group || ""),widget,load,open,liveJobs,seed,reset(){generation++;data={};seeded={};checkedAt=0;},healthBody,fullBody};
 })();
 if(typeof window!=="undefined")window.HealthInsights=HealthInsights;

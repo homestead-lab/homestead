@@ -55,7 +55,10 @@ async function api(path, opts) {
   const startedAt = window.NAV_TOKEN;
   // A page's own read is cancelled when the page is left; a caller's own
   // signal, a `keep` read and a write are left alone.
-  const page = readOnly && !opts?.signal ? pageReadSignal() : null;
+  let page = readOnly && !opts?.signal ? pageReadSignal() : null;
+  const refresh = typeof STATE !== "undefined" && STATE.refreshRead;
+  if (page && refresh?.signal && refresh.page === startedAt)
+    page = eitherSignal(page, refresh.signal);
   // `timeout` (ms) gives up on a request nothing will answer: a host that went
   // down mid-request leaves its connection open, and the browser waits on it
   // long after Homestead is back. With a caller's own signal both hold (deep

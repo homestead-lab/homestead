@@ -4,7 +4,7 @@ const test = require("node:test"), assert = require("node:assert/strict"), fs = 
 function setup(answer) {
   let html = "", slot = "";
   const c = { console, Set, Map, Promise, URLSearchParams, location: { search: "" }, document: { addEventListener() {} },
-    STATE: { data: {} }, localStorage: { getItem: () => null, setItem() {} },
+    STATE: { data: {} }, paintPart(el, html) { el.innerHTML = html; }, localStorage: { getItem: () => null, setItem() {} },
     // The rest of the page, beside the point here.
     loadHardwareFeatures: async () => [], viewLayout: () => "cards", paint: v => { html = v; }, metricsNotice: () => "",
     layoutSwitch: () => "", moreMenu: () => "", icon: () => "", nodeComparison: () => "",
@@ -64,6 +64,8 @@ test("the Hosts page is drawn first, and the notice fills in when its answer arr
   answer(settling);
   await settle();
   assert.match(t.slot(), /Not ready for the next host restart/);
+  await t.c.viewNodes();
+  assert.match(t.html(), /Not ready for the next host restart/, "refresh keeps the notice in place");
   const failed = setup(new Error("unreadable"));
   await failed.c.viewNodes();
   await settle();
