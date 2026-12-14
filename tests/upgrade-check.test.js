@@ -379,9 +379,13 @@ test("storage review estimates bytes, defaults to existing snapshots and require
     {namespace:"lab",claim:"media",head:4*2**30,unchecked:2**30,check:true,snapshot:true},
     {namespace:"lab",claim:"data",head:2**30,unchecked:0,check:false,snapshot:true}]});
   assert.match(html,/value="check"[\s\S]*value="snapshot"[\s\S]*value="skip"/);
-  assert.match(html,/1.0 GiB to check per copy/);
-  assert.match(html,/6.0 GiB to check per copy/);
-  assert.match(html,/Create 2 one-time snapshots/);
+  assert.match(html,/1.0 GiB to read per copy/);
+  assert.match(html,/6.0 GiB to read per copy/);
+  assert.match(html,/skip copying unchanged data/);
+  assert.match(html,/No cleanup is needed/);
+  assert.match(html,/each copy keeps the old blocks/);
+  assert.match(html,/Jobs → completed upgrade → Review snapshot cleanup/);
+  assert.match(html,/Create and keep 2 one-time snapshots/);
   run(`globalThis.sent=[]; globalThis.els={"#comboPreparation":{value:"check"},"#comboSnapshotConsent":{checked:false},
     "#comboMoveStart":{},"#comboRestarts":{checked:true},"#comboMoveResult":{}};
     $=id=>els[id]; api=async(_,opts)=>{sent.push(JSON.parse(opts.body));throw Error("done")};

@@ -61,6 +61,25 @@ const HOSTS = {
 const report = (extra = {}) => ({ applies: true, every_s: 21600, checking: {}, hosts: HOSTS, last: null, rollout: null,
   settings: { schedule: { enabled: false, days: ["sun"], hour: 3 }, reboot: "when-needed", one_copy: false, manage: "ubuntu" }, ...extra });
 const running = { id: "os-1", status: "running", nodes: ["node-a", "node-c"], index: 0, node: { name: "node-a" }, message: "node-a: installing", results: [] };
+test("Host updates explains when security fixes need a manual run and when to wait", async () => {
+  const settings = { ...report().settings, manage: "homestead" };
+  const paint = async (extra = {}, role = "admin") => {
+    const t = setup({ report: report({settings, ...extra}), role });
+    t.c.currentCombinationMove = () => ({status: "running"});
+    await t.c.osUpdatesCardPaint();
+    return t.fields["#settingsHostUpdates"].innerHTML;
+  };
+  const html = await paint();
+  assert.match(html, /Security updates need manual review/);
+  assert.match(html, /Wait for the cluster upgrade to finish/);
+  assert.match(html, /Open Manage host updates/);
+  assert.match(html, /only if required and safety checks pass/);
+  assert.match(await paint({}, "viewer"), /Ask an administrator/);
+  for (const extra of [{settings:report().settings}, {settings:{...settings,schedule:{enabled:true}}},
+    {rollout:running}, {hosts:{"node-c":HOSTS["node-c"]}}]) {
+    assert.doesNotMatch(await paint(extra), /Security updates need manual review/);
+  }
+});
 const previewHost = (node, extra = {}) => ({ node, ready: true, updates: [pkg("curl")], security: 0, reboot: false, reboot_for: "", at: 1,
   homestead_here: false, restart_refusal: "", restart_unread: "", busy: "", ...extra });
 const preview = (hosts, extra = {}) => ({ hosts, restart_policy: "when-needed", one_copy: false, blocked: "", review_token: "tok", ...extra });

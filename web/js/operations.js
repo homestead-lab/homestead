@@ -22,7 +22,7 @@ function moveProgress(job) {
   const storage = preparing && !paused && operationActive(job) ? UI.callout("info","Preparing storage",esc(reason))
     : prep === "done" ? UI.chip("Storage prepared","ok") : prep === "skip" ? UI.chip("Storage preparation skipped","neutral") : "";
   const cleanup = job.move.cleanup && job.status === "succeeded" ? UI.callout("ok","Final health checks passed",
-    "One-time snapshots are still kept. Review them before reclaiming space.",
+    "Review the one-time snapshots from this upgrade. Removal is optional. Longhorn may take time to merge data and free space.",
     {actions:UI.button("Review snapshot cleanup",`reviewMoveCleanup(${jsArg(job.id)})`,{size:"sm",attrs:'data-need="admin"'})}) : "";
   const timeline = UI.steps(steps.map((step, index) => {
     let status = "Waiting", tone = "neutral";

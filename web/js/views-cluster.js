@@ -750,17 +750,19 @@ function moveStorageReview(prep) {
     const amount = size(list.reduce((total, v) => total + bytes(v), 0));
     const count = snapshots.length;
     return `<div data-prep-mode="${take ? "snapshot" : "check"}"${take && checks.length ? " hidden" : ""}>
-      ${UI.more(`${list.length} ${list.length === 1 ? "volume" : "volumes"} · about ${amount} to check per copy`,
+      ${UI.more(`${list.length} ${list.length === 1 ? "volume" : "volumes"} · about ${amount} to read per copy`,
         UI.facts(list.map(v => [[v.namespace,v.claim].filter(Boolean).join("/"),
           (take && v.snapshot ? "New snapshot" : "Existing snapshots") + " · " + size(bytes(v))]), {rows:true})
           + (prep.excluded ? UI.lead(`${prep.excluded} other volumes need no preparation or are ineligible.`) : ""))}
-      ${take ? UI.lead("New writes use extra space. Review cleanup once all hosts recover.")
-        + UI.ack("comboSnapshotConsent", `Create ${count} one-time ${count === 1 ? "snapshot" : "snapshots"} on the listed volumes.`, {onchange:"moveConsentChanged()"}) : ""}
+      ${take ? UI.lead("A new snapshot lets Longhorn check recent changes too. It starts small. As apps overwrite data, each copy keeps the old blocks and uses more space.")
+        + UI.more("How to free space after the upgrade", UI.lead("Homestead keeps these snapshots. After the final health checks pass, open Jobs → completed upgrade → Review snapshot cleanup. Approve each removal separately. Longhorn can take time to merge the data and free unused space."))
+        + UI.ack("comboSnapshotConsent", `Create and keep ${count} one-time ${count === 1 ? "snapshot until I remove it" : "snapshots until I remove them"}.`, {onchange:"moveConsentChanged()"})
+        : UI.lead("Checking existing snapshots creates no new snapshot. No cleanup is needed.")}
       </div>`;
   };
   return `<section class="combo-copy-block combo-prep">
     <label for="comboPreparation"><strong>Prepare storage before restarts</strong> ${UI.chip("Recommended","info")}</label>
-    <p>Checking snapshots can reduce copying after restarts. This can take hours and slow apps. Hosts stay online until checks pass, then updates start automatically.</p>
+    <p>Matching snapshots let Longhorn skip copying unchanged data when a host returns. Checks can slow apps for several hours. Hosts stay online until checks pass, then updates start automatically.</p>
     <select id="comboPreparation" onchange="movePreparationChanged(this)">
       ${checks.length ? option("check","Check existing snapshots") : ""}
       ${snapshots.length ? option("snapshot", checks.length ? "Include new snapshots" : "Create new snapshots") : ""}
@@ -840,6 +842,7 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       ${combinationPlanSteps(plan.steps, conditional, validated)}
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
+      <p class="dim small">Other operating system packages, including security fixes, are separate. Review them in Settings → Updates → Host updates.</p>
       ${downtime}${copyReview}${restartConsent}${diskConsent}${consent}${destinationConsent}
       <div class="combo-line combo-hint"><span>${plan.strategy === "latest" ? "Latest stable stays on." : custom ? "Custom stays on." : "Validated only stays on."}</span>${expires}</div>
       <div id="comboMoveResult" role="status"></div></div>`
