@@ -378,6 +378,7 @@ WORKER_GONE = None
 RESUME = None
 RESTORE = None
 UNCORDON = None     # allow scheduling on the host again (leader only)
+LEAVE = None        # leave the host's cordon for a person to check (leader only)
 
 
 def _allow_scheduling(item, ref):
@@ -424,12 +425,33 @@ def _started(ref):
             (f". Left as they are: {', '.join(left[:6])}" if left else ""))
 
 
+# Failures whose own words tell a person to check the host, which stays
+# cordoned: the job leaves its cordon to them (person:<job id>), so no later
+# job's release uncordons the host; only a person does, on the Hosts page.
+LEFT_FOR_PERSON = ("The shutdown could not be confirmed", "The host did not become ready within 10 minutes",
+                   "The host became ready again after the shutdown was requested",
+                   "The restart or shutdown was not confirmed within 10 minutes", "The power helper was replaced",
+                   "The host's power helper failed",
+                   "Host rebooted, but Longhorn health could not be verified within 30 minutes",
+                   "Host rebooted, but these volumes did not become available within 30 minutes")
+
+
+def _check_volumes(ref):
+    """What a reboot whose volumes are not back says of the host's cordon."""
+    words = _scheduling(ref)
+    if words == "It stays cordoned":
+        return "It stays cordoned: check its volumes, then uncordon it on the Hosts page"
+    return words
+
+
 def status(item):
     """Observe a power command; a job that ends without its host coming back
     starts again what waited for it, on other hosts where it can run."""
     state = _status(item)
     ref = item.get("ref") or {}
     _close_maintenance(item, ref, state)
+    if state[0] == "failed" and str(state[2]).startswith(LEFT_FOR_PERSON) and LEAVE:
+        LEAVE(item)
     if state[0] == "failed" and ref.get("held") and ref.get("restored") is None:
         if RESTORE and RESTORE(item, False):
             return state[0], state[1], state[2] + _started(ref)
@@ -533,7 +555,7 @@ def _status(item):
     if ref["action"] == "poweroff" and ref.get("saw_down"):
         if ref.get("held") and ref.get("restored") is not None:
             return "succeeded", 100, "Host was powered off" + _started(ref)
-        return "failed", 90, "The host became ready again after the shutdown was requested. Check whether it is on."
+        return "failed", 90, "The host became ready again after the shutdown was requested. Check whether it is on. " + scheduling
     if ref["action"] == "reboot" and ref.get("boot_id") and boot and boot != ref["boot_id"]:
         ref.setdefault("returned_at", now)
         waiting = _returned(item, ref, now, "Host rebooted")
@@ -548,7 +570,7 @@ def _status(item):
         volumes = _items(f"{LH}/volumes", absent_ok=True)
         if volumes is None:
             if now - ref["returned_at"] > 1800:
-                return "failed", 85, "Host rebooted, but Longhorn health could not be verified within 30 minutes"
+                return "failed", 85, "Host rebooted, but Longhorn health could not be verified within 30 minutes. " + _check_volumes(ref)
             return "running", 85, "The host restarted, but Longhorn volume health is unavailable"
         by_name = {v.get("metadata", {}).get("name"): v for v in volumes}
         # A degraded volume is readable and writable from a whole copy while
@@ -563,7 +585,7 @@ def _status(item):
         if pending:
             if now - ref["returned_at"] > 1800:
                 return "failed", 90, ("Host rebooted, but these volumes did not become available within 30 minutes: " +
-                                      ", ".join(pending[:4]))
+                                      ", ".join(pending[:4]) + ". " + _check_volumes(ref))
             return "running", 90, f"The host is ready. Waiting for {len(pending)} volume{'' if len(pending) == 1 else 's'} to become available: " + ", ".join(pending[:4])
         waiting = _allow_scheduling(item, ref)
         if waiting:
@@ -586,7 +608,8 @@ def _status(item):
                 raise
         else:
             if (helper.get("metadata") or {}).get("uid") != ref["helper_uid"]:
-                return "failed", 20, "The power helper was replaced, so its result cannot confirm this request. Check the host before trying again."
+                return "failed", 20, ("The power helper was replaced, so its result cannot confirm this request. Check the host before trying again. "
+                                      + scheduling)
             phase = (helper.get("status") or {}).get("phase", "Pending")
             conditions = (helper.get("status") or {}).get("containerStatuses") or []
             waiting = [((c.get("state") or {}).get("waiting") or {}) for c in conditions]

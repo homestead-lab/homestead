@@ -428,8 +428,11 @@ def _conflict_k3s_cluster(items, kind, ref, resource):
 
 
 def _conflict_snapshot(items, kind, ref, resource):
-    if any(i.get("kind") in ("snapshot-delete", "snapshot-revert") and i.get("status") not in TERMINAL
-           and i.get("ref", {}).get("volume") == ref.get("volume") for i in items):
+    def volumes(saved):
+        return {saved.get("volume"), *(r["volume"] for r in saved.get("pending", []))}
+    wanted = volumes(ref)
+    if any(i.get("kind") in ("snapshot-delete", "snapshot-revert", "restart-prep") and i.get("status") not in TERMINAL
+           and volumes(i.get("ref", {})) & wanted for i in items):
         return "A snapshot task is already running on this volume. Check its job first."
     return ""
 
@@ -459,6 +462,7 @@ CONFLICTS = {
     "set-restart": _conflict_set_restart,
     "k3s-cluster": _conflict_k3s_cluster,
     "snapshot-delete": _conflict_snapshot,
+    "restart-prep": _conflict_snapshot,
     "snapshot-revert": _conflict_snapshot,
     "reclass": _conflict_reclass,
 }
@@ -1426,7 +1430,7 @@ def _tidy_job_locks(now):
 # to 240 s. It has no canceller or resume: a cancel only stops tracking it, once
 # its step has ended. A step whose result is dropped runs the script again,
 # which is safe: installing or removing the console twice ends the same way.
-OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console"}
+OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep"}
 _resolving = threading.local()
 
 
@@ -1516,7 +1520,7 @@ def step_claims(item):
         return {("host", node)} if node else {("all",)}
     if kind == "workload-copy":
         return {("object", ns, name) for ns, name in _vm_targets(kind, ref)} or {("all",)}
-    if kind == "weekly-trim":
+    if kind in ("weekly-trim", "restart-prep"):
         return {("object", "*")}
     if kind in ("combination-move", "platform-upgrade"):
         return {("cluster", "platform-updates")}

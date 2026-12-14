@@ -126,6 +126,8 @@ class RecordTests(unittest.TestCase):
             different_kernel = [dict(r, test_environment={**environment, "kernel": "other"})
                                 if r["check"] == "platform-inventory-pressure" else r for r in rows]
             self.assertIn("no verdict", record(different_kernel)[0])
+            failed = [dict(r, passed=False) if r["check"] == "platform-network" else r for r in different_kernel]
+            self.assertIn("no verdict", record(failed)[0])
             self.assertEqual({}, json.loads(data.read_text()))
             with self.assertRaisesRegex(ValueError, "functional network test"):
                 record(rows[:-1])

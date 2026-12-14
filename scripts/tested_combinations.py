@@ -60,6 +60,38 @@ def transition(source, target):
     return changed[0]
 
 
+def kernel_preview(document, request, packages):
+    """Exercise an unsigned HA baseline without granting install or upgrade evidence."""
+    if set(request) != {"source", "target"}:
+        raise ValueError("A kernel preview needs exactly two complete sets")
+    source, target = request["source"], request["target"]
+    versions = []
+    for item in (source, target):
+        supported(item)
+        if set(item) != set(combinations.FIELDS) or item["topology"] != combinations.HA:
+            raise ValueError("A kernel preview requires three servers")
+        previous = next((r for r in combinations.rows(document) if r["id"] == combinations.identity(item)), None)
+        version = packages.get("linux-image-" + item["host"]["kernel"])
+        if not combinations.available(document, previous or item) or not combinations.valid_kernel_package_version(version):
+            raise ValueError("A preview requires eligible releases and available kernel packages")
+        versions.append(version)
+    if transition(source, target) != "kernel":
+        raise ValueError("Change only the kernel in a preview")
+    return dict(request, kind="kernel-preview", kernel=dict(from_version=versions[0], to_version=versions[1]))
+
+
+def validate_preview(receipt, trial, phase, run, revision):
+    """Check ordinary release workloads and every reboot. Never eligible for an upgrade edge."""
+    if (trial.get("kind") != "kernel-preview" or receipt.get("build") != "release" or phase != "upgrade"
+            or trial["target"]["topology"] != combinations.HA or transition(trial["source"], trial["target"]) != "kernel"):
+        raise ValueError("Expected a three-server kernel preview")
+    _receipt_identity(receipt, trial, phase, run, revision, ("smoke",))
+    guest = receipt["guests"]["smoke"]
+    _guest_stages(guest, trial, phase, "smoke")
+    _guest_checks(guest, trial["target"], "smoke")
+    kernel_package_version([receipt], ("smoke",))
+
+
 def kernel_plan(document, trial):
     source, target, pin = trial["source"], trial["target"], trial["kernel"]
     before, after = pin.get("from_version"), pin.get("to_version")
@@ -224,8 +256,10 @@ def environments(fetch, token, package_index=None):
                      key=candidates._numbers, reverse=True)[:2]
     if not releases or not kernels:
         raise ValueError("No published Homestead release or supported Ubuntu kernel is available for discovery.")
+    # Use the PR fixture's QEMU-compatible setting for the first latest-stack
+    # attempt. Keep the Ubuntu default as a distinct, independently tested set.
     return [(release, {"os": "ubuntu", "release": "26.04", "arch": "amd64", "kernel": kernel, "sysctls": {APPARMOR: flag}})
-            for flag in ("1", "0") for kernel in kernels for release in releases]
+            for flag in ("0", "1") for kernel in kernels for release in releases]
 
 
 def available_versions(document, distro, fetch, token):
@@ -251,6 +285,8 @@ def available_versions(document, distro, fetch, token):
 def candidates_for_profile(document, envs, topology, versions, turn, packages):
     """Rotate bounded families of complete install sets. No transition is implied."""
     records = {r["id"]: r for r in combinations.rows(document)}
+    completed = {combinations.platform_identity(r, r["kernel_package_version"])
+                 for r in [*records.values(), *combinations.check_conditional(document)] if r.get("kernel_package_version")}
     eligible = [r for r in reversed(list(records.values())) if r["topology"] == topology
                 and r["parts"].keys() == versions.keys() and combinations.available(document, r)]
     latest = {k: choices[0] for k, choices in versions.items()}
@@ -264,7 +300,7 @@ def candidates_for_profile(document, envs, topology, versions, turn, packages):
         for target in targets:
             key = combinations.identity(target)
             version = packages.get("linux-image-" + target["host"]["kernel"])
-            if key in seen or not version:
+            if key in seen or not version or combinations.platform_identity(target, version) in completed:
                 continue
             try:
                 candidate = install_plan(document, target, version)
@@ -318,7 +354,7 @@ def candidates_for_profile(document, envs, topology, versions, turn, packages):
 
 def optional_transition(document, day, profile):
     """Try one missing transition between previously signed sets per separate run."""
-    layouts = set(PROFILES.values()) if profile == "auto" else {PROFILES[profile]}
+    layouts = {PROFILES["k3s-ha3"], PROFILES["rke2-single"]} if profile == "auto" else {PROFILES[profile]}
     rows = [r for r in combinations.rows(document) if r.get("kernel_package_version") and combinations.available(document, r)
             and any(distro in r["parts"] and r["topology"] == topology for distro, topology in layouts)]
     if rows:
@@ -335,11 +371,19 @@ def optional_transition(document, day, profile):
 
 def discover(document, fetch=candidates._get, token="", day=None, profile="auto"):
     day = datetime.datetime.now(datetime.timezone.utc).date().toordinal() if day is None else day
-    profiles = list(PROFILES) if profile == "auto" else [profile]
-    turn, offset = divmod(day, len(profiles))
+    # Both k3s slots exercise three hosts. Keep the one-host fixture available
+    # explicitly, and advance each distribution's own candidate rotation.
+    if profile == "auto":
+        cycle, slot = divmod(day, 3)
+        profiles = ["k3s-ha3", "rke2-single"]
+        if slot == 2:
+            profiles.reverse()
+    else:
+        profiles = [profile]
     packages = {}
     envs = environments(fetch, token, packages)
-    for name in profiles[offset:] + profiles[:offset]:
+    for name in profiles:
+        turn = day if profile != "auto" else (2 * cycle + min(slot, 1) if name == "k3s-ha3" else cycle)
         distro, topology = PROFILES[name]
         versions = available_versions(document, distro, fetch, token)
         trial = candidates_for_profile(document, envs, topology, versions, turn, packages)
@@ -348,8 +392,40 @@ def discover(document, fetch=candidates._get, token="", day=None, profile="auto"
     return None
 
 
+def warning_trial(document, turn):
+    """Pair a signed low-space recovery with independent rolling evidence. Never create an upgrade edge."""
+    proven = {r["id"] for r in combinations.warning_rows(document)}
+    pending = [r for r in reversed(combinations.check_conditional(document)) if r["id"] not in proven
+               and combinations.available(document, r) and not combinations.installed_record(document, r)]
+    if not pending:
+        return None
+    packages = candidates.host_packages()
+    kernels = sorted((k for k in packages if candidates.KERNEL.fullmatch(k)),
+                     key=lambda k: tuple(map(int, re.findall(r"\d+", k))), reverse=True)
+    start = turn % len(pending)
+    for row in pending[start:] + pending[:start]:
+        target = spec(row)
+        if packages.get("linux-image-" + target["host"]["kernel"]) != row["kernel_package_version"]:
+            continue
+        for name in kernels:
+            source = dict(target, host=dict(target["host"], kernel=name.removeprefix("linux-image-")))
+            if not combinations.kernel_pair(source, target):
+                continue
+            try:
+                trial = kernel_preview(document, dict(source=source, target=target), packages)
+            except ValueError:
+                continue
+            return dict(trial, warning_id=row["id"])
+    return None
+
+
 def scheduled_trial(document, mode, today, token, profile):
     """The main-branch timer dispatches dev once a day without specifying a mode."""
+    # Leave the other daily slots and the weekly transition slot available even if a roll keeps failing.
+    if mode == "auto" and profile in ("auto", "k3s-ha3") and today.weekday() in (1, 4):
+        trial = warning_trial(document, today.toordinal() // 7 * 2 + int(today.weekday() == 4))
+        if trial:
+            return trial
     if mode == "transition" or (mode == "auto" and today.weekday() == 6):
         trial = optional_transition(document, today.toordinal(), profile)
         if trial or mode == "transition":
@@ -542,6 +618,45 @@ def validate_receipt(receipt, trial, phase, run, revision):
         raise ValueError("The observed running kernel package differs from the pinned rehearsal revision")
 
 
+def conditional_record(receipt, trial, run, revision):
+    """A failed, trusted fresh HA run can prove normal operation and recovery only."""
+    _receipt_identity(receipt, trial, "fresh", run, revision)
+    target = trial["target"]
+    supported(target)
+    if (receipt.get("build") != "release" or "control" in receipt or target["topology"] != combinations.HA
+            or trial.get("kind") != "install" or trial.get("source") is not None
+            or set(trial) != {"source", "target", "kind", "kernel_package_version"}
+            or not combinations.valid_kernel_package_version(trial["kernel_package_version"])
+            or kernel_package_version([receipt]) != trial["kernel_package_version"]):
+        raise ValueError("A conditional result needs an exact three-server release install")
+    guests = receipt["guests"]
+    for prefix in RESTARTS:
+        _guest_stages(guests[prefix], trial, "fresh", prefix)
+    _guest_checks(guests["smoke"], target, "smoke")
+    checks = guests["pressure"]["checks"]
+    if len(checks) != 2 or any(c.get("blocked_by") for c in checks):
+        raise ValueError("The low-space restart must be the only failure")
+    reboot, relief = checks
+    if (reboot["check"] != "disk-pressure-restart" or reboot["passed"] is not False
+            or type(reboot.get("seconds")) is not int or reboot["seconds"] < 600
+            or not reboot["detail"].startswith("readers to verify their original volume markers did not happen within 10 minutes")
+            or relief["check"] != "pressure-relief" or relief["passed"] is not True
+            or not re.fullmatch(r"[0-9]{1,2}", str(relief.get("restored_free_space_floor")))
+            or int(relief["restored_free_space_floor"]) >= 99):
+        raise ValueError("Only a complete marker timeout followed by verified recovery can qualify")
+    qualification_pressure._readers(reboot["before_restart"], passed=True)
+    qualification_pressure._readers(reboot["volumes"], passed=False)
+    qualification_pressure._readers(relief["volumes"], passed=True)
+    blocked = sorted(k for k, v in reboot["volumes"].items() if not v["verified"])
+    if not blocked or any("container not found" not in reboot["volumes"][k]["detail"] for k in blocked):
+        raise ValueError("The original readers must be unavailable, never reporting changed data")
+    row = {**target, "kernel_package_version": trial["kernel_package_version"], "install_run": run,
+           "blocked_volumes": blocked, "recovery_seconds": relief["elapsed_seconds"]}
+    row["id"] = combinations.conditional_id(row)
+    combinations.check_conditional({combinations.CONDITIONAL: [row]})
+    return row
+
+
 def qualify_checkout(receipt, trial, phase, run, revision, control):
     """Check the PR validator controls. A pressure-control success is still a failed candidate."""
     prefixes = RESTARTS if control == "pressure" else ("smoke",)
@@ -658,15 +773,53 @@ def record(document, trial, receipts, run, revision):
     return combinations.check(result, signing=True)
 
 
+def rolling_evidence(row, receipt, trial, run, revision, tested):
+    """A preview only proves the rolling half of a guarded compatibility verdict."""
+    validate_preview(receipt, trial, "upgrade", run, revision)
+    target = trial["target"]
+    if ("control" in receipt or run == row["install_run"] or trial.get("warning_id", row["id"]) != row["id"]
+            or combinations.platform_identity(target, trial["kernel"]["to_version"]) !=
+               combinations.platform_identity(row, row["kernel_package_version"])
+            or any(not str(s.get("homestead_pod", "")).startswith("pod/homestead-")
+                   for s in receipt["guests"]["smoke"]["kernel_roll"])):
+        raise ValueError("Rolling evidence must verify the same platform and Homestead readiness after every restart")
+    return dict(id=row["id"], rolling_run=run, tested=tested, rolling_homestead=target["homestead"])
+
+
+def append_warning(document, evidence):
+    result = copy.deepcopy(document)
+    row = next((r for r in combinations.check_conditional(result) if r["id"] == evidence["id"]), None)
+    if not row or not combinations.available(result, row) or combinations.installed_record(result, row):
+        raise ValueError("No eligible signed low-space result matches the rolling test")
+    result.setdefault(combinations.WARNINGS, []).append(evidence)
+    result["generated"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result.pop("signature", None)
+    return combinations.check(result, signing=True)
+
+
+def append_conditional(document, row):
+    result = copy.deepcopy(document)
+    if not combinations.available(result, row) or combinations.installed_record(result, row):
+        raise ValueError("This set is blocked or already fully tested.")
+    rows = result.setdefault(combinations.CONDITIONAL, [])
+    signature = combinations.platform_identity(row, row["kernel_package_version"])
+    if any(combinations.platform_identity(r, r["kernel_package_version"]) == signature for r in rows):
+        raise ValueError("This conditional platform is already recorded.")
+    rows.append(row)
+    result["generated"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result.pop("signature", None)
+    return combinations.check(result, signing=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["plan", "record", "plan-controls", "qualify-controls"])
+    parser.add_argument("command", choices=["plan", "record", "record-conditional", "plan-controls", "qualify-controls"])
     parser.add_argument("--profile", choices=["auto", *PROFILES], default="auto", help="daily layout, or auto to rotate all supported layouts")
     parser.add_argument("--data", type=pathlib.Path, default=DATA)
     parser.add_argument("--receipts", type=pathlib.Path)
     parser.add_argument("--proof-fixture", type=pathlib.Path, help="read-only pull request trial, never recorded")
     parser.add_argument("--kernel-proof", action="store_true", help="rehearse two published Ubuntu ABIs with the checkout fixture")
-    parser.add_argument("--mode", choices=("auto", "install", "transition"), default="install")
+    parser.add_argument("--mode", choices=("auto", "install", "transition", "kernel-preview"), default="install")
     args = parser.parse_args()
     document = json.loads(args.data.read_text(encoding="utf-8"))
     combinations.check(document)
@@ -692,7 +845,11 @@ def main():
         if args.proof_fixture:
             trial = proof_trial(args.proof_fixture, args.profile, candidates.host_packages() if args.kernel_proof else None)
         else:
-            if explicit:
+            if args.mode == "kernel-preview":
+                if not explicit:
+                    parser.error("Supply source and target sets to preview a kernel upgrade")
+                trial = kernel_preview(document, json.loads(explicit), candidates.host_packages())
+            elif explicit:
                 request = json.loads(explicit)
                 if args.mode == "transition":
                     if set(request) != {"source_id", "target_id"}:
@@ -710,7 +867,20 @@ def main():
     else:
         trial = json.loads(os.environ["TRIAL"])
         receipts = [json.loads(p.read_text()) for p in args.receipts.rglob("combination-receipt.json")]
-        result = record(document, trial, receipts, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
+        if args.command == "record-conditional":
+            if len(receipts) != 1 or receipts[0].get("attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"]):
+                raise ValueError("A conditional result needs the exact failed installation receipt.")
+            row = conditional_record(receipts[0], trial, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
+            result = append_conditional(document, row)
+        elif trial.get("warning_id"):
+            if len(receipts) != 1 or receipts[0].get("attempt") != int(os.environ["GITHUB_RUN_ATTEMPT"]):
+                raise ValueError("Expected the current rolling rehearsal")
+            row = next(r for r in combinations.check_conditional(document) if r["id"] == trial["warning_id"])
+            evidence = rolling_evidence(row, receipts[0], trial, os.environ["RUN_URL"], os.environ["TEST_REVISION"],
+                                        datetime.datetime.now(datetime.timezone.utc).date().isoformat())
+            result = append_warning(document, evidence)
+        else:
+            result = record(document, trial, receipts, os.environ["RUN_URL"], os.environ["TEST_REVISION"])
         args.data.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 

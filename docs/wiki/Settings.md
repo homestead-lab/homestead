@@ -117,27 +117,38 @@ configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings
 or refreshing its status installs nothing.
 
-An update of more than one host starts with one of them, the canary: the host
-with the fewest apps that is not running Homestead's leader. Once it is updated
-and restarted, the run waits a day, checking that the host is Ready, that
-Longhorn's manager, KubeVirt's handler and the node probe on it are Ready, and
-that nothing on it keeps crashing. If those checks keep passing and no new
-degraded or critical alert is raised in that day, the other hosts follow, one at
-a time. If a check fails, the run stops and the other hosts keep what they run.
+An update of more than one host starts with one of them, the canary. By
+default it is the host with the fewest apps that is not running Homestead's
+leader. **First host** in the settings names another host, and the review of an
+update can choose one for that update only. The host running Homestead's leader
+is never offered. A saved first host that is not part of the update, is not
+Ready or now runs Homestead's leader is not used: the host with the fewest apps
+goes first, and the review says why. Once the first host is updated and
+restarted, the run waits, checking that the host is Ready, that Longhorn's
+manager, KubeVirt's handler and the node probe on it are Ready, and that
+nothing on it keeps crashing. **Wait before the other hosts** sets how long: no
+wait, or 1, 6, 12, 24 or 48 hours, 24 by default. With **No wait** the other
+hosts follow as soon as the first host passes those checks, still one at a time.
+The first host is then checked once, right after its restart, so a problem that
+starts later is not caught. A run keeps the wait it started with. If those
+checks keep passing and no new degraded or critical alert is raised in that
+time, the other hosts follow, one at a time. If a check fails, the run stops and
+the other hosts keep what they run.
 
 A volume that is degraded, with a copy missing or rebuilding, is something a
 restart causes and Longhorn repairs. It stops the run only if it is still
 degraded six hours after its alert was raised, or is degraded again after
-Longhorn repaired it. At the end of the day, the run waits for a repair still
+Longhorn repaired it. At the end of the wait, the run waits for a repair still
 in progress. A faulted volume stops the run at once.
 If the canary needs a restart that could not be done, the run stops straight
-away rather than wait a day on what the host ran before, and says what held it.
+away rather than wait on what the host ran before, and says what held it.
 
 A run that stopped after its first host raises an alert that links to OS
 updates, where **Continue the update…** finishes it. Its review reads each host
 again: what would hold each restart now, and how long the first host has
 already run its updates. Continuing restarts the first host if it still needs
-that, counts the time it has already run towards its day, and then updates the
+that, keeps the stopped run's first host and wait, counts the time the first
+host has already run towards that wait, and then updates the
 hosts the run left alone. When only a person can accept what holds the first
 host's restart, the review says so and offers **Restart host…** for it instead.
 
@@ -741,14 +752,25 @@ Homestead runs and reaches the cluster and the NUT server, and that a UPS
 self-test counts as on battery. In a power cut the rule then starts the
 shutdown, with no person present:
 
-- after at least **N minutes on battery** (5; 1 to 120), counted only from
-  battery readings in a row;
+- after **N minutes on battery** (5; 1 to 120): real time from the first
+  battery reading, through failed reads, until three fresh mains readings in
+  a row end the power cut. A silence longer than the runtime the UPS last
+  reported on battery starts the count again when the UPS then reports clearly
+  more runtime than before, and always past that runtime plus 30 minutes
+  (with no runtime: past the time limit plus 30 minutes, so a battery that
+  lasts longer than that starts the shutdown late after a long silence). The
+  start itself needs a fresh battery reading, and two in a row after three
+  failed reads in a row. A
+  limit at or above the runtime the UPS reports on mains is saved, with a
+  warning;
 - when the UPS reports **less than M minutes of runtime**: off by default
   (0). It counts only after a minute on battery and on two readings in a row
   below the limit, so a short blip never meets it. The limit must be below
   the runtime the UPS reports on mains: one that reports 12 minutes cannot
-  have a limit of 15. When the UPS later reports less on mains than the
-  limit, the runtime trigger is held, with a warning, until the limit is
+  have a limit of 15. When the UPS later reports no more than the limit on
+  mains (as while the battery recharges after a power cut), the runtime
+  trigger is held, with a warning, until a mains reading reports more than
+  the limit by a minute or a tenth of it, whichever is more, or the limit is
   saved again. A UPS that reports no runtime (or 0) never meets it; editing
   the rule then keeps the saved limit.
 
@@ -759,7 +781,7 @@ A shutdown can take up to 30 minutes, all on battery, so the time limit must
 leave the battery enough for it. The Cluster page card shows the countdown,
 and the on-battery alert says when the cluster shutdown starts ("in about 4
 minutes"). **Cancel UPS shutdown** (admins) holds it for the rest of this
-power cut, until a fresh mains reading; **Remove UPS** forgets a cancel.
+power cut, until three fresh mains readings in a row; **Remove UPS** forgets a cancel.
 Turning the rule on during a power cut counts from then, unless this power
 cut's shutdown was already cancelled or started.
 **Practise UPS shutdown** (admins) runs the rule against a made-up power cut
@@ -806,12 +828,32 @@ Browsers allow neither on a plain-HTTP address; see
 
 ### How a combination earns a recommendation
 
-The daily rehearsal chooses a published Homestead release, an Ubuntu kernel and exact versions of its managed components. It rotates between one-server k3s, three-server k3s with embedded etcd, and one-server RKE2. A new installation must run workloads and read back its original volumes after both an ordinary power cut and a power cut under disk pressure. On three-server k3s, all three servers must return with their original identities.
+Homestead runs its automated tests on separate test clusters. The daily schedule gives two of every three discovery slots to three-host k3s and one to single-host RKE2. The one-host k3s test remains available on request. Each test uses a published Homestead release, an Ubuntu kernel and exact versions of the managed components. The installer test checks workloads and reads the original files after an ordinary power cut and a separate restart with simulated low disk space. On three-host k3s, all three hosts must return with their original identities.
+
+Single-host k3s can use a matching three-host result for a reviewed platform update. **Tested on three hosts** identifies the source. The kernel package, operating system, required settings and component versions must match. A direct one-host result takes priority. Restarting your only host interrupts service. Kernel upgrade paths and unattended installations still require evidence for your own host layout.
+
+The test record shows which Homestead release ran the checks. Updating Homestead alone keeps the platform result when the kernel package, operating system, architecture, required settings, host layout and all platform versions still match. Older records without an exact kernel package apply only to the Homestead release that ran the test.
 
 CI can publish a passing fresh installation independently of the paths that reach it. It samples current releases and sets that differ by one component, and maintainers can request an exact set. Separate upgrade rehearsals can add evidence for a particular move. A maintainer reviews the evidence before a passing combination appears in the signed list.
 
-Settings → Updates shows the latest completed rehearsal and links to its checks. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
+Settings → Updates shows the latest completed rehearsal and links to its checks. When apps and a normal restart pass but the low-space restart fails, expand **Versions in this test** to see the exact platform and kernel. The report alone cannot enable updates. On three-host trials, the original readers have ten minutes to verify both files while disk pressure persists. The test then restores the previous free-space setting and reads both files again. The disk-pressure warning shows how long that second check took and which volumes it verified.
+
+### Disk space on this cluster and Homestead test results
+
+**This cluster** uses your hosts’ storage readings. A low-space warning identifies a host reporting disk pressure or a disk that needs more space. If a reading is missing, Homestead holds the update until it can verify the disks.
+
+Expand **Homestead test results** to see the simulated low-space test and its recovery time. These timings describe Homestead’s test cluster. A set that failed this test can still qualify as **Validated** if it passed normal operation, recovered both original files once space was available, and passed a separate three-host rolling restart test. Each host must return with Homestead running, the original files intact and all copies healthy.
+
+Choose **Review update** to check the disks and confirm the risk. This validates the destination on the same kernel package. Changing kernels requires a separately tested upgrade path. Automatic updates and unattended installs skip sets with storage warnings.
+
+### Conditional updates
+
+On three k3s servers a **Conditional set** means the workload checks and normal restart passed, but one or both volumes stayed offline during the ten-minute low-space test. Both original files had to match after the normal reserve was restored. The signed record keeps the failed run and recovery time. The set is excluded from automatic updates, unattended installs and kernel approvals.
+
+Under **Validated only**, use **Review conditional update** to review a supported platform move on the same kernel package. Each Longhorn disk must be healthy, available and have extra space above its reserve. Homestead requires the larger of 10 GiB and 5% of disk capacity above the larger of the configured disk reservation and cluster free-space floor. It checks every disk before review, before starting and throughout the move. Missing readings, changed disks or low space stop the move.
+
+Confirm the low-space restart risk for this move only. Untested intermediate steps require a separate confirmation. Keep monitoring free space after the move. An unexpected restart with full disks could still leave volumes offline.
 
 Changes to the validator have their own release checks. CI installs the stack, upgrades it, and reboots three servers one at a time. During each reboot the other two must agree on a new write. Before the next reboot, both test volumes must have their original contents and all their copies.
 
-CI also checks that the validator can recognize a storage failure. If the files only become readable after disk pressure is relieved, that result can demonstrate a correct refusal. The combination stays off the signed list. A **Tested** label in Homestead always links to a passing rehearsal of the published versions.
+CI also checks that the validator can recognize a storage failure. A failed pressure check always excludes a combination from the fully tested list. A **Tested** label in Homestead always links to a passing rehearsal of the published versions.

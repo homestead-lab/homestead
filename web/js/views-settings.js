@@ -339,7 +339,7 @@ async function viewSettings() {
           <div><span>Hosts ready</span><b>${hostsUnread ? `<span class="dim" title="${esc(hostsUnread)}">not read</span>` : `${overview.nodes_ready}/${overview.nodes_total}`}</b></div>
           <div><span>Node probe ${tip("Homestead updates the probe together with its own release, so no manual step is needed. It is installed and removed under Cluster → Add-ons, because its drive-health part needs extra permissions.")}</span>
             <b>${esc(probeWord(info.node_probe?.state))}</b><small>${esc(info.node_probe?.detail || "")}</small>
-            ${info.node_probe?.account_command && can("admin") ? `<div class="dim xs" style="margin-top:6px">One feature needs a one-time command: freeing Homestead's data volume when it is stuck after a restart. Run once, wherever you use kubectl:</div>${commandBlock(info.node_probe.account_command)}` : ""}</div>
+            ${(info.node_probe?.account_command || info.node_probe?.account_note) && can("admin") ? `<div class="dim xs" style="margin-top:6px">One feature needs a one-time step: freeing Homestead's data volume when it is stuck after a restart. ${esc(info.node_probe.account_note || "Run once, wherever you use kubectl:")}</div>${info.node_probe.account_command ? commandBlock(info.node_probe.account_command) : ""}` : ""}</div>
           ${permissionsCell(info.permissions)}
           ${can("admin") ? ownProbesCell() : ""}
         </div>
@@ -862,7 +862,7 @@ function permissionsCell(state) {
   state = state || { state: "pending", detail: "" };
   return `<div><span>Permissions ${tip("Homestead updates its own permissions with each release, so new features have what they need. Allowing this is a one-time command.")}</span>
     <b>${esc(PERMISSION_WORDS[state.state] || state.state)}</b><small>${esc(state.detail || "")}</small>
-    ${state.state === "manual" && can("admin") ? `<div class="dim xs" style="margin-top:6px">Run once, wherever you use kubectl:</div>${commandBlock(state.command)}` : ""}
+    ${state.state === "manual" && can("admin") ? `<div class="dim xs" style="margin-top:6px">${esc(state.command_note || "Run once, wherever you use kubectl:")}</div>${state.command ? commandBlock(state.command) : ""}` : ""}
     ${can("admin") && state.state === "manual" ? '<div class="row" style="margin-top:6px"><button class="btn sm" onclick="permissionsRecheck()">Check again</button></div>' : ""}</div>`;
 }
 

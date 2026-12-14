@@ -343,6 +343,8 @@ class RolloutTests(unittest.TestCase):
             ROLLOUT.tick(now=clock)
             rollout = ROLLOUT._load().get("rollout") or {}
             if "waiting for volume copies" in rollout.get("message", ""):
+                self.assertIn("of 15 minutes elapsed", rollout["message"])
+                self.assertIn("stay online", rollout["message"])
                 waited = True
                 self.refuse.pop("node-1", None)        # the copies are whole again
             self.finish_restarts()

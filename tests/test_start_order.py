@@ -109,6 +109,40 @@ class SettingTests(Fixture):
         got = self.clean("lab", "app-1", {"after": [{"ns": "homestead", "app": "homestead"}]})
         self.assertEqual([{"ns": "homestead", "app": "homestead", "service": "homestead", "port": 8080}], got["after"])
 
+    def test_a_service_only_this_app_uses_is_the_default_over_one_shared_with_other_apps(self):
+        """Names sort shop-all before shop-db, and shop-all also answers once the web pod is ready."""
+        db = deployment("lab", "shop-db-app")
+        db["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "db"}
+        web = deployment("lab", "shop-web")
+        web["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "web"}
+        self.deps += [db, web]
+        shared = service("lab", "shop-all", "shop", 9100)
+        own = service("lab", "shop-db", "shop", 5432)
+        own["spec"]["selector"] = {"app": "shop", "tier": "db"}
+        self.svcs += [shared, own]
+        self.assertEqual([{"name": "shop-db", "ports": [5432]}, {"name": "shop-all", "ports": [9100]}],
+                         START.services_for("lab", "shop-db-app", self.deps, self.svcs))
+        # Another namespace's pods with the same labels do not share a Service; a StatefulSet's do.
+        other = deployment("other", "shop-web")
+        other["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "web"}
+        self.deps.remove(web)
+        self.deps.append(other)
+        self.assertEqual(["shop-all", "shop-db"], sorted(s["name"] for s in START.services_for("lab", "shop-db-app", self.deps, self.svcs)))
+        self.assertEqual("shop-all", START.services_for("lab", "shop-db-app", self.deps, self.svcs)[0]["name"],
+                         "shop-all still selects only this app in the namespace, and sorts first by name")
+        sts = statefulset("lab", "shop-cache")
+        sts["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "cache"}
+        self.deps.append(sts)
+        self.assertEqual("shop-db", START.services_for("lab", "shop-db-app", self.deps, self.svcs)[0]["name"],
+                         "a matching StatefulSet makes shop-all shared")
+        self.deps.remove(sts)
+        self.deps.append(web)
+        got = self.clean("lab", "app-1", {"after": [{"ns": "lab", "app": "shop-db-app"}]})
+        self.assertEqual({"ns": "lab", "app": "shop-db-app", "service": "shop-db", "port": 5432}, got["after"][0])
+        named = self.clean("lab", "app-1", {"after": [{"ns": "lab", "app": "shop-db-app", "service": "shop-all"}]})
+        self.assertEqual(("shop-all", 9100), (named["after"][0]["service"], named["after"][0]["port"]),
+                         "a shared Service is still offered, and chosen when named")
+
     def test_dependency_needs_a_service_and_its_port(self):
         self.svcs = [s for s in self.svcs if s["metadata"]["name"] != "app-2"]
         self.assertEqual("app-2 has no Service with a TCP port, so nothing can tell when it is ready",

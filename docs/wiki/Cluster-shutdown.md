@@ -77,11 +77,17 @@ Activity reads "Shut down cluster · started by the UPS rule".
 
 What the rule never does:
 
-- **It never starts from silence.** Only a fresh battery reading counts. A
-  UPS that stops answering, a late reading, a reading with no power state,
-  `OL` together with `OB`, or a calibration (`CAL`) holds the countdown where
-  it is and raises a critical alert. A fresh mains reading before the start
-  ends the countdown.
+- **It never starts from silence.** Only a fresh battery reading starts it.
+  The time on battery is real time since the power cut began, counted while
+  the last fresh reading said on battery: a UPS that stops answering, a late
+  reading or a reading with no power state does not stop the count, and the
+  shutdown starts at the next fresh battery reading once the limit has
+  passed. After three or more failed reads in a row, it waits for two fresh
+  battery readings in a row. Reads that keep failing (two of the last five) raise a critical
+  alert. `OL` together with `OB`, or a calibration (`CAL`), holds the count
+  where it is and raises a critical alert. Three fresh mains readings in a
+  row (about 30 seconds) end the power cut; a battery reading between them
+  keeps the same cut and its count.
 - **It never starts on one reading.** The time on battery and a runtime
   below the limit each need two battery readings in a row.
 - **It never starts on low battery or a forced shutdown.** A UPS usually
@@ -98,26 +104,39 @@ What the rule never does:
   start (the start failed, or the shutdown failed, stayed in its first step
   with no progress for 5 minutes, or passed its deadline), a critical alert
   says **The UPS rule could not shut the cluster down**: shut it down by
-  hand. Either holds until a fresh mains reading, however long the UPS is
-  silent meanwhile. If the shutdown's record
+  hand. Either alert ends with a fresh mains reading. The rule itself holds
+  until three fresh mains readings in a row, however long the UPS is silent
+  meanwhile, so a mains blip never lets it start again in the same cut. If the shutdown's record
   cannot be read, the rule holds, starts nothing else, and warns after three
   looks (about 90 seconds).
 - **It sends the UPS no command.** Homestead only reads the UPS.
 
 **Cancel UPS shutdown** holds the rule for the rest of the power cut,
-until a fresh mains reading, however long the UPS is
-silent meanwhile. A countdown that was not cancelled ends with a fresh mains
-reading too, or when no battery reading has come for 5 minutes: the next
-battery reading then starts a new count from zero, so a count never carries
-over from an earlier cut. An admin who cancels the rule's shutdown from
+until three fresh mains readings in a row, however long the UPS is
+silent meanwhile. A countdown that was not cancelled ends the same way. A
+silence does not end it: when the UPS answers on battery again, the silence
+counts as time on battery. A silence longer than the runtime the UPS last
+reported on battery, after which the UPS reports clearly more runtime than
+before (by a minute or a tenth of it, whichever is more), starts the count
+again from zero: the battery could not have lasted that long and has
+recharged, so mains came back unseen. A silence longer than that runtime plus
+30 minutes starts it again whatever the UPS reports. A UPS that reports no
+runtime gets the time limit plus 30 minutes as the bound instead. These
+bounds assume that no power cut stays unseen longer than the time limit plus
+the 30 minutes a cluster shutdown is given. For a UPS with no runtime whose
+battery lasts longer than that, a longer silence starts the count again, so
+the shutdown starts late. A silence also ends a cancel, or a start whose
+shutdown never ran. A wall clock set back starts the count again from zero
+too. An admin who cancels the rule's shutdown from
 **Shut down cluster** has cancelled the power cut's shutdown too: the card
 says so, with no alert. **Remove UPS** forgets a cancel, and the mark of a
 start, along with the countdown.
 
 Turning the rule on during a power cut counts from then: the countdown
 starts at zero, unless this power cut's shutdown was already cancelled or started: turning
-the rule off and on again keeps that. Nothing is counted while the rule is
-off.
+the rule off and on again keeps that. Saving a changed limit during a power
+cut also counts from zero; the dialog says so while the UPS is on battery.
+Nothing is counted while the rule is off.
 
 Once the shutdown has started, power coming back does not stop it: cancel it
 here until the power handover, as for any shutdown.
@@ -129,7 +148,8 @@ drains the apps (up to ten minutes), waits for the volumes to detach (up to
 five), and only then turns the hosts off. All of it runs on battery. Set the
 time limit, and the runtime limit if set, so the battery lasts through the
 whole shutdown. Low battery comes too late for that, which is why it never
-starts the shutdown.
+starts the shutdown. A time limit at or above the runtime the UPS reports on
+mains is saved, with a warning: the battery may run out before the limit.
 
 If the battery runs out before the power handover, the hosts lose power
 still cordoned, and the recovery helper that would bring the apps back was
@@ -154,17 +174,20 @@ Limits to know:
 - It knows only what one NUT server says. The NUT server, and every switch
   between it and the cluster, must be on the UPS too: if the NUT server goes
   down first, the countdown holds and no shutdown starts.
-- The time on battery is counted from readings, so a slow round counts less
-  than real time: the shutdown starts after **at least** the set minutes.
+- The time on battery is real time, but the shutdown starts only on a fresh
+  battery reading: when the UPS cannot be read at the limit, it starts at the
+  first battery reading after it.
 - A UPS self-test switches to battery for a short time, and counts as on
   battery: keep the time limit longer than a self-test.
 - An old battery may report low battery (`LB`) even on mains. It may not
   last until the limit in a power cut. The card and an alert say when the UPS
   reports low battery on mains. The battery may need replacing.
 - A UPS that reports no runtime never meets the runtime limit; only the time
-  on battery starts the shutdown. When the
-  UPS reports less runtime on mains than the limit (an ageing battery), the
-  runtime limit is held, with a warning, until it is saved again.
+  on battery starts the shutdown. When the UPS reports on mains no more
+  runtime than the limit (a battery that recharges after a power cut, or an
+  ageing one), the runtime limit is held, with a warning, until a mains
+  reading reports more than the limit by a minute or a tenth of it,
+  whichever is more, or the limit is saved again.
 
 These rest on how UPSes and NUT usually behave, not on anything Homestead
 checks: what a self-test, an old battery and low battery look like.

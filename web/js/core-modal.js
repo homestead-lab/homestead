@@ -76,7 +76,11 @@ function modal(t, h, wide, contextClass = "") {
   $("#modal").classList.remove("hidden");
   paintModalBack();
   syncDialogHead();
-  if (opening || retitled) focusModal();
+  if (opening || retitled) {
+    // The shared box can retain the previous dialog's scroll position.
+    $(".modalbox").scrollTop = 0;
+    focusModal();
+  }
 }
 
 /* Every dialog is drawn by the dialog engine (design.md, Dialog shapes).
@@ -292,10 +296,7 @@ function syncDialogRequirement(body) {
     const [target, label] = requirement;
     const pane = target.closest(".stepper-pane");
     const section = pane?.hidden && document.getElementById(pane.getAttribute("aria-labelledby"))?.textContent.trim();
-    const remaining = pane && target.hasAttribute("data-drain-ack")
-      ? pane.querySelectorAll("input[data-drain-ack]:not(:checked):not(:disabled)").length : 0;
-    const words = remaining ? `Review ${remaining} remaining risk${remaining === 1 ? "" : "s"}`
-      : section ? label + " · " + section : label;
+    const words = section ? label + " · " + section : label;
     if (!link) {
       link = document.createElement("button");
       link.type = "button";

@@ -439,6 +439,39 @@ def observe_pr_guest(guest, sysctls):
             "machine_id": guest.ssh("cat /etc/machine-id").strip()}
 
 
+def homestead_pod(guest):
+    """The handoff Job shares labels with the app. Only inspect the deployment's ready pods."""
+    rows = json.loads(guest.kubectl("-n lab get deployments,replicasets,pods -o json --request-timeout=15s",
+                                    timeout=30))["items"]
+    def resources(kind):
+        return (r for r in rows if r["kind"] == kind and not r["metadata"].get("deletionTimestamp"))
+    def owned(row, kind, uids):
+        return any(o.get("controller") and o.get("kind") == kind and o.get("uid") in uids
+                   for o in row["metadata"].get("ownerReferences", []))
+    app = next((r for r in resources("Deployment") if r["metadata"]["name"] == "homestead"), None)
+    if not app:
+        raise RuntimeError("Waiting for the Homestead deployment")
+    images = [c["image"] for c in app["spec"]["template"]["spec"]["containers"] if c["name"] == "homestead"]
+    replicas = {r["metadata"]["uid"] for r in resources("ReplicaSet")
+                if owned(r, "Deployment", {app["metadata"]["uid"]})}
+    pending = []
+    for pod in resources("Pod"):
+        if not owned(pod, "ReplicaSet", replicas):
+            continue
+        status = pod.get("status", {})
+        if (status.get("phase") == "Running"
+                and any(c["type"] == "Ready" and c["status"] == "True" for c in status.get("conditions", []))
+                and len(images) == 1 and any(c["name"] == "homestead" and c["image"] == images[0]
+                                              for c in pod["spec"]["containers"])):
+            return shlex.quote("pod/" + pod["metadata"]["name"])
+        reasons = [c["state"]["waiting"].get("reason", "waiting")
+                   for c in status.get("containerStatuses", []) if "waiting" in c.get("state", {})]
+        phase = status.get("phase", "unknown")
+        pending.append(f"{pod['metadata']['name']} {phase} {' '.join(reasons)}".strip())
+    detail = ", ".join(pending) or "no active pods owned by the deployment"
+    raise RuntimeError("Waiting for a ready Homestead pod owned by the current deployment: " + detail)
+
+
 def observe_pr_restart(guest, sysctls):
     reading = apparmor_reading(guest)
     observed = observe_pr_guest(guest, sysctls or [APPARMOR + "=" + reading["value"]])
@@ -446,7 +479,7 @@ def observe_pr_restart(guest, sysctls):
         # The host controller persists its own one-time result. Neither change
         # the setting nor infer who changed it from the runtime value alone.
         name = guest.ssh("hostname").strip()
-        receipt = json.loads(guest.kubectl("-n lab exec deployment/homestead -c homestead -- cat /data/apparmor-fix.json")).get(name) or {}
+        receipt = json.loads(guest.kubectl(f"-n lab exec {homestead_pod(guest)} -c homestead -- cat /data/apparmor-fix.json")).get(name) or {}
         conf = guest.ssh("cat /etc/sysctl.d/91-homestead-apparmor.conf")
         assignments = [line.strip() for line in conf.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         observed["apparmor_remediation"] = {"node": name, "result": receipt.get("result"), "applied_at": receipt.get("at"),
@@ -490,13 +523,14 @@ def run(args):
                         network_trial(results, guest, part)
                     smoke(guest, marker, results, stores, observe_apparmor=pr_smoke)
                 if args.platform:
-                    versions = platform_checks.inventory(guest)
+                    first = next((row for row in results if row["check"] == "platform-inventory"), {})
+                    versions = (platform_checks.pressure_inventory(guest, first["installed_with"])
+                                if prefix == "pressure" and first.get("installed_with") else platform_checks.inventory(guest))
                     environment = platform_checks.environment(guest, args.sysctl)
                     name = "platform-inventory" if prefix == "smoke" else "platform-inventory-pressure"
                     results.append({"check": name, "passed": versions.get(part) == version,
                                     "installed_with": versions, "test_environment": environment})
                     if prefix == "pressure":
-                        first = next((row for row in results if row["check"] == "platform-inventory"), {})
                         if first.get("installed_with") != versions or first.get("test_environment") != environment:
                             results[-1].update(passed=False, inconclusive=True,
                                                detail="The two guests did not report the same platform and host versions.")

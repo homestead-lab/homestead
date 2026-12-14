@@ -82,8 +82,15 @@ class CombinationTests(unittest.TestCase):
         self.assertIsNone(C.transition(self.doc, self.b, "cdi", "v1.66.1"))
 
     def test_static_target_requires_exact_observed_kernel_and_signed_full_host(self):
+        for release in ("2.9.1", "2.9.2-dev.4"):
+            current = self.a | {"homestead": release}
+            self.assertEqual(self.a, C.installed_record(self.doc, current))
+            self.assertEqual(self.b, C.transition(self.doc, current, "cdi", "v1.67.0"))
+            legacy = dict(self.a)
+            del legacy["kernel_package_version"]
+            self.assertFalse(C.matches_installed(self.doc, legacy, current))
         for change in ({"kernel_package_version": ""}, {"kernel_package_version": "7.0.0-44.45"},
-                       {"homestead": "2.9.1"}, {"topology": C.HA}, {"host": self.a["host"] | {"sysctls": {}}}):
+                       {"homestead": ""}, {"topology": C.HA}, {"host": self.a["host"] | {"sysctls": {}}}):
             with self.subTest(change=change):
                 self.assertIsNone(C.transition(self.doc, self.a | change, "cdi", "v1.67.0"))
         target = dict(self.b)

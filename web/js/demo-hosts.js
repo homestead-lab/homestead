@@ -106,6 +106,16 @@
     "/api/nodes": nodes, "/api/nodes/uptime": () => demoWithDeclared(),
     // After the last host restart (#1290): everything it moved runs again.
     "/api/nodes/restart-ready": { node: "harvester-node2", finished_at: "2026-11-10T08:12:00Z", ready: true, not_running: [], short_of_copies: [] },
+    "/api/lh/restart-prep": (url, init) => {
+      if (init?.method === "POST") return { operation: { id: "demo-restart-prep" }, demo: true };
+      const nodes = url.searchParams.getAll("node"), node = nodes.length === 1 ? nodes[0] : nodes, gb = 2 ** 30;
+      return { node, volumes: [
+        { claim: "media-library", actions: ["check"], total: 3, checked: 2, head: 0.2*gb, unchecked: 574*gb },
+        { claim: "backup", actions: ["snapshot"], total: 0, checked: 0, head: 86*gb },
+        { claim: "homeassistant-config", actions: [], total: 2, checked: 2, head: 0.4*gb },
+        { claim: "frigate-media", actions: [], reason: "Excluded by the volume’s snapshot policy." },
+      ].map(r => ({ ...r, node:nodes[0], namespace: "lab", volume: r.claim, token: "demo", margin: 920*gb })) };
+    },
     // Each host's ports (host-ports.js): one plain uplink with a spare, one
     // bond running on a slow member with CRC errors, one LACP bond the switch
     // is not answering.
@@ -176,7 +186,10 @@
       const every = run && run.nodes.length === 3;
       return { applies: true, every_s: 21600, checking: { running: false, hosts: [], done: [], failed: {} },
         hosts: Object.fromEntries(Object.keys(DEMO_OS_WAITING).map(name => [name, host(name)])),
-        settings: { schedule: { enabled: true, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", single_copy: false, manage: "ubuntu" },
+        settings: { schedule: { enabled: true, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", single_copy: false, manage: "ubuntu",
+          canary: "", soak_h: 24 },
+        // The hosts the first-host setting offers: not the leader's (harvester-node1).
+        canary_choices: ["harvester-node2", "harvester-node3"],
         rollout: !run ? lastRun : ended
           ? { id: "os-2", status: "succeeded", reason: every ? "asked" : "asked-hosts", finished: now, nodes: run.nodes, results: [],
               message: `${run.nodes.length} host${run.nodes.length === 1 ? "" : "s"} done; 0 restarted` }
@@ -186,7 +199,10 @@
     },
     "/api/os-updates/preview": url => {
       const own = "harvester-node1", names = url.searchParams.getAll("node").sort((a, b) => (a === own) - (b === own) || a.localeCompare(b));
+      // The first host (#1652): automatic, the one with the fewest apps that is not the leader's.
+      const choices = names.length > 1 ? names.filter(n => n !== own) : [];
       return { restart_policy: "when-needed", single_copy: false, blocked: window.__demoOsRun ? "An OS update is already running. It must end first." : "", review_token: "demo",
+        first_host: { name: choices[0] || "", chosen: "", auto: choices[0] || "", fallback: "", choices }, soak_s: 86400,
         hosts: names.map(node => { const updates = DEMO_OS_WAITING[node] || []; return { node, ready: true, updates, security: updates.filter(u => u.security).length,
           reboot: node === "harvester-node2", reboot_for: node === "harvester-node2" ? "linux-image-6.8.0-90-generic" : "", at: Math.floor(Date.now() / 1000) - 15660,
           homestead_here: node === own, restart_refusal: node === own ? DEMO_OS_REFUSAL : "", restart_reasons: node === own ? DEMO_OS_REASONS : [],
@@ -208,7 +224,7 @@
         at: Math.floor(Date.now() / 1000) - 15660, homestead_here: node === "harvester-node1", restart_refusal: reboot ? DEMO_OS_REFUSAL : "",
         restart_reasons: reboot ? DEMO_OS_REASONS : [], restart_may_clear: false, restart_unread: "", busy: "" });
       return { restart_policy: "when-needed", single_copy: false, blocked: window.__demoOsRun ? "An OS update is already running. It must end first." : "",
-        review_token: "demo", continues: "os-1", canary: "harvester-node2", credit_s: 0,
+        review_token: "demo", continues: "os-1", canary: "harvester-node2", credit_s: 0, soak_s: 86400,
         stopped: "harvester-node2 was updated first but not restarted, so the update stopped there and the other hosts were left as they are. "
           + "They follow only once harvester-node2 has run its updates for a day; needing a restart: harvester-node2 (some workloads have no other host to run on).",
         hosts: [host("harvester-node2", true), { ...host("harvester-node3", false), updates: DEMO_OS_WAITING["harvester-node3"] },
@@ -342,7 +358,10 @@
         const body = JSON.parse(init.body || '{}');
         window.__demoUpsRule = {on:!!body.on, after_minutes:body.after_minutes ?? rule.after_minutes,
           runtime_below_minutes:body.runtime_below_minutes ?? rule.runtime_below_minutes};
-        return {ok:true, rule:window.__demoUpsRule};
+        // The demo UPS reports 40 minutes on mains: a time limit at or above it is saved with a warning.
+        const warning = window.__demoUpsRule.on && (window.__demoUps || 'mains') === 'mains' && window.__demoUpsRule.after_minutes * 60 >= 2400
+          ? `The battery may run out before the time limit. The UPS reports about 40 minutes of runtime on mains, and the limit is ${window.__demoUpsRule.after_minutes} minutes on battery.` : '';
+        return {ok:true, rule:window.__demoUpsRule, ...(warning ? {warning} : {})};
       }
       return rule;
     },

@@ -16,11 +16,11 @@ import test_unraid_import_waits as waits
 DVS, NS, CLAIMS = waits.DVS, waits.NS, waits.CLAIMS
 VMS = f"/apis/kubevirt.io/v1/namespaces/{NS}/virtualmachines"
 VMIS = f"/apis/kubevirt.io/v1/namespaces/{NS}/virtualmachineinstances"
-BASE = waits.ImportWaitTests
 
 
 class CancelKeepsDisksInUseTests(unittest.TestCase):
-    # The import walk of tests/test_unraid_import_waits.py, without its own tests.
+    # A module-level TestCase alias would run all the import tests here too.
+    BASE = waits.ImportWaitTests
     setUp = BASE.setUp
     path, phase, look, ref, to_convert, claim, upload_pod, bound_disk = (
         BASE.path, BASE.phase, BASE.look, BASE.ref, BASE.to_convert, BASE.claim, BASE.upload_pod, BASE.bound_disk)

@@ -103,13 +103,18 @@ window.nodePromoteStart = async node => {
     toast(r.detail || `Making ${node} a server`, "ok"); closeModal(); refresh(true);
   } catch (e) { toast(e.message, "bad"); }
 };
-// What would keep the host from draining: each one ticked ("drain anyway")
-// before the normal cordon and drain. Force and a planned outage send no drain.
+// What would keep the host from draining, accepted with one tick beside the
+// typed name before the normal cordon and drain. Force and a planned outage send no drain.
 const nodePowerDrainBlockers = plan => plan && !plan.force && !plan.planned_outage ? plan.drain_blockers || [] : [];
-// Each tick carries its row's id: what counts is which rows the open dialog
-// has ticked, so a stale review brought back by Back acknowledges nothing
-// next to other text, and the server's exact-set check sees any mismatch.
-const nodePowerTickedIds = () => $$("input[data-drain-ack]").filter(x => x.checked).map(x => x.dataset.drainAck);
+// The tick carries the ids of the rows it accepts (Kubernetes names, so no
+// spaces): what counts is which rows the open dialog has ticked, so a stale
+// review brought back by Back acknowledges nothing next to other text, and
+// the server's exact-set check sees any mismatch.
+const nodePowerTickedIds = () => $$("input[data-drain-ack]").filter(x => x.checked).flatMap(x => x.dataset.drainAck.split(" "));
+// One tick for every risk, in the confirmation area beside the typed name, so
+// everything the button waits for is in view whichever section is open (#1705).
+const drainRisksAck = (id, rows, onchange, attrs = "") => UI.ack(id, rows.length === 1 ? "Accept the risk" : `Accept the ${rows.length} risks`,
+  { onchange, attrs: `${attrs} data-drain-ack="${esc(rows.map(b => b.id).join(" "))}"` });
 const nodePowerBlockersTicked = plan => {
   const rows = nodePowerDrainBlockers(plan);
   if (!rows.length) return true;
@@ -222,9 +227,12 @@ const NODE_POWER = UI.reviewFlow({
       volumes.length ? ["Storage", volumes.some(v => v.risk === "unavailable") ? UI.chip("Some volumes will be unavailable", "bad")
         : volumes.some(v => v.risk === "single-copy") ? UI.chip("Some volumes will have only one copy", "warn")
         : "Other hosts have healthy copies"] : null,
+      plan.ready && drainBlockers.length ? ["Risks", UI.button(`Review ${plural(drainBlockers.length, "risk")}`, `UI.selectSection("hostPower","drain")`)] : null,
       plan.ready ? ["On return", outage || forced ? "Check apps, VMs and storage." : plan.cordoned
         ? "The host will continue to refuse new apps." : "The host accepts new apps once storage is ready."] : null,
     ], {rows:true}),
+    action === "reboot" && !forced && !outage && volumes.length && can("admin")
+      ? UI.button("Prepare for restart", `restartPrep(${jsArg(node)})`, { id: "pw_prepare", attrs: 'data-need="admin"' }) : "",
   ].join("");
   const apps = plan.hold ? (hold.length
       ? `<p class="ui-help">${outage ? "Nothing can move off the only host. Each app stops cleanly and starts again afterwards."
@@ -245,8 +253,8 @@ const NODE_POWER = UI.reviewFlow({
     ? UI.table([{ label: "Volume" }, { label: "Copies" }], volumes.map(v => [`<span class="mono">${esc(v.claim)}</span>`, UI.chip(...(risk[v.risk] || risk.resync))]))
     : `<div class="ui-empty">No volume copies were found on this host.</div>`;
   // A removable row's button opens its own review (nodePowerRemoveOrphans).
-  const blockersHtml = plan.ready ? `<p class="ui-help">Apps may stop. Review each risk.</p>` : "";
-  const risks = blockersHtml + drainBlockers.map((b, i) => `<div>${plan.ready ? UI.ack(`pw_blocker_${i}`, b.what, { onchange: "nodePowerReady()", attrs: `data-drain-ack="${esc(b.id)}"` }) : esc(b.what)}
+  const blockersHtml = plan.ready ? `<p class="ui-help">Apps may fail to move. Resolve or accept each risk.</p>` : "";
+  const risks = blockersHtml + drainBlockers.map((b, i) => `<div>${esc(b.what)}
       ${UI.more("Resolution", `${esc(b.why)} ${esc(b.fix)}`, false, `pw_blocker_fix_${i}`)}${!b.can_remove ? ""
         : can("admin") ? UI.button("Remove leftover records", `nodePowerRemoveOrphans(${i})`, { id: `pw_blocker_remove_${i}`, attrs: `data-drain-blocker="${esc(b.id)}"` })
         : `<p class="ui-help">An admin can remove these leftover records here.</p>`}</div>`).join("");
@@ -267,6 +275,7 @@ const NODE_POWER = UI.reviewFlow({
       : "Shut down anyway. The whole cluster stays offline until the host is turned on manually.", {onchange:"nodePowerReady()"}) : "",
     !outage && (plan.hold ? strandedMove : plan.stranded?.length) ? UI.ack("pw_allow", `Leave ${plan.stranded.length === 1 ? "1 app or VM" : `${plan.stranded.length} apps and VMs`} offline`, {onchange:"nodePowerReady()"}) : "",
     plan.requires_data_ack ? UI.ack("pw_data", "Continue despite the risk to volume copies", {onchange:"nodePowerReady()"}) : "",
+    drainBlockers.length ? drainRisksAck("pw_blockers", drainBlockers, "nodePowerReady()") : "",
     UI.typedConfirm({ id: "pw_confirm", expect: node, oninput: "nodePowerReady()" }),
   ].join("") : "";
   childModal(`${forced ? `Forced ${verb.toLowerCase()}` : verb} · ${node}`, UI.sectionForm("hostPower", sections,
@@ -428,6 +437,6 @@ window.nodePowerFollow = (id, intro = "", initial = null) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  nodePowerDrainBlockers, nodePowerTickedIds, nodePowerBlockersTicked, powerImpact, orphanReview, NODE_POWER, NODE_POWER_FOLLOW, nodePowerSteps,
+  nodePowerDrainBlockers, nodePowerTickedIds, drainRisksAck, nodePowerBlockersTicked, powerImpact, orphanReview, NODE_POWER, NODE_POWER_FOLLOW, nodePowerSteps,
   nodePowerProgressMarkup
 };

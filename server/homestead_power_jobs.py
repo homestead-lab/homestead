@@ -622,6 +622,19 @@ def allow_scheduling(item):
     return True
 
 
+def leave_for_person(item):
+    """A power job that ended with its host left cordoned for a person to check
+    (POWER.LEFT_FOR_PERSON): its mark becomes person:<job id> (homestead_cordon),
+    so no later job's release uncordons the host; only a person does, on the
+    Hosts page. Only a cordon still carrying this job's mark: one a person took
+    over, or on a Node replaced since, is left as it is. Leader only; safe to
+    run twice. -> its Outcome, or None when there was nothing of its own to leave."""
+    ref = item.get("ref") or {}
+    if not LEADER.is_leader() or not ref.get("cordon_held") or ref.get("uncordoned") or ref.get("cordon_kept"):
+        return None
+    return CORDON.leave_for_person(ref["node"], CORDON_KIND, item["id"])
+
+
 def release_held_power(operation_id):
     """Start what waits for a host on other hosts now, without waiting for it."""
     with OPS.transaction() as t:

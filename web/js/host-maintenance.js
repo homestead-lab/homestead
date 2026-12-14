@@ -100,6 +100,8 @@
       plan.ready ? UI.fields(
         UI.field("Reason", `<input id="mm_reason" required pattern=".*\\S.*" maxlength="120" autocomplete="off" placeholder="Drive swap" oninput="hostMaintenanceReady()">`),
         UI.field("Duration", hoursSelect("mm_hours"), { help: "After this time, downtime counts as an outage. New apps still cannot start here." })) : "",
+      // On a phone the sections are a dropdown: this opens the risks the tick accepts.
+      plan.ready && drain.length ? UI.button(`Review ${plural(drain.length, "risk")}`, `UI.selectSection("hostMaintenance","drain")`) : "",
     ].join("");
     const apps = hold.length ? UI.table([{ label: "App or VM" }, { label: "During maintenance" }], hold.map((h, i) => [
       `<span class="mono">${esc(h.ns)}/${esc(h.name)}</span>`,
@@ -110,7 +112,7 @@
     const copies = volumes.length ? UI.table([{ label: "Volume" }, { label: "Copies elsewhere" }], volumes.map(v => [`<span class="mono">${esc(v.claim)}</span>`, UI.chip(String(v.healthy_elsewhere), v.risk === "unavailable" ? "bad" : v.risk === "single-copy" ? "warn" : "ok")]))
       : `<div class="ui-empty">No Longhorn copy on this host was found.</div>`;
     const blockers = (plan.ready ? `<p class="ui-help">Maintenance may be delayed. Resolve or accept each risk.</p>` : "") + drain.map((b, i) =>
-      `<div>${plan.ready ? UI.ack(`mm_blocker_${i}`, b.what, { onchange: "hostMaintenanceReady()", attrs: `data-mm-ack="1" data-drain-ack="${esc(b.id)}"` }) : esc(b.what)}${UI.more("Resolution", `${esc(b.why)} ${esc(b.fix)}`, false, `mm_blocker_fix_${i}`)}${!b.can_remove || outage ? ""    // a planned outage has no drain, so the shared review has nothing to remove
+      `<div>${esc(b.what)}${UI.more("Resolution", `${esc(b.why)} ${esc(b.fix)}`, false, `mm_blocker_fix_${i}`)}${!b.can_remove || outage ? ""    // a planned outage has no drain, so the shared review has nothing to remove
         : can("admin") ? UI.button("Remove leftover records", `nodePowerRemoveOrphans(${i},'maintenance')`, { id: `mm_blocker_remove_${i}`, attrs: `data-drain-blocker="${esc(b.id)}"` })
         : `<p class="ui-help">An admin can remove these leftover records here.</p>`}</div>`).join("");
     const sections = [{ key: "summary", title: "Summary", html: summary },
@@ -125,6 +127,7 @@
       outage ? ack("mm_outage", "Restarting or shutting down this host takes the entire cluster offline, including Homestead.") : "",
       stranded ? ack("mm_allow", `Leave ${plan.stranded.length === 1 ? "1 app or VM" : `${plan.stranded.length} apps and VMs`} down`) : "",
       plan.requires_data_ack ? ack("mm_data", "Continue despite the risk to volume copies") : "",
+      drain.length ? drainRisksAck("mm_blockers", drain, "hostMaintenanceReady()", 'data-mm-ack="1"') : "",
       UI.typedConfirm({ id: "mm_confirm", expect: node, oninput: "hostMaintenanceReady()" })].join("") : "";
     childModal(`Maintenance · ${node}`, UI.sectionForm("hostMaintenance", sections,
       plan.ready ? UI.button("Start maintenance", "hostMaintenanceApply()", { kind: "pri", id: "mm_execute", disabled: true }) : "",
@@ -138,7 +141,7 @@
       node: plan.node, action: "maintenance", confirm: $("#mm_confirm").value.trim(), review_token: plan.review_token,
       reason: reasonNow(), hours: Number($("#mm_hours").value), choices,
       allow_cluster_outage: !!$("#mm_outage")?.checked, allow_stranded: !!$("#mm_allow")?.checked, allow_data_risk: !!$("#mm_data")?.checked,
-      allow_drain_blockers: [...$$("[data-drain-ack]")].filter(box => box.checked).map(box => box.dataset.drainAck) }) });
+      allow_drain_blockers: nodePowerTickedIds() }) });
     if (reply.operation) window.noteOperation?.(reply.operation);
     window.refreshOperations?.(true);
     return follow(reply.operation.id, plan.node);

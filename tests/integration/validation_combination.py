@@ -53,7 +53,7 @@ def observed(guest, desired, members=None, evidence=None):
         if len(nodes) != 1 or not any(c["type"] == "Ready" and c["status"] == "True" for c in nodes[0]["status"]["conditions"]):
             raise ValueError("the cluster did not report one ready node")
         host = host_info(guest, desired)
-    versions = guest.kubectl("-n lab exec deployment/homestead -c homestead -- python3 -c "
+    versions = guest.kubectl(f"-n lab exec {vm.homestead_pod(guest)} -c homestead -- python3 -c "
                              + shlex.quote("import os,sys;sys.path.insert(0,'/srv');import homestead_version as v;"
                                            "print(v.VERSION, os.environ.get('HOMESTEAD_VERSION', ''))")).split()
     if len(versions) != 2 or versions[0] != versions[1]:
@@ -190,7 +190,8 @@ def wait_for_deployment(guest, image):
         if deployed != [image]:
             raise ValueError(f"the guest deployment does not use the requested Homestead image {image}: {deployed}")
         count = deployment.get("status", {}).get("readyReplicas", 0)
-        return True if count == 1 else f"Homestead reports {count} ready replicas"
+        desired = deployment["spec"].get("replicas", 1)
+        return True if count == desired and desired > 0 else f"Homestead reports {count} of {desired} ready replicas"
     guest.wait("the requested Homestead deployment to be Ready", ready, 1800)
 
 
@@ -253,7 +254,8 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
         vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, fixture,
                  **({"members": members, "pressure_nodes": receipt.setdefault("pressure_nodes", [])} if members else {})))
         rows[-1].update(before_restart=before, volumes=after)
-        if phase == "upgrade" and not fixture.get("pressure_control", {}).get("blocked"):
+        # Do not spend a second ten-minute window on upgrade files before restoring the floor.
+        if phase == "upgrade" and (prefix != "pressure" or rows[-1]["passed"]):
             checks.read_holders(guest, marker, "edge", receipt.setdefault("after_upgrade_restart", {}), **marker_options)
         observe_stage(guest, trial, phase, "after_restart", receipt, kernel, members)
 
@@ -261,7 +263,14 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
 def record_recovery(guest, work, prefix, row, fixture, is_ha, members=None):
     reboot = next((c for c in row.get("checks", []) if c["check"] == combos.RESTARTS[prefix]), {})
     try:
-        (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, reboot.get("volumes", {})))
+        # During a kernel roll only the edge claims exist. Keep the last
+        # host's evidence even when storage failed before its marker read.
+        claims, evidence = prefix, reboot.get("volumes", {})
+        if "kernel_roll" in row and "checks" not in row:
+            claims = "edge"
+            last = (row["kernel_roll"] or [{}])[-1]
+            evidence = row.get("after_upgrade", last.get("volumes", {}))
+        (work / f"{prefix}-recovery.txt").write_text(checks.recovery_diagnostics(guest, claims, evidence))
     finally:
         if prefix == "pressure" and "original_floor" in fixture and (is_ha or reboot.get("passed") is False):
             options = {"marker_control": fixture["marker_control"]} if "marker_control" in fixture else {}
@@ -272,7 +281,28 @@ def record_recovery(guest, work, prefix, row, fixture, is_ha, members=None):
             (work / "pressure-relief-recovery.txt").write_text(checks.recovery_diagnostics(guest, prefix, recovery["volumes"]))
 
 
-def run(trial, phase, work, *, checkout=False, qualification=None):
+def daily_packages(packages):
+    if set(packages) != set(candidates.HOST_PACKAGES):
+        raise ValueError("Expected every managed Ubuntu host package")
+    pins = [shlex.quote(f"{name}={packages[name]}") for name in sorted(packages)]
+    return "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + " ".join(pins)
+
+
+def observe_packages(members, packages):
+    result = {}
+    for peer in members:
+        output = peer.ssh("dpkg-query -W -f='${db:Status-Status} ${Package}=${Version}\\n' "
+                          + " ".join(sorted(packages)))
+        installed = dict(line[10:].split("=", 1) for line in output.splitlines() if line.startswith("installed "))
+        if installed != packages:
+            raise ValueError(f"{peer.address} has different host packages: {installed}")
+        result[peer.address] = installed
+    if len(result) != 3:
+        raise ValueError("Expected host package observations from three servers")
+    return result
+
+
+def run(trial, phase, work, *, checkout=False, qualification=None, host_packages=None):
     if qualification and not checkout:
         raise ValueError("PR qualification requires a checkout build")
     target = trial["target"]
@@ -295,7 +325,10 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
             raise ValueError("kernel trial does not match the available archive revision and baseline")
     args = SimpleNamespace(release="resolute", kernel=package + "=" + version,
                            sysctl=[f"{k}={v}" for k, v in host["sysctls"].items()],
-                           boot_selection=rolling.boot_selection(host["kernel"]) if "kernel" in trial else "")
+                           boot_selection=rolling.boot_selection(host["kernel"]))
+    if host_packages is not None:
+        # Stage the host packages in cloud-init before the initial kernel reboot.
+        args.boot_selection = daily_packages(host_packages) + " && " + args.boot_selection
     result = {"trial": trial, "phase": phase, "build": "checkout" if checkout else "release",
               "run": os.environ["RUN_URL"], "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "revision": os.environ["TEST_REVISION"], "guests": {}}
@@ -303,18 +336,17 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
     image = validation_checkout.build(work, target["homestead"]) if checkout else None
     if qualification:
         result["control"] = qualification
-    for prefix in (("smoke",) if qualification == "ordinary" else combos.RESTARTS):
+    preview = trial.get("kind") == "kernel-preview"
+    for prefix in (("smoke",) if qualification == "ordinary" or preview else combos.RESTARTS):
         row = result["guests"][prefix] = {}
         try:
             is_ha = target['topology'] == combos.combinations.HA
             with (ha.cluster if is_ha else vm.fresh_guest)(work, args, prefix) as group:
                 guest = group[0] if is_ha else group
-                fixture = {}
+                fixture = {"marker_control": {}}
                 members = group if is_ha else None
-                if qualification:
-                    fixture["marker_control"] = {}
-                    if prefix == "pressure":
-                        fixture["pressure_control"] = row["pressure_control"] = fixture["marker_control"]
+                if qualification and prefix == "pressure":
+                    fixture["pressure_control"] = row["pressure_control"] = fixture["marker_control"]
                 try:
                     run_guest(guest, trial, phase, prefix, row, args.kernel, image,
                               members=members, fixture=fixture)
@@ -322,20 +354,32 @@ def run(trial, phase, work, *, checkout=False, qualification=None):
                     record_recovery(guest, work, prefix, row, fixture, is_ha, members)
                 if fixture.get("pressure_control", {}).get("relieved"):
                     observe_stage(guest, trial, phase, "after_relief", row, args.kernel, members)
-                    if phase == "upgrade":
-                        checks.read_holders(guest, fixture["marker"], "edge", row.setdefault("after_upgrade_relief", {}),
-                                            pressure_control=fixture["marker_control"])
-                if qualification and fixture["marker_control"].get("marker_mismatch") is True:
+                if (phase == "upgrade" and prefix == "pressure" and "after_upgrade_restart" not in row
+                        and any(c["check"] == "pressure-relief" for c in row["checks"])):
+                    checks.read_holders(guest, fixture["marker"], "edge", row.setdefault("after_upgrade_relief", {}),
+                                        pressure_control=fixture["marker_control"])
+                if fixture["marker_control"].get("marker_mismatch") is True:
                     raise ValueError("A workload reader observed different original file contents")
+                if host_packages is not None:
+                    row["host_packages"] = observe_packages(members, host_packages)
         except Exception as error:
             row["error"] = str(error)[-1500:]
             vm.log(f"{prefix} trial failed: {row['error']}")
         (work / "combination-receipt.json").write_text(json.dumps(result, indent=2))
-    if qualification:
+    if preview:
+        combos.validate_preview(result, trial, phase, result["run"], result["revision"])
+    elif qualification:
         verdict = combos.qualify_checkout(result, trial, phase, result["run"], result["revision"], qualification)
         vm.log(f"PR validator qualification: {verdict}")
     else:
-        combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
+        try:
+            combos.validate_receipt(result, trial, phase, result["run"], result["revision"])
+        except ValueError:
+            if host_packages is None or phase != "fresh":
+                raise
+            # The daily report is diagnostic only. The catalogue workflow
+            # still fails this rehearsal and proposes the warning separately.
+            return combos.conditional_record(result, trial, result["run"], result["revision"])
 
 
 if __name__ == "__main__":

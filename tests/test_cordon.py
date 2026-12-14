@@ -300,6 +300,29 @@ class CordonTest(unittest.TestCase):
         self.assertFalse(CORDON.leave_for_person("n1", "platform-upgrade", "A").done)
         self.assertEqual([], kube.writes)
 
+    def test_leave_for_person_on_a_persons_own_cordon_writes_nothing(self):
+        kube = self.kube(node(cordoned=True))
+        self.assertEqual(CORDON.Outcome(False, "n1", "not held by this job"),
+                         CORDON.leave_for_person("n1", "node-power", "A"))
+        self.assertEqual([], kube.writes)
+
+    def test_leave_for_person_on_a_cordon_only_another_job_holds_writes_nothing(self):
+        kube = self.kube(node(cordoned=True, cordoned_by="host-os:B"))
+        self.job("B", "host-os")
+        self.assertEqual(CORDON.Outcome(False, "n1", "not held by this job"),
+                         CORDON.leave_for_person("n1", "node-power", "A"))
+        self.assertEqual([], kube.writes)
+        self.assertEqual("host-os:B", mark(kube))
+
+    def test_leave_for_person_takes_an_older_mark_over_too(self):
+        kube = self.kube(node(cordoned=True, upgrade_cordon="A"))
+        self.assertEqual(CORDON.Outcome(True, "n1", CORDON.FOR_PERSON),
+                         CORDON.leave_for_person("n1", "platform-upgrade", "A"))
+        self.assertEqual("person:A", mark(kube))
+        self.assertNotIn(CORDON.NAMES.key("upgrade-cordon"), kube.object(PATH)["metadata"].get("annotations") or {})
+        self.assertEqual(CORDON.Outcome(True, "n1", CORDON.FOR_PERSON),
+                         CORDON.leave_for_person("n1", "platform-upgrade", "A"), "asked twice: done already")
+
     # The adopter contract ----------------------------------------------------
 
     def test_before_names_both_ways_a_host_was_cordoned_before(self):

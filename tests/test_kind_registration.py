@@ -62,7 +62,7 @@ STORAGE_APPS = [
     (CREBALANCE, {CREBALANCE.KIND: CREBALANCE.status}, {CREBALANCE.KIND}),
     (COMPONENTS, {"platform-upgrade": COMPONENTS.status}, {"platform-upgrade"}),
     (VM_MUTATION_JOB, {"vm-create": VM_MUTATION_JOB.status, "vm-edit": VM_MUTATION_JOB.status}, {"vm-create", "vm-edit"}),
-    (LH, {"protect-run": JOBS.run_status}, {}),
+    (LH, {"protect-run": JOBS.run_status, LH.PREP.KIND: LH.PREP.resolve}, {}),
     (MOVE_ENGINE, {"move": PLAN.op_state}, {}),
     (LHV2_SETUP, {"longhorn-v2-prepare": LHV2_SETUP.progress, "longhorn-v2-cleanup": LHV2_SETUP.CLEANUP.progress}, {}),
     (SHARES, {"share-remove": SHARES.removal_progress}, {}),

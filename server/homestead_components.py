@@ -153,11 +153,15 @@ def releases(kind, force=False):
                 value = [row.get("tag_name", "") for row in fetch_json(GITHUB.format(repo))
                          if not row.get("prerelease") and not row.get("draft")]
                 source = GITHUB.format(repo)
-            except urllib.error.HTTPError as failure:
-                if failure.code not in (403, 429):
+            except urllib.error.URLError as failure:
+                # A shared runner can be rate-limited or refused a connection
+                # to the API. Verify the same repository's public stable history.
+                # Never turn certificate failures or other HTTP errors into a fallback.
+                if isinstance(failure, urllib.error.HTTPError):
+                    if failure.code not in (403, 429):
+                        raise
+                elif not isinstance(failure.reason, ConnectionRefusedError):
                     raise
-                # The public site serves stable release history even when the
-                # shared IP's anonymous REST allowance is exhausted.
                 base = f"https://github.com/{repo}/releases"
                 value = _public_release_history(repo, base)
                 source = base + "?q=prerelease%3Afalse"
@@ -423,7 +427,7 @@ def report(force=False, *, live=False):
     mode = VALIDATED.settings()["platform"]
     combinations = VALIDATED.combination_catalog() if not live or mode != "custom" else {}
     spec, unavailable, restart_node = None, "", None
-    if combinations and VALIDATED.COMBINATIONS.rows(combinations):
+    if combinations and (VALIDATED.COMBINATIONS.rows(combinations) or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL)):
         try:
             spec = LIVE_COMBINATION.current(kget, NETWORK_PARTS, LIVE_COMBINATION.host_reader(live, combinations))
         except LIVE_COMBINATION.HostUpdatePending as error:
@@ -456,22 +460,36 @@ def report(force=False, *, live=False):
                         row["notes_url"] = NOTES[key].format(target or row["newest"])
     pairs = UPGRADE_CHECK.annotate(rows, kube)
     match = VALIDATED.COMBINATIONS.installed_record(combinations, spec)
+    import homestead_conditional as guarded
+    single = spec and spec["topology"] == "single-node" and "k3s" in spec["parts"]
+    if not match and spec and (single or combinations.get(VALIDATED.COMBINATIONS.WARNINGS)):
+        candidates = guarded.shared_platforms(combinations) if single else guarded.validated(combinations)
+        match = next((r for r in candidates
+                      if VALIDATED.COMBINATIONS.matches_installed(combinations, r, spec)), None)
     kernel_changed = spec and any(r["parts"] == spec["parts"] and r["topology"] == spec["topology"]
-                                  and r["homestead"] == spec["homestead"]
                                   and r["host"]["kernel"] != spec["host"]["kernel"]
                                   and VALIDATED.COMBINATIONS.host_matches({**r["host"], "kernel": spec["host"]["kernel"]}, spec["host"])
                                   for r in VALIDATED.COMBINATIONS.rows(combinations))
     no_match = (f"This platform combination has no signed test on kernel {spec['host']['kernel']}." if kernel_changed else
                 "No signed test matches this installed combination." if combinations else
                 "No signed combination has been published for this cluster.")
-    installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"]} if match else
+    installation = ({"tested": match["tested"], "run": match["install_run"], "id": match["id"],
+                     "tested_with": match["homestead"]} if match else
                     {"reason": unavailable or no_match})
     if restart_node:
         installation["restart_node"] = restart_node
+    if match and ("rolling_run" in match or "tested_topology" in match):
+        installation["storage_warning"] = match
+        if not live:
+            installation["disk_check"] = guarded.disk_check(kget, spec["topology"])
     if spec:
         installation["spec"] = spec
         if not live and mode == "validated":
             route = _move_path(combinations, spec, move_versions)
+            if single or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL):
+                import homestead_combination_move as move
+                installation["conditional"] = guarded.offers(combinations, spec, move_versions, kget, _move_path,
+                                                           move.review_blocker, checked=installation.get("disk_check"))
             installation["move"] = {"status": route["status"], "reason": route["reason"],
                                     "target_id": route["target_id"], "steps": len(route["steps"]),
                                     "untested": sum(s["combination"] is None for s in route["steps"])}
@@ -581,6 +599,10 @@ def _check_move_destination(document, observed, ref, step):
                                                       for r in rows):
         raise ValueError("The reviewed intermediate is withdrawn or includes a known-bad version.")
     tested = combined.transition(document, observed, part, target)
+    import homestead_conditional as guarded
+    if not tested and any(combined.matches_installed(document, r | {"withdrawn": False}, after)
+                          for r in guarded.guarded_steps(document, observed["topology"])):
+        raise ValueError("This set needs a separate disk review and confirmation.")
     if step.get("combination") != (tested and tested["id"]) or (not tested and ref.get("accept_untested") is not True):
         raise ValueError("The signed evidence or authorization for the exact intermediate has changed.")
 
@@ -595,6 +617,10 @@ def _reviewed_move_step(move_id, child_id=None):
     report_now = report(force=True, live=True)
     observed = report_now["installed_combination"].get("spec")
     document = VALIDATED.combination_catalog()
+    if "disks" in ref["plan"]:
+        layout = ref["plan"]["source"]["topology"]
+        document = MOVE.CONDITIONAL.scoped(document, ref["plan"]["target_id"], layout)
+        MOVE.CONDITIONAL.headroom(kget, ref["plan"]["disks"], topology=layout)
     _check_move_destination(document, observed, ref, step)
     part, target, current = step["part"], step["to"], step["from"]
     found = next((r for r in report_now["components"] if r.get("validation_part") == part), {})
@@ -1085,6 +1111,11 @@ def _claim(item, save, runs=None):
                 claimed.pop(name, None)
                 skipped[name] = "a person cordoned it on the Hosts page"
                 break
+            if _left_for_person(node):
+                # A job that ended left it for a person to check: no job takes it over.
+                claimed.pop(name, None)
+                skipped[name] = LEFT_FOR_PERSON
+                break
             meta = node["metadata"]
             mark = (meta.get("annotations") or {}).get(CORDON_MARK)
             if mark == own:
@@ -1146,6 +1177,11 @@ def _release(item):
                 break
             if node is None or (claimed.get(name) and node["metadata"].get("uid") != claimed[name]):
                 break  # gone, or a new Node by that name: nothing of ours to undo
+            if _left_for_person(node):
+                # A job - this one in a round run again, or another holding it
+                # too - left it for a person to check: only a person gives it back.
+                left[name] = LEFT_FOR_PERSON
+                break
             meta = node["metadata"]
             if (meta.get("annotations") or {}).get(CORDON_MARK) != own:
                 break  # someone has taken it over since
@@ -1173,6 +1209,28 @@ def _release(item):
         else:
             left[name] = "it kept changing while Homestead uncordoned it"
     return freed, left
+
+
+# Why a host stays cordoned at an upgrade's end that is the host's own state:
+# the job leaves its cordon to a person (homestead_cordon.leave_for_person), as
+# its words say ("Inspect each, and use Uncordon"), so no later job's release
+# takes it off. Another job working on it, or a read or write that failed, is not.
+FOR_PERSON_WHY = ("it is not Ready yet", "its upgrade is still running", "its upgrade job or pod was still running")
+LEFT_FOR_PERSON = "a job left it cordoned for a person to check"
+
+
+def _left_for_person(node):
+    return any(holder.startswith(CORDON.PERSON_KIND + ":") for holder in CORDON.holders(node))
+
+
+def _leave_for_person(item, left):
+    """At the upgrade's end: each host its job cordoned that stays cordoned for
+    one of FOR_PERSON_WHY is left for a person. Only while the mark is still
+    this job's (homestead_cordon checks, in one fenced patch)."""
+    own, claimed = str(item.get("id") or ""), item["ref"].get("cordoned") or {}
+    for name, why in sorted(left.items()):
+        if own and name in claimed and why in FOR_PERSON_WHY:
+            CORDON.leave_for_person(name, "platform-upgrade", own)
 
 
 def _said(freed, left):
@@ -1235,6 +1293,7 @@ def _end(item, outcome):
         left = {**left, **{name: unread for name in (ref.get("cordoned") or {}) if name not in ref["freed"] and name not in left}}
     elif going:
         left = {**left, **{name: "its upgrade job or pod was still running" for name in going if name not in left}}
+    _leave_for_person(item, left)
     left = {**(ref.get("skipped") or {}), **left}
     return status, progress, (message + _said(ref["freed"], left) + _left_word(left))[:500]
 
@@ -1503,6 +1562,7 @@ def cancel_run(item, _options):
         OPS.keep_cancel_ref(item)
         _remove_saved_plans(item, plans)
         freed, left = _release(item)
+        _leave_for_person(item, left)
         freed = sorted(set(item["ref"].get("freed") or []) | set(freed))
         left = {**(item["ref"].get("skipped") or {}), **skipped, **left}
         return ("Stopped: no further node is upgraded" + _said(freed, left) + _left_word(left))[:500]

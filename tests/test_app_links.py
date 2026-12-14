@@ -175,6 +175,19 @@ class LinkTests(SystemNamespaces):
         got = LINKS.links(START.targets([app], [db]), [svc("data", "db-hl", "db", 5432, clusterIP="None", publishNotReadyAddresses=True)], {})
         self.assertIsNone(got[("lab", "web")][0]["gate"], "linked and drawn, but no rule could be saved")
 
+    def test_the_gate_falls_back_to_the_apps_own_service_before_one_shared_with_other_apps(self):
+        """The named Service cannot show readiness, so the first that can is used: the one only this app selects,
+        though a shared one sorts first by name."""
+        app = wl("lab", "web", env=[env("DB_HOST", "shop-hl.lab.svc.cluster.local:5432")])
+        db = wl("lab", "shop-db", labels={"app": "shop", "tier": "db"})
+        cache = wl("lab", "shop-cache", labels={"app": "shop", "tier": "cache"})
+        own = svc("lab", "shop-db", "shop", 5432)
+        own["spec"]["selector"] = {"app": "shop", "tier": "db"}
+        hl = svc("lab", "shop-hl", "shop", 5432, clusterIP="None", publishNotReadyAddresses=True)
+        hl["spec"]["selector"] = {"app": "shop", "tier": "db"}
+        got = LINKS.links(START.targets([app], [db, cache]), [svc("lab", "shop-all", "shop", 9100), own, hl], {})[("lab", "web")]
+        self.assertEqual({"service": "shop-db", "port": 5432}, got[0]["gate"])
+
     def test_the_start_gate_and_never_gated_apps_are_not_scanned(self):
         gate = {"name": START.GATE, "image": "x", "env": [env("HS_AFTER", "db.lab.svc:5432")]}
         got = self.found([wl("lab", "web", inits=[gate]), wl("kube-system", "dns", env=[env("DB_HOST", "db.lab")]), wl("lab", "db")],

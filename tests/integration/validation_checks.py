@@ -11,8 +11,23 @@ import time
 from contextlib import contextmanager
 
 
+def backup_write(guest, name, command):
+    # A ready API can still lose contact with Longhorn's admission webhook.
+    # Only retry identical named applies and the fixed target merge patch.
+    # Completion and restored data are checked separately by backup_restore.
+    def submit():
+        guest.kubectl("--request-timeout=30s " + command, timeout=45)
+        return True
+    wait_ready_api(guest, "Longhorn admission for " + name, submit)
+
+
 def resource(guest, obj):
-    guest.kubectl("apply -f - <<'MANIFEST'\n" + json.dumps(obj) + "\nMANIFEST")
+    manifest = " -f - <<'MANIFEST'\n" + json.dumps(obj) + "\nMANIFEST"
+    if (obj["apiVersion"] == "longhorn.io/v1beta2" and obj["kind"] in {"Snapshot", "Backup", "Volume"}
+            and obj["metadata"].get("name")):
+        backup_write(guest, obj["metadata"]["name"], "apply" + manifest)
+    else:
+        guest.kubectl("apply" + manifest)
 
 
 def claim(name, mode="ReadWriteOnce"):
@@ -48,8 +63,18 @@ def seed(guest, marker, prefix="smoke", storage_class="longhorn"):
     writer = prefix + "-seed"
     mount(guest, writer, claims,
           f"echo {marker}-0 > /mnt/0/mark; echo {marker}-1 > /mnt/1/mark; sync", readonly=False)
-    wait_for(guest, "pod/" + writer, "status.phase", "Succeeded")
+    # Cold Longhorn attachment and NFS startup can take longer than the
+    # recovery window. No disk pressure or restart has been applied yet.
+    wait_for(guest, "pod/" + writer, "status.phase", "Succeeded", seconds=1200)
     guest.kubectl(f"delete pod {writer} --wait=true")
+    # Pod deletion can precede CSI detach. A reader racing the old writer's
+    # detach can stay Ready on a stale NFS mount. Finish the handoff before
+    # opening either reader, never remount after the power cut.
+    for name in claims:
+        pv = guest.kubectl(f"get pvc {name} -o jsonpath='{{.spec.volumeName}}'").strip()
+        if not re.fullmatch(r"pvc-[a-f0-9-]+", pv):
+            raise ValueError(f"Cannot identify the original volume for {name}")
+        wait_for(guest, f"-n longhorn-system volumes.longhorn.io/{pv}", "status.state", "detached")
     for name in claims:
         mount(guest, name + "-reader", [name], "sleep 86400", deployment=True)
     read_holders(guest, marker, prefix)
@@ -58,17 +83,21 @@ def seed(guest, marker, prefix="smoke", storage_class="longhorn"):
 def read_holders(guest, marker, prefix, evidence=None, *, pressure_control=None):
     """A blocked RWX mount cannot keep the RWO reader from reporting its own result."""
     seen = {} if evidence is None else evidence
+    mismatched = set()
 
     def read():
         for i, mode in enumerate(("rwo", "rwx")):
-            if seen.get(mode, {}).get("verified"):
+            # A later retry may recover a mount, but cannot undo a read of the wrong file.
+            if mode in mismatched or seen.get(mode, {}).get("verified"):
                 continue
             reader = f"{prefix}-{mode}-reader"
             try:
                 value = guest.kubectl(f"exec deployment/{reader} -- cat /mnt/0/mark", timeout=20)
                 verified = value.splitlines() == [f"{marker}-{i}"]
-                if pressure_control is not None and not verified:
-                    pressure_control["marker_mismatch"] = True
+                if not verified:
+                    mismatched.add(mode)
+                    if pressure_control is not None:
+                        pressure_control["marker_mismatch"] = True
                 seen[mode] = {"reader": reader, "verified": verified,
                               "detail": "original marker matched" if verified else "marker contents differ"}
             except (RuntimeError, subprocess.TimeoutExpired) as error:
@@ -149,6 +178,8 @@ def pressure_snapshot(guest, members=None, *, blocked=False):
 def recovery_diagnostics(guest, prefix, evidence):
     """Keep controller and workload evidence for each reader, including a reader that succeeded."""
     sections = [json.dumps(evidence, indent=2)]
+    if not evidence:
+        sections.append(guest.kubectl(f"describe pod/{prefix}-seed", check=False, timeout=30))
     ns = "-n longhorn-system"
     for mode in ("rwo", "rwx"):
         pvc = f"{prefix}-{mode}"
@@ -195,7 +226,7 @@ def read_markers(guest, pod, claims, markers):
     wait_for(guest, "pod/" + pod, "status.phase", "Succeeded")
 
 
-def wait_ready_api(guest, purpose, action):
+def wait_ready_api(guest, purpose, action, *, seconds=180):
     """Wait for an actually ready API, then retry only this read or idempotent prerequisite."""
     def attempt():
         if guest.kubectl("get --raw=/readyz --request-timeout=10s", timeout=20).strip() != "ok":
@@ -209,7 +240,7 @@ def wait_ready_api(guest, purpose, action):
                 raise ValueError(str(error)) from error
             return "Kubernetes API became unavailable during the request"
 
-    guest.wait(purpose, attempt, 180, every=5)
+    guest.wait(purpose, attempt, seconds, every=5)
 
 
 @contextmanager
@@ -243,7 +274,8 @@ def backup_store(guest):
 
 def backup_restore(guest, marker):
     patch = json.dumps({"spec": {"backupTargetURL": "s3://validation@us-east-1/", "credentialSecret": "smoke-store", "pollInterval": "10s"}})
-    guest.kubectl("-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
+    backup_write(guest, "the default backup target",
+                 "-n longhorn-system patch backuptargets.longhorn.io default --type=merge -p " + shlex.quote(patch))
     wait_for(guest, "-n longhorn-system backuptargets.longhorn.io/default", "status.available", "true")
     volume = guest.kubectl("get pvc smoke-rwo -o jsonpath='{.spec.volumeName}'").strip()
     ns = "-n longhorn-system"
@@ -267,8 +299,14 @@ def backup_restore(guest, marker):
     resource(guest, {"apiVersion": api, "kind": "Volume", "metadata": {**meta, "name": "smoke-restored"},
                      "spec": {"fromBackup": backup["url"], "size": backup["volumeSize"], "numberOfReplicas": 1,
                               "frontend": "blockdev", "dataEngine": "v1"}})
-    wait_for(guest, ns + " volumes.longhorn.io/smoke-restored", "status.state", "detached", 900)
-    wait_for(guest, ns + " volumes.longhorn.io/smoke-restored", "status.restoreRequired", "false", 900)
+    # A watch can be disconnected during API recovery. Re-read both conditions
+    # together without ever repeating the restore or skipping the file check.
+    def restored_volume():
+        result = json.loads(guest.kubectl(ns + " get volumes.longhorn.io/smoke-restored -o json --request-timeout=10s", timeout=20))
+        status = result.get("status", {})
+        return (not result["metadata"].get("deletionTimestamp") and result["spec"]["fromBackup"] == backup["url"]
+                and status.get("state") == "detached" and status.get("restoreRequired") is False)
+    wait_ready_api(guest, "the restored backup to be detached and complete", restored_volume, seconds=900)
     restored = claim("smoke-restored")
     restored["spec"]["volumeName"] = "smoke-restored"
     resource(guest, {"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "smoke-restored"},
@@ -297,20 +335,27 @@ def console(guest):
             return "waiting for one deployed KubeVirt installation"
         version = objects[0]["status"].get("observedKubeVirtVersion", "")
         return True if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version) else "waiting for the installed KubeVirt version"
-    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt)
+    # Discovery, guest boot and console interaction have separate deadlines.
+    wait_ready_api(guest, "the ready KubeVirt installation for the serial console", deployed_kubevirt, seconds=360)
     cfg = "/etc/rancher/rke2/rke2.yaml" if guest.rke2 else "/etc/rancher/k3s/k3s.yaml"
     guest.ssh("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq expect "
               f"&& curl -fsSL --retry 3 https://github.com/kubevirt/kubevirt/releases/download/{version}/virtctl-{version}-linux-amd64 "
               "-o /tmp/smoke-virtctl && chmod +x /tmp/smoke-virtctl")
+    # The nested CirrOS kernel can still be enumerating PCI devices after
+    # six minutes on the shared runner. Stay connected while it boots. A boot
+    # message or an open socket alone never counts as a console response.
+    login_wait = 360
     script = ("expect <<'EXPECT'\nset timeout 60\n"
               f"spawn sudo /tmp/smoke-virtctl --kubeconfig {cfg} -n default console smoke-vm\n"
               'expect {\n  -re "Successfully connected to .* console" {send "\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              f'set timeout {login_wait}\n'
               'expect {\n  -re "login:" {send "smoke-probe\\r"}\n  timeout {exit 1}\n  eof {exit 1}\n}\n'
+              'set timeout 60\n'
               'expect {\n  -re "assword:" {exit 0}\n  timeout {exit 1}\n  eof {exit 1}\n}\nEXPECT')
     def answered():
-        guest.ssh(script, timeout=200)
+        guest.ssh(script, timeout=login_wait + 140)
         return True
-    guest.wait("a response to input at the guest console", answered, 360)
+    guest.wait("a response to input at the guest console", answered, 1200)
 
 
 def telemetry(guest):

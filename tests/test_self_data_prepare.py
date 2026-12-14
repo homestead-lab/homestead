@@ -240,7 +240,10 @@ class PreparationTests(unittest.TestCase):
         """The background image scan records the digest Homestead runs on, with
         the real update-check code and the real write guard."""
         dep = copy.deepcopy(self.c.objects["/apis/apps/v1/namespaces/lab/deployments/homestead"])
-        pod = {"metadata": {"namespace": "lab", "labels": {}},
+        # An apps/v1 Deployment always has a selector, and its pods carry it:
+        # an empty one owns no pods (#TBD-image-update-checks).
+        dep["spec"].setdefault("selector", {"matchLabels": {"app": "homestead"}})
+        pod = {"metadata": {"namespace": "lab", "labels": {"app": "homestead"}},
                "status": {"phase": "Running", "containerStatuses": [
                    {"name": "homestead", "state": {"running": {}}, "imageID": image_id}]}}
         with mock.patch.object(UPDATES, "ksend", self.write_own_deployment), \

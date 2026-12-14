@@ -34,7 +34,7 @@ fi
 
 def sysctl_script(document):
     names = {APPARMOR}
-    for row in COMBINATIONS.rows(document):
+    for row in [*COMBINATIONS.rows(document), *document.get(COMBINATIONS.CONDITIONAL, [])]:
         names.update(row.get("host", {}).get("sysctls", {}))
     lines = []
     for name in sorted(names):

@@ -75,18 +75,22 @@ def ha_storage_class(leader):
 def volumes(leader, ha):
     result = {}
     for mode in ("rwo", "rwx"):
-        pv = leader.kubectl(f"get pvc edge-{mode} -o jsonpath='{{.spec.volumeName}}'").strip()
-        if not pv:
-            raise ValueError(f"edge-{mode} has no bound volume")
         ns = "-n longhorn-system get "
         def ready():
+            # The first API read can race a leader election after a reboot.
+            # Use the same bounded wait as the remaining storage checks.
+            pv = leader.kubectl(f"get pvc edge-{mode} --request-timeout=10s -o jsonpath='{{.spec.volumeName}}'",
+                                timeout=20).strip()
+            if not pv:
+                raise ValueError(f"edge-{mode} has no bound volume")
             volume = json.loads(leader.kubectl(ns + "volumes.longhorn.io " + shlex.quote(pv) + " -o json"))
             selector = " -l longhornvolume=" + shlex.quote(pv) + " -o json"
             engines = json.loads(leader.kubectl(ns + "engines.longhorn.io" + selector))["items"]
             replicas = json.loads(leader.kubectl(ns + "replicas.longhorn.io" + selector))["items"]
             live = [e for e in engines if e["status"].get("currentState") == "running" and e["spec"].get("active", True)]
             if len(live) != 1:
-                return "waiting for one active engine"
+                state = volume["status"].get("state", "unknown")
+                return f"{pv} is {state}, found {len(live)} active engines among {len(engines)}, expected one"
             modes = live[0]["status"].get("replicaModeMap") or {}
             nodes = sorted({r["spec"]["nodeID"] for r in replicas if modes.get(r["metadata"]["name"]) == "RW"
                             and not r["spec"].get("failedAt") and r["status"].get("currentState") == "running"})
@@ -153,3 +157,11 @@ def run(guest, members, trial, marker, steps, host_info, query):
         step["after"] = snapshot(guest, machines, expected, host_info, query)
         step["storage_after"] = volumes(guest, bool(members))
         checks.read_holders(guest, marker, "edge", step.setdefault("volumes", {}))
+        if members:
+            # The API and both test volumes can recover before Homestead.
+            # Do not interrupt the next server while the app is unavailable.
+            def app_ready():
+                step["homestead_pod"] = vm.homestead_pod(guest)
+                return True
+            guest.wait(f"Homestead to return after rebooting {node}", app_ready, 1200)
+            vm.log(f"Homestead ready on {step['homestead_pod']} after rebooting {node}")

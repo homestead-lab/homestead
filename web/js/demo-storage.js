@@ -859,10 +859,12 @@
       return { ok: true, keep_days: days, detail: days ? `Previous volumes are kept ${days} days` : "Previous volumes are kept until deleted" };
     },
   });
+  const snaps = responses["/api/lh/snapshots"];
+  for (const row of volumes) row.ready_snapshot_count = snaps.filter(s => s.ready).length;
   if (scenario === "incidents") {
     const volume = volumes.find(row => row.name === "pvc-demo-frigate");
-    const snaps = responses["/api/lh/snapshots"];
     const current = snaps[1], keep = snaps[0];
+    volume.ready_snapshot_count = 1;
     volume.snapshot_queue = {items: [{name: "previous-week", state: "Complete"},
       {name: current.name, created: current.created, state: "Removing"}], keep: keep.name};
     volume.snapshot_cleanup = {known: true, active: true, percent: 47, errors: []};

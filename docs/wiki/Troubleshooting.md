@@ -77,11 +77,17 @@ Current releases replace Homestead with the Recreate strategy, which avoids
 this.
 
 **Settings says Homestead cannot update its role.** Grant it once, as shown
-there:
+there. For the manifest install in `lab`, that is:
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/main/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v<version>/deploy/rbac.yaml
 ```
+
+That file names the `lab` namespace. On a Helm install, or any install in another
+namespace, do not apply it as it is: it would move Homestead's role to an account
+Homestead does not run as, and take its permissions away. Settings shows the step
+that fits your install: for Helm, the `helm upgrade` of your release to this
+version's chart (see [Updating Homestead](Installing-Homestead#updating-homestead)).
 
 **"Your sign-in has expired" behind Cloudflare Access.** When an access gate in
 front of Homestead (Cloudflare Access with Google, say) lets a session lapse,
@@ -147,10 +153,11 @@ pods to Homestead's own, so the watchdog checks each pod's owner before it
 removes it. The account and its Role ship with Homestead, and Homestead never
 creates or changes them itself. An installation from before 2.8.335 gets them
 by applying Homestead's permissions file once, and the probe then switches to
-its own account within a few minutes:
+its own account within a few minutes (the manifest install in `lab`; Settings
+shows the step for other installs, and for Helm it is the release's upgrade):
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/main/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v<version>/deploy/rbac.yaml
 ```
 
 To keep this from happening again, Homestead warns before a restart when a
@@ -313,7 +320,7 @@ this installation → Permissions** gives the one `kubectl` command that brings
 them up to date.
 
 **Set reservations from use stopped part way.** One app did not run again
-within ten minutes of its new reservation; the job names it and what it
+within ten minutes for each turn of its restart; the job names it and what it
 reserved before, and the apps after it were not changed. That app keeps its new
 reservation: look at its events, and if the reservation is why (its new pod
 waits for room, say), set what it had back in **Edit**. Then review again: apps

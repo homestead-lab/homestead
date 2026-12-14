@@ -36,11 +36,8 @@ window.checkImageUpdates = async () => {
   try {
     const report = await loadImageUpdates(true, false);
     if (!report) return;      // the failure has been said already
-    const updates = HomesteadUpdateState.availableWorkloads(report).length;
-    const errors = report?.errors || 0;
-    toast(updates ? `${updates} update${updates === 1 ? "" : "s"} available${errors ? `. ${errors} image${errors === 1 ? "" : "s"} could not be checked.` : ""}`
-      : errors ? `no updates found; ${errors} image${errors === 1 ? "" : "s"} could not be checked`
-      : "every image is up to date", updates ? "ok" : errors ? "warn" : "ok");
+    const said = HomesteadUpdateState.checkImagesMessage(report);
+    toast(said.text, said.tone);
     if (report && STATE.view === "workloads") renderWorkloads();
   } catch (e) {
     toast(e.message, "bad");

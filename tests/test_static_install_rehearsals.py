@@ -55,7 +55,7 @@ class StaticRehearsals(unittest.TestCase):
                 ci.candidates, "releases", side_effect=lambda part, *_: versions[part]):
             trials = [ci.discover(history, day=d) for d in range(24)]
         for start in (0,12):
-            latest = trials[start:start+3] + trials[start+6:start+9]
+            latest = [trials[start+i] for i in (0, 2, 3, 6, 8, 9)]
             identities = set()
             for trial in latest:
                 target = trial["target"]
@@ -63,9 +63,19 @@ class StaticRehearsals(unittest.TestCase):
                 expected = {k: v for k, v in stable.items() if k != "k3s"} | {distro: versions[distro][0]}
                 self.assertEqual(expected, target["parts"])
                 identities.add((target["topology"], distro, target["homestead"]))
-            self.assertEqual(6, len(identities))
+            self.assertEqual(4, len(identities))
+            self.assertFalse(any(layout == "single-node" and distro == "k3s" for layout, distro, _ in identities))
         self.assertTrue(any(t["target"]["parts"]["cdi"] == previous["cdi"] for t in trials))
         self.assertTrue(all(t["source"] is None for t in trials))
+
+    def test_scheduler_skips_an_exact_platform_already_tested_with_another_release(self):
+        history = self.install(self.initial, self.source)
+        host = self.source["host"]
+        versions = {k: [v] for k, v in self.source["parts"].items()}
+        args = (history, [("3.0.0", host)], self.source["topology"], versions, 0)
+        package = "linux-image-" + host["kernel"]
+        self.assertIsNone(ci.candidates_for_profile(*args, {package: PACKAGE_REVISION}))
+        self.assertIsNotNone(ci.candidates_for_profile(*args, {package: PACKAGE_REVISION + ".1"}))
 
     def test_failed_or_partial_fresh_and_pr_receipts_cannot_publish(self):
         trial = ci.install_plan(self.initial, self.target, PACKAGE_REVISION)
@@ -118,6 +128,7 @@ class StaticRehearsals(unittest.TestCase):
         edge = ci.edge_plan(before, source["id"], target["id"])
         self.assertEqual(("upgrade",), ci.trial_phases(edge))
         self.assertEqual(edge, ci.optional_transition(before, 0, "k3s-single"))
+        self.assertIsNone(ci.optional_transition(before, 0, "auto"))
         self.assertIsNone(ci.optional_transition(before, 0, "k3s-ha3"))
         success = with_kernel_evidence(receipt(edge, "upgrade"))
         failed = copy.deepcopy(success)

@@ -150,6 +150,18 @@ def _engine_progress(engines):
     return {name: entry for name, entry in out.items() if entry}
 
 
+def _ready_snapshot_counts(snapshots):
+    """Count usable timeline entries once, using the same list as cleanup progress."""
+    counts = {}
+    for snap in snapshots:
+        volume = (snap.get("spec") or {}).get("volume")
+        status = snap.get("status") or {}
+        if (volume and status.get("readyToUse") is True and not status.get("error")
+                and not status.get("markRemoved") and not (snap.get("metadata") or {}).get("deletionTimestamp")):
+            counts[volume] = counts.get(volume, 0) + 1
+    return counts
+
+
 def _pending_snapshots(snapshots):
     """Work requested through Longhorn, before an engine can report merge progress."""
     pending = {}
@@ -561,8 +573,9 @@ def get_volumes(pods=None):
     try:
         snapshots = KUBE.items(f"{SNAPSHOT_DELETE.API}/snapshots", read=kget)
         pending = _pending_snapshots(snapshots)
+        ready_counts = _ready_snapshot_counts(snapshots)
     except Exception:
-        snapshots, pending = None, {}
+        snapshots, pending, ready_counts = None, {}, None
     try:
         pvcs = {(p["metadata"]["namespace"], p["metadata"]["name"]): p
                 for p in kget("/api/v1/persistentvolumeclaims").get("items", [])}
@@ -666,6 +679,7 @@ def get_volumes(pods=None):
             "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
             "snapshot_queue": SNAPSHOT_DELETE.cleanup_queue(v, snapshots, engines),
             "pending_snapshots": pending.get(v["metadata"]["name"]),
+            "ready_snapshot_count": ready_counts.get(v["metadata"]["name"], 0) if ready_counts is not None else None,
             # A restored volume keeps restoreRequired until its data is all
             # in, even between engine updates that carry no restore rows. A
             # disaster-recovery standby keeps it for good, so is left out.

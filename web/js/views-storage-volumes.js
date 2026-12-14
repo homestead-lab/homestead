@@ -163,7 +163,12 @@ function volumeProgressWatch() {
       if (!row) continue;
       const usage = row.querySelector("td.volusage"), copies = row.querySelector("td.volcopies");
       if (usage) usage.innerHTML = volumeUsageCell(x);
-      if (copies) copies.innerHTML = volumeCopiesCell(x);
+      if (copies) {
+        const restore = document.activeElement && copies.contains(document.activeElement)
+          && [".vol-snaps", ".copydots", ".vol-open"].find(s => document.activeElement.matches(s));
+        copies.innerHTML = volumeCopiesCell(x);
+        if (restore) copies.querySelector(restore)?.focus({ preventScroll: true });
+      }
       // Rebuild copy comes and goes with the copies; an open ⋯ is left alone.
       const actions = row.querySelector("td.volactions");
       if (actions && !actions.querySelector("details[open]")) actions.innerHTML = volumeActions(x);
@@ -290,10 +295,10 @@ function storagePaint(v, parts, missed) {
      <td class="volname" data-sort="${esc(volumeTitle(x))}"><div class="volname-content"><button type="button" class="vol-open" data-card="volume|${key}" aria-label="Open details for ${esc(volumeTitle(x))}"
        onclick="openDetails('volume',${jsq(volumeKey(x))})"><b>${esc(x.pvc_name || x.name.slice(0, 18))}</b></button> ${clusterTag(x)}
        <span class="dim xs mono">${esc(x.namespace || "")}${x.node ? ` · ${esc(x.node.replace(/^harvester-/, ""))}` : ""}</span></div></td>
-     <td data-label="Attached to" class="volattach">${volumeUseCell(x)}${x.pod_status ? `<span class="dim xs"> · ${esc(x.pod_status)}</span>` : ""}</td>
+     <td data-label="Attached to" class="volattach">${volumeUseCell(x)}${x.pod_status ? `<span class="dim xs vol-pod-status">${esc(x.pod_status)}</span>` : ""}</td>
      <td data-label="Copies" class="volcopies" data-sort="${problem && !problem.usage ? (problem.tone === "bad" ? 0 : 1) : 2}">${volumeCopiesCell(x)}</td>
      <td data-label="Usage" class="volusage" data-sort="${x.filesystem?.used_pct ?? ""}">${volumeUsageCell(x)}</td>
-     <td data-label="Last used" class="vollast small dim" data-sort="${x.state === "attached" ? 0 : x.last_used_secs ?? ""}">${x.state === "attached" ? UI.chip("in use", "neutral", { size: "slim" }) : esc(fmtAgo(x.last_used_secs))}</td>
+     <td data-label="Last used" class="vollast small dim${x.state === "attached" ? " in-use" : ""}" data-sort="${x.state === "attached" ? 0 : x.last_used_secs ?? ""}">${x.state === "attached" ? UI.chip("in use", "neutral", { size: "slim" }) : esc(fmtAgo(x.last_used_secs))}</td>
      <td class="volactions" data-actions>${volumeActions(x)}</td>
       </tr>`; }).join("") || `<tr><td colspan=6 class="empty">No volumes to show.</td></tr>`}
    </tbody></table></div></div>

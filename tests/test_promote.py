@@ -350,7 +350,7 @@ class Ops:
         self.phases.append((phase, message))
 
 
-class JobTests(PlanBase):
+class JobFixture(PlanBase):
     def setUp(self):
         super().setUp()
         self.ops, self.cordons, self.drains = Ops(), [], []
@@ -383,6 +383,20 @@ class JobTests(PlanBase):
     def started(self):
         return PROMOTE.start("app-1", PROMOTE.plan("app-1")["review_token"])
 
+    def run_with(self, out, item=None, now=None):
+        item = item or self.started()
+        self.probe = out if callable(out) else "MARKED\n" + out
+        if callable(out):
+            self.host.out = out
+        return item, PROMOTE.status(item, now=now or item["ref"]["running_since"] + 30)
+
+    def joined_item(self):
+        item, _ = self.run_with("CODE 0\n")
+        self.cluster.label("app-1", **{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"})
+        return item
+
+
+class JobTests(JobFixture):
     def test_stale_review_is_refused(self):
         with self.assertRaises(ValueError):
             PROMOTE.start("app-1", "0" * 64)
@@ -469,13 +483,6 @@ class JobTests(PlanBase):
             PROMOTE.status(item)
         self.assertEqual(1, len(threads))
 
-    def run_with(self, out, item=None, now=None):
-        item = item or self.started()
-        self.probe = out if callable(out) else "MARKED\n" + out
-        if callable(out):
-            self.host.out = out
-        return item, PROMOTE.status(item, now=now or item["ref"]["running_since"] + 30)
-
     def test_running_follows_the_unit(self):
         item, result = self.run_with("[INFO]  Starting k3s\n")
         self.assertEqual(("running", "Reinstalling k3s on app-1. Its latest output is in the job's Log."),
@@ -510,11 +517,6 @@ class JobTests(PlanBase):
         item, result = self.run_with("CODE 0\n")
         self.assertEqual("running", result[0])
         self.assertEqual("joining", item["ref"]["phase"])
-
-    def joined_item(self):
-        item, _ = self.run_with("CODE 0\n")
-        self.cluster.label("app-1", **{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"})
-        return item
 
     def test_joining_waits_for_etcd(self):
         item = self.joined_item()
@@ -574,7 +576,7 @@ class KindTests(unittest.TestCase):
         self.assertIn('"host-promote"', source)
 
 
-class FixTests(JobTests):
+class FixTests(JobFixture):
     """The final review's findings (2026-10-11)."""
 
     def test_start_on_a_follower_leaves_the_job_to_the_leader(self):
@@ -701,7 +703,7 @@ class HostrunStdinTests(unittest.TestCase):
         self.assertEqual(b"secret", seen.get("stdin"))
 
 
-class ClaimTests(JobTests):
+class ClaimTests(JobFixture):
     def test_a_job_cancelled_before_its_thread_runs_is_left_alone(self):
         threads = []
         with mock.patch.object(PROMOTE, "_thread", lambda target: threads.append(target)):

@@ -11,6 +11,8 @@ FIELDS = ("parts", "host", "topology", "homestead")
 # Existing clients only understand single-node and the old count-unspecified multi-node label.
 # Keep exact HA tests in their own signed section, which those clients safely ignore.
 STATIC = "static_combinations"
+CONDITIONAL = "conditional_combinations"  # Deliberately outside SECTIONS, including for older clients.
+WARNINGS = "validated_with_storage_warning"
 HA = "three-server-ha"
 LAYOUTS = {"combinations": ("single-node", "multi-node"), "ha_combinations": (HA,), STATIC: ("single-node", HA)}
 SECTIONS = tuple(LAYOUTS)
@@ -44,6 +46,19 @@ def observed_identity(spec):
 def _digest(body):
     encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def platform_identity(spec, package):
+    """A workload test covers one exact platform. Keep the signed record ID
+    and reviewed inventory ID separate, including which app produced each."""
+    return _digest([spec["parts"], spec["host"], spec["topology"], package])
+
+
+def covers_release(row, release, package):
+    """Only evidence with the exact Ubuntu package can span app releases."""
+    return row["homestead"] == release or bool(
+        _match(r"\d+\.\d+\.\d+(?:-dev\.\d+)?", release)
+        and valid_kernel_package_version(package) and row.get("kernel_package_version") == package)
 
 
 def _match(pattern, value):
@@ -122,7 +137,7 @@ def kernel_transition(document, current_spec, source_version, target_abi, target
             or current_spec.get("kernel_package_version", source_version) != source_version):
         return None
     sources = {r["id"] for r in rows(document) if r["parts"] == current_spec.get("parts")
-               and r["homestead"] == current_spec.get("homestead") and r["topology"] == current_spec.get("topology")
+               and covers_release(r, current_spec.get("homestead"), source_version) and r["topology"] == current_spec.get("topology")
                and r.get("kernel_package_version", source_version) == source_version and host_matches(r["host"], current_spec.get("host"))
                and available(document, r)}
     return next((r for r in reversed(rows(document)) if r["host"]["kernel"] == target_abi
@@ -131,8 +146,57 @@ def kernel_transition(document, current_spec, source_version, target_abi, target
                          for e in r.get("kernel_upgrades_from", []))), None)
 
 
+def conditional_id(spec):
+    return _digest([CONDITIONAL, identity(spec), spec["kernel_package_version"]])
+
+
+def check_conditional(document):
+    records = document.get(CONDITIONAL, [])
+    if not isinstance(records, list):
+        raise ValueError("Invalid list of conditional platform results")
+    seen = set()
+    for row in records:
+        required = {*FIELDS, "id", "install_run", "kernel_package_version", "recovery_seconds", "blocked_volumes"}
+        if not isinstance(row, dict) or set(row) - {"withdrawn"} != required:
+            raise ValueError("A conditional result requires the exact platform and recovery evidence")
+        check_spec(row)
+        if (row["topology"] != HA or "k3s" not in row["parts"] or "longhorn" not in row["parts"]
+                or not valid_kernel_package_version(row["kernel_package_version"])
+                or not RUN.fullmatch(str(row["install_run"])) or row["id"] != conditional_id(row) or row["id"] in seen
+                or type(row.get("withdrawn", False)) is not bool
+                or type(row["recovery_seconds"]) is not int or not 0 <= row["recovery_seconds"] <= 600
+                or row["blocked_volumes"] not in (["rwo"], ["rwx"], ["rwo", "rwx"])):
+            raise ValueError("Invalid or duplicate conditional platform result")
+        seen.add(row["id"])
+    return records
+
+
+def warning_rows(document):
+    """Join signed rolling evidence to the preserved failure for display and guarded moves only."""
+    failures = {r["id"]: r for r in check_conditional(document)}
+    proofs = document.get(WARNINGS, [])
+    if not isinstance(proofs, list):
+        raise ValueError("Expected a list of validated sets with storage warnings")
+    seen, results = set(), []
+    for proof in proofs:
+        if not isinstance(proof, dict) or set(proof) != {"id", "rolling_run", "tested", "rolling_homestead"}:
+            raise ValueError("Missing rolling restart evidence")
+        key = proof["id"]
+        if (not isinstance(key, str) or key not in failures or key in seen
+                or not isinstance(proof["rolling_run"], str) or not RUN.fullmatch(proof["rolling_run"])
+                or proof["rolling_run"] == failures[key]["install_run"]
+                or not _match(r"\d{4}-\d\d-\d\d", proof["tested"])):
+            raise ValueError("Invalid or duplicate rolling restart evidence")
+        datetime.date.fromisoformat(proof["tested"])
+        check_spec(dict(failures[key], homestead=proof["rolling_homestead"]))
+        seen.add(key)
+        results.append({**failures[key], **proof, "upgrades_from": []})
+    return results
+
+
 def check(document, *, signing=False):
     """Preserve historical promotion order and validate independent full-set records and optional paths."""
+    warning_rows(document)
     for key in SECTIONS:
         records = document.get(key, [])
         if (not isinstance(records, list) or any(not isinstance(r, dict) or r.get("topology") not in LAYOUTS[key]
@@ -230,13 +294,13 @@ def available_host(document, host):
 def latest_install(document, parts, host, topology, homestead, *, channel=None, kernel_package_version=None):
     """An installer supplies its observed revision (empty if unknown). Profile planners omit it."""
     requested = frozenset(parts)
-    def release_matches(version):
+    def release_matches(row):
         if homestead is not None:
-            return version == homestead
-        return channel == ("dev" if "-dev." in version else "stable")
+            return covers_release(row, homestead, kernel_package_version)
+        return channel == ("dev" if "-dev." in row["homestead"] else "stable")
 
     matches = [row for row in reversed(rows(document))
-               if row["parts"].keys() == requested and row["topology"] == topology and release_matches(row["homestead"])
+               if row["parts"].keys() == requested and row["topology"] == topology and release_matches(row)
                and host_matches(row["host"], host) and available(document, row)
                and (kernel_package_version is None or row.get("kernel_package_version", kernel_package_version) == kernel_package_version)]
     if not matches:
@@ -268,7 +332,8 @@ def installed_record(document, spec):
 
 def matches_installed(document, row, spec):
     return bool(spec and row["parts"] == spec.get("parts") and row["topology"] == spec.get("topology")
-                and row["homestead"] == spec.get("homestead") and host_matches(row["host"], spec.get("host"))
+                and covers_release(row, spec.get("homestead"), spec.get("kernel_package_version"))
+                and host_matches(row["host"], spec.get("host"))
                 and ("kernel_package_version" not in row or row["kernel_package_version"] == spec.get("kernel_package_version"))
                 and available(document, row))
 

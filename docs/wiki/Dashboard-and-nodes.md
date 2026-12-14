@@ -246,9 +246,13 @@ From a node you can:
   shutdown or a Longhorn V2 clean-up names that job on its page, and says
   whether the job is still running or has ended. When an upgrade or a V2
   clean-up has ended, check the job, then uncordon the host. When a cluster
-  shutdown has ended, use **Uncordon hosts** in the job. Other jobs (a restart,
-  maintenance, an OS update, making a host a server) and a V2 clean-up that
-  finished leave no mark, so the page shows plain "cordoned" for them.
+  shutdown has ended, use **Uncordon hosts** in the job. A restart, shutdown or
+  maintenance marks its cordon too, and an OS update holds the host through its
+  restart. A restart, shutdown or cluster upgrade that ends asking you to check
+  a host leaves it cordoned for you: it stays cordoned even when another job
+  that also held it ends, until you press **Uncordon host**. Making a host a
+  server, and a V2 clean-up that finished, leave no mark, so the page shows
+  plain "cordoned" for them.
   **Cordon host**, **Uncordon host**, **Move apps off**, **Drain host** and the
   host page's **Move everything off** clear the marks of a cluster upgrade, a
   cluster shutdown and a Longhorn V2 clean-up on the host. So when a cluster
@@ -381,6 +385,31 @@ finishing, before anything is cordoned:
 
 Tick one to drain anyway: the normal cordon and drain still run.
 A forced restart sends no drain and doesn't ask.
+
+**Prepare for restart.** Before a normal restart on a multi-host cluster, an
+admin can prepare storage from Host actions or the update review for several
+hosts. Shared volumes appear once. Review the volumes and choose whether to
+use only existing snapshots or include new ones. The job checks one volume
+at a time, even if you close the dialog. A change to the reviewed copies
+stops the queue. This is optional. It reads storage
+while the copies are healthy so Longhorn can skip unchanged snapshots when
+the host returns. It can take hours and slow other work. It never restarts
+the host or changes a schedule. Longhorn V1 fast rebuilding and snapshot
+integrity checks must be enabled for the volume. Homestead respects the
+volume override or, if it inherits its setting, the cluster policy.
+
+- **Use existing snapshots** starts a checksum check without creating anything.
+- **Take one snapshot** is offered when at least 1 GiB has changed and each
+  disk has room above its reserve. It freezes those changes for checking.
+  As writes continue, older blocks still take up space. Volumes in the
+  `no-scheduled-snapshots` group are excluded.
+- Follow **Jobs** until the checks finish, then review the host again.
+  New writes, snapshot merges and a missing or replaced copy can still
+  require a long rebuild. A completed check cannot guarantee a fast restart.
+- Keep a one-time snapshot through all planned restarts. Once all copies
+  are healthy, open **Prepare for restart** again and select **Review cleanup**.
+  Removal is a separate confirmation. An interrupted job leaves the snapshot
+  on the volume for review.
 
 **During the drain.** When a disruption budget refuses an eviction because its
 other copies are not yet healthy, or because Kubernetes hasn't yet counted an
