@@ -39,16 +39,6 @@
       { name: "branch", label: "Branch office", url: "http://192.0.2.250:8088", user: "", fleet: true, id: "b2c0de" },
       { name: "dr-site", label: "DR site", url: "http://192.0.2.251:8088", user: "", fleet: true, id: "c3beef" },
       { name: "staging", url: "http://192.0.2.252:8088", user: "admin", added: "2026-05-02 18:40" }],
-    "/api/move/clusters/check": (url, init) => {
-      const name = JSON.parse(init?.body || "{}").name;
-      if (name === "dr-site") return { name, version: "", protocol: null, local_version: DEMO_RELEASE, local_protocol: 1,
-        state: "unreachable", message: "could not reach dr-site: no answer from http://192.0.2.251:8088" };
-      if (name === "staging") return { name, version: "2.8.190", protocol: 1, local_version: DEMO_RELEASE,
-        local_protocol: 1, state: "differs", compatible: true,
-        message: `staging runs 2.8.190 and this one ${DEMO_RELEASE}. Moves work between them, and this Homestead is the newer of the two.` };
-      return { name, version: DEMO_RELEASE, protocol: 1, local_version: DEMO_RELEASE, local_protocol: 1,
-        state: "same", compatible: true, message: `Both run Homestead ${DEMO_RELEASE}.` };
-    },
     "/api/move/clusters/add": [], "/api/move/clusters/remove": [],
     // branch is ready to move from; staging has no backup storage yet.
     "/api/move/clusters/readiness": (url, init) => JSON.parse(init?.body || "{}").name === "dr-site"

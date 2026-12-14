@@ -807,122 +807,10 @@ window.importSetup = async (source, dir, cfg = {}) => {
 };
 /* Another Homestead on the network. The destination pulls, so these
    credentials are this cluster reaching out, not the far one reaching in. */
-/* One cluster a move can come from: whether the two releases can move
-   workloads, what a move still needs over there, and its workloads. Shown
-   under Settings → Linked clusters. */
-function clusterCardHtml(c) {
-  return `<div class="card flat clcard">
-    <div class="clhead"><div class="ctitle">${esc(c.label || c.name)}</div>
-      <div class="csub mono clurl" title="${esc(c.url)}">${c.fleet ? "linked" : "added before linking"} · ${esc(c.url)}</div></div>
-    <div class="clver"><span class="dim xs">Version</span>
-      <span id="clver_${esc(c.name)}"><span class="dim xs"><span class="spin2"></span> checking…</span></span>
-      <button class="iconbtn clrecheck" data-tip="Check the version again" onclick="clusterCheck(${jsq(c.name)})">${icon("refresh")}</button></div>
-    <div id="clvermsg_${esc(c.name)}"></div>
-    <div class="clsteps" id="clready_${esc(c.name)}"></div>
-    <div class="row" style="margin-top:12px"><button class="btn sm" onclick="clusterBrowse(${jsq(c.name)})">Browse apps</button></div>
-    <div class="dim xs" id="cluster_${esc(c.name)}" style="margin-top:10px"></div>
-  </div>`;
-}
-window.clusterCardHtml = clusterCardHtml;
-
 /* Wherever the moves are shown, show them afresh. */
 window.movesRepaint = () => {
   if ($("#fleetMovesCard") && window.fleetMovesPaint) fleetMovesPaint();
   else watchMoves();
-};
-
-/* Whether the two Homesteads can move workloads between them, and if not,
-   which one to update. Same protocol on different releases still works. */
-const CLUSTER_VERSION_TAGS = {
-  same: ["ok", v => `v${v} · matches`],
-  differs: ["info", v => `v${v} · differs`],
-  behind: ["bad", v => `v${v || "?"} · too old`],
-  ahead: ["bad", v => `v${v || "?"} · newer`],
-  unreachable: ["warn", () => "no answer"],
-  refused: ["bad", () => "unknown"],
-};
-
-window.clusterCheck = async name => {
-  const host = $("#clver_" + name), note = $("#clvermsg_" + name);
-  if (!host) return;
-  host.innerHTML = '<span class="dim xs"><span class="spin2"></span> checking…</span>';
-  if (note) note.innerHTML = "";
-  let check;
-  try {
-    check = await api("/api/move/clusters/check", { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
-  } catch (e) { check = { state: "refused", message: e.message }; }
-  const [tone, label] = CLUSTER_VERSION_TAGS[check.state] || CLUSTER_VERSION_TAGS.refused;
-  host.innerHTML = UI.chip(label(check.version), tone, { tip: check.message || "" });
-  // A reason to act gets a note; a harmless difference gets a quiet line.
-  const trouble = check.compatible === false || ["unreachable", "refused"].includes(check.state);
-  if (!note) return;
-  if (trouble) note.innerHTML = `${UI.callout(tone === "warn" ? "warn" : "bad", "", `${esc(check.message || "")}`, { className: "clvernote" })}`;
-  else if (check.state === "differs") note.innerHTML = `<div class="dim xs clverdim">This cluster runs v${esc(HOMESTEAD_VERSION)}. Apps can be moved between the two.</div>`;
-  if (!trouble) clusterReady(name);
-};
-
-/* What a move from this cluster still needs, as steps with the fix beside
-   each: the connection, then backup storage over there that this cluster
-   can reach. */
-/* While its backup storage starts, a cluster is checked again 15 s after each
-   answer: one page poll per cluster name (#1406). A check from outside the poll
-   (a button, the card drawn) starts or stops it; the poll's own check gets the
-   poll's signal and says whether to go on. A failed check is shown, and a
-   running poll tries again. */
-const clusterReadyPolls = new Map();
-window.clusterReady = async (name, signal) => {
-  const host = $("#clready_" + name);
-  if (!host) return false;
-  host.innerHTML = '<span class="dim xs"><span class="spin2"></span> checking what a move needs…</span>';
-  let r;
-  try {
-    r = await api("/api/move/clusters/readiness", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }), signal });
-  } catch (e) {
-    if (!UI.pollCancelled(signal)) host.innerHTML = `<div class="dim xs">${esc(e.message)}</div>`;
-    return;
-  }
-  if (UI.pollCancelled(signal)) return;
-  const target = r.target || {}, store = r.storage || {};
-  (window.__clusterReady ||= {})[name] = r;
-  const step = (ok, text, action = "") => `<div class="clstep ${ok ? "done" : "todo"}"><span>${ok ? "✓" : "•"}</span><div>${text}${action}</div></div>`;
-  host.innerHTML = step(true, "Connected")
-    + (["pending", "applying"].includes(store.longhorn?.state)
-      ? step(false, `Backup target on ${esc(name)} is switching`, `<div class="dim xs">${esc(store.longhorn.detail)}. Homestead tries again automatically.</div>`)
-      : store.longhorn?.state === "failed" || (store.ready && store.longhorn?.pointed === false)
-      ? step(false, `Longhorn on ${esc(name)} is not writing to its backup storage`,
-          `<div class="dim xs">${esc(store.longhorn.detail || `Current endpoint: ${store.longhorn.endpoint || "none"}`)}</div>
-           <div><button class="btn sm" data-need="admin" onclick="clusterPointTarget(${jsq(name)})">Retry target switch</button></div>`)
-      : store.stopped
-      ? step(false, `Migration from ${esc(name)} is off: its backup storage is stopped`,
-          `<div><button class="btn sm pri" data-need="admin" onclick="clusterTransfersOn(${jsq(name)})">Enable it</button></div>`)
-      : target.configured && target.reachable_off_cluster && !target.answers
-      ? step(false, `Backup storage on ${esc(name)} is at <span class="mono">${esc(target.endpoint || "")}</span>, but this cluster cannot reach it`,
-          `<div class="dim xs">It may still be starting. Otherwise, the address is used by something else or blocked by a firewall. Give it another address.</div>
-           <div><button class="btn sm" data-need="admin" onclick="clusterStorage(${jsq(name)},true)">Give it another address</button></div>`)
-      : r.update_first
-      ? step(false, `${esc(name)} runs Homestead v${esc(r.version?.version || "?")}, which sets up backup storage with MinIO - whose images can no longer be downloaded`,
-          `<div class="dim xs">Update it to 2.8.111 or later, then set it up from here. To update it, run:</div><div class="mono xs">kubectl -n lab set image deployment/homestead homestead=ghcr.io/homestead-lab/homestead:2.8.111</div>`)
-      : target.configured && target.reachable_off_cluster
-      ? step(true, `Backup storage on ${esc(name)}`, `<div class="dim xs mono">${esc(target.url || "")} · ${esc(target.endpoint || "")}</div>`)
-      : target.configured
-        ? step(false, `Backup storage on ${esc(name)} has no LAN address, so this cluster cannot read it.${target.endpoint ? ` Its address, <span class="mono">${esc(target.endpoint)}</span>, works only inside that cluster.` : ""}`,
-            `<div><button class="btn sm" data-need="admin" onclick="clusterStorage(${jsq(name)},true)">Give it an address</button></div>`)
-        : store.deployed && !store.ready
-          ? step(false, `Backup storage on ${esc(name)} is starting`, '<div class="dim xs">Its first start downloads the storage server. This is checked again every 15 seconds.</div>')
-        : store.deployed
-          ? step(false, `Backup storage is running on ${esc(name)}, but its backups are not set to use it yet`,
-              `<div><button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(name)})">Finish setting it up</button></div>`)
-        : step(false, `${esc(name)} has no backup storage yet`,
-            `<div><button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(name)})">Set it up on ${esc(name)}</button></div>`))
-    + step(r.ready, "Browse its apps and move them here");
-  if (window.applyRole) applyRole();
-  const follow = !!(store.deployed && (!store.ready || ["pending", "applying"].includes(store.longhorn?.state)));
-  if (signal) return follow;
-  clusterReadyPolls.get(name)?.stop();
-  clusterReadyPolls.delete(name);
-  if (follow) clusterReadyPolls.set(name, UI.poll(own => clusterReady(name, own), 15000, { page: true, later: true }));
 };
 
 window.clusterPointTarget = async (name, after = null) => {
@@ -930,17 +818,7 @@ window.clusterPointTarget = async (name, after = null) => {
     const r = await api("/api/move/clusters/target", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }) });
     toast(r.detail, "ok");
-    if (after) after(); else clusterReady(name);
-  } catch (e) { toast(e.message, "bad"); }
-};
-
-window.clusterTransfersOn = async name => {
-  try {
-    const r = await api("/api/move/clusters/transfers", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, allow: true }) });
-    toast(`${name}: ${r.detail}`, "ok");
-    clusterReady(name);
-    if (window.fleetTransfersPaint) fleetTransfersPaint();
+    if (after) after();
   } catch (e) { toast(e.message, "bad"); }
 };
 
@@ -988,7 +866,7 @@ window.clusterStorageGo = async name => {
     toast(r.detail, "ok");
     modalBack();
     const after = window.__clusterStorageAfter;
-    setTimeout(() => { clusterReady(name); if (after) after(); }, 1500);
+    if (after) setTimeout(after, 1500);
   } catch (e) {
     toast(e.message, "bad");
     if (button) { button.disabled = false; button.textContent = "Set up backup storage"; }
@@ -1712,7 +1590,7 @@ window.imStorageAnyway = () => {
 if (typeof module === "object" && module.exports) module.exports = {
   importProgressCell, viewImport, importFollow, SOURCE_KINDS, importRepaint, importSourceCard, importSourceSteps,
   SOURCE_LEADS, SOURCE_KEY, importMappingRows, importRunSettings, importRunFields, importOncePerFolder, importFolderName, importMappingRow, importVolumeRow,
-  importMapPicture, importBytes, imMode, imSafetyMissing, clusterCardHtml, CLUSTER_VERSION_TAGS, clusterReadyPolls,
+  importMapPicture, importBytes, imMode, imSafetyMissing,
   clusterVolumesHtml, MOVE_PLAN_EDITS, invalidateMovePlan, MOVE_VOLUMES, MOVE_TRANSFER_MODE,
   MOVE_SOURCE_NAMESPACE, MOVE_DEVICES, MOVE_LIVE, MOVE_TARGET, moveBody, MOVE_HELD, moveHold, moveChoiceLocked, moveDevicesTable, MOVE_VOLUME_ACTIONS,
   moveVolumesTable, moveLoading, MOVE_PLAN, MOVE_STARTING, MOVE_PHASE_WORDS, movesHtml, movesUnreadHtml, movesPoll, movesFollow, watchMoves, IMPORT_REVIEW, HOLD_KINDS, moveHoldsHtml

@@ -283,15 +283,6 @@ html[data-theme="light"] .jobchev{background:rgba(0,0,0,.04)}
 .crumb [aria-current="page"]{color:var(--mut)}
 .crumbsection{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .moveitem{margin-bottom:12px}
-.clhead{min-width:0}
-.clurl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.clver{display:flex;align-items:center;gap:8px;margin-top:12px;min-height:26px}
-.clver .iconbtn.clrecheck{width:26px;height:26px;margin-left:auto;flex:0 0 auto}
-.clver .iconbtn.clrecheck .btnicon{width:13px;height:13px}
-.clvernote{margin-top:10px;padding:9px 11px;font-size:11.5px;line-height:1.45}
-.clver .ui-chip{white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.clver>span[id]{min-width:0;display:flex}
-.clverdim{margin-top:6px}
 /* Seven short steps read as one line of progress, not a grid of cards. Two
    classes, to outrank the three-column rollout layout they borrow from. */
 .rollout-steps.movesteps{grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin-bottom:10px}
@@ -2344,8 +2335,8 @@ div.ipam-line.dim{display:block}
 .vm-cell-use{min-width:96px}.vm-table td>.ui-chip{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
 /* A chip that may be cut short is inline-block: text-overflow does not reach the text of an inline-flex box.
    line-height centres the label as align-items did (22 px less the 1 px borders; slim 18 px). */
-.vm-table td>.ui-chip,.tbl td.cell-tags .ui-chip,.clver .ui-chip{display:inline-block;line-height:20px}
-.vm-table td>.ui-chip.slim,.tbl td.cell-tags .ui-chip.slim,.clver .ui-chip.slim{line-height:16px}
+.vm-table td>.ui-chip,.tbl td.cell-tags .ui-chip{display:inline-block;line-height:20px}
+.vm-table td>.ui-chip.slim,.tbl td.cell-tags .ui-chip.slim{line-height:16px}
 .vm-cell-use .meter{margin-bottom:4px}
 .vm-host{margin-left:auto;color:var(--tx)}
 .vm-host::before{content:"on ";color:var(--dim)}
@@ -2501,9 +2492,6 @@ div.ipam-line.dim{display:block}
 .disk-lh{margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.025);display:grid;gap:6px}
 .disk-lh>.between{flex-wrap:wrap;gap:2px 10px}.disk-lh>.between>span{min-width:0}
 .disk-lh-acts{gap:6px;flex-wrap:wrap}.slimtag{padding:0 5px;font-size:10px;margin-left:4px}
-.clsteps{display:grid;gap:6px;margin-top:10px}.clstep{display:flex;gap:8px;font-size:11.5px;align-items:flex-start}
-.clstep>span{width:16px;flex:none;text-align:center;font-weight:700}.clstep.done>span{color:var(--ok)}.clstep.todo>span{color:var(--med)}
-.clstep .btn{margin-top:5px}.clguide{text-align:left;max-width:520px;margin:12px auto 0;display:grid;gap:6px;font-size:12px}
 .rc-uses{display:grid;gap:6px}.rc-uses>div{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.rc-uses .small{color:var(--mut);margin-left:auto}
 .rc-space{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.rc-space>div{display:grid;gap:3px;padding:10px;border:1px solid var(--line);border-radius:11px}
 .rc-room{margin-top:10px;display:grid;gap:6px}
@@ -3034,7 +3022,6 @@ html[data-theme="light"] .modalbox[data-context="cluster-shutdown"]{background:v
 .fleet-mode button{white-space:nowrap}
 #fleetCard>.fleet-list,#fleetCard>.ui-section{margin-top:14px}
 .settings-grid>section[hidden]{display:none!important}
-.fleet-movegrid{margin-top:14px}
 #fleetMovesCard #movesList:not(:empty){margin-top:12px}
 
 /* ================================================================ address fields
