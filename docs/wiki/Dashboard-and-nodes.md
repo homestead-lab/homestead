@@ -47,7 +47,7 @@ counts and the five lines that matter most.
 every disk on it - the system disk, the disks Longhorn stores data on (with
 how full each is), and any disk nothing uses yet. **Addresses** lists the
 node's own IP and each VIP it currently answers for; those VIPs move to
-another node if it goes down. [Networking](Networking#nodes--addresses) shows
+another node if it goes down. [Networking](Networking#address-map) shows
 the same addresses with the ports and apps on each.
 
 ![Nodes](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-nodes.jpg)
@@ -453,8 +453,7 @@ the persisted job after Homestead returns before retrying. Disposable-host
 rehearsal remains necessary before relying on unattended maintenance.
 
 The updated ClusterRole includes read-only `policy/poddisruptionbudgets` access.
-Homestead normally reconciles this automatically on startup. If **Settings →
-About this installation → Permissions** reports that it cannot update its role,
+Homestead normally reconciles this automatically on startup. If **Settings → Homestead → About this installation → Permissions** reports that it cannot update its role,
 apply the release's `deploy/rbac.yaml` or perform a Helm upgrade. Power review
 blocks safely until the permission is available; see [updating](Installing-Homestead#updating-homestead).
 
@@ -486,7 +485,7 @@ counted over the last hour. A picture draws the ports as they connect: each
 port's cable, green with its speed or red with none, the bond it is in
 (violet, the active member solid and a backup dashed), the bridge, and what
 it all carries - the host's address, its VIPs and any LAN networks.
-**Networking → Host ports** (on Harvester, **Ports and uplinks**) lists every host's uplink and ports together.
+**Networking → Ports and uplinks** lists every host's uplink and ports together.
 
 A port matters by what it carries: a spare with no cable raises nothing.
 These raise an alert:

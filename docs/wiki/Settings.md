@@ -93,7 +93,7 @@ on Harvester too:
   using the correct kubectl and kubeconfig paths for k3s or RKE2.
 
 - **kube-vip** - VIPs for apps, as Harvester has: a container can have a LAN
-  address of its own from **Networking → Workload VIPs**. On k3s it runs beside
+  address of its own from **Networking → Virtual IPs**. On k3s it runs beside
   ServiceLB and takes only the Services given a VIP. It announces addresses
   on the interface each node's default route uses.
 
@@ -458,7 +458,7 @@ working, refreshed every 15 seconds:
 
 ## Homestead's data
 
-**Settings › About › Homestead's data** shows what Homestead keeps on its own
+**Settings › Homestead › Homestead's data** shows what Homestead keeps on its own
 volume - monitoring and stats history, change history, the storage forecast,
 app usage, hosts coming back, jobs, logs, logos and so on - each store's size and how long it keeps things,
 and how full the volume is. Each store trims itself; once a day Homestead also
@@ -511,7 +511,7 @@ took. Opening a console or a host shell writes one line when it ends.
   the line was written, so two requests a few milliseconds apart can appear
   swapped.
 - **`audit.jsonl` on Homestead's data volume** keeps them across restarts: two
-  files of 10 MiB at most (about 60,000 lines). **Settings › About › Audit log**
+  files of 10 MiB at most (about 60,000 lines). **Settings › Homestead › Homestead's health › Audit log**
   turns that off (admin); the pod log keeps writing.
 - So that a flood of refused requests cannot push real changes out of those two
   files, the file keeps every success and every real server error, but limits
@@ -543,7 +543,7 @@ Admins read it under **Events → Audit**, together with the agent audit (every
 call an API key made, on `/api/v1` and `/mcp`): one list, newest first, each
 row saying which log it came from, who, what and how it ended. Filter it by log
 or by person; **Older** and **Newer** move 100 rows at a time. The two files
-stay apart: an agent's arguments are shown only under **Settings → AI agent requests**.
+stay apart: an agent's arguments are shown only on the **AI agent requests** page.
 Each page reads the logs from their newest end, so a full log stays quick; when
 a filter matches little, only the newest 20,000 lines of each log are searched,
 and the page says so. A change an AI agent made through `/mcp` appears in both

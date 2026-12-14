@@ -97,8 +97,29 @@ class DispatchTests(unittest.TestCase):
         API.ctx["scale"] = mock.Mock(side_effect=urllib.error.HTTPError("u", 404, "gone", {}, None))
         self.assertEqual(404, self.call("POST", "/api/v1/containers/lab/wiki/start", auth=CONTROL)[0])
 
+    def test_a_refusal_from_the_cluster_says_what_the_cluster_answered(self):
+        for code, reason, says in ((403, "Forbidden", "Homestead may lack permission"),
+                                   (409, "Conflict", "a change that conflicts"),
+                                   (500, "Internal Server Error", "Internal Server Error")):
+            with self.subTest(code=code):
+                API.ctx["scale"] = mock.Mock(side_effect=urllib.error.HTTPError("u", code, reason, {}, None))
+                status, answer = self.call("POST", "/api/v1/containers/lab/wiki/start", auth=CONTROL)
+                self.assertEqual(502, status)
+                self.assertIn(f"the cluster answered {code} {reason}", answer["error"])
+                self.assertIn(says, answer["error"])
+                self.assertNotIn("did not answer", answer["error"])
+
 
 class DescriptionTests(unittest.TestCase):
+
+    def test_the_documented_errors_include_every_status_the_api_sends(self):
+        doc = API.openapi("2.8.273", {"read": "r"})
+        documented = {code for path in doc["paths"].values() for op in path.values() for code in op["responses"]}
+        self.assertTrue({"400", "401", "403", "404", "405", "409", "413", "429", "502", "503"} <= documented)
+        guide = (ROOT / "docs" / "wiki" / "API.md").read_text(encoding="utf-8")
+        for code in documented:
+            if code != "200":
+                self.assertIn(f"| {code} |", guide, f"docs/wiki/API.md does not list {code}")
     def test_every_endpoint_is_described_with_its_scope_and_errors(self):
         doc = API.openapi("2.8.273", {"read": "r", "containers:control": "c", "vms:control": "v"})
         self.assertEqual("3.1.0", doc["openapi"])

@@ -12,11 +12,11 @@ phone the list comes first. A link or alert can name a section with
 |---|---|---|
 | | **Overview** | What needs attention, each item opening its section; how a connection reaches your apps; Homestead itself |
 | Apps | **Services** | Every Service on the LAN, its ports, path and health; ingress routes |
-| Addresses | **Workload VIPs** | The addresses kept for apps, the default, Homestead itself |
+| Addresses | **Virtual IPs** | The addresses kept for apps, the default, Homestead itself |
 | | **Address map** | Each host's own address and the VIPs it holds now, with what listens on each |
 | | **IP addresses** | Every address on your subnets |
 | Network | **LAN networks** | Networks that put a VM or container on your LAN; host bridges |
-| | **Host ports** | Every host's ports and bonds; on Harvester, **Ports and uplinks** with cluster network uplinks |
+| | **Ports and uplinks** | Every host's ports and bonds; on Harvester, the cluster network uplinks |
 | Protection | **Who can reach what** | Each app's paths from the LAN and the internet, how Homestead knows, and its firewall rules |
 | | **Firewall** | Workload NetworkPolicies |
 | | **Certificates and keys** | Certificates and keys that expire, and when |
@@ -198,7 +198,7 @@ read in full is listed too.
 
 Multus adds interfaces; it does not allocate or fail over Service VIPs. ServiceLB uses
 node addresses; kube-vip or MetalLB advertises reserved workload addresses. Do not
-assign a node IP or the control-plane VIP as a workload VIP.
+assign a node IP or the control-plane VIP as a virtual IP.
 
 A movable IP alone does not make a cluster fault tolerant. Production recovery needs
 a surviving control-plane quorum (normally three k3s servers for embedded etcd),
@@ -211,20 +211,20 @@ See the upstream [k3s network guide](https://docs.k3s.io/networking/networking-s
 [kube-vip Service leases](https://kube-vip.io/docs/usage/services/), and
 [KubeVirt Service networking](https://kubevirt.io/user-guide/network/service_objects/).
 
-## Add, default and choose workload VIPs
+## Add, default and choose virtual IPs
 
 Harvester announces whatever address a Service asks for, but nothing hands
-addresses out. So Homestead keeps a list for itself: **Workload VIPs →
-＋ Add VIP** takes one address or a range (up to 64), with a label saying what
+addresses out. So Homestead keeps a list for itself: **Virtual IPs →
+＋ Add virtual IP** takes one address or a range (up to 64), with a label saying what
 they are for - "media apps", "DNS".
 
-1. Choose **One VIP** or **A range of VIPs**, enter the address(es), and add an
+1. Choose **One virtual IP** or **A range of virtual IPs**, enter the address(es), and add an
    optional label. Check the router's DHCP range and verify that no other LAN
    device uses these addresses; Homestead only knows about cluster/IP inventory conflicts.
-2. Optionally check **Make this the default workload VIP**. For a range, this
+2. Optionally check **Make this the default virtual IP**. For a range, this
    means the first address you entered. You can also choose **Make default** on a
    saved address's card later. Existing Services do not move.
-3. Choose **Use this VIP** on its card to open the workload/port form with that
+3. Choose **Use this virtual IP** on its card to open the workload/port form with that
    address selected. Or choose **Default virtual IP** or **Specific virtual IP** in
    Deploy's networking section. Specific virtual IP offers a labelled dropdown, including
    in **Expose workload** and VM port exposure. Review the plan before creating the Service.
@@ -236,11 +236,11 @@ may share a VIP on different ports, subject to the provider's sharing constraint
 Partial range additions and default-setting errors are reported separately; addresses
 already saved are retained if setting the default fails.
 
-![Add VIPs](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-vip-add.jpg)
+![Add virtual IP](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-vip-add.jpg)
 
 - Keep them **outside your router's DHCP range**, or the router may hand the
   same address to a phone.
-- Automatic addresses come from this list first. The **Specific VIP** picker -
+- Automatic addresses come from this list first. The **Specific virtual IP** picker -
   in Deploy, Edit, Import, Shares and moves - lists them by label, free ones
   first.
 - Node addresses and addresses recorded as a device under IP addresses are
@@ -257,7 +257,7 @@ above the VIPs shows where each answers. **Put Homestead on a VIP** gives each
 a second connection on the VIP with the same ports (`homestead-vip`,
 `homestead-objectstore-vip`, `homestead-smb-vip`). Their node addresses keep
 working and nothing restarts. Longhorn's backup target moves to the backup
-storage's VIP address. **＋ Add VIP** offers the same as **Put Homestead itself
+storage's VIP address. **＋ Add virtual IP** offers the same as **Put Homestead itself
 here** while Homestead has no VIP. NFS always has a VIP of its own already.
 
 The installer asks for this address when it makes a new k3s or RKE2 cluster.
@@ -306,8 +306,7 @@ LAN like any other machine. **＋ LAN network** makes one:
   offers one to a VM. These networks need Multus, and VMs on a NIC need
   macvtap. k3s and RKE2 bring neither: Homestead installs Multus when it
   starts on a new installation, and macvtap once KubeVirt is there. An older
-  installation shows **Required components not installed** under **Settings →
-  Cluster → Add-ons** and here, with **Install components**. macvtap is
+  installation shows **Required components not installed** under **Settings → Hardware and storage → Add-ons** and here, with **Install components**. macvtap is
   upgraded under **System → Cluster → Platform versions**. Installing it also
   switches off KubeVirt's `ExternalNetResourceInjection` feature (on by default
   from KubeVirt 1.8), so KubeVirt asks for the macvtap device a VM's network
@@ -350,7 +349,7 @@ Harvester installs.
 
 A bond joins two or more NICs into one link, so a cable, switch port or NIC
 can fail without the host going quiet. On Harvester that is a cluster network
-uplink (above). On k3s and RKE2, **Networking → Host ports → Bond ports…** (or
+uplink (above). On k3s and RKE2, **Networking → Ports and uplinks → Bond ports…** (or
 the **Ports** card on a host's Network section) bonds the NICs of the host's
 own network:
 
