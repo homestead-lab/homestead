@@ -37,12 +37,20 @@ function clusterHostsCheck(report, missing) {
 }
 
 function clusterServicesCheck(report, missing) {
-  const services = (report.services || []).filter(s => s.pods || s.required);
+  const platform = STATE.platform || {};
+  const k3s = platform.distribution === "k3s" && !platform.harvester;
+  const services = (report.services || []).filter(s => {
+    if (s.pods) return true;
+    if (k3s && ["api", "controller", "scheduler", "etcd"].includes(s.id)) return false;
+    if (s.id === "harvester" && platform.harvester === false) return false;
+    // Installed APIs still need a warning if all their service pods disappear.
+    return s.required || platform[s.id] === true;
+  });
   const unknown = missing.has("System services") || !services.length;
   const healthy = services.filter(s => s.state === "healthy").length;
   const issues = services.filter(s => s.state !== "healthy");
   const tone = s => !s.pods ? "neutral" : s.state === "healthy" ? "ok" : s.state === "critical" ? "bad" : "warn";
-  const detail = s => s.pods ? `${s.ready} of ${s.pods} ready` : "Not found";
+  const detail = s => s.pods ? `${s.ready} of ${s.pods} ready` : "No pods found";
   const note = unknown ? "Service status unavailable" : issues.length
     ? issues.map(s => `${s.name} · ${detail(s)}`).join(", ") : "All copies running";
   return clusterHealthCheckRow("services", "layers", "Platform services", note,
@@ -50,7 +58,8 @@ function clusterServicesCheck(report, missing) {
     unknown ? "Unknown" : `${healthy} of ${services.length} healthy`,
     unknown ? "Refresh the page to check again." :
       clusterCheckList(services.map(s => [s.name, detail(s), tone(s)]))
-      + (issues.some(s => !s.pods) ? "<p>Some versions use different service names. A missing name alone does not confirm a failure.</p>" : ""));
+      + (k3s ? "<p>k3s runs the control plane inside its server process. This list counts services that run as separate pods.</p>" : "")
+      + (issues.some(s => !s.pods) ? "<p>Check the service deployment and recent events. A missing pod alone does not confirm a failure.</p>" : ""));
 }
 
 function clusterVotesCheck(report, missing) {

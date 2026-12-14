@@ -72,6 +72,26 @@ class ClusterAdministrationTests(unittest.TestCase):
         api = next(row for row in report["services"] if row["id"] == "api")
         self.assertEqual("critical", api["state"])
 
+    def test_k3s_only_expects_standalone_services_and_counts_network_agents(self):
+        host = node("one", ["control-plane", "etcd"], os_image="Ubuntu")
+        host["status"]["nodeInfo"]["kubeletVersion"] = "v1.37.1+k3s1"
+        pods = [pod("coredns-123"), pod("multus-6fsj8"), pod("macvtap-cni-dkhgk", ready=False),
+                pod("helm-install-multus-abcde"), pod("multus-abcde", namespace="lab")]
+        report = cluster.build_report("", [host], [], pods, [], [])
+        services = {s["id"]: s for s in report["services"] if s["pods"] or s["required"]}
+        self.assertEqual({"dns", "multus", "macvtap"}, set(services))
+        self.assertEqual(1, services["multus"]["pods"])
+        self.assertEqual("critical", services["macvtap"]["state"])
+        self.assertEqual(1, report["control_plane"]["etcd_ready"])
+
+    def test_harvester_still_requires_its_services_and_plain_rke2_keeps_static_pods(self):
+        for os_image, expected in [("Harvester v1.6.0", True), ("Ubuntu", False)]:
+            report = self.report([node("one", ["control-plane"], os_image=os_image)])
+            required = {s["id"] for s in report["services"] if s["required"]}
+            self.assertTrue({"api", "controller", "scheduler", "etcd"} <= required)
+            self.assertEqual(expected, "harvester" in required)
+            self.assertEqual(expected, "longhorn" in required)
+
     def test_replaced_and_completed_system_pods_do_not_reduce_current_readiness(self):
         current = pod("rke2-coredns-current")
         completed = pod("rke2-coredns-old", ready=False)

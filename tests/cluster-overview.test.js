@@ -33,10 +33,22 @@ test("the closed checks name problem hosts and services, separate readiness from
     services:[{name:"<api>",required:true,state:"critical",ready:0,pods:2},{name:"etcd",required:true,pods:0}],
     control_plane:{etcd_total:3,etcd_ready:1,quorum_margin:-1}, warnings:[{object:"<thing>",message:"<script>"}]});
   assert.match(html, /host-a · New apps and VMs paused.*1 of 1 ready/s);
-  assert.match(html, /&lt;api> · 0 of 2 ready, etcd · Not found/);
+  assert.match(html, /&lt;api> · 0 of 2 ready, etcd · No pods found/);
   assert.match(html, /Too few hosts to save changes/);
   assert.doesNotMatch(html, /<api>|<thing>|<script>|-1 can fail|clusterCleanup/);
   assert.match(html, /Wait before restarting hosts/);
+});
+
+test("k3s skips embedded services even with cached inventory, but reports an observed failure", async () => {
+  const services = ["api","controller","etcd","scheduler","harvester"].map(id => ({id,name:id,required:true,pods:0}));
+  services.push({id:"dns",name:"Cluster DNS",pods:1,ready:1,state:"healthy"});
+  const {html} = await render({services});
+  assert.match(html, /1 of 1 healthy/);
+  assert.match(html, /k3s runs the control plane/);
+  assert.doesNotMatch(html, /No pods found/);
+  Object.assign(services[0], {pods:1,ready:0,state:"critical"});
+  assert.match((await render({services})).html, /api · 0 of 1 ready/);
+  assert.match((await render({services},true)).html, /harvester · No pods found/);
 });
 
 test("use the Settings update strategy on k3s and keep Harvester release controls and admin cleanup", async () => {
