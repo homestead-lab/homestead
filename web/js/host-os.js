@@ -542,7 +542,7 @@ function osUpdatesReviewHost(h, several, plain) {
   const restart = h.reboot ? `${UI.chip("needed", "warn")} <span class="dim xs">${esc(h.reboot_for || "to finish an update")}</span>`
     : h.kernel_update?.kernel ? `${UI.chip("needed", "warn")} <span class="dim xs">to start the tested kernel</span>`
     : h.updates.some(u => HOS_KERNEL.test(u.name)) ? `${UI.chip("likely", "warn")} <span class="dim xs">a kernel update is in the list</span>`
-    : "Only if an update asks for one";
+    : "Only if needed";
   return `${UI.facts([["Updates", count ? `${count} waiting ${h.security ? UI.chip(`${h.security} security`, "warn") : ""}` : h.kernel_update?.kernel ? "Tested kernel update" : h.reboot ? "Installed" : "Up to date"], ["Restart", restart],
       h.homestead_here ? ["Homestead's leader", `${UI.chip("runs on this host", "info")} <span class="dim xs">This page may go offline briefly during restart. Updates continue.${several ? " It is updated last." : ""}</span>`] : null])}
     ${h.kernel_update?.reason && h.kernel_update.pending_package ? UI.callout("warn", "Kernel held",
@@ -580,7 +580,7 @@ function osUpdatesReviewHtml(review, restart, chosen) {
     ${UI.lead(several
       ? `Update <span id="osu_review_order">${osuOrder(review, first)}</span>, one at a time. A failure stops the run. Other hosts pause automatic updates.`
       : `Update <b>${esc(names[0])}</b>. ${others}`)}
-    ${several && osuWait(review.soak_s) ? `<p class="small">Homestead checks the first host for ${esc(osuSpan(osuWait(review.soak_s)))} before updating the others.</p>` : ""}
+    ${several && osuWait(review.soak_s) ? `<p class="small">Monitor the first host for ${esc(osuSpan(osuWait(review.soak_s)))}.</p>` : ""}
     ${kernels.map(kernelUpdateReview).join("")}
     ${several ? UI.button("Prepare storage for faster restarts", `restartPrep(${JSON.stringify(names)})`, {attrs:'data-need="admin"'}) : ""}
     ${review.hosts.map(h => several ? UI.section(h.node, osUpdatesReviewHost(h, true, true)) : osUpdatesReviewHost(h, false, !!review.blocked)).join("")}
