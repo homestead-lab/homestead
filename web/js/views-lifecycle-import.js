@@ -404,7 +404,7 @@ function importMappingRows(cfg, src) {
       // tmpfs on the source is RAM, so there is nothing to copy and nowhere to
       // copy it from: it becomes a memory-backed scratch volume instead.
       ? { mount_path: mount.path, medium: "memory", size_mb: mount.size_mb || 1024, include: true }
-      : { remote_path: mount.source, mount_path: mount.path,
+      : { remote_path: mount.source, mount_path: mount.path, ...(mount.file ? { file: true } : {}),
           include: mount.source === cfg.remote_path || mount.source.startsWith(base + "/") });
   // cfg.remote_path is only worth adding when the host actually reported it.
   // A guessed one is a folder nobody has: it would be ticked, copied, and fail.
@@ -422,10 +422,46 @@ function importMappingRows(cfg, src) {
   if (!rows.length && cfg.remote_path && !cfg.guessed_path) {
     rows.push({ remote_path: cfg.remote_path, mount_path: cfg.mount_path || "/config", include: true });
   }
+  // One row per container path: a folder mounted at /media and at /data is two
+  // mounts of one folder, and the server copies it once.
   return rows.filter(row => {
-    const key = row.medium ? `ram:${row.mount_path}` : row.remote_path;
+    const key = row.medium ? `ram:${row.mount_path}` : `${row.remote_path}\n${row.mount_path}`;
     return !seen.has(key) && seen.add(key);
   });
+}
+
+/* What the source container ran, and as whom. Docker reports it exactly, so
+   it is carried as it was and shown here only to be read. */
+function importRunSettings(cfg = {}) {
+  const out = {};
+  if ((cfg.command || []).length) out.command = cfg.command;
+  if ((cfg.args || []).length) out.args = cfg.args;
+  if (cfg.working_dir) out.working_dir = cfg.working_dir;
+  if (cfg.run_as_user != null) out.run_as_user = cfg.run_as_user;
+  if (cfg.run_as_group != null) out.run_as_group = cfg.run_as_group;
+  return out;
+}
+
+function importRunFields(cfg = {}) {
+  const words = [...(cfg.command || []), ...(cfg.args || [])]
+    .map(word => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${String(word).replace(/'/g, "'\\''")}'`).join(" ");
+  const numeric = cfg.run_as_user != null;
+  const user = numeric ? `${cfg.run_as_user}${cfg.run_as_group != null ? ":" + cfg.run_as_group : ""}` : "";
+  if (!words && !cfg.working_dir && !cfg.user) return "";
+  const field = (label, value) => `<div class="f"><label>${label}</label><input type="text" class="mono" value="${esc(value)}" disabled></div>`;
+  return `<div class="sec">Command and user ${tip("Copied from the source container as it ran there. An image update keeps this command.")}</div>
+    <div class="dim xs">These are copied from the source and cannot be changed here.</div>
+    ${words ? field("Command", words) : ""}
+    ${cfg.working_dir ? field("Working folder", cfg.working_dir) : ""}
+    ${numeric ? field("Runs as user", user) : ""}
+    ${cfg.user && !numeric ? `<div class="dim xs">The source runs it as ${esc(cfg.user)}, a user name. Only numeric users carry over, such as 1000:1000.</div>` : ""}`;
+}
+
+/* A folder mounted at two paths is copied once into its volume (the server
+   shares the copy), so a volume's size counts it once. Rows of one volume. */
+function importOncePerFolder(rows) {
+  const seen = new Set();
+  return rows.filter(row => !seen.has(row.remote_path) && seen.add(row.remote_path));
 }
 
 function importFolderName(remotePath, mountPath) {
@@ -446,15 +482,17 @@ function importMappingRow(row = {}) {
         ? "Shared memory, as set with <code>--shm-size</code> on the source. Without it an app gets 64 MiB, which is not enough for apps that pass video frames or buffers between processes."
         : "This was a RAM disk (tmpfs) on the source, which starts empty each time. The app gets the same here, limited to this size and counted against the host's memory."}</div></div>`;
   }
-  return `<div class="im-map" data-pvc="${esc(row.pvc || "")}">
-    <div><label>Source folder on the host</label><input class="imm-remote" type="text" value="${esc(row.remote_path || "")}" placeholder="/mnt/user/appdata/app/config" oninput="imSyncMaps()"></div>
+  // A single file is copied as itself. Mounted empty it would become a folder,
+  // so it is copied or left out.
+  return `<div class="im-map" data-pvc="${esc(row.pvc || "")}"${row.file ? ' data-file="1"' : ""}>
+    <div><label>${row.file ? "Source file on the host" : "Source folder on the host"}</label><input class="imm-remote" type="text" value="${esc(row.remote_path || "")}" placeholder="/mnt/user/appdata/app/config" oninput="imSyncMaps()"></div>
     <div><label>Goes to volume</label><select class="imm-pvc" onchange="imSyncMaps()"></select></div>
     <div><label>Subfolder</label><input class="imm-folder" type="text" value="${esc(row.folder || "")}" placeholder="${esc(importFolderName(row.remote_path, row.mount_path))}" oninput="imSyncMaps()"></div>
     <div><label>Path inside the container</label><input class="imm-mount" type="text" value="${esc(row.mount_path || "")}" placeholder="/config"></div>
     <div><label>Contents ${tip("Copy copies the folder's files into the volume. Mount empty mounts the volume at this path without copying anything, for example for new recordings when the old ones are left behind. Leave out does not mount it.")}</label>
       <select class="imm-mode" onchange="imSyncMaps()">
         <option value="copy" ${row.include === false || row.copy === false ? "" : "selected"}>Copy</option>
-        <option value="empty" ${row.copy === false && row.include !== false ? "selected" : ""}>Mount empty</option>
+        ${row.file ? "" : `<option value="empty" ${row.copy === false && row.include !== false ? "selected" : ""}>Mount empty</option>`}
         <option value="skip" ${row.include === false ? "selected" : ""}>Leave out</option></select></div>
     <button class="iconbtn row-remove" type="button" title="Remove folder" onclick="this.closest('.im-map').remove();imSyncMaps()">×</button>
     <div class="dim xs imm-size" style="grid-column:1/-1;margin-top:-4px"></div></div>`;
@@ -591,7 +629,7 @@ window.imMeasure = async source => {
     $$("#im_volumes .im-volume").forEach(row => {
       const name = $(".imv-name", row).value.trim();
       if ($(".imv-kind", row).value === "existing") return;
-      const bytes = mappings.filter(map => !map.medium && (map.pvc || name) === name)
+      const bytes = importOncePerFolder(mappings.filter(map => !map.medium && (map.pvc || name) === name))
         .reduce((sum, map) => sum + ((STATE.data.importSizes || {})[map.remote_path] || 0), 0);
       if (bytes) $(".imv-size", row).value = Math.max(1, Math.round(bytes / 1024 ** 3 * 1.25) + 1);
     });
@@ -666,6 +704,7 @@ window.importMappings = () => {
       const copy = imMode(row) === "copy";
       return { remote_path: remote, mount_path: $(".imm-mount", row).value.trim() || "/config",
         folder: $(".imm-folder", row).value.trim(), pvc: $(".imm-pvc", row)?.value || "", copy,
+        ...(row.dataset.file ? { file: true } : {}),
         exclude: copy ? all.filter(path => path.startsWith(remote + "/")).map(path => path.slice(remote.length)) : [],
         bytes: copy ? Number((STATE.data.importSizes || {})[remote]) || 0 : 0 };
     });
@@ -706,6 +745,7 @@ window.importSetup = async (source, dir, cfg = {}) => {
     <div class="f"><label>Docker image ${tip("Read from Docker on the source server. The tag can be changed before importing.")}</label>
       <input type="text" id="im_image" value="${esc(cfg.image || "")}" placeholder="lscr.io/linuxserver/${esc(name)}:latest"></div>
     <div class="f"><label>Logo URL</label><input type="url" id="im_icon" value="${esc(cfg.icon || "")}" placeholder="https://…/logo.png or https://example.com"></div>
+    ${importRunFields(cfg)}
     ${liveNodes?.unread ? UI.callout("warn", "The hosts could not be read", `${esc(liveNodes.unread)} The hardware shown is from the last reading.`) : ""}
     <div class="sec">Hardware requirements ${tip("Devices the container used in Docker are already selected. Add or remove them before importing. The app runs only on hosts that have every selected device.")}</div>
     <div class="hwchoices">${hardwareChoices("im_hw", cfg.hardware || [])}</div>
@@ -1469,10 +1509,10 @@ window.doImport = async source => {
     start_after_copy: true, memory: $("#im_memory").value.trim(), memory_limit: $("#im_memory_limit").value.trim(),
     ports: $$(".im-port").map(r => ({ container: +$(".ipc", r).value, host: +$(".iph", r).value || +$(".ipc", r).value, protocol: $(".ipp", r).value, expose: $(".ipe", r).checked })).filter(p => p.container),
     env, hardware: selectedHardware("im_hw"), ...(readPrivileges("im_pv") || {}), network_mode: $("#im_net").value, vip_mode: $("#im_vip").value, lb_ip: ($("#im_lb_ip")?.value || "").trim(),
-    uid: $("#im_uid").value.trim(), gid: $("#im_gid").value.trim() };
+    uid: $("#im_uid").value.trim(), gid: $("#im_gid").value.trim(), ...importRunSettings(cfg) };
   if (!body.name || !body.image) return toast("Enter the app name and image", "bad");
   for (const volume of volumes) {
-    const measured = body.mappings.filter(row => row.pvc === volume.name)
+    const measured = importOncePerFolder(body.mappings.filter(row => row.pvc === volume.name && row.copy !== false))
       .reduce((sum, row) => sum + (row.bytes || 0), 0);
     if (!measured) continue;
     const claim = volume.create ? null : (STATE.data.vols || []).find(vol => vol.pvc_name === volume.name);
@@ -1670,7 +1710,7 @@ window.imStorageAnyway = () => {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   importProgressCell, viewImport, importFollow, SOURCE_KINDS, importRepaint, importSourceCard, importSourceSteps,
-  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importFolderName, importMappingRow, importVolumeRow,
+  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importRunSettings, importRunFields, importOncePerFolder, importFolderName, importMappingRow, importVolumeRow,
   importMapPicture, importBytes, imMode, imSafetyMissing, clusterCardHtml, CLUSTER_VERSION_TAGS, clusterReadyPolls,
   clusterVolumesHtml, MOVE_PLAN_EDITS, invalidateMovePlan, MOVE_VOLUMES, MOVE_TRANSFER_MODE,
   MOVE_SOURCE_NAMESPACE, MOVE_DEVICES, MOVE_LIVE, MOVE_TARGET, moveBody, MOVE_HELD, moveHold, moveChoiceLocked, moveDevicesTable, MOVE_VOLUME_ACTIONS,

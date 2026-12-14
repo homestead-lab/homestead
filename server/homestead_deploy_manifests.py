@@ -258,8 +258,10 @@ def _build_single_deployment(cfg):
     if cfg.get("fs_group") is not None:
         # The kubelet gives the volume to this group and makes it group
         # writable, which is what lets a container that is not root write to
-        # appdata it did not create.
-        podspec.setdefault("securityContext", {})["fsGroup"] = int(cfg["fs_group"])
+        # appdata it did not create. OnRootMismatch: only when the volume's
+        # top folder differs, not a walk of every file at every start.
+        podspec.setdefault("securityContext", {}).update(
+            fsGroup=int(cfg["fs_group"]), fsGroupChangePolicy="OnRootMismatch")
     if cfg.get("network_mode") == "host":
         podspec["hostNetwork"] = True
         podspec["dnsPolicy"] = "ClusterFirstWithHostNet"

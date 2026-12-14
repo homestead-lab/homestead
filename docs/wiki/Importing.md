@@ -30,6 +30,11 @@ or use consistent snapshot/backup paths; this is not live application migration.
    the copy all go there. A copy outside the default namespace borrows the
    source's password in a Secret beside it, owned by the copy Job and removed
    once the copy finishes.
+   The container's command, arguments, working folder and numeric user are
+   copied exactly as Docker reports them. They are shown in the form but cannot
+   be changed there, and an image update later keeps this command. A user given
+   by name does not carry over. Only ports the container published are ticked
+   for the LAN; ports its image only declares are listed unticked.
 3. **Decide where each folder goes.** An Unraid container maps several host
    folders, and they do not all belong in one place: appdata wants a small
    volume with copies, recordings or media a large one. Define the volumes,
@@ -38,6 +43,10 @@ or use consistent snapshot/backup paths; this is not live application migration.
    - **Mount empty** - the path gets an empty volume, nothing copied (new
      recordings here, the old ones left behind);
    - **Leave out**.
+
+   A folder mounted at two paths in the container is copied once and mounted at
+   both. A single file mounted into the container is copied as that file and
+   mounted as it; it can be copied or left out, not mounted empty.
 
    A container that keeps nothing on disk is recognised as such: it imports
    with its image, ports and environment alone, and no volume is made.
