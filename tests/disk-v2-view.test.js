@@ -139,3 +139,78 @@ test('the disk bar shows the filesystem against its whole capacity and never pas
   bars.length=0;Object.assign(store,{used_gb:0,capacity_gb:0,size_gb:0});t.c.diskRowsHtml('node-1',[{device:'nvme0n1',mounts:[],role:'longhorn',longhorn:[store]}],false);
   assert.deepEqual(bars,[0]);
 });
+
+test('setting a disk up sends back the identity of the disk that was reviewed',async()=>{
+  const t=setup();t.c.STATE={data:{}};t.c.sizePair=()=>'';t.c.sizeText=()=>'';t.c.meter=()=>'';t.c.modalBack=()=>{};t.c.applyRole=()=>{};
+  vm.runInContext(require("./helpers/storage-source")(),t.c);
+  const identity={by_id:'/dev/disk/by-id/ata-Disk_A_S1',size_gb:931.5,fstype:'ext4',uuid:'5a1b'};
+  const facts={device:'/dev/sdb',state:'data',fstype:'ext4',entries:4,size_gb:931.5,partitions:[],mounts:[],choices:['erase'],mount_point:'/mnt/sdb',by_id:identity.by_id,identity};
+  t.c.api=async(path,opts)=>{
+    if(path==='/api/storage/v2')return {enabled:false};
+    const body=JSON.parse(opts.body);t.sent.push({path,body});
+    return path==='/api/disks/inspect'?facts:{detail:'done'};
+  };
+  // The dialog's body: its fields are found by id once painted.
+  const look=t.c.$,body={};let painted='';
+  Object.defineProperty(body,'innerHTML',{get:()=>painted,set:v=>{painted=v;
+    for(const [tag,id] of v.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) t.fields['#'+id]={value:'',checked:/\bchecked\b/.test(tag),hidden:false,disabled:false,
+      dataset:{typedExpect:tag.match(/data-typed-expect="([^"]*)"/)?.[1]}};}});
+  t.c.$=s=>s==='#mbody'?body:s==='input[name=ds_mode]:checked'?{value:'erase'}:look(s);
+  await t.c.diskSetup('node-1','/dev/sdb');
+  t.fields['#ds_confirm'].value='/dev/sdb';
+  await t.c.diskSetupGo('node-1','/dev/sdb');
+  const sent=t.sent.find(s=>s.path==='/api/disks/setup');assert.ok(sent,'the set-up was sent');
+  assert.deepEqual(sent.body.reviewed,identity);assert.equal(sent.body.confirm,'/dev/sdb');
+});
+
+test('a refused set-up looks at the disk again, so the next attempt is reviewed against what is there now',async()=>{
+  const t=setup();t.c.STATE={data:{}};t.c.sizePair=()=>'';t.c.sizeText=()=>'';t.c.meter=()=>'';t.c.modalBack=()=>{};t.c.applyRole=()=>{};
+  vm.runInContext(require("./helpers/storage-source")(),t.c);
+  const before={by_id:'/dev/disk/by-id/ata-Disk_A_S1',size_gb:931.5,fstype:'ext4',uuid:'5a1b'};
+  // The failed attempt erased it before mkfs failed: the same drive, now blank.
+  const after={...before,fstype:'',uuid:''};
+  const looks=[{device:'/dev/sdb',state:'data',fstype:'ext4',entries:4,size_gb:931.5,partitions:[],mounts:[],choices:['erase'],mount_point:'/mnt/sdb',by_id:before.by_id,identity:before},
+    {device:'/dev/sdb',state:'blank',fstype:'',entries:0,size_gb:931.5,partitions:[],mounts:[],choices:['format'],mount_point:'/mnt/sdb',by_id:before.by_id,identity:after}];
+  const toasts=[];t.c.toast=(m,k)=>toasts.push([m,k]);
+  let inspected=0;
+  t.c.api=async(path,opts)=>{
+    if(path==='/api/storage/v2')return {enabled:false};
+    const body=JSON.parse(opts.body);t.sent.push({path,body});
+    if(path==='/api/disks/inspect')return looks[inspected++];
+    throw new Error('mkfs.ext4: /dev/sdb: Input/output error');
+  };
+  const look=t.c.$,body={};let painted='';
+  Object.defineProperty(body,'innerHTML',{get:()=>painted,set:v=>{painted=v;
+    for(const [tag,id] of v.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) t.fields['#'+id]={value:'',checked:/\bchecked\b/.test(tag),hidden:false,disabled:false,
+      dataset:{typedExpect:tag.match(/data-typed-expect="([^"]*)"/)?.[1]}};}});
+  t.c.$=s=>s==='#mbody'?body:s==='input[name=ds_mode]:checked'?{value:'erase'}:look(s);
+  await t.c.diskSetup('node-1','/dev/sdb');
+  t.fields['#ds_confirm'].value='/dev/sdb';
+  await t.c.diskSetupGo('node-1','/dev/sdb');
+  assert.equal(inspected,2,'the disk was looked at again after the refusal');
+  assert.deepEqual(t.c.STATE.data.diskFacts.identity,after,'the next attempt sends what is there now');
+  assert.match(painted,/It is blank/);assert.match(painted,/Input\/output error/,'the dialog still says why the last attempt failed');
+  assert.deepEqual(toasts,[['mkfs.ext4: /dev/sdb: Input/output error','bad']]);
+});
+
+test('a refusal after the dialog was closed does not reopen it',async()=>{
+  const t=setup();t.c.STATE={data:{}};t.c.sizePair=()=>'';t.c.sizeText=()=>'';t.c.meter=()=>'';t.c.modalBack=()=>{};t.c.applyRole=()=>{};
+  vm.runInContext(require("./helpers/storage-source")(),t.c);
+  const identity={by_id:'/dev/disk/by-id/ata-Disk_A_S1',size_gb:931.5,fstype:'ext4',uuid:'5a1b'};
+  const facts={device:'/dev/sdb',state:'data',fstype:'ext4',entries:4,size_gb:931.5,partitions:[],mounts:[],choices:['erase'],mount_point:'/mnt/sdb',by_id:identity.by_id,identity};
+  let inspected=0;
+  t.c.api=async(path,opts)=>{
+    if(path==='/api/storage/v2')return {enabled:false};
+    if(path==='/api/disks/inspect'){inspected++;return facts;}
+    t.close();throw new Error('/dev/sdb has changed since you reviewed it.');
+  };
+  const look=t.c.$,body={};let painted='';
+  Object.defineProperty(body,'innerHTML',{get:()=>painted,set:v=>{painted=v;
+    for(const [tag,id] of v.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) t.fields['#'+id]={value:'',checked:/\bchecked\b/.test(tag),hidden:false,disabled:false,
+      dataset:{typedExpect:tag.match(/data-typed-expect="([^"]*)"/)?.[1]}};}});
+  t.c.$=s=>s==='#mbody'?body:s==='input[name=ds_mode]:checked'?{value:'erase'}:look(s);
+  await t.c.diskSetup('node-1','/dev/sdb');
+  t.fields['#ds_confirm'].value='/dev/sdb';
+  await t.c.diskSetupGo('node-1','/dev/sdb');
+  assert.equal(inspected,1,'a closed dialog is not looked at again');
+});

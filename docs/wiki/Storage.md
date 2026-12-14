@@ -403,6 +403,13 @@ only what is safe for what it found:
 - **Erase and format the disk** (a disk holding anything else) - typed to confirm;
 - the **V2 engine** is given the raw device by its `/dev/disk/by-id` name.
 
+Before it changes anything, Homestead looks at the disk again and compares it
+with the one you reviewed: its stable name, size and filesystem. Device names
+such as `/dev/sdb` can move to another drive after a restart or when a drive is
+plugged in. If the disk at that name has changed since you reviewed it, nothing
+is changed and the dialog asks you to check it again. When an attempt fails, the
+dialog looks at the disk again and shows it as it is now.
+
 A disk something else holds open is found first, rather than failing in
 `wipefs` as "Device or resource busy". `multipathd`, which Ubuntu Server runs,
 claims plain SATA and SAS disks as maps of its own: setting such a disk up

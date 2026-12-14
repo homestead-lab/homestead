@@ -202,7 +202,7 @@ window.diskAdd = async (node, blockdevice = "", path = "", needsWipe = false) =>
    safe for what it found: format a blank disk, keep one that already holds
    Longhorn data, or - typed to confirm - erase one holding something else.
    The system disk, and a mounted one, are refused. */
-window.diskSetup = async (node, device) => {
+window.diskSetup = async (node, device, failed = "") => {
   const title = `Add ${device} · ${node}`;
   childModal(title, '<div class="empty"><span class="spin2"></span> Checking the disk on its host…</div>');
   const reading = diskV2Read();
@@ -231,6 +231,7 @@ window.diskSetup = async (node, device) => {
     <span><b>${label}</b><small>${detail}</small></span></label>`;
   const modes = f.choices || [];
   $("#mbody").innerHTML = `<div class="ui-stack">
+    ${failed ? `<p class="badtext small"><b>The disk was not set up.</b> ${esc(failed)}</p>` : ""}
     ${UI.callout(["system", "mounted", "missing", "held", "longhorn-v2"].includes(f.state) ? "bad" : "info",
       { html: `<span class="mono">${esc(device)}</span> · ${f.size_gb} GiB${f.by_id ? ` · <span class="mono dim xs">${esc(f.by_id.replace("/dev/disk/by-id/", ""))}</span>` : ""}` },
       `${/<ul/.test(what) ? `<div>${what}</div>` : `<p>${what}</p>`}${(f.multipath || []).length ? `<p class="small">multipathd is using it (${esc(f.multipath.map(m => m.name).join(", "))}). Setting it up releases it and adds its WWID to the blacklist in /etc/multipath.conf, so that multipathd ignores this disk. Nothing else changes.</p>` : ""}`)}
@@ -352,7 +353,9 @@ window.diskSetupChanged = () => {
 window.diskSetupGo = async (node, device) => {
   const v2 = $("#ds_engine")?.value === "v2";
   const body = { node, device, engine: v2 ? "v2" : "v1", mode: $("input[name=ds_mode]:checked")?.value || "",
-    fstype: $("#ds_fs")?.value || "ext4", confirm: ($("#ds_confirm")?.value || "").trim() };
+    fstype: $("#ds_fs")?.value || "ext4", confirm: ($("#ds_confirm")?.value || "").trim(),
+    // The disk as it was reviewed: the server refuses if another disk has this name now.
+    reviewed: STATE.data.diskFacts?.identity };
   if (!$("#ds_confirm_row")?.hidden && !typedConfirmMatches("ds_confirm")) return;
   const go = $("#ds_go");
   if (go) { go.disabled = true; go.textContent = "Setting up…"; }
@@ -362,6 +365,10 @@ window.diskSetupGo = async (node, device) => {
   } catch (e) {
     toast(e.message, "bad");
     if (go) { go.disabled = false; go.textContent = "Set up disk"; }
+    // A failed attempt may have changed the disk (erased it, released its
+    // multipath map), and the server refuses a disk that no longer matches the
+    // review: look at it again, so the next attempt is reviewed as it is now.
+    if (!diskDialogGone(`Add ${device} · ${node}`)) await diskSetup(node, device, e.message);
   }
 };
 

@@ -195,6 +195,7 @@ def parse(device, out):
                                      "wwid": uuid[6:] if kind == "multipath" else ""})
     if "END" not in out.split() and not facts["error"]:
         facts["error"] = "the host did not finish looking at the disk"
+    facts["identity"] = identity(facts)
     facts["system"] = any(m in SYSTEM_POINTS or m.startswith("/boot") for m in facts["mounts"])
     facts["multipath"] = [h for h in facts["holders"] if h["kind"] == "multipath" and h["wwid"]]
     facts["lvm"] = _lvm_groups(pvs, vg_pvs, vg_lvs, root_vg)
@@ -251,6 +252,37 @@ def _wipe_reasons(facts, pvs):
     if any(not BLOCK_PATH.fullmatch(row["pv"]) for row in pvs):
         reasons.append("a physical volume on it has a path Homestead will not put in a command")
     return list(dict.fromkeys(reasons))
+
+
+def identity(facts):
+    """What tells this drive from another that later gets its kernel name: the
+    dialog shows it, sends it back, and nothing is done to a disk that no
+    longer matches it."""
+    return {"by_id": facts.get("by_id") or "", "size_gb": facts.get("size_gb") or 0,
+            "fstype": facts.get("fstype") or "", "uuid": facts.get("uuid") or ""}
+
+
+def _described(seen):
+    return (seen["by_id"].replace("/dev/disk/by-id/", "") or f"{seen['size_gb']} GiB") + (
+        f", {seen['fstype']} {seen['uuid']}".rstrip() if seen["fstype"] else ", no filesystem")
+
+
+def check_reviewed(facts, reviewed):
+    """Refuse unless the disk at this name is the one the person reviewed.
+    Kernel names move after a restart or a hot-plug; the reviewed identity
+    does not."""
+    device = facts["device"]
+    if not isinstance(reviewed, dict) or not {"by_id", "size_gb", "fstype", "uuid"} <= set(reviewed):
+        raise ValueError(f"Reload the page and check {device} again. This request does not say which disk you reviewed.")
+    try:
+        before = {"by_id": str(reviewed["by_id"] or ""), "size_gb": float(reviewed["size_gb"] or 0),
+                  "fstype": str(reviewed["fstype"] or ""), "uuid": str(reviewed["uuid"] or "")}
+    except (TypeError, ValueError):
+        raise ValueError(f"Reload the page and check {device} again. This request does not say which disk you reviewed.") from None
+    now = identity(facts)
+    if before != {**now, "size_gb": float(now["size_gb"])}:
+        raise ValueError(f"{device} has changed since you reviewed it. It was {_described(before)}, now {_described(now)}. "
+                         "Check it again.")
 
 
 def inspect(node, device):
@@ -374,7 +406,7 @@ echo "OK $U $F $P"
 """
 
 
-def setup(node, device, mode, fstype="ext4", confirm=""):
+def setup(node, device, mode, fstype="ext4", confirm="", reviewed=None):
     """Format (or erase) and mount, or mount as it is. Returns the folder,
     ready for Longhorn. The disk is looked at again first: nothing is done
     to one that changed since it was shown."""
@@ -386,6 +418,7 @@ def setup(node, device, mode, fstype="ext4", confirm=""):
         raise ValueError("format it as ext4 or XFS")
     if mode in ("format", "erase", "wipe") and confirm.strip() != device:
         raise ValueError(f"type {device} to confirm: formatting erases it")
+    check_reviewed(facts, reviewed)
     if mode in ("format", "erase", "wipe") and f"mkfs.{fstype}" not in facts["tools"]:
         raise ValueError(f"{node} has no mkfs.{fstype}. Install {'xfsprogs' if fstype == 'xfs' else 'e2fsprogs'} there, or choose the other filesystem.")
     if mode in ("erase", "wipe"):

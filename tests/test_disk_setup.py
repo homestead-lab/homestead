@@ -28,6 +28,11 @@ def no_v2(case):
     case.addCleanup(patcher.stop)
 
 
+def reviewed(out, device="/dev/nvme0n1"):
+    """The identity the Add disk dialog showed and sends back (#TBD-disk-erase-and-v2-disks)."""
+    return SETUP.parse(device, out)["identity"]
+
+
 class Host:
     """What the host says: inspect output, then what set-up printed."""
 
@@ -90,7 +95,7 @@ class SetupTests(unittest.TestCase):
     def test_a_blank_disk_is_formatted_and_mounted_the_safe_way(self):
         host = Host(seen())
         SETUP.bind(host)
-        result = SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1")
+        result = SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1", reviewed(seen()))
         self.assertEqual(("/mnt/nvme0n1", False), (result["path"], result["kept_data"]))
         script = host.scripts[-1]
         for part in ("mkfs.ext4 -F", "wipefs -a", "chattr +i", "nofail", "x-systemd.device-timeout=10s", "UUID=$U",
@@ -103,7 +108,7 @@ class SetupTests(unittest.TestCase):
     def test_longhorn_data_is_kept_without_formatting(self):
         host = Host(seen(FS="ext4", LONGHORN='{"diskUUID":"8f1c"}'))
         SETUP.bind(host)
-        result = SETUP.setup("k3s", "/dev/nvme0n1", "import", "ext4", "")
+        result = SETUP.setup("k3s", "/dev/nvme0n1", "import", "ext4", "", reviewed(seen(FS="ext4", LONGHORN='{"diskUUID":"8f1c"}')))
         self.assertTrue(result["kept_data"])
         self.assertNotIn("mkfs", host.scripts[-1])
         self.assertNotIn("wipefs", host.scripts[-1])
@@ -123,7 +128,7 @@ class SetupTests(unittest.TestCase):
         SETUP.bind(host)
         facts = SETUP.inspect("k3s", "/dev/nvme0n1")
         self.assertEqual(("blank", ["format"]), (facts["state"], facts["choices"]))
-        SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1")
+        SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1", facts["identity"])
         script = host.scripts[-1]
         self.assertIn('wwid "36001405b1a2c3d4e"', script)
         self.assertNotIn("devnode", script, "no blanket blacklist of every sd disk")
@@ -156,10 +161,45 @@ class SetupTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "could not be read"):
             SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1")
 
+    def test_a_disk_that_is_not_the_one_reviewed_is_left_alone(self):
+        # Reviewed as one drive; after a restart the kernel gave its name to another.
+        shown = seen(FS="ext4", ENTRIES="4")
+        cases = {
+            "another drive": seen(FS="ext4", ENTRIES="4", BYID="/dev/disk/by-id/ata-WDC_WD40_WX11"),
+            "another size": seen(FS="ext4", ENTRIES="4", SIZE=str(4000 * 1024 ** 3)),
+            "another filesystem": seen(FS="ext4", ENTRIES="4", UUID="9d0e-other"),
+        }
+        for case, now in cases.items():
+            for mode in ("erase", "format"):
+                with self.subTest(case=case, mode=mode):
+                    host = Host(now if mode == "erase" else now.replace("FS ext4", "FS "))
+                    SETUP.bind(host)
+                    with self.assertRaisesRegex(ValueError, "/dev/nvme0n1 has changed since you reviewed it.*Check it again"):
+                        SETUP.setup("k3s", "/dev/nvme0n1", mode, "ext4", "/dev/nvme0n1",
+                                    reviewed(shown if mode == "erase" else shown.replace("FS ext4", "FS ")))
+                    self.assertFalse(any("set -e" in s for s in host.scripts), "nothing was written")
+
+    def test_a_request_that_does_not_say_which_disk_was_reviewed_is_refused(self):
+        for mode, out in (("format", seen()), ("erase", seen(FS="ext4", ENTRIES="4")),
+                          ("import", seen(FS="ext4", LONGHORN='{"diskUUID":"8f1c"}'))):
+            with self.subTest(mode=mode):
+                host = Host(out)
+                SETUP.bind(host)
+                # A page left open over an upgrade sends no identity: reopening the dialog there would not help.
+                with self.assertRaisesRegex(ValueError, "^Reload the page and check /dev/nvme0n1 again"):
+                    SETUP.setup("k3s", "/dev/nvme0n1", mode, "ext4", "/dev/nvme0n1")
+                self.assertFalse(any("set -e" in s for s in host.scripts), "nothing was written")
+
+    def test_the_dialog_is_given_the_identity_it_sends_back(self):
+        SETUP.bind(Host(seen(FS="ext4", UUID="5a1b")))
+        facts = SETUP.inspect("k3s", "/dev/nvme0n1")
+        self.assertEqual({"by_id": "/dev/disk/by-id/nvme-Samsung_990_S123", "size_gb": 1000.0, "fstype": "ext4", "uuid": "5a1b"},
+                         facts["identity"])
+
     def test_a_mount_that_is_not_this_disk_stops_it(self):
         SETUP.bind(Host(seen(), setup_out="ERR /mnt/nvme0n1 is not /dev/nvme0n1 after mounting (/dev/sda1)\n"))
         with self.assertRaisesRegex(ValueError, "is not /dev/nvme0n1"):
-            SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1")
+            SETUP.setup("k3s", "/dev/nvme0n1", "format", "ext4", "/dev/nvme0n1", reviewed(seen()))
 
 
 def old_ubuntu(root="ROOTUUID-9999-aaaa", attr="-wi-a-----", extra=(), mount=""):
@@ -234,7 +274,7 @@ class OldDiskTests(unittest.TestCase):
         SETUP.bind(host)
         with self.assertRaisesRegex(ValueError, "type /dev/nvme0n1 to confirm"):
             SETUP.setup("k3s", "/dev/nvme0n1", "wipe", "ext4", "")
-        result = SETUP.setup("k3s", "/dev/nvme0n1", "wipe", "ext4", "/dev/nvme0n1")
+        result = SETUP.setup("k3s", "/dev/nvme0n1", "wipe", "ext4", "/dev/nvme0n1", reviewed(old_ubuntu()))
         self.assertEqual("/mnt/nvme0n1", result["path"])
         wipe = next(s for s in host.scripts if "echo WIPED" in s)
         for step in ("vgchange -an --select vg_uuid=OLDUUID-1234-abcd", "vgremove -ff -y --select vg_uuid=OLDUUID-1234-abcd",
@@ -252,7 +292,7 @@ class OldDiskTests(unittest.TestCase):
             ("WIPED\n", "") if "echo WIPED" in script else original(node, script, timeout, change)))(host.run)
         SETUP.bind(host)
         with self.assertRaisesRegex(ValueError, "wiped but is not blank"):
-            SETUP.setup("k3s", "/dev/nvme0n1", "wipe", "ext4", "/dev/nvme0n1")
+            SETUP.setup("k3s", "/dev/nvme0n1", "wipe", "ext4", "/dev/nvme0n1", reviewed(old_ubuntu()))
         self.assertFalse(any("mkfs.ext4 -F" in s for s in host.scripts))
 
 
@@ -415,12 +455,23 @@ class LonghornTests(unittest.TestCase):
 
     def test_a_failed_empty_entry_for_the_folder_is_replaced_and_the_disk_tagged(self):
         with mock.patch.object(DISKS, "_row", return_value={"device": "nvme0n1", "kind": "NVMe", "system": False}):
-            result = DISKS.set_up({"node": "k3s", "device": "/dev/nvme0n1", "mode": "format", "confirm": "/dev/nvme0n1"})
+            result = DISKS.set_up({"node": "k3s", "device": "/dev/nvme0n1", "mode": "format", "confirm": "/dev/nvme0n1",
+                                   "reviewed": reviewed(seen())})
         self.assertEqual({"allowScheduling": False}, self.patched[0]["spec"]["disks"]["disk-mnt-nvme0n1"])
         self.assertIsNone(self.patched[1]["spec"]["disks"]["disk-mnt-nvme0n1"])
         added = self.patched[2]["spec"]["disks"]["disk-mnt-nvme0n1"]
         self.assertEqual(("/mnt/nvme0n1", "filesystem", ["nvme", "ssd"]), (added["path"], added["diskType"], added["tags"]))
         self.assertEqual(["nvme", "ssd"], result["tags"])
+
+    def test_a_v2_disk_that_is_not_the_one_reviewed_is_not_given_to_longhorn(self):
+        other = reviewed(seen(BYID="/dev/disk/by-id/nvme-Other_970_S999"))
+        self.enterContext(mock.patch.object(DISKS, "_row", return_value={"device": "nvme0n1", "kind": "NVMe", "system": False}))
+        for body, said in (({"engine": "v2", "reviewed": other}, "^/dev/nvme0n1 has changed since you reviewed it"),
+                           ({"engine": "v2"}, "^Reload the page and check /dev/nvme0n1 again")):
+            with self.subTest(sent=sorted(body)), self.assertRaisesRegex(ValueError, said):
+                DISKS.set_up({"node": "k3s", "device": "/dev/nvme0n1", "confirm": "/dev/nvme0n1", **body})
+        self.assertEqual([], self.patched, "Longhorn was not changed")
+        self.assertFalse(any("set -e" in s or "WIPED" in s for s in SETUP.hostrun.scripts), "the host was only looked at")
 
     def test_a_new_v2_partition_on_the_system_disk_is_added_raw_and_tagged_os(self):
         made = {"path": "/dev/disk/by-partuuid/6f1c", "device": "/dev/sda4", "size_gb": 100, "engine": "v2"}

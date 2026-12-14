@@ -1146,6 +1146,7 @@ def set_up(cfg):
         facts = setup_module.inspect(node, device)
         if facts["state"] in ("missing", "system", "mounted", "held", "longhorn-v2"):
             raise ValueError(setup_module.refusal(facts, "erase"))
+        setup_module.check_reviewed(facts, cfg.get("reviewed"))
         # The V2 engine opens the raw device, which a multipath map holds as
         # surely as wipefs finds it busy: let go of it either way.
         release = setup_module.release_script(facts.get("multipath") or ()) if facts.get("multipath") else ""
@@ -1160,7 +1161,7 @@ def set_up(cfg):
                 raise ValueError(f"could not release {device}: {(err or out)[:200]}")
         path, kept = facts["by_id"] or device, False
     else:
-        done = setup_module.setup(node, device, mode, str(cfg.get("fstype") or "ext4"), confirm)
+        done = setup_module.setup(node, device, mode, str(cfg.get("fstype") or "ext4"), confirm, cfg.get("reviewed"))
         path, kept = done["path"], done["kept_data"]
     tags = kind_tags(row)
     added = _give_longhorn(node, path, engine, tags, device)
