@@ -19,7 +19,9 @@
           : true;
     r.dataset.theme = d ? "dark" : "light";
     r.dataset.bg = s.bg || "soft";
-    r.dataset.motion = s.motion || "on";
+    // Motion: Auto (the default) follows the system; core.js says why "on" saved before Auto counts as Auto.
+    var m = !s.motionV && s.motion === "on" ? "auto" : s.motion || "auto";
+    r.dataset.motion = m === "off" || (m !== "on" && matchMedia("(prefers-reduced-motion: reduce)").matches) ? "off" : "on";
     r.style.setProperty("--blur", (s.blur == null ? 26 : s.blur) + "px");
   } catch (e) {
     document.documentElement.dataset.theme = "dark";

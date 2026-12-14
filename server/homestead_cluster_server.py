@@ -528,8 +528,11 @@ def _remove_node(request):
     # The saved disk jobs a gone-for-good removal leaves, by id; anything else names none.
     jobs = b.get("accept_jobs")
     jobs = [j for j in jobs if isinstance(j, str)] if isinstance(jobs, list) else []
+    # The only copies the review showed (deep sweep 09-8); one lost since is refused.
+    lost = b.get("reviewed_lost")
+    lost = [v for v in lost if isinstance(v, str)] if isinstance(lost, list) else []
     return _move_step(lambda: ONBOARD.remove_node(b.get("node"), bool(b.get("accept_loss")), bool(b.get("gone")),
-                                                  accept_jobs=jobs))
+                                                  accept_jobs=jobs, reviewed_lost=lost))
 
 
 def _cleanup_run(request):

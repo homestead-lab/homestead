@@ -26,7 +26,7 @@ function setup({ plan = PLAN, post = null } = {}) {
       if (post instanceof Error) throw post;
       return post;
     } };
-  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx); require("./helpers/load-time")(ctx);
   vm.runInContext(fs.readFileSync("web/js/set-restart.js", "utf8"), ctx);
   return { ctx, fields, calls, toasts, requests, html: () => fields["#mbody"].innerHTML };
 }

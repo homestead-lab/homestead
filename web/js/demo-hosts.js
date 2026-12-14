@@ -286,7 +286,8 @@
     "/api/cluster/cleanup": {
       dead_nodes: [{ name: "harvester-node5", roles: [], since: "2026-09-21T02:14:00Z" }],
       stale_machines: [{ name: "custom-5f2c81a9e0d4", node: "harvester-node4", phase: "Deleting", stuck: true, created: "2026-08-01T10:00:00Z" }],
-      stale_longhorn: [{ name: "harvester-node4", replicas: 0 }],
+      stale_longhorn: [{ name: "harvester-node4", replicas: 0, only_copies: [] },
+        { name: "harvester-node6", replicas: 1, only_copies: ["pvc-9a02"] }],
       passwords: [{ name: "harvester-node4.node-password.rke2", node: "harvester-node4" }],
       pinned_volumes: [], pinned_workloads: [{ kind: "Deployment", namespace: "lab", name: "zigbee2mqtt", node: "harvester-node4" }],
       attachments: [] },
@@ -304,7 +305,7 @@
       gone_steps: ["Force-delete the 7 pods still bound to it, so their workloads start elsewhere",
         "Force-stop the 1 VM it was running (home-assistant-os), so each restarts on another host",
         "Release 2 volume attachments, so those volumes can attach on another node",
-        "Delete the 2 replica records Longhorn keeps for it, so it rebuilds them from the remaining copies",
+        "Delete the 1 replica record Longhorn keeps for it, so it rebuilds those volumes from their remaining copies; keep the records of 1 volume whose only copy was there, so Longhorn still knows where that data is",
         "Finish its Cluster API machine's deletion if finalizers hold it",
         "Let 1 app pinned to it run on any host", "No volumes were kept on the host itself"],
       machine: { name: "custom-8a1b2c3d", namespace: "fleet-local" }, disk_jobs: [], disk_jobs_stay: "" } : ({ node: url.searchParams.get("node"), ready: true, roles: ["control-plane", "etcd"],
@@ -321,8 +322,9 @@
         `Longhorn stopped scheduling to ${body.node}`,
         ...(body.gone ? ["Force-stopped the 1 VM it was running", `Force-deleted 7 pods bound to ${body.node}`, "Released 2 volume attachments"] : []),
         `Deleted node ${body.node}`, "Deleted Cluster API machine custom-8a1b2c3d",
-        ...(body.gone ? ["Cleared the finalizers holding machine custom-8a1b2c3d", "Deleted 2 replica records; Longhorn rebuilds them from the remaining copies"] : []),
-        `Deleted Longhorn's record of ${body.node}`] };
+        ...(body.gone ? ["Cleared the finalizers holding machine custom-8a1b2c3d", "Deleted 1 volume copy record. Longhorn rebuilds those volumes from their remaining copies.",
+          `Kept the copy records of 1 volume whose only copy was on ${body.node} (pvc-3f1e), so Longhorn still knows where that data is. Longhorn keeps its record of ${body.node} until those volumes are restored from a backup or deleted.`]
+          : [`Deleted Longhorn's record of ${body.node}`])] };
     },
     "/api/cluster/shutdown/plan": () => ({ready: !window.__demoShutdownBlocked, blockers: window.__demoShutdownBlocked ? ['Gracefully stop these VMs first: default/home-assistant-os', 'lab/paperless: disruption budget permits no verified eviction'] : [],
       confirm:'SHUT DOWN CLUSTER', review_token:'demo-shutdown', nodes: nodes.map(n => ({name:n.name, cordoned:false})), pods:12, volumes:8, homestead_node:nodes[0].name, local_storage:[]}),

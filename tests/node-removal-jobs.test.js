@@ -111,3 +111,28 @@ test("A host with no saved disk job is removed as before", async () => {
   await t.c.window.nodeRemove("node3");
   assert.deepEqual(t.sent.map(b => [b.gone, b.accept_jobs]), [[false, []]]);
 });
+
+/* Deep sweep 09-8: accepting the loss covers the only copies the review
+   showed; the server refuses one that was lost since. */
+test("Accepting the loss sends the only copies the review listed", async () => {
+  const t = setup({ ...plan([]), lost_volumes: ["pvc-only"], lost_detail: [{ volume: "pvc-only", namespace: "lab", claim: "cache", users: [] }] });
+  await t.c.window.nodeRemoval("node3");
+  t.choose("standard");
+  t.controls.rm_loss.checked = true;
+  await t.c.window.nodeRemove("node3");
+  assert.deepEqual(t.sent.map(b => [b.accept_loss, b.reviewed_lost]), [[true, ["pvc-only"]]]);
+});
+
+/* Deep sweep 09-8: after gone for good, the host's Longhorn record is kept
+   while it holds a volume's only copy. The leftovers card says so, names the
+   volumes and offers no Force; a record of copies that rebuild keeps it. */
+test("A Longhorn record kept for an only copy is shown as kept on purpose, with no Force", () => {
+  const t = setup();
+  const report = { dead_nodes: [], stale_machines: [], passwords: [],
+    stale_longhorn: [{ name: "node3", replicas: 1, only_copies: ["pvc-only"] }, { name: "node4", replicas: 2, only_copies: [] }] };
+  const [kept, rebuilt] = t.c.cleanupRows(report, false);
+  assert.match(kept, /It holds the only copy of pvc-only, so its record is kept on purpose/);
+  assert.match(kept, /restored from a backup or deleted/);
+  assert.doesNotMatch(kept, /Force|clusterCleanup|rebuilt/);
+  assert.match(rebuilt, /clusterCleanup\('longhorn'.*Force/s);
+});

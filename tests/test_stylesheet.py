@@ -188,6 +188,29 @@ class StylesheetTests(unittest.TestCase):
             ratio = contrast(over(rgba(color), ground), ground)
             self.assertGreaterEqual(ratio, 4.5, f"{selector} is {ratio:.2f}:1 in the light theme")
 
+    def test_menu_and_chip_text_reads_in_the_light_theme(self):
+        """The cluster switcher, the address picker, a container's uptime and a movable tag
+        kept colours made for a dark ground (deep sweep 13-6): 1.5 to 2.8:1 on white."""
+        white = (255, 255, 255, 1.0)
+        for selector in (".fleet-item span", ".fleet-via", ".ipam-pop-cidr", ".ipam-pop-empty",
+                         ".uptime", ".tag.movable:hover"):
+            color, background = light_style(selector)
+            ground = over(rgba(background), white)
+            ratio = contrast(over(rgba(color), ground), ground)
+            self.assertGreaterEqual(ratio, 4.5, f"{selector} is {ratio:.2f}:1 in the light theme")
+
+    def test_every_variable_used_without_a_fallback_is_declared(self):
+        """var(--x) with no fallback and no declaration draws nothing: warning text lost its
+        amber and the selected delete option its border (deep sweep 02-2). A variable may be
+        declared here, in index.html, or set by a script (style="--x:..." or setProperty)."""
+        css = re.sub(r"/\*.*?\*/", "", CSS.read_text(encoding="utf-8"), flags=re.S)
+        scripts = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "web" / "js").glob("*.js"))
+        page = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        declared = set(re.findall(r"(--[\w-]+)\s*:", css + page + scripts))
+        declared |= set(re.findall(r"setProperty\(\s*[\"'`](--[\w-]+)", scripts))
+        used = set(re.findall(r"var\((--[\w-]+)\s*\)", css))
+        self.assertEqual(set(), used - declared)
+
     def test_one_focus_ring_in_both_themes(self):
         """Focus is one 2px ring in one colour, the --focus token of each theme."""
         tokens = {}

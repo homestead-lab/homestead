@@ -6,7 +6,7 @@ const fs = require("node:fs"), vm = require("node:vm");
 
 function card(report) {
   const ctx = { console, Date, Map, Set, Promise, document: { addEventListener() {} }, STATE: { data: {} },
-    $: () => null, $$: () => [], icon: () => "", safeHref: String,
+    $: () => null, $$: () => [], icon: () => "", safeHref: String, safeUrl: String,
     esc: v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`) };
   ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
   ctx.jsArg = s => JSON.stringify(String(s ?? "")); ctx.jsq = s => ctx.esc(ctx.jsArg(s));

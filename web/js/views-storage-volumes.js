@@ -330,12 +330,12 @@ window.volumeCreate = async () => {
   $("#vc_mode").addEventListener("change", volumeClassFacts);
   volumeClassFacts();
 };
-window.volumeCreateNow = async () => {
+window.volumeCreateNow = () => inFlight("volume-create", async () => {
   const body = { name: $("#vc_name").value.trim(), namespace: $("#vc_ns").value, size_gb: +$("#vc_size").value,
     access_mode: $("#vc_mode").value, storage_class: $("#vc_sc").value };
   try { await api("/api/volumes/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     toast(`${body.name} created`, "ok"); closeModal(); resetPaint(); viewStorage(); } catch (e) { toast(e.message, "bad"); }
-};
+});
 window.volumeEdit = async (x, fromRoute = false) => {
   if (!fromRoute && window.setModalRoute) setModalRoute({ panel: "edit", ns: x.namespace || "lab", volume: x.pvc_name || x.name }, x.pvc_name || x.name);
   const namespace = x.namespace || "lab", name = x.pvc_name || x.name;

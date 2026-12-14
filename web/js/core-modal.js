@@ -17,8 +17,11 @@ function toast(msg, kind = "") {
     close.addEventListener("click", () => d.remove());
     // It stays while the person looks away, and goes at their next action:
     // toasts sit where a dialog's main button is, so it must not stay on top.
+    // Typing and Tab are not that action: a keyboard user fixing the cause
+    // still reads it, and Tab reaches Dismiss. Enter and Escape are.
     const leave = event => {
       if (box.contains(event.target)) return;
+      if (event.type === "keydown" && event.key !== "Enter" && event.key !== "Escape") return;
       d.remove();
       document.removeEventListener("pointerdown", leave, true);
       document.removeEventListener("keydown", leave, true);
@@ -490,25 +493,32 @@ window.pushModal = pushModal;
    can silence its dialogs for a page, and an installed app window may not
    show them at all - then a button seemed to do nothing. These open above
    any dialog already open, leave it as it is, and resolve to the answer:
-   ask() to true or false, askText() to the text or null. Escape cancels,
-   Enter answers. */
-function askDialog(message, { title = "", ok = "", cancel = "", danger = false, input = null } = {}) {
+   ask() to true or false, askText() to the text or null. Escape cancels;
+   Enter in the text field answers, and on a button does what that button
+   says, so Enter on a focused Cancel cancels. Tab stays inside. `typed`
+   (deleting data, CONTRIBUTING) is the name to type before the main button
+   answers. */
+function askDialog(message, { title = "", ok = "", cancel = "", danger = false, input = null, typed = "" } = {}) {
   return new Promise(resolve => {
     const layer = document.createElement("div");
     layer.className = "askdlg";
     layer.setAttribute("role", "dialog");
     layer.setAttribute("aria-modal", "true");
     const risky = !!danger;
+    const seq = askDialog.seq = (askDialog.seq || 0) + 1;
     layer.setAttribute("aria-label", title || ok || (input ? "Enter a value" : "Confirm action"));
     // The confirm shape. A question is short and every sentence of it counts
     // (an unread check is said in it), so it is read whole.
     layer.innerHTML = `<div class="askbox ui-dialog ui-dialog-confirm">${title ? `<h3>${esc(title)}</h3>` : ""}<div class="askmsg"></div>
       ${input ? `<input class="askin mono" autocomplete="off">` : ""}
+      ${typed ? UI.typedConfirm({ id: `askTyped${seq}`, expect: typed, button: `askYes${seq}` }) : ""}
       ${UI.actions(`<button data-dialog-dismiss="true" class="btn" data-a="no">${esc(cancel || "Cancel")}</button>
-        <button class="btn ${risky ? "danger" : "pri"}" data-a="yes">${esc(ok || (input ? "OK" : "Continue"))}</button>`, "", {className:'askbtns'})}</div>`;
+        <button${typed ? ` id="askYes${seq}"` : ""} class="btn ${risky ? "danger" : "pri"}" data-a="yes"${typed ? " disabled" : ""}>${esc(ok || (input ? "OK" : "Continue"))}</button>`, "", {className:'askbtns'})}</div>`;
     const paragraphs = String(message).split(/\n\s*\n/);
     layer.querySelector(".askmsg").innerHTML = paragraphs.map(words => `<p>${esc(words)}</p>`).join("");
     const field = layer.querySelector(".askin");
+    const name = typed ? layer.querySelector("input[data-typed-expect]") : null;
+    const named = () => !name || name.value.trim() === name.dataset.typedExpect;
     if (field) {
       field.setAttribute("aria-label", input.placeholder || title || String(message));
       field.value = input.value || "";
@@ -516,6 +526,7 @@ function askDialog(message, { title = "", ok = "", cancel = "", danger = false, 
     }
     const before = document.activeElement;
     const done = answer => {
+      if (answer && !named()) return;
       document.removeEventListener("keydown", key, true);
       layer.remove();
       if (before?.isConnected && typeof before.focus === "function") before.focus({ preventScroll: true });
@@ -523,7 +534,23 @@ function askDialog(message, { title = "", ok = "", cancel = "", danger = false, 
     };
     const key = event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); done(false); }
-      else if (event.key === "Enter" && (field || document.activeElement?.closest?.(".askdlg"))) { event.preventDefault(); event.stopPropagation(); done(true); }
+      else if (event.key === "Tab") {
+        // The dialog's own trap stands aside while a confirmation is open.
+        const items = [...layer.querySelectorAll("button:not([disabled]), input:not([disabled])")];
+        const here = document.activeElement, first = items[0], last = items.at(-1);
+        if (!first) return;
+        if (!layer.contains(here)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+        else if (event.shiftKey && here === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && here === last) { event.preventDefault(); first.focus(); }
+      } else if (event.key === "Enter") {
+        // Enter that picks an input-method candidate (Japanese, Chinese,
+        // Korean) is not an answer.
+        if (event.isComposing || event.keyCode === 229) return;
+        // A focused button is pressed by the browser, and its click answers:
+        // only the dialog behind must not see the key.
+        if (event.target?.closest?.("button") && layer.contains(event.target)) { event.stopPropagation(); return; }
+        if (field || name || layer.contains(event.target)) { event.preventDefault(); event.stopPropagation(); done(true); }
+      }
     };
     layer.addEventListener("click", event => {
       const a = event.target.closest("[data-a]")?.dataset.a;
@@ -532,7 +559,7 @@ function askDialog(message, { title = "", ok = "", cancel = "", danger = false, 
     });
     document.addEventListener("keydown", key, true);
     document.body.appendChild(layer);
-    (field || layer.querySelector('[data-a="yes"]')).focus();
+    (field || name || layer.querySelector('[data-a="yes"]')).focus();
   });
 }
 window.ask = (message, options = {}) => askDialog(message, options);
