@@ -312,9 +312,16 @@ def install(cfg):
     values = str(cfg.get("values") or "")
     if len(values) > 200000:
         raise ValueError("the values are too long")
-    if any((spec.get("targetNamespace"), meta.get("name")) == (namespace, name)
-           for meta, spec in ((i.get("metadata") or {}, i.get("spec") or {}) for i in helmcharts())):
+    charts = helmcharts()
+    if (namespace, name) in _chart_index(charts):      # the same release, from a chart in any namespace
         raise ValueError(f"{name} is already a chart in {namespace}")
+    # Every chart object Homestead makes is in CONTROLLER_NS, where its name is
+    # unique whatever namespace it installs into (#1731).
+    for item in charts:
+        meta, spec = item.get("metadata") or {}, item.get("spec") or {}
+        if (meta.get("namespace"), meta.get("name")) == (CONTROLLER_NS, name):
+            target = spec.get("targetNamespace") or CONTROLLER_NS
+            raise ValueError(f"{name} is already the name of a chart for {target}. Pick another release name.")
     spec = {"repo": repo, "chart": chart, "targetNamespace": namespace, "createNamespace": True,
             "valuesContent": values}
     if repo.startswith("oci://"):

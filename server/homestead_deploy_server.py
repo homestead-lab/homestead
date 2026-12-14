@@ -232,8 +232,17 @@ def compose_report(b):
     if INV.node_addresses_only():
         # On k3s every service shares the nodes' addresses, so ports must differ.
         vip_mode = "shared"
-    return COMPOSE.convert(text, b.get("variables") or "", ns, workloads, claims,
-                           HW.features(), vip_mode)
+    report = COMPOSE.convert(text, b.get("variables") or "", ns, workloads, claims,
+                             HW.features(), vip_mode)
+    # A name this cluster refuses for a Service is marked on its line (#1731).
+    for row in report["services"]:
+        if row.get("config") and MANIFESTS.gets_service(row["config"]):
+            try:
+                MANIFESTS.check_service_name(row["name"])
+            except ValueError as error:
+                row["errors"].append({"line": row["line"], "message": str(error)})
+                report["ok"] = False
+    return report
 
 
 def compose_preparation(b):
