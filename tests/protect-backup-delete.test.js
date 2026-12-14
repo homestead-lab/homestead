@@ -1,0 +1,64 @@
+"use strict";
+// Deleting one backup (#TBD-backup-delete-checks): a review that says what is
+// lost and asks for the name, instead of a yes/no on the name alone.
+const test = require("node:test"), assert = require("node:assert/strict");
+const fs = require("node:fs"), vm = require("node:vm");
+const seen = require("./helpers/seen");
+const src = fs.readFileSync("web/js/views-protect.js", "utf8");
+
+const PLAN = { name: "backup-7f3a91", uid: "uid-7f3a91", volume: "pvc-demo-frigate", volume_exists: true, state: "Completed",
+  created: "2026-12-01T02:30:00Z", restorable: true, restorable_left: 3, last_restorable: false, blockers: [] };
+async function review(plan = PLAN) {
+  const titles = [], posted = [], toasts = [], body = { innerHTML: "" };
+  const confirm = { value: "" }, go = { disabled: true };
+  const ctx = { document: { addEventListener() {} }, STATE: { data: {} }, setTimeout: () => 0, clearTimeout() {},
+    esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
+    childModal: title => titles.push(title), modal: title => titles.push(title), closeModal() {}, modalBack() {}, lhBackupList() {},
+    $: id => ({ "#mbody": body, "#bd_confirm": confirm, "#bd_go": go })[id] || null,
+    tip: t => t, icon: () => "", jsArg: s => JSON.stringify(String(s)), fmtWhen: s => `<span>${s}</span>`,
+    toast: (text, kind) => toasts.push([text, kind]),
+    api: async (path, opts) => { if (opts) { posted.push([path, JSON.parse(opts.body)]); return { ok: true }; } return plan; } };
+  ctx.jsq = s => ctx.esc(ctx.jsArg(s)); ctx.window = ctx;
+  vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  vm.runInContext(src, ctx);
+  await ctx.lhBackupDel(plan.name, plan.volume, "frigate-config");
+  return { ctx, html: () => body.innerHTML, titles, posted, toasts, confirm, go };
+}
+
+test("Delete backup opens a review naming the volume and the restorable backups left", async () => {
+  const r = await review();
+  assert.deepEqual(r.titles, ["Delete backup"]);
+  const words = seen(r.html());
+  assert.match(words, /Volume frigate-config/);
+  assert.match(r.html(), /data-tip="Longhorn volume pvc-demo-frigate"/);
+  assert.match(r.html(), /onclick="modalBack\(\)">Back</, "Back returns to the backup list");
+  assert.doesNotMatch(r.html(), /closeModal/);
+  assert.match(words, /Restorable backups left 3/);
+  assert.doesNotMatch(words, /last restorable backup/);
+  assert.match(r.html(), /id="bd_confirm"/);
+  assert.match(r.html(), /id="bd_go"[^>]*disabled/);
+});
+
+test("the last restorable backup is said in red, and a deleted volume's is the only copy left", async () => {
+  let r = await review({ ...PLAN, restorable_left: 0, last_restorable: true });
+  assert.match(r.html(), /ui-callout[^"]*bad[\s\S]*This is the last restorable backup of frigate-config/);
+  r = await review({ ...PLAN, restorable_left: 0, last_restorable: true, volume_exists: false });
+  assert.match(seen(r.html()), /frigate-config was deleted\. This backup is the only copy of its data left\./);
+});
+
+test("a backup a restore is reading cannot be deleted from the review", async () => {
+  const r = await review({ ...PLAN, blockers: ["A restore into restored-data is still reading this backup."] });
+  assert.match(seen(r.html()), /A restore into restored-data is still reading this backup\./);
+  assert.doesNotMatch(r.html(), /bd_go|bd_confirm/);
+});
+
+test("the delete sends the reviewed backup's identity and the typed name, and only the exact name", async () => {
+  const r = await review();
+  r.confirm.value = "backup-7f3a9";
+  await r.ctx.lhBackupDeleteGo();
+  assert.deepEqual(r.posted, []);
+  r.confirm.value = "backup-7f3a91";
+  await r.ctx.lhBackupDeleteGo();
+  assert.deepEqual(r.posted, [["/api/lh/backup/delete", { name: "backup-7f3a91", uid: "uid-7f3a91", confirmation: "backup-7f3a91" }]]);
+  assert.deepEqual(r.toasts, [["Backup deleted", "ok"]]);
+});

@@ -519,10 +519,15 @@ def _plan_delete_backup(args, ctx):
     name = str(args.get("backup") or "").strip()
     if not name:
         raise ToolError("say which backup, by the name list_backups gives")
-    found = [b for b in (call("GET", "/api/lh/backups", **_as(ctx)) or []) if isinstance(b, dict) and b.get("name") == name]
-    if not found:
-        raise ToolError(f"there is no backup named {name}")
-    return {"action": f"Delete the backup {name}. It cannot be restored afterwards.", "backup": found[0]}, {"name": name}
+    plan = call("GET", "/api/lh/backup/delete-plan", {"name": name}, **_as(ctx))
+    if plan.get("blockers"):
+        raise ToolError("it cannot be deleted now: " + "; ".join(plan["blockers"]))
+    volume = plan.get("volume") or "its volume"
+    loss = (f" It is the last restorable backup of {volume}" if plan.get("last_restorable") else
+            f" {plan.get('restorable_left', 0)} restorable backups of {volume} are left" if plan.get("restorable") else "")
+    gone = f", and {volume} no longer exists, so its data is lost with it." if not plan.get("volume_exists") and plan.get("last_restorable") else "."
+    return ({"action": f"Delete the backup {name}. It cannot be restored afterwards.{loss}{gone if loss else ''}", "plan": plan},
+            {"name": name, "uid": plan.get("uid"), "confirmation": name})
 
 
 def _plan_restore(args, ctx):

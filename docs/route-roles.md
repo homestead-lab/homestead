@@ -246,6 +246,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/lh/assign` | operator |  | homestead_longhorn |
 | POST | `/api/lh/backup` | operator |  | homestead_longhorn |
 | POST | `/api/lh/backup/delete` | admin |  | homestead_longhorn |
+| GET | `/api/lh/backup/delete-plan` | viewer |  | homestead_longhorn |
 | GET | `/api/lh/backups` | viewer |  | homestead_longhorn |
 | GET | `/api/lh/backupvolumes` | viewer |  | homestead_longhorn |
 | POST | `/api/lh/group` | operator |  | homestead_longhorn |

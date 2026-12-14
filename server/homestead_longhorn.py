@@ -236,7 +236,9 @@ ROUTES = {
     ("POST", "/api/lh/trim"): ("operator", lambda request: JOBS.trim_volume(request.body.get("volume"))),
     ("POST", "/api/lh/group"): ("operator", lambda request: VOLUMES.save_group(request.body)),
     ("POST", "/api/lh/group/delete"): ("admin", lambda request: VOLUMES.delete_group(request.body.get("name", ""))),
-    ("POST", "/api/lh/backup/delete"): ("admin", lambda request: BACKUPS.delete_backup(request.body.get("name", ""))),
+    ("POST", "/api/lh/backup/delete"): ("admin", lambda request: BACKUPS.delete_backup(
+        request.body.get("name", ""), request.body.get("uid", ""), request.body.get("confirmation", ""))),
+    ("GET", "/api/lh/backup/delete-plan"): ("viewer", lambda request: BACKUPS.delete_plan((request.query.get("name") or [""])[0])),
     ("GET", "/api/lh/overview"): ("viewer", lambda request: homestead_routes.cached(
         "lhov", homestead_routes.PAGE_SECONDS, overview)),
     ("GET", "/api/lh/backupvolumes"): ("viewer", lambda request: homestead_routes.cached("lhbackupvols", 15, BACKUPS.backup_volumes)),

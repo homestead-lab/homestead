@@ -107,7 +107,7 @@ class LonghornModuleTests(unittest.TestCase):
                 self.assertNotIn(name, seen, f"{name} is defined twice")
                 self.assertNotIn(name, OWN, f"{part.__name__}.{name} is homestead_longhorn's")
                 seen.add(name)
-        self.assertEqual(67, len(seen))  # carry_schedules and _schedule_labels (#09-5)
+        self.assertEqual(70, len(seen))  # carry_schedules and _schedule_labels (#09-5); a backup's delete review
         self.assertIn("TRIM_JOB", seen)
         self.assertIn("K8S_LABEL", seen)
 
@@ -136,7 +136,7 @@ class LonghornModuleTests(unittest.TestCase):
             self.assertEqual(0, done.returncode, f"importing {name} first: {done.stderr}")
 
     def test_the_routes_and_the_job_store_entry_stay_on_homestead_longhorn(self):
-        self.assertEqual(19, len(LH.ROUTES))
+        self.assertEqual(20, len(LH.ROUTES))
         for method in ("GET", "POST"):
             self.assertEqual("admin", LH.ROUTES[method, "/api/lh/restart-prep"][0])
         self.assertTrue(all(path.startswith("/api/lh/") for _, path in LH.ROUTES))

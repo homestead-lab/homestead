@@ -739,16 +739,43 @@ window.lhBackupList = async (vol, label) => {
     if (window.applyRole) window.applyRole();
   } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhBackupList(${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
 };
-window.lhBackupDel = async (name, vol, label) => {
-  if (!(await ask(`Delete backup "${name}"?` + String.fromCharCode(10, 10)
-      + "It is also removed from the backup target, and cannot be restored afterwards.",
-      { title: "Delete backup", ok: "Delete backup", danger: true }))) return;
+/* Deleting one backup: what is lost, the name typed, and the backup that was
+   reviewed (its uid) is the one deleted. A restore still reading it says so. */
+const BACKUP_DELETE = { plan: null, vol: "", label: "" };
+function backupDeleteReview(p, label) {
+  // Named as the list was opened (the claim); Longhorn's own name is in the tip.
+  const vol = label || p.volume || "its volume";
+  const last = p.last_restorable && (p.volume_exists
+    ? UI.callout("bad", `This is the last restorable backup of ${vol}`, "After this, the volume's data cannot be restored from a backup.")
+    : UI.callout("bad", `${vol} was deleted. This backup is the only copy of its data left.`, "After this, its data cannot be restored."));
+  const back = `<button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Back</button>`;
+  return `${UI.lead("The backup is also removed from the backup target. It cannot be restored afterwards.")}
+    ${UI.facts([["Volume", `<span${p.volume && p.volume !== vol ? ` data-tip="Longhorn volume ${esc(p.volume)}"` : ""}>${esc(vol)}</span>${p.volume_exists ? "" : " · deleted"}`],
+      ["Taken", fmtWhen(p.created)], ["State", esc(p.state || "unknown")], ["Restorable backups left", esc(p.restorable_left ?? 0)]])}
+    ${p.blockers?.length ? UI.callout("bad", "This backup cannot be deleted now", `<ul class="ui-list">${p.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
+      : `${last || ""}${UI.typedConfirm({ id: "bd_confirm", expect: p.name, button: "bd_go" })}`}
+    ${UI.actions(back + (p.blockers?.length ? ""
+      : UI.button("Delete backup", "lhBackupDeleteGo()", { kind: "danger", id: "bd_go", disabled: true, attrs: 'data-need="admin"' })))}`;
+}
+window.lhBackupDeleteGo = async () => {
+  const p = BACKUP_DELETE.plan, confirmation = ($("#bd_confirm")?.value || "").trim();
+  if (!p || p.blockers?.length || confirmation !== p.name) return;
+  $("#bd_go").disabled = true;
   try {
     await api("/api/lh/backup/delete", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }) });
+      body: JSON.stringify({ name: p.name, uid: p.uid, confirmation }) });
     toast("Backup deleted", "ok");
-    if ($("#mbody")) lhBackupList(vol, label);
-  } catch (e) { toast(e.message, "bad"); }
+    modalBack(); lhBackupList(BACKUP_DELETE.vol, BACKUP_DELETE.label);
+  } catch (e) { toast(e.message, "bad"); $("#bd_go").disabled = false; }
+};
+window.lhBackupDel = async (name, vol, label) => {
+  childModal("Delete backup", '<div class="empty"><span class="spin2"></span>Checking what the backup holds</div>');
+  try {
+    const p = await api(`/api/lh/backup/delete-plan?name=${encodeURIComponent(name)}`);
+    Object.assign(BACKUP_DELETE, { plan: p, vol, label });
+    $("#mbody").innerHTML = backupDeleteReview(p, label);
+    if (window.applyRole) window.applyRole();
+  } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhBackupDel(${jsArg(name)},${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
 };
 window.lhSnapNow = (vol, label) => inFlight(`snapshot:${vol}`, async () => {
   try {

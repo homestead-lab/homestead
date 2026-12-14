@@ -201,10 +201,57 @@ def _pvc_of_backup(status):
         return ""
 
 
-def delete_backup(name):
-    """Delete one backup - from the backup target too, which Longhorn does."""
-    RESTORE._backup(name)
-    LH.ksend("DELETE", f"{LH.API}/namespaces/{LH.LHNS}/backups/{name}")
+def _restorable(status):
+    return str(status.get("state", "")).lower() == "completed" and bool(status.get("url"))
+
+
+def _reads(volume, name, url):
+    """Whether a Longhorn volume is restoring from this backup, or is about to:
+    until Longhorn starts the restore, restoreRequired and restoreInitiated are
+    both still false, and the restore will need the backup."""
+    source, status = str((volume.get("spec") or {}).get("fromBackup") or ""), volume.get("status") or {}
+    if not source or not (status.get("restoreRequired") or not status.get("restoreInitiated")):
+        return False
+    return source == url or urllib.parse.parse_qs(urllib.parse.urlsplit(source).query).get("backup") == [name]
+
+
+def delete_plan(name):
+    """What deleting one backup loses: the volume it belongs to, whether that
+    volume is still here, how many restorable backups of it would be left, and
+    any restore still reading it (Restore, Restore into app, a restore test or a
+    move all restore through a Longhorn volume's fromBackup). Every read is
+    strict: a list that failed is not "no other backups" or "no restore"."""
+    item = RESTORE._backup(name)
+    meta, status = item.get("metadata") or {}, item.get("status") or {}
+    volume = ((meta.get("labels") or {}).get("backup-volume") or status.get("volumeName") or "")
+    others = [b for b in backups(volume, strict=True) if b["name"] != name] if volume else []
+    left = len([b for b in others if b["restorable"]])
+    # Named by their claim where they have one, as a person knows them.
+    readers = [((v.get("status") or {}).get("kubernetesStatus") or {}).get("pvcName") or v["metadata"]["name"]
+               for v in KUBE.items(f"{LH.API}/namespaces/{LH.LHNS}/volumes", read=LH.kget)
+               if _reads(v, name, status.get("url", ""))]
+    exists = bool(volume) and KUBE.get_optional(f"{LH.API}/namespaces/{LH.LHNS}/volumes/{volume}", read=LH.kget) is not None
+    return {"name": name, "uid": meta.get("uid", ""), "volume": volume, "volume_exists": exists,
+            "state": status.get("state", ""), "created": status.get("backupCreatedAt", ""),
+            "restorable": _restorable(status), "restorable_left": left,
+            "last_restorable": _restorable(status) and not left,
+            "blockers": [f"A restore into {v} is reading this backup. Delete it once that restore has finished, "
+                         f"or once {v} is deleted if the restore failed." for v in readers]}
+
+
+def delete_backup(name, uid="", confirmation=""):
+    """Delete one backup - from the backup target too, which Longhorn does -
+    after its review: the backup reviewed (uid), its name typed, no restore
+    reading it."""
+    plan = delete_plan(name)
+    if not uid or uid != plan["uid"]:
+        raise ValueError("The backup changed after the review. Review it again.")
+    if confirmation != name:
+        raise ValueError(f'type "{name}" exactly to confirm')
+    if plan["blockers"]:
+        raise ValueError(" ".join(plan["blockers"]))
+    LH.ksend("DELETE", f"{LH.API}/namespaces/{LH.LHNS}/backups/{name}",
+             {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": uid}})
     LH._bust("lhbackups", "lhbackupvols", "lhov")
     return {"ok": True, "backup": name}
 
