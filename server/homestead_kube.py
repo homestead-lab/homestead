@@ -173,17 +173,6 @@ def fresh_reads(method, path, body, proceed):
 WRITE_GUARDS = [self_data_fence, workload_access, change_note, storage_guard, fresh_reads]
 
 
-def add_write_guard(guard, *, before=None):
-    """Register a write guard: last, or just before the guard named before."""
-    if before is None:
-        WRITE_GUARDS.append(guard)
-        return
-    names = [existing.__name__ for existing in WRITE_GUARDS]
-    if before not in names:
-        raise ValueError(f"no write guard named {before}")
-    WRITE_GUARDS.insert(names.index(before), guard)
-
-
 def run_write_guards(method, path, body, dispatch):
     guards = tuple(WRITE_GUARDS)
 

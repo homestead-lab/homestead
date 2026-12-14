@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
-import homestead_files as FILES
 import homestead_pod_exec as POD_EXEC
 import homestead_hostrun as HOSTRUN
 import homestead_kube as K
@@ -50,7 +49,7 @@ class RetryTests(unittest.TestCase):
             return error, cluster, paused
 
     def test_a_refused_exec_is_tried_again_until_the_kubelet_answers(self):
-        refused = FILES.ExecRefused("Kubernetes refused to run a command in homestead-host-node-2 (HTTP/1.1 500)")
+        refused = POD_EXEC.ExecRefused("Kubernetes refused to run a command in homestead-host-node-2 (HTTP/1.1 500)")
         result, cluster, paused = self.run_with(refused, refused, b"ok\n")
         self.assertEqual(("ok\n", ""), result)
         self.assertEqual(3, cluster.calls)
@@ -58,9 +57,9 @@ class RetryTests(unittest.TestCase):
         self.assertEqual([], K.kget("/api/v1/namespaces/lab/pods")["items"], "the helper is removed after the run")
 
     def test_it_gives_up_with_the_api_servers_answer(self):
-        refused = FILES.ExecRefused("Kubernetes refused to run a command in homestead-host-node-2 (HTTP/1.1 500)")
+        refused = POD_EXEC.ExecRefused("Kubernetes refused to run a command in homestead-host-node-2 (HTTP/1.1 500)")
         result, cluster, _ = self.run_with(*[refused] * HOSTRUN.EXEC_TRIES)
-        self.assertIsInstance(result, FILES.ExecRefused)
+        self.assertIsInstance(result, POD_EXEC.ExecRefused)
         self.assertIn("HTTP/1.1 500", str(result))
         self.assertEqual(HOSTRUN.EXEC_TRIES, cluster.calls)
 
@@ -80,7 +79,7 @@ class RetryTests(unittest.TestCase):
             def close(self): self.closed = True
         sock = Sock()
         error = POD_EXEC._refused(sock, "homestead-host-node-2", "HTTP/1.1 500 Internal Server Error")
-        self.assertIsInstance(error, FILES.ExecRefused)
+        self.assertIsInstance(error, POD_EXEC.ExecRefused)
         self.assertIn("HTTP/1.1 500", str(error))
         self.assertIn("error dialing backend: no tunnel for node-2", str(error))
         self.assertTrue(sock.closed)
@@ -89,7 +88,7 @@ class RetryTests(unittest.TestCase):
         self.assertGreaterEqual(HOSTRUN.EXEC_TRIES * HOSTRUN.EXEC_PAUSE, 90)
 
     def test_a_refusal_is_still_a_connection_error_for_other_callers(self):
-        self.assertTrue(issubclass(FILES.ExecRefused, ConnectionError))
+        self.assertTrue(issubclass(POD_EXEC.ExecRefused, ConnectionError))
 
 
 if __name__ == "__main__":

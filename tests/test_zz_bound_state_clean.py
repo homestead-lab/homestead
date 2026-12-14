@@ -155,17 +155,6 @@ UNRESTORED_FILES = frozenset({
 })
 
 
-class BindRatchet(unittest.TestCase):
-    def test_no_new_test_file_binds_without_restoring(self):
-        here = Path(__file__).resolve().parent
-        found = {p.stem for p in here.glob("test_*.py") if GUARD.binds_without_restoring(p.read_text(encoding="utf-8"))}
-        self.assertEqual(sorted(found - UNRESTORED_FILES), [], "these bind without restoring: use tests/rebind.py")
-        # A listed file that is not in this tree (it comes with an open PR) is left alone.
-        present = {p.stem for p in here.glob("test_*.py")}
-        self.assertEqual(sorted((UNRESTORED_FILES - found) & present), [],
-                         "these restore now: take them off UNRESTORED_FILES")
-
-
 # Test files that leave the account store cache (homestead_auth._store_cache) or the
 # change-author key (homestead_changes._known) set when their tests are done, measured
 # 24 Nov 2026 (every file in one process, both caches emptied before each). bound_restore

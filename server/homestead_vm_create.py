@@ -805,8 +805,4 @@ def _remove_made(ns, send, made):
                 print(f"refused VM create: {kind} {ns}/{name} not removed: {str(error)[:160]}", flush=True)
 
 
-def create_vm(cfg, platform=None, default_class=""):
-    return commit_vm(prepare_vm(cfg, platform, default_class))
-
-
 import homestead_imports as I  # noqa: E402  (imports at the bottom: homestead_imports imports this module)

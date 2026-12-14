@@ -257,8 +257,6 @@ def _refresh_spares(prepared, result):
     except Exception as error:
         print(f"spare image copies were not refreshed: {error}", flush=True)
         return []
-def apply_update(ns, name):
-    return commit_prepared(prepare_update(ns, name))
 def rollback(ns, name):
     return commit_prepared(prepare_rollback(ns, name))
 PULL_IMAGE = re.compile(r'image\s+"([^"]+)"')

@@ -145,7 +145,7 @@ COUNTS = {
     "homestead_vms.py": 6,
     "homestead_volumes.py": 1,
     "homestead_workload_edit.py": 2,
-    "homestead_workloads.py": 4,
+    "homestead_workloads.py": 3,
 }
 
 MERGE = ("merge-patch", "strategic-merge-patch")

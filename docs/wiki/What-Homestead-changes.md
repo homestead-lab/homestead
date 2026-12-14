@@ -105,14 +105,14 @@ Each is done once. One you remove later is not put back.
 | Stops Longhorn using a host's root disk when it has less than 15 % or 10 GB free, and allows it again above 20 % or 15 GB, only for disks it turned off itself ([details](Storage#room-for-the-system)) | Longhorn `Node` | always |
 | Tags a new Longhorn disk the first time it sees it | Longhorn `Node` | always |
 | Marks a new host "storage pending" (a preference, `PreferNoSchedule`) until Longhorn runs on it, so apps go elsewhere first | `Node` taint `homestead.io/storage-pending` | always, where Longhorn's CSI driver is installed |
-| Hot spare hosts kept out of normal use | `Node` taint `homestead.io/standby` | **Settings → How hosts share the work** |
+| Hot spare hosts kept out of normal use | `Node` taint `homestead.io/standby` | **Settings → Placement → How hosts share the work** |
 | Hardware labels on hosts (GPUs, devices, an NFS-ready mark) | `Node` labels and an annotation | always |
 | Keeps one default storage class (clears the default flag on extra ones), and puts back a restore class volumes still use | `StorageClass` | always |
 | Keeps kube-vip's settings in step with the hosts (its interface, leader election, network capabilities), and removes a Homestead-made LoadBalancer `Service` whose app has been gone over 10 minutes | `HelmChart` `kube-vip`, `Service` | always; k3s and RKE2 only |
 | Puts back an app address missing from a kube-vip Service's status (ServiceLB empties it on k3s and RKE2), and restarts kube-vip (deletes its pods) when it stops electing a leader | `Service` status, kube-vip `Pod` | always, where kube-vip is the load balancer |
 | Host changes, once per host, through a short helper pod: keeps multipathd off Longhorn's disks (`/etc/multipath.conf`), starts `iscsid`, caps the systemd journal at 1 GB, raises inotify limits, and puts a `.skip` beside manifests older installers left in k3s's or RKE2's auto-deploy folder so they are not applied again at boot | helper `Pod`, `Lease`; files on the host | always; k3s and RKE2 only |
 | Host facts (OS, updates) read every 6 hours through a helper pod | `Pod` | always; k3s and RKE2 only |
-| Host console on each host: installs, updates or removes a console service on the host | helper `Pod`, `Lease`; files on the host | **Settings → Cluster → Add-ons → Host console**; k3s and RKE2 only |
+| Host console on each host: installs, updates or removes a console service on the host | helper `Pod`, `Lease`; files on the host | **Settings → Hardware and storage → Add-ons → Host console**; k3s and RKE2 only |
 | Image scans: a short pod per host whose scan is old; finished scans and pre-pulls cleared away | `Pod`, `DaemonSet` | always |
 | Unused images removed from hosts | helper `Pod` | image **Automatic clean-up** (off by default) |
 | Automatic image updates: a snapshot of each volume, then the new image (keeping the two newest snapshots) | Longhorn `Snapshot`, `Deployment` | per app, **Updates** set to automatic, and the update window |
@@ -120,7 +120,7 @@ Each is done once. One you remove later is not put back.
 | Power schedules stop and start apps and VMs; when several start in the same minute, the apps others start after go first | `Deployment` (replicas), `VirtualMachine` | an app's or VM's own schedule |
 | Outage actions restart an app or VM that stays down | `Deployment`, `VirtualMachine` | an app's or VM's outage actions |
 | Runs the cluster shutdown when a power cut reaches the UPS rule's limit: the same review, checks and start as **Shut down cluster**, never past a blocker ([details](Cluster-shutdown#in-a-power-cut)). **Practise UPS shutdown** changes only its own record | `Secret` `homestead-cluster-shutdown`, helper `Pod`s, `Deployment`, `Node`s (cordons) and the apps it stops, as **Shut down cluster**; `ConfigMap` `homestead-ups` (the countdown, and a practice run's record) | **Settings → Connections → UPS → Cluster shutdown on battery** (off by default) |
-| A rebalance moves apps back onto a host that returned; under Spread by capacity, apps Flux applies by the restart mark `homestead.io/restartedAt` alone, with a host preference only Balance hosts left taken off in the same write | `Deployment` | **Settings → When a host comes back** |
+| A rebalance moves apps back onto a host that returned; under Spread by capacity, apps Flux applies by the restart mark `homestead.io/restartedAt` alone, with a host preference only Balance hosts left taken off in the same write | `Deployment` | **Settings → Placement → When a host comes back** |
 | OS updates on a schedule: cordon, drain, reboot, apps held and given back. Taking over updates also turns Ubuntu's own automatic updates off on each host (`/etc/apt/apt.conf.d/99-homestead-hold`) | helper `Pod`s, `Node`, `Eviction`, `Deployment`, `StatefulSet`, `VirtualMachine` | **Nodes → OS updates** (off by default); k3s and RKE2 only |
 | Restore tests: restore an app's backup into an isolated copy, check it, remove it, and record the result on the app (`homestead.io/restore-tested`) | `PersistentVolumeClaim`, `Deployment`, `NetworkPolicy` | **Test each app every 30 days** (off by default) |
 | A restore into an app that does not come up on the restored data (not ready in time, stops being ready, or the uptime check does not answer) is swapped back on its own: the app is stopped, pointed at the volume it left, and started again. The restored volume is kept as its previous volume ([details](Data-protection#previous-volumes)) | `Deployment`, `PersistentVolumeClaim` | always, once someone has started the restore |
@@ -186,7 +186,7 @@ them up where the last one left off.
 | `DaemonSet` | pre-pulling an image onto every host (`homestead-pull-*`, removed once done, or when its pull keeps failing), including the start gate's image once, when the first app gets **Starts after**; the VM placement checks when you switch them on |
 | `Secret` | registry and source passwords, a VM's cloud-init, an app's secret-looking environment values (kept out of its Deployment), an app's or VM's outage webhook address (`homestead-outage-app-<app>`, `homestead-outage-vm-<vm>`, in its namespace, deleted with it, or by the leader an hour after it was deleted outside Homestead), backup target keys, linked-cluster and move credentials, MQTT and UniFi settings, user accounts (`homestead-auth`) |
 | `ConfigMap` | Homestead's settings and records: settings, portal links, IP records, hardware mappings, group tiers, linked clusters (`homestead-fleet`), the outage webhook carry-over (`homestead-outage-carry`), the VM store (`homestead-vm-store`, in `lab`), a VM's GPU ROMs, a configuration restore |
-| `Namespace` | **Settings → Namespaces**, and a move from another cluster into a namespace that is not there yet |
+| `Namespace` | **Settings → Hardware and storage → Namespaces**, and a move from another cluster into a namespace that is not there yet |
 | `StorageClass` | a storage class you create, the class for ISO volumes, the object store's one-copy class, a restore class Homestead repairs, a snapshot's temporary read-only clone |
 | `VolumeSnapshot`, `VolumeSnapshotContent` | importing a Longhorn backup as a snapshot, browsing the files of a snapshot |
 | `RecurringJob`, `Snapshot`, `Backup`, `BackupTarget` | Longhorn data protection: schedules and groups, a snapshot or backup now, the backup target, a move between clusters |
@@ -284,7 +284,7 @@ says so: set `HS_APPS_NAMESPACE` if yours is elsewhere.
   `HS_NODEPROBE=yes`. With the plain manifest
   or on Harvester, set `HOMESTEAD_NODEPROBE_AUTO_INSTALL=false`. Homestead on a
   release that doesn't record its install yet leaves the probe away after a
-  reinstall: install it from **Settings › Cluster › Add-ons**. A Helm reinstall brings the probe back
+  reinstall: install it from **Settings › Hardware and storage › Add-ons**. A Helm reinstall brings the probe back
   in any case, unless `nodeprobe.enabled` is false, though Homestead's record may
   still say removed.
 - **`--everything`** removes them too, for good, once you type `everything`.

@@ -82,6 +82,22 @@ def headline(label, count, copies, warnings):
     return f"{title} Its only complete copy is on {node}/{disk}{suffix}."
 
 
+def _explain(reason):
+    """Keep file lists and transport details available in the volume's error disclosure."""
+    if re.search(r"read [^\n]{0,250}(?:input/output error|I/O error)", reason, re.I):
+        return reason, "Longhorn hit a read error. Preserve the snapshot chain and copy readable files to healthy storage."
+    if "replica is purging snapshots" in reason.lower():
+        return ("Snapshot cleanup was running on a copy.",
+                "Let snapshot cleanup finish, then check whether rebuilding resumes.")
+    if "cannot set rebuilding=true from state rebuilding" in reason:
+        return ("A rebuild was already in progress on this copy.",
+                "Check the current attempt before starting another rebuild.")
+    if reason.rstrip().endswith("error reading from server: EOF"):
+        return ("The connection closed before the rebuild finished.",
+                "Check the hosts and Longhorn logs if the next attempt fails.")
+    return reason, "Check the engine and replica logs before restarting a copy."
+
+
 def by_volume(engines, degraded):
     """Only an event for this engine UID during the current degradation is evidence."""
     owners = {e["metadata"]["uid"]: e["spec"]["volumeName"] for e in engines
@@ -97,9 +113,10 @@ def by_volume(engines, degraded):
         entry = out.setdefault(name, {"count": 0, "last": 0})
         entry["count"] += row["count"] if row["first"] >= since else 1
         if row["last"] >= entry["last"]:
-            reason = row["reason"]
-            read_error = re.search(r"read [^\n]{0,250}(?:input/output error|I/O error)", reason, re.I)
-            advice = ("Longhorn hit a read error. Preserve the snapshot chain and copy readable files to healthy storage."
-                      if read_error else "Check the engine and replica logs before restarting a copy.")
+            reason, advice = _explain(row["reason"])
             entry.update(last=row["last"], reason=reason, advice=advice)
+            if reason != row["reason"]:
+                entry["technical_detail"] = row["reason"]
+            else:
+                entry.pop("technical_detail", None)
     return out

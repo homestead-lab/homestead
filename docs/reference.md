@@ -296,7 +296,7 @@ Node detail shows drive identity, capacity, temperature, SMART health, error
 counters, power-on hours, and per-disk read/write MB/s. Administrators can run
 short or extended self-tests after an explicit confirmation; tests and their
 progress remain in Activity through browser refreshes and Homestead restarts.
-Settings → Monitoring thresholds controls temperature and media-error warnings.
+Settings → Monitoring controls temperature and media-error warnings.
 USB/SATA bridges and virtual disks that do not expose SMART are labelled as
 unsupported instead of being treated as failed drives.
 
@@ -395,7 +395,7 @@ profiles.
 
 ### Choosing the catalogue
 
-**Settings → App Store catalogue** points the App Store at any feed in the
+**Settings → Connections → App Store catalogue** points the App Store at any feed in the
 Community Applications format - a mirror, or your own list of templates - and
 **Use Community Applications** goes back to the public one. The App Store says
 which feed it is reading. `COMMUNITY_CATALOG_URL` sets the default for a whole
@@ -503,14 +503,14 @@ pools. Service creation uses the existing Service permission and copies the
 selected Deployment's selector from the server rather than trusting browser
 input.
 
-### Workload VIPs
+### Virtual IPs
 
 kube-vip announces whatever address a Service asks for, and a plain Harvester
-install has nothing handing addresses out. **Networking → Workload VIPs →
-＋ Add VIPs** keeps addresses for Homestead to give to Services - one, or a
+install has nothing handing addresses out. **Networking → Virtual IPs →
+＋ Add virtual IP** keeps addresses for Homestead to give to Services - one, or a
 range of up to 64, with a label saying what they are for. Keep them outside
 your router's DHCP range. Automatic VIPs come from these first, then from any
-Harvester IP pool, and the **Specific VIP** picker on Deploy, Import and
+Harvester IP pool, and the **Specific virtual IP** picker on Deploy, Import and
 elsewhere lists them by label. Node addresses and addresses already recorded
 as a device under IP addresses are refused, and a VIP can be let go only while
 nothing uses it. They appear under IP addresses as VIPs too.
@@ -746,7 +746,7 @@ a plain-HTTP LAN address; Settings says so there instead.
    Settings; on iPhone and iPad (iOS 16.4 or later), tap Share → **Add to Home
    Screen** and open Homestead from the Home Screen, since iOS delivers
    notifications only to installed web apps.
-2. In **Settings → Notifications on this device**, choose **Turn on
+2. In **Settings → Personal → Notifications on this device**, choose **Turn on
    notifications** and pick what this device hears about:
 
 | Kind | What it covers |
@@ -781,7 +781,7 @@ install the app; if installation still fails, add an Access **Bypass** policy fo
 
 Homestead has an MCP server at `POST /mcp` (Streamable HTTP, stateless JSON-RPC)
 so agents such as Claude Code can manage the cluster. It is off by default: an
-administrator turns on **AI agents (MCP)** in Settings → Access, and `/mcp`
+administrator turns on **AI agents (MCP)** in Settings → Users and access, and `/mcp`
 answers `404` while it is off.
 
 It is reached only with an [API key](wiki/API.md) made with **Allow AI agents
@@ -1897,7 +1897,7 @@ treated as the platform's by name (`kube-*`, `cattle-*`, `harvester-*`,
 `u-xxxxx`, `user-xxxxx`), or by the annotation Rancher sets on the namespaces it
 considers its own.
 
-**Settings → Namespaces** lists yours with what each holds - apps, stateful
+**Settings → Hardware and storage → Namespaces** lists yours with what each holds - apps, stateful
 sets, volumes and VMs - and how many platform namespaces are hidden. An admin
 can create a namespace there, and delete one only when it is empty and its name
 is typed; `default`, the namespace new workloads go to (`DEFAULT_NS`), and the
@@ -2256,8 +2256,7 @@ account; request bodies over 8 MB are refused.
 ### Drive health
 
 Each drive carries a verdict — healthy, needs attention, critical, or not
-reported — drawn from its SMART counters against the thresholds in **Settings →
-Drive health policy**, not from the drive's own overall-health bit, which reads
+reported — drawn from its SMART counters against the thresholds in **Settings → Monitoring → Drive health**, not from the drive's own overall-health bit, which reads
 PASSED until failure is imminent. Where a drive reports a measure of remaining
 life it is shown as a percentage: NVMe endurance used, a SATA SSD's life-left
 attribute, or failing both, how close the worst pre-failure attribute sits to

@@ -225,20 +225,20 @@ class LonghornModuleTests(unittest.TestCase):
         }
         found = []
         trees = {path: SS.tree(path) for path in SS.test_files()}
-        imported = {path.stem: SS.import_aliases(tree, "homestead_longhorn") for path, tree in trees.items()}
+        imported = {path.stem: SS.import_aliases(path, "homestead_longhorn") for path in trees}
         # Which attribute of a server module is homestead_longhorn.
         holds = {path.stem: SS.import_aliases(path, "homestead_longhorn") for path in SS.server_files()}
         for stem in bound_holders():
             holds[stem].add("LH")
         strings = ("homestead_longhorn.",) + tuple(f"{stem}.{alias}." for stem, aliases in holds.items()
                                                    for alias in aliases)
-        for path, tree in trees.items():
-            aliases = imported[path.stem] | {a.asname or a.name for node in ast.walk(tree)
+        for path in trees:
+            aliases = imported[path.stem] | {a.asname or a.name for node in SS.imports(path)
                                              if isinstance(node, ast.ImportFrom) and node.module in imported
                                              for a in node.names if a.name in imported[node.module]}
-            modules = {a.asname or a.name: holds[a.name] for node in ast.walk(tree) if isinstance(node, ast.Import)
+            modules = {a.asname or a.name: holds[a.name] for node in SS.imports(path) if isinstance(node, ast.Import)
                        for a in node.names if holds.get(a.name)}
-            parts = {a.asname or a.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+            parts = {a.asname or a.name for node in SS.imports(path) if isinstance(node, ast.Import)
                      for a in node.names if a.name in NAMES[:-1]}
 
             def longhorn(node):
@@ -246,7 +246,7 @@ class LonghornModuleTests(unittest.TestCase):
                     (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                      and node.attr in modules.get(node.value.id, ()))
 
-            for node in ast.walk(tree):
+            for node in SS.nodes(path):
                 name = None
                 if isinstance(node, (ast.Assign, ast.AugAssign)):
                     for target in getattr(node, "targets", [getattr(node, "target", None)]):

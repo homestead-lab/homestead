@@ -299,11 +299,6 @@ def _signing_key(data=None):
     return data["signing_key"].encode()
 
 
-def internal_signing_key():
-    """Key shared only with trusted in-cluster helpers; never returned by HTTP."""
-    return _signing_key()
-
-
 def smart_signing_key():
     return hmac.new(_signing_key(), b"homestead-smart-helper-v1", hashlib.sha256).digest()
 
@@ -322,10 +317,6 @@ def review_signing_key():
 
 def needs_setup():
     return not _load(force=True).get("users")
-
-
-def user_count():
-    return len(_load().get("users", {}))
 
 
 def list_users():

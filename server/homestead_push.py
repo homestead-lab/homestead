@@ -187,11 +187,6 @@ def devices(user):
             for r in _read() if r["user"] == user]
 
 
-def wanted_by(categories):
-    """Whether any device at all asks for one of these kinds of alert."""
-    return any(set(r["categories"]) & set(categories) for r in _read())
-
-
 def advance(user, endpoint, cursor):
     """Remembers what a device has been shown, so the next push asks from there."""
     with _lock:

@@ -652,8 +652,15 @@ function vmEditBody() {
     storage_class: box.querySelector(".va_class")?.value || "", bus: box.querySelector(".va_bus").value,
     boot: box.querySelector(".va_boot").value || "", ...sourceOf(box.querySelector(".va_src"), box.querySelector(".va_url")) }));
   const isolated = !!$("#ve_isolated")?.checked;
-  const nics = isolated ? [] : $$("#mbody tr[data-nic]").map(row => ({ name: row.dataset.nic, model: row.querySelector(".vn_model").value,
-    network: row.querySelector(".vn_net").value, mac: row.querySelector(".vn_mac").value.trim(), remove: row.querySelector(".vn_rm").checked }));
+  const nics = isolated ? [] : $$("#mbody tr[data-nic]").map(row => {
+    const nic = { name: row.dataset.nic, model: row.querySelector(".vn_model").value,
+      network: row.querySelector(".vn_net").value, remove: row.querySelector(".vn_rm").checked };
+    // The field opens with the MAC the VM runs with. Sent only when changed, so a
+    // save does not write it into a VM whose own settings leave it automatic (#1703).
+    const mac = row.querySelector(".vn_mac").value.trim();
+    if (mac !== (row.dataset.mac || "")) nic.mac = mac;
+    return nic;
+  });
   const add_nics = isolated ? [] : $$("#mbody tr.vn-add").map(row => ({ model: row.querySelector(".vn_model").value, network: row.querySelector(".vn_net").value }));
   const body = { ns, name, run_strategy: $("#ve_strategy").value,
     description: $("#ve_desc").value, node: $("#ve_node").value, restart: false,

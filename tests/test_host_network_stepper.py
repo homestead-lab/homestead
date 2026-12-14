@@ -309,6 +309,54 @@ class AppliedStageTests(Steps):
         self.assertEqual(("running", *Bridge.confirmed), self.step(Bridge, saved_bridge(), 30))
 
 
+class LostConfirmTests(Steps):
+    """A confirm whose answer is lost after it stopped the rollback timer:
+    the next round no longer sees ARMED. It used to wait for ARMED until the
+    deadline and fail saying the host put its old network back, while the
+    host kept the new one and kube-vip and k3s were never restarted (#1703)."""
+
+    def lose_the_confirm(self, kind):
+        self.host.check = kind.good
+        self.host.raises["echo CONFIRMED"] = POD_EXEC.ExecTimeout("did not finish", "", "", 45)
+        ref = kind.saved()
+        with self.assertRaises(POD_EXEC.ExecTimeout):
+            self.step(kind, ref, 30)
+        del self.host.raises["echo CONFIRMED"]
+        return ref
+
+    def test_the_confirm_is_saved_as_asked_before_it_is_sent(self):
+        for kind in self.each():
+            self.lose_the_confirm(kind)
+            self.assertEqual(SINCE + 30, self.checkpoints[-1]["ref"]["confirm_asked"])
+            self.assertEqual("applied", self.checkpoints[-1]["ref"]["stage"])
+
+    def test_up_without_the_timer_after_a_lost_confirm_is_confirmed_and_the_restarts_follow(self):
+        for kind in self.each():
+            ref = self.lose_the_confirm(kind)
+            self.host.check = kind.good.replace("ARMED\n", "")
+            self.assertEqual(("running", *kind.confirmed), self.step(kind, ref, 45))
+            self.assertEqual(("confirmed", SINCE + 45), (ref["stage"], ref["since"]))
+            self.assertEqual(1, self.host.sent().count(kind.module.CONFIRM_SCRIPT), "not sent again")
+            self.assertEqual(("running", kind.restarting[0], kind.restarting[1].format(service="k3s")),
+                             self.step(kind, ref, 46))
+            self.assertIn(VIP_POD, [w[1] for w in self.kube.writes if w[0] == "DELETE"], "kube-vip starts again")
+
+    def test_a_rollback_that_ran_after_a_lost_confirm_is_not_read_as_confirmed(self):
+        for kind in self.each():
+            ref = self.lose_the_confirm(kind)
+            self.host.check = kind.good.replace("ARMED\n", "ROLLEDBACK\n")
+            self.assertEqual(("running", 30), self.step(kind, ref, 45)[:2])
+            self.assertEqual("applied", ref["stage"])
+            self.assertEqual(("failed", 100, kind.never_up), self.step(kind, ref, 400))
+
+    def test_without_a_confirm_asked_a_missing_timer_is_not_a_confirm(self):
+        for kind in self.each():
+            self.host.check = kind.good.replace("ARMED\n", "")
+            ref = kind.saved()
+            self.assertEqual("running", self.step(kind, ref, 30)[0])
+            self.assertEqual("applied", ref["stage"])
+
+
 class BondOnlyCheckTests(Steps):
     """What only a bond asks of its host: its members, and the switch's LACP."""
     LACP = dict(mode="802.3ad")

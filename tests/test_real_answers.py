@@ -255,7 +255,7 @@ class Served(unittest.TestCase):
         for server in (cls.server, cls.elsewhere):
             server.daemon_threads = True
             server.socket = context.wrap_socket(server.socket, server_side=True)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         cls.host = "%s:%d" % cls.server.server_address
         cls.other = "%s:%d" % cls.elsewhere.server_address
         # Trusted as a public CA would be: the readers' own TLS setup is kept.
@@ -514,7 +514,7 @@ class LinkedClusterRedirectTests(Served):
                 super().do_GET()
         cls.plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Plain)
         cls.plain.daemon_threads = True
-        threading.Thread(target=cls.plain.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.plain.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):

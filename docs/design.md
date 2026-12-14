@@ -17,7 +17,7 @@ existing ones cannot meet, and then becomes a component itself.
 
 **One name for each thing.** What runs from an image is an **app**, with
 "container" for the process inside it; "workload" is Kubernetes' word, kept
-only for the networking features that serve VMs too (workload VIPs and
+only for the networking features that serve VMs too (virtual IPs and
 Services, firewall policies). A machine in the cluster is a **host**; "node"
 appears only where Kubernetes' or Longhorn's own term is shown (node labels,
 selectors and tags, Longhorn nodes, the RWO access mode). The first page is

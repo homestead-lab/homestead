@@ -68,8 +68,6 @@ ALLOWED = {
     "server/server.py: import VM_CLAIMS": UNUSED,
     "server/server.py: import VM_POWER_RECOVERY": UNUSED,
     "server/server.py: import VM_PROFILES": UNUSED,
-    "server/server.py: import _guarded_ksend": UNUSED,
-    "server/server.py: import protection_issues": UNUSED,
     "tests/test_api_v1.py: import json": UNUSED,
     "tests/test_batch_capacity.py: import mock": UNUSED,
     "tests/test_dashboard_preferences.py: local DashboardPreferencesTests.test_node_width_and_display_settings_persist_with_the_account.saved": UNUSED,

@@ -35,7 +35,7 @@ class StaticAddressTests(unittest.TestCase):
 
     def create(self, **cfg):
         cfg = {"name": "k3s-demo-server-1", "password": "a-long-password", **cfg}
-        return VM_CREATE.create_vm(cfg, {"harvester": True, "cdi": True}, "longhorn-r2")
+        return VM_CREATE.commit_vm(VM_CREATE.prepare_vm(cfg, {"harvester": True, "cdi": True}, "longhorn-r2"))
 
     def test_a_bridged_vm_gets_its_address_through_cloud_init(self):
         result = self.create(network="default/vlan1",

@@ -216,18 +216,18 @@ class CreatePreparationTests(unittest.TestCase):
     def test_invalid_network_after_disk_definition_does_not_create_disk(self):
         for platform in (create_fixtures.K3S_BARE, create_fixtures.HARVESTER):
             with self.assertRaises(ValueError):
-                VM_CREATE.create_vm({**self.body, "network": "not a network"}, platform, "storage")
+                VM_CREATE.commit_vm(VM_CREATE.prepare_vm({**self.body, "network": "not a network"}, platform, "storage"))
         self.assertEqual([], self.fixture.sent)
 
     def test_invalid_static_ip_does_not_create_claim_or_secret(self):
         with self.assertRaises(ValueError):
-            VM_CREATE.create_vm({**self.body, "static_ip": {"address": "192.0.2.2"}}, create_fixtures.K3S_BARE, "storage")
+            VM_CREATE.commit_vm(VM_CREATE.prepare_vm({**self.body, "static_ip": {"address": "192.0.2.2"}}, create_fixtures.K3S_BARE, "storage"))
         self.assertEqual([], self.fixture.sent)
 
     def test_invalid_cpu_memory_and_disk_are_zero_write(self):
         for fields in ({"cores": 0}, {"cores": 129}, {"memory": "0Gi"}, {"memory": "nonsense"}, {"disk_gb": -1}):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
-                VM_CREATE.create_vm({**self.body, **fields}, create_fixtures.K3S_BARE, "storage")
+                VM_CREATE.commit_vm(VM_CREATE.prepare_vm({**self.body, **fields}, create_fixtures.K3S_BARE, "storage"))
         self.assertEqual([], self.fixture.sent)
 
     def test_pure_preparation_includes_both_planned_claim_and_secret(self):

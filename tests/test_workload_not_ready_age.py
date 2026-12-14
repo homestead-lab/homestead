@@ -153,11 +153,6 @@ class UtcStampTests(unittest.TestCase):
         server.PLACE.apply_node_placement(dep, "node-a")
         self.assertNow(dep["spec"]["template"]["metadata"]["annotations"][NAMES.key("movedAt")])
 
-    def test_move_to_host_writes_moved_at_in_utc(self):
-        with Kube(deployment()) as kube:
-            server.LC.move_workload("lab", "web", "node-a")
-            self.assertNow(self.template_stamp(kube, "movedAt"))
-
     def test_restart_writes_restarted_at_in_utc(self):
         with Kube(deployment()) as kube:
             server.OVERVIEW_ROUTES.restart_workload("lab", "web")

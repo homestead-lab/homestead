@@ -17,9 +17,6 @@
       top_cpu: [{ name: "frigate", ns: "lab", nodes: ["harvester-node2"], cpu: .84 }, { name: "home-assistant", ns: "lab", nodes: ["harvester-node1"], cpu: .31 }, { name: "paperless", ns: "lab", nodes: ["harvester-node3"], cpu: .18 }],
       top_mem: [{ name: "frigate", ns: "lab", nodes: ["harvester-node2"], mem_mb: 1840 }, { name: "home-assistant", ns: "lab", nodes: ["harvester-node1"], mem_mb: 738 }, { name: "paperless", ns: "lab", nodes: ["harvester-node3"], mem_mb: 512 }] },
     "/api/history": history,
-    "/api/welcome": { show: false, done: false, harvester: false, load_balancer: "kube-vip", steps: {
-      address: { done: false, url: "", shared_vip: "192.0.2.242", vips: 2 }, probe: { done: true }, backups: { done: false },
-      updates: { applies: true, done: false } } },
     "/api/onboard/guide": { version: "1.4.1", arch: "amd64",
       iso: "https://releases.rancher.com/harvester/v1.4.1/harvester-v1.4.1-amd64.iso",
       checksums: "https://releases.rancher.com/harvester/v1.4.1/harvester-v1.4.1-amd64.sha512",

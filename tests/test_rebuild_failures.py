@@ -40,6 +40,22 @@ class RebuildFailures(unittest.TestCase):
         other = dict(ENGINE, metadata={"uid": "replacement"})
         self.assertEqual({}, FAILURES.by_volume([other], {"example": NOW - 600}))
 
+    def test_long_rebuild_messages_explain_the_cause_and_keep_the_evidence(self):
+        for i, (message, phrase) in enumerate([
+                ("replica is purging snapshots", "Snapshot cleanup"),
+                ("cannot set rebuilding=true from state rebuilding", "already in progress"),
+                ("error reading from server: EOF", "connection closed")]):
+            raw = "volume-snap-many.img.meta ActualSize:0}] rpc error: " + message
+            self.record(dict(event(str(i), stamp=f"2026-12-01T10:04:0{i}Z"), message=raw))
+            report = FAILURES.by_volume([ENGINE], {"example": NOW - 600})["example"]
+            self.assertIn(phrase, report["reason"])
+            self.assertEqual(raw, report["technical_detail"])
+            self.assertNotIn("volume-snap", report["reason"])
+        self.record(event("later", stamp="2026-12-01T10:04:05Z"))
+        report = FAILURES.by_volume([ENGINE], {"example": NOW - 600})["example"]
+        self.assertNotIn("technical_detail", report)
+        self.assertIn("input/output error", report["reason"])
+
     def test_disk_diagnosis_requires_one_known_whole_copy_and_its_own_warning(self):
         copy = {"whole": True, "node": "host", "disk": "sdb"}
         other = {("host", "sdc"): ["1 pending sector"], ("another", "sdb"): ["2 pending sectors"]}

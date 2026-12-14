@@ -180,6 +180,24 @@ class Imports(unittest.TestCase):
         self.assertEqual({"snap"}, SS.attribute_reads(IMPORTS, "STATE.LH"))
         self.assertEqual({"hidden"}, SS.attribute_reads(IMPORTS, "a.X"))
 
+    def test_a_file_gives_what_its_code_gives_and_a_set_the_caller_may_change(self):
+        # Files are indexed once per run (#1749): the answers stay those of the code itself,
+        # and a set one guard adds to never reaches the next guard's answer.
+        path = SS.ROOT / "tests" / "test_source_scan.py"
+        as_code = SS.code(SS.text(path))
+        for module in ("source_scan", "ast", "unittest", "pathlib"):
+            self.assertEqual(SS.import_aliases(as_code, module), SS.import_aliases(path, module), module)
+            self.assertEqual(SS.from_imports(as_code, module), SS.from_imports(path, module), module)
+        for base in ("SS", "self", "ast", "Path(__file__)", "SS.ROOT"):
+            self.assertEqual(SS.attribute_reads(as_code, base), SS.attribute_reads(path, base), base)
+        self.assertIn("import_aliases", SS.attribute_reads(path, "SS"))
+        for found in (SS.import_aliases(path, "source_scan"), SS.from_imports(path, "pathlib"),
+                      SS.attribute_reads(path, "SS")):
+            found.add("added by a caller")
+        self.assertNotIn("added by a caller", SS.import_aliases(path, "source_scan"))
+        self.assertNotIn("added by a caller", SS.from_imports(path, "pathlib"))
+        self.assertNotIn("added by a caller", SS.attribute_reads(path, "SS"))
+
     def test_names_are_counted_where_they_are_defined_and_used(self):
         counts = SS.name_counts(SS.code(
             "LIMIT = 3\n\n\ndef grow(by, *, LIMIT=1):\n    # LIMIT in a comment\n"

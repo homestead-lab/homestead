@@ -16,7 +16,7 @@ OpenAPI description, remains for the rest.
 
 ## Turning it on
 
-An administrator opens **Settings › Access** and turns on the **AI agents (MCP)**
+An administrator opens **Settings › Users and access** and turns on the **AI agents (MCP)**
 card. While it is off, `POST /mcp` answers `404`, as if it did not exist.
 
 ## Making a key
@@ -415,7 +415,7 @@ Settings.
 
 | You see | It means |
 |---|---|
-| `404` | AI agents (MCP) is switched off in Settings › Access |
+| `404` | AI agents (MCP) is switched off in Settings › Users and access |
 | `401` | No key, or an invalid, revoked or expired one |
 | `403` | The key was not made with **Allow AI agents (MCP)**, or the request's Origin is not Homestead's own |
 | `405` | `GET` was used; MCP clients use `POST` |

@@ -12,11 +12,11 @@ phone the list comes first. A link or alert can name a section with
 |---|---|---|
 | | **Overview** | What needs attention, each item opening its section; how a connection reaches your apps; Homestead itself |
 | Apps | **Services** | Every Service on the LAN, its ports, path and health; ingress routes |
-| Addresses | **Workload VIPs** | The addresses kept for apps, the default, Homestead itself |
+| Addresses | **Virtual IPs** | The addresses kept for apps, the default, Homestead itself |
 | | **Address map** | Each host's own address and the VIPs it holds now, with what listens on each |
 | | **IP addresses** | Every address on your subnets |
 | Network | **LAN networks** | Networks that put a VM or container on your LAN; host bridges |
-| | **Host ports** | Every host's ports and bonds; on Harvester, **Ports and uplinks** with cluster network uplinks |
+| | **Ports and uplinks** | Every host's ports and bonds; on Harvester, the cluster network uplinks |
 | Protection | **Who can reach what** | Each app's paths from the LAN and the internet, how Homestead knows, and its firewall rules |
 | | **Firewall** | Workload NetworkPolicies |
 | | **Certificates and keys** | Certificates and keys that expire, and when |
@@ -198,7 +198,7 @@ read in full is listed too.
 
 Multus adds interfaces; it does not allocate or fail over Service VIPs. ServiceLB uses
 node addresses; kube-vip or MetalLB advertises reserved workload addresses. Do not
-assign a node IP or the control-plane VIP as a workload VIP.
+assign a node IP or the control-plane VIP as a virtual IP.
 
 A movable IP alone does not make a cluster fault tolerant. Production recovery needs
 a surviving control-plane quorum (normally three k3s servers for embedded etcd),
@@ -211,20 +211,20 @@ See the upstream [k3s network guide](https://docs.k3s.io/networking/networking-s
 [kube-vip Service leases](https://kube-vip.io/docs/usage/services/), and
 [KubeVirt Service networking](https://kubevirt.io/user-guide/network/service_objects/).
 
-## Add, default and choose workload VIPs
+## Add, default and choose virtual IPs
 
 Harvester announces whatever address a Service asks for, but nothing hands
-addresses out. So Homestead keeps a list for itself: **Workload VIPs →
-＋ Add VIP** takes one address or a range (up to 64), with a label saying what
+addresses out. So Homestead keeps a list for itself: **Virtual IPs →
+＋ Add virtual IP** takes one address or a range (up to 64), with a label saying what
 they are for - "media apps", "DNS".
 
-1. Choose **One VIP** or **A range of VIPs**, enter the address(es), and add an
+1. Choose **One virtual IP** or **A range of virtual IPs**, enter the address(es), and add an
    optional label. Check the router's DHCP range and verify that no other LAN
    device uses these addresses; Homestead only knows about cluster/IP inventory conflicts.
-2. Optionally check **Make this the default workload VIP**. For a range, this
+2. Optionally check **Make this the default virtual IP**. For a range, this
    means the first address you entered. You can also choose **Make default** on a
    saved address's card later. Existing Services do not move.
-3. Choose **Use this VIP** on its card to open the workload/port form with that
+3. Choose **Use this virtual IP** on its card to open the workload/port form with that
    address selected. Or choose **Default virtual IP** or **Specific virtual IP** in
    Deploy's networking section. Specific virtual IP offers a labelled dropdown, including
    in **Expose workload** and VM port exposure. Review the plan before creating the Service.
@@ -236,11 +236,11 @@ may share a VIP on different ports, subject to the provider's sharing constraint
 Partial range additions and default-setting errors are reported separately; addresses
 already saved are retained if setting the default fails.
 
-![Add VIPs](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-vip-add.jpg)
+![Add virtual IP](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-vip-add.jpg)
 
 - Keep them **outside your router's DHCP range**, or the router may hand the
   same address to a phone.
-- Automatic addresses come from this list first. The **Specific VIP** picker -
+- Automatic addresses come from this list first. The **Specific virtual IP** picker -
   in Deploy, Edit, Import, Shares and moves - lists them by label, free ones
   first.
 - Node addresses and addresses recorded as a device under IP addresses are
@@ -257,7 +257,7 @@ above the VIPs shows where each answers. **Put Homestead on a VIP** gives each
 a second connection on the VIP with the same ports (`homestead-vip`,
 `homestead-objectstore-vip`, `homestead-smb-vip`). Their node addresses keep
 working and nothing restarts. Longhorn's backup target moves to the backup
-storage's VIP address. **＋ Add VIP** offers the same as **Put Homestead itself
+storage's VIP address. **＋ Add virtual IP** offers the same as **Put Homestead itself
 here** while Homestead has no VIP. NFS always has a VIP of its own already.
 
 The installer asks for this address when it makes a new k3s or RKE2 cluster.
@@ -289,21 +289,24 @@ LAN like any other machine. **＋ LAN network** makes one:
   untagged, or on a VLAN. It is the same object Harvester's dashboard makes, so
   it shows there too.
 - **On k3s, RKE2 and other clusters**, on a host interface, which the node
-  probe lists. A **bridge** (`br0`) carries VMs and containers. On a plain
+  probe lists. A **bridge** (`br0`) carries VMs and containers. It must be on
+  every host the node probe sees: a bridge only some hosts have is refused,
+  naming the others, because the bridge plug-in would make an empty `br0`, with
+  no LAN, on any other host a VM or container on it runs on. On a plain
   **NIC** (`eth0`) a network is **For** one or the other:
   - **Virtual machines (macvtap)** - each VM with its own MAC and address on
     the LAN, through the NIC itself. A VM's own host cannot reach it this way;
     every other machine on the LAN can. Untagged only: for a VLAN, use a bridge.
   - **Containers (macvlan)** - each container with a MAC address of its own. On
-    a VLAN, the NIC needs the host's VLAN interface (`eth0.20`) first.
+    a VLAN, the NIC needs the host's VLAN interface first (`eth0.20`, or one of
+    another name such as netplan's `vlan20`, which is used as it is).
 
   A VM cannot use a macvlan network - macvlan passes only frames for the
   address it made itself, so the VM never hears DHCP - and Homestead no longer
   offers one to a VM. These networks need Multus, and VMs on a NIC need
   macvtap. k3s and RKE2 bring neither: Homestead installs Multus when it
   starts on a new installation, and macvtap once KubeVirt is there. An older
-  installation shows **Required components not installed** under **Settings →
-  Cluster → Add-ons** and here, with **Install components**. macvtap is
+  installation shows **Required components not installed** under **Settings → Hardware and storage → Add-ons** and here, with **Install components**. macvtap is
   upgraded under **System → Cluster → Platform versions**. Installing it also
   switches off KubeVirt's `ExternalNetResourceInjection` feature (on by default
   from KubeVirt 1.8), so KubeVirt asks for the macvtap device a VM's network
@@ -346,7 +349,7 @@ Harvester installs.
 
 A bond joins two or more NICs into one link, so a cable, switch port or NIC
 can fail without the host going quiet. On Harvester that is a cluster network
-uplink (above). On k3s and RKE2, **Networking → Host ports → Bond ports…** (or
+uplink (above). On k3s and RKE2, **Networking → Ports and uplinks → Bond ports…** (or
 the **Ports** card on a host's Network section) bonds the NICs of the host's
 own network:
 
@@ -371,6 +374,10 @@ changes when:
   way), or a NetworkManager host;
 - a NIC is in another bridge or bond, has an address of its own, or has no link
   (unless you say to use it anyway);
+- a NIC to be bonded carries a VM's macvtap or a container's macvlan LAN network
+  on that host (the kernel cannot put it in a bond), or removing the bond or
+  changing its mode would delete a `bond0` that one rides. The review names the
+  VMs and containers to move first, and refuses too when it cannot read them;
 - no chosen NIC has link, or the change takes out the member carrying traffic;
 - another host's network change is still being checked, or another server is
   not Ready (two hosts quiet at once could cost the cluster its quorum);
@@ -378,7 +385,8 @@ changes when:
 
 The change is the bridge conversion's: netplan's files are copied aside, a
 rollback is armed as a timer on the host, and the new files must pass
-`netplan generate` before they are applied, detached. Homestead then checks
+`netplan generate` before they are applied, detached. Any failure before the
+apply puts the copied files back. Homestead then checks
 from outside: the address on the interface that carries it, the default route,
 the gateway answering, every member in the bond, and for 802.3ad the switch's
 LACP answer. Only then is the rollback disarmed. A failed LACP check puts the
@@ -394,7 +402,10 @@ one looks at its network first and says what it would change: the interface
 the default route leaves by, its address (from DHCP or static), its gateway
 and the netplan file that sets it up. Only a plain wired NIC that netplan sets
 up through systemd-networkd - Ubuntu Server's way - is converted; anything
-else is refused and left as it is. As with a bond, it waits while another
+else is refused and left as it is. So is a NIC that a VM's macvtap or a
+container's macvlan LAN network uses on that host (named in the refusal), and a
+`br0` already there that netplan does not set up, with ports in it; an empty one
+is deleted first, and the review says so. As with a bond, it waits while another
 host's bond or bridge change is still being checked, or another server is not
 Ready: the move restarts k3s or RKE2 on the host, and two hosts quiet at once
 could cost the cluster its quorum. Then, with the host's name typed to confirm:
@@ -404,8 +415,9 @@ could cost the cluster its quorum. Then, with the host's name typed to confirm:
    `br0` takes the NIC's MAC address, and asks DHCP as that MAC, so the router
    gives it the same address. `netplan generate` must accept the result;
 3. a rollback is armed on the host - a systemd timer that puts the copied
-   files back and applies them four minutes later - and only then is the new
-   configuration applied;
+   files back, deletes `br0` and applies them four minutes later - and only
+   then is the new configuration applied. Any failure before that puts the
+   copied files back;
 4. Homestead checks the host's address is on `br0`, its default route leaves
    by `br0` and its gateway answers, and only then disarms the rollback. A host
    that never answers puts its old network back by itself;

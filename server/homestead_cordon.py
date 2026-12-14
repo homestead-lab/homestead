@@ -168,15 +168,6 @@ def _busy(node, own, jobs):
     return ""
 
 
-def busy_with(node, own):
-    """The first job not ended, of a kind that holds hosts, working on this
-    host (a cluster upgrade: on every host), other than own - by its title -
-    or "". Kinds in BY_MARK_ONLY hold a host only where a mark says so, which
-    holders() reads. Fails closed: a job list that cannot be read says the
-    host may be busy."""
-    return _busy(node, own, _jobs())
-
-
 def _path(name):
     return "/api/v1/nodes/" + name
 

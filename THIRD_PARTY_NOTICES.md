@@ -49,12 +49,34 @@ substitute for that obligation.
 ## Images Homestead starts in your cluster
 
 Homestead pulls these from their publishers when a feature needs them; none is
-bundled or modified.
+bundled or modified. Each licence was read from the publisher's own repository
+(the link in the table), not from this page's history.
 
 | Image | Used for | Licence |
 |---|---|---|
 | `registry.k8s.io/pause:3.9` | image pre-pulls | Apache-2.0 |
+| `rustfs/rustfs` | the built-in backup object store (S3), the default | Apache-2.0 - [RustFS licence](https://github.com/rustfs/rustfs/blob/main/LICENSE) |
 | `quay.io/minio/minio` | optional backup storage | AGPL-3.0 - run unmodified as a separate service |
+| `dperson/samba` | shared folders over SMB (Network Shares) | AGPL-3.0 for the image's own scripts - [dperson/samba licence](https://github.com/dperson/samba/blob/master/LICENSE); it runs [Samba](https://www.samba.org/), GPL-3.0 - [Samba licence](https://github.com/samba-team/samba/blob/master/COPYING). Run unmodified as a separate service. |
+| `pedroetb/nfs-server` | shared folders over NFS (Network Shares) | MIT for the image build - [nfs-server-image licence](https://gitlab.com/pedroetb-projects/nfs-server-image/-/blob/master/LICENSE); its entrypoint script comes from [ehough/docker-nfs-server](https://github.com/ehough/docker-nfs-server), GPL-3.0 - [licence](https://github.com/ehough/docker-nfs-server/blob/develop/LICENSE). Run unmodified as a separate service. |
+| `alpine` | scheduled jobs, and the helper pods of earlier releases | MIT for the [image build](https://github.com/alpinelinux/docker-alpine/blob/master/LICENSE); Alpine's packages carry their own licences |
+| `quay.io/kubevirt/macvtap-cni` | a VM's own address on the LAN, on k3s and RKE2 hosts without a bridge | Apache-2.0 - [macvtap-cni licence](https://github.com/kubevirt/macvtap-cni/blob/main/LICENSE) |
+| `rancher/k3s-upgrade`, `rancher/rke2-upgrade` | upgrading k3s or RKE2 through Rancher's System Upgrade Controller | Apache-2.0 - [k3s](https://github.com/k3s-io/k3s/blob/main/LICENSE), [RKE2](https://github.com/rancher/rke2/blob/master/LICENSE) |
+
+## Add-ons Homestead installs
+
+Installed from their publishers' Helm chart repositories or release manifests
+when a person turns the add-on on, unmodified. The chart repositories for
+kube-vip and RKE2 carry no licence file of their own, so the licence given is
+that of the project the chart installs.
+
+| Add-on | Installed from | Licence |
+|---|---|---|
+| Longhorn | `https://charts.longhorn.io` | Apache-2.0 - [Longhorn licence](https://github.com/longhorn/longhorn/blob/master/LICENSE) |
+| kube-vip | `https://kube-vip.github.io/helm-charts` | Apache-2.0 - [kube-vip licence](https://github.com/kube-vip/kube-vip/blob/main/LICENSE) |
+| Multus | `https://rke2-charts.rancher.io` (the RKE2 chart) | Apache-2.0 - [Multus CNI licence](https://github.com/k8snetworkplumbingwg/multus-cni/blob/master/LICENSE) |
+| KubeVirt and the Containerized Data Importer | the projects' GitHub releases | Apache-2.0 - [KubeVirt](https://github.com/kubevirt/kubevirt/blob/main/LICENSE), [CDI](https://github.com/kubevirt/containerized-data-importer/blob/main/LICENSE) |
+| System Upgrade Controller | [its GitHub releases](https://github.com/rancher/system-upgrade-controller/releases) | Apache-2.0 - [licence](https://github.com/rancher/system-upgrade-controller/blob/master/LICENSE) |
 
 ## Loaded at runtime
 

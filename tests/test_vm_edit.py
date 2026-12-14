@@ -154,6 +154,12 @@ class VmEditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pod network once"):
             VM_EDIT.edit("lab", "web", {"add_nics": [{"network": "pod"}]})
 
+    def test_a_multicast_mac_is_refused_as_create_refuses_it(self):
+        c = Cluster({"harvester": False, "cdi": False})
+        with self.assertRaisesRegex(ValueError, "MAC must be a unicast hardware address like 52:54:00:12:34:56"):
+            VM_EDIT.edit("lab", "web", {"nics": [{"name": "default", "mac": "01:00:5E:00:00:01"}]})
+        self.assertEqual([], [m for m, p, b in c.sent if m in ("PUT", "PATCH")], "nothing is written")
+
     def test_detaching_keeps_the_volume_and_drops_its_template(self):
         c = Cluster({"harvester": False, "cdi": True})
         result = VM_EDIT.edit("lab", "web", {"disks": [{"name": "root", "remove": True}]})

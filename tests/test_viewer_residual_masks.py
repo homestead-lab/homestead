@@ -605,7 +605,7 @@ class VmImages(Base):
         patch = mock.patch.object(VMC.I, "kget", get)
         patch.start()
         self.addCleanup(patch.stop)
-        for key in ("vmimages", "vmimg"):
+        for key in ("vmimages",):
             ROUTER.forget(key)
             self.addCleanup(ROUTER.forget, key)
 
@@ -629,7 +629,7 @@ class VmImages(Base):
         with mock.patch.object(VM_SERVER.PLATFORM, "detect", return_value={"harvester": True, "cdi": True}), \
                 mock.patch.object(REVIEW, "create_options", lambda: {"images": self.vmc.list_vm_images()}):
             for role in ("viewer", "admin"):
-                for module, path in ((IMPORTS, "/api/images/vm"), (IMPORTS, "/api/vmimages"), (REVIEW, "/api/vm/create-options")):
+                for module, path in ((IMPORTS, "/api/images/vm"), (REVIEW, "/api/vm/create-options")):
                     with self.subTest(role=role, path=path):
                         handler = module.ROUTES[("GET", path)][1]
                         self.assertClean(handler(ROUTER.Request("GET", path, {}, {}, "someone", role)))
@@ -700,15 +700,10 @@ class ReviewLists(Base):
                 with self.subTest(url=url), self.assertRaisesRegex(ValueError, "hidden"):
                     VM_EDIT._disk_volume({"spec": {"template": {"spec": {}}}}, "lab", "d", "10Gi", "", {"url": url}, [], [])
 
-    def test_vm_disk_and_image_lists_strip_addresses_for_a_viewer(self):
+    def test_the_vm_disk_list_strips_addresses_for_a_viewer(self):
         disks = [{"name": "disk", "message": "Unable to connect to https://u:hunter2@images.example.com/x.img"}]
-        images = [{"name": "img", "url": "https://u:hunter2@images.example.com/x.img?token=s3cr3t-t0ken"}]
-        for key in ("vmimg",):
-            ROUTER.forget(key)
-            self.addCleanup(ROUTER.forget, key)
-        with mock.patch.object(VM_CREATE, "list_vm_disks", lambda: copy.deepcopy(disks)), \
-                mock.patch.object(VM_CREATE, "list_vm_images", lambda: copy.deepcopy(images)):
-            for path in ("/api/vm-disks", "/api/vmimages"):
+        with mock.patch.object(VM_CREATE, "list_vm_disks", lambda: copy.deepcopy(disks)):
+            for path in ("/api/vm-disks",):
                 handler = IMPORTS.ROUTES[("GET", path)][1]
                 ask = lambda role: handler(ROUTER.Request("GET", path, {}, {}, "someone", role))
                 viewer, admin, again = ask("viewer"), ask("admin"), ask("viewer")

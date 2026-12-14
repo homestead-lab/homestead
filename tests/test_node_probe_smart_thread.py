@@ -152,7 +152,7 @@ class RealSocketTests(Base):
     def setUp(self):
         super().setUp()
         probe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Probe)
-        threading.Thread(target=probe.serve_forever, daemon=True).start()
+        threading.Thread(target=probe.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(probe.server_close)
         self.addCleanup(probe.shutdown)
         silent = socket.create_server(("127.0.0.1", 0))

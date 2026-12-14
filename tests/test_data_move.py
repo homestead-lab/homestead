@@ -72,12 +72,6 @@ class DataMoveTests(unittest.TestCase):
         stored = self.kube.object(f"/apis/apps/v1/namespaces/{server.SELF.NS}/deployments/homestead")
         self.assertEqual(2, stored["spec"]["replicas"], "the second copy is really asked for")
 
-    def test_legacy_live_copy_is_disabled_without_cluster_writes(self):
-        self.use(cluster())
-        with self.assertRaisesRegex(ValueError, "live-copy mover was retired"):
-            server.SELF_DATA_ROUTES.move_homestead_data("longhorn")
-        self.assertEqual([], self.kube.writes)
-
     def test_local_path_and_unknown_destination_classes_are_not_assumed_rwx(self):
         self.use(cluster())
         rows = [{"name": "local-path", "provisioner": "rancher.io/local-path", "migratable": False},

@@ -38,6 +38,35 @@ class ProbeInterfaceTests(unittest.TestCase):
         self.assertTrue(rows["eth0"]["up"])
 
 
+class ProbeVlanTests(unittest.TestCase):
+    """netplan's vlans: are often named vlan20 or storage, not nic.20. Such a
+    VLAN was skipped, so a LAN network on VLAN 20 advised adding a second
+    VLAN 20 on the NIC, which the kernel refuses (#1703)."""
+
+    def test_vlans_are_found_by_type_with_their_id_and_nic(self):
+        with tempfile.TemporaryDirectory() as root:
+            net = Path(root, "sys", "class", "net")
+            for name, uevent in (("enp1s0", ""), ("vlan20", "DEVTYPE=vlan\nINTERFACE=vlan20\n"),
+                                 ("storage", "DEVTYPE=vlan\nINTERFACE=storage\n"), ("wg0", "DEVTYPE=wireguard\n")):
+                (net / name).mkdir(parents=True)
+                (net / name / "operstate").write_text("up\n")
+                (net / name / "uevent").write_text(uevent)
+            (net / "enp1s0" / "device").mkdir()
+            Path(root, "proc", "1", "net", "vlan").mkdir(parents=True)
+            Path(root, "proc", "1", "net", "vlan", "config").write_text(
+                "VLAN Dev name\t | VLAN ID\nName-Type: VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD\n"
+                "vlan20         | 20  | enp1s0\nstorage        | 30  | enp1s0\n")
+            old = probe.SYS, probe.PROC
+            probe.SYS, probe.PROC = str(Path(root, "sys")), str(Path(root, "proc"))
+            try:
+                rows = {row["name"]: row for row in probe.interfaces()}
+            finally:
+                probe.SYS, probe.PROC = old
+        self.assertEqual({"enp1s0", "vlan20", "storage"}, set(rows), "a WireGuard link is not a LAN interface")
+        self.assertEqual(("vlan", 20, "enp1s0"), (rows["vlan20"]["kind"], rows["vlan20"]["vlan_id"], rows["vlan20"]["link"]))
+        self.assertEqual(("vlan", 30, "enp1s0"), (rows["storage"]["kind"], rows["storage"]["vlan_id"], rows["storage"]["link"]))
+
+
 class ProbeV2Tests(unittest.TestCase):
     def test_cpu_flags_and_kernel_modules(self):
         with tempfile.TemporaryDirectory() as root:

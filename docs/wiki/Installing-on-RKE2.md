@@ -209,9 +209,8 @@ With ServiceLB on, RKE2 publishes each LoadBalancer service on **every
 machine's own address**, as k3s does: Homestead on `:8088`, and each app on
 its own port. For an address per app, Homestead installs **kube-vip** and
 **Multus** after it starts, as on [k3s](Installing-on-k3s#4-addresses-for-apps);
-an older installation offers them from **Settings →
-Cluster → Add-ons**, then list the addresses apps may have under
-**Networking → Workload VIPs** - the same as on [k3s](Installing-on-k3s#4-addresses-for-apps).
+an older installation offers them from **Settings → Hardware and storage → Add-ons**, then list the addresses apps may have under
+**Networking → Virtual IPs** - the same as on [k3s](Installing-on-k3s#4-addresses-for-apps).
 
 ## 5. kubectl on RKE2
 

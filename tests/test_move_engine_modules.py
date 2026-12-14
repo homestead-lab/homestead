@@ -153,13 +153,15 @@ def replaced(sources, holds):
     local variable inside the helper."""
     found = []
     trees = {name: SS.tree(source) for name, source in sources.items()}
-    imported = {Path(name).stem: SS.import_aliases(tree, "homestead_move_engine") for name, tree in trees.items()}
+    # A file by its path: its imports and nodes are listed once per run, from the tree above.
+    read = {name: tree if isinstance(sources[name], SS.Code) else sources[name] for name, tree in trees.items()}
+    imported = {Path(name).stem: SS.import_aliases(read[name], "homestead_move_engine") for name in trees}
     anywhere = set().union(*imported.values(), *holds.values())
     strings = ("homestead_move_engine.",) + tuple(f"{stem}.{alias}." for stem, aliases in holds.items()
                                                   for alias in aliases)
     for path, tree in trees.items():
         stem = Path(path).stem
-        aliases = imported[stem] | {a.asname or a.name for node in ast.walk(tree)
+        aliases = imported[stem] | {a.asname or a.name for node in SS.imports(read[path])
                                     if isinstance(node, ast.ImportFrom) and node.module in imported
                                     for a in node.names if a.name in imported[node.module]}
 
@@ -168,7 +170,7 @@ def replaced(sources, holds):
                 (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.attr in anywhere)
 
         helpers = _helpers(tree)
-        for node in ast.walk(tree):
+        for node in SS.nodes(read[path]):
             rows = [(module, name, "") for module, name in _replacements(node)]
             if isinstance(node, ast.Call) and isinstance(node.func, (ast.Attribute, ast.Name)):
                 called = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id

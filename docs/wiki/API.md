@@ -131,7 +131,10 @@ Every error is JSON, `{"error": "what happened"}`:
 | 404 | No such endpoint, container, VM or job |
 | 405 | That method is not used here |
 | 409 | Refused: it cannot be done now - not enough room, Homestead itself, or it needs a person |
+| 413 | The request is larger than Homestead accepts |
 | 429 | Too many refused keys from this address; wait a few minutes (a valid key is never refused this way) |
+| 502 | The cluster refused the request or did not answer it. The message gives the cluster's status, for example "the cluster answered 403 Forbidden (Homestead may lack permission for this)" |
+| 503 | Homestead ran out of time reading the cluster, so the answer would have been incomplete. Try again |
 
 ## Home Assistant
 

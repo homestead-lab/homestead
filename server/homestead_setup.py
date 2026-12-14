@@ -190,47 +190,6 @@ def https_check(url, fetch=None):
 TUNNEL_IMAGES = ("cloudflare/cloudflared", "tailscale/tailscale")
 
 
-_probe_seen = [False]    # the last answer about the node probe, for a read that fails
-
-
-def welcome(role="admin"):
-    """The first-run checklist: the few settings a new cluster wants, each
-    with whether it is done. Shown to an admin until one says it is done."""
-    import homestead_longhorn_target as BACKUP_TARGET, homestead_network_inventory as INV, homestead_os_rollout as OS_ROLLOUT
-    import homestead_vip_registry as REG
-    import homestead_platform as PLATFORM, homestead_probe as PROBE, homestead_self_address as SELF_ADDRESS
-    try:
-        with open(os.path.join(DATA_DIR, "welcome.json"), encoding="utf-8") as handle:
-            done = bool(json.load(handle).get("done"))
-    except (OSError, ValueError):
-        done = False
-    p = PLATFORM.detect() or {}
-    steps = {}
-    try:
-        address = SELF_ADDRESS.report(homestead_routes.cached("network", 5, INV.inventory))
-        steps["address"] = {"done": address["on_vip"], "url": address["url"], "shared_vip": address["shared_vip"],
-                            "vips": len(REG.registered())}
-    except Exception as error:
-        steps["address"] = {"done": False, "error": str(error)[:160]}
-    there = PROBE.installed()
-    if there is None:
-        steps["probe"] = {"done": _probe_seen[0],
-                          "error": f"The node probe could not be checked ({PROBE.unread_why()}). {PROBE.WAY_OUT}"}
-    else:
-        _probe_seen[0] = bool(there)
-        steps["probe"] = {"done": _probe_seen[0]}
-    try:
-        steps["backups"] = {"done": bool(BACKUP_TARGET.backup_target().get("configured"))}
-    except Exception:
-        steps["backups"] = {"done": False}
-    steps["updates"] = {"applies": not p.get("harvester") and p.get("distribution") in ("k3s", "rke2"),
-                        "done": bool((OS_ROLLOUT.settings().get("schedule") or {}).get("enabled"))}
-    return {"show": role == "admin" and not done, "done": done, "harvester": bool(p.get("harvester")),
-            "load_balancer": p.get("load_balancer", ""), "steps": steps}
-
-
-
-
 def state(user, role):
     """The setup guide: each step and whether the cluster shows it done.
     Looked at fresh each time; only skips are remembered. A person who is not
@@ -378,13 +337,6 @@ def state(user, role):
             "opened": opened(), "admin": role == "admin", "personal": list(PERSONAL)}
 
 
-def welcomed(user):
-    """The first-run checklist closed for everyone."""
-    SHARED.write_json(os.path.join(DATA_DIR, "welcome.json"),
-                      {"done": True, "by": str(user or ""), "at": int(time.time())})
-    return {"ok": True}
-
-
 def _changed(answer):
     """A change to the guide: each person's kept view of it is out of date.
     Dropped before the change, as server.py did, so a refusal drops it too."""
@@ -404,6 +356,4 @@ ROUTES = {
     ("POST", "/api/setup/complete"): ("viewer", _changed(lambda request: complete(request.user, request.body.get("completed", True)))),
     ("POST", "/api/setup/opened"): ("admin", _changed(lambda request: mark_opened())),
     ("POST", "/api/setup/https-check"): ("admin", _changed(lambda request: https_check(request.body.get("url")))),
-    ("GET", "/api/welcome"): ("viewer", lambda request: welcome(request.role)),
-    ("POST", "/api/welcome/done"): ("admin", lambda request: welcomed(request.user)),
 }
