@@ -308,6 +308,12 @@ test("restart review separates idle disks from active volumes and links to the e
   assert.match(html,/volume:.*vm-disk/);
   assert.match(html,/A second issue/);
   assert.doesNotMatch(html,/<unread>|startCombinationMove|accept_one_remaining/);
+  const mixed = issues([{node:"k3s-3",checks:[
+    {...disk("lab/vm-disk",true),downtime:{claim:"lab/vm-disk"}},{text:"A rebuild is still running"}
+  ]}]);
+  assert.match(mixed,/lab\/vm-disk[\s\S]*approve temporary downtime/);
+  assert.match(mixed,/A rebuild is still running/);
+  assert.doesNotMatch(mixed,/Review copies|Set Copies|start the VM|extra copy/);
 });
 
 test("downtime review names the host, explains the cluster rule and requires its own confirmation", async () => {

@@ -595,7 +595,10 @@ function combinationRestartIssues(blocked) {
   for (const b of blocked) {
     for (const check of b.checks?.length ? b.checks : [{text:b.reason}]) {
       const disk = check.storage;
-      if (disk?.copies_wanted === 1 && disk.rebuilding_pct == null) {
+      if (check.downtime && disk) {
+        rows.push(UI.more(`${esc(disk.claim)} · ${esc(b.node)}`,
+          "You can approve temporary downtime for this volume once the other checks pass."));
+      } else if (disk?.copies_wanted === 1 && disk.rebuilding_pct == null) {
         protectedDisks = true;
         const [ns, volume, extra] = disk.claim.split("/");
         const idle = disk.detached && disk.state === "detached";
