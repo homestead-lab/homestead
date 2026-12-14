@@ -122,7 +122,7 @@ window.volumeRebuild = async name => {
 
 /* When storage fills, from how it has grown (homestead_forecast.py). */
 const forecastWhen = days => days < 1 ? "within a day" : `in about ${Math.round(days)} day${Math.round(days) === 1 ? "" : "s"}`;
-const forecastDate = day => { const d = new Date(`${day}T00:00:00Z`); return isNaN(d) ? day : d.toLocaleDateString([], { day: "numeric", month: "short", timeZone: "UTC" }); };
+const forecastDate = day => fmtDayKey(day);
 const forecastTone = (days, warn = 14) => days <= 3 ? "bad" : days <= warn ? "warn" : "info";
 
 function forecastFor(key) {

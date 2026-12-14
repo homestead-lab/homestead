@@ -12,7 +12,7 @@ function page() {
     icon: n => `<svg data-icon="${n}"></svg>`, HOVER_CARDS: {}, DETAIL_KINDS: {} };
   c.jsArg = s => JSON.stringify(String(s ?? "")); c.jsq = s => esc(c.jsArg(s));
   vm.createContext(c);
-  for (const f of ["web/js/ui.js", "web/js/details-panel.js", ...require("./helpers/storage-source").files()]) vm.runInContext(fs.readFileSync(f, "utf8"), c);
+  for (const f of ["web/js/core-format.js", "web/js/ui.js", "web/js/details-panel.js", ...require("./helpers/storage-source").files()]) vm.runInContext(fs.readFileSync(f, "utf8"), c);
   // details-panel.js declares the sidebar kinds itself; the parts add to that one.
   c.DETAIL_KINDS = vm.runInContext("DETAIL_KINDS", c);
   return c;

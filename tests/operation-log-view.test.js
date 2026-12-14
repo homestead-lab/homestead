@@ -14,7 +14,7 @@ function setup(status='running') {
     $:s=>s==='#oplogBody .oplog-steps'?steps:fields[s], $$:()=>pres,
     modal:()=>{fields['#oplogFollow']={checked:true};fields['#oplogState']={}},
     setTimeout:fn=>{tick=fn;return 1},clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{},api:async()=>frame};ctx.window=ctx;
-  vm.createContext(ctx);vm.runInContext(fs.readFileSync('web/js/ui.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/js/operations.js','utf8'),ctx);ctx.renderOperations=()=>{};
+  vm.createContext(ctx);vm.runInContext(fs.readFileSync('web/js/ui.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/js/core-format.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/js/operations.js','utf8'),ctx);ctx.renderOperations=()=>{};
   return {ctx,fields,steps:()=>steps,pres:()=>pres,tick:()=>tick,frame:value=>{frame=value},getFrame:()=>frame};
 }
 test('inline upgrade log reads only the selected step, follows output and stops on collapse', async () => {

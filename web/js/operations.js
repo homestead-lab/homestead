@@ -46,7 +46,7 @@ function moveLogPanel(job, previous, finished) {
 function moveLogLines(data) {
   const lines = (data.history || []).map(row => {
     const time = new Date(row.t);
-    const stamp = isNaN(time) ? "" : time.toLocaleTimeString([], {hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    const stamp = fmtLogClock(time);
     return [stamp, row.m].filter(Boolean).join("  ");
   });
   for (const source of data.sources || []) {
@@ -905,7 +905,7 @@ window.operationLog = async id => {
   modal(`Log · ${title}`, `<div class="logtools"><span id="oplogState"><span class="spin2"></span> Loading</span>
       <label class="switch"><input type="checkbox" id="oplogFollow" checked> Follow latest</label></div>
     <div id="oplogBody"></div>`, true);
-  const stamp = t => { const d = new Date(t); return isNaN(d) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }); };
+  const stamp = t => fmtLogClock(t);
   const followLatest = () => {
     if (!$("#oplogFollow")?.checked) return;
     const steps = $("#oplogBody .oplog-steps");
