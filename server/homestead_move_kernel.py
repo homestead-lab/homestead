@@ -1,0 +1,111 @@
+"""Kernel steps for one reviewed move. Never publish an exception as a general kernel offer."""
+import re
+
+import homestead_combinations as C
+import homestead_conditional as GUARDED
+import homestead_live_combination as LIVE
+import homestead_validated as POLICY
+
+
+def inventory(read, network_parts, document, *, restarting=None):
+    hosts = {}
+    platform = LIVE.current(read, network_parts, LIVE.host_reader(True, document, restarting=restarting),
+                            kernel_hosts=hosts)
+    if (platform["topology"] != C.HA or len(hosts) != 3 or platform["host"]["os"] != "ubuntu"
+            or not all(C.valid_kernel_package_version(v) for _, v in hosts.values())):
+        raise ValueError("A rolling kernel move needs three Ubuntu servers with verified kernel packages.")
+    return {**platform, "kernel_package_version": "", "kernels": {k: list(v) for k, v in hosts.items()}}
+
+
+def _number(kernel):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-(\d+)-generic", kernel)
+    if not match:
+        raise ValueError("A rolling move requires Ubuntu generic kernels.")
+    return tuple(map(int, match.groups()))
+
+
+def project(document, observed, target_id):
+    """Pin each host and its exact package. A mixed state carries no uniform kernel identity."""
+    target = next((row for row in C.rows(document) if row["id"] == target_id), None)
+    if not target:
+        raise ValueError("The tested destination is no longer available.")
+    kernel = target["host"]["kernel"]
+    version = target.get("kernel_package_version")
+    host = {**observed["host"], "kernel": kernel}
+    uniform = {**observed, "host": host, "kernel_package_version": version}
+    hosts = uniform.pop("kernels")
+    if (observed["topology"] != C.HA or len(hosts) != 3 or host["os"] != "ubuntu"
+            or not C.valid_kernel_package_version(version) or not C.available(document, uniform)
+            or not C.matches_installed(document, target, {**uniform, "parts": target["parts"]})
+            or target["parts"].keys() != observed["parts"].keys()
+            or ("blocked_volumes" in target and not target.get("rolling_run"))):
+        raise ValueError("Choose an available three-host set with a tested kernel package and matching host settings.")
+    for row in C.rows(document) + list(GUARDED.guarded_steps(document, C.HA)):
+        if (row.get("withdrawn") or "blocked_volumes" in row and row["id"] != target_id):
+            if any(C.matches_installed(document, {**row, "withdrawn": False}, spec)
+                   for spec in (uniform, {**uniform, "parts": target["parts"]})):
+                raise ValueError("A required combination was withdrawn or needs a separate storage review.")
+    steps = []
+    # Finish the newest kernel group first. Replanning after any restart preserves the remaining order.
+    order = sorted(sorted(hosts), key=lambda name: _number(hosts[name][0]), reverse=True)
+    for name in order:
+        old, revision = hosts[name]
+        if [old, revision] == [kernel, version]:
+            continue
+        if (not C.valid_kernel_package_version(revision) or _number(old) >= _number(kernel)
+                or not C.available_host(document, {**host, "kernel": old})):
+            raise ValueError(f"Cannot safely move {name} from its current kernel package to {kernel}.")
+        hosts = {**hosts, name: [kernel, version]}
+        complete = all(pair == [kernel, version] for pair in hosts.values())
+        after = uniform if complete else {**observed, "kernels": hosts}
+        steps.append({"part": "kernel", "node": name, "from": old, "from_version": revision,
+                      "to": kernel, "version": version, "spec": after, "combination": None})
+    if not steps:
+        raise ValueError("Host versions changed. Review the update again.")
+    return steps, uniform
+
+
+def preflight(steps):
+    import homestead_os_rollout as rollout
+    blocked = []
+    for step in steps:
+        if step["part"] != "kernel":
+            continue
+        name = step["node"]
+        why, _, _ = rollout.restart_check(name, False)
+        if why:
+            blocked.append({"node": name, "reason": str(why)[:600]})
+    return blocked
+
+
+def authorize(rollout, name, *, restarting=False):
+    """Recheck the stored parent, exact child and live cluster before each host write."""
+    import homestead_combination_move as move
+    import homestead_components as components
+    import homestead_operations as ops
+    link = rollout["move"]
+    children = [job for job in ops.stored() if job["kind"] == "os-rollout"
+                and job["ref"].get("rollout") == rollout["id"] and job["ref"].get("move_id") == link["move_id"]]
+    if len(children) != 1 or POLICY.settings() != POLICY.POLICIES["validated"]:
+        raise ValueError("The reviewed host job or update policy changed.")
+    child = children[0]["id"]
+    ref, step = move.authorized_step(link["move_id"], pending_child_id=child)
+    if (step["part"] != "kernel" or step["node"] != name or ref["idx"] != link["move_step"]
+            or rollout["nodes"] != [name] or not ref.get("accept_restarts")):
+        raise ValueError("The host or restart approval does not match the reviewed step.")
+    POLICY.require_idle_platform([j for j in ops.stored() if j["id"] not in (link["move_id"], child)], ops.TERMINAL)
+    if restarting:
+        plan = ref["plan"]
+        doc = GUARDED.scoped(POLICY.combination_catalog(), plan["target_id"], C.HA)
+        expected = plan["steps"][ref["idx"] - 1]["spec"] if ref["idx"] else plan["source"]
+        actual = inventory(components.kget, components.NETWORK_PARTS, doc, restarting=name)
+        if (actual != expected or plan["target_pin"] not in C.rows(doc)
+                or project(doc, actual, plan["target_id"])[0][0] != step):
+            raise ValueError("Host versions or signed destination changed before restart.")
+        move.check_health(plan, actual)
+    else:
+        move.recheck_current(ref)
+        if blockers := preflight([step]):
+            raise ValueError(blockers[0]["reason"])
+    move.authorized_step(link["move_id"], pending_child_id=child)
+    return {"kernel": step["to"], "version": step["version"]}

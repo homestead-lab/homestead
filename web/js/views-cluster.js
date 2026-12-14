@@ -387,12 +387,13 @@ function combinationPlanSteps(steps, conditional = false, validated = false) {
     const key = ["k3s", "rke2"].includes(step.part) ? "cluster" : step.part;
     const impact = COMPONENT_EFFECT[key]?.({}, step.to);
     return {
-      title: combinationLabel(step.part),
-      asideHtml: conditional && i === steps.length - 1 ? UI.chip(validated ? "Validated" : "Conditional", validated ? "ok" : "warn")
+      title: step.part === "kernel" ? `Restart ${step.node}` : combinationLabel(step.part),
+      asideHtml: step.part === "kernel" ? UI.chip("Untested upgrade", "warn")
+        : conditional && i === steps.length - 1 ? UI.chip(validated ? "Validated" : "Conditional", validated ? "ok" : "warn")
         : step.combination ? UI.chip("Tested together", "ok") : UI.chip("Untested combination", "warn"),
       detailHtml: `<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
         + (impact ? `<div class="combo-impact">${esc(impact)}</div>` : "")
-        + (step.spec ? UI.more("Versions after this step", combinationVersions(step.spec), false, `step-${i}`) : "")
+        + (step.part === "kernel" ? "" : step.spec ? UI.more("Versions after this step", combinationVersions(step.spec), false, `step-${i}`) : "")
     };
   }))}</div>`;
 }
@@ -497,7 +498,7 @@ function combinationMoveRequest(action, body) {
 
 window.moveConsentChanged = () => {
   const button = $("#comboMoveStart");
-  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent"].some(id => $(id) && !$(id).checked);
+  if (button) button.disabled = ["#comboDiskConsent","#comboMoveConsent","#comboRestarts"].some(id => $(id) && !$(id).checked);
 };
 
 window.reviewCombinationMove = async targetId => {
@@ -506,6 +507,16 @@ window.reviewCombinationMove = async targetId => {
   try {
     const plan = await combinationMoveRequest("preview", {target_id:targetId});
     if (!loading || $("#comboMoveLoading") !== loading || !modalIsOpen()) return;
+    const restarts = plan.steps.filter(step => step.part === "kernel");
+    const rolling = restarts.length > 0;
+    if (plan.blocked?.length) {
+      modal("Before moving to a tested set", `<div class="combo-review">
+        ${UI.lead("Resolve these issues, then review again. No changes have started.")}
+        ${plan.blocked.map(b => UI.callout("warn", esc(b.node), esc(b.reason))).join("")}
+        ${UI.more("Planned updates", combinationPlanSteps(plan.steps, false, false))}</div>`
+        + UI.actions(UI.cancel("Close") + UI.button("Check again", `reviewCombinationMove(${jsArg(targetId)})`, {kind:"pri"})));
+      return;
+    }
     const untested = plan.steps.filter(step => !step.combination).length;
     const hasUntested = untested > 0;
     const conditional = !!plan.disks?.length;
@@ -521,18 +532,19 @@ window.reviewCombinationMove = async targetId => {
     const consent = hasUntested ? UI.ack("comboMoveConsent",
       `Allow ${untested === 1 ? "this untested step" : "these untested steps"} for this move only.`,
       {onchange:"moveConsentChanged()"}) : "";
-    const button = UI.button("Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional})`,
-      {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || conditional ? " disabled" : ""}`});
+    const restartConsent = rolling ? UI.ack("comboRestarts", "Install the listed kernels and restart these hosts one at a time.", {onchange:"moveConsentChanged()"}) : "";
+    const button = UI.button("Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling})`,
+      {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || conditional || rolling ? " disabled" : ""}`});
     const expires = plan.expires ? `<span>${icon("clock")}Review expires at ${esc(fmtClock(plan.expires * 1000))}</span>` : "";
     const notice = hasUntested ? UI.callout("warn", `${untested} untested ${untested === 1 ? "step" : "steps"}`,
       "An untested step could interrupt services.", {className:"combo-notice"}) : "";
     const evidence = conditional ? "" : platformRunLink(plan.target_pin?.install_run, "View final test");
-    modal(validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${diskReview}${notice}
+    modal(rolling ? "Move to a tested set" : validated ? "Review validated update" : conditional ? "Review conditional update" : "Review move to a tested set", `<div class="combo-review">${rolling ? UI.lead("The final versions passed testing. Hosts will temporarily run different kernels. Services may be interrupted.") : ""}${diskReview}${notice}
       <div class="combo-line"><strong>Update order · ${plan.steps.length} ${plan.steps.length === 1 ? "step" : "steps"}</strong>${evidence}</div>
       ${combinationPlanSteps(plan.steps, conditional, validated)}
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
-      ${diskConsent}${consent}
+      ${restartConsent}${diskConsent}${consent}
       <div class="combo-line combo-hint"><span>Validated only stays on.</span>${expires}</div>
       <div id="comboMoveResult" role="status"></div></div>`
       + UI.actions(UI.cancel("Close") + button));
@@ -541,10 +553,15 @@ window.reviewCombinationMove = async targetId => {
   }
 };
 
-window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false) => {
+window.startCombinationMove = async (button, id, checksum, hasUntested, conditional = false, rolling = false) => {
   const result = $("#comboMoveResult");
   const consent = hasUntested && $("#comboMoveConsent");
   const disk = conditional && $("#comboDiskConsent");
+  const restarts = rolling && $("#comboRestarts");
+  if (rolling && !restarts?.checked) {
+    if (result) result.textContent = "Confirm the host restarts before starting.";
+    return;
+  }
   if (conditional && !disk?.checked) {
     if (result) result.textContent = "Confirm the low-space restart risk before starting.";
     return;
@@ -558,8 +575,9 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
   if (consent) consent.disabled = true;
   try {
     if (disk) disk.disabled = true;
+    if (restarts) restarts.disabled = true;
     const started = await combinationMoveRequest("start", {id,checksum,confirm:true,accept_untested:hasUntested,
-      ...(conditional ? {accept_disk_risk:true} : {})});
+      ...(conditional ? {accept_disk_risk:true} : {}), ...(rolling ? {accept_restarts:true} : {})});
     if (result && $("#comboMoveResult") === result) {
       closeModal();
       if (started.operation && window.openJob) openJob(started.operation);
@@ -570,6 +588,7 @@ window.startCombinationMove = async (button, id, checksum, hasUntested, conditio
     if (result) result.textContent = error.message;
     if (consent) consent.disabled = false;
     if (disk) disk.disabled = false;
+    if (restarts) restarts.disabled = false;
     button.disabled = false;
   }
 };
@@ -729,6 +748,13 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
     `componentUpgrade(${jsArg(component.id)})`);
   if (route?.status === "separate-review") return combinationMoveStatus(installed);
   if (guarded?.disk_check && !installed.disk_check) return localDiskStatus(guarded.disk_check);
+  const moveOffer = (destination, details) => {
+    const versions = [`Kernel ${esc(destination.kernel)}`, ...Object.entries(destination.changes)
+      .map(([key, value]) => `${esc(combinationLabel(key))} ${esc(value)}`)];
+    return offer("Newer tested set", versions.join(" · ") + details +
+      `<div class="combo-guidance">Review host restarts and untested steps before starting.</div>`,
+      `reviewCombinationMove(${jsArg(destination.id)})`, "Move to tested set");
+  };
   if (kernelVersions) {
     const details = hostDifferenceDetails(differences);
     const updates = STATE.data.kernelUpdates;
@@ -741,14 +767,7 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
       return host?.kernel_update?.no_match && (differences.kernel ? host.kernel : host.kernel_package_version) === version;
     });
     if (!noMatch) return offer("Update check paused", requirement + details);
-    const destination = installed.newer_set;
-    if (destination) {
-      const versions = [`Kernel ${esc(destination.kernel)}`, ...Object.entries(destination.changes)
-        .map(([key, value]) => `${esc(combinationLabel(key))} ${esc(value)}`)];
-      return offer("Newer set tested · Upgrade unavailable",
-        versions.join(" · ") + (destination.requires_disk_check ? " · Requires a disk space check" : "") + details +
-        `<div class="combo-guidance">No tested upgrade connects these kernels to the new set. Keep the current versions until <b>Review kernel update</b> appears.</div>`);
-    }
+    if (installed.newer_set?.id) return moveOffer(installed.newer_set, details);
     return offer("No newer tested update", requirement + details +
       `<div class="combo-guidance">Keep the current versions. Choose <b>Review kernel update</b> when a tested update is available.</div>`);
   }
@@ -756,6 +775,7 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
   if (STATE.data.kernelUpdateError || rows.some(c => c.error)) return offer("Update check incomplete", "Try checking again.");
   if (!STATE.data.kernelUpdates || STATE.data.kernelUpdates.checking?.running) return offer("Checking for tested updates…");
   if (installed.disk_check && installed.disk_check.state !== "ready") return "";
+  if (installed.spec && installed.newer_set?.id) return moveOffer(installed.newer_set, "");
   return offer("No newer tested update");
 }
 

@@ -167,15 +167,22 @@ In **Settings → Updates**, **Validated only** applies to the host kernel and t
 managed platform together. **Kernel & platform updates** shows the next tested
 update for this cluster. Choose **Review update** to see what would change.
 If there is no eligible update, the card says **No newer tested update**.
-If hosts run different kernels, the card groups hosts by version. Platform
-updates wait until the kernels match. A tested kernel update appears here
-when one is available for the versions in use. Keep the current kernels
-until **Review kernel update** appears. Manually matching the kernels
-does not establish that the upgrade has been tested.
-**Newer set tested · Upgrade unavailable** shows the newer kernel and
-changed components when a tested destination exists but no tested kernel
-upgrade connects the running versions to it. This comparison cannot start
-an update.
+Hosts running different kernels are grouped by version. A tested kernel
+upgrade takes priority. When a newer set needs an untested upgrade on
+three Ubuntu servers, choose **Move to tested set** to review the steps.
+Opening the review makes no changes.
+
+Homestead lists the hosts to restart and the platform updates in order.
+Resolve any restart or storage issues and check again. Confirm the restarts,
+the untested steps and any disk space warning before starting. This approval
+applies only to the listed steps. **Validated only** stays on.
+
+Homestead installs the selected kernel package and restarts one host at a
+time using the usual drain checks. A host already running the exact package
+is skipped. The next host waits for the expected kernel, healthy apps and
+VMs, and all storage copies to recover. Platform updates follow the last
+restart. Follow progress in **Jobs**. Cancelling stops remaining steps.
+Completed changes stay in place and a submitted job can still finish.
 If a host is unavailable, bring it back online and choose **Check now**.
 Expand **Installed versions** to check the current versions. Under **Update
 policy**, expand **Tested versions** to browse the signed list.

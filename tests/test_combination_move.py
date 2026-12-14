@@ -11,6 +11,7 @@ import homestead_combination_move as M
 import homestead_components as COMPONENTS
 import homestead_operations as OPS
 import homestead_validated as POLICY
+import homestead_os_rollout as ROLL
 from test_combinations import entry
 from test_validated_versions import Store, T, newer, signed
 
@@ -238,6 +239,103 @@ class MoveTests(Store):
         self.assertEqual(validated, bool(draft["target_pin"].get("rolling_run")))
         self.assertEqual(len(draft["disks"]), 1 if single else 3)
         return data, dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True)
+
+    def rolling_plan(self):
+        self.conditional_plan(validated=True)
+        self.live["host"]["kernel"] = "7.0.0-38-generic"
+        self.live["kernel_package_version"] = "7.0.0-38.38"
+        self.hosts = {"one": ["7.0.0-43-generic", "7.0.0-43.43"],
+                      "two": ["7.0.0-38-generic", "7.0.0-38.38"],
+                      "three": ["7.0.0-38-generic", "7.0.0-38.38"]}
+        def inventory(*args, **kwargs):
+            return {**self.live, "host": self.live["host"] | {"kernel": ""}, "kernel_package_version": "",
+                    "kernels": copy.deepcopy(self.hosts)}
+        self.enterContext(patch.object(M.KERNEL, "inventory", side_effect=inventory))
+        self.check = self.enterContext(patch.object(ROLL, "restart_check", return_value=("", False, [])))
+        self.enterContext(patch.object(ROLL, "DATA_DIR", POLICY.DATA_DIR))
+        self.enterContext(patch.object(ROLL, "platform", return_value={"distribution":"k3s"}))
+        self.enterContext(patch.object(ROLL, "own_node", return_value="two"))
+        self.enterContext(patch.object(ROLL, "_nodes", return_value={
+            n: {"status":{"conditions":[{"type":"Ready","status":"True"}]}} for n in self.hosts}))
+        self.enterContext(patch.object(ROLL, "_rebalancing", return_value=False))
+        def announce(run):
+            return OPS.start("os-rollout", ROLL.title(run), {"kind":"Node", "name":run["nodes"][0]},
+                             "/nodes", dict(rollout=run["id"], **run["move"]))
+        self.enterContext(patch.object(ROLL, "announce", side_effect=announce))
+        draft = self.review()
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_restarts=True,
+                    accept_disk_risk=True, accept_untested=True)
+        return draft, body
+
+    def test_roll_mixed_kernels_then_complete_the_reviewed_platform_move(self):
+        draft, body = self.rolling_plan()
+        self.assertEqual(["one", "three", "two"], [step["node"] for step in draft["steps"][:3]])
+        for key in ("accept_restarts", "accept_disk_risk", "accept_untested"):
+            with self.assertRaises(ValueError):
+                self.call("start", {**body, key:False})
+        self.call("start", body)
+        for index, step in enumerate(draft["steps"]):
+            pending = self.next(body["id"])
+            self.assertEqual("waiting", pending["phase"], pending["message"])
+            child = pending["child"]
+            if step["part"] == "kernel":
+                self.assertFalse(self.submitted)
+                state = ROLL._load()
+                run = state["rollout"]
+                self.assertEqual([step["node"]], run["nodes"])
+                self.assertEqual(step["to"], M.KERNEL.authorize(run, step["node"])["kernel"])
+                with self.assertRaises(ValueError):
+                    M.KERNEL.authorize(run, "wrong")
+                self.assertEqual(step["to"], M.KERNEL.authorize(run, step["node"], restarting=True)["kernel"])
+                self.hosts[step["node"]] = [step["to"], step["version"]]
+                run["status"] = "succeeded"
+                ROLL._save(state)
+                if index == 2:
+                    self.live = copy.deepcopy(step["spec"])
+                with OPS.transaction() as txn:
+                    OPS._finish(next(j for j in txn.items if j["id"] == child), "succeeded", 100, "Restarted")
+                    txn.save()
+                if index == 0:
+                    self.health.side_effect = ValueError("Wait for all copies.")
+                    self.assertIn("Waiting for recovery", self.next(body["id"])["message"])
+                    self.health.side_effect = None
+            else:
+                self.settle(child, step)
+            status = self.next(body["id"])
+            self.assertEqual(index+1, status["step"], status["message"])
+        self.assertEqual("succeeded", status["status"])
+        self.assertEqual(self.target["parts"], self.live["parts"])
+        self.assertEqual(2, len(self.submitted))
+
+    def test_restart_blockers_and_cancelled_move_cannot_install_or_reboot(self):
+        draft, body = self.rolling_plan()
+        self.check.return_value = ("Only healthy copy of media", False, [])
+        held = self.review()
+        self.assertNotIn("id", held)
+        self.assertEqual(3, len(held["blocked"]))
+        with self.assertRaisesRegex(ValueError, "healthy copy"):
+            self.call("start", body)
+        self.check.return_value = ("", False, [])
+        self.call("start", body)
+        self.next(body["id"])
+        run = ROLL._load()["rollout"]
+        self.call("cancel", {"id":draft["id"]})
+        for restarting in (True, False):
+            with self.assertRaises(ValueError):
+                M.KERNEL.authorize(run, "one", restarting=restarting)
+
+    def test_rolling_move_rejects_downgrades_wrong_revisions_and_a_changed_peer(self):
+        draft, body = self.rolling_plan()
+        self.hosts["two"] = ["7.0.0-45-generic", "7.0.0-45.45"]
+        with self.assertRaises(ValueError):
+            self.review()
+        self.hosts["two"] = ["7.0.0-44-generic", "7.0.0-44.99"]
+        with self.assertRaises(ValueError):
+            self.review()
+        self.hosts["two"] = ["7.0.0-44-generic", "7.0.0-44.44"]
+        with self.assertRaisesRegex(ValueError, "differ"):
+            self.call("start", body)
+        self.assertEqual(2, len([s for s in self.review()["steps"] if s["part"] == "kernel"]))
 
     def test_single_host_reuses_ha_platform_only_through_the_reviewed_disk_gate(self):
         data, body = self.conditional_plan(validated=True, single=True)

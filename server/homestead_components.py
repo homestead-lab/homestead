@@ -371,12 +371,11 @@ def _row(component, name, installed, kind, how, note="", extra=None):
     return row
 
 
-def _newer_kernel_set(document, mismatch):
-    """Display only. No target ID, plan or update permission crosses this boundary."""
+def _newer_kernel_set(document, observed, kernels):
+    """Select a destination for review. Only a fresh server-side plan permits changes."""
     import homestead_conditional as guarded
     catalogue = VALIDATED.COMBINATIONS
-    observed = mismatch.platform
-    if not observed:
+    if not observed or observed["topology"] != catalogue.HA or observed["host"]["os"] != "ubuntu":
         return None
     candidates = []
     for row in [*catalogue.rows(document), *guarded.validated(document)]:
@@ -390,8 +389,9 @@ def _newer_kernel_set(document, mismatch):
         if not catalogue.host_matches(row["host"], host):
             continue
         target = {**observed, "host": host}
-        if not all(catalogue.kernel_pair({**observed, "host": {**host, "kernel": old}}, target)
-                   for old in mismatch.differences["kernel"].values()):
+        if not any(old != kernel for old in kernels) or not all(
+                old == kernel or catalogue.kernel_pair({**observed, "host": {**host, "kernel": old}}, target)
+                for old in kernels):
             continue
         changes = {key: version for key, version in row["parts"].items() if version != observed["parts"][key]}
         if any(not parse(v) or not parse(observed["parts"][key]) or parse(v) <= parse(observed["parts"][key])
@@ -400,7 +400,7 @@ def _newer_kernel_set(document, mismatch):
         candidates.append(row)
     if candidates:
         latest = max(candidates, key=lambda row: row["tested"])
-        return {"kernel": latest["host"]["kernel"], "requires_disk_check": "rolling_run" in latest,
+        return {"id": latest["id"], "kernel": latest["host"]["kernel"], "requires_disk_check": "rolling_run" in latest,
                 "changes": {k: v for k, v in latest["parts"].items() if v != observed["parts"][k]}}
 
 
@@ -471,8 +471,8 @@ def report(force=False, *, live=False):
             unavailable, waiting_for = str(error), error.node
         except LIVE_COMBINATION.HostDifferences as error:
             unavailable, host_differences = str(error), error.differences
-            if not live and mode == "validated":
-                newer_set = _newer_kernel_set(combinations, error)
+            if not live and mode == "validated" and error.platform:
+                newer_set = _newer_kernel_set(combinations, error.platform, error.differences["kernel"].values())
         except Exception as error:
             unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
     move_versions = {}
@@ -534,6 +534,9 @@ def report(force=False, *, live=False):
     if spec:
         installation["spec"] = spec
         if not live and mode == "validated":
+            candidate = _newer_kernel_set(combinations, spec, [spec["host"]["kernel"]])
+            if candidate:
+                installation["newer_set"] = candidate
             route = _move_path(combinations, spec, move_versions)
             if single or combinations.get(VALIDATED.COMBINATIONS.CONDITIONAL):
                 import homestead_combination_move as move

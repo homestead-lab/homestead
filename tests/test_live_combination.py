@@ -251,8 +251,9 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual({"kernel": versions}, mismatch.exception.differences)
         target = entry(parts={"k3s":"v1.37.4+k3s1"}, topology="three-server-ha")
         target["kernel_package_version"] = "7.0.0-44.44"
-        compare = lambda row: COMPONENTS._newer_kernel_set({"ha_combinations":[row]}, mismatch.exception)
-        self.assertEqual({"kernel":"7.0.0-44-generic", "changes":target["parts"], "requires_disk_check":False},
+        def compare(row):
+            return COMPONENTS._newer_kernel_set({"ha_combinations":[row]}, mismatch.exception.platform, versions.values())
+        self.assertEqual({"id":target["id"], "kernel":"7.0.0-44-generic", "changes":target["parts"], "requires_disk_check":False},
                          compare(target))
         self.assertIsNone(compare(dict(target, withdrawn=True)))
         self.assertIsNone(compare(dict(target, parts={"k3s":"v1.37.2+k3s1"})))

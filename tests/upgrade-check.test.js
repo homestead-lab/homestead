@@ -162,10 +162,10 @@ test("mixed kernels show which hosts differ, what to do and only a real signed o
   assert.match(html,/Known risk/);
   assert.match(html,/lhV2Upgrade/);
   assert.doesNotMatch(html,/osUpdatesReview|Unknown compatibility|No test result|Hosts differ/);
-  report.installed_combination.newer_set = {kernel:"7.0.0-48-generic",changes:{cdi:"v1.67.0",multus:"4.3.214"},requires_disk_check:true};
+  report.installed_combination.newer_set = {id:"candidate",kernel:"7.0.0-48-generic",changes:{cdi:"v1.67.0",multus:"4.3.214"},requires_disk_check:true};
   const preview = card(report,true);
-  assert.match(preview,/Upgrade unavailable[\s\S]*7.0.0-48-generic · CDI v1.67.0 · Multus 4.3.214 · Requires a disk space check/);
-  assert.doesNotMatch(preview,/osUpdatesReview|componentUpgrade|reviewCombinationMove|No newer/);
+  assert.match(preview,/Newer tested set[\s\S]*7.0.0-48-generic · CDI v1.67.0 · Multus 4.3.214[\s\S]*reviewCombinationMove[\s\S]*Move to tested set/);
+  assert.doesNotMatch(preview,/osUpdatesReview|componentUpgrade|startCombinationMove|No newer/);
   run('STATE.data.kernelUpdates.hosts["k3s-3"].kernel = "old"');
   assert.doesNotMatch(card(report,true), /No newer tested update/);
   run('STATE.data.kernelUpdates.hosts["k3s-3"].kernel = "7.0.0-38-generic"; STATE.data.kernelUpdates.checking = {running:true}');
@@ -261,6 +261,27 @@ test("conditional updates show recovery evidence and need their own consent", as
   assert.equal(run("sent.length"), 0);
   await run('disk.checked=true; startCombinationMove(button,"move","hash",false,true)');
   assert.equal(run("sent[0].accept_disk_risk"), true);
+});
+
+test("rolling reviews name each host, require restart approval and withhold Start when blocked", async () => {
+  const run = page();
+  run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;
+    modal = (_, html) => { globalThis.rendered = html };
+    globalThis.plan = {id:"review",checksum:"pin",target_pin:{},steps:[
+      {part:"kernel",node:"k3s-1",from:"7.0.0-43",to:"7.0.0-48",combination:null}]};
+    api = async () => plan`);
+  await run("reviewCombinationMove('candidate')");
+  assert.match(run("rendered"), /Restart k3s-1[\s\S]*Untested upgrade[\s\S]*comboRestarts[\s\S]*comboMoveConsent[\s\S]*comboMoveStart[^>]*disabled/);
+  await run('plan.blocked = [{node:"k3s-1",reason:"Wait for storage"}];reviewCombinationMove("candidate")');
+  assert.match(run("rendered"), /Wait for storage[\s\S]*Check again/);
+  assert.doesNotMatch(run("rendered"), /comboMoveStart|startCombinationMove/);
+  run(`globalThis.sent=[]; globalThis.result={}; globalThis.button={};
+    globalThis.restart={checked:false}; $ = id => id==="#comboMoveResult" ? result : id==="#comboRestarts" ? restart : {checked:true};
+    api = async (path,opts) => {sent.push(JSON.parse(opts.body));throw Error("stopped")}`);
+  await run('startCombinationMove(button,"review","pin",true,true,true)');
+  assert.equal(run("sent.length"),0);
+  await run('restart.checked=true;startCombinationMove(button,"review","pin",true,true,true)');
+  assert.equal(run("sent[0].accept_restarts"),true);
 });
 
 test("starting a move with an untested step requires consent tied to the reviewed plan", async () => {

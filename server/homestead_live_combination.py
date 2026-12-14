@@ -83,7 +83,7 @@ class HostUpdatePending(ValueError):
                          f"{change} is pending on {node}. Compatibility after restart is unconfirmed.")
 
 
-def host_reader(live=False, document=None):
+def host_reader(live=False, document=None, *, restarting=None):
     saved = {} if live else HOST_OS.facts_by_host()
 
     def observe(name, info):
@@ -106,8 +106,10 @@ def host_reader(live=False, document=None):
                 or kernel != info.get("kernelVersion") or arch != info.get("architecture")
                 or os_id == "ubuntu" and sysctls.get(APPARMOR) not in ("0", "1")):
             raise ValueError(f"Refresh Host OS for {name} to identify its current boot, kernel and settings.")
-        if updating or pending:
+        if updating or (pending and not (live and name == restarting)):
             raise HostUpdatePending(name, updating, facts.get("reboot_for"))
+        if name == restarting and not pending:
+            raise ValueError(f"{name} no longer reports the reviewed restart.")
         return {"os": os_id, "release": release, "arch": arch, "kernel": kernel, "sysctls": sysctls,
                 "kernel_package_version": facts.get("kernel_package_version", "")}
     return observe
