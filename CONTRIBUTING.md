@@ -233,6 +233,15 @@ icons: re-run their script and commit the PNGs with any change to it.
 - **Permissions stay narrow.** A new permission goes in `deploy/deploy.yaml`
   with a comment saying what uses it; limit it by `resourceNames` where Kubernetes
   allows.
+- **API answers and route names follow the written convention.** A refusal is
+  an error status with `{"error": "..."}` (409 for a state that forbids it now,
+  400 for a request its sender can fix); an action answers 200 with
+  `"ok": true`; work that continues as a job answers with `operation`.
+  Collections are plural and one thing singular (`/api/nodes`, `/api/node/drain`);
+  `delete` is for what a person made, `remove` for taking something out of a
+  place. The detail and the places where today's code differs are in
+  [docs/architecture.md](docs/architecture.md#api-answers-and-route-names). A
+  module follows it when a change touches its routes; no route is renamed for it.
 
 ## Code quality
 
