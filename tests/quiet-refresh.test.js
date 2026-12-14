@@ -193,3 +193,32 @@ test("a side read that never answers leaves Containers drawn and refreshing", as
   assert.deepEqual(draws, [false, false]);
   assert.equal(counts.updates, 1);
 });
+
+test("a finished job's age moves on with the minute while the job list stays the same", async () => {
+  const RealDate = Date;
+  let now = RealDate.parse("2026-12-14T12:00:30Z"), writes = 0, shown = "";
+  class Clock extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  const any = () => new Proxy(function () {}, {
+    get: (_target, key) => key === "classList" ? {add() {}, remove() {}, toggle() {}} : any(),
+    set: () => true, apply: () => any()});
+  const list = {set innerHTML(html) { writes++; shown = html; }};
+  const timers = [];
+  const job = {id:"j1", kind:"workload-copy", status:"succeeded", title:"Copy", finished_at:"2026-12-14T11:58:00Z"};
+  const ctx = {console, JSON, Math, Number, String, Date:Clock, document:{hidden:false, addEventListener() {}},
+    ME:{name:"ada"}, STATE:{data:{}}, $:sel => sel === "#jobList" ? list : any(), esc:String, jsq:JSON.stringify,
+    icon:() => "", UI:new Proxy({}, {get:() => () => ""}), api:async () => [{...job}],
+    setTimeout:fn => timers.push(fn), clearTimeout() {}};
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync("web/js/operations.js", "utf8"), ctx);
+  await ctx.startOperationChecks();
+  assert.match(shown, />2m</);
+  const first = writes;
+  now += 10000; await timers.at(-1)();
+  assert.equal(writes, first, "same minute, same markup: nothing written");
+  now += 60000; await timers.at(-1)();
+  assert.match(shown, />3m</);
+});
