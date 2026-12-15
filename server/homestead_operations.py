@@ -1787,6 +1787,17 @@ FOLLOW_ONLY = ("Homestead stops following this job. What it has already started 
                "and steps Homestead had still to take are not taken.")
 
 
+# Extra lines a kind adds to what a cancel keeps, from function(item) -> line or "".
+# Restart preparation that a reviewed upgrade started: cancelling it pauses that upgrade.
+def _note_restart_prep(item):
+    if (item.get("ref") or {}).get("move_id"):
+        return "Cancelling this pauses the whole upgrade. No host is updated until you cancel its remaining steps and review it again."
+    return ""
+
+
+CANCEL_NOTES = {"restart-prep": _note_restart_prep}
+
+
 def _plan_for(item):
     plan = {"mode": "forget", "can": True, "why_not": "", "undo": [], "severity": "low",
             "keeps": [FOLLOW_ONLY],
@@ -1806,6 +1817,10 @@ def _plan_for(item):
     plan.setdefault("action", MODES[plan["mode"]])
     plan["undo"] = [str(line) for line in plan.get("undo") or []]
     plan["keeps"] = [str(line) for line in plan.get("keeps") or []]
+    note = CANCEL_NOTES.get(item.get("kind"))
+    line = note(item) if note else ""
+    if line:
+        plan["keeps"].append(line)
     return plan
 
 

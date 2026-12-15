@@ -147,5 +147,17 @@ class FollowOnlyCancel(Base):
         self.assertIn("carries on", keeps)
 
 
+    def test_the_review_of_a_restart_prep_an_upgrade_started_says_it_pauses_the_upgrade(self):
+        child = self.job("restart-prep", {"move_id": "upgrade-1", "move_step": 0})
+        keeps = " ".join(OPS.cancel_plan(child)["keeps"])
+        self.assertIn("pauses the whole upgrade", keeps)
+        self.assertIn("No host is updated", keeps)
+        self.assertIn("not taken", keeps)    # the default line stays
+
+    def test_the_review_of_a_restart_prep_on_its_own_does_not_mention_an_upgrade(self):
+        alone = self.job("restart-prep", {"claim": "data"})
+        self.assertNotIn("upgrade", " ".join(OPS.cancel_plan(alone)["keeps"]))
+
+
 if __name__ == "__main__":
     unittest.main()
