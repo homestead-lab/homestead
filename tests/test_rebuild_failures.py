@@ -84,6 +84,39 @@ class RebuildFailures(unittest.TestCase):
         self.record(event("b", 25))
         self.assertEqual(51, report()["count"])
 
+    def test_interrupted_rebuild_preserves_both_messages_and_counts_separate_attempts(self):
+        duplicate = "cannot set rebuilding=true from state rebuilding"
+        closed = "error reading from server: EOF"
+        self.record(dict(event("a"), message=duplicate),
+                    dict(event("b", stamp="2026-12-01T10:04:01Z"), message=closed))
+        def report():
+            return FAILURES.by_volume([ENGINE], {"example": NOW - 600})["example"]
+        result = report()
+        self.assertEqual((1, 1), (result["count"], result["interruptions"]))
+        self.assertIn(duplicate, result["related_detail"])
+        self.assertIn(closed, result["technical_detail"])
+        self.assertIn("interrupted", FAILURES.headline("data", 1, [], {}, interruptions=1))
+        self.record(dict(event("c", stamp="2026-12-01T10:04:08Z"), message=closed),
+                    dict(event("d", stamp="2026-12-01T10:04:08Z"), message=duplicate))
+        self.assertEqual((2, 2), (report()["count"], report()["interruptions"]))
+        self.record(event("e", stamp="2026-12-01T10:04:09Z"))
+        self.assertEqual(3, report()["count"])
+        self.assertIn("input/output error", report()["reason"])
+
+    def test_do_not_pair_unrelated_stream_errors(self):
+        duplicate = dict(event("a"), message="cannot set rebuilding=true from state rebuilding")
+        closed = dict(event("b"), message="error reading from server: EOF")
+        other = dict(ENGINE, metadata={"uid": "other"})
+        for row, count in [(dict(closed, count=2), 3),
+                           (dict(closed, involvedObject=dict(closed["involvedObject"], uid="other")), 2),
+                           (dict(closed, message="input/output error " + closed["message"]), 2),
+                           (dict(closed, firstTimestamp="2026-12-01T10:04:08Z", lastTimestamp="2026-12-01T10:04:08Z"), 2)]:
+            with patch.object(SHARED, "DIR", self.enterContext(tempfile.TemporaryDirectory())):
+                self.record(duplicate, row)
+                result = FAILURES.by_volume([ENGINE, other], {"example": NOW - 600})["example"]
+                self.assertEqual(count, result["count"])
+                self.assertNotIn("interruptions", result)
+
     def test_aggregated_event_spanning_healthy_interval_counts_only_proven_failure(self):
         row = event("a", 9)
         row["firstTimestamp"] = "2026-11-28T10:04:00Z"

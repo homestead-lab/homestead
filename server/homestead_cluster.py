@@ -406,12 +406,15 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
                     for disk in node.get("disk_issues") or []:
                         if disk.get("reason"):
                             warnings.setdefault((node.get("name"), disk.get("disk")), []).append(disk["reason"])
-                title = REBUILD_FAILURES.headline(label, count, volume.get("copies"), warnings, retries=failure.get("retries", 0))
+                title = REBUILD_FAILURES.headline(label, count, volume.get("copies"), warnings,
+                                                  retries=failure.get("retries", 0), interruptions=failure.get("interruptions", 0))
             detail = f"{failure['advice']} Latest error: {failure['reason']}"
             retry = volume.get("rebuild") or {}
             pct = retry.get("pct") if not retry.get("error") else None
             if pct is not None:
                 detail = f"Current attempt {int(pct)}%. {detail}"
+            elif volume.get("rebuild_waiting") and not retry:
+                detail = f"Waiting to retry on {', '.join(volume['rebuild_waiting'])}. {detail}"
             issue = {"severity": "degraded", "kind": "Volume", "name": label, "rebuild_failed": True,
                      "headline": title, "detail": detail, "reason": f"{title} {detail}", "retry_pct": pct}
             if count >= 2 and sum(bool(copy.get("whole")) for copy in volume.get("copies") or []) == 1:
@@ -434,6 +437,9 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
                                "reason": f"Degraded for {_span(now - since)}. Current rebuild {int(rebuild.get('pct') or 0)}%.",
                                "for_s": int(now - since - REPAIR_GRACE)})
+            elif volume.get("rebuild_waiting") and not rebuild:
+                issues.append({"severity": "degraded", "kind": "Volume", "name": label,
+                               "reason": f"Waiting to rebuild on {', '.join(volume['rebuild_waiting'])}. Keep the other hosts online."})
             else:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
                                "reason": f"Rebuild failed. {rebuild['error']}" if rebuild.get("error") else

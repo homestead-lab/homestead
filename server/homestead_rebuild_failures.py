@@ -68,9 +68,11 @@ def collect(read, now=None):
     SHARED.update_file(_path(), update, _lock, {})
 
 
-def headline(label, count, copies, warnings, *, retries=0):
+def headline(label, count, copies, warnings, *, retries=0, interruptions=0):
     """Describe only what this volume's complete copies and their own drives show."""
-    if retries and count == 1:
+    if interruptions == count and count:
+        title = f"{label} rebuild was interrupted" + ("." if count == 1 else f" {count} times.")
+    elif retries and count == 1:
         title = f"{label} received {retries + 1} rebuild requests during one recovery."
     else:
         title = f"{label} rebuild failed {count} time{'s' if count != 1 else ''}."
@@ -101,18 +103,55 @@ def _explain(reason):
     return reason, "Check the engine and replica logs before restarting a copy."
 
 
+def _signal(row):
+    # A shared timestamp alone cannot prove a pair. Do not combine cumulative
+    # series, disk errors or messages with unrelated endings.
+    if row["count"] != 1 or row["first"] != row["last"] or not row["last"]:
+        return ""
+    reason = row["reason"]
+    if re.search(r"input/output error|I/O error|no space left", reason, re.I):
+        return ""
+    if reason.endswith("cannot set rebuilding=true from state rebuilding"):
+        return "duplicate"
+    if reason.endswith("error reading from server: EOF"):
+        return "closed"
+    return ""
+
+
+def _incidents(rows):
+    # Longhorn can reject a second start and close the in-flight stream
+    # together. Pair adjacent signals on the same engine once, in either order.
+    pending = None
+    for row in rows:
+        if pending:
+            if (row["last"] - pending["last"] <= 2
+                    and {_signal(pending), _signal(row)} == {"duplicate", "closed"}):
+                yield row, pending
+                pending = None
+                continue
+            yield pending, None
+        pending = row
+    if pending:
+        yield pending, None
+
+
 def by_volume(engines, degraded):
     """Only an event for this engine UID during the current degradation is evidence."""
     owners = {e["metadata"]["uid"]: e["spec"]["volumeName"] for e in engines
               if (e.get("metadata") or {}).get("uid") and (e.get("spec") or {}).get("volumeName") in degraded}
     if not owners:
         return {}
-    out = {}
+    grouped = {}
     for row in sorted(SHARED.read_json(_path(), {}).values(), key=lambda r: r["last"]):
         name = owners.get(row["engine"])
         since = degraded.get(name)
         if since is None or row["last"] < since:
             continue
+        grouped.setdefault(row["engine"], []).append(row)
+    out = {}
+    for row, paired in (pair for rows in grouped.values() for pair in _incidents(rows)):
+        name = owners[row["engine"]]
+        since = degraded[name]
         entry = out.setdefault(name, {"count": 0, "last": 0})
         count = row["count"] if row["first"] >= since else 1
         # Longhorn can reject the same start request many times within
@@ -123,7 +162,15 @@ def by_volume(engines, degraded):
             entry["retries"] = entry.get("retries", 0) + count - 1
             count = 1
         entry["count"] += count
+        if paired:
+            entry["interruptions"] = entry.get("interruptions", 0) + 1
         if row["last"] >= entry["last"]:
+            entry.pop("related_detail", None)
+            if paired:
+                entry.update(last=row["last"], reason="A rebuild was already in progress when the connection closed.",
+                             advice="Wait for the copy to recover before restarting another host.",
+                             technical_detail=row["reason"], related_detail=paired["reason"])
+                continue
             reason, advice = _explain(row["reason"])
             entry.update(last=row["last"], reason=reason, advice=advice)
             if reason != row["reason"]:

@@ -26,13 +26,17 @@ function volumeProblem(x) {
       `The protection target is ${pause.desired} copies. Longhorn is currently configured for ${x.replicas}.`;
     return { tone: "warn", chip: "Retries paused", note: "Replica rebuild retries paused.", word: "has rebuild retries paused", line };
   }
+  const waiting = !x.rebuild && x.rebuild_waiting?.length ? x.rebuild_waiting.join(", ") : "";
   const failure = x.rebuild_failure;
   if (failure) {
     if (failure.headline) {
       const latest = x.rebuild?.error || failure.reason;
-      const retry = x.rebuild && !x.rebuild.error ? `Current attempt ${+x.rebuild.pct || 0}%. ` : "";
+      const retry = waiting ? `Waiting to retry on ${waiting}. ` : x.rebuild && !x.rebuild.error ? `Current attempt ${+x.rebuild.pct || 0}%. ` : "";
+      const interrupted = failure.interruptions && failure.interruptions === failure.count && !x.rebuild?.error;
       const repeated = failure.retries && failure.count === 1 && !x.rebuild?.error;
-      return { tone: repeated ? "warn" : "bad", chip: repeated ? "Rebuild retries" : "Rebuild failed", headline: failure.headline, note: failure.headline,
+      return { tone: repeated || (interrupted && failure.count === 1) ? "warn" : "bad",
+        chip: interrupted ? "Rebuild interrupted" : repeated ? "Rebuild retries" : "Rebuild failed",
+        headline: failure.headline, note: waiting ? `${retry}${failure.headline}` : failure.headline,
         line: `${retry}${failure.advice} Latest error: ${latest}` };
     }
     const attempts = `${failure.count} failed rebuild${failure.count === 1 ? "" : "s"}`;
@@ -48,6 +52,8 @@ function volumeProblem(x) {
   if (short && !short.whole) return { tone: "bad", chip: "No whole copy", word: "has no whole copy", note: "No whole copy is left.", line: "No complete copy is left, so Longhorn cannot rebuild it." };
   if (x.state === "attached" && x.robustness === "faulted") return { tone: "bad", chip: "Faulted", word: "is faulted", note: "Longhorn cannot read or write it.", line: reasonSentence(x.health_reason) || "Longhorn cannot read or write it." };
   if (x.state === "attached" && x.robustness === "degraded" && !x.rebuild) {
+    if (waiting) return {tone:"warn", chip:"Waiting to rebuild", word:"is waiting for a copy",
+      note:`Waiting to rebuild on ${waiting}`, line:x.health_reason};
     const want = Math.max(+x.replicas || 0, (x.copies || []).length), gone = Math.max(1, want - (x.copies || []).filter(c => c.healthy).length);
     return { tone: "warn", chip: "Degraded", word: gone === 1 ? "is missing a copy" : `is missing ${gone} copies`, note: missing(gone),
       line: reasonSentence(x.health_reason) || "A copy is missing, and Longhorn rebuilds it when there is room." };
@@ -202,10 +208,12 @@ function volumeProtection(x) {
 function volumeProblemNotice(x, problem) {
   if (!problem.headline) return UI.callout(problem.tone, problem.chip, esc(problem.line));
   const failure = x.rebuild_failure, retry = x.rebuild;
-  const progress = retry && !retry.error ? `<div>Current attempt ${+retry.pct || 0}%</div>` : "";
+  const progress = retry && !retry.error ? `<div>Current attempt ${+retry.pct || 0}%</div>`
+    : !retry && x.rebuild_waiting?.length ? `<div>Waiting to retry on ${esc(x.rebuild_waiting.join(", "))}.</div>` : "";
   const summary = failure.technical_detail && !retry?.error ? esc(failure.reason) + " " : "";
   return UI.callout(problem.tone, problem.headline, progress + summary + esc(failure.advice)
-    + UI.more("Latest error", esc(retry?.error || failure.technical_detail || failure.reason)));
+    + UI.more("Latest error", esc(retry?.error || failure.technical_detail || failure.reason)
+      + (failure.related_detail && !retry?.error ? `<div>${esc(failure.related_detail)}</div>` : "")));
 }
 
 function volumeOverview(name) {

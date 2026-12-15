@@ -124,6 +124,18 @@ test("a cleanup conflict keeps the engine log behind the error disclosure", () =
   assert.match(c.volumeOverview(row.name), /Snapshot cleanup was running[\s\S]*Latest error[\s\S]*volume-snap-123.img &lt;raw/);
 });
 
+test("waiting copies distinguish interrupted retries from active progress", () => {
+  const c = page(), row = volume("archive", {robustness:"degraded",state:"attached",rebuild_waiting:["host-b"]});
+  assert.match(c.volumeCopiesCell(row), /Waiting to rebuild on host-b/);
+  row.rebuild_failure = {headline:"archive rebuild was interrupted.",interruptions:1,count:1,
+    reason:"Connection closed",technical_detail:"EOF",advice:"Wait."};
+  assert.match(c.volumeCopiesCell(row), /Waiting to retry on host-b/);
+  assert.match(c.volumeHealthCell(row), /interrupted[\s\S]*Waiting to retry on host-b[\s\S]*EOF/);
+  row.rebuild = {pct:23};
+  assert.match(c.volumeHealthCell(row), /Current attempt 23%/);
+  assert.doesNotMatch(c.volumeCopiesCell(row), /Waiting to retry/);
+});
+
 test("the Copies cell says under the dots what is missing or how far a rebuild is", () => {
   const c = page();
   assert.doesNotMatch(c.volumeCopiesCell(volume("web")), /ui-reason/);

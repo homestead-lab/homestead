@@ -505,12 +505,17 @@ def volume_copies(faulted=(), recovery=None, *, volumes=(), engines=()):
         rebuilding = not whole and any((e["status"].get("replicaModeMap") or {}).get(name) == "WO" for e in live)
         running = status.get("currentState") == "running"
         unused = bool(live) and running and not whole and not rebuilding
+        pending = (len(live) == 1 and states.get(spec["volumeName"]) == "attached" and not rebuilding
+                   and status.get("currentState") == "stopped" and spec.get("desireState") == "running"
+                   and spec.get("active") and not spec.get("healthyAt") and not spec.get("failedAt")
+                   and not spec.get("evictionRequested") and not r.get("metadata", {}).get("deletionTimestamp"))
         out.setdefault(spec["volumeName"], []).append({
             "node": spec.get("nodeID", ""), "path": path, "disk": label, "os": os_disk,
             "healthy": whole and (running or detached),
             "detached": detached,
             "whole": whole,
             "rebuilding": rebuilding,
+            **({"pending_rebuild": True} if pending else {}),
             "state": "unknown" if unknown else "rebuilding" if rebuilding else "not in use by Longhorn" if unused else
                      status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
     for rows in out.values():
@@ -627,11 +632,22 @@ def get_volumes(pods=None):
         whole = None if mine is None or uncertain else len({c["node"] for c in mine if c.get("whole")})
         moving = 0 if uncertain else _moving_copy(v, whole)
         failure = None if moving else failures.get(v["metadata"]["name"])
+        rebuild = progress.get(v["metadata"]["name"], {}).get("rebuild")
+        pause = REBUILD_PAUSE.summary(v)
+        waiting = []
+        if (whole and st.get("robustness") == "degraded" and not (pause or moving or rebuild or scheduling_error)
+                and not any(c.get("rebuilding") for c in mine)
+                and not any(c["type"] == "Scheduled" and c["status"] == "False" for c in conditions)):
+            waiting = sorted({c["node"] for c in mine if c.get("pending_rebuild") and c.get("node")})
+        if waiting:
+            health_reason = f"Waiting to rebuild on {', '.join(waiting)}. Keep the other hosts online."
         if failure:
             label = ks.get("pvcName") or v["metadata"]["name"]
-            title = REBUILD_FAILURES.headline(label, failure["count"], mine, warnings, retries=failure.get("retries", 0))
+            title = REBUILD_FAILURES.headline(label, failure["count"], mine, warnings,
+                                              retries=failure.get("retries", 0), interruptions=failure.get("interruptions", 0))
             failure = {**failure, "headline": title}
-            health_reason = f"{title} {failure['advice']} {failure['reason']}"
+            status = f"Waiting to retry on {', '.join(waiting)}. " if waiting else ""
+            health_reason = f"{title} {status}{failure['advice']} {failure['reason']}"
         if moving:
             health_reason = (f"moving a copy to another host: the new one is built first, and the volume keeps its "
                              f"{moving} whole cop{'y' if moving == 1 else 'ies'} meanwhile")
@@ -679,8 +695,9 @@ def get_volumes(pods=None):
             "unclaimed": unclaimed,
             "recovery_block": recovery.get(v["metadata"]["name"]),
             "rebuild_failure": failure,
-            "rebuild_pause": REBUILD_PAUSE.summary(v),
-            "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
+            "rebuild_pause": pause,
+            "rebuild": rebuild,
+            "rebuild_waiting": waiting,
             "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
             "snapshot_queue": SNAPSHOT_DELETE.cleanup_queue(v, snapshots, engines),
             "pending_snapshots": pending.get(v["metadata"]["name"]),

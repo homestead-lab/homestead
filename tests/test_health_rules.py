@@ -132,6 +132,18 @@ class RebuildTests(unittest.TestCase):
         self.assertIn("sync failed", issue["reason"])
         self.assertFalse(result["activities"])
 
+    def test_waiting_and_interrupted_rebuilds_stay_degraded(self):
+        volume = self.volume(20, rebuild=None, rebuild_waiting=["host-b"],
+                             copies=[{"whole": True, "node": "host-a", "disk": "sdb"}])
+        def issue():
+            result = classify([node()], [], [volume], now=self.NOW)
+            self.assertEqual("degraded", result["health_state"])
+            return next(i for i in result["health_issues"] if i["kind"] == "Volume")
+        self.assertIn("Waiting to rebuild on host-b", issue()["reason"])
+        volume["rebuild_failure"] = {"interruptions": 1, "count": 1, "reason": "closed", "advice": "Wait."}
+        self.assertIn("interrupted. Its only complete copy is on host-a/sdb", issue()["headline"])
+        self.assertIn("Waiting to retry on host-b", issue()["detail"])
+
     def test_degraded_with_no_rebuild_or_no_clock_stays_degraded(self):
         for volume in (self.volume(60, rebuild=None), self.volume(60, degraded_since=None)):
             self.assertEqual("degraded", classify([node()], [], [volume], now=self.NOW)["health_state"])
