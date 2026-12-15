@@ -72,6 +72,49 @@ async function completedUpdate(closeEarly) {
   return {w, report, refreshes, reopen: () => { hidden = false; }};
 }
 
+test("a registry timeout names the app and offers a fresh review without starting anything", async () => {
+  for (const retryAll of [true, false]) {
+    const w = world(), original = w.ctx.api, seen = [];
+    w.fields["#imageReviewRetry"] = {};
+    w.fields["#imageReviewOthers"] = {};
+    let fail = true;
+    w.ctx.api = async (path, opts) => {
+      const name = JSON.parse(opts.body).name;
+      seen.push(name);
+      if (name === "piper" && fail) {
+        fail = false;
+        throw Object.assign(new Error("The image registry timed out while checking lab/piper."), {body:{image_check_failed:true}});
+      }
+      return original(path, opts);
+    };
+    const names = ["n8n", "piper", "prowlarr"];
+    await w.ctx.reviewImageActions(names.map(name => ({ns:"lab", name})));
+    assert.match(w.fields["#mbody"].innerHTML, /timed out.*lab\/piper[\s\S]*Review 2 other apps[\s\S]*Retry check/);
+    assert.doesNotMatch(w.fields["#mbody"].innerHTML, /no longer available|imageCapacityApply/);
+    assert.equal(w.ctx.imageReviewReady(), false);
+    assert.deepEqual(seen, ["n8n", "piper"]);
+    await w.fields[retryAll ? "#imageReviewRetry" : "#imageReviewOthers"].onclick();
+    assert.deepEqual(seen.slice(2), retryAll ? names : ["n8n", "prowlarr"]);
+    assert.match(w.fields["#mbody"].innerHTML, retryAll ? /Update 3 apps/ : /Update 2 apps/);
+    assert.equal(w.ctx.imageReviewReady(), false);
+    assert.ok(w.sent.every(x => x.path.endsWith("/preview")));
+  }
+});
+
+test("a single timeout and a linked Homestead review only offer retry, never a partial release", async () => {
+  for (const items of [[{ns:"lab", name:"piper"}],
+    [{cluster:"other", ns:"lab", name:"helper", part:"nfs"}, {cluster:"other", ns:"lab", name:"homestead", part:"self"}]]) {
+    const w = world();
+    w.fields["#imageReviewRetry"] = {};
+    w.ctx.api = async () => {
+      throw Object.assign(new Error("Registry timed out <details>"), {body:{image_check_failed:true}});
+    };
+    await w.ctx.reviewImageActions(items);
+    assert.match(w.fields["#mbody"].innerHTML, /Registry timed out[\s\S]*Retry check/);
+    assert.doesNotMatch(w.fields["#mbody"].innerHTML, /imageReviewOthers|<details>|imageCapacityApply/);
+  }
+});
+
 test("keeping rollout progress open refreshes a completed update", async () => {
   const {w, refreshes} = await completedUpdate(false);
   assert.equal(refreshes, 1);
