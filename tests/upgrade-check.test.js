@@ -182,6 +182,21 @@ test("a paused first host gets a fresh review in Jobs and Updates, with a separa
   assert.doesNotMatch(run("box.innerHTML"),/Continue upgrade/);
 });
 
+test("a recovered probe puts the review on the first host and leaves the next host waiting", () => {
+  const run = page();
+  run('$=()=>({}); can=()=>true; fmtNext=()=>"Wed 01:43"');
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  const steps = ["k3s-2","k3s-1"].map(host => ({name:"Restart "+host,from:"1",to:"2",tested:false}));
+  const html = run("operationCard")({id:"probe",kind:"combination-move",status:"running",
+    message:"The node probe on k3s-2 was unavailable during monitoring.",
+    move:{phase:"paused",completed:1,review_recovery:true,steps}});
+  assert.match(html,/Review and continue[\s\S]*k3s-2[\s\S]*Monitoring paused[\s\S]*k3s-1[\s\S]*Waiting/);
+  assert.doesNotMatch(html,/Paused at step 2|Needs attention|Skip remaining wait/);
+  const details = run("moveRecoveryDetails")({host:"k3s-2",steps:steps.slice(1),probe_ready:true,
+    until:Date.now() / 1000 + 3600, recovered:[], security:[], downtime:[]});
+  assert.match(details,/Node probe ready on k3s-2[\s\S]*Wed 01:43[\s\S]*Restart k3s-1 next/);
+});
+
 test("the review shows risks before approval and only asks for an exception on untested steps", async () => {
   const run = page();
   run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;

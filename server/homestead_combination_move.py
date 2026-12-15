@@ -480,7 +480,7 @@ def resolve(item):
         except Exception as error:
             # Even a timeout is ambiguous after dispatch. Never repeat a write on recovery.
             ref["stage"] = "paused"
-            if stage == "observing" and ref["observation"].get("alert_stop"):
+            if stage == "observing" and RECOVERY.eligible(item):
                 return "running", progress, RECOVERY.summary(item)
             return "running", progress, f"Move paused. {OPS.plain_message(str(error))} Cancel the remaining steps to start a new review."
 

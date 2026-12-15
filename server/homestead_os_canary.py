@@ -28,6 +28,7 @@ The checks need nothing from CI, as the spec says: the host is Ready, the
 pods Homestead depends on there (Longhorn's manager, KubeVirt's handler, the
 node probe) are Ready, and nothing on it is crash-looping.
 """
+import datetime
 import time
 
 kget = None
@@ -49,6 +50,7 @@ OWN = "os-update-"
 # run gives its repair: rebuilding a large copy on hard disks takes hours.
 VOLUME = "health:Volume:"
 VOLUME_SETTLE = 6 * 3600
+PROBE_STARTUP = 120
 NEEDED = {"longhorn-manager": "Longhorn's manager", "virt-handler": "KubeVirt's handler",
           "homestead-nodeprobe": "the node probe"}
 
@@ -99,7 +101,55 @@ def wait_of(canary):
     return wait_s(canary.get("wait"))
 
 
-def checks(node):
+def _ready(pod):
+    return any(c.get("type") == "Ready" and c.get("status") == "True"
+               for c in (pod.get("status") or {}).get("conditions") or [])
+
+
+def _probe_check(node, pods, observation, now):
+    """Only Homestead's own replacement probe gets time to start. Missing
+    pods, repeated replacements or a crash must never advance the move."""
+    import homestead_self as SELF
+    owned = [p for p in pods if p["metadata"].get("namespace") == SELF.NS
+             and any(o.get("kind") == "DaemonSet" and o.get("name") == "homestead-nodeprobe"
+                     and o.get("controller") is True for o in p["metadata"].get("ownerReferences", []))]
+    if not owned and not observation.get("probe_required"):
+        return ""
+    observation["probe_required"] = True
+    problem = f"the node probe on {node} is not Ready"
+    live = [p for p in owned if not p["metadata"].get("deletionTimestamp")]
+    if not live and observation.get("probe_ready_uid"):
+        # A rollout may briefly have no pod between deletion and creation.
+        # This only holds the run. The same deadline covers the new pod.
+        until = observation.setdefault("probe_until", now + PROBE_STARTUP)
+        return "" if now < until else problem
+    if len(live) != 1:
+        return problem
+    probe = live[0]
+    meta, status = probe["metadata"], probe.get("status") or {}
+    uid = meta.get("uid")
+    if not uid:
+        return problem
+    if _ready(probe):
+        observation.pop("probe_until", None)
+        observation["probe_ready_uid"] = uid
+        return ""
+    try:
+        created = datetime.datetime.fromisoformat(meta["creationTimestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return problem
+    containers = (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or [])
+    if (uid == observation.get("probe_ready_uid") or not observation["since"] <= created <= now
+            or status.get("phase") not in ("Pending", "Running")
+            or any(s.get("restartCount") or (s.get("state", {}).get("waiting") or {}).get("reason") not in
+                   (None, "ContainerCreating", "PodInitializing") for s in containers)):
+        return problem
+    # Keep the original limit across polls, replacements and leader changes.
+    until = observation.setdefault("probe_until", created + PROBE_STARTUP)
+    return "" if now < until else problem
+
+
+def checks(node, *, observation=None, now=None):
     """What is wrong with the canary now, or "" when the checks pass."""
     item = kget(f"/api/v1/nodes/{node}") or {}
     if not any(c.get("type") == "Ready" and c.get("status") == "True"
@@ -108,8 +158,13 @@ def checks(node):
     pods = _pods(node)
     for prefix, what in NEEDED.items():
         found = [p for p in pods if p["metadata"]["name"].startswith(prefix)]
-        if found and not any(c.get("type") == "Ready" and c.get("status") == "True"
-                             for p in found for c in (p.get("status") or {}).get("conditions") or []):
+        if prefix == "homestead-nodeprobe" and observation is not None:
+            problem = _probe_check(node, found, observation, now)
+            if problem:
+                return problem
+            if observation.get("probe_required"):
+                continue
+        if found and not any(_ready(p) for p in found):
             return f"{what} on {node} is not Ready"
     looping = sorted(p["metadata"]["name"] for p in pods for s in (p.get("status") or {}).get("containerStatuses") or []
                      if ((s.get("state") or {}).get("waiting") or {}).get("reason") == "CrashLoopBackOff")
@@ -247,10 +302,12 @@ def watch(canary, now=None, *, skip_wait=False):
     # "the canary's day" for a day, as before; any other length is its wait.
     period = "day" if wait == SOAK else "wait"
     try:
-        wrong = checks(node)
+        wrong = checks(node, observation=canary, now=now)
     except Exception as error:
         return "wait", f"{node}: checking the canary again ({str(error)[:80]})"
     if wrong:
+        if wrong == f"the node probe on {node} is not Ready":
+            canary["probe_stop"] = True
         return "stop", f"the canary failed its checks: {wrong}. The other hosts were left as they are"
     try:
         entries = _log()
@@ -281,6 +338,8 @@ def watch(canary, now=None, *, skip_wait=False):
         return "stop", (f"the alert log no longer goes back to when the canary's {period} began, so Homestead "
                         "cannot tell whether an alert was raised in it. The other hosts were left as they are")
     _remember(canary, entries, read)
+    if canary.get("probe_until"):
+        return "wait", f"Waiting for the node probe on {node} to start. Other hosts will wait until it is ready."
     # A continued run credits the time the host already ran its updates.
     left = wait - (now - since) - float(canary.get("credit") or 0)
     mending = ", ".join(_volume(e) for e in repairing[:3])

@@ -622,11 +622,17 @@ class MoveTests(Store):
         self.assertFalse(ROLL._move_holds(M.time.time()))
         self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
 
-    def monitoring(self):
+    def monitoring(self, *, real_probe=False):
         watch = ROLL.CANARY.watch
         draft, body = self.rolling_plan()
         self.watch.side_effect = watch
-        self.enterContext(patch.object(ROLL.CANARY, "checks", return_value=""))
+        if real_probe:
+            from test_os_canary import ready, probe
+            self.probes = [probe("first", int(M.time.time()) - 180, True)]
+            self.enterContext(patch.object(ROLL.CANARY, "kget", side_effect=lambda path:
+                ready("one") if "/nodes/" in path else {"items":self.probes}))
+        else:
+            self.enterContext(patch.object(ROLL.CANARY, "checks", return_value=""))
         self.call("start", body)
         ident = draft["id"]
         child = self.next(ident)["child"]
@@ -668,6 +674,60 @@ class MoveTests(Store):
     def recovery_confirmation(self, request):
         result = self.call("recovery", request)
         return dict(request, token=result["token"], expires=result["expires"], confirm=True)
+
+    def test_dev40_probe_pause_recovers_after_release_without_repeating_first_restart(self):
+        from test_os_canary import probe
+        request = self.monitoring(real_probe=True)
+        ident = request["id"]
+        with OPS.transaction() as txn:
+            item = M._job(txn.items, ident)
+            item["ref"]["stage"] = "paused"
+            obs = item["ref"]["observation"]
+            obs.pop("probe_required")
+            obs.pop("probe_ready_uid")
+            item["message"] = ("Move paused. the canary failed its checks: the node probe on one is not Ready. "
+                               "The other hosts were left as they are Cancel the remaining steps to start a new review.")
+            txn.save()
+        self.live["homestead"] = "2.9.1-dev.41"
+        view = {}
+        M.job_view(item, view)
+        self.assertTrue(view["move"]["review_recovery"])
+        self.assertIn("node probe on one", view["message"])
+        for message in [item["message"].replace("one is", "two is"), item["message"]+" other",
+                        item["message"].replace("node probe", "host")]:
+            self.assertFalse(M.RECOVERY.eligible(dict(item, message=message)))
+        self.probes.clear()
+        with self.assertRaisesRegex(ValueError, "not Ready"):
+            self.call("recovery", request)
+        self.probes.append(probe("new", int(M.time.time()), True))
+        self.assertTrue(self.call("recovery", request)["probe_ready"])
+        confirmation = self.recovery_confirmation(request)
+        self.probes[:] = [probe("replacement", int(M.time.time()), True)]
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call("resume", confirmation)
+        confirmation = self.recovery_confirmation(request)
+        self.alerts.append(dict(key="disk", severity="critical", since=M.time.time(), title="disk problem"))
+        with self.assertRaisesRegex(ValueError, "warning"):
+            self.call("resume", confirmation)
+        self.alerts.clear()
+        self.assertEqual("observing", self.call("resume", confirmation)["phase"])
+        self.assertEqual("observing", self.next(ident)["phase"])
+        after = M._job(OPS.stored(), ident)["ref"]
+        self.assertEqual(obs["since"], after["observation"]["since"])
+        self.assertEqual(item["ref"]["deadline"], after["deadline"])
+        self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+        self.assertEqual("three", self.call("skip-wait/review", request)["next_host"])
+
+    def test_new_probe_stop_does_not_bypass_a_critical_alert(self):
+        request = self.monitoring(real_probe=True)
+        self.probes[0]["status"]["conditions"][0]["status"] = "False"
+        self.assertEqual("paused", self.next(request["id"])["phase"])
+        self.probes[0]["status"]["conditions"][0]["status"] = "True"
+        self.assertTrue(self.call("recovery", request)["probe_ready"])
+        self.events.append(dict(id=11, at=int(M.time.time()), phase="raised", severity="critical",
+                                key="host:one", title="host fault"))
+        with self.assertRaisesRegex(ValueError, "host fault"):
+            self.call("recovery", request)
 
     def test_skip_reviews_the_running_wait_after_an_app_update_and_dispatches_only_once(self):
         request = self.monitoring()
