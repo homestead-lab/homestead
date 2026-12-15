@@ -37,7 +37,7 @@ function moveLogPanel(job, previous, finished) {
   const state = same ? previous.querySelector("small").textContent : "";
   const lines = same ? previous.querySelector("pre").textContent : "";
   return `<details class="ui-more combo-log" data-mkey="log-${esc(id)}" data-disclosure="step-log-${esc(job.id)}"
-      data-step-log="${esc(id)}" ontoggle="toggleMoveLog(this)">
+      data-step-log="${esc(id)}" data-step-parent="${esc(job.id)}" ontoggle="toggleMoveLog(this)">
     <summary>${finished ? "Step log" : "Live log"}<small class="dim">${esc(state)}</small></summary>
     <pre class="mono" tabindex="0" aria-label="Upgrade step output">${esc(lines)}</pre>
   </details>`;
@@ -52,29 +52,45 @@ function moveLogLines(data) {
   for (const source of data.sources || []) {
     lines.push(...[source.title, source.note, source.text].filter(Boolean));
   }
-  return lines.join("\n").slice(-16000) || data.message || "Waiting for the first log entry…";
+  return lines.join("\n") || data.message || "Waiting for the first log entry…";
 }
 
 window.toggleMoveLog = panel => {
   panel.stepPoll?.stop();
   if (!panel.open || !panel.isConnected) return;
-  const id = panel.dataset.stepLog, state = panel.querySelector("small"), output = panel.querySelector("pre");
-  const current = () => panel.isConnected && panel.open && panel.dataset.stepLog === id;
+  const {stepLog:id, stepParent:parent} = panel.dataset;
+  const state = panel.querySelector("small"), output = panel.querySelector("pre");
+  const current = () => panel.isConnected && panel.open && panel.dataset.stepLog === id && panel.dataset.stepParent === parent;
+  let completed;
   state.textContent = "Loading…";
   panel.stepPoll = UI.poll(async signal => {
     if (!current()) return false;
     try {
-      const data = await api(`/api/operations/log?id=${encodeURIComponent(id)}`, {keep:true,signal});
+      const read = key => api(`/api/operations/log?id=${encodeURIComponent(key)}`, {keep:true,signal});
+      const data = completed || await read(id);
       if (!current() || UI.pollCancelled(signal) || data.id !== id) return false;
+      let live = operationActive(data);
+      let lines = moveLogLines(data);
+      if (parent && data.status === "succeeded" && data.finished_at) {
+        // Once the installer stops, only the parent records recovery checks.
+        // Follow those until this step ends. Never mix two hosts' output.
+        completed = data;
+        const move = await read(parent);
+        if (!current() || UI.pollCancelled(signal) || move.id !== parent) return false;
+        live = operationActive(move) && move.move?.child === id && move.move.phase === "waiting";
+        if (live) {
+          const history = (move.history || []).filter(row => row.t >= data.finished_at && !row.output);
+          if (history.length) lines += "\n" + moveLogLines({history});
+        }
+      }
       const selection = window.getSelection?.();
       if (selection && !selection.isCollapsed && selection.containsNode(output, true)) return;
       const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 12;
-      const lines = moveLogLines(data);
+      lines = lines.slice(-16000);
       if (output.textContent !== lines) {
         output.textContent = lines;
         if (follow) output.scrollTop = output.scrollHeight;
       }
-      const live = operationActive(data);
       state.textContent = live ? "Every 3 seconds" : "Finished";
       return live;
     } catch (error) {
@@ -132,7 +148,7 @@ function moveProgress(job, previous) {
       detailHtml:`<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
         + (active && reason ? `<div class="combo-wait">${esc(reason)}</div>` : "")
         + (active && phase === "waiting" && child && previous !== false
-          ? moveLogPanel(job, previous, component && !operationActive(component)) : "")
+          ? moveLogPanel(job, previous, ["failed","cancelled"].includes(component?.status)) : "")
         + (active && observing && job.status === "running" && job.move.monitoring_until
           ? `<div class="combo-monitor"><span>Monitoring until ${fmtNext(job.move.monitoring_until * 1000)}</span>${
             window.can?.("admin") ? UI.button("Skip remaining wait…", `reviewMoveRecovery(${jsArg(job.id)}, true)`,

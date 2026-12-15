@@ -38,6 +38,29 @@ test('inline upgrade log reads only the selected step, follows output and stops 
   assert.equal(panel.stepPoll.stopped,true);
 });
 
+test('live log follows health checks after restart and stops before another host',async()=>{
+  const t=setup(),requests=[],status={},output={textContent:""};
+  const panel={dataset:{stepLog:"restart",stepParent:"upgrade"},open:true,isConnected:true,querySelector:s=>s==="small"?status:output};
+  const child={id:"restart",status:"succeeded",finished_at:"2026-01-01T12:01:00Z",history:[{m:"Restart done"}]};
+  const move={id:"upgrade",status:"running",move:{phase:"waiting",child:"restart"},history:[
+    {t:"2026-01-01T11:59:00Z",m:"Previous host"},
+    {t:"2026-01-01T12:02:00Z",m:"Checking copies"}]};
+  t.ctx.api=async url=>{requests.push(url);return url.endsWith("restart")?child:move;};
+  t.ctx.toggleMoveLog(panel);
+  await panel.stepPoll.first;
+  assert.match(output.textContent,/Restart done[\s\S]*Checking copies/);
+  assert.doesNotMatch(output.textContent,/Previous host/);
+  move.history.push({t:"2026-01-01T12:03:00Z",m:"Copy rebuild 70%"});
+  await t.tick()();
+  assert.match(output.textContent,/Copy rebuild 70%/);
+  assert.equal(requests.filter(r=>r.endsWith("restart")).length,1);
+  move.move.child="other";
+  move.history.push({t:"2026-01-01T12:04:00Z",m:"Next host"});
+  await t.tick()();
+  assert.equal(panel.stepPoll.stopped,true);
+  assert.doesNotMatch(output.textContent,/Next host/);
+});
+
 test('a late log cannot replace a new step and a read failure can recover',async()=>{
   const t=setup(),status={},output={textContent:""};
   const panel={dataset:{stepLog:"old"},open:true,isConnected:true,querySelector:s=>s==="small"?status:output};

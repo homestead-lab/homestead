@@ -111,7 +111,7 @@ test("the upgrade timeline shows the current installer, step log and platform pr
   job.message = "Waiting for storage recovery.";
   assert.doesNotMatch(run("moveProgress")(job),/35%|agents/);
   child.status = "succeeded";
-  assert.match(run("moveProgress")(job),/Checking health[\s\S]*Waiting for storage recovery[\s\S]*Step log/);
+  assert.match(run("moveProgress")(job),/Checking health[\s\S]*Waiting for storage recovery[\s\S]*Live log/);
   job.move.phase = "paused";
   assert.doesNotMatch(run("moveProgress")(job),/data-step-log/);
 });
