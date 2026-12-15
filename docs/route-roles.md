@@ -82,6 +82,8 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/cluster/components/move/preview` | admin |  | homestead_combination_move |
 | POST | `/api/cluster/components/move/recovery` | admin |  | homestead_combination_move |
 | POST | `/api/cluster/components/move/resume` | admin |  | homestead_combination_move |
+| POST | `/api/cluster/components/move/skip-wait` | admin |  | homestead_combination_move |
+| POST | `/api/cluster/components/move/skip-wait/review` | admin |  | homestead_combination_move |
 | POST | `/api/cluster/components/move/start` | admin |  | homestead_combination_move |
 | GET | `/api/cluster/components/move/status` | viewer |  | homestead_combination_move |
 | GET | `/api/cluster/components/path` | viewer |  | homestead_components |

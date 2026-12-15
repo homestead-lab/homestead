@@ -622,7 +622,7 @@ class MoveTests(Store):
         self.assertFalse(ROLL._move_holds(M.time.time()))
         self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
 
-    def paused_monitoring(self, legacy=False):
+    def monitoring(self):
         watch = ROLL.CANARY.watch
         draft, body = self.rolling_plan()
         self.watch.side_effect = watch
@@ -645,6 +645,11 @@ class MoveTests(Store):
         self.enterContext(patch.object(ROLL.CANARY, "_log", return_value=self.events))
         self.enterContext(patch.object(ROLL.CANARY, "_active", return_value=self.alerts))
         self.assertEqual("observing", self.next(ident)["phase"])
+        return {"id": ident}
+
+    def paused_monitoring(self, legacy=False):
+        ident = self.monitoring()["id"]
+        now = int(M.time.time())
         issue = dict(id=11, at=now, phase="worsened", severity="critical", key="health:Volume:nas-data",
                      title="Worsened: nas-data rebuild failed 25 times.")
         self.events.append(issue)
@@ -663,6 +668,96 @@ class MoveTests(Store):
     def recovery_confirmation(self, request):
         result = self.call("recovery", request)
         return dict(request, token=result["token"], expires=result["expires"], confirm=True)
+
+    def test_skip_reviews_the_running_wait_after_an_app_update_and_dispatches_only_once(self):
+        request = self.monitoring()
+        ident = request["id"]
+        self.live["homestead"] = "2.9.1-dev.39"
+        before = M._job(OPS.stored(), ident)
+        view = {}
+        M.job_view(before, view)
+        review = self.call("skip-wait/review", request)
+        self.assertEqual(view["move"]["monitoring_until"], review["until"])
+        self.assertEqual("Restart three", review["steps"][0]["name"])
+        self.assertEqual(before, M._job(OPS.stored(), ident))
+        self.assertEqual("observing", self.next(ident)["phase"])
+        confirmation = dict(request, token=review["token"], expires=review["expires"], confirm=True)
+        for bad in [dict(confirm=False), dict(token="stale"), dict(expires=1), dict(idx=2)]:
+            with self.assertRaises(ValueError):
+                self.call("skip-wait", confirmation | bad)
+        with self.assertRaises(ValueError):
+            self.call("resume", confirmation)
+        self.assertEqual("ready", self.call("skip-wait", confirmation)["phase"])
+        after = M._job(OPS.stored(), ident)
+        self.assertEqual(1, after["ref"]["idx"])
+        self.assertIn("skipped", after["message"])
+        for key in ["deadline", "observation"]:
+            self.assertEqual(before["ref"][key], after["ref"][key])
+        with self.assertRaises(ValueError):
+            self.call("skip-wait", confirmation)
+        self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+        self.assertEqual("waiting", self.next(ident)["phase"])
+        self.assertEqual("three", ROLL._load()["rollout"]["nodes"][0])
+        self.assertEqual(2, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+
+    def test_skip_rechecks_pending_alerts_repairs_and_host_health_at_confirmation(self):
+        request = self.monitoring()
+        review = self.call("skip-wait/review", request)
+        confirmation = dict(request, token=review["token"], expires=review["expires"], confirm=True)
+        self.health.side_effect = ValueError("Storage is still recovering")
+        with self.assertRaisesRegex(ValueError, "still recovering"):
+            self.call("skip-wait", confirmation)
+        self.health.side_effect = None
+        with patch.object(ROLL.CANARY, "checks", return_value="Not ready"):
+            with self.assertRaisesRegex(ValueError, "Not ready"):
+                self.call("skip-wait", confirmation)
+        alert = dict(id=11, at=int(M.time.time()), since=M.time.time(), phase="raised",
+                     severity="degraded", key="health:Volume:nas-data", title="nas-data")
+        self.alerts.append(alert)
+        with self.assertRaisesRegex(ValueError, "still checking"):
+            self.call("skip-wait", confirmation)
+        self.events.append(alert)
+        with self.assertRaisesRegex(ValueError, "repairing"):
+            self.call("skip-wait", confirmation)
+        self.alerts.clear()
+        with self.assertRaisesRegex(ValueError, "history changed"):
+            self.call("skip-wait", confirmation)
+        self.events.append(dict(alert, severity="critical", id=12))
+        with self.assertRaisesRegex(ValueError, "nas-data"):
+            self.call("skip-wait", confirmation)
+        self.assertEqual("paused", self.next(request["id"])["phase"])
+        with self.assertRaises(ValueError):
+            self.call("skip-wait/review", request)
+
+    def test_skip_rejects_an_expired_wait_and_a_cancelled_move(self):
+        request = self.monitoring()
+        review = self.call("skip-wait/review", request)
+        with patch.object(M.time, "time", return_value=review["until"]):
+            with self.assertRaises(ValueError):
+                self.call("skip-wait/review", request)
+        self.call("cancel", request)
+        with self.assertRaises(ValueError):
+            self.call("skip-wait", dict(request, token=review["token"], expires=review["expires"], confirm=True))
+
+    def test_recovered_monitoring_requires_separate_skip_and_preserves_the_alert_cursor(self):
+        request = self.paused_monitoring(legacy=True)
+        self.live["homestead"] = "2.9.1-dev.38"
+        recovery = self.recovery_confirmation(request)
+        self.call("resume", recovery)
+        self.live["homestead"] = "2.9.1-dev.39"
+        with self.assertRaises(ValueError):
+            self.call("skip-wait", recovery)
+        review = self.call("skip-wait/review", request)
+        self.assertEqual("three", review["next_host"])
+        confirmation = dict(request, token=review["token"], expires=review["expires"], confirm=True)
+        with patch.object(ROLL, "settings", return_value=ROLL.settings() | {"soak_h":0}):
+            with self.assertRaisesRegex(ValueError, "observation period"):
+                self.call("skip-wait", confirmation)
+        cursor = M._job(OPS.stored(), request["id"])["ref"]["observation"]["log_read"]
+        self.assertEqual("ready", self.call("skip-wait", confirmation)["phase"])
+        ref = M._job(OPS.stored(), request["id"])["ref"]
+        self.assertEqual(cursor, ref["observation"]["log_read"])
+        self.assertEqual("2.9.1-dev.39", ref["plan"]["steps"][0]["spec"]["homestead"])
 
     def test_recovery_after_leader_handoff_and_a_busy_store_poll(self):
         request = self.paused_monitoring(legacy=True)

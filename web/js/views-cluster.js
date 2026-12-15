@@ -518,16 +518,21 @@ function moveRecoveryButton(id) {
     {size:"sm",kind:"pri",attrs:'data-need="admin"'}) : "";
 }
 
-function moveRecoveryDetails(review) {
+function moveRecoveryDetails(review, skipWait) {
   const {host, recovered, security, steps, until, downtime, release} = review;
   const waiting = until * 1000 > Date.now();
   const next = waiting ? `Monitoring of ${esc(host)} continues until ${fmtNext(until * 1000)}.`
     : "The monitoring period has ended. Homestead will check the first host again.";
-  return `<div class="combo-review">
-    ${UI.callout("ok", recovered.length ? "Storage has recovered" : "Cluster health checks passed",
+  const summary = skipWait
+    ? UI.callout("warn", `${review.next_host} may restart immediately`,
+      `Waiting until ${fmtNext(until * 1000)} gives problems on ${esc(host)} more time to appear before other hosts update.`)
+      + UI.lead("Health checks passed. Homestead will check again before continuing. Future upgrades keep their usual wait.")
+    : UI.callout("ok", recovered.length ? "Storage has recovered" : "Cluster health checks passed",
       recovered.length ? `All required copies are healthy for ${recovered.map(esc).join(", ")}. Host, app and VM checks passed.`
-        : `${esc(host)} has updated. No other host has restarted as part of this upgrade.`)}
-    ${UI.lead(next + " If checks pass, the remaining steps start automatically.")}
+        : `${esc(host)} has updated. No other host has restarted as part of this upgrade.`)
+      + UI.lead(next + " If checks pass, the remaining steps start automatically.");
+  return `<div class="combo-review">
+    ${summary}
     ${UI.more(`${steps.length} ${steps.length === 1 ? "step" : "steps"} remaining · ${steps[0].name} next`,
       UI.facts(steps.map(s => [s.name, `${esc(s.from)} → ${esc(s.to)}`]), {rows:true})
         + (release ? UI.lead(`Homestead ${esc(release)} verified the same versions and remaining steps.`) : ""))}
@@ -537,26 +542,27 @@ function moveRecoveryDetails(review) {
     <p class="dim small">The original restart and storage approvals still apply.</p></div>`;
 }
 
-window.reviewMoveRecovery = async id => {
-  childModal("Review paused upgrade", '<div id="moveRecovery" role="status">Checking hosts, storage, alerts and the remaining steps…</div>');
+window.reviewMoveRecovery = async (id, skipWait = false) => {
+  childModal(skipWait ? "Skip the remaining monitoring time?" : "Review paused upgrade",
+    '<div id="moveRecovery" role="status">Checking hosts, storage, alerts and the remaining steps…</div>');
   const root = $("#moveRecovery");
   const retry = error => {
     if (!root || $("#moveRecovery") !== root) return;
-    root.innerHTML = UI.callout("warn", "Upgrade still paused", esc(error.message))
-      + UI.actions(UI.cancel("Close") + UI.button("Check again", `reviewMoveRecovery(${jsArg(id)})`));
+    root.innerHTML = UI.callout("warn", skipWait ? "Could not confirm the skip" : "Upgrade still paused", esc(error.message))
+      + UI.actions(UI.cancel("Close") + UI.button("Check again", `reviewMoveRecovery(${jsArg(id)}, ${skipWait})`));
   };
   try {
-    const review = await combinationMoveRequest("recovery", {id});
+    const review = await combinationMoveRequest(skipWait ? "skip-wait/review" : "recovery", {id});
     if (!root || $("#moveRecovery") !== root) return;
-    root.innerHTML = moveRecoveryDetails(review) + UI.actions(UI.cancel("Close")
-      + UI.button("Continue upgrade", "", {kind:"pri",id:"moveRecoveryConfirm",attrs:'data-need="admin"'}));
+    root.innerHTML = moveRecoveryDetails(review, skipWait) + UI.actions(UI.cancel(skipWait ? "Keep monitoring" : "Close")
+      + UI.button(skipWait ? "Skip wait and continue" : "Continue upgrade", "", {kind:"pri",id:"moveRecoveryConfirm",attrs:'data-need="admin"'}));
     const button = $("#moveRecoveryConfirm");
     button.onclick = async () => {
       if (button.disabled || $("#moveRecovery") !== root) return;
       button.disabled = true;
       button.textContent = "Checking again…";
       try {
-        const result = await combinationMoveRequest("resume", {id, expires:review.expires, token:review.token, confirm:true});
+        const result = await combinationMoveRequest(skipWait ? "skip-wait" : "resume", {id, expires:review.expires, token:review.token, confirm:true});
         if ($("#moveRecovery") === root) closeModal();
         toast(result.message, "ok");
         refreshOperations(true);

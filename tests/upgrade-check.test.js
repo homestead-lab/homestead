@@ -109,6 +109,39 @@ test("the active step shows the specific health wait once, including during a ho
   assert.match(run("moveProgress")(job),/Monitoring first host[\s\S]*23 hours left[\s\S]*Multus[\s\S]*Waiting/);
 });
 
+test("only admins can review a running wait, and skipping requires a second click", async () => {
+  const run = page();
+  run('$=()=>({}); can=()=>true; fmtNext=()=>"Wed 01:43"');
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  const job = {id:"move",kind:"combination-move",status:"running",message:"15 hours left",
+    move:{phase:"observing",completed:1,monitoring_until:200,steps:[
+      {name:"Restart one",from:"1",to:"2",tested:true},{name:"Restart two",from:"1",to:"2",tested:true}]}};
+  const render = run("operationCard");
+  assert.match(render(job),/Monitoring until Wed 01:43[\s\S]*Skip remaining wait/);
+  for (const phase of ["waiting","ready","paused"]) {
+    assert.doesNotMatch(render({...job,move:{...job.move,phase}}),/Skip remaining wait/);
+  }
+  run("can=()=>false");
+  assert.doesNotMatch(render(job),/Skip remaining wait/);
+  run(`can=()=>true; globalThis.sent=[]; globalThis.box={}; globalThis.confirmButton={};
+    $=id=>id==="#moveRecovery"?box:confirmButton;
+    childModal=()=>{};
+    combinationMoveRequest=async(action,body)=>{
+      sent.push({action,body});
+      if(action==="skip-wait") throw Error("New storage alert");
+      return {expires:150,token:"checked",host:"one",until:200,next_host:"two",recovered:[],
+        steps:[{name:"Restart two",from:"1",to:"2"}],security:[],downtime:[{host:"two",claim:"lab/test"}]};
+    }`);
+  await run('reviewMoveRecovery("move",true)');
+  assert.deepEqual(JSON.parse(run("JSON.stringify(sent)")), [{action:"skip-wait/review",body:{id:"move"}}]);
+  assert.match(run("box.innerHTML"),/two may restart immediately[\s\S]*Wed 01:43[\s\S]*lab\/test[\s\S]*Keep monitoring[\s\S]*Skip wait and continue/);
+  await run("Promise.all([confirmButton.onclick(),confirmButton.onclick()])");
+  assert.equal(run("sent.length"),2);
+  assert.deepEqual(JSON.parse(run("JSON.stringify(sent[1])")), {action:"skip-wait",body:{id:"move",expires:150,token:"checked",confirm:true}});
+  assert.match(run("box.innerHTML"),/New storage alert[\s\S]*Check again/);
+  assert.doesNotMatch(run("box.innerHTML"),/Skip wait and continue/);
+});
+
 test("a paused first host gets a fresh review in Jobs and Updates, with a separate confirmation", async () => {
   const run = page();
   run("$ = () => ({}); can = () => true");

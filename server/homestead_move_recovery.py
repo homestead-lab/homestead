@@ -1,7 +1,8 @@
-"""Review a stopped first-host observation. Never replay a dispatch or shorten the wait."""
+"""Review first-host monitoring. Resuming a pause never shortens the wait."""
 import copy
 import re
 import time
+from contextlib import contextmanager
 
 import homestead_combinations as COMBINATIONS
 import homestead_operations as OPS
@@ -33,6 +34,17 @@ def eligible(item):
                 and ref.get("approved") is True and not item.get("cancel_request")
                 and ref.get("idx") == 1 and not ref.get("child") and obs
                 and (obs.get("alert_stop") or _legacy_alert_stop(item)))
+
+
+def can_skip_wait(item):
+    ref = item["ref"]
+    obs = ref.get("observation") or {}
+    now = time.time()
+    return bool(item["status"] == "running" and ref.get("stage") == "observing"
+                and ref.get("approved") is True and not item.get("cancel_request")
+                and ref.get("idx") == 1 and not ref.get("child") and not obs.get("alert_stop")
+                and len(ref["plan"]["steps"]) > 1 and now < ref.get("deadline", 0)
+                and now < obs.get("since", 0) + obs.get("wait", 0))
 
 
 def summary(item):
@@ -100,11 +112,13 @@ def _idle(items, item):
         raise ValueError("Wait for the current host update or restart to finish.")
 
 
-def _inspect(ident, expires=None):
+def _inspect(ident, expires=None, *, skip_wait=False):
     import homestead_combination_move as M
     items = OPS.stored()
     item = M._job(items, ident)
-    if not eligible(item):
+    if skip_wait and not can_skip_wait(item):
+        raise ValueError("This upgrade is no longer waiting on first host monitoring. Check Jobs.")
+    if not skip_wait and not eligible(item):
         raise ValueError("This upgrade is no longer waiting for recovery. Check Jobs.")
     M._require_approval(item)
     ref = copy.deepcopy(item["ref"])
@@ -118,16 +132,26 @@ def _inspect(ident, expires=None):
     # _idle verified the first restart succeeded. A leader election can now
     # put Homestead on that host without changing what was approved.
     M.KERNEL.check_first_settings(first)
-    if problem := CANARY.checks(first["name"]):
+    if not skip_wait and (problem := CANARY.checks(first["name"])):
         raise ValueError(problem)
     previous = plan["steps"][0]["spec"]["homestead"]
     M._check_live(ref, 1, review_release=True)
     M.KERNEL.check_restarts(plan, plan["steps"][1:])
     release = plan["steps"][0]["spec"]["homestead"]
-    recovered, packages, cursor = _alerts(obs)
+    if skip_wait:
+        # Validate the entire original observation, even a brief alert between
+        # polls. A skip cannot acknowledge alerts or change the start time.
+        verdict, message = CANARY.watch(obs, skip_wait=True)
+        if verdict != "go":
+            raise ValueError(message)
+        recovered, packages, cursor = [], [], obs["log_read"]
+    else:
+        recovered, packages, cursor = _alerts(obs)
     now = int(time.time())
     if expires is None:
         expires = min(now + M.PREVIEW_SECONDS, ref["deadline"])
+        if skip_wait:
+            expires = min(expires, int(obs["since"] + obs["wait"]))
     if not now < expires <= min(now + M.PREVIEW_SECONDS, ref["deadline"]):
         raise ValueError("This review expired. Check again.")
     ref["checksum"] = M._digest(plan)
@@ -139,35 +163,61 @@ def _inspect(ident, expires=None):
                             for node, disks in plan.get("downtime", {}).items() if node != first["name"]
                             for disk in disks.values()],
                   release=release if release != previous else "")
-    token = M._digest([result, ref["checksum"], item["ref"]["checksum"], obs, cursor, ref["deadline"],
+    if skip_wait:
+        result["next_host"] = plan["steps"][1]["node"]
+    token = M._digest([skip_wait, result, ref["checksum"], item["ref"]["checksum"], obs, cursor, ref["deadline"],
                        now >= result["until"]])
-    obs.pop("alert_stop", None)
-    obs["log_read"] = cursor
+    if not skip_wait:
+        obs.pop("alert_stop", None)
+        obs["log_read"] = cursor
     return item, ref, {**result, "token": token}
 
 
-def review(body):
+@contextmanager
+def _review_lock(ident, skip_wait):
+    # A running observation polls under the same policy lock. Keep the poll
+    # from timing out and overwriting the countdown during a slow review.
+    if not skip_wait:
+        with POLICY.POLICY_LOCK:
+            yield
+        return
+    import homestead_combination_move as M
+    M._job(OPS.stored(), ident)
+    try:
+        with OPS._job_lock(ident), POLICY.POLICY_LOCK:
+            yield
+    except TimeoutError:
+        raise ValueError("Homestead is checking the upgrade. Try again in a moment.") from None
+
+
+def review(body, *, skip_wait=False):
     if set(body) != {"id"}:
-        raise ValueError("Select the paused upgrade in Jobs.")
-    with POLICY.POLICY_LOCK:
-        return _inspect(body["id"])[2]
+        raise ValueError("Select the upgrade in Jobs.")
+    with _review_lock(body["id"], skip_wait):
+        return _inspect(body["id"], skip_wait=skip_wait)[2]
 
 
-def resume(body):
+def resume(body, *, skip_wait=False):
     import homestead_combination_move as M
     if (set(body) != {"id", "expires", "token", "confirm"} or body["confirm"] is not True
             or type(body["expires"]) is not int):
-        raise ValueError("Review the recovered cluster and confirm before continuing.")
-    with POLICY.POLICY_LOCK:
-        original, ref, result = _inspect(body["id"], body["expires"])
+        raise ValueError("Review cluster health and confirm before continuing.")
+    with _review_lock(body["id"], skip_wait):
+        original, ref, result = _inspect(body["id"], body["expires"], skip_wait=skip_wait)
         if body["token"] != result["token"]:
             raise ValueError("The upgrade or alert history changed. Check again.")
         with OPS.transaction() as txn:
             item = M._job(txn.items, body["id"])
-            if item != original or time.time() >= result["expires"]:
-                raise ValueError("The paused job changed or this review expired. Check Jobs.")
+            if item != original or time.time() >= result["expires"] or (skip_wait and not can_skip_wait(item)):
+                raise ValueError("The job changed or this review expired. Check Jobs.")
             _idle(txn.items, item)
-            item["ref"] = {**ref, "stage": "observing"}
-            OPS._finish(item, "running", item["progress"], f"Monitoring {result['host']} again. The original waiting period still applies.")
+            if skip_wait:
+                # Only the normal resolver may dispatch the next reviewed step.
+                item["ref"] = {**ref, "stage": "ready"}
+                message = f"Remaining monitoring time for {result['host']} skipped by an administrator. Checking the next step."
+            else:
+                item["ref"] = {**ref, "stage": "observing"}
+                message = f"Monitoring {result['host']} again. The original waiting period still applies."
+            OPS._finish(item, "running", item["progress"], message)
             txn.save()
             return M._public(item)
