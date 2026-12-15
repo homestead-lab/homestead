@@ -519,11 +519,17 @@ function moveRecoveryButton(id) {
 }
 
 function moveRecoveryDetails(review, skipWait) {
-  const {host, recovered, security, steps, until, downtime, release} = review;
+  const {host, recovered, security = [], steps, until, downtime, release} = review;
   const waiting = until * 1000 > Date.now();
   const next = waiting ? `Monitoring of ${esc(host)} continues until ${fmtNext(until * 1000)}.`
     : "The monitoring period has ended. Homestead will check the first host again.";
-  const summary = skipWait
+  const summary = review.release_review
+    ? UI.callout("ok","Cluster health checks passed",
+      `Homestead ${esc(release)} verified the original plan. Completed steps won’t run again.<div class="dim small">${review.finished.map(esc).join(" · ")}</div>`)
+      + UI.lead(review.monitor ? "First host monitoring will start before any further changes."
+        : steps.length ? `After one more health check, the next step can start immediately — ${esc(steps[0].name)}.`
+        : "One final health check remains. No more updates will start.")
+    : skipWait
     ? UI.callout("warn", `${review.next_host} may restart immediately`,
       `Waiting until ${fmtNext(until * 1000)} gives problems on ${esc(host)} more time to appear before other hosts update.`)
       + UI.lead("Health checks passed. Homestead will check again before continuing. Future upgrades keep their usual wait.")
@@ -533,9 +539,9 @@ function moveRecoveryDetails(review, skipWait) {
       + UI.lead(next + " If checks pass, the remaining steps start automatically.");
   return `<div class="combo-review">
     ${summary}
-    ${UI.more(`${steps.length} ${steps.length === 1 ? "step" : "steps"} remaining · ${steps[0].name} next`,
+    ${steps.length ? UI.more(`${steps.length} ${steps.length === 1 ? "step" : "steps"} remaining · ${steps[0].name} next`,
       UI.facts(steps.map(s => [s.name, `${esc(s.from)} → ${esc(s.to)}`]), {rows:true})
-        + (release ? UI.lead(`Homestead ${esc(release)} verified the same versions and remaining steps.`) : ""))}
+        + (release && !review.release_review ? UI.lead(`Homestead ${esc(release)} verified the same versions and remaining steps.`) : "")) : ""}
     ${downtime.length ? UI.callout("warn","During restarts",downtime.map(d =>
       `<div>${esc(d.claim)} on ${esc(d.host)} · ${d.paused ? "Backups and transfers will pause." : "Already offline. Leave this disk unused until the host returns."}</div>`).join("")) : ""}
     ${security.length ? UI.more("Security updates remain separate", UI.lead(security.map(esc).join(" · ") + ". Review these in Host updates after the upgrade.")) : ""}

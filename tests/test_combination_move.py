@@ -873,6 +873,84 @@ class MoveTests(Store):
                     self.call("resume", confirmation)
         self.assertEqual("paused", self.next(request["id"])["phase"])
 
+    def release_pause(self, index=1):
+        draft, body = self.rolling_plan()
+        self.call("start", body)
+        ident = draft["id"]
+        for i, step in enumerate(draft["steps"][:index + 1]):
+            child = self.next(ident)["child"]
+            self.hosts[step["node"]] = [step["to"], step["version"]]
+            state = ROLL._load()
+            state["rollout"]["status"] = "succeeded"
+            ROLL._save(state)
+            with OPS.transaction() as txn:
+                OPS._finish(next(j for j in txn.items if j["id"] == child), "succeeded", 100, "Restarted")
+                txn.save()
+            if i < index:
+                self.assertEqual("observing", self.next(ident)["phase"])
+                self.assertEqual("ready", self.next(ident)["phase"])
+        self.health.side_effect = ValueError("Wait for all copies.")
+        self.assertEqual("waiting", self.next(ident)["phase"])
+        self.live["homestead"] = "2.9.1-dev.44"
+        paused = self.next(ident)
+        self.assertEqual("paused", paused["phase"], paused["message"])
+        self.assertEqual(child, paused["child"])
+        return {"id": ident}
+
+    def test_release_during_second_restart_keeps_child_and_resumes_at_third_host(self):
+        request = self.release_pause()
+        ident = request["id"]
+        before = M._job(OPS.stored(), ident)
+        view = {}
+        M.job_view(before, view)
+        self.assertTrue(view["move"]["release_review"])
+        with self.assertRaisesRegex(ValueError, "Wait for all copies"):
+            self.call("recovery", request)
+        self.health.side_effect = None
+        review = self.call("recovery", request)
+        self.assertEqual(["Restart one", "Restart three"], review["finished"])
+        self.assertEqual("Restart two", review["steps"][0]["name"])
+        self.assertFalse(review["monitor"])
+        self.assertEqual(before, M._job(OPS.stored(), ident))
+        confirmation = self.recovery_confirmation(request)
+        self.live["homestead"] = "2.9.1-dev.45"
+        with self.assertRaises(ValueError):
+            self.call("resume", confirmation)
+        self.live["homestead"] = review["release"]
+        self.health.side_effect = ValueError("Wait for all copies.")
+        with self.assertRaisesRegex(ValueError, "Wait for all copies"):
+            self.call("resume", confirmation)
+        self.health.side_effect = None
+        resumed = self.call("resume", confirmation)
+        self.assertEqual(("waiting", before["ref"]["child"], before["ref"]["deadline"]),
+                         (resumed["phase"], resumed["child"], resumed["expires"]))
+        with self.assertRaises(ValueError):
+            self.call("resume", confirmation)
+        self.assertEqual("ready", self.next(ident)["phase"])
+        self.assertEqual("waiting", self.next(ident)["phase"])
+        self.assertEqual(["two"], ROLL._load()["rollout"]["nodes"])
+        self.assertEqual(3, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+
+    def test_release_review_rechecks_child_and_inventory(self):
+        request = self.release_pause()
+        self.health.side_effect = None
+        confirmation = self.recovery_confirmation(request)
+        with patch.dict(self.hosts, two=["7.0.0-39-generic", "7.0.0-39.39"]):
+            with self.assertRaises(ValueError):
+                self.call("resume", confirmation)
+        with OPS.transaction() as txn:
+            M._job(txn.items, request["id"])["ref"]["child"] = "different"
+            txn.save()
+        with self.assertRaisesRegex(ValueError, "confirm the completed update"):
+            self.call("resume", confirmation)
+
+    def test_release_after_first_restart_still_requires_monitoring(self):
+        request = self.release_pause(0)
+        self.health.side_effect = None
+        self.assertTrue(self.call("recovery", request)["monitor"])
+        self.call("resume", self.recovery_confirmation(request))
+        self.assertEqual("observing", self.next(request["id"])["phase"])
+
     def test_existing_move_after_app_update_reviews_recovery_and_keeps_the_original_wait(self):
         request = self.paused_monitoring(legacy=True)
         ident = request["id"]

@@ -203,6 +203,22 @@ test("a paused first host gets a fresh review in Jobs and Updates, with a separa
   assert.doesNotMatch(run("box.innerHTML"),/Continue upgrade/);
 });
 
+test("release review identifies the updated host, the immediate next step and final checks", () => {
+  const run = page();
+  run('$=()=>({}); can=()=>true');
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  const steps = ["k3s-2","k3s-1","k3s-3"].map(host => ({name:"Restart "+host,from:"1",to:"2",tested:false}));
+  const html = run("operationCard")({id:"release",kind:"combination-move",status:"running",message:"Review health.",
+    move:{phase:"paused",completed:1,review_recovery:true,release_review:true,steps}});
+  assert.match(html,/Review and continue[\s\S]*k3s-2[\s\S]*Health checks passed[\s\S]*k3s-1[\s\S]*Review needed[\s\S]*k3s-3[\s\S]*Waiting/);
+  assert.doesNotMatch(html,/monitoring paused/i);
+  const review = {release_review:true,release:"dev.44",finished:steps.slice(0,2).map(s=>s.name),steps:steps.slice(2),downtime:[]};
+  const details = run("moveRecoveryDetails");
+  assert.match(details(review),/dev.44[\s\S]*k3s-2[\s\S]*k3s-1[\s\S]*immediately[\s\S]*k3s-3/);
+  assert.match(details({...review,steps:[]}),/final health check/);
+  assert.doesNotMatch(details({...review,monitor:true}),/immediately/);
+});
+
 test("a recovered probe puts the review on the first host and leaves the next host waiting", () => {
   const run = page();
   run('$=()=>({}); can=()=>true; fmtNext=()=>"Wed 01:43"');

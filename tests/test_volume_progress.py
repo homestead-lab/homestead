@@ -83,8 +83,10 @@ class VolumesListTests(unittest.TestCase):
     def tearDown(self):
         server.KUBE_HELPERS.kget = self._kget
 
-    def serve(self, volumes, engines, snapshots=None):
+    def serve(self, volumes, engines, snapshots=None, replicas=None):
         def kget(path):
+            if path.endswith("/replicas") and replicas is not None:
+                return {"items": replicas}
             if path.endswith("/volumes"):
                 return {"items": volumes}
             if path.endswith("/engines"):
@@ -94,6 +96,26 @@ class VolumesListTests(unittest.TestCase):
             return {"items": []}
         server.KUBE_HELPERS.kget = kget
         return {row["name"]: row for row in STORAGE.get_volumes()}
+
+    def test_only_a_requested_incomplete_target_reports_waiting(self):
+        vol = lh_volume("disk")
+        eng = engine("disk")
+        eng["status"].update(currentState="running", replicaModeMap={"source": "RW"})
+        source = {"metadata": {"name": "source"}, "spec": {"volumeName": "disk", "nodeID": "one", "healthyAt": "then"},
+                  "status": {"currentState": "running"}}
+        target = {"metadata": {"name": "target"}, "status": {"currentState": "stopped"},
+                  "spec": {"volumeName": "disk", "nodeID": "two", "active": True, "desireState": "running"}}
+        def waiting(**changes):
+            replica = dict(target, spec=dict(target["spec"], **changes))
+            return self.serve([vol], [eng], replicas=[source, replica])["disk"]["rebuild_waiting"]
+        self.assertEqual(["two"], waiting())
+        for change in (dict(failedAt="now"), dict(active=False), dict(healthyAt="now"), dict(desireState="stopped")):
+            self.assertFalse(waiting(**change))
+        eng["status"]["rebuildStatus"] = {"target": {"isRebuilding": True}}
+        self.assertFalse(waiting())
+        eng["status"]["rebuildStatus"] = {}
+        vol["status"]["conditions"] = [{"type": "Scheduled", "status": "False"}]
+        self.assertFalse(waiting())
 
     def test_snapshot_badge_counts_ready_entries_per_volume(self):
         def snap(name, **status):

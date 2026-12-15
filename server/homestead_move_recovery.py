@@ -1,4 +1,4 @@
-"""Review first-host monitoring. Resuming a pause never shortens the wait."""
+"""Review first-host monitoring or a Homestead update after a completed change."""
 import copy
 import re
 import time
@@ -8,6 +8,10 @@ import homestead_combinations as COMBINATIONS
 import homestead_operations as OPS
 import homestead_os_canary as CANARY
 import homestead_validated as POLICY
+
+
+class ReleaseChanged(ValueError):
+    """Only the Homestead release changed in the installed inventory."""
 
 
 def _legacy_alert_stop(item):
@@ -41,6 +45,10 @@ def _probe_stop(item):
 def eligible(item):
     ref = item["ref"]
     obs = ref.get("observation") or {}
+    if ref.get("release_stop") is True:
+        return bool(item["status"] == "running" and ref.get("stage") == "paused"
+                    and ref.get("approved") is True and not item.get("cancel_request")
+                    and ref.get("child") and "custom" not in ref["plan"])
     return bool(item["status"] == "running" and ref.get("stage") == "paused"
                 and ref.get("approved") is True and not item.get("cancel_request")
                 and ref.get("idx") == 1 and not ref.get("child") and obs
@@ -60,6 +68,11 @@ def can_skip_wait(item):
 
 
 def summary(item):
+    if item["ref"].get("release_stop"):
+        ref = item["ref"]
+        step = ref["plan"]["steps"][ref["idx"]]
+        done = f"{step['node']} restarted" if step["part"] == "kernel" else f"{step['part']} updated"
+        return f"{done}. Check cluster health and review the remaining steps. Completed updates won’t run again."
     name = item["ref"]["observation"]["name"]
     if _probe_stop(item):
         return (f"The node probe on {name} was unavailable during monitoring. "
@@ -122,11 +135,52 @@ def _idle(items, item):
     other = [j for j in items if j["id"] != item["id"]]
     POLICY.require_idle_platform(other, OPS.TERMINAL)
     children = [j for j in other if j["ref"].get("move_id") == item["id"] and j["kind"] in ("os-rollout", "platform-upgrade")]
-    if (len(children) != 1 or children[0]["kind"] != "os-rollout" or children[0]["status"] != "succeeded"
+    if item["ref"].get("release_stop"):
+        # Jobs may have trimmed older steps. The current child is retained
+        # until its parent advances. Verify its exact identity on both reads.
+        ref = item["ref"]
+        index = ref["idx"]
+        current = [j for j in children if j["ref"].get("move_step") == index]
+        kind = "os-rollout" if ref["plan"]["steps"][index]["part"] == "kernel" else "platform-upgrade"
+        if (len(current) != 1 or current[0]["kind"] != kind or current[0]["id"] != ref["child"]
+                or current[0]["status"] != "succeeded" or current[0].get("cancel_request")
+                or any(j["ref"].get("move_step", -1) > index for j in children)):
+            raise ValueError("Cannot confirm the completed update. Check Jobs before starting a new review.")
+    elif (len(children) != 1 or children[0]["kind"] != "os-rollout" or children[0]["status"] != "succeeded"
             or children[0]["ref"].get("move_step") != 0):
         raise ValueError("Cannot confirm the completed host update. Start a new upgrade review.")
     if any(j["kind"] in ("host-os", "os-rollout", "node-power") and j["status"] not in OPS.TERMINAL for j in other):
         raise ValueError("Wait for the current host update or restart to finish.")
+
+
+def _inspect_release(item, ref, expires):
+    import homestead_combination_move as M
+    plan = ref["plan"]
+    boundary = ref["idx"] + 1
+    monitor = boundary == 1 and bool(plan.get("first_host"))
+    if monitor:
+        M.KERNEL.check_first_settings(plan["first_host"])
+    M._check_live(ref, boundary, review_release=True)
+    pending = plan["steps"][boundary:]
+    M.KERNEL.check_restarts(plan, pending)
+    hosts = {step["node"] for step in pending if step["part"] == "kernel"}
+    now = int(time.time())
+    limit = min(now + M.PREVIEW_SECONDS, ref["deadline"])
+    expires = limit if expires is None else expires
+    if not now < expires <= limit:
+        raise ValueError("This review expired. Check again.")
+    ref["checksum"] = M._digest(plan)
+    view = {}
+    M.job_view(item, view)
+    result = dict(id=item["id"], expires=expires, release_review=True, monitor=monitor,
+                  release=plan["steps"][boundary - 1]["spec"]["homestead"],
+                  finished=[step["name"] for step in view["move"]["steps"][:boundary]],
+                  steps=view["move"]["steps"][boundary:],
+                  downtime=[dict(host=node, claim=disk["claim"], paused=bool(disk.get("workload")))
+                            for node, disks in plan.get("downtime", {}).items() if node in hosts
+                            for disk in disks.values()])
+    token = M._digest([result, item["ref"]["checksum"], ref["checksum"], ref["idx"], ref["child"], ref["deadline"]])
+    return item, ref, {**result, "token": token}
 
 
 def _inspect(ident, expires=None, *, skip_wait=False):
@@ -139,6 +193,9 @@ def _inspect(ident, expires=None, *, skip_wait=False):
         raise ValueError("This upgrade is no longer waiting for recovery. Check Jobs.")
     M._require_approval(item)
     ref = copy.deepcopy(item["ref"])
+    if ref.get("release_stop"):
+        _idle(items, item)
+        return _inspect_release(item, ref, expires)
     plan = ref["plan"]
     obs, first = ref["observation"], plan["first_host"]
     if (plan["steps"][0].get("node") != first["name"]
@@ -238,7 +295,13 @@ def resume(body, *, skip_wait=False):
             if item != original or time.time() >= result["expires"] or (skip_wait and not can_skip_wait(item)):
                 raise ValueError("The job changed or this review expired. Check Jobs.")
             _idle(txn.items, item)
-            if skip_wait:
+            if result.get("release_review"):
+                # Consume the same successful child through the usual resolver.
+                # This also starts first-host monitoring when it is still due.
+                ref.pop("release_stop")
+                item["ref"] = {**ref, "stage": "waiting"}
+                message = "Checking health again before continuing the upgrade."
+            elif skip_wait:
                 # Only the normal resolver may dispatch the next reviewed step.
                 item["ref"] = {**ref, "stage": "ready"}
                 message = f"Remaining monitoring time for {result['host']} skipped by an administrator. Checking the next step."

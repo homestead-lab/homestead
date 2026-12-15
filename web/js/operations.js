@@ -18,7 +18,8 @@ function moveProgress(job) {
   const link = component ? UI.button(preparing ? "View storage checks" : "View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
   const reason = (job.message || "").replace(/^Move paused\. /, "");
   const recovery = paused && job.move.review_recovery;
-  const notice = paused ? UI.callout("warn", recovery ? "First host monitoring paused" : preparing ? "Storage preparation stopped" : `Paused at step ${completed + 1} of ${steps.length}`,
+  const releaseReview = recovery && job.move.release_review;
+  const notice = paused ? UI.callout("warn", releaseReview ? "Homestead updated · Review required" : recovery ? "First host monitoring paused" : preparing ? "Storage preparation stopped" : `Paused at step ${completed + 1} of ${steps.length}`,
     `<div>${esc(reason)}</div>`, {className:"combo-notice", actions:recovery ? moveRecoveryButton(job.id) : link}) : "";
   const storage = preparing && !paused && operationActive(job) ? UI.callout("info","Checking copies before the first restart",esc(reason),{actions:link})
     : prep === "done" ? UI.chip("Storage prepared","ok") : prep === "skip" ? UI.chip("Storage preparation skipped","neutral") : "";
@@ -32,7 +33,10 @@ function moveProgress(job) {
     if (active && observing) {
       status = "Monitoring first host";
       tone = "info";
-    } else if (recovery && index === completed - 1) {
+    } else if (releaseReview && index === completed) {
+      status = "Updated · Review needed";
+      tone = "warn";
+    } else if (recovery && !releaseReview && index === completed - 1) {
       status = "Updated · Monitoring paused";
       tone = "warn";
     } else if (index < completed) {

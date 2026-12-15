@@ -112,12 +112,15 @@ def _check_live(ref, index, *, review_release=False):
             plan.get("strategy") == "latest" and not ref.get("approved")))
     else:
         observed, doc, versions = _live(plan["target_id"])
-        if review_release and observed["homestead"] != plan["source"]["homestead"]:
+        if review_release and index and observed["homestead"] != plan["steps"][index - 1]["spec"]["homestead"]:
             # Only the isolated copy in a recovery review may be re-pinned.
             # The signed target, package, route and actual inventory still have to match below.
             RECOVERY.review_release(plan, observed["homestead"])
     expected = plan["steps"][index - 1]["spec"] if index else plan["source"]
     if observed != expected:
+        if (index and "custom" not in plan and observed.get("homestead")
+                and observed == {**expected, "homestead": observed["homestead"]}):
+            raise RECOVERY.ReleaseChanged("Homestead updated during this upgrade. Review the remaining steps.")
         raise ValueError("The installed versions or host settings differ from the reviewed step. Review the cluster again.")
     if "custom" not in plan:
         remaining, target = _route(observed, doc, versions, plan["target_id"])
@@ -429,6 +432,8 @@ def resolve(item):
                 if plan["steps"][index]["part"] == "kernel":
                     try:
                         _check_live(ref, index + 1)
+                    except RECOVERY.ReleaseChanged:
+                        raise
                     except ValueError as error:
                         ref["checking"] = True
                         return "running", progress, f"Waiting for recovery after restart. {OPS.plain_message(str(error))}"
@@ -480,6 +485,9 @@ def resolve(item):
         except Exception as error:
             # Even a timeout is ambiguous after dispatch. Never repeat a write on recovery.
             ref["stage"] = "paused"
+            if isinstance(error, RECOVERY.ReleaseChanged) and stage in ("waiting", "dispatching") and ref.get("child"):
+                ref["release_stop"] = True
+                return "running", progress, RECOVERY.summary(item)
             if stage == "observing" and RECOVERY.eligible(item):
                 return "running", progress, RECOVERY.summary(item)
             return "running", progress, f"Move paused. {OPS.plain_message(str(error))} Cancel the remaining steps to start a new review."
@@ -522,6 +530,8 @@ def job_view(item, out):
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
     if RECOVERY.eligible(item):
         out["move"]["review_recovery"] = True
+        if ref.get("release_stop"):
+            out["move"]["release_review"] = True
         out["message"] = RECOVERY.summary(item)
     if RECOVERY.can_skip_wait(item):
         obs = ref["observation"]
