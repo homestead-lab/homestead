@@ -826,7 +826,8 @@ def step(state, now=None):
             elif state_now.get("last"):
                 # The host's line goes to the job's Log (status), not to the job list.
                 rollout["output"] = [OPS.plain_message(f"{name} said {state_now['last']}")[:240]]
-                rollout["message"] = f"Installing updates on {name}. Its latest output is in the job's Log, under Jobs."
+                rollout["message"] = (f"Installing kernel updates on {name}." if rollout.get("move") else
+                                      f"Installing updates on {name}. Its latest output is in the job's Log, under Jobs.")
             else:
                 rollout["message"] = f"Installing updates on {name}"
             return True
@@ -1314,8 +1315,16 @@ def job_status(item):
     the job's Log: the job list says only the rollout's own sentence."""
     found = status(item)
     rollout = _load().get("rollout") or {}
-    if rollout.get("id") == (item.get("ref") or {}).get("rollout") and rollout.get("output"):
-        OPS.note_output(item, rollout["output"])
+    if rollout.get("id") == (item.get("ref") or {}).get("rollout"):
+        if rollout.get("output"):
+            OPS.note_output(item, rollout["output"])
+        # One host per managed step. The rollout percentage counts finished
+        # hosts, so it stays at zero throughout installation and restart.
+        if rollout.get("move"):
+            item["upgrade_stage"] = {
+                "check": "Checking packages", "staging-kernel": "Preparing kernel",
+                "installing": "Installing", "restart": "Preparing restart", "restarting": "Restarting",
+            }.get(rollout.get("phase"), "")
     return found
 
 

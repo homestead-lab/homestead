@@ -17,6 +17,48 @@ function setup(status='running') {
   vm.createContext(ctx);vm.runInContext(fs.readFileSync('web/js/ui.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/js/operations.js','utf8'),ctx);ctx.renderOperations=()=>{};
   return {ctx,fields,steps:()=>steps,pres:()=>pres,tick:()=>tick,frame:value=>{frame=value},getFrame:()=>frame};
 }
+test('inline upgrade log reads only the selected step, follows output and stops on collapse', async () => {
+  const t=setup(), requests=[], status={}, output={textContent:"",scrollHeight:200,clientHeight:200,scrollTop:0};
+  const panel={dataset:{stepLog:"step 3"},open:true,isConnected:true,querySelector:s=>s==="small"?status:output};
+  const data={...t.getFrame(),id:"step 3",sources:[{title:"Installer",text:"<script>unsafe()</script>"}]};
+  t.ctx.api=async url=>{requests.push(url);return data;};
+  t.ctx.toggleMoveLog(panel);
+  await panel.stepPoll.first;
+  assert.deepEqual(requests,["/api/operations/log?id=step%203"]);
+  assert.match(output.textContent,/Copying[\s\S]*Installer[\s\S]*<script>/);
+  assert.equal(output.innerHTML,undefined);
+  assert.equal(output.scrollTop,200);
+  output.scrollTop=10;output.scrollHeight=400;
+  data.sources[0].text="new line";
+  await t.tick()();
+  assert.match(output.textContent,/new line/);
+  assert.equal(output.scrollTop,10);
+  panel.open=false;
+  t.ctx.toggleMoveLog(panel);
+  assert.equal(panel.stepPoll.stopped,true);
+});
+
+test('a late log cannot replace a new step and a read failure can recover',async()=>{
+  const t=setup(),status={},output={textContent:""};
+  const panel={dataset:{stepLog:"old"},open:true,isConnected:true,querySelector:s=>s==="small"?status:output};
+  let finish;
+  t.ctx.api=()=>new Promise(resolve=>{finish=resolve;});
+  t.ctx.toggleMoveLog(panel);
+  const old=panel.stepPoll;
+  panel.dataset.stepLog="new";
+  finish({id:"old",history:[{m:"wrong host"}]});
+  await old.first;
+  assert.equal(output.textContent,"");
+  t.ctx.api=async()=>{throw Error("offline");};
+  t.ctx.toggleMoveLog(panel);
+  await panel.stepPoll.first;
+  assert.match(status.textContent,/Retrying/);
+  t.ctx.api=async()=>({id:"new",status:"succeeded",sources:[{note:"Output restricted"}]});
+  await t.tick()();
+  assert.equal(output.textContent,"Output restricted");
+  assert.equal(panel.stepPoll.stopped,true);
+});
+
 test('Follow latest moves both steps and source output to the bottom after every repaint',async()=>{
   const t=setup();await t.ctx.operationLog('import');
   assert.equal(t.steps().scrollTop,800);assert.equal(t.pres()[0].scrollTop,1000);

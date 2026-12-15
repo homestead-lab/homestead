@@ -123,6 +123,22 @@ class MoveTests(Store):
         self.assertIn("Volume still rebuilding", paused["message"])
         self.assertEqual(1, len(self.submitted))
 
+    def test_move_shows_child_status_without_copying_process_output(self):
+        draft = self.review()
+        self.accept(draft)
+        ident = draft["id"]
+        child = self.next(ident)["child"]
+        with OPS.transaction() as txn:
+            item = next(j for j in txn.items if j["id"] == child)
+            OPS._finish(item, "running", 55, "Waiting for agents on 2 of 3 hosts.")
+            OPS.note_output(item, ["step output only"])
+            txn.save()
+        state = self.next(ident)
+        self.assertEqual("Waiting for agents on 2 of 3 hosts.", state["message"])
+        self.assertNotIn("step output only", str(OPS.log(ident)))
+        self.assertIn("step output only", str(OPS.log(child)))
+        self.assertEqual(1, len(self.submitted))
+
     def test_active_host_health_reason_reaches_the_move_without_the_private_review(self):
         self.enterContext(patch.dict(OPS.VIEWS, {M.KIND: M.job_view}))
         draft = self.review()

@@ -91,6 +91,31 @@ test("a paused move shows the step that needs attention and links to its child j
   assert.match(run("combinationMoveStatus")({},job),/Step 2 of 2 · Multus/);
 });
 
+test("the upgrade timeline shows the current installer, step log and platform progress", () => {
+  const run = page();
+  run("$ = () => ({})");
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  const child = {id:"child",kind:"os-rollout",status:"running",upgrade_stage:"Installing",progress:0,
+    message:"Installing updates on k3s-3. Its latest output is in the job's Log, under Jobs."};
+  run("STATE.data.operations = []").push(child);
+  const job = {id:"parent",kind:"combination-move",status:"running",message:"Waiting for the kernel upgrade in Jobs.",
+    move:{phase:"waiting",child:"child",completed:0,steps:[{name:"Restart k3s-3",from:"1",to:"2",tested:true}]}};
+  for (const html of [run("operationCard")(job), run("combinationMoveStatus")({},job)]) {
+    assert.match(html,/Installing updates on k3s-3\./);
+    assert.doesNotMatch(html,/under Jobs|Waiting for the kernel|0%/);
+  }
+  assert.match(run("moveProgress")(job),/data-step-log="child"[\s\S]*Live log/);
+  Object.assign(child,{kind:"platform-upgrade",upgrade_stage:null,progress:35,message:"Waiting for <agents>"});
+  assert.match(run("moveProgress")(job),/Updating · 35%[\s\S]*Waiting for &#60;agents&#62;/);
+  job.move.checking = true;
+  job.message = "Waiting for storage recovery.";
+  assert.doesNotMatch(run("moveProgress")(job),/35%|agents/);
+  child.status = "succeeded";
+  assert.match(run("moveProgress")(job),/Checking health[\s\S]*Waiting for storage recovery[\s\S]*Step log/);
+  job.move.phase = "paused";
+  assert.doesNotMatch(run("moveProgress")(job),/data-step-log/);
+});
+
 test("the active step shows the specific health wait once, including during a host rollout", () => {
   const run = page();
   run("$ = () => ({})");
