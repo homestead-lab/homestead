@@ -175,13 +175,27 @@ def _set_managed(request):
     return result
 
 
+def _check_failed(error):
+    return ROUTER.Reply(400, {"error": str(error), "image_check_failed": True})
+
+
+def _preview(request):
+    try:
+        return preview_image_update(request.body)
+    except ROLLOUTS.ImageCheckFailed as error:
+        return _check_failed(error)
+
+
 def _apply(request, action):
     """An update or a rollback, after its capacity review, followed as a job."""
     b = request.body
     guard_managed_smb(b.get("ns"), b.get("name"))
     if action == "update":
         enforce_update_policy(b)
-    result = reviewed_image_update(b, action)
+    try:
+        result = reviewed_image_update(b, action)
+    except ROLLOUTS.ImageCheckFailed as error:
+        return _check_failed(error)
     result["operation"] = OPS.start(
         "image-" + action, ("Update " if action == "update" else "Roll back ") + b["name"],
         {"kind": "Deployment", "name": b["name"], "namespace": b["ns"]},
@@ -202,7 +216,7 @@ ROUTES = {
     ("GET", "/api/image-updates/scan-progress"): ("viewer", lambda request: CHECKS.scan_progress()),
     ("POST", "/api/image-updates/mode"): ("operator", lambda request: set_update_mode(request.body)),
     ("POST", "/api/image-updates/channel"): ("admin", _set_channel),
-    ("POST", "/api/image-updates/preview"): ("operator", lambda request: preview_image_update(request.body)),
+    ("POST", "/api/image-updates/preview"): ("operator", _preview),
     ("POST", "/api/image-updates/managed"): ("operator", _set_managed),
     ("POST", "/api/image-updates/apply"): ("operator", lambda request: _apply(request, "update")),
     ("POST", "/api/image-updates/rollback"): ("operator", lambda request: _apply(request, "rollback")),

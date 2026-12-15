@@ -61,7 +61,8 @@ class ImageUpdateCapacityTests(unittest.TestCase):
         result["images"].append({"container":"helper", "available":False, "registry_timeout":True})
         with mock.patch.object(CHECKS, "_check_deployment", return_value=result):
             for action, body in (("preview", self.body), ("apply", approved)):
-                (status, answer), send, job = self.call("/api/image-updates/" + action, body)
+                response, send, job = self.call("/api/image-updates/" + action, body)
+                status, answer = response[:2]
                 self.assertEqual(400, status)
                 self.assertTrue(answer["image_check_failed"])
                 self.assertIn("timed out while checking lab/shared", answer["error"])

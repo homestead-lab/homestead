@@ -1602,8 +1602,6 @@ class H(HTTP.LimitedHandler):
             return self._send(404, {"error": "no route"})
         except CAPACITY_REVIEW.Rejected as e:
             return self._send(409, {"error": str(e), "capacity": e.plan, "review_required": True})
-        except UPDATE_ROLLOUTS.ImageCheckFailed as e:
-            return self._send(400, {"error": str(e), "image_check_failed": True})
         except PermissionError as e:
             return self._send(403, {"error": str(e)})
         except ValueError as e:
