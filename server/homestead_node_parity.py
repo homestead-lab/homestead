@@ -56,11 +56,12 @@ LONGHORN_SETTING = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/setting
 VIP_INTERFACE = re.compile(r'(?m)^  vip_interface: "?([A-Za-z0-9_.:-]{1,15})"?\n')
 # Exactly what the installer (bootstrap-k3s.sh) and Add-ons write for one
 # machine: nothing else in the values, so nothing anyone chose is changed.
-# Newer installs also give Longhorn its priority (addons.longhorn_values).
+# Newer installs also set priority and a per-host rebuild limit.
 INSTALLER_COPIES = re.compile(r"\s*persistence:\s*\n\s+defaultClassReplicaCount:\s*(\d+)\s*\n"
                               r"\s*defaultSettings:\s*\n\s+defaultReplicaCount:\s*(\d+)\s*"
-                              r"(?:priorityClass:\s*(" + re.escape(addons.LONGHORN_PRIORITY) + r")\s*)?"
-                              r"(?:defaultDataPath:\s*(/mnt/longhorn-os|/var/lib/longhorn)\s*)?")
+                              r"(?:priorityClass:\s*" + re.escape(addons.LONGHORN_PRIORITY) + r"\s*)?"
+                              rf"(?:concurrentReplicaRebuildPerNodeLimit:\s*{addons.LONGHORN_REBUILD_LIMIT}\s*)?"
+                              r"(?:defaultDataPath:\s*(?:/mnt/longhorn-os|/var/lib/longhorn)\s*)?")
 
 # The host steps this release takes; a host done with fewer is done again.
 HOST_STEPS = 2
@@ -451,9 +452,12 @@ def longhorn_copies(storing):
     have = int(match.group(1))
     if want <= have:
         return None
-    updated = addons.longhorn_values(want, priority=bool(match.group(3)))
-    if match.group(4):
-        updated += f"  defaultDataPath: {match.group(4)}\n"
+    # Replace only the two copy counts. Never inject newer chart defaults
+    # into an older installation when another storage host joins.
+    updated = values
+    for group in (2, 1):
+        start, end = match.span(group)
+        updated = updated[:start] + str(want) + updated[end:]
     # The chart's defaults reach a running Longhorn only at its install; the
     # setting is what it reads for each new volume now. It goes first: a
     # change saved meanwhile to either (409) leaves the rest to the next round,

@@ -210,6 +210,7 @@ class LonghornTests(Kept):
             spec = fake.sent[0][2]["spec"]
             self.assertEqual(copies, result["copies"])
             self.assertIn(f"defaultReplicaCount: {copies}", spec["valuesContent"])
+            self.assertIn("\n  concurrentReplicaRebuildPerNodeLimit: 2\n", spec["valuesContent"])
             self.assertEqual(("longhorn", "longhorn-system"), (spec["chart"], spec["targetNamespace"]))
 
     def test_status_says_what_is_there(self):

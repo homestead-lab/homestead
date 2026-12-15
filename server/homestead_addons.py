@@ -281,15 +281,16 @@ def _post_chart(name, spec):
 # and each volume attached there loses its disk mid-write: Homestead's own
 # data among them. At system-node-critical nothing a chart starts outranks it.
 LONGHORN_PRIORITY = "system-node-critical"
+# Leave disk bandwidth for live volumes when a storage host comes back.
+LONGHORN_REBUILD_LIMIT = 2
 
 
-def longhorn_values(copies, priority=True):
-    """The chart values Homestead writes for Longhorn - here, in the
-    installer (bootstrap-k3s.sh) and as nodes join (homestead_node_parity)."""
+def longhorn_values(copies):
+    """Fresh installation defaults shared with bootstrap-k3s.sh."""
     lines = ["persistence:", f"  defaultClassReplicaCount: {copies}",
-             "defaultSettings:", f"  defaultReplicaCount: {copies}"]
-    if priority:
-        lines.append(f"  priorityClass: {LONGHORN_PRIORITY}")
+             "defaultSettings:", f"  defaultReplicaCount: {copies}",
+             f"  priorityClass: {LONGHORN_PRIORITY}",
+             f"  concurrentReplicaRebuildPerNodeLimit: {LONGHORN_REBUILD_LIMIT}"]
     return "\n".join(lines + [""])
 
 
