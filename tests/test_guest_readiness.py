@@ -87,11 +87,18 @@ class GuestReadinessTests(unittest.TestCase):
                 with self.assertRaises(guest.NotReady):
                     self.check()
 
+    def renewed(self, index, delta):
+        self.leases[index]["spec"]["renewTime"] = datetime.datetime.fromtimestamp(NOW + delta, datetime.timezone.utc).isoformat()
+
     def test_missing_stale_future_wrong_owner_or_holder_lease_fail(self):
-        for delta in (-91, 31):
-            self.leases[1]["spec"]["renewTime"] = datetime.datetime.fromtimestamp(NOW + delta, datetime.timezone.utc).isoformat()
+        for delta in (-91, 31):     # its own host: the same clock stamped it
+            self.renewed(0, delta)
             with self.assertRaises(guest.NotReady):
                 self.check()
+        self.setUp()
+        self.renewed(1, -391)       # another host's, from before a shutdown
+        with self.assertRaises(guest.NotReady):
+            self.check()
         for field, value in (("holderIdentity", "wrong"), ("renewTime", "2027-01-01T00:00:00")):
             self.setUp()
             self.leases[1]["spec"][field] = value
@@ -99,6 +106,19 @@ class GuestReadinessTests(unittest.TestCase):
                 self.check()
         self.setUp()
         self.leases[1]["metadata"]["ownerReferences"][0]["uid"] = "replacement"
+        with self.assertRaises(guest.NotReady):
+            self.check()
+
+    def test_another_host_whose_clock_is_off_passes_while_ready(self):
+        # #1747: another host's clock stamps its Lease; its Ready condition,
+        # which the node controller keeps from seeing that Lease change, says
+        # whether its kubelet still renews.
+        for delta in (31, 3600, -200):
+            with self.subTest(delta=delta):
+                self.setUp()
+                self.renewed(1, delta)
+                self.check()
+        self.nodes[1]["status"]["conditions"] = [condition("Ready", "Unknown")]
         with self.assertRaises(guest.NotReady):
             self.check()
 
