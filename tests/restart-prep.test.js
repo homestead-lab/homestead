@@ -37,8 +37,11 @@ test("snapshot requires consent and double clicks submit one scoped job",async()
   const {c,nodes,requests}=demo();
   await c.restartPrep("host");
   assert.match(nodes["#prep_list"].innerHTML,/private&lt;disk>/);
+  assert.match(nodes["#prep_list"].innerHTML,/Reduce copying after restart[\s\S]*A snapshot captures[\s\S]*won’t restart any hosts/);
   c.reviewPrep(0,"snapshot");
   assert.match(nodes["#prep_review"].innerHTML,/one-time|keep this snapshot/);
+  assert.match(nodes["#prep_review"].innerHTML,/Data to read per copy[\s\S]*8.0 GiB[\s\S]*Recent changes included[\s\S]*5.0 GiB/);
+  assert.match(nodes["#prep_review"].innerHTML,/Restart it separately/);
   await c.submitPrep();
   assert.equal(requests.length,1);
   nodes["#prep_allow"]={checked:true};
@@ -102,7 +105,7 @@ test("a running check links to its job and cannot start a second check",async()=
   plan.active={title:"Checking disk",message:"Still checking",id:"abc"};
   await c.restartPrep("host");
   assert.match(nodes["#prep_list"].innerHTML,/View job/);
-  assert.doesNotMatch(nodes["#prep_list"].innerHTML,/Take one snapshot/);
+  assert.doesNotMatch(nodes["#prep_list"].innerHTML,/Include recent changes/);
   c.reviewPrep(0,"snapshot");
   assert.equal(nodes["#prep_review"],undefined);
 });

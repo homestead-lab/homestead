@@ -1609,13 +1609,13 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
     }
     button?.classList.toggle("on", show);
   };
-  // A long dialog has its own (#374): the box scrolls, so the button sits
-  // in it, pinned to its bottom corner.
+  // Keep the shortcut in the sticky header, clear of confirmations and actions.
   let dialogButton = null;
   const updateDialog = () => {
     const box = document.querySelector("#modal:not(.hidden) .modalbox");
-    const show = !!box && box.scrollTop > box.clientHeight * 1.2;
-    if (show && (!dialogButton || dialogButton.parentElement !== box)) {
+    const header = box?.querySelector(".modalhead");
+    const show = !!header && box.scrollTop > box.clientHeight * 1.2;
+    if (show && (!dialogButton || dialogButton.parentElement !== header)) {
       dialogButton?.remove();
       dialogButton = document.createElement("button");
       dialogButton.type = "button";
@@ -1625,12 +1625,12 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
       dialogButton.innerHTML = '<svg aria-hidden="true"><use href="#i-chevron-down"/></svg>';
       dialogButton.addEventListener("click", () => {
         const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-        const box = dialogButton.parentElement;
+        const box = dialogButton.closest(".modalbox");
         box?.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
         // Where a smooth scroll does not run (a hidden tab, some engines), go at once.
         setTimeout(() => { if (box && box.scrollTop > 0) box.scrollTop = 0; }, 700);
       });
-      box.appendChild(dialogButton);
+      header.insertBefore(dialogButton, header.querySelector("#mclose"));
     }
     dialogButton?.classList.toggle("on", show);
   };

@@ -796,11 +796,11 @@ function combinationDowntimeReview(downtime) {
 
 function moveStorageReview(prep) {
   if (!prep) return "";
-  if (prep.unavailable) return UI.callout("warn", "Could not check storage preparation",
-    'Close and review again, or continue without preparing storage. Recovery may take longer.'
+  if (prep.unavailable) return UI.callout("warn", "Could not check how much data needs copying",
+    'Close and review again, or skip this optional check. Storage may take longer to recover after each restart.'
     + '<select id="comboPreparation" aria-label="Storage preparation" onchange="moveConsentChanged()"><option value="">Choose an option</option><option value="skip">Skip preparation</option></select>');
   const rows = prep.volumes;
-  if (!rows.length) return UI.lead("No volumes need or qualify for faster restart preparation.");
+  if (!rows.length) return UI.lead("No extra storage checks are available for these restarts. Homestead will still wait for storage to recover.");
   const checks = rows.filter(v => v.check), snapshots = rows.filter(v => v.snapshot);
   const option = (value, text) => `<option value="${value}">${text}</option>`;
   const details = (list, take) => {
@@ -811,29 +811,31 @@ function moveStorageReview(prep) {
     return `<div data-prep-mode="${take ? "snapshot" : "check"}"${take && checks.length ? " hidden" : ""}>
       ${UI.more(`${list.length} ${list.length === 1 ? "volume" : "volumes"} · about ${amount} to read per copy`,
         UI.facts(list.map(v => [[v.namespace,v.claim].filter(Boolean).join("/"),
-          (take && v.snapshot ? "New snapshot" : "Existing snapshots") + " · " + size(bytes(v))]), {rows:true})
+          "Read " + size(bytes(v)) + " per copy" + (take && v.snapshot ? " including " + size(v.head) + " of recent changes" : "")]), {rows:true})
           + (prep.excluded ? UI.lead(`${prep.excluded} other volumes need no preparation or are ineligible.`) : ""))}
-      ${take ? UI.lead("A new snapshot lets Longhorn check recent changes too. It starts small. As apps overwrite data, each copy keeps the old blocks and uses more space.")
-        + UI.more("How to free space after the upgrade", UI.lead("Homestead keeps these snapshots. After the final health checks pass, open Jobs → completed upgrade → Review snapshot cleanup. Approve each removal separately. Longhorn can take time to merge the data and free unused space."))
+      ${take ? '<p>New snapshots start small. As apps overwrite files, each copy keeps the old blocks and uses more space.</p>'
+        + UI.more("How to remove snapshots", UI.lead("After the final health checks pass, open Jobs → completed upgrade → Review snapshot cleanup. Approve each removal separately. Longhorn may take time to free space."))
         + UI.ack("comboSnapshotConsent", `Create and keep ${count} one-time ${count === 1 ? "snapshot until I remove it" : "snapshots until I remove them"}.`, {onchange:"moveConsentChanged()"})
-        : UI.lead("Checking existing snapshots creates no new snapshot. No cleanup is needed.")}
+        : '<p>Later changes still need to sync. No cleanup is needed.</p>'}
       </div>`;
   };
   return `<section class="combo-copy-block combo-prep">
-    <label for="comboPreparation"><strong>Prepare storage before restarts</strong> ${UI.chip("Recommended","info")}</label>
-    <p>Matching snapshots let Longhorn skip copying unchanged data when a host returns. Checks can slow apps for several hours. Hosts stay online until checks pass, then updates start automatically.</p>
+    <label for="comboPreparation"><strong>Reduce copying after restarts?</strong> ${UI.chip("Optional","neutral")}</label>
+    <p>Apps can change files during a restart. Checking now helps the returning host skip copying unchanged data.</p>
     <select id="comboPreparation" onchange="movePreparationChanged(this)">
-      ${checks.length ? option("check","Check existing snapshots") : ""}
-      ${snapshots.length ? option("snapshot", checks.length ? "Include new snapshots" : "Create new snapshots") : ""}
-      ${option("skip", "Skip preparation")}</select>
+      ${checks.length ? option("check","Check up to the last snapshot") : ""}
+      ${snapshots.length ? option("snapshot","Include recent changes") : ""}
+      ${option("skip", "Skip this check")}</select>
+    <p data-prep-mode="prepare">A snapshot captures data at one moment so copies can be compared while apps run.</p>
     ${checks.length ? details(checks,false) : ""}${snapshots.length ? details(rows,true) : ""}
-    <p data-prep-mode="skip" hidden>Volumes may take longer to recover. Health checks still run before the next host.</p>
+    <p data-prep-mode="prepare"><strong>Checks can slow apps for hours.</strong> The upgrade starts automatically after checks pass.</p>
+    <p data-prep-mode="skip" hidden>Storage may take longer to recover. Homestead still waits for healthy copies before restarting the next host.</p>
   </section>`;
 }
 
 window.movePreparationChanged = select => {
   select.closest(".combo-prep").querySelectorAll("[data-prep-mode]").forEach(el => {
-    el.hidden = el.dataset.prepMode !== select.value;
+    el.hidden = el.dataset.prepMode === "prepare" ? select.value === "skip" : el.dataset.prepMode !== select.value;
   });
   const consent = $("#comboSnapshotConsent");
   if (consent) consent.checked = false;
@@ -882,7 +884,7 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       "Accept the untested steps and final combination for this upgrade.", {onchange:"moveConsentChanged()"}) : "";
     const downtime = combinationDowntimeReview(plan.downtime);
     const preparation = !!(plan.storage_prep?.unavailable || plan.storage_prep?.volumes.length);
-    const button = UI.button(custom ? "Start upgrade" : "Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected},${untestedDestination},${!!downtime},${preparation})`,
+    const button = UI.button(custom || preparation ? "Start upgrade" : "Start this move", `startCombinationMove(this,${jsArg(plan.id)},${jsArg(plan.checksum)},${hasUntested},${conditional},${rolling},${!!affected},${untestedDestination},${!!downtime},${preparation})`,
       {kind:"pri",attrs:`id="comboMoveStart" data-need="admin"${hasUntested || untestedDestination || conditional || rolling ? " disabled" : ""}`});
     const expires = plan.expires ? `<span>${icon("clock")}Review expires at ${esc(fmtClock(plan.expires * 1000))}</span>` : "";
     const notice = untestedDestination ? UI.callout("warn", "Untested destination",

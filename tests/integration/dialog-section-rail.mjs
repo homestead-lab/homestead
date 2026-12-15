@@ -105,6 +105,23 @@ try {
     if(width>640) await page.locator('#mbody .stepper-chip').nth(2).click();
     else await page.locator('#cloudflare-guide_section').selectOption('2');
     assert.equal(await page.evaluate(()=>guideSelection),2);
+    // The dialog's return-to-top shortcut once intercepted taps on the right
+    // side of the upgrade button after the last confirmation was checked.
+    await page.evaluate(()=>{
+      closeModal();
+      modal("Upgrade review", '<div style="height:300vh">Planned changes</div>'
+        + UI.actions(UI.cancel("Close") + UI.button("Start upgrade","window.testUpgradeClicked=true",{id:"testUpgrade",kind:"pri"})));
+      const box = document.querySelector(".modalbox");
+      box.scrollTop = box.scrollHeight;
+    });
+    const top = page.locator(".dialog-backtop.on");
+    await top.waitFor({state:"visible"});
+    const start = page.locator("#testUpgrade");
+    const rect = await start.boundingBox();
+    await page.mouse.click(rect.x + rect.width - 18, rect.y + rect.height / 2);
+    assert.equal(await page.evaluate(()=>window.testUpgradeClicked),true);
+    await top.click();
+    await page.waitForFunction(()=>document.querySelector(".modalbox").scrollTop === 0);
     assert.deepEqual(errors,[]);
     console.log(`Dialog standard passed: ${width}px ${theme}`);await context.close();
   }

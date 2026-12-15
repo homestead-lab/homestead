@@ -20,10 +20,10 @@ function moveProgress(job) {
   const recovery = paused && job.move.review_recovery;
   const notice = paused ? UI.callout("warn", recovery ? "First host monitoring paused" : preparing ? "Storage preparation stopped" : `Paused at step ${completed + 1} of ${steps.length}`,
     `<div>${esc(reason)}</div>`, {className:"combo-notice", actions:recovery ? moveRecoveryButton(job.id) : link}) : "";
-  const storage = preparing && !paused && operationActive(job) ? UI.callout("info","Preparing storage",esc(reason))
+  const storage = preparing && !paused && operationActive(job) ? UI.callout("info","Checking copies before the first restart",esc(reason),{actions:link})
     : prep === "done" ? UI.chip("Storage prepared","ok") : prep === "skip" ? UI.chip("Storage preparation skipped","neutral") : "";
   const cleanup = job.move.cleanup && job.status === "succeeded" ? UI.callout("ok","Final health checks passed",
-    "Review the one-time snapshots from this upgrade. Removal is optional. Longhorn may take time to merge data and free space.",
+    "You can now remove the snapshots created for this upgrade. Freeing the space can take time.",
     {actions:UI.button("Review snapshot cleanup",`reviewMoveCleanup(${jsArg(job.id)})`,{size:"sm",attrs:'data-need="admin"'})}) : "";
   const timeline = UI.steps(steps.map((step, index) => {
     let status = "Waiting", tone = "neutral";
@@ -57,7 +57,8 @@ function moveProgress(job) {
               {size:"sm", attrs:'data-need="admin"'}) : ""}</div>` : "")
         + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
   }));
-  return `${notice}${storage}<div class="combo-timeline">${timeline}</div>${cleanup}${paused ? "" : link}`;
+  const linkedAbove = paused || (preparing && operationActive(job));
+  return `${notice}${cleanup || storage}<div class="combo-timeline">${timeline}</div>${linkedAbove ? "" : link}`;
 }
 
 // A job's chip tone (UI.chip), here and in the VM imports list.
@@ -132,7 +133,7 @@ function renderOperations() {
 
 function operationCard(operation) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
     <div class="jobitemtop"><div><b>${UI.statusDot(({succeeded:"ok",failed:"bad",cancelled:"neutral"})[operation.status] || "warn")}${esc(operation.title)}</b>
-      <span>${operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
+      <span>${operation.move?.phase === "preparing" ? "Before step 1 · Storage checks" : operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
       ${UI.chip(moveNeedsAttention(operation) ? "Paused" : operation.status, operationTone(operation.status))}</div>
     ${moveProgress(operation)}
     ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
