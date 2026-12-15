@@ -7,7 +7,6 @@ proof of future failover. No SSH, API-port heuristics, writes or automatic retri
 """
 import base64
 import copy
-import datetime
 import hashlib
 from pathlib import Path
 import re
@@ -16,6 +15,7 @@ import urllib.parse
 import uuid
 
 import homestead_guest_readiness as GUEST
+import homestead_lease_clock as LEASE_CLOCK
 
 SCRIPT = "/usr/local/lib/homestead/guest-readiness.py"
 
@@ -79,14 +79,16 @@ def _host_fresh(read, name, now):
     if not name:
         return False
     node = read("/api/v1/nodes/" + urllib.parse.quote(name, safe=""))
-    lease = read("/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/" + urllib.parse.quote(name, safe=""))
+    path = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/" + urllib.parse.quote(name, safe="")
+    lease = read(path)
     meta, state = lease.get("metadata") or {}, lease.get("spec") or {}
-    renewed = datetime.datetime.fromisoformat(state.get("renewTime", "").replace("Z", "+00:00"))
+    # Renewed within 90 s by this copy's clock, not by the host's stamp (#1747).
+    renewing = LEASE_CLOCK.renewing(path, state, 90, now=now)
     return (_identity(node, "Node", "", name) and GUEST.condition(node, "Ready")
             and _identity(lease, "Lease", "kube-node-lease", name) and state.get("holderIdentity") == name
             and any(owner.get("kind") == "Node" and owner.get("uid") == node["metadata"]["uid"]
                     for owner in meta.get("ownerReferences", []))
-            and renewed.tzinfo is not None and -30 <= now - renewed.timestamp() <= 90)
+            and renewing)
 
 
 def status(item, read, *, limit=2700, now=None):
