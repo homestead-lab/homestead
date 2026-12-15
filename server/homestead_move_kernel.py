@@ -104,14 +104,25 @@ def order_first(observed, steps, first):
     return ordered
 
 
+def check_first_settings(first):
+    """The approved host preference and wait still apply after its restart."""
+    import homestead_os_rollout as rollout
+    settings = rollout.settings()
+    if rollout._soak_s(settings) != first["wait"]:
+        raise ValueError("The first host observation period changed. Review the upgrade again.")
+    if settings["canary"] != first["requested"]:
+        raise ValueError("The first host setting changed. Review the upgrade again.")
+
+
 def check_first(first):
+    """Avoid restarting the host running the leader first."""
     if not first:
         return
     import homestead_os_rollout as rollout
-    settings = rollout.settings()
-    if (settings["canary"] != first["requested"] or rollout._soak_s(settings) != first["wait"]
-            or first["name"] == rollout.own_node()):
-        raise ValueError("The first host or observation period changed. Review the upgrade again.")
+    check_first_settings(first)
+    if first["name"] == rollout.own_node():
+        raise ValueError(f"Homestead now coordinates updates from {first['name']}. "
+                         "Review the upgrade again to choose a different first host.")
 
 
 def preflight(steps, *, downtime=None):
