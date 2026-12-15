@@ -479,6 +479,19 @@ class NodeParityTests(unittest.TestCase):
         self.assertIn("keep 2 copies", PARITY.copies_tick())
         sent = next(body for _, path, body in cluster.sent if path == f"{HELM}/longhorn")["spec"]["valuesContent"]
         self.assertNotIn("priorityClass", sent)
+        self.assertNotIn("concurrentReplicaRebuildPerNodeLimit", sent)
+
+    def test_join_keeps_older_default_and_respects_custom_rebuild_limits(self):
+        base = INSTALLER_LONGHORN + "  priorityClass: system-node-critical\n"
+        for limit in ("", "  concurrentReplicaRebuildPerNodeLimit: 1\n"):
+            with self.subTest(limit=limit):
+                values = base + limit + "  defaultDataPath: /mnt/longhorn-os\n"
+                cluster = Cluster([node("a"), node("b")], [chart("longhorn", values), setting("1")])
+                self.bind(cluster)
+                PARITY._seen_ready = None
+                PARITY.copies_tick()
+                actual = cluster.object(f"{HELM}/longhorn")["spec"]["valuesContent"]
+                self.assertEqual(values if limit else values.replace("Count: 1", "Count: 2"), actual)
 
     def test_new_installer_storage_path_is_preserved_when_more_hosts_join(self):
         for path in ("/mnt/longhorn-os", "/var/lib/longhorn"):

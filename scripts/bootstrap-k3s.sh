@@ -629,6 +629,7 @@ $CHART_VERSION
     defaultSettings:
       defaultReplicaCount: 1
       priorityClass: system-node-critical
+      concurrentReplicaRebuildPerNodeLimit: 2
       defaultDataPath: $LONGHORN_DATA_PATH
 EOF
   apply "$MANIFESTS/longhorn.yaml"

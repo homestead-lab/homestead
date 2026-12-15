@@ -70,7 +70,7 @@ async function lhSettingsPaint() {
     </div>
     <div class="lh-group">
       <h3>Rebuilds and cleanup</h3>
-      ${number("lh_rebuild","Simultaneous rebuilds per host",cap.rebuild_limit ?? 5,1,10,"Fewer rebuilds at once leave more disk and network capacity for apps.")}
+      ${number("lh_rebuild","Simultaneous rebuilds per host",cap.rebuild_limit ?? 2,1,10,"New Homestead installations start at 2. A lower limit reduces disk and network load but can leave copies waiting longer.")}
       ${cap.replenish_choices ? settingRow("Wait before replacing a copy",
         "A longer wait avoids unnecessary copying during short restarts. A failed host leaves fewer copies for longer.",
         `<select id="lh_replenish" ${admin ? "" : "disabled"}>${[...new Set([...cap.replenish_choices, cap.replenish_wait])].sort((a,b) => a-b)
