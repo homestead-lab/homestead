@@ -68,9 +68,12 @@ def collect(read, now=None):
     SHARED.update_file(_path(), update, _lock, {})
 
 
-def headline(label, count, copies, warnings):
+def headline(label, count, copies, warnings, *, retries=0):
     """Describe only what this volume's complete copies and their own drives show."""
-    title = f"{label} rebuild failed {count} time{'s' if count != 1 else ''}."
+    if retries and count == 1:
+        title = f"{label} received {retries + 1} rebuild requests during one recovery."
+    else:
+        title = f"{label} rebuild failed {count} time{'s' if count != 1 else ''}."
     whole = [copy for copy in copies or [] if copy.get("whole")]
     if len(whole) != 1:
         return title
@@ -105,13 +108,21 @@ def by_volume(engines, degraded):
     if not owners:
         return {}
     out = {}
-    for row in SHARED.read_json(_path(), {}).values():
+    for row in sorted(SHARED.read_json(_path(), {}).values(), key=lambda r: r["last"]):
         name = owners.get(row["engine"])
         since = degraded.get(name)
         if since is None or row["last"] < since:
             continue
         entry = out.setdefault(name, {"count": 0, "last": 0})
-        entry["count"] += row["count"] if row["first"] >= since else 1
+        count = row["count"] if row["first"] >= since else 1
+        # Longhorn can reject the same start request many times within
+        # seconds. Only collapse a short, identical already-running event.
+        # Never suppress file I/O errors or independently timed failures.
+        if (count > 1 and 0 < row["first"] <= row["last"] <= row["first"] + 10
+                and row["reason"].endswith("cannot set rebuilding=true from state rebuilding")):
+            entry["retries"] = entry.get("retries", 0) + count - 1
+            count = 1
+        entry["count"] += count
         if row["last"] >= entry["last"]:
             reason, advice = _explain(row["reason"])
             entry.update(last=row["last"], reason=reason, advice=advice)

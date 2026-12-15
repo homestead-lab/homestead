@@ -472,10 +472,11 @@ function combinationMoveStatus(installed, job) {
     const {phase, completed, steps} = job.move;
     const step = steps[completed];
     const title = phase === "paused" ? "Move paused" : job.move.custom ? "Upgrading cluster" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
-    const progress = phase === "preparing" ? "Preparing storage" : phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
+    const progress = job.move.review_recovery ? `${completed} of ${steps.length} steps complete` : phase === "preparing" ? "Preparing storage" : phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
       `<div class="combo-current">${progress}</div>${job.move.checking && phase !== "paused" ? UI.chip("Checking health", "info") : ""}<div class="combo-wait">${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
-      {className:"combo-notice", actions:UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
+      {className:"combo-notice", actions:(job.move.review_recovery ? moveRecoveryButton(job.id) : "")
+        + UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
   }
   const route = installed.move;
   if (installed.restart_node) {
@@ -511,6 +512,58 @@ window.refreshCombinationMove = () => {
 function combinationMoveRequest(action, body) {
   return api("/api/cluster/components/move/" + action, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 }
+
+function moveRecoveryButton(id) {
+  return window.can?.("admin") ? UI.button("Review and continue", `reviewMoveRecovery(${jsArg(id)})`,
+    {size:"sm",kind:"pri",attrs:'data-need="admin"'}) : "";
+}
+
+function moveRecoveryDetails(review) {
+  const {host, recovered, security, steps, until, downtime, release} = review;
+  const waiting = until * 1000 > Date.now();
+  const next = waiting ? `Monitoring of ${esc(host)} continues until ${fmtNext(until * 1000)}.`
+    : "The monitoring period has ended. Homestead will check the first host again.";
+  return `<div class="combo-review">
+    ${UI.callout("ok", recovered.length ? "Storage has recovered" : "Cluster health checks passed",
+      recovered.length ? `All required copies are healthy for ${recovered.map(esc).join(", ")}. Host, app and VM checks passed.`
+        : `${esc(host)} has updated. No other host has restarted as part of this upgrade.`)}
+    ${UI.lead(next + " If checks pass, the remaining steps start automatically.")}
+    ${UI.more(`${steps.length} ${steps.length === 1 ? "step" : "steps"} remaining · ${steps[0].name} next`,
+      UI.facts(steps.map(s => [s.name, `${esc(s.from)} → ${esc(s.to)}`]), {rows:true})
+        + (release ? UI.lead(`Homestead ${esc(release)} verified the same versions and remaining steps.`) : ""))}
+    ${downtime.length ? UI.callout("warn","During restarts",downtime.map(d =>
+      `<div>${esc(d.claim)} on ${esc(d.host)} · ${d.paused ? "Backups and transfers will pause." : "Already offline. Leave this disk unused until the host returns."}</div>`).join("")) : ""}
+    ${security.length ? UI.more("Security updates remain separate", UI.lead(security.map(esc).join(" · ") + ". Review these in Host updates after the upgrade.")) : ""}
+    <p class="dim small">The original restart and storage approvals still apply.</p></div>`;
+}
+
+window.reviewMoveRecovery = async id => {
+  childModal("Review paused upgrade", '<div id="moveRecovery" role="status">Checking hosts, storage, alerts and the remaining steps…</div>');
+  const root = $("#moveRecovery");
+  const retry = error => {
+    if (!root || $("#moveRecovery") !== root) return;
+    root.innerHTML = UI.callout("warn", "Upgrade still paused", esc(error.message))
+      + UI.actions(UI.cancel("Close") + UI.button("Check again", `reviewMoveRecovery(${jsArg(id)})`));
+  };
+  try {
+    const review = await combinationMoveRequest("recovery", {id});
+    if (!root || $("#moveRecovery") !== root) return;
+    root.innerHTML = moveRecoveryDetails(review) + UI.actions(UI.cancel("Close")
+      + UI.button("Continue upgrade", "", {kind:"pri",id:"moveRecoveryConfirm",attrs:'data-need="admin"'}));
+    const button = $("#moveRecoveryConfirm");
+    button.onclick = async () => {
+      if (button.disabled || $("#moveRecovery") !== root) return;
+      button.disabled = true;
+      button.textContent = "Checking again…";
+      try {
+        const result = await combinationMoveRequest("resume", {id, expires:review.expires, token:review.token, confirm:true});
+        if ($("#moveRecovery") === root) closeModal();
+        toast(result.message, "ok");
+        refreshOperations(true);
+      } catch (error) { retry(error); }
+    };
+  } catch (error) { retry(error); }
+};
 
 window.moveConsentChanged = () => {
   const button = $("#comboMoveStart");

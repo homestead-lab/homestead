@@ -406,7 +406,7 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
                     for disk in node.get("disk_issues") or []:
                         if disk.get("reason"):
                             warnings.setdefault((node.get("name"), disk.get("disk")), []).append(disk["reason"])
-                title = REBUILD_FAILURES.headline(label, count, volume.get("copies"), warnings)
+                title = REBUILD_FAILURES.headline(label, count, volume.get("copies"), warnings, retries=failure.get("retries", 0))
             detail = f"{failure['advice']} Latest error: {failure['reason']}"
             retry = volume.get("rebuild") or {}
             pct = retry.get("pct") if not retry.get("error") else None

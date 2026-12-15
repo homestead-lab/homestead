@@ -12,6 +12,7 @@ import homestead_operations as OPS
 import homestead_validated as POLICY
 import homestead_validation_parts as PARTS
 import homestead_move_kernel as KERNEL
+import homestead_move_recovery as RECOVERY
 import homestead_move_storage as STORAGE
 import homestead_custom_move as CUSTOM
 
@@ -101,7 +102,7 @@ def _review(ref):
     return plan
 
 
-def _check_live(ref, index):
+def _check_live(ref, index, *, review_release=False):
     plan = _review(ref)
     report = None
     if "custom" in plan:
@@ -111,6 +112,10 @@ def _check_live(ref, index):
             plan.get("strategy") == "latest" and not ref.get("approved")))
     else:
         observed, doc, versions = _live(plan["target_id"])
+        if review_release and observed["homestead"] != plan["source"]["homestead"]:
+            # Only the isolated copy in a recovery review may be re-pinned.
+            # The signed target, package, route and actual inventory still have to match below.
+            RECOVERY.review_release(plan, observed["homestead"])
     expected = plan["steps"][index - 1]["spec"] if index else plan["source"]
     if observed != expected:
         raise ValueError("The installed versions or host settings differ from the reviewed step. Review the cluster again.")
@@ -335,10 +340,8 @@ def start(body):
             return _public(item)
 
 
-def authorized_step(operation_id, *, pending_child_id=None):
-    """For the private dispatcher while the policy lock is held. Never accept a step from an HTTP caller."""
-    items = OPS.stored()
-    item = _job(items, operation_id)
+def _require_approval(item):
+    """The same live consents and deadline guard both recovery and dispatch."""
     ref = item["ref"]
     plan = _review(ref)
     if (item["status"] != "running" or item.get("cancel_request") or ref.get("approved") is not True
@@ -350,6 +353,15 @@ def authorized_step(operation_id, *, pending_child_id=None):
             or (plan["target_pin"].get("untested") and ref.get("accept_destination") is not True)
             or time.time() >= ref.get("deadline", 0) or not 0 <= ref["idx"] < len(plan["steps"])):
         raise ValueError("The move no longer authorizes this step.")
+    return plan
+
+
+def authorized_step(operation_id, *, pending_child_id=None):
+    """For the private dispatcher while the policy lock is held. Never accept a step from an HTTP caller."""
+    items = OPS.stored()
+    item = _job(items, operation_id)
+    ref = item["ref"]
+    plan = _require_approval(item)
     children = _children(items, item)
     if pending_child_id:
         if (ref["stage"] not in ("dispatching", "waiting") or len(children) != 1 or children[0]["id"] != pending_child_id
@@ -464,6 +476,8 @@ def resolve(item):
         except Exception as error:
             # Even a timeout is ambiguous after dispatch. Never repeat a write on recovery.
             ref["stage"] = "paused"
+            if stage == "observing" and ref["observation"].get("alert_stop"):
+                return "running", progress, RECOVERY.summary(item)
             return "running", progress, f"Move paused. {OPS.plain_message(str(error))} Cancel the remaining steps to start a new review."
 
 
@@ -502,6 +516,9 @@ def job_view(item, out):
     out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
                    "steps": [{"name": f"Restart {s['node']}" if s["part"] == "kernel" else PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
+    if RECOVERY.eligible(item):
+        out["move"]["review_recovery"] = True
+        out["message"] = RECOVERY.summary(item)
     if ref.get("checking") or (ref.get("settling") or {}).get("message"):
         out["move"]["checking"] = True
     if ref.get("preparation"):
@@ -526,6 +543,8 @@ def register(ops):
 
 
 ROUTES = {
+    ("POST", "/api/cluster/components/move/recovery"): ("admin", lambda request: RECOVERY.review(request.body)),
+    ("POST", "/api/cluster/components/move/resume"): ("admin", lambda request: RECOVERY.resume(request.body)),
     ("POST", "/api/cluster/components/move/preview"): ("admin", lambda request: preview(request.body)),
     ("POST", "/api/cluster/components/move/start"): ("admin", lambda request: start(request.body)),
     ("POST", "/api/cluster/components/move/cancel"): ("admin", lambda request: cancel(request.body.get("id"))),

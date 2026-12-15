@@ -31,7 +31,8 @@ function volumeProblem(x) {
     if (failure.headline) {
       const latest = x.rebuild?.error || failure.reason;
       const retry = x.rebuild && !x.rebuild.error ? `Current attempt ${+x.rebuild.pct || 0}%. ` : "";
-      return { tone: "bad", chip: "Rebuild failed", headline: failure.headline, note: failure.headline,
+      const repeated = failure.retries && failure.count === 1 && !x.rebuild?.error;
+      return { tone: repeated ? "warn" : "bad", chip: repeated ? "Rebuild retries" : "Rebuild failed", headline: failure.headline, note: failure.headline,
         line: `${retry}${failure.advice} Latest error: ${latest}` };
     }
     const attempts = `${failure.count} failed rebuild${failure.count === 1 ? "" : "s"}`;
