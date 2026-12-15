@@ -237,7 +237,7 @@ def _volume(entry):
     return str(entry.get("key") or "").removeprefix(VOLUME) or "a volume"
 
 
-def watch(canary, now=None):
+def watch(canary, now=None, *, skip_wait=False):
     """One look at the soaking canary: ("wait", message), ("go", message) or
     ("stop", why)."""
     now = time.time() if now is None else now
@@ -284,21 +284,25 @@ def watch(canary, now=None):
     # A continued run credits the time the host already ran its updates.
     left = wait - (now - since) - float(canary.get("credit") or 0)
     mending = ", ".join(_volume(e) for e in repairing[:3])
-    if left > 0:
+    if left > 0 and not skip_wait:
         return "wait", (f"Monitoring {node}. The other hosts follow in {int(left // 3600)} h "
                         f"{int(left % 3600 // 60)} min if checks pass."
                         + (f" Longhorn is repairing {mending}." if mending else ""))
     if repairing:
+        if skip_wait:
+            return "wait", f"Wait for Longhorn to finish repairing {mending}, then check again."
         return "wait", (f"{node} is the canary: {words} passed. Waiting for Longhorn to finish repairing {mending}, "
                         f"for at most {VOLUME_SETTLE // 3600} h after its alert")
     waiting = pending(since, now)
     if waiting:
         row = waiting[0]
         title = row.get("title") or "a condition"
+        if skip_wait:
+            return "wait", f"Homestead is still checking {title}. Check again after it clears."
         if -left >= SETTLE:
             unread = " Homestead could not check it for over an hour." if row.get("stale") else ""
             return "stop", (f"{title} neither cleared nor was raised as an alert within {SETTLE // 3600} h "
                             f"after the canary's {period}.{unread} The other hosts were left as they are")
         return "wait", (f"{node} is the canary: {words} passed. Waiting up to {SETTLE // 3600} h for "
                         f"{title} to clear or to be raised as an alert")
-    return "go", f"{node} passed {words} as the canary"
+    return "go", f"{node} passed its checks" if skip_wait else f"{node} passed {words} as the canary"

@@ -2065,6 +2065,7 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-profile,.combo-hint,.combo-safety,.combo-impact,.combo-notice.ui-callout{color:color-mix(in srgb,var(--tx) 27%,var(--mut));font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .combo-hint{font-size:12px}
 .combo-wait{margin-top:5px;color:var(--tx);font-size:13px;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
+.combo-monitor{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin:6px 0;color:var(--mut);font-size:12px}
 .combo-hint .btnicon{margin-right:6px;vertical-align:-2px}
 .combo-safety{display:flex;align-items:flex-start;gap:9px}
 .combo-safety .btnicon{flex:none;margin-top:2px;color:var(--tone-info)}

@@ -523,6 +523,9 @@ def job_view(item, out):
     if RECOVERY.eligible(item):
         out["move"]["review_recovery"] = True
         out["message"] = RECOVERY.summary(item)
+    if RECOVERY.can_skip_wait(item):
+        obs = ref["observation"]
+        out["move"]["monitoring_until"] = obs["since"] + obs["wait"]
     if ref.get("checking") or (ref.get("settling") or {}).get("message"):
         out["move"]["checking"] = True
     if ref.get("preparation"):
@@ -549,6 +552,8 @@ def register(ops):
 ROUTES = {
     ("POST", "/api/cluster/components/move/recovery"): ("admin", lambda request: RECOVERY.review(request.body)),
     ("POST", "/api/cluster/components/move/resume"): ("admin", lambda request: RECOVERY.resume(request.body)),
+    ("POST", "/api/cluster/components/move/skip-wait/review"): ("admin", lambda request: RECOVERY.review(request.body, skip_wait=True)),
+    ("POST", "/api/cluster/components/move/skip-wait"): ("admin", lambda request: RECOVERY.resume(request.body, skip_wait=True)),
     ("POST", "/api/cluster/components/move/preview"): ("admin", lambda request: preview(request.body)),
     ("POST", "/api/cluster/components/move/start"): ("admin", lambda request: start(request.body)),
     ("POST", "/api/cluster/components/move/cancel"): ("admin", lambda request: cancel(request.body.get("id"))),

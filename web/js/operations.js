@@ -51,6 +51,10 @@ function moveProgress(job) {
     return {title:step.name, asideHtml:UI.chip(status,tone),
       detailHtml:`<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
         + (active && reason ? `<div class="combo-wait">${esc(reason)}</div>` : "")
+        + (active && observing && job.status === "running" && job.move.monitoring_until
+          ? `<div class="combo-monitor"><span>Monitoring until ${fmtNext(job.move.monitoring_until * 1000)}</span>${
+            window.can?.("admin") ? UI.button("Skip remaining wait…", `reviewMoveRecovery(${jsArg(job.id)}, true)`,
+              {size:"sm", attrs:'data-need="admin"'}) : ""}</div>` : "")
         + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
   }));
   return `${notice}${storage}<div class="combo-timeline">${timeline}</div>${cleanup}${paused ? "" : link}`;

@@ -152,6 +152,14 @@ checks keep passing and no new degraded or critical alert is raised in that
 time, the other hosts follow, one at a time. If a check fails, the run stops and
 the other hosts keep what they run.
 
+During a managed cluster upgrade, an administrator can open **Jobs**, select
+the running upgrade and choose **Skip remaining wait…** under the first host.
+Review the next restart and any downtime. **Keep monitoring** leaves the timer
+alone. **Skip wait and continue** repeats the health and alert checks. If they
+pass, the next host may restart immediately. A problem that appears later
+could affect more hosts. This choice applies only to this upgrade. It cannot
+clear a paused job or bypass a storage repair.
+
 A volume that is degraded, with a copy missing or rebuilding, is something a
 restart causes and Longhorn repairs. It stops the run only if it is still
 degraded six hours after its alert was raised, or is degraded again after
