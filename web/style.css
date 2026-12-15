@@ -2085,6 +2085,10 @@ html[data-theme="light"] .compose-editor{background:#fff}
 .combo-timeline li:has(.ui-chip.ok) .ui-step-num{background:var(--tone-ok-bg);color:var(--tone-ok);border-color:transparent}
 .combo-timeline li:has(.ui-chip.warn) .ui-step-num{background:var(--tone-warn-bg);color:var(--tone-warn);border-color:transparent}
 .combo-timeline .ui-step-detail{display:grid;gap:6px}
+.combo-timeline .ui-more.combo-log{min-width:0;margin:0}
+.combo-log summary small{margin-left:auto;font-weight:400}
+.combo-log:not([open]) summary small{display:none}
+.combo-log pre{margin:4px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surf3);color:var(--tx);font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(26vh,220px);overflow:auto;overscroll-behavior:contain}
 .combo-delta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 9px;color:var(--mut);font:500 12.5px/1.6 "JetBrains Mono",monospace}
 .combo-delta strong{color:var(--tx);font-weight:600}
 .combo-timeline .ui-step-detail>.ui-more{border:0;padding:0}

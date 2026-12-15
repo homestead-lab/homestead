@@ -424,9 +424,12 @@ def resolve(item):
                     if child["ref"].get("health_wait"):
                         ref["checking"] = True
                         return "running", progress, OPS.plain_message(child["ref"]["health_wait"])
-                    if child["ref"].get("phase") == "host-check" and child.get("message"):
-                        return "running", progress, OPS.plain_message(child["message"])
-                    return "running", progress, f"Waiting for the {plan['steps'][index]['part']} upgrade in Jobs."
+                    # Forward the public status only. Output stays in the step's
+                    # own role-filtered log, never in the parent job history.
+                    step = plan["steps"][index]
+                    label = step.get("node") or PARTS.NAMES.get(step["part"], step["part"])
+                    message = child.get("message") or f"Preparing the update for {label}."
+                    return "running", progress, OPS.plain_message(message)
                 if child["status"] != "succeeded":
                     raise ValueError(child.get("message") or "The component upgrade did not finish successfully. Check its job before continuing.")
                 if plan["steps"][index]["part"] == "kernel":

@@ -470,11 +470,12 @@ function conditionalOffer(installed) {
 function combinationMoveStatus(installed, job) {
   if (job) {
     const {phase, completed, steps} = job.move;
+    const live = window.moveStepStatus?.(job);
     const step = steps[completed];
     const title = phase === "paused" ? "Move paused" : job.move.custom ? "Upgrading cluster" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
     const progress = job.move.review_recovery ? `${completed} of ${steps.length} steps complete` : phase === "preparing" ? "Preparing storage" : phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
-      `<div class="combo-current">${progress}</div>${job.move.checking && phase !== "paused" ? UI.chip("Checking health", "info") : ""}<div class="combo-wait">${esc(job.message?.replace(/^Move paused\. /, ""))}</div>`,
+      `<div class="combo-current">${progress}</div>${live?.stage && phase !== "paused" ? UI.chip(live.stage + (live.pct !== null ? ` · ${live.pct}%` : ""), "info") : ""}<div class="combo-wait">${esc(live?.message ?? job.message?.replace(/^Move paused\. /, ""))}</div>`,
       {className:"combo-notice", actions:(job.move.review_recovery ? moveRecoveryButton(job.id) : "")
         + UI.button("View move in Jobs", `openJob(${jsArg(job.id)})`, {size:"sm"})});
   }

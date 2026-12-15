@@ -797,6 +797,18 @@ class RolloutTests(unittest.TestCase):
         self.assertIn("needs attention", message)
         self.assertIn("cannot tell whether", message)
 
+    def test_managed_upgrade_reports_the_active_host_stage_without_a_fake_percentage(self):
+        rollout = dict(id="run", nodes=["host"], move={"move_id":"parent"}, phase="installing",
+                       message="Installing kernel updates on host.", output=["host said installing modules"])
+        item = {"ref":{"rollout":"run"}}
+        with mock.patch.object(ROLLOUT, "_load", return_value={"rollout":rollout}):
+            self.assertEqual(("running", 0, rollout["message"]), self.resolve(item))
+            self.assertEqual("Installing", item["upgrade_stage"])
+            self.assertTrue(item["history"][0]["output"])
+            rollout.update(phase="restarting", message="Draining and restarting host")
+            self.assertEqual(("running", 0, rollout["message"]), self.resolve(item))
+            self.assertEqual("Restarting", item["upgrade_stage"])
+
     def test_a_hosts_install_output_goes_to_the_jobs_log_not_its_message(self):
         self.hosts.upgrade_state = lambda name, run=None: {"running": True, "code": None, "active": True,
                                                            "last": "Setting up curl (8.5.0)"}

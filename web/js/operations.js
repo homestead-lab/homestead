@@ -8,15 +8,106 @@ function moveNeedsAttention(job) {
   return operationActive(job) && job.move?.phase === "paused";
 }
 
-function moveProgress(job) {
+function moveStepStatus(job) {
+  const move = job.move;
+  const component = move.child && STATE.data.operations?.find(item => item.id === move.child);
+  const running = move.phase === "waiting" && operationActive(job) && !move.checking;
+  let message = (job.message || "").replace(/^Move paused\. /, "");
+  let stage = move.checking ? "Checking health" : "";
+  if (running && component) {
+    if (component.status === "succeeded") {
+      stage = "Checking health";
+      message = "Update finished. Checking cluster health before continuing.";
+    } else {
+      stage = component.status === "queued" ? "Queued" : component.upgrade_stage || "Updating";
+      message = component.message || message;
+    }
+  }
+  // A move already in progress may still have a status saved by an older release.
+  if (running) message = message.replace(/\. Its latest output is in the job's Log, under Jobs\.$/, ".")
+    .replace(/^Waiting for the .+ upgrade in Jobs\.$/, "Waiting for the next update from the cluster.");
+  const pct = running && component?.kind === "platform-upgrade" && operationActive(component)
+    && component.progress > 0 && component.progress < 100 ? Math.round(component.progress) : null;
+  return {component, message, stage, pct};
+}
+
+function moveLogPanel(job, previous, finished) {
+  const id = job.move.child;
+  const same = previous?.dataset?.stepLog === id;
+  const state = same ? previous.querySelector("small").textContent : "";
+  const lines = same ? previous.querySelector("pre").textContent : "";
+  return `<details class="ui-more combo-log" data-mkey="log-${esc(id)}" data-disclosure="step-log-${esc(job.id)}"
+      data-step-log="${esc(id)}" data-step-parent="${esc(job.id)}" ontoggle="toggleMoveLog(this)">
+    <summary>${finished ? "Step log" : "Live log"}<small class="dim">${esc(state)}</small></summary>
+    <pre class="mono" tabindex="0" aria-label="Upgrade step output">${esc(lines)}</pre>
+  </details>`;
+}
+
+function moveLogLines(data) {
+  const lines = (data.history || []).map(row => {
+    const time = new Date(row.t);
+    const stamp = isNaN(time) ? "" : time.toLocaleTimeString([], {hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    return [stamp, row.m].filter(Boolean).join("  ");
+  });
+  for (const source of data.sources || []) {
+    lines.push(...[source.title, source.note, source.text].filter(Boolean));
+  }
+  return lines.join("\n") || data.message || "Waiting for the first log entry…";
+}
+
+window.toggleMoveLog = panel => {
+  panel.stepPoll?.stop();
+  if (!panel.open || !panel.isConnected) return;
+  const {stepLog:id, stepParent:parent} = panel.dataset;
+  const state = panel.querySelector("small"), output = panel.querySelector("pre");
+  const current = () => panel.isConnected && panel.open && panel.dataset.stepLog === id && panel.dataset.stepParent === parent;
+  let completed;
+  state.textContent = "Loading…";
+  panel.stepPoll = UI.poll(async signal => {
+    if (!current()) return false;
+    try {
+      const read = key => api(`/api/operations/log?id=${encodeURIComponent(key)}`, {keep:true,signal});
+      const data = completed || await read(id);
+      if (!current() || UI.pollCancelled(signal) || data.id !== id) return false;
+      let live = operationActive(data);
+      let lines = moveLogLines(data);
+      if (parent && data.status === "succeeded" && data.finished_at) {
+        // Once the installer stops, only the parent records recovery checks.
+        // Follow those until this step ends. Never mix two hosts' output.
+        completed = data;
+        const move = await read(parent);
+        if (!current() || UI.pollCancelled(signal) || move.id !== parent) return false;
+        live = operationActive(move) && move.move?.child === id && move.move.phase === "waiting";
+        if (live) {
+          const history = (move.history || []).filter(row => row.t >= data.finished_at && !row.output);
+          if (history.length) lines += "\n" + moveLogLines({history});
+        }
+      }
+      const selection = window.getSelection?.();
+      if (selection && !selection.isCollapsed && selection.containsNode(output, true)) return;
+      const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 12;
+      lines = lines.slice(-16000);
+      if (output.textContent !== lines) {
+        output.textContent = lines;
+        if (follow) output.scrollTop = output.scrollHeight;
+      }
+      state.textContent = live ? "Every 3 seconds" : "Finished";
+      return live;
+    } catch (error) {
+      if (!current() || UI.pollCancelled(signal)) return false;
+      state.textContent = "Unavailable · Retrying";
+    }
+  }, 3000);
+};
+
+function moveProgress(job, previous) {
   if (job.kind !== "combination-move" || !job.move) return "";
-  const {steps, completed, child, checking, phase} = job.move;
+  const {steps, completed, child, phase} = job.move;
   const paused = moveNeedsAttention(job);
-  const component = child && STATE.data.operations?.find(item => item.id === child);
+  const {component, message:reason, stage, pct} = moveStepStatus(job);
   const prep = job.move.preparation;
   const preparing = prep === "check" || prep === "snapshot";
   const link = component ? UI.button(preparing ? "View storage checks" : "View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
-  const reason = (job.message || "").replace(/^Move paused\. /, "");
   const recovery = paused && job.move.review_recovery;
   const releaseReview = recovery && job.move.release_review;
   const notice = paused ? UI.callout("warn", releaseReview ? "Homestead updated · Review required" : recovery ? "First host monitoring paused" : preparing ? "Storage preparation stopped" : `Paused at step ${completed + 1} of ${steps.length}`,
@@ -49,19 +140,22 @@ function moveProgress(job) {
       status = index === completed && child ? "Check update job" : "Stopped";
     } else if (active) {
       const stopped = component && ["failed", "cancelled"].includes(component.status);
-      status = stopped ? "Check update job" : checking || component?.status === "succeeded" ? "Checking health" : child ? "Updating" : "Checking";
+      status = stopped ? "Check update job" : stage || (child ? "Updating" : "Checking");
+      if (pct !== null && !stopped) status += ` · ${pct}%`;
       tone = stopped ? "warn" : "info";
     }
     return {title:step.name, asideHtml:UI.chip(status,tone),
       detailHtml:`<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
         + (active && reason ? `<div class="combo-wait">${esc(reason)}</div>` : "")
+        + (active && phase === "waiting" && child && previous !== false
+          ? moveLogPanel(job, previous, ["failed","cancelled"].includes(component?.status)) : "")
         + (active && observing && job.status === "running" && job.move.monitoring_until
           ? `<div class="combo-monitor"><span>Monitoring until ${fmtNext(job.move.monitoring_until * 1000)}</span>${
             window.can?.("admin") ? UI.button("Skip remaining wait…", `reviewMoveRecovery(${jsArg(job.id)}, true)`,
               {size:"sm", attrs:'data-need="admin"'}) : ""}</div>` : "")
         + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
   }));
-  const linkedAbove = paused || (preparing && operationActive(job));
+  const linkedAbove = paused || (preparing && operationActive(job)) || (phase === "waiting" && previous !== false && operationActive(job));
   return `${notice}${cleanup || storage}<div class="combo-timeline">${timeline}</div>${linkedAbove ? "" : link}`;
 }
 
@@ -127,7 +221,7 @@ function renderOperations() {
     ${active.length ? `<span class="jobsummarypct">${Math.round(latest.progress || 0)}%</span>` : ""}
     <span class="jobchev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></span>`);
   $("#jobSummary").setAttribute("aria-expanded", String(operationPanelOpen));
-  const list = items.slice(0, 12).map(operationCard).join("");
+  const list = items.slice(0, 12).map(item => operationCard(item, false)).join("");
   writeJobMarkup($("#jobList"), list);
   paintJobsDialog();
   if (window.paintBell) paintBell();
@@ -135,11 +229,11 @@ function renderOperations() {
   if (window.applyRole) window.applyRole();
 }
 
-function operationCard(operation) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
+function operationCard(operation, previous) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
     <div class="jobitemtop"><div><b>${UI.statusDot(({succeeded:"ok",failed:"bad",cancelled:"neutral"})[operation.status] || "warn")}${esc(operation.title)}</b>
       <span>${operation.move?.phase === "preparing" ? "Before step 1 · Storage checks" : operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
       ${UI.chip(moveNeedsAttention(operation) ? "Paused" : operation.status, operationTone(operation.status))}</div>
-    ${moveProgress(operation)}
+    ${moveProgress(operation, previous)}
     ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
     <div class="jobfoot"><span>${operation.move && operationActive(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
     <div class="jobactions">
@@ -174,12 +268,22 @@ function paintJobsDialog() {
   const rows = items => items.map(item => ({key:item.id, title:item.title,
     tone:({succeeded:"ok",failed:"bad",cancelled:"neutral"})[item.status] || "warn", detail:`${moveNeedsAttention(item) ? "Paused" : item.status}${item.resource?.namespace ? ` · ${item.resource.namespace}` : ""}`, attention:item.status === "failed" || moveNeedsAttention(item)}));
   const stale = STATE.operationsStale ? UI.callout("warn", "Connection lost", "The last known status is shown. Homestead keeps checking, and does not assume the jobs have finished.") : "";
+  const previous = host.querySelector?.("details[data-step-log]");
+  // The resolver briefly clears the child between steps. Follow the next
+  // step of this same move, never another job's output.
+  if (previous) host.followMove = previous.open ? previous.closest("[data-operation]")?.dataset.operation : "";
+  if (selected?.id !== host.followMove) host.followMove = "";
   const html = stale + (selected ? UI.masterDetail([
     {key:"attention", title:`Needs attention · ${attention.length}`, items:rows(attention)},
     {key:"active", title:`Running · ${active.length}`, items:rows(active)},
     {key:"Completed", title:`Completed · ${completed.length}`, items:rows(completed), collapsed:true}
-  ], selectedJobId, operationCard(selected), {label:"Jobs", detailLabel:"Selected job", onSelect:id => `selectJob(${jsArg(id)})`}) : '<div class="empty small">No jobs.</div>');
+  ], selectedJobId, operationCard(selected, previous), {label:"Jobs", detailLabel:"Selected job", onSelect:id => `selectJob(${jsArg(id)})`}) : '<div class="empty small">No jobs.</div>');
   if (!writeJobMarkup(host, html)) return;
+  if (previous && !previous.isConnected) previous.stepPoll?.stop();
+  if (host.followMove) {
+    const log = host.querySelector("details[data-step-log]");
+    if (log) log.open = true;
+  }
   if (selected) {
     // A running job is never cleared; only a finished one kept back is a record.
     if (selected.dismissible === false && !operationActive(selected)) {
