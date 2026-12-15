@@ -1,4 +1,5 @@
 """The first host of an OS update as a canary (issue #1348, section 5.3)."""
+import datetime
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +22,15 @@ def pod(name, ok=True, looping=False):
     return {"metadata": {"name": name},
             "status": {"conditions": [{"type": "Ready", "status": "True" if ok else "False"}],
                        "containerStatuses": [{"state": {"waiting": {"reason": "CrashLoopBackOff"}}}] if looping else []}}
+
+
+def probe(uid, created, ok=False):
+    item = pod("homestead-nodeprobe-" + uid, ok)
+    item["metadata"].update(namespace="lab", uid=uid,
+        creationTimestamp=datetime.datetime.fromtimestamp(created, datetime.timezone.utc).isoformat(),
+        ownerReferences=[dict(kind="DaemonSet", name="homestead-nodeprobe", controller=True)])
+    item["status"].update(phase="Running", containerStatuses=[dict(state={"running":{}}, restartCount=0)])
+    return item
 
 
 class Cluster:
@@ -55,6 +65,42 @@ class CanaryTests(unittest.TestCase):
         self.assertEqual("web-1 on b keeps crashing", CANARY.checks("b"))
         self.cluster.nodes["b"] = {"metadata": {"name": "b"}, "status": {"conditions": []}}
         self.assertEqual("b is not Ready", CANARY.checks("b"))
+
+    def test_replacement_probe_waits_without_extending_monitoring_or_allowing_skip(self):
+        obs = {"name":"b", "since":T, "wait":60}
+        self.cluster.pods["b"] = [probe("old", T-200, True)]
+        self.assertEqual("wait", CANARY.watch(obs, T+4)[0])
+        self.cluster.pods["b"] = []
+        self.assertEqual("wait", CANARY.watch(obs, T+49, skip_wait=True)[0])
+        self.assertEqual("stop", CANARY.watch(dict(obs), T+49+CANARY.PROBE_STARTUP)[0])
+        self.cluster.pods["b"] = [probe("new", T+50)]
+        self.assertEqual("wait", CANARY.watch(obs, T+52, skip_wait=True)[0])
+        verdict, message = CANARY.watch(obs, T+66)
+        self.assertEqual("wait", verdict)
+        self.assertIn("node probe", message)
+        self.cluster.pods["b"] = [probe("new", T+50, True)]
+        self.assertEqual("go", CANARY.watch(obs, T+83)[0])
+        self.assertEqual(T, obs["since"])
+        self.assertNotIn("probe_until", obs)
+        self.cluster.pods["b"] = [probe("new", T+50)]
+        self.assertEqual("stop", CANARY.watch(obs, T+84)[0], "an established probe lost readiness")
+
+    def test_probe_startup_cannot_renew_or_hide_other_failures(self):
+        obs = {"name":"b", "since":T, "wait":0}
+        self.cluster.pods["b"] = [probe("new", T+10)]
+        self.assertEqual("wait", CANARY.watch(obs,T+12)[0])
+        self.cluster.pods["b"] = [probe("again", T+100)]
+        self.assertEqual("stop", CANARY.watch(dict(obs),T+10+CANARY.PROBE_STARTUP)[0])
+        self.cluster.pods["b"] = []
+        self.assertEqual("stop", CANARY.watch(dict(obs),T+22)[0])
+        self.cluster.pods["b"] = [probe("new", T+10), pod("web", looping=True)]
+        self.assertIn("crashing", CANARY.watch(dict(obs), T+25)[1])
+        self.cluster.pods["b"] = [probe("new", T+10)]
+        self.alerts.append(dict(id=1, at=T+30, severity="critical", phase="raised", title="disk fault"))
+        self.assertIn("disk fault", CANARY.watch(dict(obs), T+31)[1])
+        self.alerts.clear()
+        self.cluster.pods["b"][0]["status"]["containerStatuses"][0]["restartCount"] = 1
+        self.assertEqual("stop", CANARY.watch(dict(obs),T+32)[0])
 
     def test_a_day_of_passing_checks_and_no_new_alert_lets_the_others_follow(self):
         soak = {"name": "b", "since": T}

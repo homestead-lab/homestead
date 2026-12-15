@@ -160,6 +160,12 @@ pass, the next host may restart immediately. A problem that appears later
 could affect more hosts. This choice applies only to this upgrade. It cannot
 clear a paused job or bypass a storage repair.
 
+When Homestead replaces its node probe, monitoring allows up to two minutes
+for the new probe to start. Other hosts wait. If monitoring pauses, open
+**Jobs → Review and continue** once the probe is ready. Homestead checks the
+probe, alerts, storage and remaining restarts again. Confirming resumes the
+original observation period without repeating the first restart.
+
 A volume that is degraded, with a copy missing or rebuilding, is something a
 restart causes and Longhorn repairs. It stops the run only if it is still
 degraded six hours after its alert was raised, or is degraded again after

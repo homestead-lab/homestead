@@ -27,13 +27,24 @@ def _legacy_alert_stop(item):
     return message.startswith("Move paused. ") and "while the canary soaked:" in message
 
 
+def _probe_stop(item):
+    obs = item["ref"].get("observation") or {}
+    if obs.get("alert_stop") or not obs.get("name"):
+        return False
+    # Through dev.40 a failed readiness check only saved this message. Never
+    # infer a recoverable pause from a different host, a log line or a substring.
+    return obs.get("probe_stop") is True or item.get("message") == (
+        f"Move paused. the canary failed its checks: the node probe on {obs['name']} is not Ready. "
+        "The other hosts were left as they are Cancel the remaining steps to start a new review.")
+
+
 def eligible(item):
     ref = item["ref"]
     obs = ref.get("observation") or {}
     return bool(item["status"] == "running" and ref.get("stage") == "paused"
                 and ref.get("approved") is True and not item.get("cancel_request")
                 and ref.get("idx") == 1 and not ref.get("child") and obs
-                and (obs.get("alert_stop") or _legacy_alert_stop(item)))
+                and (obs.get("alert_stop") or _legacy_alert_stop(item) or _probe_stop(item)))
 
 
 def can_skip_wait(item):
@@ -43,12 +54,16 @@ def can_skip_wait(item):
     return bool(item["status"] == "running" and ref.get("stage") == "observing"
                 and ref.get("approved") is True and not item.get("cancel_request")
                 and ref.get("idx") == 1 and not ref.get("child") and not obs.get("alert_stop")
+                and not obs.get("probe_until") and not obs.get("probe_stop")
                 and len(ref["plan"]["steps"]) > 1 and now < ref.get("deadline", 0)
                 and now < obs.get("since", 0) + obs.get("wait", 0))
 
 
 def summary(item):
     name = item["ref"]["observation"]["name"]
+    if _probe_stop(item):
+        return (f"The node probe on {name} was unavailable during monitoring. "
+                "No other host has restarted. Review the checks to resume monitoring.")
     return f"An alert paused monitoring after {name} updated. Review current health before continuing."
 
 
@@ -63,16 +78,18 @@ def review_release(plan, version):
         step["spec"] = {**step["spec"], "homestead": version}
 
 
-def _alerts(obs):
+def _alerts(obs, *, probe_stop=False):
     entries = CANARY._log()
     read = CANARY._record(obs)
     if (not CANARY._complete(obs, entries, read) or not entries
             or (read and entries[0]["id"] > read[0] + 1)):
         raise ValueError("The alert history is incomplete. Start a new upgrade review.")
     raised = CANARY.new_alerts(obs["since"], entries, read[0] if read else None)
-    if not raised or (obs.get("alert_stop") and not any(e["id"] == obs["alert_stop"] for e in raised)):
+    if (not raised and not probe_stop) or (obs.get("alert_stop") and not any(e["id"] == obs["alert_stop"] for e in raised)):
         raise ValueError("The original alert could not be verified. Start a new upgrade review.")
     active = CANARY._active(time.time())
+    if probe_stop and CANARY.pending(obs["since"]):
+        raise ValueError("A new health warning is still being checked. Wait for it to clear and check again.")
     current = {r["key"]: r for r in active if not r.get("event") and r.get("severity") in CANARY.SERIOUS}
     cleared = {e["key"]: e["id"] for e in entries if e.get("phase") == "resolved" and not e.get("event")}
     recovered, packages = set(), set()
@@ -132,7 +149,8 @@ def _inspect(ident, expires=None, *, skip_wait=False):
     # _idle verified the first restart succeeded. A leader election can now
     # put Homestead on that host without changing what was approved.
     M.KERNEL.check_first_settings(first)
-    if not skip_wait and (problem := CANARY.checks(first["name"])):
+    probe_stop = not skip_wait and _probe_stop(item)
+    if not skip_wait and not probe_stop and (problem := CANARY.checks(first["name"])):
         raise ValueError(problem)
     previous = plan["steps"][0]["spec"]["homestead"]
     M._check_live(ref, 1, review_release=True)
@@ -146,7 +164,13 @@ def _inspect(ident, expires=None, *, skip_wait=False):
             raise ValueError(message)
         recovered, packages, cursor = [], [], obs["log_read"]
     else:
-        recovered, packages, cursor = _alerts(obs)
+        if probe_stop:
+            obs["probe_required"] = True
+            if problem := CANARY.checks(first["name"], observation=obs, now=time.time()):
+                raise ValueError(problem)
+            if obs.get("probe_until") or not obs.get("probe_ready_uid"):
+                raise ValueError(f"Waiting for the node probe on {first['name']} to become ready. Check again shortly.")
+        recovered, packages, cursor = _alerts(obs, probe_stop=probe_stop)
     now = int(time.time())
     if expires is None:
         expires = min(now + M.PREVIEW_SECONDS, ref["deadline"])
@@ -165,10 +189,13 @@ def _inspect(ident, expires=None, *, skip_wait=False):
                   release=release if release != previous else "")
     if skip_wait:
         result["next_host"] = plan["steps"][1]["node"]
+    if probe_stop:
+        result["probe_ready"] = True
     token = M._digest([skip_wait, result, ref["checksum"], item["ref"]["checksum"], obs, cursor, ref["deadline"],
                        now >= result["until"]])
     if not skip_wait:
         obs.pop("alert_stop", None)
+        obs.pop("probe_stop", None)
         obs["log_read"] = cursor
     return item, ref, {**result, "token": token}
 

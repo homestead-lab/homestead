@@ -527,7 +527,7 @@ function moveRecoveryDetails(review, skipWait) {
     ? UI.callout("warn", `${review.next_host} may restart immediately`,
       `Waiting until ${fmtNext(until * 1000)} gives problems on ${esc(host)} more time to appear before other hosts update.`)
       + UI.lead("Health checks passed. Homestead will check again before continuing. Future upgrades keep their usual wait.")
-    : UI.callout("ok", recovered.length ? "Storage has recovered" : "Cluster health checks passed",
+    : UI.callout("ok", review.probe_ready ? `Node probe ready on ${host}` : recovered.length ? "Storage has recovered" : "Cluster health checks passed",
       recovered.length ? `All required copies are healthy for ${recovered.map(esc).join(", ")}. Host, app and VM checks passed.`
         : `${esc(host)} has updated. No other host has restarted as part of this upgrade.`)
       + UI.lead(next + " If checks pass, the remaining steps start automatically.");
