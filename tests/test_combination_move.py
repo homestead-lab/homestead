@@ -664,6 +664,60 @@ class MoveTests(Store):
         result = self.call("recovery", request)
         return dict(request, token=result["token"], expires=result["expires"], confirm=True)
 
+    def test_recovery_after_leader_handoff_and_a_busy_store_poll(self):
+        request = self.paused_monitoring(legacy=True)
+        ident = request["id"]
+        self.live["homestead"] = "2.9.1-dev.38"
+        with OPS.transaction() as txn:
+            item = M._job(txn.items, ident)
+            original = copy.deepcopy(item["ref"])
+            OPS._note(item, "running", item["progress"], item["message"])
+            OPS._finish(item, "running", item["progress"],
+                        "Status temporarily unavailable: The shared job store is busy, so no job was started")
+            txn.save()
+        saved = M._job(OPS.stored(), ident)
+        view = {}
+        M.job_view(saved, view)
+        self.assertTrue(view["move"]["review_recovery"])
+        self.assertNotIn("store is busy", view["message"])
+        for bad in ({"p": 0}, {"s": "cancelled"}, {"output": True}, {"m": "Uncertain dispatch"}):
+            other = copy.deepcopy(saved)
+            other["history"][-2].update(bad)
+            self.assertFalse(M.RECOVERY.eligible(other))
+        with patch.object(ROLL, "own_node", return_value=original["observation"]["name"]):
+            confirmation = self.recovery_confirmation(request)
+            self.assertEqual("observing", self.call("resume", confirmation)["phase"])
+        result = M._job(OPS.stored(), ident)["ref"]
+        self.assertEqual(original["observation"]["since"], result["observation"]["since"])
+        self.assertEqual(original["deadline"], result["deadline"])
+        self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+
+    def test_paused_poll_never_waits_on_recovery_lock_but_expires_as_before(self):
+        request = self.paused_monitoring(legacy=True)
+        item = M._job(OPS.stored(), request["id"])
+        with patch.object(POLICY, "POLICY_LOCK") as lock:
+            lock.__enter__.side_effect = TimeoutError("shared job store is busy")
+            self.assertEqual(("running", item["progress"], item["message"]), M.resolve(item))
+            with patch.object(M.time, "time", return_value=item["ref"]["deadline"]):
+                self.assertEqual("cancelled", M.resolve(item)[0])
+            lock.__enter__.assert_not_called()
+
+    def test_leader_before_first_restart_and_changed_monitoring_settings_still_block(self):
+        draft, body = self.rolling_plan()
+        with patch.object(ROLL, "own_node", return_value=draft["first_host"]["name"]):
+            with self.assertRaisesRegex(ValueError, "coordinates updates"):
+                self.call("start", body)
+        self.assertFalse(any(j["kind"] == "os-rollout" for j in OPS.stored()))
+
+    def test_recovery_requires_the_approved_first_host_preference_and_wait(self):
+        request = self.paused_monitoring()
+        confirmation = self.recovery_confirmation(request)
+        for settings, reason in [({"canary":"three"}, "first host setting"), ({"soak_h":0}, "observation period")]:
+            with patch.object(ROLL, "settings", return_value=ROLL.settings() | settings):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.call("resume", confirmation)
+        self.assertEqual("paused", self.next(request["id"])["phase"])
+
     def test_existing_move_after_app_update_reviews_recovery_and_keeps_the_original_wait(self):
         request = self.paused_monitoring(legacy=True)
         ident = request["id"]

@@ -9,17 +9,30 @@ import homestead_os_canary as CANARY
 import homestead_validated as POLICY
 
 
+def _legacy_alert_stop(item):
+    """Before dev.37 the alert stop was saved only in the job message."""
+    message = item.get("message", "")
+    # A dev.37 poll could time out on the review's policy lock and replace
+    # that message. Accept only the adjacent stop at the same step, never an
+    # older pause across another transition or a line of command output.
+    if message == "Status temporarily unavailable: The shared job store is busy, so no job was started":
+        history = item.get("history") or []
+        if len(history) < 2 or history[-1].get("m") != message:
+            return False
+        if any(row.get("output") or row.get("s") != "running" or row.get("p") != item["progress"]
+               for row in history[-2:]):
+            return False
+        message = history[-2].get("m", "")
+    return message.startswith("Move paused. ") and "while the canary soaked:" in message
+
+
 def eligible(item):
     ref = item["ref"]
     obs = ref.get("observation") or {}
-    # Older moves saved the stop in their message. Only recognise the specific
-    # first-host alert stop, never a pause after an uncertain dispatch.
-    legacy = (item.get("message", "").startswith("Move paused. ")
-              and "while the canary soaked:" in item["message"])
     return bool(item["status"] == "running" and ref.get("stage") == "paused"
                 and ref.get("approved") is True and not item.get("cancel_request")
                 and ref.get("idx") == 1 and not ref.get("child") and obs
-                and (obs.get("alert_stop") or legacy))
+                and (obs.get("alert_stop") or _legacy_alert_stop(item)))
 
 
 def summary(item):
@@ -102,7 +115,9 @@ def _inspect(ident, expires=None):
             or obs.get("credit") or not plan["created"] <= obs["since"] <= time.time()):
         raise ValueError("The original approval changed or expired. Start a new upgrade review.")
     _idle(items, item)
-    M.KERNEL.check_first(first)
+    # _idle verified the first restart succeeded. A leader election can now
+    # put Homestead on that host without changing what was approved.
+    M.KERNEL.check_first_settings(first)
     if problem := CANARY.checks(first["name"]):
         raise ValueError(problem)
     previous = plan["steps"][0]["spec"]["homestead"]

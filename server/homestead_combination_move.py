@@ -387,7 +387,11 @@ def resolve(item):
     progress = item["progress"]
     # Rollout ticks acquire these locks in this order, including across leader handoff.
     dispatch_host = stage == "ready" and ref["plan"]["steps"][ref["idx"]]["part"] == "kernel"
-    with rollout._lock if dispatch_host else nullcontext(), POLICY.POLICY_LOCK:
+    # A paused job only checks expiry. Waiting on the policy lock held by a
+    # recovery review could replace the pause reason with a timeout. The job
+    # store still compares the original record before committing any expiry.
+    policy_lock = nullcontext() if stage == "paused" else POLICY.POLICY_LOCK
+    with rollout._lock if dispatch_host else nullcontext(), policy_lock:
         if time.time() >= ref.get("deadline", ref["plan"]["expires"]):
             ref["stage"] = "expired"
             return "cancelled", progress, "The approval expired. Open a new review for remaining steps."
