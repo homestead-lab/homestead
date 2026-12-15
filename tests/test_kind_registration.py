@@ -97,7 +97,8 @@ ALIASES = {"homestead_host_os": "HOST_OS", "homestead_os_rollout": "OS_ROLLOUT",
 
 
 def fake_ops():
-    return SimpleNamespace(RESOLVERS={}, CANCELLERS={}, CANCEL_BLOCKS={}, RESUMABLE={}, RESUMING={}, LOGGERS={}, CLEANUPS=set(), CDI_CANCELLABLE=set())
+    return SimpleNamespace(RESOLVERS={}, CANCELLERS={}, CANCEL_BLOCKS={}, RESUMABLE={}, RESUMING={}, LOGGERS={}, CLEANUPS=set(),
+                           CDI_CANCELLABLE=set(), STOP_ON_CANCEL=set())
 
 
 class HostKindTests(unittest.TestCase):

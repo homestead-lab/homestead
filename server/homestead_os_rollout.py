@@ -955,7 +955,14 @@ def step(state, now=None):
             node["restarted"] = True
             _result(rollout, True, "updates installed and restarted")
             return True
-        if status in ("failed", "cancelled") or not item:
+        if status == "cancelled":
+            # A person cancelled the restart before it was sent (#1736): the host keeps its
+            # updates and waits for someone, as when the review refuses it. Never tried again.
+            _uncordon(rollout)
+            _result(rollout, True, f"updates installed, but the restart was not done: {(item.get('message') or '')[:NOTE_LIMIT]}",
+                    restart_needed=True)
+            return True
+        if status == "failed" or not item:
             message = item.get("message") or "its restart job is gone"
             # The power job's words for "nothing reached the host", old and new.
             if any(words in message.lower() for words in ("nothing was sent", "stopped before the restart or shutdown was sent",

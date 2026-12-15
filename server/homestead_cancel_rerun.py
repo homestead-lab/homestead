@@ -36,7 +36,8 @@ SAFE = {
     "k3s-cluster": "No cluster write: it only stops tracking, and refuses while VMs are being created.",
     "move": "Built to be retried: its record keeps how far it got, and release is fenced by owner and uid.",
     "network-service": "Saves the Service's uid before deleting it and leaves another of that name.",
-    "node-power": "Never marked: its plan always refuses.",
+    "node-power": ("Only before power is sent, once its worker has stopped: the cordon and the apps go back only "
+                   "while they carry this job's mark, and Longhorn's rule only while this job owns it."),
     "platform-upgrade": "Plans by saved uids; cordon marks live on nodes; V2 pause sent once, and says if it reads on.",
     "protect-run": "Deletes the Job by its saved uid.",
     "restore-test": "Deletes its copy, fence and claims by saved uids.",
