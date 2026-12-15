@@ -126,6 +126,10 @@ def _named_release(dep, pods, version):
     return chosen
 
 
+class ImageCheckFailed(ValueError):
+    """The current image could not be compared. Never treat this as up to date."""
+
+
 def prepare_update(ns, name, version=None):
     """Build the exact rollout without writing workload metadata or history.
     version: Homestead itself only, the release to install (_named_release)."""
@@ -140,7 +144,18 @@ def prepare_update(ns, name, version=None):
         chosen = _named_release(dep, pods, version)
     else:
         check = CHECKS._check_deployment(dep, pods, True, persist=False)
+        # A cached answer can keep an offer visible during rate limiting,
+        # but only a fresh comparison can authorize an image change.
+        for image in check["images"]:
+            if image.get("rate_limited") or image.get("stale"):
+                raise ImageCheckFailed(f"The registry asked Homestead to wait before checking {ns}/{name} again.")
+            if image.get("registry_timeout") and not image["available"]:
+                raise ImageCheckFailed(f"The image registry timed out while checking {ns}/{name}.")
+            if image.get("error") and not image.get("remote_digest"):
+                raise ImageCheckFailed(f"Homestead could not verify the image for {ns}/{name}. Check the registry in Image updates.")
         chosen = {x["container"]: x for x in check["images"] if x["available"]}
+        if not chosen and any(x.get("error") or x.get("unchecked") for x in check["images"]):
+            raise ImageCheckFailed(f"Homestead could not verify whether {ns}/{name} has an update.")
     if not chosen:
         raise ValueError("no image update is currently available")
     # A named release the registry could not be read for goes by its tag.

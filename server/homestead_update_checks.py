@@ -71,6 +71,11 @@ def followed(recorded, deployed):
     return recorded if own_pin else deployed
 
 
+def _timed_out(error):
+    return (isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+            or isinstance(error, urllib.error.HTTPError) and error.code in (408, 504))
+
+
 def _check_deployment(dep, pods, force=False, persist=True, channel=None):
     ns, name = dep["metadata"]["namespace"], dep["metadata"]["name"]
     tracked = U._annotation_json(dep, U.TRACKED)
@@ -129,9 +134,13 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 except urllib.error.HTTPError as error:
                     if error.code == 429:
                         raise           # put off, as a rate-limited manifest is (below)
+                    if _timed_out(error):
+                        item["registry_timeout"] = True
                     tags_error = ("The registry refused to list this image's tags" if error.code in (401, 403)
                                   else f"The registry could not list this image's tags (HTTP {error.code})")
                 except Exception as error:
+                    if _timed_out(error):
+                        item["registry_timeout"] = True
                     said = str(error)[:160]
                     # The tag list's own reasons are sentences already; anything else is named.
                     tags_error = said if said[:1].isupper() else f"This image's tags could not be read: {said}"
@@ -174,7 +183,9 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 # looked for, but newer versions were not. Not "up to date".
                 item["error"] = tags_error.rstrip(". ") + ". Only new builds of this tag were checked."
         except urllib.error.HTTPError as error:
-            if error.code == 429:
+            if _timed_out(error):
+                item.update(registry_timeout=True, error="The image registry timed out.")
+            elif error.code == 429:
                 # Rate limited: a check still to come, not a broken image. What
                 # the last scan found stands meanwhile, marked as such.
                 item.update(unchecked=True, rate_limited=True, **_last_known(ns, name, container["name"]))
@@ -182,7 +193,10 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 item["error"] = ("registry authentication required" if error.code in (401, 403)
                                  else f"registry returned HTTP {error.code}")
         except Exception as error:
-            item["error"] = str(error)[:180]
+            if _timed_out(error):
+                item.update(registry_timeout=True, error="The image registry timed out.")
+            else:
+                item["error"] = str(error)[:180] or "The image registry could not be checked."
         images.append(item)
     if persist and ran_now != ran:
         try:

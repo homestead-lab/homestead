@@ -55,6 +55,21 @@ class ImageUpdateCapacityTests(unittest.TestCase):
         job.assert_not_called()
         return {**self.body, "capacity_token": result[1]["capacity_token"], "confirm_capacity": True}
 
+    def test_registry_timeout_never_authorizes_a_partial_app_or_reports_it_current(self):
+        approved = self.reviewed()
+        result = self.check(persist=False)
+        result["images"].append({"container":"helper", "available":False, "registry_timeout":True})
+        with mock.patch.object(CHECKS, "_check_deployment", return_value=result):
+            for action, body in (("preview", self.body), ("apply", approved)):
+                response, send, job = self.call("/api/image-updates/" + action, body)
+                status, answer = response[:2]
+                self.assertEqual(400, status)
+                self.assertTrue(answer["image_check_failed"])
+                self.assertIn("timed out while checking lab/shared", answer["error"])
+                self.assertNotIn("capacity_token", answer)
+                send.assert_not_called()
+                job.assert_not_called()
+
     def test_preview_is_pure_and_reports_exact_image_and_rollout(self):
         before = copy.deepcopy(self.current)
         result, send, _ = self.call("/api/image-updates/preview", self.body)

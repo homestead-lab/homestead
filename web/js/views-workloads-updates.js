@@ -171,7 +171,9 @@ const IMAGE_REVIEW = UI.reviewFlow({
         preview = await api("/api/image-updates/preview", {method: "POST",
           headers: {"Content-Type": "application/json", ...clusterHeaders(config)}, body: JSON.stringify(rolloutBody(config))});
       } catch (error) {
-        if (action !== "rollback" && /no image update is currently available/i.test(error.message || "")) {
+        if (action === "update" && error.body?.image_check_failed === true) {
+          error.unverifiedImage = item;
+        } else if (action !== "rollback" && /no image update is currently available/i.test(error.message || "")) {
           await loadImageUpdates(false, true);
           error.imageAlreadyCurrent = true;
         }
@@ -233,7 +235,25 @@ const IMAGE_REVIEW = UI.reviewFlow({
     // What is in the update: read beside the review, never waited for.
     if (!rollback && window.updateNotesInto) updateNotesInto($("#updNotes"), rows.map(r => r.config));
   },
-  failed: error => {
+  failed: (error, input) => {
+    if (error.unverifiedImage) {
+      // A new review discards all prior capacity tokens. Keep linked clusters
+      // and Homestead's own parts together, even if one registry times out.
+      const others = input.items.some(i => i.cluster || i.part || restartsHomestead(i))
+        ? [] : input.items.filter(i => i !== error.unverifiedImage);
+      const otherLabel = others.length === 1 ? "Review 1 other app" : `Review ${others.length} other apps`;
+      $("#mbody").innerHTML = UI.callout("warn", "Image check incomplete", esc(error.message))
+        + UI.lead("No updates started. Retry the check" + (others.length ? " or leave this app out of the review." : "."))
+        + UI.actions(UI.cancel("Close")
+          + (others.length ? UI.button(otherLabel, "", {id:"imageReviewOthers"}) : "")
+          + UI.button("Retry check", "", {kind:"pri", id:"imageReviewRetry"}));
+      const reopen = items => {
+        if (IMAGE_REVIEW_OPEN === input) return reviewImageActions(items, input.action);
+      };
+      $("#imageReviewRetry").onclick = () => reopen(input.items);
+      if (others.length) $("#imageReviewOthers").onclick = () => reopen(others);
+      return;
+    }
     if (error.imageAlreadyCurrent) {
       $("#mbody").innerHTML = UI.callout("", "The selected update is no longer available.",
         "No update was started by this review. Open Image updates to see what remains.")
