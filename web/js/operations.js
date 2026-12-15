@@ -57,7 +57,8 @@ function moveProgress(job) {
               {size:"sm", attrs:'data-need="admin"'}) : ""}</div>` : "")
         + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
   }));
-  return `${notice}${cleanup || storage}<div class="combo-timeline">${timeline}</div>${paused || preparing ? "" : link}`;
+  const linkedAbove = paused || (preparing && operationActive(job));
+  return `${notice}${cleanup || storage}<div class="combo-timeline">${timeline}</div>${linkedAbove ? "" : link}`;
 }
 
 // A job's chip tone (UI.chip), here and in the VM imports list.

@@ -242,7 +242,10 @@ steps. An administrator must explicitly allow those steps for this move.
 **Validated only** stays on for other updates. Longhorn upgrades have a
 separate review for storage and backup choices.
 
-Opening a review makes no changes. After you choose **Start this move**, follow
+Opening a review makes no changes. When the review offers **Reduce copying
+after restarts?**, you can check existing snapshots, include recent changes
+or skip the check. If you choose to check, **Start upgrade** runs the checks
+first and continues automatically once they pass. Follow
 each step in **Jobs**. Homestead checks the versions and cluster health before
 continuing. After a platform update step, it waits up to 20 minutes for apps,
 virtual machines, hosts and Longhorn volumes to recover before it pauses. A

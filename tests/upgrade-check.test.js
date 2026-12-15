@@ -120,6 +120,11 @@ test("storage checks and cleanup are visible before the restart timeline", () =>
   const html = run("operationCard")(job);
   assert.match(html,/Before step 1[\s\S]*Checking copies[\s\S]*View storage checks[\s\S]*Restart node/);
   assert.doesNotMatch(html,/0 of 1 steps complete/);
+  for (const status of ["cancelled", "failed"]) {
+    const stopped = run("moveProgress")({...job, status, move:{...job.move, phase:status}});
+    assert.match(stopped,/View storage checks/);
+    assert.doesNotMatch(stopped,/Checking copies before the first restart/);
+  }
   job.status = "succeeded";
   Object.assign(job.move,{phase:"done",preparation:"done",completed:1,child:null,cleanup:{names:["one"]}});
   assert.match(run("moveProgress")(job),/Review snapshot cleanup[\s\S]*Restart node/);
