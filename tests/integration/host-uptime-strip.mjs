@@ -62,6 +62,29 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}: no sideways page scroll on cards`);
     if (shots) await page.screenshot({path: `${shots}/cards-${width}.png`, animations: "disabled"});
 
+    // A crowded header once pushed the menu, uptime strip and restart panel past
+    // the card edge. The card clips its contents, so page scroll misses this.
+    const clipped = await page.evaluate(() => {
+      const grid = document.createElement("div");
+      grid.className = "nodegrid hostgrid";
+      grid.innerHTML = hostCard({...STATE.data.nodes[0], schedulable: false,
+        status: "Ready", host_os: {tone: "warn", text: "Updates available"}});
+      document.body.append(grid);
+      const card = grid.firstElementChild;
+      const failures = [288, 340, 415, 600].filter(size => {
+        grid.style.gridTemplateColumns = `${size}px`;
+        const right = card.getBoundingClientRect().right - parseFloat(getComputedStyle(card).paddingRight);
+        const menu = card.querySelector(".nodehead [aria-label^='More actions']");
+        const status = card.querySelector(".host-status .ui-chip");
+        const parts = [menu, status, card.querySelector(".node-upstrip"), card.querySelector(".host-verdict")];
+        return status.getBoundingClientRect().right > menu.getBoundingClientRect().left ||
+          parts.some(el => !el.offsetWidth || el.getBoundingClientRect().right > right + 1);
+      });
+      grid.remove();
+      return failures;
+    });
+    assert.deepEqual(clipped, [], `${width}: host controls, uptime and restart panel fit inside the card`);
+
     // Comparison: the strip above the figures, at every width. Its label stays hidden.
     await page.evaluate(async () => { localStorage.setItem("homestead.layout.nodes", "rows"); await viewNodes(); });
     await page.waitForFunction(() => document.querySelector(".comparison-table .node-upstrip"));
