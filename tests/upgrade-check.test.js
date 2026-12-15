@@ -109,6 +109,46 @@ test("the active step shows the specific health wait once, including during a ho
   assert.match(run("moveProgress")(job),/Monitoring first host[\s\S]*23 hours left[\s\S]*Multus[\s\S]*Waiting/);
 });
 
+test("a paused first host gets a fresh review in Jobs and Updates, with a separate confirmation", async () => {
+  const run = page();
+  run("$ = () => ({}); can = () => true");
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  const job = {id:"paused",kind:"combination-move",status:"running",message:"Review the first host.",
+    move:{phase:"paused",completed:1,review_recovery:true,steps:[
+      {name:"Restart one",from:"1",to:"2",tested:true},{name:"Restart two",from:"1",to:"2",tested:true}]}};
+  run(fs.readFileSync("web/js/homestead-update.js", "utf8"));
+  run(`STATE.data.operations=[${JSON.stringify(job)}];
+    homesteadUpdates=()=>({waiting:[]});
+    $=id=>id==="#bell"?{classList:{toggle(){}},querySelector:()=>null}:id==="#bellPop"?{cloneNode:()=>({})}:null;
+    morph=(_,next)=>{ globalThis.notification=next.innerHTML }; paintBell()`);
+  assert.match(run("notification"),/Needs attention[\s\S]*Upgrade paused/);
+  assert.doesNotMatch(run("notification"),/Running now/);
+  for (const html of [run("operationCard")(job), run("combinationMoveStatus")({},job)]) {
+    assert.match(html,/Review and continue/);
+    assert.doesNotMatch(html,/Paused at step 2/);
+  }
+  run("can = () => false");
+  assert.doesNotMatch(run("operationCard")(job),/Review and continue/);
+  run(`globalThis.sent=[]; globalThis.box={}; globalThis.confirmButton={};
+    $=id=>id==="#moveRecovery"?box:confirmButton;
+    childModal=()=>{};
+    combinationMoveRequest=async(action,body)=>{
+      sent.push({action,body});
+      if(action==="resume") throw Error("Storage changed");
+      return {id:"paused",expires:200,token:"checked",host:"one",until:0,recovered:["nas-data","<disk>"],
+        steps:[{name:"Restart two",from:"1",to:"2"}],security:["two has 9 security updates"],downtime:[{host:"two",claim:"lab/test"}]};
+    }`);
+  await run('reviewMoveRecovery("paused")');
+  assert.equal(run("sent.length"),1);
+  assert.match(run("box.innerHTML"),/Storage has recovered[\s\S]*nas-data[\s\S]*Continue upgrade/);
+  assert.match(run("box.innerHTML"),/lab\/test on two.*Already offline/);
+  assert.doesNotMatch(run("box.innerHTML"),/<disk>/);
+  await run("confirmButton.onclick()");
+  assert.deepEqual(JSON.parse(run("JSON.stringify(sent[1])")), {action:"resume",body:{id:"paused",expires:200,token:"checked",confirm:true}});
+  assert.match(run("box.innerHTML"),/Storage changed[\s\S]*Check again/);
+  assert.doesNotMatch(run("box.innerHTML"),/Continue upgrade/);
+});
+
 test("the review shows risks before approval and only asks for an exception on untested steps", async () => {
   const run = page();
   run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;

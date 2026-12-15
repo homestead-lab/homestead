@@ -629,7 +629,7 @@ def get_volumes(pods=None):
         failure = None if moving else failures.get(v["metadata"]["name"])
         if failure:
             label = ks.get("pvcName") or v["metadata"]["name"]
-            title = REBUILD_FAILURES.headline(label, failure["count"], mine, warnings)
+            title = REBUILD_FAILURES.headline(label, failure["count"], mine, warnings, retries=failure.get("retries", 0))
             failure = {**failure, "headline": title}
             health_reason = f"{title} {failure['advice']} {failure['reason']}"
         if moving:

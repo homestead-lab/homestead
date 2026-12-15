@@ -889,7 +889,8 @@ class CatalogueTests(unittest.TestCase):
     ADMIN_UI_ONLY = {
         "/api/lh/restart-prep": "an administrator reviews disk load and confirms any one-time snapshot before a restart",
         **dict.fromkeys(("/api/cluster/components/move/preview", "/api/cluster/components/move/start",
-                         "/api/cluster/components/move/cancel"),
+                         "/api/cluster/components/move/cancel", "/api/cluster/components/move/recovery",
+                         "/api/cluster/components/move/resume"),
                         "a person reviews the exact intermediate sets and controls this one-time exception"),
         "/api/recovery/resume": "resuming after a stop means a person has looked",
         "/api/updates/validated/settings": "whether untested kernels and platform versions may be installed is a person's call",

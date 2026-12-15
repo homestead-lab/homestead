@@ -622,6 +622,137 @@ class MoveTests(Store):
         self.assertFalse(ROLL._move_holds(M.time.time()))
         self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
 
+    def paused_monitoring(self, legacy=False):
+        watch = ROLL.CANARY.watch
+        draft, body = self.rolling_plan()
+        self.watch.side_effect = watch
+        self.enterContext(patch.object(ROLL.CANARY, "checks", return_value=""))
+        self.call("start", body)
+        ident = draft["id"]
+        child = self.next(ident)["child"]
+        step = draft["steps"][0]
+        self.hosts[step["node"]] = [step["to"], step["version"]]
+        state = ROLL._load()
+        state["rollout"]["status"] = "succeeded"
+        ROLL._save(state)
+        with OPS.transaction() as txn:
+            OPS._finish(next(j for j in txn.items if j["id"] == child), "succeeded", 100, "Restarted")
+            txn.save()
+        self.assertEqual("observing", self.next(ident)["phase"])
+        now = int(M.time.time())
+        self.events = [dict(id=10, at=now-5, phase="resolved", key="other")]
+        self.alerts = []
+        self.enterContext(patch.object(ROLL.CANARY, "_log", return_value=self.events))
+        self.enterContext(patch.object(ROLL.CANARY, "_active", return_value=self.alerts))
+        self.assertEqual("observing", self.next(ident)["phase"])
+        issue = dict(id=11, at=now, phase="worsened", severity="critical", key="health:Volume:nas-data",
+                     title="Worsened: nas-data rebuild failed 25 times.")
+        self.events.append(issue)
+        self.alerts.append(issue)
+        self.assertEqual("paused", self.next(ident)["phase"])
+        if legacy:
+            with OPS.transaction() as txn:
+                job = M._job(txn.items, ident)
+                job["ref"]["observation"].pop("alert_stop")
+                job["message"] = "Move paused. an alert got worse while the canary soaked: nas-data rebuild failed 25 times."
+                txn.save()
+        self.events.append(dict(issue, id=12, phase="resolved"))
+        self.alerts.clear()
+        return {"id": ident}
+
+    def recovery_confirmation(self, request):
+        result = self.call("recovery", request)
+        return dict(request, token=result["token"], expires=result["expires"], confirm=True)
+
+    def test_existing_move_after_app_update_reviews_recovery_and_keeps_the_original_wait(self):
+        request = self.paused_monitoring(legacy=True)
+        ident = request["id"]
+        with patch.object(OPS, "MAX_OPERATIONS", 0), OPS.transaction() as txn:
+            txn.save()
+        before = M._job(OPS.stored(), ident)
+        self.live["homestead"] = "2.9.1-dev.37"
+        security = dict(id=13, at=int(M.time.time()), phase="raised", severity="degraded",
+                        key="hostos:two:security", title="two has 10 security updates")
+        self.events.append(security)
+        self.alerts.append(security)
+        view = {}
+        M.job_view(before, view)
+        self.assertTrue(view["move"]["review_recovery"])
+        self.assertNotIn("25 times", view["message"])
+        result = self.call("recovery", request)
+        self.assertEqual(["nas-data"], result["recovered"])
+        self.assertEqual([security["title"]], result["security"])
+        self.assertEqual(self.live["homestead"], result["release"])
+        self.assertEqual(before, M._job(OPS.stored(), ident))
+        confirmation = self.recovery_confirmation(request)
+        self.assertEqual("observing", self.call("resume", confirmation)["phase"])
+        with self.assertRaises(ValueError):
+            self.call("resume", confirmation)
+        self.assertEqual("observing", self.next(ident)["phase"])
+        after = M._job(OPS.stored(), ident)
+        M._check_live(after["ref"], 1)
+        self.assertEqual(before["ref"]["deadline"], after["ref"]["deadline"])
+        self.assertEqual(before["ref"]["observation"]["since"], after["ref"]["observation"]["since"])
+        self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+        self.events.append(dict(self.events[1], id=14))
+        self.assertEqual("paused", self.next(ident)["phase"])
+
+    def test_resume_checks_again_and_never_advances_an_unverified_host(self):
+        request = self.paused_monitoring()
+        confirmation = self.recovery_confirmation(request)
+        for bad in [dict(confirm=False),dict(expires=1),dict(token="wrong"),dict(idx=2)]:
+            with self.assertRaises(ValueError):
+                self.call("resume", confirmation | bad)
+        self.health.side_effect = ValueError("Storage is still recovering")
+        with self.assertRaisesRegex(ValueError, "still recovering"):
+            self.call("resume", confirmation)
+        self.health.side_effect = None
+        self.alerts.append(self.events[1])
+        with self.assertRaisesRegex(ValueError, "nas-data"):
+            self.call("resume", confirmation)
+        self.alerts.clear()
+        self.events.append(dict(self.events[1], id=13, key="health:Host:two", title="Offline"))
+        with self.assertRaisesRegex(ValueError, "Offline"):
+            self.call("resume", confirmation)
+        self.events.pop()
+        self.events.pop()
+        with self.assertRaisesRegex(ValueError, "unconfirmed"):
+            self.call("resume", confirmation)
+        self.assertEqual("paused", self.next(request["id"])["phase"])
+        self.assertEqual(1, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+
+    def test_resume_after_the_original_wait_dispatches_only_the_second_host(self):
+        request = self.paused_monitoring()
+        ident = request["id"]
+        self.live["homestead"] = "2.9.1-dev.37"
+        with patch.object(M.time, "time", return_value=M.time.time() + 86500):
+            self.call("resume", self.recovery_confirmation(request))
+            self.assertEqual("ready", self.next(ident)["phase"])
+            self.assertEqual("waiting", self.next(ident)["phase"])
+            run = ROLL._load()["rollout"]
+            self.assertEqual(["three"], run["nodes"])
+            M.KERNEL.authorize(run, "three", restarting=True)
+            self.assertEqual(2, sum(j["kind"] == "os-rollout" for j in OPS.stored()))
+
+    def test_recovery_rejects_inventory_changes_expired_approvals_and_unconfirmed_dispatch(self):
+        request = self.paused_monitoring()
+        confirmation = self.recovery_confirmation(request)
+        self.events.append(dict(self.events[-1], id=13))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.call("resume", confirmation)
+        with patch.dict(self.hosts, {"three": ["7.0.0-39-generic", "7.0.0-39.39"]}):
+            with self.assertRaisesRegex(ValueError, "installed versions"):
+                self.call("recovery", request)
+        with patch.object(M.time, "time", return_value=M.time.time() + 2 * 86400):
+            with self.assertRaisesRegex(ValueError, "authorizes"):
+                self.call("recovery", request)
+        with OPS.transaction() as txn:
+            ref = M._job(txn.items, request["id"])["ref"]
+            ref["observation"].pop("alert_stop")
+            txn.save()
+        with self.assertRaisesRegex(ValueError, "no longer"):
+            self.call("recovery", request)
+
     def test_rolling_move_rejects_downgrades_wrong_revisions_and_a_changed_peer(self):
         draft, body = self.rolling_plan()
         self.hosts["two"] = ["7.0.0-45-generic", "7.0.0-45.45"]

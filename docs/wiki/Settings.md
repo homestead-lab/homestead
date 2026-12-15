@@ -236,9 +236,19 @@ change since the review, such as a replaced app or host, or a faulted Longhorn
 volume, pauses the move at once. After a host restart it waits for the host to
 recover, as above. If the move pauses, open **Needs attention** in Jobs and choose
 **View component update** to see the individual update, if one started.
-**Cancel remaining steps** leaves completed changes in place and lets an
-update already underway finish. Resolve the problem and review a fresh plan
-from the versions now installed.
+If an alert paused monitoring of the first host, choose **Review and continue**.
+Homestead checks whether the alert cleared, the storage copies recovered and
+the remaining upgrades still match the approved plan. Pending security packages
+appear separately under **Host updates**. Opening the review changes nothing.
+
+**Continue upgrade** repeats the checks and keeps the original monitoring
+deadline. If that time has passed and all checks pass, the next host can
+restart immediately. The first host stays on its new kernel.
+
+If the plan changed, its approval expired or Homestead cannot confirm which
+step finished, choose **Cancel remaining steps**. Completed changes stay in
+place and any update already underway can finish. Resolve the problem and
+review a fresh plan from the installed versions.
 
 For a three-server kernel upgrade, CI changes one server at a time. It verifies
 that the two surviving servers can commit and read a Kubernetes object, checks

@@ -70,6 +70,20 @@ class RebuildFailures(unittest.TestCase):
         self.record(unrelated)
         self.assertFalse(FAILURES.by_volume([ENGINE], {"example": NOW - 600}))
 
+    def test_duplicate_start_burst_is_one_incident_and_retains_its_evidence(self):
+        raw = "rpc error: cannot set rebuilding=true from state rebuilding"
+        row = dict(event("a", 25), lastTimestamp="2026-12-01T10:04:03Z", message=raw)
+        self.record(row)
+        def report():
+            return FAILURES.by_volume([ENGINE], {"example": NOW - 600})["example"]
+        result = report()
+        self.assertEqual((1, 24, raw), (result["count"], result["retries"], result["technical_detail"]))
+        self.assertIn("25 rebuild requests during one recovery", FAILURES.headline("data", 1, [], {}, retries=24))
+        self.record(dict(row, count=26, lastTimestamp="2026-12-01T10:05:00Z"))
+        self.assertEqual(26, report()["count"])
+        self.record(event("b", 25))
+        self.assertEqual(51, report()["count"])
+
     def test_aggregated_event_spanning_healthy_interval_counts_only_proven_failure(self):
         row = event("a", 9)
         row["firstTimestamp"] = "2026-11-28T10:04:00Z"

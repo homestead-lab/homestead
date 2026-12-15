@@ -266,6 +266,7 @@ def watch(canary, now=None):
             return "wait", f"{node}: reading the alerts again ({str(error)[:80]})"
     if raised:
         first = raised[0]
+        canary["alert_stop"] = first.get("id")
         title = str(first.get("title") or "an alert")
         what = "an alert was raised"
         if first.get("phase") == "worsened":
@@ -284,8 +285,9 @@ def watch(canary, now=None):
     left = wait - (now - since) - float(canary.get("credit") or 0)
     mending = ", ".join(_volume(e) for e in repairing[:3])
     if left > 0:
-        return "wait", (f"{node} is the canary: checks pass; the other hosts follow in {int(left // 3600)} h "
-                        f"{int(left % 3600 // 60)} min" + (f". Longhorn is repairing {mending}" if mending else ""))
+        return "wait", (f"Monitoring {node}. The other hosts follow in {int(left // 3600)} h "
+                        f"{int(left % 3600 // 60)} min if checks pass."
+                        + (f" Longhorn is repairing {mending}." if mending else ""))
     if repairing:
         return "wait", (f"{node} is the canary: {words} passed. Waiting for Longhorn to finish repairing {mending}, "
                         f"for at most {VOLUME_SETTLE // 3600} h after its alert")

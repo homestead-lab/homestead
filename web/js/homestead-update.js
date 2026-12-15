@@ -70,7 +70,8 @@ function paintBell() {
   // Background jobs: running ones at the top, with their progress; a failed
   // one stays under Needs you until it is dismissed.
   const operations = STATE.data.operations || [];
-  const active = operations.filter(op => window.operationActive ? operationActive(op) : !["succeeded", "failed", "cancelled"].includes(op.status));
+  const paused = operations.filter(op => window.moveNeedsAttention?.(op));
+  const active = operations.filter(op => !paused.includes(op) && (window.operationActive ? operationActive(op) : !["succeeded", "failed", "cancelled"].includes(op.status)));
   const failedJobs = operations.filter(op => op.status === "failed");
   // A job in the bell opens the job itself, not the page it is about.
   const jobRow = op => `<button class="bell-job" onclick="closeNotifications();openJob(${jsq(op.id || "")})">
@@ -86,6 +87,8 @@ function paintBell() {
   // Alerts that could not be refreshed are said: the counts are the last read, not now (#620).
   const alertsUnread = window.PWA_ALERTS?.unread || "";
   const rows = [
+    ...paused.map(op => row(`openJob(${jsq(op.id)})`, "alert", op.move.review_recovery
+      ? "Upgrade paused · Review recovery" : "Upgrade paused · Check Jobs", "warn")),
     alertsUnread ? row("pwaAlertsDialog()", "alert", `${window.PWA_ALERTS?.report ? "The alerts could not be read just now · These counts are from the last read." : "The alerts could not be read."} ${alertsUnread}`, "warn") : "",
     waitingAgents ? row("go('agents')", "chip", `${plural(waitingAgents, "AI agent request")} waiting for approval`, "warn") : "",
     alertCount ? row("pwaAlertsDialog()", "alert", plural(alertCount, "active alert"), alerts.some(a => a.severity === "critical") ? "danger" : "warn") : "",
@@ -94,9 +97,9 @@ function paintBell() {
     errors ? row("imageUpdateCenter()", "alert", `${plural(errors, "image check")} failed`, "danger") : "",
     ...failedJobs.slice(0, 3).map(op => row(`openJob(${jsq(op.id || "")})`, "alert", `${op.title} failed`, "danger")),
   ].filter(Boolean);
-  const count = waitingAgents + alertCount + images + (waiting.length ? 1 : 0) + failedJobs.length;
+  const count = waitingAgents + alertCount + images + (waiting.length ? 1 : 0) + failedJobs.length + paused.length;
   const words = [waitingAgents ? plural(waitingAgents, "AI agent request") : "", alertCount ? plural(alertCount,"active alert") : "", active.length ? `${plural(active.length, "job")} running` : "", waiting.length ? (release ? `Homestead ${release}` : "Homestead helpers") : "", images ? plural(images, "container update") : "",
-    errors ? `${plural(errors, "failed check")}` : "", failedJobs.length ? plural(failedJobs.length, "failed job") : "", alertsUnread ? "alerts not read" : ""].filter(Boolean).join(", ") || "Nothing needs attention";
+    paused.length ? "Upgrade paused" : "", errors ? `${plural(errors, "failed check")}` : "", failedJobs.length ? plural(failedJobs.length, "failed job") : "", alertsUnread ? "alerts not read" : ""].filter(Boolean).join(", ") || "Nothing needs attention";
   const badge = $("#bellCount"), dot = $("#bellErrors"), summary = bell.querySelector("summary");
   if (badge) { badge.textContent = count; badge.classList.toggle("hidden", !count); }
   if (dot) { dot.textContent = errors; dot.classList.toggle("hidden", !errors); }
