@@ -2410,7 +2410,17 @@ div.ipam-line.dim{display:block}
 /* The cards on one line share their rows (a subgrid), so the head, uptime, CPU, memory, disks, apps,
    restart verdict and buttons line up across them; each row is as tall as its tallest card's part.
    A card has eight rows: views-hosts.js hostCard, with CPU, memory and disks lifted out of .nodemetrics. */
-.hostgrid>.hostcard{display:grid;grid-template-rows:subgrid;grid-row:span 8;row-gap:12px;align-content:start}
+.hostgrid>.hostcard{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:subgrid;grid-row:span 8;row-gap:12px;align-content:start}
+/* Keep the status and menu together. Extra badges can wrap without widening every row of the card. */
+.hostcard .nodehead{container-type:inline-size;flex-wrap:wrap;gap:7px}
+.hostcard .nodehead>.row:first-child{flex-basis:0}
+.hostcard .nodehead-acts{flex-wrap:wrap;max-width:100%}
+.hostcard .nodehead-acts:not(:has(*)){display:none}
+.hostcard .host-status{display:flex;align-items:center;gap:inherit;margin-left:auto}
+.hostcard .host-open,.hostcard .cluster-tag,.hostcard .nodename>div{white-space:normal;overflow-wrap:anywhere}
+@container (max-width:540px){
+  .hostcard .nodehead-acts{order:1;flex-basis:100%}
+}
 .hostgrid>.hostcard>.nodemetrics{display:contents}
 .hostgrid .host-storage{display:grid;gap:9px;align-content:start}
 .hostgrid .host-verdict{display:flex;flex-direction:column}

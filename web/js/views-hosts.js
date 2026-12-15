@@ -71,6 +71,8 @@ function hostCard(n) {
       <div class="row nodehead-acts" style="gap:7px">
         ${window.hostMaintenanceChip?.(n.name) || (n.schedulable === false ? UI.chip("cordoned", "warn", { tip: nodeCordonWords(n) }) : "")}
         ${n.host_os && ["warn", "bad"].includes(n.host_os.tone) ? UI.chip("host OS", n.host_os.tone === "bad" ? "bad" : "warn", { tip: n.host_os.text }) : ""}
+      </div>
+      <div class="host-status">
         ${UI.chip(n.status, bad ? "bad" : "ok")}
         <button type="button" class="btn sm" aria-label="More actions for ${esc(n.name)}" onclick="nodeActions(${jsq(n.name)})">⋯</button>
       </div>
