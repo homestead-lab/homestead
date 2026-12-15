@@ -109,6 +109,22 @@ test("the active step shows the specific health wait once, including during a ho
   assert.match(run("moveProgress")(job),/Monitoring first host[\s\S]*23 hours left[\s\S]*Multus[\s\S]*Waiting/);
 });
 
+test("storage checks and cleanup are visible before the restart timeline", () => {
+  const run = page();
+  run("$ = () => ({})");
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  run('STATE.data.operations = [{id:"prep",status:"running"}]');
+  const job = {id:"move",kind:"combination-move",status:"running",message:"Checking nas-data",
+    move:{phase:"preparing",preparation:"snapshot",child:"prep",completed:0,
+      steps:[{name:"Restart node",from:"v1",to:"v2",tested:true}]}};
+  const html = run("operationCard")(job);
+  assert.match(html,/Before step 1[\s\S]*Checking copies[\s\S]*View storage checks[\s\S]*Restart node/);
+  assert.doesNotMatch(html,/0 of 1 steps complete/);
+  job.status = "succeeded";
+  Object.assign(job.move,{phase:"done",preparation:"done",completed:1,child:null,cleanup:{names:["one"]}});
+  assert.match(run("moveProgress")(job),/Review snapshot cleanup[\s\S]*Restart node/);
+});
+
 test("only admins can review a running wait, and skipping requires a second click", async () => {
   const run = page();
   run('$=()=>({}); can=()=>true; fmtNext=()=>"Wed 01:43"');
@@ -469,7 +485,10 @@ test("storage review estimates bytes, defaults to existing snapshots and require
   assert.match(html,/value="check"[\s\S]*value="snapshot"[\s\S]*value="skip"/);
   assert.match(html,/1.0 GiB to read per copy/);
   assert.match(html,/6.0 GiB to read per copy/);
-  assert.match(html,/skip copying unchanged data/);
+  assert.match(html,/Reduce copying after restarts[\s\S]*skip copying unchanged data[\s\S]*A snapshot captures data/);
+  assert.match(html,/Read 5.0 GiB per copy including 4.0 GiB of recent changes/);
+  assert.match(html,/upgrade starts automatically after checks pass/);
+  assert.doesNotMatch(html,/Recommended|New snapshot ·/);
   assert.match(html,/No cleanup is needed/);
   assert.match(html,/each copy keeps the old blocks/);
   assert.match(html,/Jobs → completed upgrade → Review snapshot cleanup/);

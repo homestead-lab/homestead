@@ -13,13 +13,13 @@
 
   function volume(v, i) {
     const buttons = [];
-    if (has(v, "check")) buttons.push(UI.button("Use existing snapshots", `reviewPrep(${i},'check')`));
-    if (has(v, "snapshot")) buttons.push(UI.button("Take one snapshot", `reviewPrep(${i},'snapshot')`));
+    if (has(v, "check")) buttons.push(UI.button("Check existing snapshots", `reviewPrep(${i},'check')`));
+    if (has(v, "snapshot")) buttons.push(UI.button("Include recent changes", `reviewPrep(${i},'snapshot')`));
     const tag = issue(v) ? UI.chip("Review", "warn") : v.actions.length ? UI.chip("Can prepare", "info")
-      : v.total ? UI.chip("Checksums available", "ok") : UI.chip("Small changes", "neutral");
+      : v.total ? UI.chip("Already checked", "ok") : UI.chip("Small changes", "neutral");
     const lines = [];
     if (!v.reason) {
-      if (v.unchecked) lines.push(`Check ${size(v.unchecked)} now so unchanged data can be skipped.`);
+      if (v.unchecked) lines.push(`${size(v.unchecked)} to check in existing snapshots.`);
       if (v.total && !v.unchecked) lines.push(`${v.checked} of ${v.total} snapshots checked.`);
       lines.push(`${size(v.head)} ${v.total ? "changed since the last snapshot" : "has no snapshot yet"}.`);
       if (v.internal) lines.push(`${size(v.internal)} in internal snapshots may still need syncing.`);
@@ -45,8 +45,9 @@
     const snapshots = full.filter(r => r.action === "snapshot").length;
     const options = (Array.isArray(plan.node) || full.length > 1) && (checks.length || snapshots) ? `<div class="prep-options">
       ${checks.length ? UI.button(`Check existing snapshots · ${checks.length} volume${checks.length === 1 ? "" : "s"}`, "reviewPrepQueue(false)") : ""}
-      ${snapshots ? UI.button(`Review with ${snapshots} new snapshot${snapshots === 1 ? "" : "s"}`, "reviewPrepQueue(true)") : ""}</div>` : "";
-    return UI.lead("Prepare storage now to reduce copying after a restart. Shared volumes appear once. Hosts stay online.")
+      ${snapshots ? UI.button(`Include recent changes · ${snapshots} new snapshot${snapshots === 1 ? "" : "s"}`, "reviewPrepQueue(true)") : ""}</div>` : "";
+    return '<div class="prep-intro"><strong>Reduce copying after restart</strong><p>Checking now helps the host skip copying unchanged data when it comes back.</p>'
+      + '<p>A snapshot captures data at one moment so copies can be compared while apps run.</p><strong>This check won’t restart any hosts.</strong></div>'
       + options
       + (rows.length ? `<div class="prep-list">${primary.join("")}</div>` : UI.lead("No volume copies found on this host."))
       + (rest.length ? UI.more(`Other volumes · ${rest.length}`, `<div class="prep-list">${rest.join("")}</div>`) : "")
@@ -127,13 +128,14 @@
     const take = action === "snapshot";
     const details = UI.facts([
       ["Volume", esc(label(v))], ["Host", esc(v.node || plan.node)],
-      [take ? "Live data" : "Snapshots to check", size(take ? v.head : v.unchecked)],
+      ["Data to read per copy", size((v.unchecked || 0) + (take ? v.head : 0))],
+      ...(take ? [["Recent changes included", size(v.head)]] : []),
       ["Free above reserve", size(v.margin)],
     ], {rows:true});
     pushModal(() => refreshPrep());
-    modal(take ? "Take a one-time snapshot" : "Check existing snapshots",
-      `<div id="prep_review">${details}${UI.lead("Longhorn will read the snapshots on each copy. This can slow apps for several hours. The host stays online.")}
-      ${take ? UI.callout("warn", "Space used by a new snapshot", "A snapshot lets Longhorn check recent changes too. It starts small. Each copy keeps the old data as apps overwrite it. Once all hosts and copies recover, return here and choose Review cleanup. No schedule is added.")
+    modal(take ? "Include recent changes" : "Check existing snapshots",
+      `<div id="prep_review">${details}<p>Checks can slow apps for hours. <strong>The host stays online.</strong> Restart it separately when checks finish.</p>
+      ${take ? '<p>To check recent changes, Homestead takes a one-time snapshot. It starts small and grows as apps overwrite files. After all copies recover, return to Prepare for restart → Review cleanup.</p>'
         + UI.ack("prep_allow", "Create and keep this snapshot until I remove it", {onchange:"prepReady()"})
         : UI.lead("No new snapshot will be taken.")}
       ${UI.actions(back() + UI.button(take ? "Create and check" : "Start checks", "submitPrep()", {id:"prep_start", kind:"pri", disabled:take}))}</div>`);

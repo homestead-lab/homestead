@@ -427,20 +427,25 @@ finishing, before anything is cordoned:
 Tick one to drain anyway: the normal cordon and drain still run.
 A forced restart sends no drain and doesn't ask.
 
-**Prepare for restart.** Before a normal restart on a multi-host cluster, an
-admin can prepare storage from Host actions or the update review for several
-hosts. Shared volumes appear once. Review the volumes and choose whether to
-use only existing snapshots or include new ones. The job checks one volume
-at a time, even if you close the dialog. A change to the reviewed copies
-stops the queue. This is optional. It reads storage
-while the copies are healthy so Longhorn can skip unchanged snapshots when
-the host returns. It can take hours and slow other work. It never restarts
-the host or changes a schedule. Longhorn V1 fast rebuilding and snapshot
-integrity checks must be enabled for the volume. Homestead respects the
-volume override or, if it inherits its setting, the cluster policy.
+**Reduce copying after a restart.** Apps on other hosts can keep changing files
+while a host is offline. Checking copies before the restart can help the returning
+host reuse data that still matches. A snapshot records data at a point in time
+so Longhorn can compare copies while apps keep running. The optional checks can
+take hours and slow other work. The estimate shows how much data each copy
+needs to read. Actual space used depends on how much data changes.
 
-- **Use existing snapshots** starts a checksum check without creating anything.
-- **Take one snapshot** is offered when at least 1 GiB has changed and each
+**During a managed cluster upgrade**, choose how to check storage in the upgrade
+review. Homestead prepares eligible volumes once before the first restart.
+Once checks pass, the upgrade continues automatically. Skipping preparation
+leaves the normal health checks in place. After the final checks pass, open
+**Jobs → completed upgrade → Review snapshot cleanup** to review any new snapshots.
+
+**For a standalone restart**, choose **Prepare for restart** from the normal
+restart review. An admin can also prepare several hosts together from Host
+updates. The check leaves the hosts running. You start the restart separately.
+
+- **Check existing snapshots** checks saved data without creating a new snapshot.
+- **Include recent changes** is offered when at least 1 GiB has changed and each
   disk has room above its reserve. It freezes those changes for checking.
   As writes continue, older blocks still take up space. Volumes in the
   `no-scheduled-snapshots` group are excluded.
@@ -451,6 +456,12 @@ volume override or, if it inherits its setting, the cluster policy.
   are healthy, open **Prepare for restart** again and select **Review cleanup**.
   Removal is a separate confirmation. An interrupted job leaves the snapshot
   on the volume for review.
+
+Shared volumes appear once. Checks run one volume at a time, even if you close
+the dialog. A change to the reviewed copies stops the queue. Longhorn V1 fast
+rebuilding and snapshot integrity checks must be enabled for the volume.
+Homestead respects the volume override or, if it inherits its setting, the
+cluster policy.
 
 **During the drain.** When a disruption budget refuses an eviction because its
 other copies are not yet healthy, or because Kubernetes hasn't yet counted an

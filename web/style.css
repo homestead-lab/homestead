@@ -2103,6 +2103,10 @@ html[data-theme="light"] .compose-editor{background:#fff}
 @media(max-width:540px){.combo-planned-step span{flex-basis:100%}}
 .combo-copy-block p{color:var(--mut);margin:6px 0 10px;line-height:1.5}
 .combo-prep>label{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.combo-prep>label strong,.prep-intro>strong:first-child{color:var(--tx);font-size:15px}
+.prep-intro{margin-bottom:14px}
+.prep-intro p,#prep_review>p{color:var(--mut);line-height:1.5;margin:8px 0}
+.combo-prep p strong,#prep_review>p strong{color:var(--tx)}
 .combo-prep select{width:100%;min-width:0;max-width:100%;margin-bottom:6px}
 .combo-prep [hidden]{display:none}
 .combo-review .ui-ack:has(:checked){border-color:var(--low);background:var(--tone-info-bg)}
@@ -4563,9 +4567,8 @@ html:has(#modal:not(.hidden)) .backtop:not(.dialog-backtop),html:has(.askdlg) .b
 .role-select{width:auto;max-width:100%;padding:5px 9px;font-size:12.5px}
 .roles-table td.center,.roles-table th:not(:first-child){text-align:center}
 
-/* Back to top inside a long dialog (ui.js, #374): pinned to the box's
-   bottom-right corner as it scrolls, taking no room of its own. */
-.dialog-backtop{position:sticky;bottom:16px;left:auto;right:auto;margin:-40px 16px 0 auto;display:grid;z-index:3}
+.modalhead .dialog-backtop{position:static;flex:none;box-shadow:none}
+.modalhead .dialog-backtop:not(.on){display:none}
 
 /* A page one level down says how to go up (#382); the sidebar does on a desktop. */
 .phead .page-back{display:none}
