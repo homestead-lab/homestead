@@ -239,18 +239,20 @@ function updateVersions(w) {
   }).join(" · ");
 }
 
-window.imageUpdateCenter = async () => {
+window.imageUpdateCenter = async (force = false) => {
   // A closed rollout stops its monitor. Ask for the current server report
   // each time this dialog opens, even when this page already has a report.
   const opening = {};
+  const previous = force && $("#imageInlineReview") ? new Set($$("#mbody .update-select:checked")
+    .map(box => updateKey(box.dataset.ns, box.dataset.name))) : null;
   window.__imageUpdateCenterOpening = opening;
-  modal("Image updates", '<div id="imageUpdatesLoading" class="empty"><span class="spin2"></span>reading image updates…</div>');
-  const report = await loadImageUpdates(false, true);
+  modal("Image updates", `<div id="imageUpdatesLoading" class="empty"><span class="spin2"></span>${force ? "Checking registries…" : "Reading image updates…"}</div>`, true);
+  const report = await loadImageUpdates(force, true);
   if (window.__imageUpdateCenterOpening !== opening || !$("#imageUpdatesLoading") || $("#modal").classList.contains("hidden")) return;
   if (!report) {
     // A quiet load says nothing when it fails, so this dialog has to.
-    if (!$("#modal").classList.contains("hidden")) $("#mbody").innerHTML = `<div class="empty"><b>The registries could not be checked</b>
-      <br><span class="dim small">Try ↻ Check images on the Containers page, which shows what went wrong.</span></div>`;
+    $("#mbody").innerHTML = UI.callout("warn", "The registries could not be checked", "Try again before updating.")
+      + UI.actions(UI.cancel("Close") + UI.button("Try again", "imageUpdateCenter(true)"));
     return;
   }
   // Updates first: a failed check beside them is a note, not the headline.
@@ -258,37 +260,57 @@ window.imageUpdateCenter = async () => {
   const affected = (report.workloads || []).filter(w => !w.homestead && (w.available || w.overridden?.by || w.images?.some(image => image.error)))
     .sort((a, b) => Number(!!b.available) - Number(!!a.available));
   const available = HomesteadUpdateState.availableWorkloads(report);
+  const policy = report.policy || {};
+  const selectable = available.length && policy.allows_install !== false && (!window.can || window.can("operator"));
   // What Homestead updates first; what Flux, Argo CD or a mark says is updated elsewhere after, apart (#296).
   const here = affected.filter(w => !updateOwner(w)), elsewhere = affected.filter(w => updateOwner(w));
-  const policy = report.policy || {};
-  modal("Image updates", `<div class="update-center">
-    ${UI.lead("Choose apps, review the changes, then start the update. Apps that something else updates, such as Flux, Argo CD or a tool they are marked with, are listed for information and updated at their source.")}
-    ${UI.more("Update policy", esc(policy.reason || "Updates need approval before any app restarts."))}
-    ${available.length ? `<div class="update-selectbar">
-      <label class="switch"><input type="checkbox" id="updateSelectAll" checked onchange="toggleImageUpdateSelection(this.checked)"> Select all</label>
-      <span id="updateSelectedCount">${available.length} of ${available.length} selected</span>
-    </div>` : ""}
-    ${affected.length ? [here, elsewhere].map((rows, i) => !rows.length ? "" : `${i ? UI.section(`Updated elsewhere · ${rows.length}`, "") : ""}<div class="settings-list">${rows.map(w => {
+  const list = rows => rows.length ? `<div class="settings-list">${rows.map(w => {
       const failures = (w.images || []).filter(image => image.error);
-      const owner = updateOwner(w), pick = w.available && !owner;
-      return `<div class="settings-list-row update-center-row">${pick ? `<label class="update-pick" title="Select ${esc(w.name)}"><input class="update-select" type="checkbox" aria-label="Select ${esc(w.name)}" checked data-ns="${esc(w.ns)}" data-name="${esc(w.name)}" onchange="syncImageUpdateSelection()"><span></span></label>` : '<span class="update-pick-spacer"></span>'}<div><b>${esc(w.name)}</b><div class="dim xs mono">${esc(w.ns)}${updateVersions(w) ? ` · ${esc(updateVersions(w))}` : ""}</div>
+      const owner = updateOwner(w), pick = selectable && w.available && !owner;
+      const checked = !previous || previous.has(updateKey(w.ns, w.name));
+      return `<div class="settings-list-row update-center-row">${pick ? `<label class="update-pick" title="Select ${esc(w.name)}"><input class="update-select" type="checkbox" aria-label="Select ${esc(w.name)}" ${checked ? "checked" : ""} data-ns="${esc(w.ns)}" data-name="${esc(w.name)}" onchange="syncImageUpdateSelection()"><span></span></label>` : '<span class="update-pick-spacer"></span>'}<div><b>${esc(w.name)}</b> <span class="dim xs mono">${esc(w.ns)}</span>
+        <div class="dim small update-candidate">${esc(updateVersions(w))}</div><div class="update-exact"></div>
         ${owner ? `<div class="dim xs">${esc(updateOwnerTip(owner))}</div>` : w.overridden?.by ? `<div class="dim xs" data-update-override>${esc(`The ${w.overridden.by} marks on it are ignored. Homestead updates it.`)}</div>` : ""}
         ${failures.map(image => `<div class="updateerror">${esc(image.container)} · ${esc(image.error)}</div>`).join("")}</div>
-        <div class="row">${owner ? updateOwnerPill(w) : w.available ? UI.chip("update available", "warn") : ""}
+        ${pick && !w.overridden?.by ? moreMenu([
+          {label:"Open app", run:`openUpdateWorkload(${jsq(w.name)})`},
+          {label:"Updated elsewhere…", need:"operator", run:`markUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})`},
+        ], `Actions for ${w.name}`) : `<div class="row">${owner ? updateOwnerPill(w) : !pick && w.available ? UI.chip("update available", "warn") : ""}
         ${failures.length ? UI.chip("check failed", "bad") : ""}
         ${owner && !owner.detected ? `<button class="btn sm" data-need="operator" onclick="clearUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})">Update here</button>`
           : !owner && w.available ? `<button class="btn sm" data-need="operator" onclick="markUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})">Updated elsewhere…</button>` : ""}
         ${owner?.detected ? `<button class="btn sm" data-need="admin" onclick="overrideMarks(${jsq(w.ns)},${jsq(w.name)},${jsq(owner.by)})">Override marks…</button>`
           : w.overridden?.by ? `<button class="btn sm" data-need="admin" onclick="handBackUpdates(${jsq(w.ns)},${jsq(w.name)})">${esc(`Hand back to ${w.overridden.by}`)}</button>` : ""}
         ${owner && w.yaml ? gitopsCopyButton(w.yaml) : ""}
-        <button class="btn sm" onclick="openUpdateWorkload(${jsq(w.name)})">Open</button></div></div>`;
-    }).join("")}</div>`).join("") : '<div class="empty small">Images are current and registry checks succeeded.</div>'}
-    ${UI.actions(available.length ? UI.button(`Review selected (${available.length})`, "imageUpdateBatchReview()", {kind:"pri",id:"updateStage",attrs:'data-need="operator"'}) : "", UI.cancel("Close") + UI.button("Check now", "checkImageUpdates()"))}</div>`, true);
+        <button class="btn sm" onclick="openUpdateWorkload(${jsq(w.name)})">Open</button></div>`}</div>`;
+    }).join("")}</div>` : "";
+  const other = here.filter(w => !w.available);
+  const failed = other.filter(w => w.images?.some(i => i.error)).length;
+  const policyText = esc(policy.reason || "Updates need approval before any app restarts.");
+  modal("Image updates", `<div class="update-center">
+    ${selectable && available.length > 1 ? `<div class="update-selectbar">
+      <label class="switch"><input type="checkbox" id="updateSelectAll" checked onchange="toggleImageUpdateSelection(this.checked)"> Select all</label>
+      <span id="updateSelectedCount">${available.length} of ${available.length} selected</span>
+    </div>` : ""}
+    ${available.length && !selectable ? UI.callout("info", "Updates are view only", policy.allows_install === false
+      ? policyText : "An operator or admin can update these apps.") : ""}
+    ${list(available)}
+    ${other.length ? UI.more(`Other apps · ${other.length}${failed ? ` · ${failed} failed check${failed === 1 ? "" : "s"}` : ""}`, list(other), !available.length) : ""}
+    ${elsewhere.length ? UI.more(`Updated elsewhere · ${elsewhere.length}`, list(elsewhere), !available.length, "image-elsewhere") : ""}
+    ${affected.length ? "" : '<div class="empty small">Images are current and registry checks succeeded.</div>'}
+    ${selectable ? `<div id="imageInlineReview" class="update-review" data-policy="${policyText}"></div>` : imageCenterActions()}</div>`, true);
   if (window.applyRole) window.applyRole();
+  if ($("#imageInlineReview")) return window.syncImageUpdateSelection(true);
 };
-window.syncImageUpdateSelection = () => {
+function imageCenterActions(primary = "") {
+  return UI.actions(primary, UI.cancel("Close") + UI.button("Check now", "imageUpdateCenter(true)"));
+}
+window.syncImageUpdateSelection = (immediate = false) => {
+  const center = $("#imageInlineReview");
+  if (!center || $("#modal").classList.contains("hidden")) return;
   const boxes = [...document.querySelectorAll("#mbody .update-select")];
-  const selected = boxes.filter(box => box.checked).length;
+  const items = boxes.filter(box => box.checked).map(box => ({ns: box.dataset.ns, name: box.dataset.name}));
+  const selected = items.length;
   const all = document.getElementById("updateSelectAll");
   if (all) {
     all.checked = !!boxes.length && selected === boxes.length;
@@ -296,21 +318,22 @@ window.syncImageUpdateSelection = () => {
   }
   const count = document.getElementById("updateSelectedCount");
   if (count) count.textContent = `${selected} of ${boxes.length} selected`;
-  const stage = document.getElementById("updateStage");
-  if (stage) {
-    stage.disabled = selected === 0;
-    stage.textContent = `Review selected (${selected})`;
+  // The selection stays mounted. Only the review and its approval are replaced.
+  for (const box of boxes) {
+    const row = box.closest(".update-center-row");
+    row.querySelector(".update-candidate").hidden = false;
+    row.querySelector(".update-exact").replaceChildren();
   }
+  if (!selected) {
+    IMAGE_REVIEW.back();
+    center.innerHTML = UI.lead("Select an app to see what will change.") + imageCenterActions();
+    return;
+  }
+  return IMAGE_REVIEW.open({items, action:"update", center, immediate});
 };
 window.toggleImageUpdateSelection = checked => {
   document.querySelectorAll("#mbody .update-select").forEach(box => { box.checked = checked; });
-  syncImageUpdateSelection();
-};
-window.imageUpdateBatchReview = () => {
-  const keys = new Set($$(".update-select:checked").map(box => updateKey(box.dataset.ns, box.dataset.name)));
-  const items = HomesteadUpdateState.availableWorkloads(STATE.data.imageUpdates).filter(item => keys.has(updateKey(item.ns, item.name)));
-  if (!items.length) return toast("Select at least one update to review", "bad");
-  return reviewImageActions(items.map(item => ({ns: item.ns, name: item.name})));
+  return syncImageUpdateSelection();
 };
 window.openUpdateWorkload = name => {
   closeModal();
@@ -320,5 +343,5 @@ window.openUpdateWorkload = name => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  viewWorkloads, workloadReleasedRow, updateKey, workloadUpdate, updateOwner, updateOwnerTip, updateOwnerPill, setUpdateOwner, paintUpdateBadge, pullBar, workloadPull, workloadBlocked, STALE_SESSION_TIP, podShortName, imageParts, treeImage, treePodName, workloadHierarchy, checkedAgo, loadImageUpdates, updateVersions
+  viewWorkloads, workloadReleasedRow, updateKey, workloadUpdate, updateOwner, updateOwnerTip, updateOwnerPill, setUpdateOwner, paintUpdateBadge, pullBar, workloadPull, workloadBlocked, STALE_SESSION_TIP, podShortName, imageParts, treeImage, treePodName, workloadHierarchy, checkedAgo, loadImageUpdates, updateVersions, imageCenterActions
 };

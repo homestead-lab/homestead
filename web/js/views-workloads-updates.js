@@ -151,18 +151,35 @@ window.rolloutChanged = rolloutChanged;
    and the one-shot send. Sending starts the rollout queue below, which runs on its own: it is not the flow's
    to hold, so another review can be asked for while it runs (and stops it, by replacing its dialog). */
 let IMAGE_REVIEW_OPEN = null, IMAGE_QUEUE_TOKEN = null, IMAGE_QUEUE_RUNNING = null;
+function imageReviewLive(input) {
+  return IMAGE_REVIEW_OPEN === input && !!$("#imageReviewLoading") &&
+    (!input.center || (input.center === $("#imageInlineReview") && !$("#modal").classList.contains("hidden")));
+}
 const IMAGE_REVIEW = UI.reviewFlow({
   loading: input => {
     IMAGE_REVIEW_OPEN = input;
+    if (input.center) {
+      input.center.innerHTML = '<div id="imageReviewLoading" role="status" class="dim small"><span class="spin2"></span> Checking images and available resources…</div>'
+        + imageCenterActions();
+      return;
+    }
     const count = input.items.length;
     modal(input.action === "rollback" ? "Review rollback" : count > 1 ? `Update ${count} apps` : "Review image update",
       '<div id="imageReviewLoading" class="empty"><span class="spin2"></span> Checking exact images and rollout capacity…</div>', true);
   },
-  live: () => !!$("#imageReviewLoading"),
+  live: imageReviewLive,
   preview: async input => {
     const { items, action } = input;
+    // Invalidate approval at once, but let a burst of checkbox changes settle
+    // before asking the registries to check the new selection.
+    if (input.center && !input.immediate) {
+      await new Promise(resolve => setTimeout(resolve, 220));
+      if (!imageReviewLive(input)) return [];
+    }
     const rows = [];
     for (const item of HomesteadUpdateState.orderApply(items)) {
+      if (input.center && items.length > 1) $("#imageReviewLoading").textContent =
+        `Checking ${item.name} · ${rows.length + 1} of ${items.length}`;
       const config = {ns: item.ns, name: item.name, action, approved: true,
         ...(item.cluster ? {cluster: item.cluster, clusterName: item.clusterName || item.cluster} : {}),
         ...(item.part ? {part: item.part} : {}), ...(item.version ? {version: item.version} : {})};
@@ -171,6 +188,7 @@ const IMAGE_REVIEW = UI.reviewFlow({
         preview = await api("/api/image-updates/preview", {method: "POST",
           headers: {"Content-Type": "application/json", ...clusterHeaders(config)}, body: JSON.stringify(rolloutBody(config))});
       } catch (error) {
+        if (input.center) error.reviewItem = item;
         if (action === "update" && error.body?.image_check_failed === true) {
           error.unverifiedImage = item;
         } else if (action !== "rollback" && /no image update is currently available/i.test(error.message || "")) {
@@ -179,14 +197,14 @@ const IMAGE_REVIEW = UI.reviewFlow({
         }
         throw error;
       }
-      if (IMAGE_REVIEW_OPEN !== input || !$("#imageReviewLoading")) throw new Error("This review was replaced");
+      if (!imageReviewLive(input)) throw new Error("This review was replaced");
       if (!preview.capacity || !preview.capacity_token || !Array.isArray(preview.images)) throw new Error("The capacity review is not available. No update was started.");
       rows.push({config, preview, reviewedAt: Date.now()});
     }
     if (!rows.length) throw new Error("Choose at least one image change");
     return rows;
   },
-  render: (rows, { items, action }) => {
+  render: (rows, { items, action, center }) => {
     const rollback = action === "rollback";
     const blocked = rows.some(row => row.preview.capacity.blocked);
     const many = rows.length > 1;
@@ -194,11 +212,19 @@ const IMAGE_REVIEW = UI.reviewFlow({
     // One line per app: its name, and what its image moves from and to -
     // once, when every container moves between the same two images.
     const changeWords = i => imageChangeWords(i.before, i.after, i.before_tag, i.after_tag);
+    const picks = center && new Map($$("#mbody .update-select:checked").map(box =>
+      [updateKey(box.dataset.ns, box.dataset.name), box.closest(".update-center-row")]));
     const apps = rows.map(({config, preview}) => {
       const flagged = preview.capacity.blocked || updateConcerns(preview.capacity).length;
       const words = preview.images.map(changeWords), same = words.every(w => w.join() === words[0]?.join());
       const change = (same ? [[null, words[0]]] : preview.images.map((i, n) => [i.container, words[n]]))
         .filter(([, w]) => w).map(([container, [was, now]]) => `<span class="upd-change">${container ? `${esc(container)} ` : ""}<code>${esc(was)}</code> → <code>${esc(now)}</code></span>`).join("");
+      if (picks) {
+        const row = picks.get(updateKey(config.ns, config.name));
+        row.querySelector(".update-candidate").hidden = !!change;
+        row.querySelector(".update-exact").innerHTML = change;
+        return "";
+      }
       return `<li><span class="upd-name">${flagged ? `<span class="upd-flag ${preview.capacity.blocked ? "bad" : "warn"}" title="See the notes above">!</span>` : ""}<b>${esc(config.name)}</b> <span class="dim">${config.clusterName ? `${esc(config.clusterName)} · ` : ""}${esc(config.ns)}</span></span>${change}</li>`;
     }).join("");
     // Details: per app, the exact images and where it can run; notes shared
@@ -217,25 +243,56 @@ const IMAGE_REVIEW = UI.reviewFlow({
     const unread = rows.filter(r => r.preview.unread).map(({config, preview}) => ["warn", {
       short: `${config.name} is installed by its tag`,
       more: `Homestead could not read the registry (${preview.unread}), so the cluster downloads ${config.version} by its tag. If the tag is missing, the old copy keeps running.`}]);
-    $("#mbody").innerHTML = `<div class="update-review">${UI.dialog({ shape: "review",
-      subject: one ? { kind: "App", name: one.config.name, where: `${one.config.clusterName ? `${one.config.clusterName} · ` : ""}${one.config.ns}`,
+    const imageDetails = `${details}
+        ${notes.length ? `<ul class="ui-list">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        <p class="ui-help">Each app is checked again before it updates. A failure stops the rest, and so does closing this dialog.</p>`;
+    const stopped = rows.every(r => r.preview.capacity.rollout?.replicas === 0);
+    const permission = stopped ? (many ? "Update without starting these apps" : "Update without starting this app")
+      : many ? "Allow running apps to restart" : "Allow this app to restart";
+    const review = UI.dialog({ shape: "review",
+      subject: center ? null : one ? { kind: "App", name: one.config.name, where: `${one.config.clusterName ? `${one.config.clusterName} · ` : ""}${one.config.ns}`,
         change: sameChange ? oneWords[0] : null }
         : { kind: "Apps", name: rows.length > 3 ? `${rows.slice(0, 3).map(r => r.config.name).join(", ")} and ${rows.length - 3} more` : rows.map(r => r.config.name).join(", ") },
-      lead: blocked ? (many ? "No updates will start. Review the affected apps or select a smaller group." : "")
+      lead: center ? (blocked ? (many ? "Deselect blocked apps or resolve the issues and check again." : "")
+        : many ? "Apps update one at a time. Stopped apps stay stopped."
+          : stopped ? "This app will stay stopped." : "The app may be briefly unavailable while it restarts.")
+        : blocked ? (many ? "No updates will start. Review the affected apps or select a smaller group." : "")
         : `${many ? "Apps update one at a time, with Homestead last. " : ""}${items.some(restartsHomestead) ? "Homestead is briefly unavailable while it restarts. " : ""}${many ? "Each app restarts" : "The app restarts"}${rollback ? " with its previous image" : ""}.`,
       issues: [...concerns.map(c => [blocked ? "bad" : "warn", c]), ...unread],
       issuesTitle: blocked ? "Update blocked" : "",
-      body: `${one && sameChange ? "" : `<ul class="upd-apps">${apps}</ul>`}${rollback ? "" : '<div id="updNotes"></div>'}`,
-      details: `${details}
-        ${notes.length ? `<ul class="ui-list">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
-        <p class="ui-help">Each app is checked again before it updates. A failure stops the rest, and so does closing this dialog.</p>`,
-      ack: { id: "imageCapacityApprove", sentence: concerns.length || unread.length ? "Update despite the warnings" : many ? "Restart them now" : "Restart it now", onchange: "imageReviewReady()" },
-      actions: { primary: { label: rollback ? "Start rollback" : many ? `Update ${rows.length} apps` : "Update app", onclick: "imageReviewedApply()", id: "imageCapacityApply", disabled: true } },
-    })}</div>`;
+      body: center ? "" : `${one && sameChange ? "" : `<ul class="upd-apps">${apps}</ul>`}${rollback ? "" : '<div id="updNotes"></div>'}`,
+      details: center ? [
+        {summary:"Release notes and changes", html:'<div id="updNotes"></div>'},
+        {summary:"Images, capacity and policy", html: imageDetails + UI.section("Update policy", esc(center.dataset.policy))}
+      ] : imageDetails,
+      ack: { id: "imageCapacityApprove", sentence: concerns.length || unread.length ? "Update despite the warnings"
+        : center ? permission : many ? "Restart them now" : "Restart it now", onchange: "imageReviewReady()" },
+      actions: { ...(center ? {dismiss:"Close", start:UI.button("Check now", "imageUpdateCenter(true)")} : {}),
+        primary: { label: rollback ? "Start rollback" : many ? `Update ${rows.length} apps` : "Update app", onclick: "imageReviewedApply()", id: "imageCapacityApply", disabled: true, attrs: center ? 'data-need="operator"' : "" } },
+    });
+    if (center) {
+      center.innerHTML = review;
+      window.applyRole?.();
+    } else $("#mbody").innerHTML = `<div class="update-review">${review}</div>`;
     // What is in the update: read beside the review, never waited for.
-    if (!rollback && window.updateNotesInto) updateNotesInto($("#updNotes"), rows.map(r => r.config));
+    if (!rollback && window.updateNotesInto) {
+      const target = $("#updNotes");
+      const load = () => updateNotesInto(target, rows.map(r => r.config));
+      const disclosure = center && target.closest("details");
+      if (disclosure && !disclosure.open) disclosure.addEventListener("toggle", load, {once:true});
+      else load();
+    }
   },
   failed: (error, input) => {
+    if (input.center) {
+      const app = error.reviewItem;
+      const title = error.imageAlreadyCurrent ? "Update no longer available" : "Could not check the update";
+      const message = error.imageAlreadyCurrent ? "Choose Check now to refresh the list."
+        : `${error.message}${input.items.length > 1 ? " Retry or deselect this app to continue." : ""}`;
+      input.center.innerHTML = UI.callout("warn", app ? `${title} · ${app.ns}/${app.name}` : title, esc(message))
+        + imageCenterActions(error.imageAlreadyCurrent ? "" : UI.button("Retry check", "syncImageUpdateSelection()", {kind:"pri"}));
+      return;
+    }
     if (error.unverifiedImage) {
       // A new review discards all prior capacity tokens. Keep linked clusters
       // and Homestead's own parts together, even if one registry times out.
@@ -263,6 +320,13 @@ const IMAGE_REVIEW = UI.reviewFlow({
     $("#mbody").innerHTML = UI.callout("bad", "The review could not finish.", `${esc(String(error.message).replace(/\.$/, ""))}. Nothing was changed. Close this dialog and review again.`) + UI.actions(UI.cancel("Close"));
   },
   blocked: rows => rows.some(row => row.preview.capacity.blocked), ack: "imageCapacityApprove", button: "imageCapacityApply",
+  check: rows => {
+    if (!IMAGE_REVIEW_OPEN?.center) return true;
+    const selected = new Set($$("#mbody .update-select:checked").map(box => updateKey(box.dataset.ns, box.dataset.name)));
+    return IMAGE_REVIEW_OPEN.center === $("#imageInlineReview") && !$("#modal").classList.contains("hidden")
+      && (!window.can || window.can("operator")) && selected.size === rows.length
+      && rows.every(({config}) => selected.has(updateKey(config.ns, config.name)));
+  },
   apply: async rows => {
     // Arm the reload only when this Homestead's own rollout starts, and hold
     // version notices until the whole queue has finished, including both pods
@@ -624,6 +688,6 @@ window.jobLogs = (ns, job) => openLogs(job, `/api/logs?ns=${encodeURIComponent(n
 if (typeof module === "object" && module.exports) module.exports = {
   shortImage, imageVersion, imageChangeWords, imagePlacementBlocker, UNCHANGED_BY_UPDATE, updateConcerns,
   groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, restartsHomestead, rolloutChanged,
-  IMAGE_REVIEW_OPEN, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
+  IMAGE_REVIEW_OPEN, imageReviewLive, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
   asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutMarkup
 };

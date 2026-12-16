@@ -55,6 +55,97 @@ function setup({blocked = false, fail = "", missing = false, capacity = null, ad
   vm.runInContext(require("./helpers/workloads-source")(),ctx);
   return {ctx,fields,sent,clock};
 }
+
+// Model only the part replaced on each selection. The app list stays mounted.
+function inlineReview(options) {
+  const t = setup(options), {ctx, fields} = t;
+  const picks = ["web", "db"].map(name => {
+    const actual = {replaceChildren() { this.innerHTML = ""; }}, candidate = {};
+    const row = {querySelector: key => key === ".update-exact" ? actual : candidate};
+    return {checked:true, dataset:{ns:"lab", name}, closest:()=>row, actual};
+  });
+  let html = "";
+  fields["#imageInlineReview"] = {
+    dataset:{policy:"Manual"},
+    set innerHTML(body) {
+      html = body;
+      for (const id of ["imageReviewLoading", "imageCapacityApprove", "imageCapacityApply"]) {
+        if (body.includes(`id="${id}"`)) fields["#"+id] = {checked:false};
+        else delete fields["#"+id];
+      }
+    }
+  };
+  fields["#mbody"] = {innerHTML:"Keep the choices"};
+  ctx.document.querySelectorAll = () => picks;
+  ctx.$$ = () => picks.filter(b => b.checked);
+  return {...t, picks, html:()=>html};
+}
+
+test("inline image selection resets approval and sends only the final reviewed app once", async () => {
+  const {ctx,fields,picks,sent,html} = inlineReview();
+  await ctx.syncImageUpdateSelection();
+  assert.match(html(), /Update 2 apps/);
+  assert.match(html(), /High RAM/);
+  assert.match(picks[0].actual.innerHTML, /upd-change/);
+  assert.equal(fields["#mbody"].innerHTML, "Keep the choices");
+  fields["#imageCapacityApprove"].checked = true;
+  picks[0].checked = false;
+  assert.equal(ctx.imageReviewReady(), false, "even before the event handler the selection must match");
+  const changed = ctx.syncImageUpdateSelection();
+  assert.equal(ctx.imageReviewReady(), false);
+  await changed;
+  assert.equal(picks[0].actual.innerHTML, "");
+  assert.equal(fields["#imageCapacityApprove"].checked, false);
+  await ctx.imageReviewedApply();
+  assert.equal(sent.filter(r => r.path.endsWith("/apply")).length, 0);
+  fields["#imageCapacityApprove"].checked = true;
+  await Promise.all([ctx.imageReviewedApply(), ctx.imageReviewedApply()]);
+  assert.deepEqual(sent.filter(r => r.path.endsWith("/apply")).map(r => r.body.capacity_token), ["signed-db-2"]);
+});
+
+test("an old inline review cannot replace a newer selection or resurrect a cleared one", async () => {
+  const {ctx,picks,html,fields} = inlineReview();
+  const api = ctx.api;
+  let release;
+  ctx.api = (...args) => new Promise(resolve => { release = () => resolve(api(...args)); });
+  const slow = ctx.syncImageUpdateSelection(true);
+  ctx.api = api;
+  picks[0].checked = false;
+  await ctx.syncImageUpdateSelection(true);
+  const shown = html();
+  release();
+  await slow;
+  assert.equal(html(), shown);
+  assert.equal(picks[0].actual.innerHTML, "");
+  ctx.api = () => new Promise(resolve => { release = resolve; });
+  const other = ctx.syncImageUpdateSelection(true);
+  await ctx.toggleImageUpdateSelection(false);
+  release({});
+  await other;
+  assert.match(html(), /Select an app/);
+  assert.equal(fields["#imageCapacityApply"], undefined);
+  assert.equal(ctx.imageReviewReady(), false);
+});
+
+test("an inline timeout leaves the app list intact and allows deselection without approving anything", async () => {
+  const {ctx,picks,fields,html,sent} = inlineReview();
+  const api = ctx.api;
+  ctx.api = async (path, options) => {
+    if (JSON.parse(options.body).name === "db") throw Object.assign(new Error("Registry timed out"), {body:{image_check_failed:true}});
+    return api(path, options);
+  };
+  await ctx.syncImageUpdateSelection(true);
+  assert.match(html(), /lab\/db/);
+  assert.match(html(), /Retry check/);
+  assert.equal(fields["#imageCapacityApply"], undefined);
+  assert.equal(fields["#mbody"].innerHTML, "Keep the choices");
+  picks[1].checked = false;
+  await ctx.syncImageUpdateSelection();
+  assert.match(html(), /Update app/);
+  assert.equal(ctx.imageReviewReady(), false);
+  assert.equal(sent.some(r => r.path.endsWith("/apply")), false);
+});
+
 test("single update requires preview and acknowledgement; exact token is submitted",async()=>{
   const t=setup();
   await t.ctx.imageUpdateReview("lab","app");

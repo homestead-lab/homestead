@@ -27,13 +27,11 @@ const WORD_CAPS = {
   "snapshot-restore-in-manager": 191,
   "deploy-review-yaml": 110,
   "workload-edit-waits-for-managed": 129,
-  "image-update-batch": 117,
   "node-reboot-before-draining": 139,
   "snapshot-files-ready": 146,
   "workload-edit-hardware": 129,
   "node-single-host-shutdown": 117,
-  "node-single-host-reboot": 113,
-  "image-updates": 109
+  "node-single-host-reboot": 113
 };
 // design.md, Notices: a warning or an error is a summary bar of short
 // lines that opens to the rest. Its heading and short lines stay under this.
@@ -298,7 +296,7 @@ const DIALOGS = [
   ["image-update-review", "workloads", "imageUpdateReview('lab','frigate')"],
   ["image-update-cordoned", "workloads", "window.__demoImageReviewCordoned=true;imageUpdateReview('lab','homestead')"],
   ["image-update-cordoned-details", "workloads", "window.__demoImageReviewCordoned=true;imageUpdateReview('lab','homestead')", "document.querySelector('#mbody .update-review details.ui-more').open=true"],
-  ["image-update-batch", "workloads", "imageUpdateCenter()", "text:Review selected"],
+  ["image-update-batch", "workloads", "imageUpdateCenter()", "toggleImageUpdateSelection(false)", "document.querySelector('#mbody .update-select').checked=true;syncImageUpdateSelection()"],
   ["workload-group", "workloads", "wlGroup('lab','frigate')"],
   ["workload-groups", "workloads", "manageWorkloadGroups()"],
   ["workload-groups-filtered", "workloads", "manageWorkloadGroups();document.querySelector('#wg_q').value='f';wgFilter();wgTickShown(true)"],

@@ -1176,9 +1176,15 @@ html[data-theme="light"] .modalbox[data-context="snapshot-files"] .ui-steps .cur
 .updateerror{margin-top:9px;padding:8px 10px;border-radius:9px;color:#ffb4b8;background:rgba(255,77,79,.07);border:1px solid rgba(255,77,79,.18);font-size:10.5px}
 .update-review{display:grid;gap:12px}.update-review>*,.ui-stack>*,.ui-dialog>*{min-width:0}.update-image{display:grid;gap:9px;padding:14px;border:1px solid var(--line);border-radius:13px;background:var(--surf2)}
 .update-selectbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0}.update-selectbar>span{margin-right:auto;color:var(--dim);font-size:11px}
+.update-selectbar .switch{margin:0}
+.update-center-row:has(>.actionmenu){display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:start;gap:10px}
 .update-center-row{align-items:flex-start}.update-center-row>div:nth-child(2){min-width:0;flex:1}.update-center-row .updateerror{margin-top:6px}
 /* On a phone the name keeps the width; the pill and buttons go under it. */
 .update-center-row>.row{flex-wrap:wrap;justify-content:flex-end}
+.update-center .update-exact{display:grid;gap:4px;margin-top:3px}
+.update-center .upd-change{flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere;min-width:0}
+.update-center .upd-change code{max-width:100%}
+.update-center .update-review{margin-top:12px}
 @media(max-width:640px){
   .update-center-row{display:grid;grid-template-columns:22px minmax(0,1fr);gap:6px 12px}
   .update-center-row>.row{grid-column:2;justify-content:flex-start;gap:8px}
