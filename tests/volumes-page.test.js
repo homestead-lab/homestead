@@ -116,6 +116,22 @@ test("the volume summary, copies row and overview carry the diagnosis ahead of r
   assert.doesNotMatch(c.volumeCopiesCell(row), /Current attempt/);
 });
 
+test("live retries lead with progress, keep risks visible and put past warnings in the overview", () => {
+  const c = page(), row = volume("archive", { robustness:"degraded", rebuild:{pct:92,replicas:1},
+    copies:[{node:"host-a",whole:true},{node:"host-b",rebuilding:true}],
+    rebuild_failure:{headline:"archive is rebuilding on host-b. Its only complete copy is on host-a/data.",
+      progress:"New attempt · 92% complete. Keep the hosts online until the rebuild finishes.",
+      history:"4 rebuild issues from 29 warnings. Last warning on 01 Dec at 10:04 UTC.",
+      technical_detail:"<old error>", count:4} });
+  c.STATE.data.vols = [row];
+  assert.match(c.volumeCopiesCell(row), /New attempt · 92% complete/);
+  assert.doesNotMatch(c.volumeCopiesCell(row), /failed|29 warnings/);
+  assert.match(c.volumeOverview(row.name), /is rebuilding on host-b[\s\S]*92% complete[\s\S]*29 warnings[\s\S]*Technical details[\s\S]*&lt;old error&gt;/);
+  assert.equal(c.volumeProblem(row).tone, "bad");
+  assert.equal(c.volumeProblem(row).chip, "Rebuilding");
+  assert.doesNotMatch(c.volumeHealthCell(row), /Rebuild failed/);
+});
+
 test("a cleanup conflict keeps the engine log behind the error disclosure", () => {
   const c = page(), row = volume("archive", { rebuild_failure: { headline: "Rebuild failed", count: 1,
     reason: "Snapshot cleanup was running.", advice: "Wait for cleanup.", technical_detail: "volume-snap-123.img <raw>" } });

@@ -399,23 +399,20 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
         elif robustness == "degraded" and volume.get("rebuild_failure"):
             failure = volume["rebuild_failure"]
             count = failure["count"]
-            title = failure.get("headline")
-            if not title:  # A snapshot from before volume rows carried their diagnosis.
+            retry = volume.get("rebuild") or {}
+            if "history" not in failure:  # Older volume snapshots lack the current diagnosis.
                 warnings = {}
                 for node in nodes:
                     for disk in node.get("disk_issues") or []:
                         if disk.get("reason"):
                             warnings.setdefault((node.get("name"), disk.get("disk")), []).append(disk["reason"])
-                title = REBUILD_FAILURES.headline(label, count, volume.get("copies"), warnings,
-                                                  retries=failure.get("retries", 0), interruptions=failure.get("interruptions", 0))
-            detail = f"{failure['advice']} Latest error: {failure['reason']}"
-            retry = volume.get("rebuild") or {}
+                failure = REBUILD_FAILURES.diagnosis(label, failure, volume.get("copies"), warnings,
+                                                     retry, volume.get("rebuild_waiting"))
+            title = failure["headline"]
+            detail = " ".join(filter(None, (failure["progress"], failure["history"])))
             pct = retry.get("pct") if not retry.get("error") else None
-            if pct is not None:
-                detail = f"Current attempt {int(pct)}%. {detail}"
-            elif volume.get("rebuild_waiting") and not retry:
-                detail = f"Waiting to retry on {', '.join(volume['rebuild_waiting'])}. {detail}"
             issue = {"severity": "degraded", "kind": "Volume", "name": label, "rebuild_failed": True,
+                     "rebuild_progress": failure["progress"], "rebuild_history": failure["history"],
                      "headline": title, "detail": detail, "reason": f"{title} {detail}", "retry_pct": pct}
             if count >= 2 and sum(bool(copy.get("whole")) for copy in volume.get("copies") or []) == 1:
                 issue.update(severity="critical", urgent=True)

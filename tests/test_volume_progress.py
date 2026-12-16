@@ -172,7 +172,7 @@ class VolumesListTests(unittest.TestCase):
         record = {"engine": "engine-1", "count": 2, "first": 1793156410, "last": 1793156490,
                   "reason": "read volume-snap-example.img: input/output error"}
         copies = {"pvc-a": [{"node": "source", "disk": "sda", "whole": True},
-                            {"node": "target", "disk": "sda", "whole": False}]}
+                            {"node": "target", "disk": "sda", "whole": False, "rebuilding": True}]}
         probes = {host: {"disks": [{"name": "sda", "smart": {"available": True, "pending": pending}}]}
                   for host, pending in (("source", 1), ("target", 7))}
         with (patch.object(SHARED, "read_json", return_value={"event-1": record}),
@@ -181,8 +181,11 @@ class VolumesListTests(unittest.TestCase):
               patch.object(STORAGE.NODES, "get_app_settings", return_value={})):
             row = self.serve([vol], [eng])["pvc-a"]
             self.assertEqual(2, row["rebuild_failure"]["count"])
-            self.assertEqual("pvc-a rebuild failed 2 times. Its only complete copy is on source/sda, "
+            self.assertEqual("pvc-a is rebuilding on target. Its only complete copy is on source/sda, "
                              "which reports 1 pending sector.", row["rebuild_failure"]["headline"])
+            self.assertIn("New attempt · 7% complete", row["health_reason"])
+            self.assertIn("2 rebuild issues", row["rebuild_failure"]["history"])
+            self.assertIn("Preserve the snapshot chain", row["health_reason"])
             self.assertEqual(7, row["rebuild"]["pct"])
             self.assertIn("input/output error", row["health_reason"])
             vol["status"]["robustness"] = "healthy"

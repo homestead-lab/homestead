@@ -63,9 +63,10 @@ function dashboardAlert(items) {
   const actions = list.map(item => item.action || "").join("");
   if (lead.diagnosis) {
     const issue = lead.diagnosis;
-    const progress = issue.retry_pct == null ? "" : `<div>Current attempt ${esc(issue.retry_pct)}%</div>`;
-    const others = lines.filter(line => line !== issue.headline);
-    const details = esc(issue.detail) + (others.length ? UI.list(others.map(title => ({title}))) : "");
+    const status = issue.rebuild_progress ?? (issue.retry_pct == null ? "" : `Current attempt ${issue.retry_pct}%`);
+    const progress = status ? `<div>${esc(status)}</div>` : "";
+    const others = lines.filter(line => line !== issue.headline && line !== `${issue.headline} ${status}`);
+    const details = esc(issue.rebuild_history || issue.detail) + (others.length ? UI.list(others.map(title => ({title}))) : "");
     return `<div class="dash-alert" data-health>${UI.callout(tone, issue.headline,
       progress + UI.more("Details", details), { actions })}</div>`;
   }
@@ -218,7 +219,8 @@ async function viewDash() {
     (o.health_issues || []).length && { health: true, tone: o.health === "critical" ? "bad" : "warn",
       title: o.health === "critical" ? "Cluster needs attention" : "Cluster is degraded", text: o.health_summary,
       diagnosis: o.health_issues.find(x => x.rebuild_failed && x.headline && x.severity === "critical"),
-      lines: (o.health_issues || []).slice(0, 4).map(x => x.headline || `${x.kind} ${x.name}: ${x.reason}`),
+      lines: (o.health_issues || []).slice(0, 4).map(x => x.headline
+        ? [x.headline, x.rebuild_progress].filter(Boolean).join(" ") : `${x.kind} ${x.name}: ${x.reason}`),
       action: `<button class="btn sm" onclick="HealthInsights.open('health')">Review</button>` },
     hist === null ? { title: "Chart history could not be loaded", text: "Current values are shown. The history is loaded again at the next refresh." }
       : sampledAt && sampleAge > Math.max(120, (H.step || 30) * 2) ? { title: `Charts last sampled ${fmtAgo(sampleAge)}`, text: "Check Live charts in Settings → About." } : null,

@@ -122,3 +122,56 @@ class RebuildFailures(unittest.TestCase):
         row["firstTimestamp"] = "2026-11-28T10:04:00Z"
         self.record(row)
         self.assertEqual(1, FAILURES.by_volume([ENGINE], {"example": NOW - 600})["example"]["count"])
+
+    def test_timeout_polls_and_disconnect_are_one_issue_then_three_new_targets_fail(self):
+        def warning(port, message, first, last=None, count=1):
+            address = f"192.0.2.1:{port}"
+            raw = f"Failed rebuilding replica with Address {address}: proxyServer=192.0.2.1:8501 " \
+                  f"destination=192.0.2.1:10000: failed to add replica tcp://{address}: {message}"
+            return dict(event(first, count, f"2026-12-01T{first}Z"), message=raw,
+                        lastTimestamp=f"2026-12-01T{last or first}Z")
+
+        def report():
+            return FAILURES.by_volume([ENGINE], {"example": NOW - 1200})["example"]
+
+        timeout = "rpc error: code = DeadlineExceeded desc = context deadline exceeded"
+        start = warning(10001, "failed to prepare rebuilding replica: " + timeout, "09:50:00")
+        polls = warning(10001, "failed to get replica: " + timeout, "09:53:00", "09:53:40", 24)
+        closed = warning(10001, "error reading from server: EOF", "09:55:09")
+        self.record(start, polls, closed)
+        self.record(polls)
+        self.assertEqual((1, 26), (report()["count"], report()["warnings"]))
+        failed = "cannot set rebuilding=false from state error"
+        self.record(*(warning(10002 + i, failed, f"10:04:0{i}") for i in range(3)))
+        result = report()
+        self.assertEqual((4, 29), (result["count"], result["warnings"]))
+        self.assertIn("destination copy had already failed", result["reason"])
+        self.assertIn(failed, result["technical_detail"])
+        active = FAILURES.diagnosis("data", result, [{"node": "target", "rebuilding": True}], {},
+                                    {"pct": 0}, [])
+        self.assertEqual("data is rebuilding on target.", active["headline"])
+        self.assertIn("0% complete", active["progress"])
+        self.assertIn("4 rebuild issues from 29 warnings. Last warning on 01 Dec at 10:04 UTC", active["history"])
+        stopped = FAILURES.diagnosis("data", result, [], {}, {"pct": 90, "error": "disk full"}, [])
+        self.assertNotIn("is rebuilding", stopped["headline"])
+        self.assertEqual("Current rebuild error: disk full", stopped["progress"])
+
+    def test_transport_groups_do_not_hide_separate_failures(self):
+        raw = "failed to get replica tcp://192.0.2.1:1234: context deadline exceeded"
+        first = dict(event("a"), message=raw)
+        later = dict(event("b", stamp="2026-12-01T10:04:10Z"), message=raw)
+        other = dict(ENGINE, metadata={"uid": "other"})
+        for change, count in [
+                ({"message": raw.replace("1234", "1235")}, 2),
+                ({"message": raw.replace("192.0.2.1", "192.0.2.2")}, 2),
+                ({"involvedObject": dict(later["involvedObject"], uid="other")}, 2),
+                ({"count": 4, "message": "input/output error " + raw}, 5),
+                ({"count": 4, "message": "no space left " + raw}, 5),
+                ({"count": 4, "message": "context deadline exceeded"}, 5),
+                ({"count": 4, "lastTimestamp": "2026-12-01T10:05:11Z"}, 5),
+                ({"firstTimestamp": "2026-12-01T10:07:01Z", "lastTimestamp": "2026-12-01T10:07:01Z"}, 2)]:
+            with self.subTest(change=change), patch.object(SHARED, "DIR", self.enterContext(tempfile.TemporaryDirectory())):
+                self.record(first, dict(later, **change))
+                result = FAILURES.by_volume([ENGINE, other], {"example": NOW - 600})["example"]
+                self.assertEqual(count, result["count"])
+                self.assertEqual(count, result["warnings"])

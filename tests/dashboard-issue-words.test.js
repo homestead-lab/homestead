@@ -40,6 +40,17 @@ test("each kind of health issue the server reports reads in a few words", () => 
   assert.equal(words("Workload", "lab/app", "Back-off restarting failed container app in pod app-7d9c, exit code 137 after an out-of-memory kill"), "app needs attention");
 });
 
+test("the live retry leads the dashboard once, with old warnings in Details", () => {
+  const c = context(), headline = "archive is rebuilding on host-b. Its only complete copy is on host-a/data.";
+  const status = "New attempt · 92% complete. Keep the hosts online until the rebuild finishes.";
+  const diagnosis = { headline, retry_pct:92, rebuild_progress:status, rebuild_history:"4 rebuild issues from 29 warnings. <old>" };
+  const html = c.dashboardAlert([{ diagnosis, lines:[headline + " " + status, "Other warning"] }]);
+  assert.match(html, /archive is rebuilding on host-b[\s\S]*92% complete[\s\S]*Details[\s\S]*4 rebuild issues from 29 warnings/);
+  assert.equal(html.split("92%").length, 2);
+  assert.match(html, /Other warning/);
+  assert.match(html, /&lt;old&gt;/);
+});
+
 test("a drive reads in the words its alert and page use", () => {
   const c = context(), words = x => c.dashboardIssueWords({ kind: "Disk", name: "k3s-1/sda", ...x });
   assert.equal(words({ severity: "degraded", metric: "pending", reason: "1 pending sector" }), "sda on k3s-1 needs watching");

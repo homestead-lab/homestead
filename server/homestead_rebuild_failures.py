@@ -68,12 +68,18 @@ def collect(read, now=None):
     SHARED.update_file(_path(), update, _lock, {})
 
 
-def headline(label, count, copies, warnings, *, retries=0, interruptions=0):
+def headline(label, count, copies, warnings, *, retries=0, interruptions=0, active=False, grouped=False):
     """Describe only what this volume's complete copies and their own drives show."""
-    if interruptions == count and count:
+    if active:
+        targets = [c.get("node") for c in copies or [] if c.get("rebuilding")]
+        where = f" on {targets[0]}" if len(targets) == 1 and targets[0] else ""
+        title = f"{label} is rebuilding{where}."
+    elif interruptions == count and count:
         title = f"{label} rebuild was interrupted" + ("." if count == 1 else f" {count} times.")
     elif retries and count == 1:
         title = f"{label} received {retries + 1} rebuild requests during one recovery."
+    elif grouped:
+        title = f"{label} had {count} rebuild issue{'s' if count != 1 else ''}."
     else:
         title = f"{label} rebuild failed {count} time{'s' if count != 1 else ''}."
     whole = [copy for copy in copies or [] if copy.get("whole")]
@@ -85,6 +91,34 @@ def headline(label, count, copies, warnings, *, retries=0, interruptions=0):
     findings = ", ".join(dict.fromkeys(warnings.get((node, disk), [])))
     suffix = f", which reports {findings}" if findings else ""
     return f"{title} Its only complete copy is on {node}/{disk}{suffix}."
+
+
+def diagnosis(label, failure, copies, warnings, rebuild, waiting):
+    """Keep the live engine state separate from retained warnings on every surface."""
+    retry = rebuild or {}
+    active = retry.get("pct") is not None and not retry.get("error")
+    count = failure["count"]
+    events = failure.get("warnings", count)
+    title = headline(label, count, copies, warnings, retries=failure.get("retries", 0),
+                     interruptions=failure.get("interruptions", 0), active=active, grouped=events > count)
+    progress = ""
+    if active:
+        progress = f"New attempt · {int(retry['pct'])}% complete. Keep the hosts online until the rebuild finishes."
+    elif retry.get("error"):
+        progress = f"Current rebuild error: {retry['error']}"
+    elif waiting:
+        progress = f"Waiting to retry on {', '.join(waiting)}."
+    history = f"{count} rebuild issue{'s' if count != 1 else ''}"
+    if events > count:
+        history += f" from {events} warnings"
+    when = ""
+    if failure.get("last"):
+        last = datetime.datetime.fromtimestamp(failure["last"], datetime.timezone.utc)
+        when = last.strftime(" on %d %b at %H:%M UTC")
+    history += f". Last warning{when}: {failure['reason']}"
+    if not active or _storage_error(failure["reason"]):
+        history += f" {failure['advice']}"
+    return {**failure, "headline": title, "progress": progress, "history": history}
 
 
 def _explain(reason):
@@ -100,16 +134,62 @@ def _explain(reason):
     if reason.rstrip().endswith("error reading from server: EOF"):
         return ("The connection closed before the rebuild finished.",
                 "Check the hosts and Longhorn logs if the next attempt fails.")
+    if reason.endswith("cannot set rebuilding=false from state error"):
+        return ("Longhorn could not finish the rebuild because the destination copy had already failed.",
+                "Check the destination host’s storage logs for the first error.")
+    if _timeout(reason) and not _storage_error(reason):
+        return ("The copy did not respond in time.", "Check the destination host if this keeps happening.")
     return reason, "Check the engine and replica logs before restarting a copy."
+
+
+def _timeout(reason):
+    return "DeadlineExceeded" in reason or "context deadline exceeded" in reason.lower()
+
+
+def _storage_error(reason):
+    return re.search(r"input/output error|I/O error|no space left|disk full|read-only file system", reason, re.I)
+
+
+def _transport(row):
+    """Only join a short timeout series and its disconnect for the same replica address."""
+    reason = row["reason"]
+    if (not 0 < row["first"] <= row["last"] <= row["first"] + 60
+            or _storage_error(reason)):
+        return None
+    if not _timeout(reason) and _signal(row) != "closed":
+        return None
+    # The proxy and engine destination in a Longhorn message may both be
+    # different from the replica. Never infer its identity from those fields.
+    match = re.search(r"\breplica(?: with Address)? (?:tcp://)?(\S+?:\d+)\b", reason, re.I)
+    return match[1] if match else None
+
+
+def _transport_groups(rows):
+    # A prepare timeout can be followed by many failed status polls and a
+    # final EOF. Bound both the gap and the total span, even if polls continue.
+    pending = None
+    for row in rows:
+        address = _transport(row)
+        if (pending and address and _timeout(pending["reason"]) and address == _transport(pending)
+                and 0 <= row["first"] - pending["last"] <= 180 and row["last"] - pending["start"] <= 360):
+            pending = {**row, "start": pending["start"], "events": pending["events"] + row["count"], "count": 1}
+            continue
+        if pending:
+            yield pending
+        pending = {**row, "start": row["first"], "events": row["count"]}
+        if address and _timeout(row["reason"]):
+            pending["count"] = 1
+    if pending:
+        yield pending
 
 
 def _signal(row):
     # A shared timestamp alone cannot prove a pair. Do not combine cumulative
     # series, disk errors or messages with unrelated endings.
-    if row["count"] != 1 or row["first"] != row["last"] or not row["last"]:
+    if row.get("events", row["count"]) != 1 or row["first"] != row["last"] or not row["last"]:
         return ""
     reason = row["reason"]
-    if re.search(r"input/output error|I/O error|no space left", reason, re.I):
+    if _storage_error(reason):
         return ""
     if reason.endswith("cannot set rebuilding=true from state rebuilding"):
         return "duplicate"
@@ -122,7 +202,7 @@ def _incidents(rows):
     # Longhorn can reject a second start and close the in-flight stream
     # together. Pair adjacent signals on the same engine once, in either order.
     pending = None
-    for row in rows:
+    for row in _transport_groups(rows):
         if pending:
             if (row["last"] - pending["last"] <= 2
                     and {_signal(pending), _signal(row)} == {"duplicate", "closed"}):
@@ -147,17 +227,20 @@ def by_volume(engines, degraded):
         since = degraded.get(name)
         if since is None or row["last"] < since:
             continue
+        if row["first"] < since:
+            row = {**row, "first": 0, "count": 1}
         grouped.setdefault(row["engine"], []).append(row)
     out = {}
     for row, paired in (pair for rows in grouped.values() for pair in _incidents(rows)):
         name = owners[row["engine"]]
-        since = degraded[name]
-        entry = out.setdefault(name, {"count": 0, "last": 0})
-        count = row["count"] if row["first"] >= since else 1
+        entry = out.setdefault(name, {"count": 0, "last": 0, "warnings": 0})
+        entry["warnings"] += row["events"] + (paired["events"] if paired else 0)
+        count = row["count"]
         # Longhorn can reject the same start request many times within
         # seconds. Only collapse a short, identical already-running event.
         # Never suppress file I/O errors or independently timed failures.
         if (count > 1 and 0 < row["first"] <= row["last"] <= row["first"] + 10
+                and not _storage_error(row["reason"])
                 and row["reason"].endswith("cannot set rebuilding=true from state rebuilding")):
             entry["retries"] = entry.get("retries", 0) + count - 1
             count = 1

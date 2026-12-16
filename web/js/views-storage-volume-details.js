@@ -30,6 +30,11 @@ function volumeProblem(x) {
   const failure = x.rebuild_failure;
   if (failure) {
     if (failure.headline) {
+      if (failure.history && x.rebuild && !x.rebuild.error && x.rebuild.pct != null) {
+        return { retrying: true, tone: failure.count >= 2 && x.copies?.filter(c => c.whole).length === 1 ? "bad" : "warn",
+          chip: "Rebuilding", headline: failure.headline, note: `New attempt · ${x.rebuild.pct}% complete`,
+          line: `${failure.progress} ${failure.history}` };
+      }
       const latest = x.rebuild?.error || failure.reason;
       const retry = waiting ? `Waiting to retry on ${waiting}. ` : x.rebuild && !x.rebuild.error ? `Current attempt ${+x.rebuild.pct || 0}%. ` : "";
       const interrupted = failure.interruptions && failure.interruptions === failure.count && !x.rebuild?.error;
@@ -37,7 +42,7 @@ function volumeProblem(x) {
       return { tone: repeated || (interrupted && failure.count === 1) ? "warn" : "bad",
         chip: interrupted ? "Rebuild interrupted" : repeated ? "Rebuild retries" : "Rebuild failed",
         headline: failure.headline, note: waiting ? `${retry}${failure.headline}` : failure.headline,
-        line: `${retry}${failure.advice} Latest error: ${latest}` };
+        line: failure.history ? [failure.progress, failure.history].filter(Boolean).join(" ") : `${retry}${failure.advice} Latest error: ${latest}` };
     }
     const attempts = `${failure.count} failed rebuild${failure.count === 1 ? "" : "s"}`;
     const latest = x.rebuild?.error || failure.reason;
@@ -132,7 +137,9 @@ function volumeCopiesCell(x) {
   const doing = busy && !busy.error && `${x.restore ? "Restoring" : x.rebalancing ? "Moving a copy" : "Rebuilding"} ${+busy.pct || 0}%`;
   let note = doing ? `${volumeProgressBar(busy.pct)}${esc(doing)}` : problem && !problem.usage ? esc(problem.note) : "";
   if (x.rebuild_failure && doing && !x.restore) {
-    note = `${esc(problem.note)}<div>Current attempt ${+busy.pct || 0}%</div>${volumeProgressBar(busy.pct)}`;
+    note = problem.retrying
+      ? `${esc(problem.note)}${volumeProgressBar(busy.pct)}`
+      : `${esc(problem.note)}<div>Current attempt ${+busy.pct || 0}%</div>${volumeProgressBar(busy.pct)}`;
   }
   const status = `<div class="vol-protection">${volumeCopyDots(x)}${volumeSnapshotBadge(x)}</div>`;
   return `${status}${note ? UI.reason(note, { under: true, card: `volume-health|${volumeKey(x)}` }) : ""}${volumeCleanupCell(x)}`;
@@ -208,6 +215,12 @@ function volumeProtection(x) {
 function volumeProblemNotice(x, problem) {
   if (!problem.headline) return UI.callout(problem.tone, problem.chip, esc(problem.line));
   const failure = x.rebuild_failure, retry = x.rebuild;
+  if (failure.history) {
+    const progress = failure.progress ? `<div>${esc(failure.progress)}</div>` : "";
+    const logs = [failure.technical_detail, failure.related_detail].filter(Boolean).map(s => `<div>${esc(s)}</div>`).join("");
+    return UI.callout(problem.tone, problem.headline, progress + esc(failure.history)
+      + (logs ? UI.more("Technical details", logs) : ""));
+  }
   const progress = retry && !retry.error ? `<div>Current attempt ${+retry.pct || 0}%</div>`
     : !retry && x.rebuild_waiting?.length ? `<div>Waiting to retry on ${esc(x.rebuild_waiting.join(", "))}.</div>` : "";
   const summary = failure.technical_detail && !retry?.error ? esc(failure.reason) + " " : "";
