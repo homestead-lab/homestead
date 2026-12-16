@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import homestead_cluster as CLUSTER
 import homestead_combinations as COMBINATIONS
 import homestead_kube as KUBE
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_lhrebuild as REBUILD
 import homestead_namespaces as NAMESPACES
 import homestead_operations as OPS
@@ -59,10 +60,11 @@ def _hosts(read, snapshot, now):
             _settling(conditions.get(issue) == "False", f"Host {name} has not cleared {issue}.")
         _settling(conditions.get("NetworkUnavailable", "False") == "False", f"Host {name} reports a network problem.")
         lease = leases.get(name) or {}
-        renewed = datetime.fromisoformat((lease.get("renewTime") or "1970-01-01T00:00:00Z").replace("Z", "+00:00"))
         duration = lease.get("leaseDurationSeconds")
-        _settling(lease.get("holderIdentity") == name and type(duration) is int and 0 < duration <= 120
-                  and -5 <= (now - renewed).total_seconds() <= duration, f"Host {name} has no current kubelet heartbeat.")
+        valid = type(duration) is int and 0 < duration <= 120
+        # Renewed within its duration by this copy's clock, not by the host's stamp (#1747).
+        renewing = valid and LEASE_CLOCK.renewing(f"{LEASES}/{name}", lease, duration, now=now.timestamp())
+        _settling(lease.get("holderIdentity") == name and renewing, f"Host {name} has no current kubelet heartbeat.")
         roles = sorted(k for k in meta.get("labels", {}) if k.startswith("node-role.kubernetes.io/"))
         server = bool({"node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/master"} & set(roles))
         if len(nodes) == 1:

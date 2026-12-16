@@ -21,6 +21,9 @@ CONFIG = "/etc/homestead/guest-readiness.json"
 MARKER = "/var/lib/homestead/guest-bootstrap-verified"
 TLS = "/var/lib/rancher/k3s/server/tls/"
 MAX_RESPONSE = 2 * 1024 * 1024
+# The seconds a host's clock may be off when a Lease it stamped is first
+# read (as homestead_lease_clock.FIRST_LOOK_SKEW; this file stands alone).
+LEASE_SKEW = 300
 
 
 class NotReady(ValueError):
@@ -140,7 +143,16 @@ def check(config, read, system_uuid, active, now=None, bootstrap=True):
                 and ls.get("holderIdentity") == name and any(owner.get("kind") == "Node" and owner.get("uid") == meta["uid"]
                     for owner in lm.get("ownerReferences", [])))
         renewed = datetime.datetime.fromisoformat(ls.get("renewTime", "").replace("Z", "+00:00"))
-        require(renewed.tzinfo is not None and -30 <= now - renewed.timestamp() <= 90)
+        age = now - renewed.timestamp() if renewed.tzinfo is not None else None
+        if name == config["name"]:
+            # This guest's own kubelet stamped it, on this guest's clock.
+            require(age is not None and -30 <= age <= 90)
+        else:
+            # Another host's clock stamped it (#1747): its Ready condition,
+            # which the node controller keeps by watching the Lease change,
+            # says whether it still renews. A lease from before a shutdown
+            # still fails, give or take a few minutes of clock skew.
+            require(age is not None and age <= 90 + LEASE_SKEW)
     if bootstrap and config["setup"] != "k3s":
         controller(read("/apis/apps/v1/namespaces/lab/deployments/homestead"), "Deployment", "lab", "homestead")
     if bootstrap and config["setup"] == "homestead":

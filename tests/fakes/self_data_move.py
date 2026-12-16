@@ -11,12 +11,14 @@ the way the real ones behave:
   tracking finalizer, and are started by start_pod();
 - Deployment status and pods are settled by settle_stop() and settle_start().
 
-Time is a number the test moves; leases are renewed as it moves, as kubelets do."""
+Time is a number the test moves; leases are renewed as it moves, as kubelets do,
+and Homestead times a Lease's age on it too (homestead_lease_clock, #1747)."""
 import copy
 import datetime
 import json
 from unittest import mock
 
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_self_data_anchor as A
 import homestead_self_data_admission as D
 import homestead_self_data_bootstrap as B
@@ -54,6 +56,10 @@ def _obj(kind, name, spec=None, *, ns=NS, version="v1", owner=None, status=None,
 class Move:
     def __init__(self, kube, *, hosts=("node-a", "node-b"), now=100000, handed_over=True, pinned_to=None, pins=None):
         self.kube, self.now, self.hosts = kube, now, tuple(hosts)
+        LEASE_CLOCK.forget()
+        if getattr(kube, "_stack", None):   # the entered fake: undone as it exits
+            kube._stack.enter_context(mock.patch.object(LEASE_CLOCK, "_clock", lambda: self.now))
+            kube._stack.callback(LEASE_CLOCK.forget)
         # A volume on one host's disk, as local-path has them: both, or {"old-pv": host, ...}.
         self.volume_hosts = pins or ({"old-pv": pinned_to, "new-pv": pinned_to} if pinned_to else {})
         self.down = set()

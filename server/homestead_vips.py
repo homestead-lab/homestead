@@ -32,9 +32,10 @@ addresses and the VIPs it answers for, every address with the ports on it,
 the Services and workloads behind them, and a state that says in words what
 is wrong when something is.
 """
-import calendar
 import threading
 import time
+
+import homestead_lease_clock as LEASE_CLOCK
 
 kget = ksend = None
 
@@ -64,36 +65,29 @@ def _items(path, strict=False):
         return []
 
 
-def _when(stamp):
-    """A Kubernetes MicroTime or Time as seconds since the epoch; 0 if none."""
-    stamp = str(stamp or "")
-    if not stamp:
-        return 0.0
-    try:
-        return calendar.timegm(time.strptime(stamp.split(".")[0].rstrip("Z"), "%Y-%m-%dT%H:%M:%S"))
-    except ValueError:
-        return 0.0
-
-
 def live_holders(leases, now=None):
     """(namespace, name) -> the node holding each lease someone holds now.
 
     A lease counts while its holder renewed it within its duration, with the
     same grace kube-vip's own followers give before taking over; a released
-    lease has no holder at all.
+    lease has no holder at all. Renewed is timed on this copy's clock, not
+    by the holder's stamp, so a host whose clock is off is judged by whether
+    it still renews (#1747; homestead_lease_clock.renewing, now is this
+    host's time for the first look).
     """
-    now = time.time() if now is None else now
     out = {}
     for lease in leases:
         meta, spec = lease.get("metadata") or {}, lease.get("spec") or {}
         holder = str(spec.get("holderIdentity") or "")
         if not holder:
             continue
-        renewed = _when(spec.get("renewTime") or spec.get("acquireTime"))
+        namespace, name = meta.get("namespace", ""), meta.get("name", "")
         duration = int(spec.get("leaseDurationSeconds") or 15)
-        if renewed and now - renewed > max(duration * 2, 30):
+        path = f"/apis/coordination.k8s.io/v1/namespaces/{namespace}/leases/{name}"
+        if (spec.get("renewTime") or spec.get("acquireTime")) and not LEASE_CLOCK.renewing(
+                path, spec, max(duration * 2, 30), now=now):
             continue
-        out[(meta.get("namespace", ""), meta.get("name", ""))] = holder
+        out[(namespace, name)] = holder
     return out
 
 

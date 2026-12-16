@@ -8,6 +8,7 @@ import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, os.environ.get("HOMESTEAD_TEST_SERVER_DIR", str(Path(__file__).resolve().parents[1] / "server")))
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_self_data_anchor as A
 import homestead_self_data_coordinator as C
 from homestead_storage_journal import Held, identity, shape
@@ -34,6 +35,8 @@ def fact(o):
 
 class Cluster:
     def __init__(self, published=True, extra_nodes=()):
+        LEASE_CLOCK.forget()    # a new cluster: no Lease seen yet
+        self.wall = 1000        # this host's time; the lease clock is LEASE_CLOCK._clock
         self.objects, self.sent, self.admissions = {}, [], []
         self.lost = None
         self.reject = None
@@ -142,7 +145,7 @@ class Cluster:
 
     def worker(self):
         return C.Coordinator(self.fresh().load(**self.handle), self.read, self.send, lambda _: self.logs_text,
-                             self.admit, worker_uid="coordinator-uid", clock=lambda: 1000)
+                             self.admit, worker_uid="coordinator-uid", clock=lambda: self.wall)
 
     def step(self):
         return self.worker().step()
@@ -254,6 +257,26 @@ class CoordinatorTests(unittest.TestCase):
             before = len(c.sent)
             with self.assertRaises(Held): c.step()
             self.assertEqual(before, len(c.sent))
+
+    def test_a_host_whose_clock_is_off_is_not_held_while_its_kubelet_renews(self):
+        # #1747: 6 s ahead, or 200 s behind, read as "has not reported recently".
+        for renewed in ("1970-01-01T00:16:46Z", "1970-01-01T00:13:20Z"):
+            with self.subTest(renewed=renewed):
+                c = Cluster()
+                c.objects["/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/node1"]["spec"]["renewTime"] = renewed
+                c.step()
+
+    def test_a_host_that_stopped_renewing_holds_the_move_whatever_its_clock(self):
+        # Its clock is 30 s ahead: 41 s after its last renewal the stamp reads 11 s old.
+        c = Cluster()
+        c.objects["/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/node1"]["spec"]["renewTime"] = "1970-01-01T00:17:10Z"
+        seen_at = [5000.0]
+        self.enterContext(mock.patch.object(LEASE_CLOCK, "_clock", lambda: seen_at[0]))
+        c.step()
+        c.wall, seen_at[0] = 1041, 5041
+        before = len(c.sent)
+        with self.assertRaisesRegex(Held, "has not reported recently"): c.step()
+        self.assertEqual(before, len(c.sent))
 
     def test_source_rebound_or_claim_replaced_blocks(self):
         for path, mutate in (("/api/v1/namespaces/lab/persistentvolumeclaims/source", lambda o: o["metadata"].update(uid="replacing it")),
