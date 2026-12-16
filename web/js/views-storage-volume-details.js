@@ -170,14 +170,19 @@ const volumeProtectRead = x => () => Promise.all([
 const newestFirst = rows => [...(rows || [])].sort((a, b) => (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0));
 const dayText = at => fmtDay(at) || "—";
 
-/* Space: the files against the file system while an app uses it, otherwise
-   what Longhorn stores against the size. The mark is where it warns. */
+/* A detached volume can have a dated reading, but never a live usage bar. */
 function volumeSpace(x) {
-  const fs = x.filesystem, measured = fs && Number.isFinite(fs.used_pct);
-  const pct = measured ? fs.used_pct : Number.isFinite(+x.used_pct) ? +x.used_pct : null;
-  const words = measured ? `${gibText(fs.used_gb)} of ${gibText(fs.capacity_gb)} GiB of files` : `${gibText(x.actual_gb)} of ${gibText(x.size_gb)} GiB stored`;
-  return `<div class="details-space"><div class="between small"><span>${esc(words)}</span>${pct !== null ? `<span class="dim">${Math.round(pct)}%</span>` : ""}</div>`
-    + `${pct !== null ? UI.meter({ now: pct, warnAt: 85, label: `Space used on ${volumeTitle(x)}` }) : ""}</div>`;
+  const fs = x.filesystem, offline = offlineFileUsage(x);
+  if (!validFileUsage(fs)) {
+    const label = offline?.label || "Filesystem usage unavailable";
+    const size = offline?.size || `${x.size_gb} GiB provisioned`;
+    return `<div class="details-space small">${esc(size)}<div class="dim">${esc(label)}</div>`
+      + (x.state === "detached" && !x.unclaimed && x.volume_mode !== "Block"
+        ? '<div class="dim">Usage updates when an app uses this volume again.</div>' : "") + "</div>";
+  }
+  const words = `${gibText(fs.used_gb)} of ${gibText(fs.capacity_gb)} GiB of files`;
+  return `<div class="details-space"><div class="between small"><span>${esc(words)}</span><span class="dim">${Math.round(fs.used_pct)}%</span></div>`
+    + UI.meter({ now: fs.used_pct, warnAt: 85, label: `Space used on ${volumeTitle(x)}` }) + "</div>";
 }
 
 /* Copies: a tile for each copy the volume should have - its host and disk
@@ -370,9 +375,11 @@ if (typeof HOVER_CARDS === "object") {
   HOVER_CARDS["volume-usage"] = name => {
     const x = volumeByName(name);
     if (!x) return "";
-    const fs = x.filesystem, soon = forecastFor(`volume:${x.name}`);
+    const fs = x.filesystem, soon = forecastFor(`volume:${x.name}`), offline = offlineFileUsage(x);
     return UI.card({ title: `Space on ${volumeTitle(x)}`, rows: [
-      ["Files", fs && Number.isFinite(fs.used_gb) ? `${esc(fs.used_gb)} of ${esc(fs.capacity_gb)} GiB` : "Not measured", "disk"],
+      ["Files", validFileUsage(fs) ? `${esc(fs.used_gb)} of ${esc(fs.capacity_gb)} GiB`
+        : offline ? esc(offline.label) : "Not measured", "disk"],
+      offline?.measured && ["Recorded usage", esc(offline.size), "clock"],
       ["Size", `${esc(x.size_gb)} GiB provisioned`, "disk"],
       ["Longhorn footprint", `${esc(x.actual_gb ?? "—")} GiB, snapshots included`, "layers"],
       soon && ["Forecast", `Full by ${esc(forecastDate(soon.full_on))}, +${gibPerDay(soon.per_day)} GiB a day`, "clock"],

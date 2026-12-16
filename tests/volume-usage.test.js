@@ -37,6 +37,25 @@ test("the usage hover card separates files, provisioned size and snapshot footpr
   assert.doesNotMatch(context.HOVER_CARDS["volume-usage"]("v1"), /<script>/);
   assert.match(context.volumeUsageCell({...volume, filesystem: {used_gb: 0, capacity_gb: 196, used_pct: 0}}), /0 \/ 196 GiB files</);
 });
+test("stopped volumes show dated file usage without a live meter or false expansion warning", () => {
+  const stopped = {...volume, state:"detached", used_pct:null, filesystem:null, attached:[], used_by:["Deployment/files"],
+    last_filesystem:{used_gb:190,capacity_gb:196,used_pct:96.9,sample_day:"2026-09-26"}};
+  context.STATE.data.vols = [stopped];
+  for (const html of [context.volumeUsageCell(stopped), context.volumeSpace(stopped), context.HOVER_CARDS["volume-usage"]("v1")]) {
+    assert.match(html, /Last measured 2026-09-26/);
+    assert.match(html, /190 \/ 196 GiB files/);
+    assert.doesNotMatch(html, /<meter|ui-meter|0%/);
+  }
+  assert.equal(context.volumeProblem(stopped), null);
+  const empty = {...stopped, last_filesystem:null};
+  assert.match(context.volumeUsageCell(empty), /200 GiB provisioned[\s\S]*No usage recorded yet/);
+  assert.doesNotMatch(context.volumeSpace(empty), /0%|292.06/);
+  assert.match(context.volumeUsageCell({...stopped, volume_mode:"Block"}), /Block device/);
+  for (const patch of [{state:"attached"}, {unclaimed:true}, {volume_mode:"Block"}, {last_filesystem:{used_gb:50}}]) {
+    assert.doesNotMatch(context.volumeUsageCell({...stopped,...patch}), /Last measured|190 \/ 196/);
+  }
+});
+
 test("desktop keeps the name, site and location inline and phone cards can wrap", () => {
   const css = fs.readFileSync("web/style.css", "utf8");
   assert.match(css, /\.voltable \.volname-content\{display:flex;align-items:center/);

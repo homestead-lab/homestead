@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 
 import homestead_copy_holds as COPY_HOLDS
+import homestead_forecast as FORECAST
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
 import homestead_whole_copy as WHOLE
@@ -529,7 +530,8 @@ FILESYSTEMS_KEY = "volume-filesystems"
 def _filesystems(active_claims):
     """VOLUME_USAGE.collect for these claims, kept 20 s under one key. A kept
     reading for another set of claims is read again, never reused."""
-    identity = repr(sorted((k, p.get("metadata", {}).get("uid"), p.get("spec", {}).get("volumeName"))
+    identity = repr(sorted((k, p.get("metadata", {}).get("uid"), p.get("spec", {}).get("volumeName"),
+                            p.get("spec", {}).get("volumeMode"))
                            for k, p in active_claims.items()))
 
     def read():
@@ -606,6 +608,7 @@ def get_volumes(pods=None):
     # A cached observation must also expire if telemetry stops arriving.
     filesystems = {key: sample for key, sample in filesystems.items()
                    if -5 <= time.time() - sample["sample_at"] <= 120}
+    history = None
     out = []
     for v in vols:
         st = v.get("status", {})
@@ -627,6 +630,16 @@ def get_volumes(pods=None):
         if unclaimed or ks.get("lastPodRefAt"):
             wls = []
         filesystem = filesystems.get((ks.get("namespace", ""), ks.get("pvcName", ""))) if not unclaimed and st.get("state") == "attached" else None
+        last_filesystem = None
+        if not unclaimed and (filesystem or st.get("state") == "detached"):
+            binding = VOLUME_USAGE.binding(v, pvc_obj)
+            if binding and filesystem:
+                filesystem = {**filesystem, "binding": binding}
+                VOLUME_USAGE.remember(filesystem)
+            elif binding:
+                if history is None:
+                    history = FORECAST.recorded_volumes()
+                last_filesystem = VOLUME_USAGE.last_measurement(v, pvc_obj, binding, history)
         mine = None if copies is None else copies.get(v["metadata"]["name"], [])
         uncertain = any(c.get("state") == "unknown" for c in mine or [])
         whole = None if mine is None or uncertain else len({c["node"] for c in mine if c.get("whole")})
@@ -681,6 +694,7 @@ def get_volumes(pods=None):
             "engine": str(sp.get("dataEngine") or "v1").lower(),
             "actual_gb": round(int(st.get("actualSize", 0) or 0) / 1024**3, 2),
             "filesystem": filesystem,
+            "last_filesystem": last_filesystem,
             "used_pct": (filesystem or {}).get("used_pct"),
             "access_modes": pvc_spec.get("accessModes", []) or [],
             "volume_mode": pvc_spec.get("volumeMode", "Filesystem"),

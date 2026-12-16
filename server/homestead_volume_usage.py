@@ -3,9 +3,12 @@
 Longhorn actualSize is a block/snapshot footprint, not bytes used by files.
 Missing, stale, raw-block and inconsistent samples deliberately remain unknown.
 """
+from collections import OrderedDict
 from datetime import datetime, timezone
 import math
+import threading
 
+import homestead_forecast as FORECAST
 import homestead_kubelet_stats as KSTATS
 
 
@@ -23,6 +26,69 @@ def objects(value):
 
 def fields(value):
     return value if isinstance(value, dict) else {}
+
+
+_recent = OrderedDict()
+_lock = threading.Lock()
+
+
+def binding(volume, claim):
+    meta, pvc, spec = volume["metadata"], claim.get("metadata") or {}, claim.get("spec") or {}
+    if (not meta.get("uid") or not pvc.get("uid") or spec.get("volumeName") != meta["name"]
+            or spec.get("volumeMode") == "Block" or fields(claim.get("status")).get("phase") != "Bound"
+            or pvc.get("deletionTimestamp") or meta.get("deletionTimestamp")):
+        return None
+    return f"{meta['uid']}/{pvc['uid']}"
+
+
+def remember(live):
+    """Keep even short runs between hourly forecast samples, without additional writes."""
+    key = live["binding"]
+    with _lock:
+        recent = _recent.get(key)
+        if not recent or live["sample_at"] > recent["sample_at"]:
+            _recent[key] = dict(live)
+            _recent.move_to_end(key)
+            if len(_recent) > 4096:
+                _recent.popitem(last=False)
+
+
+def last_measurement(volume, claim, key, history, now=None):
+    """Display only. Never return old bytes as live filesystem telemetry."""
+    meta, pvc = volume["metadata"], claim["metadata"]
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    with _lock:
+        recent = _recent.get(key)
+    oldest = now - FORECAST.KEEP_DAYS * 86400
+    if recent and not oldest <= recent["sample_at"] <= now + 5:
+        recent = None
+    entry = fields(history.get("volume:" + meta["name"]))
+    days = fields(entry.get("days"))
+    if (not days or entry.get("volume") != meta["name"] or entry.get("kind") != "volume"
+            or entry.get("label") != pvc.get("name") or entry.get("namespace") != pvc.get("namespace")):
+        return recent
+    # Older forecast records identify the claim and volume by name. Require
+    # both to predate the whole UTC sample day to exclude same-name replacements.
+    day = max(days)
+    start = timestamp(day + "T00:00:00Z")
+    at = entry.get("sample_at")
+    if not start or not oldest <= start <= now:
+        return recent
+    if entry.get("binding"):
+        if (entry["binding"] != key or type(at) not in (int, float)
+                or not max(oldest, start - 120) <= at <= min(now + 5, start + 86405)):
+            return recent
+    elif any(not (0 < (timestamp(m.get("creationTimestamp")) or 0) < start) for m in (meta, pvc)):
+        return recent
+    else:
+        at = None
+    if recent and recent["sample_at"] >= (at or start):
+        return recent
+    used, capacity = days[day], entry.get("capacity")
+    if type(used) is not int or type(capacity) is not int or not 0 <= used <= capacity or not 0 < capacity < 2**64:
+        return recent
+    return {"used_gb": round(used / 1024**3, 2), "capacity_gb": round(capacity / 1024**3, 2),
+            "used_pct": round(used / capacity * 100, 1), "sample_day": day, "sample_at": at}
 
 
 def collect(get, claims, now=None):

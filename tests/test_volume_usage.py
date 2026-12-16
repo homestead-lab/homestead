@@ -1,5 +1,6 @@
 import copy
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -189,6 +190,71 @@ class VolumeUsageIntegrationTests(unittest.TestCase):
         collect.assert_not_called()
         self.assertTrue(row["unclaimed"])
         self.assertIsNone(row["filesystem"])
+
+    def test_stopped_usage_survives_restart_and_stays_out_of_live_metrics(self):
+        forecast = usage.FORECAST
+        self.enterContext(patch.object(forecast, "DATA_DIR", self.enterContext(tempfile.TemporaryDirectory())))
+        self.enterContext(patch.object(usage, "_recent", usage.OrderedDict()))
+        self.volume["metadata"].update(uid="volume-id")
+        self.claim["status"] = {"phase": "Bound"}
+        sample = self.metrics[KEY]
+        sample.update(used_bytes=180 * GIB, capacity_bytes=196 * GIB)
+        mounted, _ = self.read()
+        self.assertIsNone(mounted["last_filesystem"])
+        self.assertEqual("volume-id/claim-1", mounted["filesystem"]["binding"])
+        forecast.observe([mounted], {})
+        self.volume["status"]["state"] = "detached"
+        for restart in (False, True):
+            if restart:
+                usage._recent.clear()
+            stopped, collect = self.read()
+            collect.assert_not_called()
+            self.assertEqual(180, stopped["last_filesystem"]["used_gb"])
+            self.assertEqual(sample["sample_at"], stopped["last_filesystem"]["sample_at"])
+            self.assertIsNone(stopped["filesystem"])
+            self.assertIsNone(stopped["used_pct"])
+            self.assertEqual({}, forecast.series_rows([stopped], {}))
+        self.volume["status"]["state"] = "attached"
+        self.metrics = {}
+        self.assertIsNone(self.read()[0]["last_filesystem"])
+
+    def test_older_daily_usage_requires_both_objects_to_predate_the_reading(self):
+        meta = {"name": "pvc-1", "uid": "volume-id", "creationTimestamp": "2026-09-25T00:00:00Z"}
+        self.volume["metadata"].update(meta)
+        self.claim["status"] = {"phase": "Bound"}
+        key = usage.binding(self.volume, self.claim)
+        row = dict(kind="volume", volume="pvc-1", label=KEY[1], namespace=KEY[0],
+                   days={"2026-09-26": 0}, capacity=GIB)
+        def last(**changes):
+            return usage.last_measurement(self.volume, self.claim, key,
+                                          {"volume:pvc-1": {**row, **changes}}, now=NOW)
+        self.assertEqual(0, last()["used_gb"])
+        for change in [dict(label="other"), dict(namespace="other"), dict(capacity=0),
+                       dict(days={"2026-09-27": 1}), dict(days={"2026-05-10": 1}), dict(days={"bad": 1}),
+                       dict(days={"2026-09-26": 2 * GIB}), dict(binding="different", sample_at=NOW)]:
+            self.assertIsNone(last(**change))
+        self.volume["metadata"]["creationTimestamp"] = STAMP
+        self.assertIsNone(last())
+        self.volume["metadata"].update(meta)
+        self.claim["metadata"]["creationTimestamp"] = STAMP
+        self.assertIsNone(last())
+
+    def test_replaced_unbound_and_block_claims_cannot_reuse_a_saved_reading(self):
+        self.enterContext(patch.object(usage, "_recent", usage.OrderedDict()))
+        self.claim["status"] = {"phase": "Bound"}
+        self.volume["metadata"]["uid"] = "volume-id"
+        key = usage.binding(self.volume, self.claim)
+        usage.remember(dict(binding=key, sample_at=NOW, used_gb=1))
+        usage.remember(dict(binding=key, sample_at=NOW - 5, used_gb=3))
+        self.assertEqual(1, usage.last_measurement(self.volume, self.claim, key, {}, NOW)["used_gb"])
+        for meta in [self.claim["metadata"], self.volume["metadata"]]:
+            with patch.dict(meta, uid="different"):
+                changed = usage.binding(self.volume, self.claim)
+                self.assertIsNone(usage.last_measurement(self.volume, self.claim, changed, {}, NOW))
+        for section, change in [("status", {"phase":"Released"}), ("spec", {"volumeMode":"Block"}),
+                                ("metadata", {"deletionTimestamp":STAMP}), ("spec", {"volumeName":"different"})]:
+            with patch.dict(self.claim[section], change):
+                self.assertIsNone(usage.binding(self.volume, self.claim))
 
 
 class OneFilesystemsKeyTests(unittest.TestCase):

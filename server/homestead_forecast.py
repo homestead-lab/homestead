@@ -14,6 +14,7 @@ A day keeps its latest sample. The file is written only when a day's figure
 changes by more than a hair, so a quiet hour writes nothing.
 """
 import calendar
+import functools
 import os
 import threading
 import time
@@ -71,6 +72,8 @@ def series_rows(volumes, capacity):
             continue
         rows[f"volume:{v['name']}"] = {"kind": "volume", "label": v.get("pvc_name") or v["name"], "namespace": v.get("namespace", ""),
                                        "volume": v["name"], "used": int(fs["used_bytes"]), "capacity": int(fs["capacity_bytes"])}
+        if fs.get("binding") and fs.get("sample_at"):
+            rows[f"volume:{v['name']}"].update(binding=fs["binding"], sample_at=fs["sample_at"])
     total_used = total_size = 0
     for node in (capacity or {}).get("nodes") or []:
         for disk in node.get("disks") or []:
@@ -100,10 +103,18 @@ def observe(volumes, capacity, now=None):
         changed = False
         for key, row in rows.items():
             entry = series.setdefault(key, {"days": {}})
+            # Timestamp the actual saved measurement. A newer timestamp alone
+            # must not force a write or relabel the old byte count.
+            at = row.pop("sample_at", None)
             before = entry["days"].get(today)
             if before is None or abs(before - row["used"]) > NOISE * max(1, row["capacity"]) \
-                    or entry.get("capacity") != row["capacity"]:
+                    or entry.get("capacity") != row["capacity"] or entry.get("binding") != row.get("binding"):
                 entry["days"][today] = row["used"]
+                if at is not None:
+                    entry["sample_at"] = at
+                else:
+                    entry.pop("sample_at", None)
+                    entry.pop("binding", None)
                 changed = True
             meta = {k: v for k, v in row.items() if k != "used"}
             if any(entry.get(k) != v for k, v in meta.items()):
@@ -158,6 +169,22 @@ def _file_version():
     except OSError:
         return None
     return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+@functools.lru_cache(maxsize=1)
+def _recorded_volumes(path, version):
+    """Share a read between page refreshes until the leader replaces this file."""
+    return {k: v for k, v in _load().get("series", {}).items() if k.startswith("volume:")}
+
+
+def recorded_volumes():
+    version = _file_version()
+    if not version:
+        return {}
+    try:
+        return _recorded_volumes(_path(), version)
+    except (SHARED.Unreadable, AttributeError, TypeError):
+        return {}  # Optional history must never prevent listing the volumes.
 
 
 def _fitted(now):
