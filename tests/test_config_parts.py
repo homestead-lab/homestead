@@ -1,6 +1,6 @@
 """The settings modules keep themselves come back with a configuration
 restore: UPS, alerts (webhook, log alerts, quiet hours), OS updates, weekly
-trim, the platform version policy and, when ticked, the backup target. Only
+trim, the host console, the platform version policy and, when ticked, the backup target. Only
 the settings, each checked by its module before anything is written."""
 import base64
 import json
@@ -17,6 +17,7 @@ import homestead_alert_webhook as WEBHOOK
 import homestead_alerts as ALERTS
 import homestead_config_backup as config
 import homestead_config_parts as PARTS
+import homestead_host_console as HOST_CONSOLE
 import homestead_isos as ISOS
 import homestead_kube as K
 import homestead_logalerts as LOGALERTS
@@ -44,7 +45,7 @@ class ConfigPartsTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.dir = folder.name
         for target, name, value in ((SHARED, "DIR", self.dir), (ALERTS, "DATA_DIR", self.dir),
-                                    (OSR, "DATA_DIR", self.dir), (TRIM, "DATA_DIR", self.dir),
+                                    (OSR, "DATA_DIR", self.dir), (HOST_CONSOLE, "DATA_DIR", self.dir), (TRIM, "DATA_DIR", self.dir),
                                     (VALIDATED, "DATA_DIR", self.dir), (LH, "kget", K.kget), (LH, "ksend", K.ksend),
                                     (ISOS, "kget", K.kget), (ISOS, "ksend", K.ksend),
                                     (WEBHOOK.OUTAGE, "_resolve", lambda host, port: ["198.51.100.20"])):
@@ -578,6 +579,54 @@ class ConfigPartsTests(unittest.TestCase):
         result = self.round_trip("iso-library", lambda: self.kube("DELETE", f"/api/v1/namespaces/lab/configmaps/{ISOS.CONFIGMAP}"))
         self.assertTrue(result["ok"], result)
         self.assertEqual(([{"share": "media", "path": "isos"}], 30), (ISOS.folders(), ISOS.keep_days()))
+
+    # ------------------------------------------------------------ host console
+    def test_whether_hosts_have_the_console_comes_back_and_each_hosts_own_record_stays(self):
+        HOST_CONSOLE.set_cluster(True, "robin")
+        self.write("host-consoles.json", dict(self.read("host-consoles.json"), **{"node-a": {"uid": "u1", "enabled": True}}))
+        doc = config.backup(["host-console"], PASS)
+        HOST_CONSOLE.set_cluster(False, "robin")
+        result = config.restore(doc, PASS, ["host-console"])
+        self.assertTrue(result["ok"], result)
+        self.assertIs(True, HOST_CONSOLE.wanted())
+        self.assertEqual({"uid": "u1", "enabled": True}, self.read("host-consoles.json")["node-a"])
+
+    def test_a_console_setting_that_was_turned_off_comes_back_off(self):
+        HOST_CONSOLE.set_cluster(False, "robin")
+        result = self.round_trip("host-console", lambda: os.remove(os.path.join(self.dir, "host-consoles.json")))
+        self.assertTrue(result["ok"], result)
+        self.assertIs(False, HOST_CONSOLE.wanted())
+
+    def test_a_host_console_setting_nobody_chose_is_not_in_the_backup(self):
+        self.write("host-consoles.json", {"node-a": {"uid": "u1", "enabled": True}})
+        self.assertEqual("empty", next(p["state"] for p in config.inspect(config.backup(["host-console"], PASS), PASS)["parts"]))
+
+    def test_a_console_setting_that_is_not_on_or_off_is_refused_before_anything_is_written(self):
+        HOST_CONSOLE.set_cluster(True, "robin")
+        piece = next(p for p in config.PARTS if p["id"] == "host-console")["pieces"][0]
+        export = piece["export"]
+        piece["export"] = lambda: {"enabled": "yes"}
+        doc = config.backup(["host-console"], PASS)
+        piece["export"] = export
+        before = self.read("host-consoles.json")
+        with self.assertRaises(ValueError):
+            config.restore(doc, PASS, ["host-console"])
+        self.assertEqual(before, self.read("host-consoles.json"))
+
+    def test_a_failed_restore_puts_a_console_setting_nobody_chose_back_to_unchosen(self):
+        HOST_CONSOLE.set_cluster(True, "robin")
+        doc = config.backup(["host-console"], PASS)
+        self.write("host-consoles.json", {"node-a": {"uid": "u1", "enabled": True}})
+        piece = next(p for p in config.PARTS if p["id"] == "host-console")["pieces"][0]
+        apply = piece["apply"]
+
+        def apply_then_fail(value):
+            apply(value)
+            raise RuntimeError("a later write failed")
+        piece["apply"] = apply_then_fail
+        result = config.restore(doc, PASS, ["host-console"])
+        self.assertFalse(result["ok"])
+        self.assertEqual({"node-a": {"uid": "u1", "enabled": True}}, self.read("host-consoles.json"))
 
     def test_a_backup_target_with_no_keys_for_s3_is_refused_before_anything_is_written(self):
         with self.assertRaises(ValueError):
