@@ -1638,7 +1638,16 @@ def _resolve_outside(operation_id):
                     return False
                 items[index] = _keep_request(work, items[index])
                 _write(items)
-                return True
+            # Only after the successful result is durable, outside the jobs
+            # store lock. A notification failure must never retry an upgrade.
+            if (work["status"] == "succeeded" and work["kind"] in ("combination-move", "platform-upgrade")
+                    and not work.get("ref", {}).get("move_id")):
+                import homestead_alerts as alerts
+                try:
+                    alerts.retire_cluster_update()
+                except Exception as error:
+                    print(f"Could not retire the cluster update notice: {str(error)[:160]}", flush=True)
+            return True
     except TimeoutError:
         print(f"job {operation_id} is busy elsewhere; left for the next round", flush=True)
         return False

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_combination_move as M
+import homestead_alerts as ALERTS
 import homestead_components as COMPONENTS
 import homestead_operations as OPS
 import homestead_validated as POLICY
@@ -21,6 +22,7 @@ class MoveTests(Store):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(OPS, "DATA_DIR", POLICY.DATA_DIR))
+        self.enterContext(patch.object(ALERTS, "DATA_DIR", POLICY.DATA_DIR))
         self.enterContext(patch.dict(OPS.RESOLVERS, {M.KIND: M.resolve}))
         self.storage = self.enterContext(patch.object(M.STORAGE.PREP, "review", return_value={"volumes":[]}))
         self.source = entry(parts={"k3s": "v1.37.1+k3s1", "multus": "v4.3.117", "kube-vip": "0.11.1"})
@@ -72,6 +74,7 @@ class MoveTests(Store):
             txn.save()
 
     def test_reviewed_exception_is_private_and_each_change_has_its_own_durable_job_and_health_gate(self):
+        retire = self.enterContext(patch.object(ALERTS, "retire_cluster_update"))
         draft = self.review()
         self.assertTrue(draft["untested"])
         self.assertIsNone(draft["steps"][0]["combination"])
@@ -99,6 +102,7 @@ class MoveTests(Store):
             state = self.next(draft["id"])
             self.assertEqual(index + 1, state["step"])
         self.assertEqual("succeeded", state["status"])
+        retire.assert_called_once_with()
         self.assertEqual(self.target["parts"], self.live["parts"])
         self.assertEqual(2, len(self.submitted))
         self.assertEqual(POLICY.POLICIES["validated"], POLICY.settings())

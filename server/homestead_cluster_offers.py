@@ -52,7 +52,7 @@ def _tested(report):
     if route.get("status") == "separate-review" or any(c.get("error") for c in report["components"]):
         return None
     newer = installed.get("newer_set")
-    if not newer or not newer.get("id") or not rows:
+    if not rows:
         return None
     if differences:
         field, versions = next(iter(differences.items()))
@@ -61,6 +61,10 @@ def _tested(report):
             return None
     elif not installed.get("spec"):
         return None
+    if not newer or not newer.get("id"):
+        # A complete check found nothing newer. None is reserved for checks
+        # that could not determine availability and must preserve prior data.
+        return ()
     disk = installed.get("disk_check")
     if newer.get("requires_disk_check") and not disk:
         disk = CONDITIONAL.disk_check(COMPONENTS.kget, POLICY.COMBINATIONS.HA)
@@ -87,8 +91,10 @@ def offer(strategy):
         if report.get("strategy") != strategy or report.get("harvester"):
             return None
         tested = _tested(report)
-        if not tested:
+        if tested is None:
             return None
+        if not tested:
+            return []
         target, note = tested
         title = "Tested cluster update available"
         guarded = next(iter(report["installed_combination"].get("conditional") or []), None)
@@ -108,11 +114,12 @@ def check(leader, send, activity):
     if not leader() or _busy():
         return
     strategy = POLICY.strategy()
+    revision = ALERTS.cluster_revision()
     facts = offer(strategy)
     if facts is None or not leader() or _busy() or strategy != POLICY.strategy():
         return
     with activity():
-        send(ALERTS.observe({"cluster-update": facts}))
+        send(ALERTS.observe({"cluster-update": facts}, cluster_revision=revision))
 
 
 def run(leader, send, activity, sleep=time.sleep):
