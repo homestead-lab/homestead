@@ -178,6 +178,35 @@ brings the old one back, so you would have two copies. Rename it in git
 instead. An AI agent renaming such an app has to say the same, with
 `confirm_managed: true`.
 
+#### Argo CD tracking by label
+
+Argo CD before 3.0 tracks the apps it applies by the `app.kubernetes.io/instance`
+label by default, and 3.x does when `application.resourceTrackingMethod` is
+`label`. Helm sets the same label on everything it installs, so Homestead
+cannot tell these apps from Helm's and does not detect them. Give each one an
+**Updated elsewhere** mark on **Image updates**, naming Argo CD: Homestead then
+treats it as an app Argo CD applies. Argo CD's tracking annotation (the default
+from 3.0) and its own `argocd.argoproj.io/instance` label are detected without
+a mark.
+
+#### Admin override
+
+Flux's and Argo CD's marks can stay on an app after it has left GitOps. An app
+with such marks gets no updates, tier, reservations or start order from
+Homestead. An admin can set the marks aside: **Override marks…** on the
+app's row in **Image updates** (listed while an update is available) asks
+first, then Homestead updates the app and the Edit and Move reviews no longer
+warn. The marks stay on the app, and the override is stored on it as
+`homestead.io/updates-here`. **Hand back to Flux** (or Argo CD) on the same row
+clears it. If the tool still applies the app, it puts back its own version at
+its next sync. Operators can set the **Updated elsewhere** mark but not this
+override.
+
+The override covers the app's updates, tier, reservations and start order. Two
+places still read the marks themselves and are not changed by it. Renaming a
+volume still refuses an app or volume that carries Flux's or Argo CD's marks.
+Scheduled jobs that Flux applies are still listed as Flux's.
+
 #### Is Flux applying it?
 
 A note that says "change it in git" is only half the story if Flux has
