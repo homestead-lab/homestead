@@ -9,7 +9,6 @@ const P = require("../web/js/core-paint.js");
 
 const header = actions => `<div class="phead"><div><h2>Containers</h2><p>6 apps</p></div>${actions}</div><div class="card">rows</div>`;
 const actions = `<div class="row page-actions"><span id="scanprogress" class="dim xs scanprogress"></span><button class="pill warn pillbtn">3 updates</button>`
-  + `<div class="seg iconseg"><button><svg><use href="#i-dash"/></svg></button></div>`
   + `<details class="actionmenu headmenu"><summary class="btn">⋯</summary><div class="actionmenu-pop"><button>Edit</button></div></details>`
   + `<button class="btn pri">＋ Deploy</button></div>`;
 
@@ -20,11 +19,11 @@ test("the header's own action row is found whole, and only inside the header", (
   assert.equal(P.pageActionsSpan(`<div class="card"><div class="row page-actions"><b>x</b></div></div>`), null, "a row outside a page header is left alone");
 });
 
-test("the buttons and the ⋯ menu go up; the count pill, the view switch and the progress stay with the list", () => {
+test("the buttons and the ⋯ menu go up; the count pill and the progress stay with the list", () => {
   const { lifted, kept } = P.splitPageActions(actions);
   assert.match(lifted, /^<div class="row page-actions"><details class="actionmenu headmenu">[\s\S]*<button class="btn pri">＋ Deploy<\/button><\/div>$/);
-  assert.doesNotMatch(lifted, /pill|iconseg|scanprogress/);
-  assert.match(kept, /^<div class="row page-actions page-controls"><span id="scanprogress"[^>]*><\/span><button class="pill warn pillbtn">3 updates<\/button><div class="seg iconseg">/);
+  assert.doesNotMatch(lifted, /pill|scanprogress/);
+  assert.match(kept, /^<div class="row page-actions page-controls"><span id="scanprogress"[^>]*><\/span><button class="pill warn pillbtn">3 updates<\/button><\/div>$/);
 });
 
 test("a header that is a search goes up whole, its field and its button together", () => {

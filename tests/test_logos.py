@@ -85,6 +85,17 @@ class MissingTests(unittest.TestCase):
         self.assertEqual(("paperless", "name"), (rows[1]["suggestion"]["name"], rows[1]["suggestion"]["match"]))
         self.assertIsNone(rows[2]["suggestion"])
 
+    def test_an_app_that_can_have_its_logo_removed_is_never_offered_one_to_find(self):
+        # The page offers "Remove logo" for an app with an icon or a logo of its own
+        # (logoRemovable in logos.js); the Find logos list comes from here, so the two
+        # never overlap, and no flag that rules an app out is ignored.
+        flags = [{"icon": "/api/icons/x.png", "has_logo": True}, {"icon": "", "has_logo": True},
+                 {"icon": "x"}, {"logo_skipped": True}, {"platform": True}, {"self": True},
+                 {"homestead": "self"}, {"managed_smb": True}, {"managed_nfs": True}, {"site": {"handle": "b"}}]
+        workloads = [{"ns": "lab", "name": f"app{i}", "images": ["jellyfin/jellyfin"], **extra} for i, extra in enumerate(flags)]
+        self.assertEqual([], LOGOS.missing(workloads, CATALOGUE))
+        self.assertEqual(["plain"], [r["name"] for r in LOGOS.missing([{"ns": "lab", "name": "plain", "images": []}], CATALOGUE)])
+
 
 
 class SaveLogoTests(unittest.TestCase):

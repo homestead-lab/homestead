@@ -35,14 +35,6 @@ test("nothing found says what to do next", () => {
   assert.match(vm.runInContext("logoTilesHtml([], -1, 'logoPick')", ctx), /paste a URL/);
 });
 
-test("only apps that can carry a logo and have none are counted", () => {
-  const can = ctx.window.logoCanHave;
-  assert.equal(can({ name: "a" }), true);
-  for (const extra of [{ icon: "x" }, { has_logo: true }, { logo_skipped: true }, { platform: true }, { self: true },
-    { homestead: "self" }, { managed_smb: true }, { managed_nfs: true }, { site: { handle: "b" } }])
-    assert.equal(can({ name: "a", ...extra }), false, JSON.stringify(extra));
-});
-
 test("while the app store is still loading, the logo fixup says so and offers Try again", async () => {
   const body = { innerHTML: "" };
   Object.assign(ctx, {
@@ -60,6 +52,5 @@ test("Remove logo is offered for a logo that is shown or on its way, not for one
   assert.equal(can({ icon: "/api/icons/" + "a".repeat(64) + ".png", has_logo: true }), true, "shown");
   assert.equal(can({ icon: "", has_logo: true }), true, "an old address being copied, or a file being fetched back");
   assert.equal(can({ icon: "", has_logo: false }), false, "could not be copied: Find logos offers it, and a new one replaces it");
-  for (const w of [{ name: "a", icon: "x", has_logo: true }, { name: "a", icon: "", has_logo: true }, { name: "a", icon: "", has_logo: false }])
-    assert.ok(!(can(w) && ctx.window.logoCanHave(w)), `never both Remove and Find logos: ${JSON.stringify(w)}`);
+  // That it is never also offered under Find logos is tests/test_logos.py (the server builds that list).
 });

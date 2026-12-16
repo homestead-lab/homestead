@@ -60,18 +60,6 @@ function paintUpdateBadge(count, errors = 0) {
   }
   window.BELL = { ...(window.BELL || {}), images: count, errors };
   if (window.paintBell) paintBell();
-  const notice = $("#updateNotice"), noticeBadge = $("#updateNoticeBadge"), noticeErrors = $("#updateNoticeErrors");
-  if (!notice || !noticeBadge) return;
-  // Updates and failed checks are counted apart: one registry that cannot be
-  // reached must not turn the updates that were found into a red error count.
-  notice.classList.toggle("hidden", !count && !errors);
-  notice.classList.toggle("only-errors", !count && !!errors);
-  noticeBadge.textContent = count;
-  if (noticeErrors) {
-    noticeErrors.textContent = errors;
-    noticeErrors.classList.toggle("hidden", !errors);
-  }
-  notice.setAttribute("aria-label", `${count} image update${count === 1 ? "" : "s"} available${errors ? `, ${errors} registry check failure${errors === 1 ? "" : "s"}` : ""}`);
 }
 
 /* An image being fetched: containerd's count of the bytes so far. */
@@ -307,16 +295,8 @@ window.openUpdateWorkload = name => {
   go("workloads");
   highlightInPage(name);
 };
-const updateNoticeButton = $("#updateNotice");
-if (updateNoticeButton) {
-  updateNoticeButton.onclick = () => imageUpdateCenter();
-  updateNoticeButton.onkeydown = event => {
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); imageUpdateCenter(); }
-  };
-}
-
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  viewWorkloads, workloadReleasedRow, updateKey, workloadUpdate, updateOwner, updateOwnerTip, updateOwnerPill, setUpdateOwner, paintUpdateBadge, pullBar, workloadPull, workloadBlocked, STALE_SESSION_TIP, podShortName, imageParts, treeImage, treePodName, workloadHierarchy, checkedAgo, loadImageUpdates, updateVersions, updateNoticeButton
+  viewWorkloads, workloadReleasedRow, updateKey, workloadUpdate, updateOwner, updateOwnerTip, updateOwnerPill, setUpdateOwner, paintUpdateBadge, pullBar, workloadPull, workloadBlocked, STALE_SESSION_TIP, podShortName, imageParts, treeImage, treePodName, workloadHierarchy, checkedAgo, loadImageUpdates, updateVersions
 };

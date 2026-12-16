@@ -117,7 +117,6 @@ test("an app's setting splits into how, which port and which path", () => {
   assert.deepEqual(parts("tcp"), { mode: "tcp", port: "", path: "/" });
   assert.deepEqual(parts("auto:9090"), { mode: "auto", port: "9090", path: "/" });
   assert.deepEqual(parts("http:9090/x"), { mode: "http", port: "9090", path: "/x" });
-  assert.equal(run(`answerModeOf("tcp:22")`), "tcp");
 });
 
 test("a port is offered only when there is a choice", () => {

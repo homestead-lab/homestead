@@ -234,7 +234,6 @@ window.wgUngroupApply = () => {
   saveWorkloadGroup(items, "", true);
 };
 
-window.checkedWorkloads = () => wgItems(wgRows().filter(w => WG.picked.has(wgKey(w))));
 window.saveWorkloadGroup = async (items, group, stay = false, renamedFrom = "") => {
   if (!items || !items.length) return toast("Tick at least one container", "bad");
   try {

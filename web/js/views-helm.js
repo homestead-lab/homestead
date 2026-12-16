@@ -31,7 +31,6 @@ window.helmFilter = input => {
   const again = $("#helm_q");
   if (again) { again.focus(); again.setSelectionRange(at, at); }
 };
-window.helmToggleSystem = () => helmShow("show", HELM_VIEW.show === "mine" ? "all" : "mine");
 
 function renderHelm() {
   const all = STATE.data.helm || [], q = `${STATE.q} ${HELM_VIEW.q}`.trim().toLowerCase();

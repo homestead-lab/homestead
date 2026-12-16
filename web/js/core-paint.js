@@ -234,7 +234,7 @@ function splitPageActions(row) {
   const open = row.slice(0, row.indexOf(">") + 1), inner = row.slice(open.length, row.lastIndexOf("</div>"));
   if (/\bstore-search\b/.test(open)) return { lifted: row, kept: "" };
   const stays = el => /^<(input|select|label)\b/i.test(el)
-    || /^<[^>]*\b(class="[^"]*\b(pill|iconseg|scanprogress)\b|id="scanprogress")/.test(el);
+    || /^<[^>]*\b(class="[^"]*\b(pill|scanprogress)\b|id="scanprogress")/.test(el);
   const items = topLevelElements(inner);
   const up = items.filter(el => !stays(el)), down = items.filter(stays);
   return { lifted: up.length ? `${open}${up.join("")}</div>` : "", kept: down.length ? `<div class="row page-actions page-controls">${down.join("")}</div>` : "" };

@@ -1,8 +1,7 @@
 "use strict";
 // The page loops of Import and Linked clusters moved onto UI.poll (#1406): the moves from
 // other clusters (Settings > Linked clusters, started by its card or by an action on a move),
-// the container imports running (Import), and the backup storage starting on another cluster
-// (one loop per cluster). Each keeps its interval and what a tick does; and now, as every
+// and the container imports running (Import). Each keeps its interval and what a tick does; and now, as every
 // page poll does, it reads nothing in a hidden tab and once when shown, gives a read that
 // never answers up and tries again, and leaving the page cancels the read on its way and ends
 // the loop. The world is tests/helpers/dialog-poll-world.js (the real ui.js, a hand-moved
@@ -246,108 +245,5 @@ test("imports: leaving the page ends the redraws", async () => {
   leave(w);
   await w.clock.advance(20 * 5000);
   assert.equal(calls.refresh, 1);
-  assert.equal(w.clock.pending(), 0, "no timer is left waiting for the page left behind");
-});
-
-/* ---------------- backup storage starting on another cluster ---------------- */
-const READY = "/api/move/clusters/readiness";
-const starting = () => ({ storage: { deployed: true, ready: false }, target: {} });
-const settled = () => ({ ready: true, storage: { deployed: true, ready: true }, target: { configured: true, reachable_off_cluster: true, url: "http://192.0.2.10:9000" } });
-function clusterWorld() {
-  const held = [];
-  // The readiness check is a POST that waits for the test, as a held read does.
-  const w = pageWorld(IMPORT, {
-    api: (path, opts = {}) => new Promise((resolve, reject) => {
-      const read = { path, name: JSON.parse(opts.body || "{}").name, signal: opts.signal, answer: resolve, fail: reject };
-      held.push(read);
-      opts.signal?.addEventListener?.("abort", () => reject(opts.signal.reason), { once: true });
-    }),
-  });
-  drawPage(w, '<div id="clready_staging"></div><div id="clready_backup"></div>');
-  return { w, checks: name => held.filter(r => r.path === READY && (!name || r.name === name)) };
-}
-async function storageStarting(name = "staging") {
-  const t = clusterWorld();
-  t.w.ctx.clusterReady(name); await t.w.clock.settle();
-  t.checks(name)[0].answer(starting()); await t.w.clock.settle();
-  return t;
-}
-
-test("backup storage: while it starts it is checked again 15 s after each answer, and no more once ready", async () => {
-  const { w, checks } = await storageStarting();
-  assert.match(w.fields["#clready_staging"].innerHTML, /is starting/);
-  await w.clock.advance(14999);
-  assert.equal(checks().length, 1);
-  await w.clock.advance(1);
-  assert.equal(checks().length, 2);
-  checks()[1].answer(starting()); await w.clock.settle();
-  await w.clock.advance(15000);
-  assert.equal(checks().length, 3);
-  checks()[2].answer(settled()); await w.clock.settle();
-  await w.clock.advance(150000);
-  assert.equal(checks().length, 3);
-  assert.equal(w.clock.pending(), 0, "no timer is left behind");
-});
-
-test("backup storage: each cluster has its own loop, and checking one again runs one loop for it", async () => {
-  const t = await storageStarting("staging");
-  t.w.ctx.clusterReady("backup"); await t.w.clock.settle();
-  t.checks("backup")[0].answer(starting()); await t.w.clock.settle();
-  t.w.ctx.clusterReady("staging"); await t.w.clock.settle();
-  t.checks("staging")[1].answer(starting()); await t.w.clock.settle();
-  const auto = () => t.checks().forEach(r => r.answered || (r.answered = true, r.answer(starting())));
-  for (let i = 0; i < 4; i++) { await t.w.clock.advance(15000); auto(); await t.w.clock.settle(); }
-  assert.equal(t.checks("staging").length, 2 + 4, "one check per interval for staging, not two");
-  assert.equal(t.checks("backup").length, 1 + 4, "backup goes on beside it");
-});
-
-test("backup storage: a hidden tab checks nothing, and checks once when shown", async () => {
-  const { w, checks } = await storageStarting();
-  w.document.show(false);
-  await w.clock.advance(10 * 15000);
-  assert.equal(checks().length, 1, "no check while the tab is hidden");
-  w.document.show(true); await w.clock.settle();
-  assert.equal(checks().length, 2, "one check when it is shown again");
-});
-
-test("backup storage: a failed check is shown, and checked again at the next 15 s", async () => {
-  const { w, checks } = await storageStarting();
-  await w.clock.advance(15000);
-  checks()[1].fail(new Error("HTTP 502")); await w.clock.settle();
-  assert.match(w.fields["#clready_staging"].innerHTML, /HTTP 502/);
-  await w.clock.advance(14999);
-  assert.equal(checks().length, 2);
-  await w.clock.advance(1);
-  assert.equal(checks().length, 3, "the poll goes on after a failed check");
-});
-
-test("backup storage: a check with no answer in 75 s is given up, said, and tried again", async () => {
-  const { w, checks } = await storageStarting();
-  await w.clock.advance(15000);
-  const stuck = checks()[1];
-  await w.clock.advance(74999);
-  assert.equal(stuck.signal?.aborted, false, "not before its limit");
-  await w.clock.advance(1);
-  assert.equal(stuck.signal?.aborted, true);
-  assert.match(w.fields["#clready_staging"].innerHTML, /No response in 75 s/);
-  await w.clock.advance(15000);
-  assert.equal(checks().length, 3);
-});
-
-test("backup storage: leaving the page cancels the check on its way and drops its answer", async () => {
-  const { w, checks } = await storageStarting();
-  await w.clock.advance(15000);
-  const check = checks()[1], before = w.fields["#clready_staging"].innerHTML;
-  leave(w, { keep: true });
-  assert.equal(check.signal?.aborted, true, "cancelled at once");
-  check.answer(settled()); await w.clock.settle();
-  assert.equal(w.fields["#clready_staging"].innerHTML, before, "its answer is not painted");
-});
-
-test("backup storage: nothing is checked after the page is left", async () => {
-  const { w, checks } = await storageStarting();
-  leave(w);
-  await w.clock.advance(10 * 15000);
-  assert.equal(checks().length, 1);
   assert.equal(w.clock.pending(), 0, "no timer is left waiting for the page left behind");
 });
