@@ -883,25 +883,6 @@ window.confirmEdit = async () => {
   await EDIT_REVIEW.apply();
 };
 
-/* ---------------- move a container ---------------- */
-window.wlMoveLegacy = async (ns, name) => {
-  const nodes = (STATE.data.ov ? STATE.data.ov.nodes : []);
-  modal("Move · " + name, `
-    <p class="muted small">Choose the host this app should run on. Homestead ties the app to that
-    host and restarts it.</p>
-    <div class="f" style="margin-top:14px"><label>Target host</label><select id="mv_node">
-      <option value="">Any host</option>
-      ${nodes.map(n => `<option value="${esc(n.name)}">${esc(n.name)} · ${n.cpu_pct}% cpu, ${n.mem_pct}% ram${n.igpu ? " · iGPU" : ""}</option>`).join("")}
-    </select></div>
-    ${UI.actions(`<button class="btn pri" onclick="doMove(${jsq(ns)},${jsq(name)})">Move app</button>
-      <button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>`)}
-    <div class="note" style="margin-top:14px">The app stops and then starts on the new host, because a
-    single-host volume can be attached to only one host at a time.</div>`);
-};
-window.doMove = async (ns, name) => {
-  await window.hostMoveReview({ ns, name, node: $("#mv_node").value || null, pin: true });
-};
-
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   editEnvRow, editPortRow, EDIT_STORAGE, editVolumeRow, editVolumePicker, editContainerPanel, editCpuWords,

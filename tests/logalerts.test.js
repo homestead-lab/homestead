@@ -120,9 +120,12 @@ test("each count is drawn at its own minute, so gaps stay gaps", () => {
   assert.equal([...run(`logAlertBars([[10, 1], [100, 2]], 10, 1, { now: 100 })`).matchAll(/<rect /g)].length, 1, "older than an hour is left out");
 });
 
-test("a rule for an app with nothing running says so", () => {
+test("a rule for an app with nothing running says so, and is counted as no lines", () => {
   const run = load();
-  assert.match(run(`logAlertStatus({ state: "absent", detail: "nothing of frigate is running" })`), /Not counted.*nothing of frigate is running/s);
+  const html = run(`logAlertStatus({ state: "absent", detail: "nothing of frigate is running" })`);
+  assert.match(html, /nothing of frigate is running/);
+  assert.doesNotMatch(html, /Not counted/);
+  assert.match(run(`logAlertRow({ name: "r", apps: ["lab/frigate"], threshold: 1, window: 1, query: "x", counts: [], status: { state: "absent", detail: "" } }, false)`), /Watching/);
 });
 
 test("the list says when counting stopped", () => {

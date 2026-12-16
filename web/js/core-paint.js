@@ -234,7 +234,7 @@ function splitPageActions(row) {
   const open = row.slice(0, row.indexOf(">") + 1), inner = row.slice(open.length, row.lastIndexOf("</div>"));
   if (/\bstore-search\b/.test(open)) return { lifted: row, kept: "" };
   const stays = el => /^<(input|select|label)\b/i.test(el)
-    || /^<[^>]*\b(class="[^"]*\b(pill|iconseg|scanprogress)\b|id="scanprogress")/.test(el);
+    || /^<[^>]*\b(class="[^"]*\b(pill|scanprogress)\b|id="scanprogress")/.test(el);
   const items = topLevelElements(inner);
   const up = items.filter(el => !stays(el)), down = items.filter(stays);
   return { lifted: up.length ? `${open}${up.join("")}</div>` : "", kept: down.length ? `<div class="row page-actions page-controls">${down.join("")}</div>` : "" };
@@ -347,10 +347,17 @@ function morphKeyed(a, b, report = {}) {
 // Side reads also contribute their latest values to the next page paint.
 // Compare parsed markup so browser-normalised attributes don't cause writes.
 function paintPart(host, html) {
-  if (!host || host.innerHTML === html) return;
+  if (!host) return;
+  const now = host.innerHTML;
+  // Unchanged markup is skipped. The page marks tooltips for the keyboard after a paint, so the markup in
+  // the host is no longer the markup that was painted: what was painted, and what it became, are kept.
+  if (now === html || (host.partPainted === html && host.partResult === now)) return;
   const next = host.cloneNode(false);
   next.innerHTML = html;
   morph(host, next);
+  if (typeof reachTooltips === "function") reachTooltips(host);
+  host.partPainted = html;
+  host.partResult = host.innerHTML;
 }
 
 function morph(a, b, report = {}) {
@@ -364,6 +371,13 @@ function morph(a, b, report = {}) {
     if (!x) { a.appendChild(y.cloneNode(true)); continue; }
     morphNode(x, y, report);
   }
+}
+// Only what the tooltip code wrote (reachTooltips): its tab stop "0", its image role and its label, which
+// data-tip-reach holds. A tabindex of the page's own, or a label or role the markup has dropped, goes.
+function keepsReachMark(x, name) {
+  const own = x.getAttribute("data-tip-reach"), value = x.getAttribute(name);
+  return name === "data-tip-reach" || (name === "tabindex" && value === "0") ||
+    (!!own && ((name === "aria-label" && value === own) || (name === "role" && value === "img")));
 }
 function syncAttrs(x, y) {
   if (x.nodeName.toLowerCase() === "svg" && x.classList.contains("spark")) {
@@ -382,6 +396,7 @@ function syncAttrs(x, y) {
   // Whether a <details> is open belongs to the reader, the same way the text in
   // an input does: a background refresh must not fold up a pod tree mid-read.
   const readerOwnsOpen = x.nodeName === "DETAILS";
+  const reached = x.hasAttribute("data-tip-reach") && (y.hasAttribute("data-tip") || y.hasAttribute("title"));
   for (const at of [...y.attributes]) if (!(readerOwnsOpen && at.name === "open") &&
       x.getAttribute(at.name) !== at.value) {
     if (at.name === "d" && x.closest(".spark") &&
@@ -393,6 +408,9 @@ function syncAttrs(x, y) {
     if (readerOwnsOpen && at.name === "open") continue;
     if (iconState && (at.name === "src" || at.name === "data-icon-wired" || at.name === "data-icon-loading")) continue;
     if (initials && at.name === "hidden") continue;
+    // The keyboard stop and label of a tooltip (reachTooltips) are set after a paint, so the new markup
+    // has none: stripping them cost a keyboard reader the focus on every refresh.
+    if (reached && keepsReachMark(x, at.name)) continue;
     if (!y.hasAttribute(at.name)) x.removeAttribute(at.name);
   }
 }
@@ -401,6 +419,6 @@ function resetPaint() { const h = V(); delete h.dataset.painted; delete h.datase
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   PAGE_SNAPSHOT, PAGE_SNAPSHOT_KEEP, keepSnapshot, snapshotKey, pagePlaceholder, pageSkeleton, filterBar, pageTabs,
-  paint, phoneBar, phoneTitle, phonePrimary, syncPhoneBar, PAGE_HEAD, oneBar, pageActionsSpan, VOID_TAG, topLevelElements, splitPageActions, liftPageBar, paintWatcher, paintSignature, iconRetryDue, mkeyOf, morphNode, morphKeyed, paintPart, morph, syncAttrs,
+  paint, phoneBar, phoneTitle, phonePrimary, syncPhoneBar, PAGE_HEAD, oneBar, pageActionsSpan, VOID_TAG, topLevelElements, splitPageActions, liftPageBar, paintWatcher, paintSignature, iconRetryDue, mkeyOf, morphNode, morphKeyed, paintPart, morph, keepsReachMark, syncAttrs,
   resetPaint
 };

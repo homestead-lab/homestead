@@ -36,7 +36,6 @@ import homestead_lhcapacity as LHCAP
 import homestead_names as NAMES
 import homestead_node_parity as NODE_PARITY
 import homestead_routes
-import homestead_shared as SHARED
 import homestead_storage_classes as STORAGE_CLASSES
 import homestead_whole_copy as WHOLE
 
@@ -151,9 +150,7 @@ def fit_single_host():
         lowered.append(found["claim"])
     if not lowered:
         return None
-    state = NODE_PARITY._load()
-    state["own_copies"] = 1
-    SHARED.write_json(NODE_PARITY._path(), state, indent=1, sort_keys=True)
+    NODE_PARITY._save(lambda state: state.update(own_copies=1))
     return "; ".join(f"Homestead's data volume {claim} keeps 1 copy: this cluster has one host" for claim in lowered)
 
 
@@ -266,9 +263,7 @@ def ensure_two_copy_class():
     if found.get("action") == "raise":
         NODE_PARITY.ksend("PATCH", f"{NODE_PARITY.LH_VOLUMES}/{found['pv']}", {"spec": {"numberOfReplicas": 2}},
                           ctype="application/merge-patch+json")
-        state = NODE_PARITY._load()
-        state["own_copies"] = 2
-        SHARED.write_json(NODE_PARITY._path(), state, indent=1, sort_keys=True)
+        NODE_PARITY._save(lambda state: state.update(own_copies=2))
         homestead_routes.forget("data-copies")
         return {**out, "ok": True, "raised": True, "storage_class": found.get("storage_class"),
                 "message": "Homestead's data now keeps two copies, on different hosts. Longhorn is making the second."}

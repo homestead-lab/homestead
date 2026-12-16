@@ -278,5 +278,56 @@ class StylesheetTests(unittest.TestCase):
         self.assertLess(glow, int(re.search(r"0 0 (\d+)px", style[".spark .ln"]["filter"]).group(1)),
                         "the glow is drawn in the chart's units, so a stretched chart needs a smaller one")
 
+    def test_no_value_is_set_and_then_overridden_by_a_later_rule_of_the_same_selector(self):
+        """Someone changing .btn's padding in its first rule saw nothing happen: a later
+        rule with the same selector, in the same @media, set the real value (about 110 such
+        declarations stood, 14 Dec). A later declaration of the same property wins unless
+        the earlier one is !important and the later is not; put the value in one place.
+        It compares the whole selector-list text of a rule and handles one level of
+        @media/@container (test_media_blocks_do_not_nest)."""
+        body = re.sub(r"/\*.*?\*/", "", CSS.read_text(encoding="utf-8"), flags=re.S)
+        seen, context, overridden = {}, "", []
+        for match in re.finditer(r"(@[\w-]+[^{}]*)\{|([^{}]+)\{([^{}]*)\}|\}", body):
+            if match.group(1):
+                context = " ".join(match.group(1).split())
+            elif match.group(2) is None:
+                context = ""
+            else:
+                selector = " ".join(match.group(2).split())
+                if selector.startswith("@"):
+                    continue
+                for declaration in re.split(r";(?![^(]*\))", match.group(3)):
+                    name, _, value = declaration.partition(":")
+                    name = name.strip().lower()
+                    if not value.strip():
+                        continue
+                    key, important = (context, selector, name), "!important" in value
+                    earlier = seen.get(key)
+                    if earlier is None or important or not earlier[0]:
+                        # A rule's own repeats are fallbacks (display:-webkit-box; display:flex).
+                        if earlier is not None and earlier[1] != match.start():
+                            overridden.append(f"{context} {selector} {name}".strip())
+                        seen[key] = (important, match.start())
+        self.assertEqual([], overridden)
+
+    def test_background_blur_is_only_on_bars_and_floating_layers_never_on_cards(self):
+        # A card redraws its blur whenever the page scrolls behind it, so a long page of cards
+        # was slow. The blur stays on what floats over the page: the top bar, side bar, bottom
+        # bar and save bar, dialogs and gates, drawers and scrims, menus, pop-overs and toasts.
+        allowed = {
+            ".side", ".top", ".bottombar", ".savebar", ".drawer", ".drawerhd",
+            ".modal", ".modalbox", ".modalhead", "#gate", ".gatebox", "#navscrim",
+            ".searchresults", ".actionmenu-pop", ".fleet-menu", ".ipam-pop", ".ipam-bulk",
+            ".uicard", ".tst", ".jobsummary", ".jobpanel", ".ui-actions",
+        }
+        blurred = set()
+        for selectors, declarations in rules():
+            for name in ("backdrop-filter", "-webkit-backdrop-filter"):
+                if declarations.get(name, "none") != "none":
+                    blurred.update(selectors)
+        self.assertEqual([], sorted(s for s in blurred if s not in allowed))
+        self.assertNotIn(".card", blurred)
+
+
 if __name__ == "__main__":
     unittest.main()

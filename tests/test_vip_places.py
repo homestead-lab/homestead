@@ -1,10 +1,12 @@
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_vips as VIPS
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rebind import keep_bound
@@ -49,7 +51,15 @@ def k3s_test():
             service("homestead", [8088], cls=None, status=["192.0.2.109"])]
 
 
-class Placement(unittest.TestCase):
+class Fresh(unittest.TestCase):
+    """Each test starts with no Lease seen (lease ages are timed by looks, #1747)."""
+
+    def setUp(self):
+        LEASE_CLOCK.forget()
+        self.addCleanup(LEASE_CLOCK.forget)
+
+
+class Placement(Fresh):
     def test_announced_but_unrecorded_is_unrouted_with_the_node_named(self):
         view = VIPS.address_map(k3s_test(), [NODE], [lease(SHARED, "k3s")], K3S,
                                 endpoints={("lab", "homestead-objectstore"): 1, ("lab", "homestead-vip"): 1,
@@ -109,7 +119,7 @@ class Placement(unittest.TestCase):
         self.assertIn("other", own["reason"])
 
 
-class CrashedApp(unittest.TestCase):
+class CrashedApp(Fresh):
     def test_an_app_that_is_down_on_a_shared_address_is_not_a_missing_route(self):
         services = [service("plex", [32400], "192.0.2.108", SHARED, status=["192.0.2.108"]),
                     service("beamng", [30814], "192.0.2.108", SHARED)]
@@ -125,8 +135,9 @@ class CrashedApp(unittest.TestCase):
         self.assertEqual("unrouted", row["state"])
 
 
-class Keeping(unittest.TestCase):
+class Keeping(Fresh):
     def setUp(self):
+        super().setUp()
         keep_bound(self, VIPS)
 
     def test_records_what_the_answering_node_serves(self):
@@ -223,6 +234,44 @@ class Keeping(unittest.TestCase):
         facts = VIPS.alert_facts({"addresses": [{"ip": "a", "state": "unrouted", "reason": "r"},
                                                 {"ip": "b", "state": "idle"}, {"ip": "c", "state": "ok"}]})
         self.assertEqual([f["key"] for f in facts], ["address:a"])
+
+
+class SkewedHolders(Fresh):
+    """kube-vip on a host whose clock is off: its lease counts while it
+    changes, timed on Homestead's clock, not by its stamp (#1747)."""
+
+    def setUp(self):
+        super().setUp()
+        self.seen_at = [5000.0]
+        patcher = mock.patch.object(LEASE_CLOCK, "_clock", lambda: self.seen_at[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_holder_whose_clock_is_behind_still_holds_while_it_renews(self):
+        behind = lease(SHARED, "k3s", renewed="2027-01-15T07:56:40.000000Z")      # 200 s behind
+        self.assertEqual(VIPS.live_holders([behind], now=NOW), {("lab", SHARED): "k3s"})
+        self.seen_at[0] += 20
+        renewed = lease(SHARED, "k3s", renewed="2027-01-15T07:57:00.000000Z")
+        self.assertEqual(VIPS.live_holders([renewed], now=NOW + 20), {("lab", SHARED): "k3s"})
+
+    def test_a_holder_whose_clock_is_ahead_stops_holding_once_it_stops_renewing(self):
+        ahead = lease(SHARED, "k3s", renewed="2027-01-15T08:01:00.000000Z")       # 60 s ahead
+        self.assertEqual(VIPS.live_holders([ahead], now=NOW), {("lab", SHARED): "k3s"})
+        self.seen_at[0] += 31
+        self.assertEqual(VIPS.live_holders([ahead], now=NOW + 31), {})
+
+    def test_a_cluster_with_many_leases_never_restarts_the_leader_lease_s_wait(self):
+        """The VIP loop looks at every Lease in the cluster; past KEPT of them,
+        a stopped leader's lease must still run out on time."""
+        leader = {"holderIdentity": "homestead-a", "renewTime": STAMP, "leaseDurationSeconds": 15}
+        self.assertFalse(LEASE_CLOCK.expired("leader", leader, 15))
+        for second in range(10, 40, 10):
+            self.seen_at[0] += 10
+            renewed = f"2027-01-15T08:00:{second:02d}.000000Z"
+            nodes = [lease(f"host-{number}", f"host-{number}", ns="kube-node-lease", renewed=renewed)
+                     for number in range(LEASE_CLOCK.KEPT + 100)]
+            self.assertEqual(len(VIPS.live_holders(nodes, now=NOW + second)), len(nodes))
+            self.assertEqual(second > 15, LEASE_CLOCK.expired("leader", leader, 15), f"{second} s after the last renewal")
 
 
 if __name__ == "__main__":

@@ -87,6 +87,9 @@ def run_power_job(operation_id, power_plan, force=False, resumed=False):
         _POWER_RESUMING.add(operation_id)
     try:
         return _run_power_job(operation_id, power_plan, force, resumed)
+    except OPS.CancelAsked as e:
+        # Cancelled as it was ending by itself: its cancel says what it put back.
+        raise PowerNotSent("Cancelled. Nothing was sent", {"id": operation_id}) from e
     finally:
         if mine:
             with _POWER_RESUME_LOCK:
@@ -101,8 +104,17 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
     phase_state = {"phase": "reviewed"}
 
     def power_progress(phase, percent, message, **details):
-        details.update(_cordon_found(operation_id, power_plan, phase))
-        updated = OPS.record_phase(operation_id, phase, percent, message, owner=POD_NAME or None, **details)
+        found = _cordon_found(operation_id, power_plan, phase)
+        details.update(found)
+        try:
+            updated = OPS.record_phase(operation_id, phase, percent, message, owner=POD_NAME or None, **details)
+        except OPS.CancelAsked:
+            # Cancelled before power was sent (#1736): this step is not taken. Its cordon,
+            # if it put one on, is kept for the cancel, which waits for this and puts the
+            # host back (cancel_run); a job that had stopped already says what it put back.
+            ended = {**details, "ended_phase": phase, "said": message} if phase in _ENDED else {}
+            OPS.answer_cancel(operation_id, **(ended or found))
+            raise
         phase_state["phase"] = phase
         if phase == "sending":
             # From here the host's downtime is maintenance this job caused (#535).
@@ -143,6 +155,8 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
         return result
     except OPS.Superseded:
         raise  # another replica owns the job; nothing to record or send here
+    except OPS.CancelAsked as e:
+        raise PowerNotSent("Cancelled. Nothing was sent", {"id": operation_id}) from e   # its cancel puts back
     except Exception as e:
         uncertain = phase_state["phase"] in ("sending", "observing")
         if power_plan.get("downtime") and not uncertain:
@@ -283,7 +297,7 @@ def _after_stop(operation_id, power_plan, opening, cause):
     the host as it is and says so as before."""
     ref = _job_ref(operation_id)
     if "own_cordon" not in ref or ref.get("planned_outage") or ref.get("forced"):
-        return f"{opening}. Check whether the host is still cordoned: {cause}", {}
+        return f"{opening}. Check whether the host is still cordoned" + (f": {cause}" if cause else ""), {}
     for old, new in _CORDON_WORDS:
         cause = cause.replace(old, new)
     cause = (cause[:1].upper() + cause[1:]).rstrip(" .")    # what follows starts with ". "
@@ -385,6 +399,89 @@ def _start_what_was_held(operation_id, message):
         except Exception as error:
             message += f". What was stopped could not be started again ({str(error)[:120]}). Start it manually"
     return message + ".", restored
+
+
+# A job's own last words: a cancel that stopped it there says what it put back.
+_ENDED = ("failed", "restoring-policy")
+# How often a cancel looks whether the job's worker has stopped.
+CANCEL_POLL = 1
+# A worker that recorded nothing for this long has stopped (as homestead_power._status counts it).
+WORKER_SILENT = 1800
+
+
+def _job(operation_id):
+    return next(i for i in OPS.stored() if i.get("id") == operation_id)
+
+
+def _worker_runs(item):
+    """Whether the copy of Homestead running this job's steps may still take one:
+    it has not answered this cancel, and it is alive. The job names it and its
+    restart count; in this copy, its thread is listed while it runs."""
+    ref = item.get("ref") or {}
+    # It answered, and took no step since (a copy carrying it on records one first).
+    if float(ref.get("worker_stopped") or 0) >= float(ref.get("phase_at") or 0):
+        return False
+    with _POWER_RESUME_LOCK:
+        if item["id"] in _POWER_RESUMING:
+            return True
+    if not ref.get("worker") or ref["worker"] == POD_NAME:
+        return False
+    if time.time() - float(ref.get("phase_at") or 0) > WORKER_SILENT:
+        return False
+    # A copy being deleted, or on a host gone NotReady, counts as gone, as for carrying the job on.
+    return not (POWER.WORKER_GONE and POWER.WORKER_GONE(ref["worker"], ref.get("worker_restarts")))
+
+
+def cancel_run(work, options):
+    """Cancel a restart or shutdown before it is sent (#1736). The job is marked
+    cancelling, so its worker - here, or the copy that carried it on - takes no
+    further step: the drain stops at its next round, and the send's own step
+    (sending) is refused, or, recorded first, has already made the cancel
+    refused. Once the worker has stopped (or is gone), what the job did is put
+    back as when it fails before power: Longhorn's restart policy first, then its
+    own cordon off, then what waited for the host started again. Safe to run
+    again: the cordon and the apps go back only while they carry this job's mark."""
+    if POWER.cancel_block(work):
+        return ""
+    operation_id = work["id"]
+    item = _job(operation_id)
+    while _worker_runs(item):
+        time.sleep(CANCEL_POLL)
+        item = _job(operation_id)
+    # Read again now that the worker takes no further step: it may have put back,
+    # answered and ended after the read above was taken.
+    item = _job(operation_id)
+    ref = work["ref"] = item["ref"]
+    if ref.get("ended_phase") == "restoring-policy":
+        # The job stopped by itself as it was cancelled and is putting Longhorn's rule back:
+        # its resolver finishes that, then the rest. Never cut short.
+        ref["phase"] = "restoring-policy"
+        raise ValueError("Homestead is putting Longhorn's restart policy back. The job ends by itself once that is done")
+    if ref.get("said"):
+        return "Cancelled. " + ref["said"]   # it was stopping by itself, and put back what it did
+    plan = ref.get("plan") or {}
+    if plan.get("downtime"):
+        import homestead_restart_downtime as DOWNTIME
+        try:
+            DOWNTIME.restore(kget, ksend, plan, operation_id)
+        except Exception as error:
+            # Its resolver retries, then takes off the cordon and starts what waited.
+            ref["phase"] = "restoring-policy"
+            raise ValueError(f"Longhorn's restart policy could not be put back yet ({str(error)[:160]}). "
+                             "Homestead keeps trying, then takes off the cordon and starts what waited") from error
+    if "own_cordon" not in ref and ref.get("phase") == "reviewed":
+        message = "Cancelled before the host was cordoned. Nothing was sent"
+    elif ref.get("uncordoned"):     # a run of this cancel before this one
+        message = "Cancelled. Nothing was sent. The host was uncordoned, because this job had cordoned it"
+    else:
+        message, cordon = _after_stop(operation_id, plan, "Cancelled. Nothing was sent", "")
+        ref.update(cordon)
+        OPS.keep_cancel_ref(work)
+    if ref.get("restored") is None:
+        message, restored = _start_what_was_held(operation_id, message)
+        ref.update(restored)
+        return message
+    return message + POWER._started(ref) + "."
 
 
 # The words of the steps it shares with a reboot, for a job that sends no power.
@@ -677,8 +774,8 @@ def _power_in_background(operation_id, power_plan, force, resumed=False):
     def run():
         try:
             run_power_job(operation_id, power_plan, force, resumed)
-        except (PowerNotSent, OPS.Superseded):
-            pass  # recorded on the job, or carried on by another replica
+        except (PowerNotSent, OPS.Superseded, OPS.CancelAsked):
+            pass  # recorded on the job, carried on by another replica, or put back by its cancel
         except Exception as error:  # never leave the job looking busy
             try:
                 OPS.record_phase(operation_id, "failed", 10, f"Host power job stopped: {error}"[:400])

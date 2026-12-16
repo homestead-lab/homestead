@@ -236,14 +236,16 @@ ROUTES = {
     ("POST", "/api/lh/trim"): ("operator", lambda request: JOBS.trim_volume(request.body.get("volume"))),
     ("POST", "/api/lh/group"): ("operator", lambda request: VOLUMES.save_group(request.body)),
     ("POST", "/api/lh/group/delete"): ("admin", lambda request: VOLUMES.delete_group(request.body.get("name", ""))),
-    ("POST", "/api/lh/backup/delete"): ("admin", lambda request: BACKUPS.delete_backup(request.body.get("name", ""))),
+    ("POST", "/api/lh/backup/delete"): ("admin", lambda request: BACKUPS.delete_backup(
+        request.body.get("name", ""), request.body.get("uid", ""), request.body.get("confirmation", ""))),
+    ("GET", "/api/lh/backup/delete-plan"): ("viewer", lambda request: BACKUPS.delete_plan((request.query.get("name") or [""])[0])),
     ("GET", "/api/lh/overview"): ("viewer", lambda request: homestead_routes.cached(
         "lhov", homestead_routes.PAGE_SECONDS, overview)),
     ("GET", "/api/lh/backupvolumes"): ("viewer", lambda request: homestead_routes.cached("lhbackupvols", 15, BACKUPS.backup_volumes)),
     ("POST", "/api/lh/assign"): ("operator", lambda request: VOLUMES.bulk_assign(request.body["volumes"], request.body["name"], request.body.get("kind", "group"), request.body.get("enabled", True))),
     ("POST", "/api/lh/target"): ("admin", lambda request: BACKUP_TARGET.set_backup_target(request.body["url"], request.body.get("secret", ""), request.body.get("poll", "5m"), request.body.get("keys"))),
     ("GET", "/api/lh/snapshots"): ("viewer", lambda request: VOLUMES.snapshots((request.query.get("volume") or [None])[0])),
-    ("GET", "/api/lh/backups"): ("viewer", lambda request: BACKUPS.backups((request.query.get("volume") or [None])[0])),
+    ("GET", "/api/lh/backups"): ("viewer", lambda request: BACKUPS.backups((request.query.get("volume") or [None])[0], strict=True)),
     ("GET", "/api/lh/restore/plan"): ("viewer", lambda request: RESTORE.restore_plan(
         (request.query.get("backup") or [""])[0], (request.query.get("ns") or [DEFAULT_NS])[0],
         (request.query.get("name") or [""])[0])),

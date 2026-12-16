@@ -294,9 +294,13 @@ def _volume(entry):
 
 def watch(canary, now=None, *, skip_wait=False):
     """One look at the soaking canary: ("wait", message), ("go", message) or
-    ("stop", why)."""
+    ("stop", why). A canary marked "unrestarted" installed updates that wait
+    for a restart the run does not do: its words say so, so a passed wait does
+    not read as a tested restart (W2 item 2, 11-5)."""
     now = time.time() if now is None else now
     node, since = canary["name"], float(canary["since"])
+    unrestarted = " (installed, not restarted)" if canary.get("unrestarted") else ""
+    who = f"{node} is the canary{unrestarted}"
     wait = wait_of(canary)
     words = span(wait) if wait else "its checks"
     # "the canary's day" for a day, as before; any other length is its wait.
@@ -344,13 +348,13 @@ def watch(canary, now=None, *, skip_wait=False):
     left = wait - (now - since) - float(canary.get("credit") or 0)
     mending = ", ".join(_volume(e) for e in repairing[:3])
     if left > 0 and not skip_wait:
-        return "wait", (f"Monitoring {node}. The other hosts follow in {int(left // 3600)} h "
+        return "wait", (f"Monitoring {node}{unrestarted}. The other hosts follow in {int(left // 3600)} h "
                         f"{int(left % 3600 // 60)} min if checks pass."
                         + (f" Longhorn is repairing {mending}." if mending else ""))
     if repairing:
         if skip_wait:
             return "wait", f"Wait for Longhorn to finish repairing {mending}, then check again."
-        return "wait", (f"{node} is the canary: {words} passed. Waiting for Longhorn to finish repairing {mending}, "
+        return "wait", (f"{who}: {words} passed. Waiting for Longhorn to finish repairing {mending}, "
                         f"for at most {VOLUME_SETTLE // 3600} h after its alert")
     waiting = pending(since, now)
     if waiting:
@@ -362,6 +366,6 @@ def watch(canary, now=None, *, skip_wait=False):
             unread = " Homestead could not check it for over an hour." if row.get("stale") else ""
             return "stop", (f"{title} neither cleared nor was raised as an alert within {SETTLE // 3600} h "
                             f"after the canary's {period}.{unread} The other hosts were left as they are")
-        return "wait", (f"{node} is the canary: {words} passed. Waiting up to {SETTLE // 3600} h for "
+        return "wait", (f"{who}: {words} passed. Waiting up to {SETTLE // 3600} h for "
                         f"{title} to clear or to be raised as an alert")
-    return "go", f"{node} passed its checks" if skip_wait else f"{node} passed {words} as the canary"
+    return "go", f"{node} passed its checks{unrestarted}" if skip_wait else f"{node} passed {words} as the canary{unrestarted}"

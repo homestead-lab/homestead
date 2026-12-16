@@ -42,8 +42,10 @@ import homestead_longhorn_target as BACKUP_TARGET
 import homestead_longhorn_jobs as JOBS
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
+import homestead_heartbeats as HEARTBEATS
 import homestead_lhrebuild as LHREBUILD
 import homestead_logalerts as LOGALERTS
+import homestead_loop_health as LOOP_HEALTH
 import homestead_mcp as MCP
 import homestead_names as NAMES
 import homestead_network_inventory as INV
@@ -71,6 +73,7 @@ import homestead_restarts as RESTARTS
 import homestead_restore_swap as RESTORE_SWAP
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_root_guard as ROOT_GUARD
+import homestead_shared as SHARED
 import homestead_routes as MODULE_ROUTES
 import homestead_schedules as SCHEDULES
 import homestead_scheduled_jobs as CRONJOBS
@@ -323,6 +326,16 @@ def _watchdog_facts():
     return PROBE.watchdog_alert_facts(temps)
 
 
+# The alert look runs every 20 s. The Harvester version changes only with an
+# upgrade, whose own page forgets it at once (homestead_upgrades); kept 15 s
+# it was read again on every look, and on any other platform that was a
+# failing settings read and a list of every host (#1734).
+VERSION_SECONDS = 300
+# The held-volumes alert lists every attachment, host and volume: every
+# other look is soon enough for an alert that waits 60 s to raise.
+HELD_SECONDS = 30
+
+
 def _alert_sources():
     """What each source sees now; None where it could not look."""
     results = {}
@@ -332,19 +345,21 @@ def _alert_sources():
     keep, _looked[0] = min(KEPT_SECONDS, now - _looked[0]) + 0.001, now
 
     def take(name, fn):
-        try:
-            results[name] = fn()
-        except Exception:
-            results[name] = None
+        ALERTS.read_source(results, name, fn, now)
 
     take("health", lambda: ALERTS.health_facts(MODULE_ROUTES.page("ov", get_overview)))
     take("longhorn", lambda: ALERTS.longhorn_facts(MODULE_ROUTES.page("ov", get_overview)))
     take("jobs", lambda: ALERTS.job_facts(OPS.snapshot()))
-    take("joins", lambda: ALERTS.join_facts(kget("/api/v1/nodes").get("items", [])))
+    take("self-loops", LOOP_HEALTH.alert_facts)
+    # One list of the hosts for the look's own readers (#1734): read once, and
+    # never an old copy (a failed read is None for each, as before).
+    nodes = CACHE.fresh(lambda: cached("alert-look-nodes", 15, lambda: KUBE.items("/api/v1/nodes", read=kget)))
+    take("joins", lambda: ALERTS.join_facts(nodes()))
     take("addresses", lambda: VIPS.alert_facts(cached("network", keep, INV.inventory).get("addresses")))
     take("capacity", lambda: LHCAP.alert_facts(MODULE_ROUTES.page("lhcap", LHCAP.status, 15)))
     take("detached-copies", lambda: LHREBUILD.alert_facts(cached("lhrebuild", 30, LHREBUILD.status)))
-    take("held-volumes", lambda: LHCAP.held_alert_facts(LHCAP.held_status()))
+    take("held-volumes", lambda: LHCAP.held_alert_facts(CACHE.fresh(lambda: cached(
+        "held-volumes", HELD_SECONDS, lambda: LHCAP.held_status(nodes=nodes())))()))
     take("self-data-grow", SELF_DATA_GROW.alert_facts)
     take("self-data-placement", lambda: SELF_PLACEMENT.alert_facts(cached("self-data-placement", 60, SELF_PLACEMENT.status)))
     take("salvage-blocked", lambda: LHCAP.salvage_alert_facts(cached("salvage-blocked", 60, LHCAP.salvage_status)))
@@ -358,6 +373,7 @@ def _alert_sources():
     take("cronjobs", lambda: CRONJOBS.cronjob_alert_facts(keep))
     take("outage", lambda: OUTAGE.alert_facts())
     take("outage-lan", OUTAGE_CARRY.alert_facts)
+    take("alert-webhook", ALERT_WEBHOOK.alert_facts)
     take("starts-after", lambda: START_ORDER.alert_facts(cached("wl", 5, WORKLOADS.get_workloads)))
     take("housekeeping", lambda: HOUSEKEEPING.alert_facts(cached("housekeeping", 60, HOUSEKEEPING.report)))
     take("forecast", lambda: FORECAST.alert_facts(FORECAST.report()))
@@ -371,9 +387,12 @@ def _alert_sources():
     take("previous-volumes", lambda: cached("previous-volumes", 60, RESTORE_SWAP.alert_facts))
     take("agents", MCP.alert_facts)
     take("rootguard", ROOT_GUARD.alert_facts)
+    take("shared-locks", SHARED.alert_facts)
     take("audit", AUDIT_LOG.alert_facts)
     take("platform", lambda: ALERTS.upgrade_facts(UPGRADES.report(
-        cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version))))
+        cached(CLUSTER.VERSION_KEY, VERSION_SECONDS, CLUSTER.harvester_version))))
+    # Last: which of the sources above has failed for a while (#1732).
+    take("alert-sources", lambda: ALERTS.source_facts(now))
     # Twice a day whether or not anyone is looking - the Containers header and
     # the update notifications both read the result.
     if time.time() - _last_update_scan[0] > UPDATE_SCAN_EVERY:
@@ -389,13 +408,14 @@ def _alert_sources():
 
 def push_alerts(fresh):
     """Wakes every device that wants one of these alerts, and belongs to a user
-    still here; and sends them to the alert webhook, if one is set (#741)."""
-    if not fresh:
-        return None
+    still here; and sends them to the alert webhook, if one is set (#741). The
+    webhook hears every round, new alerts or not, to try again what it could not send (#1732)."""
     try:
-        ALERT_WEBHOOK.deliver(fresh)
+        ALERT_WEBHOOK.deliver(fresh or [])
     except Exception as error:
         print(f"alert webhook: {str(error)[:160]}", flush=True)
+    if not fresh:
+        return None
     users = {u["name"] for u in AUTH.list_users()}
     urgent = any(e["severity"] == "critical" and e["phase"] in ("raised", "worsened") for e in fresh)
     visible = {user: ALERTS.for_user(fresh, user) for user in users}
@@ -421,7 +441,7 @@ def _settle_node_down():
     global _next_share_hosts_check
     if _node_down_settled[0] or time.monotonic() < _next_share_hosts_check:
         return
-    if cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version):
+    if cached(CLUSTER.VERSION_KEY, VERSION_SECONDS, CLUSTER.harvester_version):
         _node_down_settled[0] = True
         return
     results = LHCAP.ensure_recovery_defaults()
@@ -449,6 +469,7 @@ def _alerts_loop():
     QUIET.start()
     # The UPS is read every 10 s on a thread of its own, on the leader.
     UPS.start(self_data_activity)
+    HEARTBEATS.begin("alerts")
     while True:
         # One replica raises alerts, or every notification arrives twice.
         if LEADER.is_leader():
@@ -463,6 +484,8 @@ def _alerts_loop():
             except Exception as error:
                 beat("alerts", LOOK_SECONDS, error, leader_only=True)
                 print(f"alerts: {str(error)[:160]}", flush=True)
+        else:
+            ALERTS.forget_sources()
         time.sleep(LOOK_SECONDS)
 
 

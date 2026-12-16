@@ -126,18 +126,57 @@ def _run(node, script, change):
     return (hostrun or HOST_OS.hostrun).run(node, script, timeout=60, change=change)
 
 
+# A host whose hold or release failed, {node: {"wait", "at"}}: tried again once
+# its wait has passed, the wait doubling from RETRY up to RETRY_MAX. In memory,
+# per replica, as homestead_host_os's failed reads are.
+_FAILED = {}
+RETRY = 60
+RETRY_MAX = 30 * 60
+
+
+def _ready_nodes():
+    import homestead_host_os as HOST_OS
+    return set(HOST_OS._ready_hosts())
+
+
 def tick(hosts, now=None):
-    """Apply the current policy one host at a time, serialized with upgrade dispatch."""
+    """Apply the current policy one host at a time, serialized with upgrade dispatch.
+    Only Ready hosts of this cluster: a host that is down, or was removed but still
+    has stored facts, would cost a helper pod that never starts, a minute's wait
+    and an error. A host that fails is said, waits, and does not stop the others."""
     now = time.time() if now is None else now
     changed = {}
+    try:
+        ready = _ready_nodes()
+    except Exception as error:
+        print(f"OS updates: kernel holds: the node list could not be read: {str(error)[:160]}", flush=True)
+        return changed
+    for node in list(_FAILED):
+        if node not in ready:
+            _FAILED.pop(node)
     for node, facts in sorted((hosts or {}).items()):
-        if facts.get("package_manager") != "apt":
+        if facts.get("package_manager") != "apt" or node not in ready:
+            continue
+        failed = _FAILED.get(node)
+        if failed and 0 <= now - failed["at"] < failed["wait"]:
             continue
         try:
-            with VALIDATED.POLICY_LOCK:
-                detail = _reconcile(node, facts, now)
+            VALIDATED.POLICY_LOCK.__enter__()
+        except TimeoutError:
+            break    # a platform change holds it: the next round, not a failure of this host
+        try:
+            detail = _reconcile(node, facts, now)
         except HOSTRUN.Busy:
             continue
+        except Exception as error:
+            wait = min(RETRY_MAX, 2 * failed["wait"]) if failed else RETRY
+            _FAILED[node] = {"wait": wait, "at": now}
+            print(f"OS updates: {node}: kernel packages could not be held or let go: "
+                  f"{' '.join(str(getattr(error, 'whole', error)).split())[:200]}", flush=True)
+            continue
+        finally:
+            VALIDATED.POLICY_LOCK.__exit__(None, None, None)
+        _FAILED.pop(node, None)
         if detail:
             changed[node] = detail
     return changed

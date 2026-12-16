@@ -192,7 +192,7 @@ def _delete_helper(helper, send, namespace):
 
 def resolve(body, ops, read, send, actor, namespace):
     ident = str(body.get("id") or "")
-    with ops.transaction() as t:
+    with ops.job_transaction(ident) as t:   # never beside the job's own step (#1734)
         items = t.items
         item = _job(items, ident)
         plan, context = _snapshot(item, read, actor, namespace)

@@ -15,6 +15,7 @@ import homestead_vm_power_receipts as POWER_RECEIPTS
 import homestead_storage_conflicts as STORAGE_CONFLICTS
 import homestead_cancel_rerun as CANCEL_RERUN
 import homestead_cdi_cleanup as CDI_CLEANUP
+import homestead_counters as COUNTERS
 import homestead_storage_journal as STORAGE_JOURNAL
 import homestead_job_steps as STEPS
 import homestead_value_masks as MASKS
@@ -69,7 +70,7 @@ CANCEL_REVIEW_KEEPS = 3600
 # data volume, before the job goes back to what it was.
 CANCEL_SLOW_AFTER = 600
 # Shared with any other Homestead replica on the same data volume.
-_lock = SHARED.SharedLock("operations", strict=True, directory=lambda: DATA_DIR)
+_lock = SHARED.SharedLock("operations", strict=True, directory=lambda: DATA_DIR, bounded=True)
 
 
 def bind(_kget, data_dir, _deployment_progress, _smart_progress=None):
@@ -124,7 +125,9 @@ def _read_store(store, marker):
         raise ValueError("Homestead could not read the job history safely. Restore access or recover the store before starting or changing jobs. Existing records were not replaced.") from error
     held = _memo.get(path)
     if held and held[0] == raw:
-        return pickle.loads(held[1])
+        value = pickle.loads(held[1])
+        _statuses[path] = {item["id"]: item["status"] for item in value}
+        return value
     try:
         value = json.loads(raw.decode("utf-8"))
     except (ValueError, TypeError) as error:
@@ -134,7 +137,27 @@ def _read_store(store, marker):
             for item in value) or len({item["id"] for item in value}) != len(value)):
         raise ValueError("The job history has invalid records. Recover the store before starting or changing jobs. Existing records were not replaced.")
     _memo[path] = (raw, pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
+    _statuses[path] = {item["id"]: item["status"] for item in value}
     return value
+
+
+# Each job's status as this copy last read or wrote it, per store file: a
+# write that is the first to record a job as failed counts it (homestead_counters),
+# once, on the copy that wrote it. Only a write whose jobs were read under the
+# same hold of the lock counts (read=True): one that was handed a list it did
+# not read, or a store this copy never read, would compare with an old
+# reading and count another copy's failures as its own, so it counts nothing.
+_statuses = {}
+
+
+def _count_failed(path, rows, read):
+    before = _statuses.get(path)
+    if read and before is not None:
+        for item in rows:
+            if item.get("status") == "failed" and before.get(item.get("id")) != "failed":
+                COUNTERS.job_failed(item.get("kind"))
+    _statuses[path] = {item.get("id"): item.get("status") for item in rows}
+    COUNTERS.known(COUNTERS.FAILED_JOBS, {item.get("kind") for item in rows})   # at 0 before a first failure
 
 
 def _read():
@@ -165,7 +188,7 @@ def _pending_move_updates(items):
             and (j.get("ref", {}).get("move_id"), j.get("ref", {}).get("move_step")) in active}
 
 
-def _write(items):
+def _write(items, read=True):
     require_write()
     initialized = _initialized()
     # Record consumption before writing/pruning visible history. A clock jump,
@@ -184,6 +207,7 @@ def _write(items):
     legacy = [{key: value for key, value in item.items() if key != "_legacy_store"}
               for i, item in enumerate(items) if i in kept and item.get("_legacy_store")]
     SHARED.write_json(path, current, durable=True, separators=(",", ":"))
+    _count_failed(path, current, read)
     # A later missing file is not a new installation. Publish the marker before
     # returning permission to perform the mutation the journal precedes.
     if not initialized:
@@ -192,6 +216,7 @@ def _write(items):
     # not a cross-file transaction: each store contains disjoint job identities.
     if legacy != _read_store(LEGACY_STORE, LEGACY_MARKER):
         SHARED.write_json(os.path.join(DATA_DIR, LEGACY_STORE), legacy, durable=True, separators=(",", ":"))
+        _count_failed(os.path.join(DATA_DIR, LEGACY_STORE), legacy, read)
         if not _initialized(LEGACY_MARKER):
             SHARED.write_json(os.path.join(DATA_DIR, LEGACY_MARKER), {"version": 1}, durable=True)
 
@@ -210,17 +235,20 @@ class Transaction:
     """The jobs, read on first use, while the lock is held; written only by save()."""
     def __init__(self):
         self._items = None
+        self._read = False
 
     @property
     def items(self):
         if self._items is None:
             self._items = _read()
+            self._read = True
         return self._items
 
     def save(self, items=None):
         if items is not None:
             self._items = items
-        _write(self.items)
+        # Handed jobs it never read, it cannot tell which failed now (_count_failed).
+        _write(self.items, read=self._read)
 
 
 @contextlib.contextmanager
@@ -476,6 +504,15 @@ class Superseded(ValueError):
     """Another replica has taken this job over; this one must stop quietly."""
 
 
+class CancelAsked(ValueError):
+    """A person cancelled this job: its worker goes no further (STOP_ON_CANCEL)."""
+
+
+# Kinds whose work runs on a thread of its own, which a cancel stops at its
+# next recorded step: the canceller waits for it (answer_cancel), then puts back.
+STOP_ON_CANCEL = set()
+
+
 def record_phase(operation_id, phase, progress, message, owner=None, expect_worker=None, expect_phase=None, **ref_updates):
     """Persist synchronous maintenance progress before irreversible steps.
 
@@ -496,10 +533,26 @@ def record_phase(operation_id, phase, progress, message, owner=None, expect_work
             raise Superseded("this job has gone past the step it was taken over at")
         if item.get("status") in TERMINAL or (POWER_RECEIPTS.protected(item.get("kind"), item.get("ref") or {}) and item.get("status") == CANCELLING):
             raise ValueError("This maintenance job has ended, so no further actions are taken")
+        if item.get("status") == CANCELLING and item.get("kind") in STOP_ON_CANCEL:
+            raise CancelAsked("This job is being cancelled, so it takes no further step")
         item["ref"].update(ref_updates, phase=phase, phase_at=time.time())
         _finish(item, "failed" if phase == "failed" else "running", progress, message)
         _write(items)
         return _public(item)
+
+
+def answer_cancel(operation_id, **ref_updates):
+    """A job's worker, stopped by its cancel (CancelAsked): what it did is kept
+    on the job, and the canceller waiting for it goes on. False when the job is
+    no longer being cancelled."""
+    with _lock:
+        items = _read()
+        item = next(i for i in items if i["id"] == operation_id)
+        if item.get("status") != CANCELLING:
+            return False
+        item["ref"].update(ref_updates, worker_stopped=time.time())
+        _write(items)
+        return True
 
 
 def dispatch_guard():
@@ -507,17 +560,49 @@ def dispatch_guard():
     return _lock
 
 
-def checkpoint(item):
+# Kinds whose failed job a person may check again and so settle or carry on
+# (a disk allocation's recheck and finish, Longhorn runtime maintenance's
+# check of its saved state): their requests save with checkpoint(item, recovery).
+RECOVERABLE = set()
+
+
+def ended_refusal(stored, recovery=None):
+    """Why a save of the job stored now is refused, or "": an ended job takes
+    no further actions, except a person's recovery of a failed job of a
+    RECOVERABLE kind that still has something to settle (#1748)."""
+    if stored["status"] not in TERMINAL and stored["status"] != CANCELLING:
+        return ""
+    if recovery and stored["status"] == "failed" and stored.get("kind") in RECOVERABLE \
+            and not STORAGE_CONFLICTS.settled(stored) and not stored.get("cancel_request"):
+        return ""
+    return "This job has ended, so no further actions are taken"
+
+
+def _recovered(item, stored, recovery):
+    """item, a failed job a person has checked again: who did it and the
+    outcome are noted in its Log, and it is open again unless the outcome ended it."""
+    note = f"{recovery.get('why') or 'Checked again'} by {recovery.get('by') or 'an administrator'}"
+    _note(item, stored["status"], stored.get("progress", 0), note)
+    _note(item, item["status"], item.get("progress", 0), item.get("message"))
+    item.update(updated_at=_now(), finished_at=_now() if item["status"] in TERMINAL else "")
+
+
+def checkpoint(item, recovery=None):
     """Durably save a resolver's intent before its single upstream write.
 
     Resolvers run under the shared operations lock. Re-read disk so earlier
     checkpoints survive even if a later resolver or final history write fails.
+    recovery ({"by", "why"}): a person's request recovering a failed job of a
+    RECOVERABLE kind, which may save it although it has ended (ended_refusal).
     """
     with _lock:
         items = _read()
         index = next(i for i, row in enumerate(items) if row["id"] == item["id"])
-        if items[index]["status"] in TERMINAL or items[index]["status"] == CANCELLING:
-            raise ValueError("This job has ended, so no further actions are taken")
+        refused = ended_refusal(items[index], recovery)
+        if refused:
+            raise ValueError(refused)
+        if items[index]["status"] in TERMINAL:
+            _recovered(item, items[index], recovery)
         # A resolver outside the store lock (list_operations): refuse, before its
         # upstream write, if someone else changed the job since its step began;
         # its own earlier checkpoints are its own change, not someone else's.
@@ -585,7 +670,10 @@ def _view_k3s_cluster(item, out):
 def _view_auto_update(item, out):
     ref = item.get("ref") or {}
     out["auto_update"] = {"namespace": ref.get("namespace", ""), "name": ref.get("name", ""),
-                          "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or []}
+                          "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or [],
+                          # What it was to install and when its window closes: a cancelled one is not
+                          # started again in that window (homestead_autoupdate.pick, #1716).
+                          "offered": ref.get("offered") or [], "window_closes": ref.get("window_closes") or 0}
 
 
 def _view_node_power(item, out):
@@ -1230,10 +1318,10 @@ def _attention_action(item):
     if why_not:
         return f"Fix what the error names. {why_not}"
     if item.get("kind") in CANCELLERS:
-        return "Fix what the error names, or cancel it: the cancel review says what it puts back."
-    # _plan_for's default for a kind with no canceller: Cancel only stops tracking it.
-    return ("Fix what the error names, or stop tracking it here with Cancel. "
-            "What it started continues in Kubernetes.")
+        return "Fix what the error names, or cancel it: the cancel review says what cancelling does."
+    # _plan_for's default for a kind with no canceller (FOLLOW_ONLY).
+    return ("Fix what the error names, or stop following it with Cancel. What it has already started "
+            "carries on, and steps Homestead had still to take are not taken.")
 
 
 def _archived_preparation(item):
@@ -1434,7 +1522,22 @@ def _tidy_job_locks(now):
 # to 240 s. It has no canceller or resume: a cancel only stops tracking it, once
 # its step has ended. A step whose result is dropped runs the script again,
 # which is safe: installing or removing the console twice ends the same way.
-OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep"}
+# A V2 disk conversion's evacuation look, Longhorn runtime maintenance, a disk
+# allocation's inspection and a V2 clean-up's host look each run a host script
+# for up to 60-120 s (#1734). Their requests that run a host script on a job
+# (prepare, recheck, finish, retirement review, retire) hold only the job's own
+# lock across it (job_held) and save with checkpoint(), so a request never runs
+# beside the job's step and the store's lock is not held across the script.
+# A host-gone end (homestead_host_gone) runs no script and uses job_transaction.
+OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep",
+                "disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
+# How long such a request waits for the job's step to end before it says so.
+REQUEST_WAIT = 10
+STEPPING = "This job is taking a step right now. Try again in a moment."
+# Of those, the kinds whose cancel runs at once, as it did while they were
+# resolved under the store's lock (it waits for a step in flight, as their
+# other requests do), rather than being recorded for the loop to apply.
+STEP_THEN_REQUEST = {"disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
 _resolving = threading.local()
 
 
@@ -1445,13 +1548,44 @@ def _job_lock_name(operation_id):
         f"crc{zlib.crc32(str(operation_id).encode()):08x}"
 
 
-def _job_lock(operation_id):
+def _job_lock(operation_id, wait=0):
     """The lock one job's resolver and its cancel share, on every replica. One
     per job, so a slow step holds up only its own job."""
     # The loop and cancel() take it, and only try. A job busy elsewhere (an old leader's
     # step, or a cancel running on any replica) is left for the next round, or refused.
+    # A request on a job of STEP_THEN_REQUEST waits up to wait seconds for its step.
     return SHARED.SharedLock(f"operations-job-{_job_lock_name(operation_id)}", strict=True,
-                             directory=lambda: DATA_DIR, timeout=0)
+                             directory=lambda: DATA_DIR, timeout=wait)
+
+
+@contextlib.contextmanager
+def job_held(operation_id):
+    """The job's own lock, and not the store's: for a request that runs a host
+    script on a job resolved outside the store's lock (STEP_THEN_REQUEST). It
+    never runs beside that job's step or another such request, on any copy,
+    and starting or cancelling other jobs does not wait for its host script
+    (#1734). It reads the job with stored() and saves it with checkpoint(),
+    which takes the store's lock for that write only."""
+    lock = _job_lock(operation_id, REQUEST_WAIT)
+    try:
+        lock.__enter__()
+    except TimeoutError:
+        raise ValueError(STEPPING) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+@contextlib.contextmanager
+def job_transaction(operation_id):
+    """transaction(), holding the job's own lock first (in the order its step
+    takes them): for a request that changes a job resolved outside the store's
+    lock, which must not run beside that job's step on any copy, and that runs
+    no host script (job_held is for those)."""
+    with job_held(operation_id):
+        with transaction() as tx:
+            yield tx
 
 
 def _same(a, b):
@@ -1511,6 +1645,8 @@ def _resolve_outside(operation_id):
 
 
 _HOST_KINDS = {"host-os", "host-bond", "host-bridge", "host-console"}
+# Storage jobs on one host's disks; a V2 clean-up spans hosts, so it steps alone.
+_ONE_HOST_STORAGE = {"disk-v2-convert", "longhorn-runtime", "disk-allocation"}
 
 
 def step_claims(item):
@@ -1519,11 +1655,15 @@ def step_claims(item):
     data move its workload and volumes; the weekly trim every volume. A kind
     not named here claims everything, so it steps alone, as every job did."""
     kind, ref = item.get("kind"), item.get("ref") or {}
-    if kind in _HOST_KINDS:
+    if kind in _HOST_KINDS or kind in _ONE_HOST_STORAGE:
         node = ref.get("node") or (item.get("resource") or {}).get("name")
         return {("host", node)} if node else {("all",)}
     if kind == "workload-copy":
         return {("object", ns, name) for ns, name in _vm_targets(kind, ref)} or {("all",)}
+    if kind == "longhorn-v2-cleanup":
+        # Each host it releases memory on, and Longhorn's V2 setting it may turn off.
+        rows = ref.get("nodes") if isinstance(ref.get("nodes"), list) else []
+        return {("cluster", "longhorn-v2")} | {("host", row.get("node")) for row in rows if isinstance(row, dict) and row.get("node")}
     if kind in ("weekly-trim", "restart-prep"):
         return {("object", "*")}
     if kind in ("combination-move", "platform-upgrade"):
@@ -1777,10 +1917,27 @@ CANCEL_BLOCKS = {
 }
 
 
+# What cancelling a kind with no canceller does. True of every such kind: one
+# that only follows Kubernetes, and one whose resolver takes steps of its own
+# (a weekly trim, restart preparation), which a cancel ends (#1716).
+FOLLOW_ONLY = ("Homestead stops following this job. What it has already started carries on in Kubernetes, "
+               "and steps Homestead had still to take are not taken.")
+
+
+# Extra lines a kind adds to what a cancel keeps, from function(item) -> line or "".
+# Restart preparation that a reviewed upgrade started: cancelling it pauses that upgrade.
+def _note_restart_prep(item):
+    if (item.get("ref") or {}).get("move_id"):
+        return "Cancelling this pauses the whole upgrade. No host is updated until you cancel its remaining steps and review it again."
+    return ""
+
+
+CANCEL_NOTES = {"restart-prep": _note_restart_prep}
+
+
 def _plan_for(item):
     plan = {"mode": "forget", "can": True, "why_not": "", "undo": [], "severity": "low",
-            "keeps": ["Homestead has no way to stop this kind of job: it carries on in Kubernetes "
-                      "and only stops showing here."],
+            "keeps": [FOLLOW_ONLY],
             "confirm": "", "needs": "operator", "options": []}
     entry = CANCELLERS.get(item.get("kind"))
     if item.get("ref", {}).get("cdi_cleanup") and item.get("kind") not in CDI_CANCELLABLE:
@@ -1797,6 +1954,10 @@ def _plan_for(item):
     plan.setdefault("action", MODES[plan["mode"]])
     plan["undo"] = [str(line) for line in plan.get("undo") or []]
     plan["keeps"] = [str(line) for line in plan.get("keeps") or []]
+    note = CANCEL_NOTES.get(item.get("kind"))
+    line = note(item) if note else ""
+    if line:
+        plan["keeps"].append(line)
     return plan
 
 
@@ -1845,13 +2006,17 @@ def cancel(operation_id, options=None, confirm="", allowed=None, by=""):
             raise ValueError("operation not found")
         # A first cancel of a kind the loop applies is only recorded. Asking again
         # after one was cut off takes the lock, to tell one still running from one gone.
-        deferred = match.get("kind") in OUTSIDE_LOCK and match.get("status") != CANCELLING
+        deferred = (match.get("kind") in OUTSIDE_LOCK and match.get("kind") not in STEP_THEN_REQUEST
+                    and match.get("status") != CANCELLING)
+        waits = match.get("kind") in STEP_THEN_REQUEST and match.get("status") != CANCELLING
     if deferred:
         return _cancel_marked(operation_id, options, confirm, allowed, by)
-    lock = _job_lock(operation_id)
+    lock = _job_lock(operation_id, REQUEST_WAIT if waits else 0)
     try:
         lock.__enter__()
     except TimeoutError:
+        if waits:
+            raise ValueError(STEPPING) from None
         raise ValueError(f"it is being cancelled already: {_still_running(match)}") from None
     try:
         return _cancel_marked(operation_id, options, confirm, allowed, by)
@@ -1911,7 +2076,7 @@ def _cancel_marked(operation_id, options, confirm, allowed, by):
         match = next((item for item in items if item.get("id") == operation_id), None)
         if not match:
             raise ValueError("operation not found")
-        deferred = match.get("kind") in OUTSIDE_LOCK
+        deferred = match.get("kind") in OUTSIDE_LOCK and match.get("kind") not in STEP_THEN_REQUEST
         if deferred and match.get("cancel_request"):
             raise ValueError("a cancel is waiting for this job's current step already")
         try:

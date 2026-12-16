@@ -193,10 +193,14 @@ def _subject(account):
 
 
 def bound_role(account):
-    """The ClusterRole Homestead's binding gives this account, if it does."""
+    """The ClusterRole Homestead's binding gives this account, if it does.
+    Only a refusal (403) or no binding (404) is an answer; any other error is
+    raised, so it is not mistaken for missing permissions (#1733)."""
     try:
         binding = _get(_binding_path())
-    except urllib.error.HTTPError:
+    except urllib.error.HTTPError as error:     # _get already answers None for a 404
+        if error.code != 403:
+            raise
         return ""
     if not binding or (binding.get("roleRef") or {}).get("kind") != "ClusterRole":
         return ""
@@ -236,15 +240,25 @@ def reconcile():
         me = identity()
     except Exception as error:
         return _note({"state": "unknown", "detail": f"Homestead could not tell what it runs as: {str(error)[:120]}"})
-    role = bound_role(me["account"])
+    try:
+        role = bound_role(me["account"])
+    except Exception as error:
+        return _note({"state": "unknown", "detail": f"Homestead could not read its role binding: {str(error)[:120]}"})
     if not role:
         return _note({"state": "manual", "account": me["account"],
                       "detail": "Homestead cannot see its own permissions. Run the command once."})
+    why = "it is not there"
     try:
-        live = kget(_role_path(role))
+        live = _get(_role_path(role))       # None: the role is not there
+    except urllib.error.HTTPError as error:
+        if error.code != 403:               # only a refusal is an answer (#1733)
+            return _note({"state": "unknown", "detail": f"Homestead could not read its role {role}: {str(error)[:120]}"})
+        live, why = None, str(error)[:100]
     except Exception as error:
+        return _note({"state": "unknown", "detail": f"Homestead could not read its role {role}: {str(error)[:120]}"})
+    if live is None:
         return _note({"state": "manual", "account": me["account"], "role": role,
-                      "detail": f"Homestead cannot read its role {role}: {str(error)[:100]}"})
+                      "detail": f"Homestead cannot read its role {role}: {why}"})
     rules = live.get("rules") or []
     gaps, surplus = missing(rules, wanted), missing(wanted, rules)
     # Rules the manifest does not list, even ones a broader rule already

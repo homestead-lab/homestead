@@ -46,12 +46,6 @@ function consoleWrite(data, stream = "stdout") {
   view.scrollTop = view.scrollHeight;
 }
 
-function consoleSize() {
-  const view = $("#consoleView");
-  if (!view) return { cols: 80, rows: 24 };
-  return { cols: Math.max(20, Math.floor(view.clientWidth / 8.2)), rows: Math.max(5, Math.floor(view.clientHeight / 18)) };
-}
-
 /* A container's shell in a real terminal, as a host's (nodeShell): what the
    shell sends to drive the screen - colours, bracketed paste, a prompt
    redrawn - is drawn, not printed, and keys go straight to it. */
@@ -150,5 +144,5 @@ document.addEventListener("keydown", event => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  consoleWrite, consoleSize, consoleSelection
+  consoleWrite, consoleSelection
 };

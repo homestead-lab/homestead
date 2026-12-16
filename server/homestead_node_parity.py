@@ -36,6 +36,7 @@ limits (homestead_host_limits); a host done by an older release, with fewer
 steps, is done again (HOST_STEPS), which each step allows.
 """
 import calendar
+import copy
 import json
 import os
 import re
@@ -111,6 +112,35 @@ def _path():
 
 def _load():
     return SHARED.read_json(_path(), {})
+
+
+# Every write goes through _save under this lock, which every copy of
+# Homestead takes: the tick, a raise of Homestead's own copies and an
+# admin's request never undo each other's change (#1734).
+_LOCK = SHARED.SharedLock("node-parity")
+
+
+def _save(change):
+    """Read the state, let change(state) change it in place, and save it, as one step."""
+    return SHARED.update_file(_path(), change, _LOCK, {}, indent=1, sort_keys=True)
+
+
+_GONE = object()
+
+
+def _merge(saved, before, after):
+    """Into saved (the state as it is now), only what changed from before to
+    after: a dict changed in part (one host's entry) changes only in that part."""
+    for key in set(before) | set(after):
+        old, new = before.get(key, _GONE), after.get(key, _GONE)
+        if old == new:
+            continue
+        if isinstance(old, dict) and isinstance(new, dict) and isinstance(saved.get(key), dict):
+            _merge(saved[key], old, new)
+        elif new is _GONE:
+            saved.pop(key, None)
+        else:
+            saved[key] = copy.deepcopy(new)
 
 
 def _get(path):
@@ -470,16 +500,12 @@ def longhorn_copies(storing):
             return None
         # Recorded at once: if the chart then waits (409), a later round still
         # counts this value as Homestead's and raises it again as hosts join.
-        state = _load()
-        state["longhorn_copies"] = want
-        SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+        _save(lambda state: state.update(longhorn_copies=want))
     # The priority stays as the install wrote it: an older install's
     # Longhorn changes it only with every volume detached.
     if not _patch(f"{HELMCHARTS}/longhorn", {"spec": {"valuesContent": updated}}, chart):
         return None
-    state = _load()
-    state["longhorn_copies"] = want
-    SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+    _save(lambda state: state.update(longhorn_copies=want))
     return (have, want)
 
 
@@ -514,9 +540,7 @@ def own_copies(storing):
         ksend("PATCH", f"{LH_VOLUMES}/{pv}", {"spec": {"numberOfReplicas": want}}, ctype="application/merge-patch+json")
         raised.append((claim, want))
     if raised:
-        state = _load()
-        state["own_copies"] = raised[-1][1]
-        SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+        _save(lambda state: state.update(own_copies=raised[-1][1]))
     return raised
 
 
@@ -571,11 +595,14 @@ def tick():
         return []
     ready = _ready_nodes()
     out = []
+    before = copy.deepcopy(state)
     try:
         for node, notes in hosts(ready, state, bool(p.get("longhorn"))).items():
             out.extend((node, note) for note in notes)
     finally:
-        SHARED.write_json(_path(), state, indent=1, sort_keys=True)
+        # The host runs take minutes: only what they changed is saved, into the
+        # state as it is by then (#1734).
+        _save(lambda saved: _merge(saved, before, state))
     was = kube_vip()
     if was:
         out.append(("", f"kube-vip no longer pinned to {was}: the nodes' interfaces differ, so each announces on its own"))

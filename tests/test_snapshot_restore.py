@@ -1,4 +1,5 @@
 """Restoring from a snapshot replaces nothing the person did not review."""
+import contextlib
 import io
 import json
 import os
@@ -253,6 +254,8 @@ class RestoreTests(unittest.TestCase):
         R.FILES._JOBS.clear()
         S.ACTIVE_RESTORES.clear()
         LEADER.IDENTITY = 'homestead-b'
+        if getattr(R, 'LEASE_CLOCK', None):   # before #1734 the claim's age was read from its stamps
+            R.LEASE_CLOCK.forget()
 
     def test_a_restore_in_another_copy_of_homestead_is_polled_here(self):
         token = R.restore_plan(self.body())['review_token']
@@ -479,7 +482,13 @@ class RestoreTests(unittest.TestCase):
         lease = self.claim()
         lease['spec'].update(renewTime='2020-01-01T00:00:00.000000Z', leaseDurationSeconds=60)
         K.ksend('PUT', f"/apis/coordination.k8s.io/v1/namespaces/{LEADER.NS}/leases/{lease['metadata']['name']}", lease)
-        self.assertEqual(202, R.restore(self.body(review_token=token)).code)
+        # The stamp is the stopped copy's clock: this copy waits the claim out once, by its own (#1734).
+        clock = getattr(R, 'LEASE_CLOCK', None)
+        at = lambda seconds: mock.patch.object(clock, '_clock', return_value=seconds) if clock else contextlib.nullcontext()
+        with at(1000.0):
+            self.assertEqual(409, R.restore(self.body(review_token=token)).code)
+        with at(1061.0):
+            self.assertEqual(202, R.restore(self.body(review_token=token)).code)
         self.assertTrue(self.claim()['spec']['holderIdentity'].startswith('homestead-b/'))
 
     def test_two_copies_taking_the_claim_at_once_start_one_restore(self):

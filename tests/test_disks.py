@@ -157,6 +157,19 @@ class DiskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already uses"):
             DISKS.add({"node": "node1", "path": "/var/lib/harvester/defaultdisk"})
 
+    def test_a_v2_disk_is_added_only_by_a_name_that_stays_with_its_drive(self):
+        # A kernel name moves to another drive after a restart, and the V2 engine
+        # erases the device it is given: only the drive's own name is taken.
+        c = cluster(self, harvester=False)
+        for path in ("/dev/sdb", "/dev/nvme0n1", "/dev/sdb1", "/dev/disk/by-path/pci-0000:00:1f.2-ata-2",
+                     "/dev/disk/by-id/lvm-pv-uuid-Ab12Cd-34Ef", "/dev/disk/by-id/"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "is not a stable name for one drive, so nothing is changed"):
+                DISKS.add({"node": "node1", "path": path, "engine": "v2"})
+        self.assertFalse(any("disks" in (call[2].get("spec") or {}) for call in sent(c)), "Longhorn was not changed")
+        for path in ("/dev/disk/by-id/wwn-0x5000c500a1b2c3d4", "/dev/disk/by-partuuid/0f1e2d3c-aaaa-4bbb-8ccc-0123456789ab"):
+            DISKS.add({"node": "node1", "path": path, "engine": "v2"})
+            self.assertIn(path, [d["path"] for d in sent(c)[-1][2]["spec"]["disks"].values()])
+
     def test_a_disk_is_removed_only_once_it_is_empty_and_closed(self):
         c = cluster(self, harvester=False)
         with self.assertRaisesRegex(ValueError, "off first"):

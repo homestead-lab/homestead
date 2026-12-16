@@ -58,6 +58,7 @@ import homestead_agent_audit as AUDIT
 import homestead_cache as CACHE
 import homestead_http as HTTP
 import homestead_read_deadline as DEADLINE
+import homestead_request_errors as REQUEST_ERRORS
 import homestead_self_data_cookie as MOVE_COOKIE
 
 MODULES = (
@@ -390,7 +391,11 @@ def call(route, request):
     reads ran out of its time (homestead_read_deadline, #984), even if the
     route caught the error, or failed after it: a page read in part is not
     shown as complete. 503 as the account store's own (auth.js): Cloudflare
-    puts its own page in place of an origin's 502 or 504."""
+    puts its own page in place of an origin's 502 or 504. The route reads a
+    JSON body as a homestead_request_errors.Body: a field it lacks is a 400
+    naming the field, not a KeyError's 500 (#1733)."""
+    if request is not None and type(request.body) is dict:
+        request = request._replace(body=REQUEST_ERRORS.body(request.body))
     cuts = DEADLINE.cuts()
     try:
         answer = route.handler(request)

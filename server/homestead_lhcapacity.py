@@ -218,11 +218,12 @@ def held_alert_facts(held):
     return facts
 
 
-def held_status(now=None):
-    """held_volumes from the cluster as it is now."""
+def held_status(now=None, nodes=None):
+    """held_volumes from the cluster as it is now. nodes: the hosts' list,
+    when the caller has just read it (the alert look shares one, #1734)."""
     parse = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
     held = held_volumes(KUBE.items("/apis/storage.k8s.io/v1/volumeattachments", read=kget),
-                        KUBE.items("/api/v1/nodes", read=kget),
+                        KUBE.items("/api/v1/nodes", read=kget) if nodes is None else nodes,
                         KUBE.items("/api/v1/persistentvolumes", read=kget),
                         None, now or time.time(), parse)
     # The policy only changes what the alert advises, so it is read only when
@@ -366,7 +367,9 @@ def salvage_status():
         own = _own_claims()
     except Exception:
         own = []   # unread: every volume still gets its warning
-    volumes, replicas, nodes = [KUBE.items(f"{LH}/{kind}", read=kget) for kind in ("volumes", "replicas", "nodes")]
+    # A cluster without Longhorn has nothing to salvage: an empty answer, not a failed read (#1732).
+    volumes, replicas, nodes = [KUBE.items(f"{LH}/{kind}", optional_group="longhorn.io", read=kget)
+                                for kind in ("volumes", "replicas", "nodes")]
     rows = salvage_blocked(volumes, replicas, nodes, own)
     faulted = [v for v in volumes if (v.get("status") or {}).get("robustness") == "faulted"]
     minimal = _int(_setting(MINIMAL, None), None) if rows or faulted else None
@@ -491,7 +494,8 @@ def capacity(cfg=None):
     cfg = cfg or settings()
     over, minimal = cfg["over_provisioning"], cfg["minimal_available"]
     nodes = []
-    for node in kget(f"{LH}/nodes").get("items", []):
+    # No Longhorn installed: no disks, rather than a read that fails for ever (#1732).
+    for node in KUBE.items(f"{LH}/nodes", optional_group="longhorn.io", read=kget):
         spec, status = node.get("spec") or {}, node.get("status") or {}
         node_ok = spec.get("allowScheduling", True) is not False
         disks = []

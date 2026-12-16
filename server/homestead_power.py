@@ -650,9 +650,58 @@ def _status(item):
     return "running", 20, "Waiting for the host to leave Ready"
 
 
+def cancel_block(item):
+    """Why a power job cannot be cancelled at its step, or "" when it can (#1716,
+    #1736). Sent is sent: a host that is powering off or restarting cannot be
+    called back. Before that, a restart or shutdown that cordons and drains its
+    host stops at its next step and puts the host back (cancel_plan)."""
+    ref = item.get("ref") or {}
+    if ref.get("phase") == "restoring-policy":
+        # Not sent, not before-send: the job is putting Longhorn's rule back and ends by itself.
+        return ("Nothing was sent. Homestead is putting Longhorn's restart policy back, "
+                "and the job ends by itself once that is done.")
+    if ref.get("phase") not in BEFORE_SEND:
+        return "A host power command cannot be cancelled after it has been sent"
+    maintenance = ref.get("action") == "maintenance"
+    what = "Maintenance" if maintenance else "A host restart or shutdown"
+    sends = "" if maintenance else " without sending anything"
+    if ref.get("planned_outage") or ref.get("forced"):
+        # These neither cordon nor drain (homestead_power_jobs._after_stop leaves the host as it is).
+        return f"{what} cannot be cancelled while it is checked. If a check fails, the job stops by itself{sends}."
+    if not maintenance:
+        return ""
+    # Maintenance opens its event with no recorded step just before it, so a
+    # cancel there could not be told from one that came too late.
+    return (f"{what} cannot be cancelled while its host is prepared. If the host cannot be drained, the job stops "
+            f"by itself{sends}, takes off the cordon it put on, and starts what waited for the host.")
+
+
+def cancel_plan(item):
+    """What cancelling a restart or shutdown does before it is sent: the job
+    stops at its next step (about 2 s into a drain), sends nothing, and puts
+    back what it did to the host (homestead_power_jobs.cancel_run)."""
+    why = cancel_block(item)
+    if why:
+        return {"can": False, "why_not": why}
+    undo = ["Nothing is sent to the host",
+            "The cordon this job put on comes off. A cordon from before it stays",
+            "What was stopped to wait for the host starts again"]
+    if ((item.get("ref") or {}).get("plan") or {}).get("downtime"):
+        undo.insert(1, "Longhorn's restart policy is put back first")
+    return {"mode": "rollback", "action": "Stop and put back", "undo": undo,
+            "keeps": ["Apps already moved off the host keep running where they are now"]}
+
+
+def _cancel_run(item, options):
+    import homestead_power_jobs as JOBS    # it imports this module
+    return JOBS.cancel_run(item, options)
+
+
 def register(ops):
     """The job store's entry for a host power command (#622)."""
     ops.RESOLVERS["node-power"] = status
-    # Sent is sent: a host that is powering off or restarting cannot be called back.
-    ops.CANCELLERS["node-power"] = (lambda item: {"can": False, "why_not":
-        "A host power command cannot be cancelled after it has been sent"}, lambda item, options: "")
+    # Its refusals are a block, so the job tray and the stalled-job alert offer no Cancel there.
+    ops.CANCEL_BLOCKS["node-power"] = cancel_block
+    ops.CANCELLERS["node-power"] = (cancel_plan, _cancel_run)
+    # Its worker stops at its next recorded step once the job is marked (homestead_power_jobs).
+    ops.STOP_ON_CANCEL.add("node-power")

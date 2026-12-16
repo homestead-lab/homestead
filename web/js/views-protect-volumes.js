@@ -311,7 +311,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["protect-backup"] = name => {
     rows: [
       v.last_backup_at && ["Taken", esc(protectWhen(v.last_backup_at)), "clock"],
       ["Schedule", job ? esc(`${job.name}, ${cronWords(job.cron)}`) : "No backup schedule covers it", "clock"],
-      job && ["Last run", job.last_run ? esc(fmtWhen(job.last_run)) : "Not yet", "pulse"],
+      job && ["Last run", job.last_run ? fmtWhen(job.last_run) : "Not yet", "pulse"],
       job && ["Kept", esc(`${job.retain} backups on ${protectTargetName(tgt)}`), "shield"],
     ], link: { label: "Open details", onclick: `openDetails('protect',${JSON.stringify(name)})` } });
 };

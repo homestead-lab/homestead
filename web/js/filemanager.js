@@ -9,7 +9,6 @@
    stops every helper this opened and waits until each has gone. */
 
 const FM = { panes: [], active: 0, open: false, volumes: [], volumesUnread: "", lastSeen: 0, editing: null, busy: "" };
-const FM_IDLE = 60;
 const FM_CHUNK = 3 * 1024 * 1024;
 
 function fmHeaders() {

@@ -15,13 +15,21 @@ each source in its own try: one that fails is left out and
 homestead_metrics_source_up says so, so /metrics never fails on a cluster
 problem. Labels come only from fixed sets - loop names, states, severities,
 check names - never an app, host, namespace or volume name.
+
+The counters (homestead_counters, #1793) are this copy's own since it
+started: failed jobs by kind, Kubernetes API errors by status, answers by
+class and failed notifications by channel. With homestead_process_resident_bytes,
+Homestead's own memory, they are what an alert rule can count.
 """
 import datetime
+import os
 import time
 
 import homestead_alerts as ALERTS
 import homestead_cache as CACHE
+import homestead_counters as COUNTERS
 import homestead_heartbeats as HEARTBEATS
+import homestead_http as HTTP
 import homestead_leader as LEADER
 import homestead_longhorn_backups as BACKUPS
 import homestead_nodes as NODES
@@ -35,7 +43,7 @@ import homestead_workloads as WORKLOADS
 CTYPE = "text/plain; version=0.0.4; charset=utf-8"
 EVERY = 10
 OFF = "Metrics are off. An admin can turn them on in Settings → Homestead."
-SOURCES = ("kube_api", "replicas", "loops", "jobs", "alerts", "nodes", "apps", "backups")
+SOURCES = ("kube_api", "replicas", "loops", "jobs", "alerts", "nodes", "apps", "backups", "counters", "process")
 LOOP_STATES = ("ok", "late", "failing", "starting", "standby")
 JOB_STATES = ("queued", "running", "cancelling", "succeeded", "failed", "cancelled")
 SEVERITIES = ("warning", "critical")
@@ -55,8 +63,19 @@ HELP = {
     "homestead_nodes": "Hosts, by state.",
     "homestead_apps": "Apps, by state.",
     "homestead_backup_last_success_timestamp_seconds": "When the newest backup of any volume finished.",
+    COUNTERS.FAILED_JOBS: "Jobs this copy recorded as failed since it started, by kind.",
+    COUNTERS.KUBE_ERRORS: "Kubernetes API requests from this copy that failed since it started, "
+                          "by HTTP status (none: no answer).",
+    COUNTERS.RESPONSES: "Answers this copy sent since it started, by status class.",
+    COUNTERS.FAILED_NOTIFICATIONS: "Notifications this copy could not send since it started, by channel.",
+    "homestead_process_resident_bytes": "Memory this copy of Homestead uses (resident set size).",
     "homestead_metrics_source_up": "1 when this source could be read for this answer.",
 }
+
+
+# Every answer this copy sends, by class (homestead_http has no import of its own:
+# the node probe ships it alone).
+HTTP.RESPONSE_SENT.append(COUNTERS.response)
 
 
 def enabled():
@@ -150,8 +169,26 @@ def _backups():
     return [("homestead_backup_last_success_timestamp_seconds", {}, int(max(times)))] if times else []
 
 
+def _counters():
+    # Every job kind the code knows, at 0 until one fails: a series born at 1 is
+    # missed by increase(). Kinds a job in the store has are added as it is written.
+    kinds = set()
+    for table in (OPS.RESOLVERS, OPS.CANCELLERS, OPS.RESUMABLE, OPS.VIEWS, OPS.CONFLICTS, OPS.CANCEL_BLOCKS):
+        kinds.update(table)
+    COUNTERS.known(COUNTERS.FAILED_JOBS, kinds)
+    return COUNTERS.samples()
+
+
+def _process():
+    # Linux: the second field of /proc/self/statm is the resident set, in pages.
+    with open("/proc/self/statm") as handle:
+        pages = int(handle.read().split()[1])
+    return [("homestead_process_resident_bytes", {}, pages * os.sysconf("SC_PAGE_SIZE"))]
+
+
 READERS = {"kube_api": _kube_api, "replicas": _replicas, "loops": _loops, "jobs": _jobs,
-           "alerts": _alerts, "nodes": _node_counts, "apps": _app_counts, "backups": _backups}
+           "alerts": _alerts, "nodes": _node_counts, "apps": _app_counts, "backups": _backups,
+           "counters": _counters, "process": _process}
 
 
 def build():
@@ -170,7 +207,8 @@ def build():
         rows = [row for row in samples if row[0] == family]
         if not rows:
             continue
-        lines += [f"# HELP {family} {HELP[family]}", f"# TYPE {family} gauge"]
+        kind = "counter" if family in COUNTERS.LABEL else "gauge"
+        lines += [f"# HELP {family} {HELP[family]}", f"# TYPE {family} {kind}"]
         for name, labels, value in rows:
             shown = ",".join(f'{key}="{_label(val)}"' for key, val in labels.items())
             lines.append(f"{name}{{{shown}}} {_number(value)}" if shown else f"{name} {_number(value)}")

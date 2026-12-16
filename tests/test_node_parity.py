@@ -130,6 +130,27 @@ class NodeParityTests(unittest.TestCase):
         PARITY.tick()
         self.assertEqual(["node-1", "node-2"], cluster.ran, "done once per node")
 
+    def test_a_write_made_while_the_hosts_are_set_up_is_kept(self):
+        """#1734: the tick held the whole state across its host runs and wrote
+        it all back, undoing what was saved meanwhile (Homestead's own copies
+        raised from Settings, on any copy)."""
+        cluster = Cluster([node("node-1"), node("node-2")])
+        real = cluster.run
+
+        def run_while_another_saves(name, script, **kwargs):
+            path = PARITY._path()
+            saved = PARITY._load()
+            saved["own_copies"] = 2
+            PARITY.SHARED.write_json(path, saved)
+            return real(name, script, **kwargs)
+
+        cluster.run = run_while_another_saves
+        self.bind(cluster)
+        PARITY.tick()
+        state = PARITY._load()
+        self.assertEqual(2, state.get("own_copies"))
+        self.assertEqual({"node-1", "node-2"}, set(state.get("hosts") or {}))
+
     def test_setting_a_host_up_is_a_change_and_a_held_host_waits_for_the_next_round(self):
         cluster = Cluster([node("node-1"), node("node-2")])
         cluster.held = {"node-1"}

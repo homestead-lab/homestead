@@ -73,3 +73,16 @@ test("the whole-dialog screenshot style lives in scripts/audit_ready.mjs only", 
   const copies = checks.filter(file => file !== "scripts/audit_ready.mjs" && /\.modalbox\s*\{\s*max-height\s*:\s*none/.test(read(file)));
   assert.deepEqual(copies, [], "use captureDialog");
 });
+
+test("every group in ci_ui_checks.sh is a CI matrix entry, and no check runs twice", () => {
+  // Groups are balanced by moving checks between them (the 14 Dec balance): a
+  // check left in two groups would run twice, and a group missing from the
+  // matrix would never run.
+  const script = read("scripts/ci_ui_checks.sh");
+  const groups = [...script.matchAll(/^  ([a-z0-9|-]+)\)$/gm)].flatMap(m => m[1].split("|"));
+  const matrix = read(".github/workflows/ci.yml").match(/group: \[([^\]]+)\]/)[1].split(",").map(g => g.trim());
+  assert.deepEqual([...groups].sort(), [...matrix].sort());
+  const runs = [...script.matchAll(/\bnode ((?:scripts|tests\/integration)\/[\w.-]+\.mjs)/g)].map(m => m[1]);
+  const twice = runs.filter((file, i) => runs.indexOf(file) !== i);
+  assert.deepEqual(twice, [], "each check belongs to exactly one group");
+});

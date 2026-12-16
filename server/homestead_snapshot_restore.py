@@ -22,6 +22,7 @@ import urllib.error
 
 import homestead_files as FILES
 import homestead_kube as KUBE
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_leader as LEADER
 import homestead_names as NAMES
 import homestead_pod_exec as POD_EXEC
@@ -62,13 +63,6 @@ def _claim_name(namespace, pvc):
     return "homestead-restore-" + hashlib.sha256(f"{namespace}/{pvc}".encode()).hexdigest()[:20]
 
 
-def _when(value):
-    try:
-        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
-    except ValueError:
-        return None
-
-
 class _Held(Exception):
     pass
 
@@ -96,9 +90,8 @@ def _claim(namespace, pvc):
                 "spec": dict(spec, leaseTransitions=0)})
             return holder
         held = lease.get("spec") or {}
-        renewed = _when(held.get("renewTime")) or _when(held.get("acquireTime"))
-        left = renewed and (renewed - now).total_seconds() + int(held.get("leaseDurationSeconds") or 0)
-        if held.get("holderIdentity") and left and left > 0:
+        # Run out by this copy's own clock, never the holder's stamp (#1734).
+        if not LEASE_CLOCK.expired(_claim_path(name), held, int(held.get("leaseDurationSeconds") or 0)):
             raise _Held(ELSEWHERE)
         lease["spec"] = dict(held, **spec, leaseTransitions=int(held.get("leaseTransitions") or 0) + 1)
         # resourceVersion is kept: of two taking it at once, one gets a 409.

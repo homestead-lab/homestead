@@ -20,7 +20,14 @@ try {for(const width of [1440,390,320])for(const theme of ['dark','light']){
  await page.reload();await trackOperations(page);await page.evaluate(theme=>{SET.theme=theme;applySettings();window.__loopTimer?.stop();},theme);await page.waitForSelector('[data-insight="health"]');assert.equal(await page.locator('[data-insight]').count(),5,'widgets persist');
  await page.evaluate(()=>go('cluster'));await page.waitForFunction(()=>document.querySelector('[data-insight="full"]')?.textContent.includes('scheduled'));await shot('cluster-health');
  await page.evaluate(async()=>{await imageUpdateCenter();});await page.waitForSelector('#updateStage');assert.equal(await page.locator('#updateStage').locator('xpath=ancestor::*[contains(@class,"ui-actions")]').count(),2);assert.match(await page.locator('#updateStage').textContent(),/Review selected/);
- await shot('image-updates');await page.evaluate(()=>closeModal());
+ await shot('image-updates');
+ // #1796: an admin sets Flux's marks aside on an app and hands it back; an operator sees no control.
+ if(width===1440&&theme==='dark'){const loki=()=>page.locator('#mbody .update-center-row',{hasText:'loki'}),here=()=>loki().getByRole('button',{name:'Override marks…'});
+  await page.evaluate(()=>{ROLE='operator';applyRole();});assert.equal(await here().isVisible(),false,'operators get no override');await page.evaluate(()=>{ROLE='admin';applyRole();});
+  await here().click();await page.locator('.askdlg [data-a="yes"]').click();await page.waitForSelector('#mbody [data-update-override]');
+  assert.match(await loki().textContent(),/The Flux marks on it are ignored/);await loki().getByRole('button',{name:'Hand back to Flux'}).click();
+  await here().waitFor();assert.equal(await page.locator('#mbody [data-update-override]').count(),0);}
+ await page.evaluate(()=>closeModal());
  const state={ns:'lab',name:'immich',phase:'updating',generation:5,observed_generation:5,ready:1,desired:1,updated:0,pull:{state:'pulling',percent:42,total_bytes:1073741824,seconds:31,node:'host-1',image:'immich-server'},pods:[{name:'immich-new',node:'host-1',phase:'Pending',pull:{state:'pulling'}}]};
  await page.evaluate(s=>modal('Updating Immich',rolloutMarkup(s),true),state);assert.equal(await page.locator('#mbody [role="progressbar"]').getAttribute('aria-valuenow'),'42');await shot('image-download');await page.evaluate(s=>{document.querySelector('#mbody details').open=true;paintRollout(document.querySelector('#mbody'),rolloutMarkup(s));},state);assert.equal(await page.locator('#mbody details').getAttribute('open'),'','polling keeps details open');
  await page.evaluate(s=>modal('Updating Immich',rolloutMarkup({...s,updated:1,pull:{state:'pulled'}}),true),state);assert.equal(await page.locator('#mbody [role="progressbar"]').getAttribute('aria-valuenow'),null,'old ready pods do not claim 100%');await shot('readiness');

@@ -196,7 +196,9 @@ class DeleteErrors(Served):
             self.assertEqual((409, {"error": "the cluster said no"}), self.answer(error))
 
     def test_an_unexpected_error_is_500(self):
-        self.assertEqual((500, {"error": "boom"}), self.answer(RuntimeError("boom")))
+        # Its words, and the reference to its line in Homestead's log (#1733).
+        status, body = self.answer(RuntimeError("boom"))
+        self.assertEqual((500, {"error": f"boom (ref {body['ref']})", "ref": body["ref"]}), (status, body))
 
     def test_an_unreadable_account_store_is_503(self):
         error = server.AUTH.StoreUnavailable("the account store did not answer")

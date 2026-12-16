@@ -38,6 +38,7 @@ import homestead_kube as KUBE
 import homestead_routes as MODULE_ROUTES
 import homestead_self_data_fence as FENCE
 import homestead_shared as SHARED
+import homestead_shutdown as SHUTDOWN
 from homestead_storage_journal import Held
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
@@ -147,6 +148,9 @@ def state(probe_data=True, probe_api=True):
 
 
 def answer(request=None):
+    if SHUTDOWN.stopping():
+        # This copy is stopping (#1733): out of the Service before it stops answering.
+        return MODULE_ROUTES.Reply(503, {"ready": False})
     if request is not None and (request.query.get("check") or [""])[0] == "data":
         ready = state(probe_api=False)["data_ready"]
     else:

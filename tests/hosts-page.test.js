@@ -16,6 +16,38 @@ function page() {
 }
 const moves = (...names) => names.map(name => ({ name, outcome: "moves", to: ["node-b", "node-c"] }));
 
+test("All clusters routes duplicate host names to their owners and reads uptime once per cluster", async () => {
+  const c = page(), calls = [];
+  const local = {id:"a", name:"First", self:true}, remote = {id:"b", name:"Second", self:false};
+  const nodes = [local,remote,remote].map((site,i) => ({name:i===2?"other":"shared",status:"Ready",site}));
+  Object.assign(c, { FLEET:{view:{self:"a"}}, fleetAll:()=>true, remoteRow:n=>!n.site.self,
+    viewLayout:()=>"cards", hostCard:()=>"card", loadHardwareFeatures:async()=>{}, paint:()=>{}, metricsNotice:()=>"",
+    api:async(path,opts)=>{
+      const id = opts?.headers?.["X-Homestead-Cluster"];
+      calls.push([path,id]);
+      if (path === "/api/nodes") return nodes;
+      if (path === "/api/nodes/uptime") return {nodes:{shared:{windows:{"30d":id==="a"?100:80}}}};
+      if (path.includes("impact?")) {
+        if (path.endsWith("other")) throw new Error("unavailable");
+        return {apps:id==="a"?[]:[{name:"db",outcome:"stops",why:"local storage"}]};
+      }
+      return {ready:true};
+    }});
+  c.document.querySelectorAll=()=>[];
+  c.document.querySelector=()=>null;
+  await c.viewNodes();
+  await c.hostsReadImpact(nodes);
+  assert.deepEqual(calls.filter(([path])=>path.includes("uptime")).map(([,id])=>id), ["a","b"]);
+  assert.deepEqual(calls.filter(([path])=>path.includes("impact?")).map(([,id])=>id), ["a","b","b"]);
+  assert.match(c.nodeUptimeStrip(nodes[0]), /100%/);
+  assert.match(c.nodeUptimeStrip(nodes[1]), /80.0%/);
+  assert.match(c.hostVerdictHtml(JSON.stringify(["a","shared"])), /Safe to restart/);
+  assert.match(c.hostVerdictHtml(JSON.stringify(["b","shared"])), /stops db/);
+  assert.match(c.hostsSummary(nodes), /Some restart checks are incomplete/);
+  c.HOST_IMPACT.set("unverified",{apps:[{outcome:"unknown"}]});
+  assert.doesNotMatch(c.hostVerdictHtml("unverified"), /Safe to restart/);
+});
+
 test("a host whose apps all move is safe to restart, and says where they go", () => {
   const c = page();
   c.HOST_IMPACT.set("node-a", { apps: moves("web", "db", "cache"), unread: [] });

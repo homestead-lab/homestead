@@ -152,7 +152,7 @@ class StorageGuardTests(unittest.TestCase):
         with mock.patch.object(server.KUBE_HELPERS, "kget", self.read), \
                 mock.patch.object(server.REVERT, "resolve") as revert, \
                 mock.patch.object(server.REVERT, "cancel_run") as cancel, \
-                mock.patch.object(server.SNAPSHOT_DELETE, "resume_resolve") as delete:
+                mock.patch.object(server.SNAPSHOT_DELETE, "resolve") as delete:
             for dispatch in (lambda: ops.RESOLVERS["snapshot-revert"](item),
                              lambda: ops.CANCELLERS["snapshot-revert"][1](item, {}),
                              lambda: ops.RESOLVERS["snapshot-delete"](item)):

@@ -5,6 +5,11 @@ bug**. Reproduce the problem in the same tab, then use the recording bar's
 **Stop recording** button. Stopping the recorder does not cancel cluster jobs.
 Add a summary and comment, choose the diagnostic sources, and prepare the report.
 **Keep draft** saves the comment without collecting service logs.
+**Homestead service logs** are the log of the copy that answers, its log before
+its last restart, and, with two or more copies, the leader's log, since the leader
+runs the background tasks. **Cluster events and health** adds Homestead's own
+health as Settings shows it: its background tasks, copies, node probe and
+permissions. Both are anonymised like the rest of the package.
 
 The timeline includes clicks (including controls that do nothing), navigation,
 focus, dropdown and checkbox changes, disclosures, scrolling, navigation keys

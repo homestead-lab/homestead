@@ -26,6 +26,7 @@ import time
 import urllib.parse
 import zipfile
 
+import homestead_env as ENV
 from homestead_console import read_frame
 import homestead_pod_exec as POD_EXEC
 import homestead_names as NAMES
@@ -47,8 +48,8 @@ IMAGE = os.environ.get("FILES_IMAGE", NAMES.HELPER_IMAGE)
 # copy still running keep it; anything else - a tab closed, a laptop shut,
 # someone gone for coffee - lets it go. The next operation starts it again.
 # None outlives its deadline.
-SESSION_SECONDS = int(os.environ.get("FILES_SESSION_SECONDS", str(4 * 3600)))
-IDLE_SECONDS = int(os.environ.get("FILES_IDLE_SECONDS", "60"))
+SESSION_SECONDS = ENV.number("FILES_SESSION_SECONDS", 4 * 3600, "seconds")
+IDLE_SECONDS = ENV.number("FILES_IDLE_SECONDS", 60, "seconds")
 TOUCH_EVERY = 15                   # at most one "still in use" write per helper this often
 _touched = {}
 SEEN = NAMES.key("files-seen")

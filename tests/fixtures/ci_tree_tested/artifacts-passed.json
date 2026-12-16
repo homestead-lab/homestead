@@ -1,0 +1,140 @@
+{
+ "total_count": 9,
+ "artifacts": [
+  {
+   "id": 16803060133,
+   "name": "dialogs-2",
+   "size_in_bytes": 13734968,
+   "expired": false,
+   "created_at": "2026-12-14T19:48:06Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16802990555,
+   "name": "dialog-flows",
+   "size_in_bytes": 17313222,
+   "expired": false,
+   "created_at": "2026-12-14T19:50:20Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16802087954,
+   "name": "pages-dashboard",
+   "size_in_bytes": 23760751,
+   "expired": false,
+   "created_at": "2026-12-14T19:48:26Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16801832823,
+   "name": "pages-live",
+   "size_in_bytes": 5631476,
+   "expired": false,
+   "created_at": "2026-12-14T19:48:54Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16801523360,
+   "name": "dialogs-0",
+   "size_in_bytes": 14967904,
+   "expired": false,
+   "created_at": "2026-12-14T19:48:09Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16801179106,
+   "name": "pages",
+   "size_in_bytes": 97243645,
+   "expired": false,
+   "created_at": "2026-12-14T19:50:17Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16801143647,
+   "name": "pages-setup",
+   "size_in_bytes": 35099859,
+   "expired": false,
+   "created_at": "2026-12-14T19:48:46Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16800919107,
+   "name": "homestead-lab~homestead~WJDKZ3.dockerbuild",
+   "size_in_bytes": 47294,
+   "expired": false,
+   "created_at": "2026-12-14T19:47:08Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  },
+  {
+   "id": 16800884701,
+   "name": "dialogs-1",
+   "size_in_bytes": 15258520,
+   "expired": false,
+   "created_at": "2026-12-14T19:47:46Z",
+   "expires_at": "2027-03-14T19:45:38Z",
+   "workflow_run": {
+    "id": 49376457080,
+    "repository_id": 1377008727,
+    "head_repository_id": 1377008727,
+    "head_branch": "fix/refresh-open-pages",
+    "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251"
+   }
+  }
+ ]
+}

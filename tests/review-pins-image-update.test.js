@@ -61,7 +61,7 @@ pins("image update review", "review-pins-image-update", {
   },
   async rollbackUsesTheSameFlow() {
     const w = world(); await w.ctx.imageRollback("lab", "app"); w.snap("reviewed");
-    w.fields["#imageCapacityApprove"].checked = true; await w.ctx.imageRollbackApply(); w.snap("queue");
+    w.fields["#imageCapacityApprove"].checked = true; await w.ctx.imageReviewedApply(); w.snap("queue");
     return w.log;
   },
   async batchAndEachWayAQueueEnds() {

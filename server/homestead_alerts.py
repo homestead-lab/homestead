@@ -797,6 +797,53 @@ def read_failure(error):
     return f"the read failed ({plain_error(text)})"
 
 
+# An alert source that raises on every look holds its alerts as last known;
+# this long of it is news of its own, and the log says so from the first one (#1732).
+SOURCE_QUIET = 600
+SOURCE_LOG_EVERY = 3600
+_source_failures = {}       # name -> {"since", "logged", "error"}, on the leader
+
+
+def read_source(results, name, fn, now=None):
+    """results[name] = fn(), or None when it raised: that source's alerts are
+    held, not cleared. Its first failure is logged, then at most hourly."""
+    now = time.time() if now is None else now
+    try:
+        results[name] = fn()
+    except Exception as error:
+        results[name] = None
+        seen = _source_failures.setdefault(name, {"since": now, "logged": 0})
+        seen["error"] = f"{type(error).__name__}: {str(error)[:160]}"
+        if now - seen["logged"] >= SOURCE_LOG_EVERY:
+            seen["logged"] = now
+            print(f"alerts: could not check {name} ({seen['error']}); its alerts keep their last known state",
+                  flush=True)
+    else:
+        if _source_failures.pop(name, None) is not None:
+            print(f"alerts: {name} can be checked again", flush=True)
+
+
+def forget_sources():
+    """A copy that stops being leader forgets when its sources began failing:
+    leader again, it counts the 10 minutes from its own first look."""
+    _source_failures.clear()
+
+
+def source_facts(now=None):
+    """One alert naming every source that has failed for SOURCE_QUIET."""
+    now = time.time() if now is None else now
+    names = sorted(n for n, seen in _source_failures.items() if now - seen["since"] >= SOURCE_QUIET)
+    if not names:
+        return []
+    return [{"key": "alert-sources:unreadable", "category": "degraded", "severity": "degraded",
+             "title": "Homestead cannot check some alerts",
+             "resolved": "Homestead can check all its alerts again",
+             "body": (f"Homestead has not been able to check {', '.join(names)} for at least {SOURCE_QUIET // 60} "
+                      f"minutes: {_source_failures[names[0]].get('error', 'the check failed')}. Their alerts keep "
+                      "their last known state until they can be checked again; Homestead's log has the details."),
+             "signals": {"condition": 1}, "href": "/"}]
+
+
 def longhorn_facts(overview):
     """Longhorn installed but its volumes not read: raised after LONGHORN_QUIET.
     It says what is known: the read failed, with its error. Longhorn itself
@@ -833,8 +880,12 @@ POWER_BEFORE_SEND = ("reviewed", "cordoning", "holding", "draining", "verifying"
 
 def _stalled_step(item):
     """The step a running stored job is at when it holds apps not started again, or is rolling back; "" otherwise.
-    A power job that has sent power waits for the host on purpose, as long as it is off."""
+    A power job that has sent power waits for the host on purpose, as long as it is off. A job being
+    cancelled is at the step "cancelling": a cancel Homestead parked after a restart (nothing runs it
+    until a person presses Cancel again), or one still running, may leave apps stopped (#1716)."""
     ref = item.get("ref") or {}
+    if item.get("status") == "cancelling":
+        return "parked" if (item.get("cancel_record") or {}).get("parked") else "cancelling"
     if item.get("status") != "running" or (item.get("kind") == "node-power" and ref.get("phase") not in POWER_BEFORE_SEND):
         return ""
     if (ref.get("held") and ref.get("restored") is None) or ref.get("phase") == "rolling-back":
@@ -842,15 +893,34 @@ def _stalled_step(item):
     return ""
 
 
-def _stalled_job_fact(op, step):
+# What a stuck cancel's alert says, by its step (_stalled_step).
+CANCEL_STUCK = {
+    "parked": ("Homestead restarted during this job's cancel and did not run it again. {cost} "
+               "Open the job, review what it says, then press Cancel again."),
+    "cancelling": ("This job has been cancelling for 30 minutes. {cost} "
+                   "Open the job to see what the cancel is waiting for."),
+}
+
+
+def _cancel_cost(kind):
+    """What a stuck cancel may leave: apps stopped only for a kind that moves
+    data or holds a host or an app (homestead_job_errors.KEEPS_GUARDS)."""
+    import homestead_job_errors as ERRORS
+    return ("Apps may stay stopped until it ends." if kind in ERRORS.KEEPS_GUARDS
+            else "What it changed may stay half done until it ends.")
+
+
+def _stalled_job_fact(op, step, kind=""):
     title = op.get("title") or "Unnamed job"
     way_out = ("Choose Cancel on the job to end it." if op.get("cancellable") else
                "Cancel is not offered for this job. Open it for the way out.")
+    body = CANCEL_STUCK[step].format(cost=_cancel_cost(kind)) if step in CANCEL_STUCK else (f"This job has stayed at the step \"{_step_words(step)}\" for 30 minutes. "
+                                      f"Apps may stay stopped until it ends. {way_out}")
     # One alert per job and step: the hold below counts from when the job first showed this step.
     return {"key": f"jobs-stalled:{op['id']}:{step}", "category": "jobs", "severity": "degraded",
             "title": f"Job needs attention: {title}", "hold": JOB_STALLED, "signals": {"condition": 1},
             "resolved": f"Job no longer needs attention: {title}",
-            "body": f"This job has stayed at the step \"{_step_words(step)}\" for 30 minutes. Apps may stay stopped until it ends. {way_out}",
+            "body": body,
             "href": f"/?job={op['id']}"}
 
 
@@ -861,7 +931,8 @@ def _stalled_job_facts(operations):
         stored = {item.get("id"): item for item in OPS.stored()}
     except Exception:
         return [{"unknown_prefix": "jobs-stalled:"}]
-    return [_stalled_job_fact(op, step) for op in operations if op.get("status") == "running"
+    return [_stalled_job_fact(op, step, (stored.get(op.get("id")) or {}).get("kind", ""))
+            for op in operations if op.get("status") in ("running", "cancelling")
             for step in [_stalled_step(stored.get(op.get("id")) or {})] if step]
 
 
@@ -921,6 +992,11 @@ def update_facts(report):
     facts = []
     for workload in (report or {}).get("workloads") or []:
         if not workload.get("available"):
+            if any(i.get("error") for i in workload.get("images") or []):
+                # Its check failed (a registry error or timeout): not "no update",
+                # so an update alert already out is held, not raised again on the
+                # next good check as a second push (#1732).
+                facts.append({"unknown_prefix": f"updates:{workload['ns']}/{workload['name']}:"})
             continue
         targets = sorted(i.get("remote_digest") or i.get("candidate_tag") or ""
                          for i in workload.get("images") or [] if i.get("available"))

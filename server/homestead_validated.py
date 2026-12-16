@@ -32,6 +32,7 @@ import homestead_catalog_signature as SIGNATURE
 import homestead_validation_parts as PARTS
 
 import calendar
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -128,10 +129,28 @@ def _when(stamp):
         raise ValueError("The list has no generated time like 2026-11-18T00:00:00Z.") from None
 
 
+# {(key, digest of the signed bytes, signature): answer}: the signature check is
+# pure-Python Ed25519, and every host's row, OS updates poll and Hosts page build
+# asks again for a list that changes twice a day at most. The digest is of the
+# exact bytes the signature covers, so a changed list is checked again.
+_VERIFIED = {}
+_VERIFIED_MAX = 16
+
+
 def verify(document, public_key=None):
     """Whether the list's signature is the key's (hex)."""
     key = PUBLIC_KEY if public_key is None else public_key
-    return SIGNATURE.verify(document, key)
+    if not key or not isinstance(document, dict):
+        return SIGNATURE.verify(document, key)
+    try:
+        seen = (key, hashlib.sha256(canonical(document)).hexdigest(), str(document.get("signature") or ""))
+    except (TypeError, ValueError):
+        return SIGNATURE.verify(document, key)
+    if seen not in _VERIFIED:
+        if len(_VERIFIED) >= _VERIFIED_MAX:
+            _VERIFIED.clear()
+        _VERIFIED[seen] = SIGNATURE.verify(document, key)
+    return _VERIFIED[seen]
 
 
 def _load_state():
@@ -185,7 +204,7 @@ def tick(now=None):
             raise ValueError("Its signature does not match Homestead's key, so it was not used.")
         state.update(fetched=now, error="")
         # A newly withdrawn set and an upgrade dispatch must use one consistent ordering.
-        with POLICY_LOCK:
+        with POLICY_LOCK.waiting():    # the leader's own download: it waits, a person's request is bounded
             have, _ = current()
             newer = _when(document["generated"]) > _when(have["generated"])
             if newer:
@@ -308,7 +327,11 @@ def _settings_path():
     return os.path.join(_dir(), "validated-versions-settings.json")
 
 
-POLICY_LOCK = SHARED.SharedLock("platform-update-policy", strict=True, directory=_dir)
+# A platform step or a kernel-hold round can hold it for minutes: a request waits
+# 10 s for it, on this replica as on another, then says what is in the way.
+POLICY_LOCK = SHARED.SharedLock("platform-update-policy", strict=True, directory=_dir, bounded=True,
+                                busy="Another platform or kernel change is running. Try again in a minute.",
+                                busy_retried="Another platform or kernel change is running")
 
 
 def require_idle_platform(jobs, terminal):
@@ -368,9 +391,10 @@ def strategy(policy=None):
 
 
 def preferences():
-    with POLICY_LOCK:
-        policy = settings()
-        return {"settings": policy, "strategy": strategy(policy)}
+    # A page read takes no lock: both files are written by atomic replace
+    # (SHARED.write_json), so it neither waits for a platform step nor fails.
+    policy = settings()
+    return {"settings": policy, "strategy": strategy(policy)}
 
 
 def save_settings(body):

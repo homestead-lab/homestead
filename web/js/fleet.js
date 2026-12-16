@@ -234,7 +234,6 @@ window.fleetOpenSettings = () => {
   }
   else { settingsTab("fleet"); go("settings"); }
 };
-window.fleetManage = window.fleetOpenSettings;
 
 // One line each: the cluster, where it is and what it runs, and its button.
 function fleetMembersHtml(view) {

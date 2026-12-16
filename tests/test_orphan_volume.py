@@ -182,6 +182,32 @@ class OrphanVolumeTests(unittest.TestCase):
         volumes.kget = get
         with self.assertRaises(urllib.error.HTTPError): self.plan()
 
+    def test_only_restorable_backups_of_the_volume_count_as_kept(self):
+        def backup(name, state, url="s3://bucket@region/x", volume="vol"):
+            return {"metadata": {"name": name, "labels": {"backup-volume": volume}},
+                    "status": {"state": state, "url": url if state == "Completed" else "",
+                               "backupCreatedAt": f"2026-12-0{name[-1]}T02:30:00Z"}}
+        self.objects[f"{API}/backups"] = {"items": [backup("b-1", "Completed"), backup("b-2", "Completed"),
+                                                    backup("b-3", "Error"), backup("b-4", "InProgress"),
+                                                    backup("b-5", "Completed", volume="other")]}
+        backups = self.plan()["backups"]
+        self.assertEqual(4, backups["count"])
+        self.assertEqual(2, backups["restorable"])
+        self.assertEqual("2026-12-02T02:30:00Z", backups["newest_restorable"])
+        self.assertEqual(1, backups["running"])
+
+    def test_a_backup_list_that_cannot_be_read_is_unknown_not_none(self):
+        real = self.get
+        def get(path):
+            if path == f"{API}/backups":
+                raise urllib.error.HTTPError(path, 503, "unavailable", {}, None)
+            return real(path)
+        self.get = get
+        volumes.bind(self.get, lambda *a, **kw: None, lambda _: [], lambda _: [], {}, {"kube-system"}, "lab")
+        p = self.plan()
+        self.assertEqual({"unread": True}, p["backups"])
+        self.assertFalse(p["actions"]["delete_data"]["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

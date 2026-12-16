@@ -108,7 +108,12 @@ def restore_backup(cfg, discard_on_failure=False):
     if size_gb < plan["minimum_size_gb"]:
         raise CSI_RESTORE.Refused(f"restored PVC cannot be smaller than {plan['minimum_size_gb']} GiB")
     if cfg.get("size_gb") and size_gb * 1073741824 > plan["volume_size_bytes"] and base.get("allowVolumeExpansion") is not True:
-        raise CSI_RESTORE.Refused("A larger restore needs a storage class that allows volume expansion")
+        if size_gb > plan["minimum_size_gb"]:
+            raise CSI_RESTORE.Refused("A larger restore needs a storage class that allows volume expansion")
+        # The default: the backup's size rounded up to a whole GiB, which a
+        # class that cannot grow cannot give. The backup's own size is restored
+        # instead, so the job's resize (it reads this config) grows nothing.
+        cfg["size_gb"] = None
     volume_mode = str(cfg.get("volume_mode") or "Filesystem")
     if volume_mode not in ("Filesystem", "Block"):
         raise ValueError("volume mode must be Filesystem or Block")

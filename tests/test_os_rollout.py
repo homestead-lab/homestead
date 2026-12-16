@@ -231,6 +231,58 @@ class RolloutTests(unittest.TestCase):
             self.assertEqual("next", rollout["phase"])
             self.assertEqual([], self.restarts)
 
+    def _move_kernel_run(self, name="node-2"):
+        """A move's kernel step for name, its launch recorded in self.launched."""
+        import homestead_move_kernel as move
+        package = {"kernel": "7.0.0-48-generic", "version": "7.0.0-48.48"}
+        self.hosts.facts[name].update(id="ubuntu", version="26.04", arch="x86_64", package_manager="apt")
+        self.hosts.stage_move_kernel = HOST_OS.stage_move_kernel
+        self.enterContext(mock.patch.object(move, "authorize", return_value=package))
+        self.launched = []
+        def launch(node, manager, command, title, ref):
+            self.launched.append(node)
+            ref["run"] = "reviewed"
+            self.hosts.facts[name].update(updates=[{"name": "linux-image-7.0.0-48-generic"}],
+                                          kernel_pending=True, boot_kernel=package["kernel"],
+                                          kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+        self.enterContext(mock.patch.object(HOST_OS, "_launch_command", side_effect=launch))
+        ROLLOUT.start("asked-hosts", only=[name], restart="when-needed", reviewed_policy="validated",
+                      move={"move_id": "test", "move_step": 1}, now=1000)
+
+    @own_history
+    def test_a_moves_kernel_step_through_tick_installs_once_and_restarts(self):
+        # The write ahead of the kernel launch goes through the tick's own write-back,
+        # so the step's result is not dropped as another leader's (review of #1760).
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self._move_kernel_run()
+        seen = []
+        for i in range(6):
+            ROLLOUT.tick(now=1000 + i * 100)
+            run = ROLLOUT._load()["rollout"]
+            seen.append((run["phase"], run.get("status"), [r.get("note") for r in run.get("results") or []]))
+        self.assertEqual(["node-2"], self.launched)
+        self.assertNotIn("interrupted", repr(seen))
+        self.assertEqual(["node-2"], self.restarts, seen)
+
+    @own_history
+    def test_a_moves_kernel_step_launches_nothing_when_another_leader_moved_the_run(self):
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self._move_kernel_run()
+        real = self.hosts.read
+        def read(name, refresh=False):
+            if not refresh:
+                return real(name, refresh)
+            # Another leader writes a step of its own while this one refreshes the host.
+            with ROLLOUT._lock:
+                state = ROLLOUT._load()
+                state["rollout"]["steps_written"] = state["rollout"].get("steps_written", 0) + 1
+                ROLLOUT._save(state)
+            return real(name, refresh)
+        self.hosts.read = read
+        ROLLOUT.tick(now=1000)
+        self.assertEqual([], self.launched)
+        self.assertEqual("check", ROLLOUT._load()["rollout"]["phase"], "the other leader's state stands")
+
     def test_move_installs_only_pinned_kernel_and_checks_restart_and_actual_boot(self):
         import homestead_move_kernel as move
         self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
@@ -272,6 +324,107 @@ class RolloutTests(unittest.TestCase):
         self.assertFalse(host["restart_may_clear"])
         self.assertIn("One copy left.", host["restart_refusal"])
         self.assertEqual(["pending-kernel", "restart"], [row["kind"] for row in host["restart_reasons"]])
+
+    def test_a_moves_kernel_restart_waits_for_the_platform_lock_past_the_request_bound(self):
+        # The move's own restart step, not a person's request: a platform change
+        # holding the lock longer than the request bound is waited for (#1743).
+        import threading
+        import homestead_move_kernel as move
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED.POLICY_LOCK, "timeout", 0.3))
+        name = "node-2"
+        package = {"kernel":"7.0.0-48-generic", "version":"7.0.0-48.48"}
+        self.hosts.facts[name].update(id="ubuntu", version="26.04", arch="x86_64", package_manager="apt")
+        self.hosts.stage_move_kernel = HOST_OS.stage_move_kernel
+        self.enterContext(mock.patch.object(move, "authorize", return_value=package))
+        def launch(node, manager, command, title, ref):
+            ref["run"] = "reviewed"
+            self.hosts.facts[name].update(updates=[{"name":"linux-image-7.0.0-48-generic"}],
+                                          kernel_pending=True, boot_kernel=package["kernel"], kernels=["linux-image-7.0.0-48-generic=7.0.0-48.48"])
+        self.enterContext(mock.patch.object(HOST_OS, "_launch_command", side_effect=launch))
+        ROLLOUT.start("asked-hosts", only=[name], restart="when-needed", reviewed_policy="validated",
+                      move={"move_id":"test","move_step":1})
+        state = ROLLOUT._load()
+        run = state["rollout"]
+        for phase in ("next","check","installing","restart"):
+            ROLLOUT.step(state)
+            self.assertEqual(phase, run["phase"], run)
+        taken, release = threading.Event(), threading.Event()
+        def hold():
+            with ROLLOUT.VALIDATED.POLICY_LOCK:
+                taken.set()
+                release.wait(10)
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        self.addCleanup(holder.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(taken.wait(5))
+        threading.Timer(0.8, release.set).start()
+        stepper = threading.Thread(target=ROLLOUT.step, args=(state,), daemon=True)
+        stepper.start()
+        stepper.join(5)
+        self.assertFalse(stepper.is_alive())
+        self.assertEqual("restarting", run["phase"], run)
+        self.assertEqual([name], self.restarts)
+
+    @own_history
+    def test_an_ordinary_restart_waits_for_the_platform_lock_past_the_request_bound(self):
+        # The run's own restart (#1773's check of the kernel policy), not a person's
+        # request: a platform change holding the lock longer than the bound is waited for.
+        import threading
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED.POLICY_LOCK, "timeout", 0.3))
+        state = self.restart_state()
+        taken, release = threading.Event(), threading.Event()
+        def hold():
+            with ROLLOUT.VALIDATED.POLICY_LOCK:
+                taken.set()
+                release.wait(10)
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        self.addCleanup(holder.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(taken.wait(5))
+        threading.Timer(0.8, release.set).start()
+        with mock.patch.object(ROLLOUT.VALIDATED, "settings", return_value={"host": "validated"}):
+            stepper = threading.Thread(target=ROLLOUT.step, args=(state,), daemon=True)
+            stepper.start()
+            stepper.join(5)
+        self.assertFalse(stepper.is_alive())
+        self.assertEqual(["node-2"], self.restarts, state["rollout"])
+
+    @own_history
+    def test_an_ordinary_restart_meeting_another_copys_platform_change_waits_and_restarts_nothing(self):
+        # Another copy of Homestead holds the policy file: the restart's check times
+        # out after its bound, the host waits and is tried again, and nothing restarts.
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED.POLICY_LOCK, "timeout", 0.3))
+        other = ROLLOUT.SHARED.SharedLock("platform-update-policy", strict=True, directory=ROLLOUT.VALIDATED._dir)
+        state = self.restart_state()
+        with other, mock.patch.object(ROLLOUT.VALIDATED, "settings", return_value={"host": "validated"}):
+            ROLLOUT.step(state, now=1000)
+        node = state["rollout"]["node"]
+        self.assertEqual([], self.restarts)
+        self.assertTrue(node.get("waiting"))
+        self.assertEqual("restart", state["rollout"]["phase"])
+        self.assertIn("Another platform or kernel change is running", state["rollout"]["message"])
+        self.assertNotIn("Kubernetes API", state["rollout"]["message"])
+
+    @own_history
+    def test_a_stop_that_came_while_a_moves_restart_waited_is_seen_before_the_restart(self):
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data))
+        self._move_kernel_run()
+        state = ROLLOUT._load()
+        run = state["rollout"]
+        for phase in ("next", "check", "installing", "restart"):
+            ROLLOUT.step(state)
+            self.assertEqual(phase, run["phase"], run)
+        ROLLOUT._save(state)
+        stopped = ROLLOUT._load()
+        stopped["rollout"]["stop"] = True    # a Stop saved while the step waited for the lock
+        ROLLOUT._save(stopped)
+        ROLLOUT.step(state)
+        self.assertEqual([], self.restarts)
 
     def test_a_pending_kernel_is_never_asked_the_one_copy_question(self):
         # Allow this time / Always allow must not be offered on a host whose
@@ -506,6 +659,40 @@ class RolloutTests(unittest.TestCase):
         notes = {r["node"]: r["note"] for r in done["results"]}
         self.assertEqual(("updates installed", "up to date", "updates installed and restarted"),
                          (notes["node-2"], notes["node-3"], notes["node-1"]))
+
+    def test_a_restart_a_person_cancelled_is_not_tried_again(self):
+        # Cancel before power is sent (#1736) ends the job cancelled with "Nothing was sent",
+        # which on its own reads as Homestead drained off its host mid-way.
+        ROLLOUT.start(now=1000)
+        for _ in range(30):
+            ROLLOUT.tick(now=1000)
+            rollout = ROLLOUT._load()["rollout"]
+            if (rollout.get("node") or {}).get("name") == "node-1" and rollout.get("phase") == "restarting":
+                break
+        self.assertEqual("restarting", rollout["phase"])
+        self.ops[rollout["node"]["op"]].update(status="cancelled", message=(
+            "Cancelled. Nothing was sent. The host was uncordoned, because this job had cordoned it."))
+        done = self.run_until_done()
+        self.assertEqual(["node-1"], self.restarts, "not restarted again")
+        result = next(r for r in done["results"] if r["node"] == "node-1")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["restart_needed"])
+        self.assertIn("the restart was not done: Cancelled. Nothing was sent", result["note"])
+        self.assertIn(("node-1", False), self.cordons, "the rollout's own cordon comes off")
+
+    def test_a_restart_cancelled_while_the_rollout_waits_for_it_is_not_tried_again(self):
+        # The usual way: the rollout's own restart runs in its tick, and a cancel during its
+        # drain comes back from it as rollout_reboot's "Cancelled. Nothing was sent" (#1736).
+        self.refuse["node-1"] = "Cancelled. Nothing was sent"
+        ROLLOUT.start(now=1000)
+        done = self.run_until_done(on_step=self.finish_restarts)
+        self.assertEqual(1, [name for name, _ in self.allowed].count("node-1"), "asked to restart once, not again")
+        self.assertNotIn("node-1", self.restarts)
+        result = next(r for r in done["results"] if r["node"] == "node-1")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["restart_needed"])
+        self.assertIn("the restart was not done: Cancelled. Nothing was sent", result["note"])
+        self.assertIn(("node-1", False), self.cordons, "the rollout's own cordon comes off")
 
     def test_each_host_is_let_go_of_once_its_updates_are_installed(self):
         ROLLOUT.start(now=1000)

@@ -12,6 +12,7 @@ services browsers actually use are accepted: anything else would let a signed-in
 user point Homestead at an address inside the network.
 """
 import base64
+import homestead_counters as COUNTERS
 import homestead_shared as SHARED
 import hashlib
 import json
@@ -222,6 +223,8 @@ def send(wants, urgency="normal", poster=None):
         except Exception:
             status = 0
         statuses.append(status)
+        if status not in (200, 201, 202, 204, 404, 410):
+            COUNTERS.notification_failed("push")      # a device that has gone (404, 410) is let go, not a failure
         with _lock:
             rows = _read()
             for r in rows:

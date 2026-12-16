@@ -23,8 +23,9 @@
   /* The maintenance a person declared on this host and hasn't ended, from its
      uptime record. Maintenance Homestead caused itself is not this. */
   const declaredIn = uptime => (uptime?.maintenance || []).filter(m => m.declared && !m.released).at(-1) || null;
-  window.hostMaintenanceChip = name => {
-    const event = declaredIn(STATE.data.nodeUptime?.nodes?.[name]);
+  window.hostMaintenanceChip = (name, site) => {
+    const report = site && !site.self ? STATE.data.memberUptime?.get(site.id) : STATE.data.nodeUptime;
+    const event = declaredIn(report?.nodes?.[name]);
     if (!event) return "";
     return UI.chip(isEnding(event) ? "maintenance not finished" : isOpen(event) ? "in maintenance" : "maintenance ran out", isOpen(event) ? "warn" : "bad",
       { tip: window.hostMaintenanceWords(event) });

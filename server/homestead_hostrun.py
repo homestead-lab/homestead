@@ -26,6 +26,7 @@ import urllib.error
 import urllib.parse
 
 import homestead_kube as KUBE
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_names as NAMES
 import homestead_pod_exec as POD_EXEC
 
@@ -53,10 +54,22 @@ EXEC_PAUSE = 5
 LEASE_SECONDS = 60
 RENEW_EVERY = 20
 IDENTITY = os.environ.get("HOSTNAME", "") or f"homestead-{os.getpid()}"
+_clock = time.monotonic     # how long renewals have failed; a seam for the tests
 
 
 class Busy(ValueError):
     """Another change holds the host's lease."""
+
+
+class HoldLost(ValueError):
+    """A change ran to its end after losing the host's lease, so another may
+    have run there at the same time (#1734). output is what the script gave:
+    a script is never stopped half-way for this."""
+
+    def __init__(self, node, output):
+        super().__init__(f"Homestead lost its hold on {node} during this change, so another change may have "
+                         f"run there at the same time. Check {node}.")
+        self.output = output
 
 
 def bind(_kget, _ksend, _exec_in, namespace):
@@ -90,13 +103,6 @@ def _stamp(moment):
     return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _parse(value):
-    try:
-        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
-    except ValueError:
-        return None
-
-
 def hold(node, what, seconds=LEASE_SECONDS, holder=""):
     """Take node's change lease for what, or renew it when holder has it
     already (keeping the length it was taken for). Returns the holder;
@@ -120,8 +126,8 @@ def hold(node, what, seconds=LEASE_SECONDS, holder=""):
         return holder
     spec = lease.get("spec") or {}
     current = spec.get("holderIdentity") or ""
-    renewed = _parse(spec.get("renewTime")) or _parse(spec.get("acquireTime"))
-    expired = not current or not renewed or (now - renewed).total_seconds() > int(spec.get("leaseDurationSeconds") or 0)
+    # Run out by this copy's own clock, never the holder's stamp (#1734).
+    expired = LEASE_CLOCK.expired(_lease_path(node), spec, int(spec.get("leaseDurationSeconds") or 0))
     meta = lease.setdefault("metadata", {})
     if current != holder:
         if not expired:
@@ -224,23 +230,37 @@ def run(node, script, timeout=120, wait=60, sleep=time.sleep, stdin=b"", change=
     own = not holder
     holder = hold(node, change, holder=holder)
     stop = threading.Event()
+    lost = []
+    renewed = [_clock()]
 
     def renew():
+        # The lease is lost when another change has it (Busy), or, for a lease
+        # this run took (LEASE_SECONDS long), when no renewal got through for
+        # that long: another copy may have taken it meanwhile (#1734).
         while not stop.wait(RENEW_EVERY):
             try:
                 hold(node, change, holder=holder)
+                renewed[0] = _clock()
+            except Busy:
+                lost.append(True)
+                return
             except Exception:
-                pass
+                if own and _clock() - renewed[0] >= LEASE_SECONDS:
+                    lost.append(True)
+                    return
 
     renewer = threading.Thread(target=renew, name=f"host-lease-{node}"[:40], daemon=True)
     renewer.start()
     try:
-        return _run(node, script, timeout, wait, sleep, stdin)
+        output = _run(node, script, timeout, wait, sleep, stdin)
     finally:
         stop.set()
         renewer.join()
-        if own:
+        if own and not lost:
             let_go(node, holder)
+    if lost:
+        raise HoldLost(node, output)
+    return output
 
 
 def _run(node, script, timeout, wait, sleep, stdin):

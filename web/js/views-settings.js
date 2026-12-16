@@ -1,10 +1,5 @@
 /* Full settings workspace: cluster policy, hardware, access, and installation info. */
 
-const ROLE_COPY = {
-  viewer: "Read-only access to dashboards, apps and VMs, storage, events, and settings.",
-  operator: "Everything a viewer can do, and also deploy, edit, move, start and stop apps and VMs.",
-  admin: "Full access, including users, hosts, hardware mappings, imports, and cluster policy.",
-};
 // What each role adds, in a word or two, beside its name where it is chosen (#350).
 const ROLE_SHORT = { viewer: "can view but not change anything", operator: "can run apps and VMs", admin: "can do everything, including users and hosts" };
 const ROLE_NAMES = { viewer: "Viewer", operator: "Operator", admin: "Admin" };
@@ -203,7 +198,7 @@ async function viewSettings() {
         <div class="srows">
           ${settingRow("Theme", "", `<div class="seg appearance-seg" id="optTheme"><button type="button" class="opt" data-v="dark">Dark</button><button type="button" class="opt" data-v="light">Light</button><button type="button" class="opt" data-v="auto">Auto</button></div>`)}
           ${settingRow("Background", "The image behind the panels", `<div class="seg appearance-seg" id="optBg"><button type="button" class="opt" data-v="soft">Soft</button><button type="button" class="opt" data-v="gold">Gold</button><button type="button" class="opt" data-v="plain">Plain</button></div>`)}
-          ${settingRow("Glass blur", "How frosted the panels are", `<input type="range" class="rng" id="optBlur" min="0" max="60" step="2"><span class="dim small mono"><span id="blurVal"></span>px</span>`)}
+          ${settingRow("Glass blur", "How frosted the top, side and bottom bars are.", `<input type="range" class="rng" id="optBlur" min="0" max="60" step="2"><span class="dim small mono"><span id="blurVal"></span>px</span>`)}
           ${settingRow("Motion", "Pulses, loading shimmer and the lines in diagrams. Auto follows this device's setting.", `<div class="seg appearance-seg" id="optMotion"><button type="button" class="opt" data-v="auto">Auto</button><button type="button" class="opt" data-v="on">On</button><button type="button" class="opt" data-v="off">Reduced</button></div>`)}
           ${settingRow("Refresh every", "How often pages update their information", `<input type="range" class="rng" id="optRefresh" min="5" max="60" step="5"><span class="dim small mono"><span id="refreshVal"></span>s</span>`)}
         </div>`, {tab:`you`})}
@@ -1264,10 +1259,6 @@ window.catalogEdit = () => modal("App Store catalogue", UI.lead("Any feed in the
 // A failed save keeps the dialog open, with what was typed in it.
 window.catalogSave = async reset => { if (await saveCatalog(reset)) closeModal(); };
 
-window.updatePolicyFields = () => {
-  const fields = $("#maintenanceFields");
-  if (fields) fields.classList.toggle("muted-policy", $("#set_update_policy").value !== "maintenance_window");
-};
 
 
 /* Look for hardware now rather than at the next 30-second check. */

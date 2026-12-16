@@ -147,11 +147,17 @@ class SingleFlightTests(unittest.TestCase):
             owner.start()
             started.wait(5)
             self.assertEqual("last", CACHE.cached("k", 20, stuck))
-            CACHE._cache.pop("k")
+            # With no last answer the wait ends in a TimeoutError. A key never
+            # kept: a pop of "k" is a write, which lets go of its read (#1734).
+            started.clear()
+            other = threading.Thread(target=lambda: CACHE.cached("k2", 20, stuck), daemon=True)
+            other.start()
+            started.wait(5)
             with self.assertRaises(TimeoutError):
-                CACHE.cached("k", 20, stuck)
+                CACHE.cached("k2", 20, stuck)
         release.set()
         owner.join(5)
+        other.join(5)
 
     def test_waiting_callers_are_released_when_the_reader_stops_with_a_base_exception(self):
         started, release, seen = threading.Event(), threading.Event(), []

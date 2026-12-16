@@ -103,7 +103,8 @@ test("storage prompts that delete or remove something have a title and a button 
       if (!/\btitle:\s*["'`]/.test(call) || !/\bok:\s*["'`]/.test(call) || !/\bdanger:\s*true\b/.test(call)) missing.push(where);
     }
   }
-  assert.equal(checked.length, 10, `expected the ten storage prompts, found ${checked.join(", ")}`);
+  // Nine since Delete backup became a review with the name typed (#TBD-backup-delete-checks).
+  assert.equal(checked.length, 9, `expected the nine storage prompts, found ${checked.join(", ")}`);
   assert.deepEqual(missing, []);
 });
 

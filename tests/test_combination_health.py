@@ -1,12 +1,14 @@
 """Only a fresh, healthy cluster with its reviewed workloads and data can advance."""
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_combination_health as health
+import homestead_lease_clock as LEASE_CLOCK
 
 
 NOW = datetime(2026, 10, 15, tzinfo=timezone.utc)
@@ -79,12 +81,40 @@ def cluster(count=3):
     return api
 
 
-def observe(api, *, baseline=None, jobs=(), ready="ok"):
+def observe(api, *, baseline=None, jobs=(), ready="ok", now=NOW):
     return health.observe(lambda path: {"items":api[path]}, {"k3s":"v1", "kubevirt":"v1", "longhorn":"v1"},
-                          baseline=baseline, jobs=jobs, readyz=lambda path: ready if path=="/readyz" else "", now=NOW)
+                          baseline=baseline, jobs=jobs, readyz=lambda path: ready if path=="/readyz" else "", now=now)
 
 
 class HealthTests(unittest.TestCase):
+    def setUp(self):
+        LEASE_CLOCK.forget()
+        self.addCleanup(LEASE_CLOCK.forget)
+        self.seen_at = [5000.0]     # this copy's monotonic clock
+        patcher = mock.patch.object(LEASE_CLOCK, "_clock", lambda: self.seen_at[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_host_whose_clock_is_off_has_a_current_heartbeat_while_it_renews(self):
+        # #1747: 6 s ahead read as "no current kubelet heartbeat", and so did 200 s behind.
+        for offset in (6, -200):
+            with self.subTest(offset=offset):
+                LEASE_CLOCK.forget()
+                api = cluster()
+                api[health.LEASES][1]["spec"]["renewTime"] = (NOW + timedelta(seconds=offset)).isoformat()
+                observe(api)
+
+    def test_a_host_that_stopped_renewing_has_no_current_heartbeat_whatever_its_clock(self):
+        # Its clock is 30 s ahead: 41 s after its last renewal the stamp still reads 11 s old.
+        api = cluster()
+        api[health.LEASES][1]["spec"]["renewTime"] = (NOW + timedelta(seconds=30)).isoformat()
+        observe(api)
+        self.seen_at[0] += 41
+        for index in (0, 2):        # the other hosts renew
+            api[health.LEASES][index]["spec"]["renewTime"] = (NOW + timedelta(seconds=40)).isoformat()
+        with self.assertRaisesRegex(health.NotSettled, "Host host-1 has no current kubelet heartbeat"):
+            observe(api, now=NOW + timedelta(seconds=41))
+
     def test_fresh_read_accepts_ready_workloads_and_deliberately_stopped_jobs_apps_and_vms(self):
         for count in (1,3):
             api = cluster(count)

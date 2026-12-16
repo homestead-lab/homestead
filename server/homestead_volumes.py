@@ -16,6 +16,8 @@ import homestead_storage_guard as STORAGE_GUARD
 
 
 kget = ksend = snapshots = backups = None
+# Longhorn's states of a backup still being made.
+RUNNING_BACKUP = ("", "new", "pending", "inprogress")
 cache = None
 SYSTEM_NAMESPACES = set()
 DEFAULT_NAMESPACE = "lab"
@@ -250,6 +252,9 @@ def deletion_plan(namespace, name, volume="", pv=""):
 
     snapshot_rows = backup_rows = []
     inventory_complete = longhorn_inventory_complete
+    # A Longhorn volume's backups not read (its record or the list failed) are
+    # unknown, not none: the review must not say no backup is kept.
+    backups_unread = bool(longhorn_name and (not driver or "longhorn" in driver))
     if longhorn_name and longhorn:
         try:
             snapshot_rows = snapshots(longhorn_name) or []
@@ -257,7 +262,10 @@ def deletion_plan(namespace, name, volume="", pv=""):
             inventory_complete = False
             warnings.append(f"snapshot inventory unavailable: {error}")
         try:
-            backup_rows = backups(longhorn_name) or []
+            # strict: a list that could not be read is not "no backups" (it
+            # left permanent deletion enabled with "0 backups are kept").
+            backup_rows = backups(longhorn_name, strict=True) or []
+            backups_unread = False
         except Exception as error:
             inventory_complete = False
             warnings.append(f"backup inventory unavailable: {error}")
@@ -327,7 +335,7 @@ def deletion_plan(namespace, name, volume="", pv=""):
         "removable_jobs": [row["name"] for row in stale if row["kind"] == "Job"
                            and row["name"].startswith("homestead-")],
         "snapshots": {"count": len(snapshot_rows), "names": [x.get("name", "") for x in snapshot_rows[:20]]},
-        "backups": {"count": len(backup_rows), "names": [x.get("name", "") for x in backup_rows[:20]]},
+        "backups": {**_backup_facts(backup_rows, backups_unread), "names": [x.get("name", "") for x in backup_rows[:20]]},
         "data_present": data_present,
         "inventory_complete": inventory_complete,
         "warnings": warnings,
@@ -342,6 +350,27 @@ def deletion_plan(namespace, name, volume="", pv=""):
                             "description": "Force the PV reclaim policy to Delete, then delete the PVC and its backing volume data."},
         },
     }
+
+
+def _backup_rows(items):
+    """Backup objects as read from the API, in the shape backups() gives."""
+    rows = [{"state": (b.get("status") or {}).get("state", ""),
+             "created": (b.get("status") or {}).get("backupCreatedAt", ""),
+             "restorable": str((b.get("status") or {}).get("state", "")).lower() == "completed"
+                           and bool((b.get("status") or {}).get("url"))} for b in items]
+    return sorted(rows, key=lambda row: row["created"], reverse=True)
+
+
+def _backup_facts(rows, unread=False):
+    """What a deletion keeps: only a backup that can be restored is a copy of the
+    data, so failed and unfinished ones are counted apart. rows: newest first.
+    unread: the list could not be read, so nothing is known about them."""
+    if unread:
+        return {"unread": True}
+    restorable = [row for row in rows if row.get("restorable")]
+    return {"count": len(rows), "restorable": len(restorable),
+            "newest_restorable": restorable[0].get("created", "") if restorable else "",
+            "running": len([row for row in rows if str(row.get("state", "")).lower() in RUNNING_BACKUP])}
 
 
 def delete(cfg, validate=None):
@@ -439,6 +468,7 @@ def orphan_plan(namespace, name, volume):
         if a.get("volume") == volume and a.get("attachmentTickets"):
             blockers.append("Longhorn attachment tickets still request this volume")
     snaps = [s for s in _items(f"{path}/snapshots", "snapshot", warnings) if (s.get("spec") or {}).get("volume") == volume]
+    read_before = len(warnings)
     bks = [b for b in _items(f"{path}/backups", "backup", warnings)
            if ((b.get("metadata") or {}).get("labels") or {}).get("backup-volume", (b.get("status") or {}).get("volumeName")) == volume]
     if warnings:
@@ -448,7 +478,7 @@ def orphan_plan(namespace, name, volume):
     return {"orphan": True, "namespace": namespace, "name": name, "uid": meta.get("uid", ""),
             "resource_version": meta.get("resourceVersion", ""), "phase": "PVC already absent",
             "requested_storage": "", "consumers": consumers, "warnings": warnings,
-            "snapshots": {"count": len(snaps)}, "backups": {"count": len(bks)},
+            "snapshots": {"count": len(snaps)}, "backups": _backup_facts(_backup_rows(bks), len(warnings) > read_before),
             "inventory_complete": not warnings, "blocked": bool(blockers), "blocking_reasons": blockers,
             "pv": {"name": pm.get("name", ""), "uid": pm.get("uid", ""), "resource_version": pm.get("resourceVersion", ""),
                    "reclaim_policy": ps.get("persistentVolumeReclaimPolicy", "No PV")},
@@ -546,6 +576,7 @@ def released_plan(namespace, name, volume, pv_name):
         if a.get("volume") == volume and a.get("attachmentTickets"):
             blockers.append("Longhorn attachment tickets still request this volume")
     snaps = [s for s in _items(f"{path}/snapshots", "snapshot", warnings) if (s.get("spec") or {}).get("volume") == volume]
+    read_before = len(warnings)
     bks = [b for b in _items(f"{path}/backups", "backup", warnings)
            if ((b.get("metadata") or {}).get("labels") or {}).get("backup-volume", (b.get("status") or {}).get("volumeName")) == volume]
     if namespace in SYSTEM_NAMESPACES:
@@ -559,7 +590,7 @@ def released_plan(namespace, name, volume, pv_name):
             "uid": meta.get("uid", ""), "resource_version": meta.get("resourceVersion", ""),
             "phase": "Claim name in use again", "requested_storage": (ps.get("capacity") or {}).get("storage", ""),
             "consumers": [], "current": current, "warnings": warnings,
-            "snapshots": {"count": len(snaps)}, "backups": {"count": len(bks)},
+            "snapshots": {"count": len(snaps)}, "backups": _backup_facts(_backup_rows(bks), len(warnings) > read_before),
             "inventory_complete": not warnings, "blocked": bool(blockers), "blocking_reasons": blockers,
             "pv": {"name": pv_name, "uid": pm.get("uid", ""), "resource_version": pm.get("resourceVersion", ""),
                    "phase": pstatus.get("phase", ""), "claim_uid": (ps.get("claimRef") or {}).get("uid", ""),

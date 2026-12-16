@@ -117,13 +117,19 @@ configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings
 or refreshing its status installs nothing.
 
+A run in the weekly window installs kernel updates too, with no review of each
+run. Under **Validated only**, only tested kernels install. An update started
+from **OS updates** shows the kernel in its review first.
+
 **Restart a host when every volume keeps a healthy copy on another host** lets
 an update restart a host whose volumes keep one healthy copy elsewhere until it
 is back. They stay available while it restarts. Off by default. With it off,
 the review of an update asks, **Allow this time** or **Always allow**, and a run
 with nobody there skips that host's restart, goes on, and raises an alert. No
 setting lets an update restart a host that holds a volume's only healthy copy,
-or a volume that keeps one copy: restart that host from **Host actions**.
+or a volume that keeps one copy: restart that host from **Host actions**. A
+reviewed cluster upgrade can approve that downtime for the volumes its review
+lists, for that upgrade only.
 
 **Restart hosts with apps that keep data on the host** lets an update restart a
 host whose apps keep data on the host's own disk, such as a local-path volume.
@@ -173,6 +179,11 @@ Longhorn repaired it. At the end of the wait, the run waits for a repair still
 in progress. A faulted volume stops the run at once.
 If the canary needs a restart that could not be done, the run stops straight
 away rather than wait on what the host ran before, and says what held it.
+
+In an OS update with restarts set to **Never**, the first host still waits
+before the others follow. It runs the updates it installed only after a manual
+restart, so its job says **installed, not restarted**. If its check stops the
+update, the alert says so too.
 
 A run that stopped after its first host raises an alert that links to OS
 updates, where **Continue the update…** finishes it. Its review reads each host
@@ -678,10 +689,10 @@ most recent 5,000 entries are kept.
 file on your device: settings, users and roles, hardware features, VIPs, IP
 addresses, MQTT, Portal, network shares and SMB users, import sources, the VM
 image store, the UPS, alerts (the alert webhook, log alerts and each person's
-quiet hours), OS update settings, the weekly trim, the ISO library's folders
-and the platform version policy. Pick which parts to include. **Backup target**
-(where volume backups go, with every access key it uses) is included only when
-ticked.
+quiet hours), OS update settings, the weekly trim, the ISO library's folders,
+whether hosts have the console and the platform version policy. Pick which
+parts to include. **Backup target** (where volume backups go, with every access
+key it uses) is included only when ticked.
 
 The file holds password hashes and keys, so it is always encrypted with a
 passphrase you choose - at least 8 characters - which Homestead does not keep.

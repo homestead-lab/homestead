@@ -57,8 +57,10 @@ async function api(path, opts) {
   // signal, a `keep` read and a write are left alone.
   let page = readOnly && !opts?.signal ? pageReadSignal() : null;
   const refresh = typeof STATE !== "undefined" && STATE.refreshRead;
-  if (page && refresh?.signal && refresh.page === startedAt)
-    page = eitherSignal(page, refresh.signal);
+  // Only a read joined to the refresh under way counts for it (#1797): a
+  // click, a kept read or a background poll is not the page's refresh.
+  const joined = page && refresh?.signal && refresh.page === startedAt ? refresh : null;
+  if (joined) page = eitherSignal(page, refresh.signal);
   // `timeout` (ms) gives up on a request nothing will answer: a host that went
   // down mid-request leaves its connection open, and the browser waits on it
   // long after Homestead is back. With a caller's own signal both hold (deep
@@ -80,8 +82,13 @@ async function api(path, opts) {
     // looking at too: dropped like a late answer, so its error is not shown on
     // the page you went to.
     if (left) return abandoned();
+    // No answer, even when the page keeps the error to itself: the refresh
+    // under way failed (#1797). A read cancelled on purpose is not that.
+    if (joined && error?.name !== "AbortError") joined.unanswered = true;
     throw error;
   }
+  // A proxy's error page in place of Homestead's answer (Homestead's own are JSON).
+  if (joined && [502, 503, 504].includes(r.status) && !(r.headers.get("content-type") || "").includes("json")) joined.unanswered = true;
   const missing = r.headers.get("x-homestead-fleet-missing");
   if (missing && window.fleetNoteMissing) window.fleetNoteMissing(missing);
   const ct = r.headers.get("content-type") || "";

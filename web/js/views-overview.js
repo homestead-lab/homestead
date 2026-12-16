@@ -83,7 +83,7 @@ function dashboardAlert(items) {
    working on) are not faults (#941), so they stay neutral with a pulsing
    dot. Dashed is "not there yet": CHECKING before the first answer, UNKNOWN when there is no verdict
    (null, or the server's "unknown"), and the last verdict once it is a
-   minute old. h undefined (a server without the field) leaves the pill be. */
+   minute old, its age then in its text. h undefined (a server without the field) leaves the pill be. */
 function paintHealthPill(h) {
   const pill = $("#healthPill");
   if (!pill || h === undefined) return;
@@ -93,9 +93,13 @@ function paintHealthPill(h) {
   const busy = ["starting", "updating", "repairing", "maintenance"].includes(state);
   const age = unread || typeof h.age_s !== "number" ? null : h.age_s;
   const extra = unread ? " pending" : busy ? " busy" : "";
-  pill.className = `ui-chip ${tone}${extra}${age !== null && age >= 60 ? " stale" : ""}`;
-  // role="status": a rewritten text is read out again, so only when it changes.
-  if (pill.textContent !== state.toUpperCase()) pill.textContent = state.toUpperCase();
+  const old = age !== null && age >= 60;
+  pill.className = `ui-chip ${tone}${extra}${old ? " stale" : ""}`;
+  // An old verdict says how old in its text, not only on hover: a phone has
+  // no hover (#1797). role="status": a rewritten text is read out again, so
+  // only when it changes - for the age, once a minute.
+  const label = old ? `${state.toUpperCase()} · ${fmtAgo(age)}` : state.toUpperCase();
+  if (pill.textContent !== label) pill.textContent = label;
   pill.dataset.state = state;
   const checked = age === null ? "" : age < 10 ? "checked just now" : age < 60 ? `checked ${age}s ago` : `checked ${fmtAgo(age)}`;
   // An "unknown" verdict that says why (a part not read, #1002) says so.
@@ -658,7 +662,7 @@ function nodeComparisonRows(nodes) {
   return [
     metric("Status", n => { const h = nodeHealth(n);
       return UI.chip(h.status, h.tone, { tip: [n.status, ...h.issues, n.host_os && h.tone !== "ok" ? n.host_os.text : ""].filter(Boolean).join(" · ") })
-        + (window.hostMaintenanceChip?.(n.name) || ""); }),
+        + (window.hostMaintenanceChip?.(n.name, n.site) || ""); }),
     metric("CPU", n => percent(live(n, n.cpu_pct), "cpu")),
     metric("Cores", n => `<span class="mono">${esc(n.cpu_cap ?? "—")}</span>${n.temps?.cpu_model ? `<span class="comparison-note">${esc(n.temps.cpu_model)}</span>` : ""}`),
     metric("Memory", n => n.status === "Ready" ? `${percent(n.mem_pct, "memory")}<span class="comparison-note">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span>` : percent(null)),
@@ -734,14 +738,15 @@ const uptimeDayStriped = d => d.maintenance && uptimeTone(uptimeDayShare(d)) ===
 function nodeUptimeStrip(n) {
   const remote = remoteRow(n);
   // A failed read keeps the last good strip and says so, where a phone shows it too.
-  const unread = !remote && STATE.data.nodeUptimeUnread;
-  const u = remote ? null : STATE.data.nodeUptime?.nodes?.[n.name];
+  const member = remote && STATE.data.memberUptime?.get(n.site.id);
+  const unread = remote ? member?.unread : STATE.data.nodeUptimeUnread;
+  const u = (remote ? member : STATE.data.nodeUptime)?.nodes?.[n.name];
   const days = (u?.days || []).slice(-30);
   // The share outside maintenance Homestead caused (#535), saying when there
   // was some, so a 100% never hides it; the share Ready in the tip.
   const raw = u?.windows?.["30d"], month = u?.windows_excluding_maintenance?.["30d"] ?? raw;
   const kept = u?.maintenance_s?.["30d"] || 0, outs = (u?.outages || []).filter(o => !o.maintenance).length;
-  const tip = remote ? "Open this host to see its cluster’s uptime history"
+  const tip = remote && !member ? "Open this host to see its cluster’s uptime history"
     : unread ? `The uptime could not be read. ${unread}${u ? " The last reading is shown." : ""}` : u
     ? [kept ? `Ready ${uptimePct(raw)} of the last 30 days; ${uptimeDuration(kept)} of planned maintenance left out` : "",
        outs ? `${outs} outage${outs === 1 ? "" : "s"} recorded. Open the host to see when.` : "No outage recorded"].filter(Boolean).join(". ")
@@ -1329,7 +1334,15 @@ async function viewNodes() {
   // Read beside the page, never waited for: it can take a few cluster-wide lists.
   const read = STATE.data.restartRead = {};
   const ready = api("/api/nodes/restart-ready", {timeout:30000}).catch(e => ({ unread: e.message }));
-  const [n, up] = await Promise.all([api("/api/nodes"), api("/api/nodes/uptime").catch(e => ({ unread: e.message })), loadHardwareFeatures()]);
+  const local = window.fleetAll?.() && window.FLEET?.view?.self;
+  const [n, up] = await Promise.all([api("/api/nodes"), api("/api/nodes/uptime", local
+    ? {headers:{"X-Homestead-Cluster":local}} : {}).catch(e => ({ unread: e.message })), loadHardwareFeatures()]);
+  const members = new Set(n.filter(host => host.site?.id && !host.site.self).map(host => host.site.id));
+  const reports = await Promise.all([...members].map(async id => [id, await api("/api/nodes/uptime", {
+    headers:{"X-Homestead-Cluster":id}, timeout:6000
+  }).catch(e => ({unread:e.message}))]));
+  if (STATE.data.restartRead !== read) return;
+  STATE.data.memberUptime = new Map(reports);
   STATE.data.nodes = n;
   noteNodeUptime(up);
   // The Nov 2026 mockup: cards on a computer, the comparison on a phone, unless

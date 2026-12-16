@@ -27,7 +27,7 @@ test("each section has an icon drawn in the sprite, and the groups read in order
 });
 
 test("every attention item says which section holds it", () => {
-  const helpers = between(network, "function networkAttention(data)", "function networkAttentionCounts");
+  const helpers = between(network, "function networkAttention(data)", "/* Opens a section and shows one row");
   const run = { CSS: { escape: s => String(s) } };
   vm.createContext(run);
   vm.runInContext(helpers + "\nthis.networkAttention = networkAttention;", run);

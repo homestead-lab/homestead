@@ -189,8 +189,14 @@ class WhatItSays(Fixture):
         allowed = (set(METRICS.SELF_HEALTH.LOOP_WORDS) | set(METRICS.LOOP_STATES) | set(METRICS.JOB_STATES)
                    | set(METRICS.SOURCES) | {"kube_api", "data_writable", "warning", "critical", "ready", "not_ready",
                                              "stopped", METRICS.SELF_HEALTH.VERSION})
+        counted = set(METRICS.COUNTERS.LABEL.values())
         for name, value in LABEL.findall(body):
-            self.assertIn(value, allowed, f"{name}={value}")
+            if name in counted:
+                # A counter's own values (tests/test_metrics_counters.py): a job kind, a status, a class or
+                # a channel, whatever this process has counted so far, so a short word and never a name.
+                self.assertRegex(value, r"^[a-z0-9][a-z0-9_-]{0,39}$", f"{name}={value}")
+            else:
+                self.assertIn(value, allowed, f"{name}={value}")
 
     def test_a_source_that_fails_is_left_out_and_says_so(self):
         with mock.patch.object(METRICS.SELF_HEALTH, "replicas_now", side_effect=RuntimeError("secret-node-1 down")):

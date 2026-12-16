@@ -3,12 +3,12 @@
 Homestead - a friendly homelab control plane for Harvester, Rancher and Longhorn.
 Pure Python stdlib: no pip install at runtime, so it starts even with no internet.
 """
-import html, json, os, re, signal, ssl, sys, time, threading, urllib.request, urllib.parse, urllib.error
+import html, json, os, re, ssl, sys, time, threading, urllib.request, urllib.parse, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import homestead_http as HTTP
-import homestead_api_errors as API_ERRORS
+import homestead_http as HTTP, homestead_env as ENV, homestead_shutdown as SHUTDOWN
+import homestead_api_errors as API_ERRORS, homestead_request_errors as REQUEST_ERRORS
 import homestead_route_policy as ROUTE_POLICY
-import homestead_version as RELEASE
+import homestead_version as RELEASE, homestead_sa_token as SA_TOKEN
 from contextlib import nullcontext
 
 # Imported ahead of the feature modules because settings are read during start.
@@ -59,7 +59,7 @@ def api_origin(environ=os.environ):
 
 SA = "/var/run/secrets/kubernetes.io/serviceaccount"
 API = api_origin()
-TOKEN = open(f"{SA}/token").read().strip() if os.path.exists(f"{SA}/token") else ""
+TOKEN = SA_TOKEN.Token(f"{SA}/token")   # read again every minute and after a 401 (#1734)
 CTX = ssl.create_default_context(cafile=f"{SA}/ca.crt") if os.path.exists(f"{SA}/ca.crt") else ssl._create_unverified_context()
 WEBROOT = os.environ.get("WEBROOT", "/web")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -987,94 +987,10 @@ CSP = "; ".join([
 ])
 
 
-# Policies are explicitly declared in homestead_route_policy.py. These sets
-# document the sensitive routes and the user-owned account routes.
-# Enforced here, server-side. The UI hides what you cannot do as a courtesy,
-# but a viewer who hand-crafts the request still gets a 403.
-ADMIN_ROUTES = {
-    "/api/disks/v2/plan", "/api/disks/v2/start", "/api/disks/v2/status",
-    "/api/disks/v2/prepare-review", "/api/disks/v2/prepare",
-    "/api/longhorn/v2/plan", "/api/longhorn/v2/prepare", "/api/longhorn/v2/enable",
-    # The setup guide's checks that reach out, and its first opening.
-    "/api/setup/https-check", "/api/setup/opened",
-    # Who signed in, from where: other people's addresses and devices.
-    "/api/auth/history",
-    "/api/node/power", "/api/node/drain", "/api/node/cordon", "/api/node/hardware",
-    "/api/sources", "/api/sources/delete", "/api/sources/browse",
-    "/api/sources/scan", "/api/sources/trust",
-    "/api/sources/containers", "/api/sources/inspect", "/api/sources/measure",
-    # A server's VMs, one shut down there, and one copied across.
-    "/api/sources/vms", "/api/sources/vms/shutdown", "/api/vms/import-unraid", "/api/vms/import-unraid/room",
-    "/api/import", "/api/import/preview", "/api/imports/delete", "/api/imports/cleanup-plan",
-    "/api/vm-disks/import",
-    "/api/shares", "/api/shares/edit", "/api/shares/delete", "/api/shares/options",
-    "/api/shares/nfs", "/api/self/nfs", "/api/addons/nfs/remove", "/api/shares/recycle", "/api/shares/recycle/empty",
-    "/api/storage/classes/default", "/api/storage/classes/delete", "/api/storage/classes/cleanup",
-    "/api/network/service/delete",
-    "/api/images/cleanup", "/api/images/scan", "/api/images/forget-rollback", "/api/images/vm/delete",
-    "/api/volumes/delete", "/api/volumes/chown",
-    # A class change stops workloads and swaps their volume underneath them.
-    "/api/volumes/reclass/start", "/api/volumes/old-copies/remove", "/api/self/samba",
-    "/api/addons/smb/remove",
-    "/api/shares/repair", "/api/shares/users", "/api/shares/users/delete",
-    # Carrying a stopped job on runs its remaining steps - a swap, for one.
-    "/api/operations/resume",
-    "/api/operations/power-recovery/preview", "/api/operations/power-recovery/resolve",
-    "/api/operations/vm-recovery/preview", "/api/operations/vm-recovery/resolve",
-    "/api/operations/storage-recovery/preview", "/api/operations/storage-recovery/act",
-    "/api/network/vips/add", "/api/network/vips/remove", "/api/network/vips/label", "/api/network/vips/default", "/api/network/vm-networks",
-    "/api/snapshot-files/plan", "/api/snapshot-files/status", "/api/snapshot-files/list",
-    "/api/snapshot-files/download", "/api/snapshot-files/start", "/api/snapshot-files/close",
-    "/api/node/smart/test",
-    # Installing the probe stands a privileged container on every node.
-    "/api/node/probe/install", "/api/node/probe/remove",
-    "/api/node/probe/allocation", "/api/node/probe/allocation/check",
-    # Object storage holds every backup, and its keys.
-    "/api/objectstore/deploy", "/api/objectstore/longhorn", "/api/objectstore/remove",
-    # Starting or stopping the store that lets workloads move out.
-    "/api/objectstore/transfers", "/api/move/clusters/transfers",
-    # A cluster's credentials, and what they reach.
-    "/api/move/clusters/add", "/api/move/clusters/remove", "/api/move/remote",
-    "/api/move/clusters/check", "/api/move/clusters/readiness", "/api/move/clusters/storage", "/api/move/clusters/target",
-    # Homestead's configuration: every password hash and key it holds.
-    "/api/config/parts", "/api/config/backup", "/api/config/inspect", "/api/config/restore",
-    # Linking clusters hands every linked Homestead admin over this one.
-    "/api/fleet/join", "/api/fleet/accept", "/api/fleet/remove", "/api/fleet/leave",
-    "/api/fleet/address", "/api/fleet/sync", "/api/fleet/link-legacy",
-    # Joining and removing hosts: the join token, disk wipes, a DHCP responder.
-    "/api/onboard/guide", "/api/cluster/cleanup", "/api/cluster/removal",
-    "/api/cluster/remove-node", "/api/cluster/cleanup/run",
-    # The source side of a move stops workloads, hands over definitions -
-    # a VM's cloud-init Secrets among them - and the keys to the bucket.
-    "/api/move/definition", "/api/move/target", "/api/move/source-status", "/api/move/source",
-    # The destination side creates, restores and removes.
-    "/api/move/plan", "/api/move/start", "/api/move/moves/retry",
-    "/api/move/moves/abandon", "/api/move/moves/finish", "/api/move/moves/dismiss",
-    "/api/lh/target", "/api/lh/job/delete", "/api/lh/snapshot/delete", "/api/lh/snapshot/revert",
-    "/api/lh/restore", "/api/lh/backup/delete", "/api/lh/group/delete",
-    # Installing Longhorn or KubeVirt changes the cluster itself.
-    "/api/addons/longhorn", "/api/addons/kubevirt", "/api/addons/kubevirt/emulation",
-    "/api/addons/multus", "/api/addons/multus/repair", "/api/addons/kube-vip",
-    "/api/platform/baseline/install",
-    # Which share folders the ISO library reads, and deleting an ISO's volume.
-    "/api/vm/isos/folders", "/api/vm/isos/delete", "/api/vm/isos/browse", "/api/vm/isos/keep",
-    # Upgrading the platform: the cluster, Longhorn, KubeVirt, CDI.
-    "/api/cluster/components/upgrade", "/api/cluster/components/manage-operator", "/api/cluster/upgrades/start",
-    "/api/longhorn/v2/upgrade/review", "/api/longhorn/v2/upgrade/settings",
-    # The VM image store downloads gigabytes into the cluster.
-    "/api/vm/store/keep", "/api/vm/store/auto", "/api/vm/store/forget", "/api/vm/store/refresh",
-    # Homestead's own permissions, and the namespaces apps live in.
-    "/api/self/permissions", "/api/namespaces/create", "/api/namespaces/delete",
-}
-# Declared beside their handlers (homestead_routes.py) and admin-only.
-ADMIN_ROUTES |= {route.path for route in MODULE_ROUTES.table().values() if route.role == "admin"}
-# things a signed-in user may always do to their own account
-SELF_ROUTES = {"/api/auth/preferences/dashboard", "/api/auth/logout", "/api/auth/password", "/api/auth/signout-everywhere",
-               # Which linked cluster this browser is looking at.
-               "/api/fleet/switch",
-               # Notifications on your own devices, and what they are shown.
-               "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
-               "/api/push/status", "/api/alerts/pending", "/api/alerts/acknowledge", "/api/alerts/delivered"}
+# Built once at start-up, so a bad route declaration in a module fails here,
+# not at the first request. Roles: homestead_route_policy.py and each module's
+# ROUTES; needed_role() below is the one check.
+MODULE_ROUTES.table()
 
 
 def needed_role(path, method):
@@ -1573,7 +1489,7 @@ class H(HTTP.LimitedHandler):
         except urllib.error.HTTPError as e:
             return self._send(e.code, {"error": API_ERRORS.message(e, 500)})
         except Exception as e:
-            return self._send(500, {"error": getattr(e, "whole", str(e))})
+            return REQUEST_ERRORS.unexpected(self, e)
 
     @REQUEST_SCOPE.unbinds_after(self_data_request)
     def do_POST(self):
@@ -1612,7 +1528,7 @@ class H(HTTP.LimitedHandler):
         except urllib.error.HTTPError as e:
             return self._send(e.code, {"error": API_ERRORS.message(e)})
         except Exception as e:
-            return self._send(500, {"error": getattr(e, "whole", str(e))})
+            return REQUEST_ERRORS.unexpected(self, e)
 
     @REQUEST_SCOPE.unbinds_after(self_data_request)
     def do_DELETE(self):
@@ -1634,7 +1550,7 @@ class H(HTTP.LimitedHandler):
         except urllib.error.HTTPError as e:
             return self._send(e.code, {"error": API_ERRORS.message(e, 500)})
         except Exception as e:
-            return self._send(500, {"error": getattr(e, "whole", str(e))})
+            return REQUEST_ERRORS.unexpected(self, e)
 
 
 def start_background_tasks():
@@ -1736,7 +1652,7 @@ def finish_self_data_boot():
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8080"))
+    port = ENV.number("PORT", 8080, minimum=0, maximum=65535)  # 0: any free port (tests)
     http_server = HTTP.BoundedHTTPServer(("0.0.0.0", port), H)
     # First, and independent of everything that reads the data: a stale data
     # mount is mended only by a new pod.
@@ -1745,8 +1661,8 @@ if __name__ == "__main__":
         threading.Thread(target=finish_self_data_boot, name="data-move-startup", daemon=True).start()
     else:
         start_background_tasks()
-    # On a rolling update or a drain, hand the lease over now rather than
-    # leaving the others to wait out its expiry.
-    signal.signal(signal.SIGTERM, lambda *_: (LEADER.release(), os._exit(0)))
+    # On a rolling update or a drain: hand the lease over, leave the Service,
+    # finish what is in flight, then exit (homestead_shutdown).
+    SHUTDOWN.install(http_server)
     print(f"Homestead listening on :{port}", flush=True)
     http_server.serve_forever()

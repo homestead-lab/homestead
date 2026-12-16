@@ -337,10 +337,12 @@ class Ops:
     def read(self):
         return self.items
 
-    def record_phase(self, op_id, phase, progress, message, owner=None, **updates):
+    def record_phase(self, op_id, phase, progress, message, owner=None, expect_worker=None, **updates):
         item = self.items[0]
         worker = item["ref"].get("worker")
         if owner and worker and worker != owner:
+            raise OPS.Superseded(f"{worker} carries this job on now")
+        if expect_worker is not None and worker != expect_worker:
             raise OPS.Superseded(f"{worker} carries this job on now")
         if item["status"] in ("succeeded", "failed", "cancelled"):
             raise ValueError("Maintenance job has ended; refusing further actions")
@@ -361,6 +363,7 @@ class JobFixture(PlanBase):
                 mock.patch.object(PROMOTE, "OPS_RECORD", self.ops.record_phase),
                 mock.patch.object(PROMOTE, "OPS_READ", self.ops.read),
                 mock.patch.object(PROMOTE, "POD", "homestead-a"),
+                mock.patch("homestead_power_jobs.own_restarts", lambda: 0),
                 mock.patch.object(PROMOTE, "_thread", lambda target: target()),
                 mock.patch.object(PROMOTE, "is_leader", lambda: True),
                 mock.patch.object(NODE_ACTIONS, "set_cordon", lambda n, on: self.cordons.append((n, on))),
@@ -597,6 +600,62 @@ class FixTests(JobFixture):
             item = self.started()
         self.assertFalse(any("systemd-run" in s for _, s in self.host.calls))
         self.assertNotEqual("failed", item["status"])
+
+    def taken_over_from(self, worker, gone):
+        """The job as a new leader finds it: draining, worker named."""
+        with mock.patch.object(PROMOTE, "is_leader", lambda: False):
+            item = self.started()
+        item["ref"]["worker"] = worker
+        self.enterContext(mock.patch("homestead_power_jobs.power_worker_gone", lambda pod, restarts=None: gone))
+        return item
+
+    def test_a_new_leader_leaves_the_drain_to_an_old_worker_still_running(self):
+        """#1734: relaunching while the old worker still drains drains the host twice."""
+        item = self.taken_over_from("homestead-b", gone=False)
+        PROMOTE.status(item)
+        self.assertEqual([], self.drains)
+        self.assertEqual("homestead-b", item["ref"]["worker"])
+
+    def test_a_new_leader_carries_on_once_the_old_worker_has_gone(self):
+        item = self.taken_over_from("homestead-b", gone=True)
+        PROMOTE.status(item)
+        self.assertEqual([("app-1", True)], [d for d in self.cordons if d[1]][:1])
+        self.assertEqual(1, len(self.drains))
+        self.assertEqual("homestead-a", item["ref"]["worker"])
+
+    def test_the_claim_records_the_workers_container_restarts(self):
+        item = self.started()
+        self.assertEqual(0, item["ref"]["worker_restarts"])
+
+    def test_a_new_leader_carries_on_once_the_old_workers_container_restarted(self):
+        """The pod lives on, Running, but the process that drained died with its
+        container: no copy works on the job, so the host would stay cordoned."""
+        import homestead_names as NAMES
+        import homestead_power_jobs as POWER_JOBS
+        with mock.patch.object(PROMOTE, "is_leader", lambda: False):
+            item = self.started()
+        item["ref"].update(worker="homestead-b", worker_restarts=0)
+        pod = {"metadata": {"name": "homestead-b"}, "status": {"phase": "Running", "containerStatuses": [
+            {"name": NAMES.BRAND, "restartCount": 1}]}}
+        self.enterContext(mock.patch.object(POWER_JOBS, "kget", lambda path: pod))
+        PROMOTE.status(item)
+        self.assertEqual(1, len(self.drains))
+        self.assertEqual("homestead-a", item["ref"]["worker"])
+
+    def test_a_worker_whose_drain_fails_after_another_took_over_leaves_the_host_cordoned(self):
+        """The old worker's error path must not uncordon a host the new worker drains."""
+        def taken_then_failed(*a, **k):
+            self.ops.items[0]["ref"]["worker"] = "homestead-b"
+            raise ValueError("The drain stopped: a pod would not leave")
+        with mock.patch.object(NODE_ACTIONS, "drain", taken_then_failed):
+            self.started()
+        self.assertNotIn(("app-1", False), self.cordons)
+
+    def test_a_drain_that_fails_on_its_own_worker_still_uncordons(self):
+        with mock.patch.object(NODE_ACTIONS, "drain", mock.Mock(side_effect=ValueError("a pod would not leave"))):
+            item = self.started()
+        self.assertIn(("app-1", False), self.cordons)
+        self.assertEqual("failed", item["status"])
 
     def test_cancelled_before_launch_launches_nothing(self):
         def cancel(*a, **k):

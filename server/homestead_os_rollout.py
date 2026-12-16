@@ -28,10 +28,12 @@ them off - a file in /etc/apt/apt.conf.d switching them off, removed again
 to let them go - on every Ready host while a rollout runs, the ones outside it
 too, and for good when the settings say Homestead manages updates.
 """
+import copy
 import datetime
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.error
 
@@ -101,6 +103,9 @@ NOTE_LIMIT = 2000
 INSTALL_LOOK = 60
 # A host that does not answer is looked at half as often after each failed look, down to this.
 INSTALL_LOOK_MAX = 15 * 60
+# While a run's host installs, it is looked at this often at most: each look is a
+# helper pod on that host, as a lone host update job's is (homestead_job_cadence, #975).
+RUN_LOOK = 30
 clock = time.monotonic
 _lock = SHARED.SharedLock("os-rollout")
 
@@ -120,6 +125,12 @@ def _transient(error):
     if isinstance(error, urllib.error.HTTPError):
         return error.code == 429 or error.code >= 500
     return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def _policy_busy(error):
+    """The platform policy lock's own timeout: a platform or kernel change holds it."""
+    lock = VALIDATED.POLICY_LOCK
+    return isinstance(error, TimeoutError) and str(error) in (lock.busy, lock.busy_retried)
 
 
 def _path():
@@ -612,6 +623,13 @@ def _alert(fact):
 # own answer): its note, and the reason the summary gives.
 NEEDS_RESTART = "It needs a restart, which this run does not do."
 NOT_RESTARTING = "this run does not restart hosts"
+# A first host whose wait ran on updates it installed that wait for a restart (restarts
+# off): the job and the alert say so, so its passed wait does not read as a tested restart.
+UNRESTARTED = " (installed, not restarted)"
+
+
+def _soaked_unrestarted(rollout):
+    return bool((rollout.get("soak") or {}).get("unrestarted"))
 
 
 def _result(rollout, ok, note, **extra):
@@ -664,7 +682,7 @@ def _pending_kernel(facts):
 
 def _ordinary_restart(rollout, node, name, config):
     """An ordinary OS update can encounter an image installed outside this run."""
-    with VALIDATED.POLICY_LOCK:
+    with VALIDATED.POLICY_LOCK.waiting():    # the run's own restart: it waits, a person's request is bounded
         policy = VALIDATED.settings()["host"]
         if rollout.get("kernel_policy", policy) != policy:
             raise ValueError("The kernel policy changed. Review the host restart again.")
@@ -729,6 +747,11 @@ def step(state, now=None):
                 rollout["stop"], rollout["canary_unrestarted"] = True, True
                 return True
             rollout["phase"], rollout["soak"] = "canary", {"name": rollout["canary"], "since": now}
+            if first.get("installed") and first.get("restart_needed") and not first.get("restarted"):
+                # Restarts off: the wait is kept, but the host runs what it ran before the
+                # updates it installed, so the job and the alert say so (W2 item 2, 11-5). A
+                # host that was already up to date installed nothing, and reads as before.
+                rollout["soak"]["unrestarted"] = True
             # The run's own wait: a setting changed since does not change it. A run saved
             # before #1652 has none, and its canary keeps a day (homestead_os_canary.wait_of).
             if rollout.get("soak_s") is not None:
@@ -738,7 +761,8 @@ def step(state, now=None):
                 # A continued run whose first host already runs its updates: the
                 # time it has run counts. Alerts still count from now.
                 rollout["soak"]["credit"] = rollout["canary_credit"]
-            rollout["message"] = (f"{rollout['canary']} is the canary: the other hosts follow "
+            rollout["message"] = (f"{rollout['canary']} is the canary{UNRESTARTED if rollout['soak'].get('unrestarted') else ''}: "
+                                  "the other hosts follow "
                                   + (f"after {CANARY.span(wait)} of it passing" if wait else "once it passes its checks"))
             return True
         if rollout.get("stop") or rollout["index"] >= len(rollout["nodes"]):
@@ -775,7 +799,7 @@ def step(state, now=None):
                 rollout["failed"] = True
                 return True
             rollout["phase"] = "staging-kernel"
-            _save(state)
+            _write_ahead(state)
             try:
                 host_os.stage_move_kernel(name, facts, rollout)
             except Exception as error:
@@ -787,15 +811,18 @@ def step(state, now=None):
             return True
         if "reviewed_kernels" in rollout:
             node["reviewed_kernel"] = rollout["reviewed_kernels"].get(name, {})
-        candidate = KERNEL_COMBINATION.updates([name]).get(name, {})
+        candidate = KERNEL_COMBINATION.updates([name], fresh=True).get(name, {})
         facts = PACKAGE_POLICY.inventory(facts, validated=bool(candidate), offer=candidate)
         node.update(updates=len(facts.get("updates") or []), security=facts.get("security", 0))
         if node["updates"] or candidate.get("kernel") or node.get("reviewed_kernel"):
-            node["reviewed_policy"] = rollout.get("kernel_policy", "validated")
+            # The run's own step (retried): it waits for a platform change rather
+            # than failing on the bound a person's request has.
+            node["reviewed_policy"], node["retried"] = rollout.get("kernel_policy", "validated"), True
             try:
                 host_os.upgrade_begin(name, facts, node)
             finally:
                 node.pop("reviewed_policy", None)
+                node.pop("retried", None)
             rollout["phase"], node["since"] = "installing", now
             rollout["message"] = f"Installing {node['updates']} update{'s' if node['updates'] != 1 else ''} on {name}"
         elif facts.get("reboot") and config["reboot"] == "when-needed":
@@ -806,18 +833,28 @@ def step(state, now=None):
             _result(rollout, True, "up to date")
         return True
     if phase == "installing":
+        looked = node.get("looked")
+        if (isinstance(looked, (int, float)) and 0 <= now - looked < RUN_LOOK
+                and now - node.get("since", now) <= INSTALL_LIMIT):
+            return False
+        node["looked"] = now
         # A launch that timed out is read only by its own id: an older result
         # on the host must not move the rollout on to a restart.
         state_now = host_os.upgrade_state(name, **({"run": node.get("run", "")} if node.get("unconfirmed") or rollout.get("move") else {}))
         if not state_now["running"]:
             host_os.upgrade_done(name, node)
+            node.pop("looked", None)
         if state_now["running"]:
+            # Moved only when what it says changed: tick takes another step
+            # straight away while one moves, and here that is another look.
+            said = (rollout.get("message"), rollout.get("output"))
             if now - node.get("since", now) > INSTALL_LIMIT:
                 # Its install is in a state no one knows: failed, as an install that stopped with an error is (#1530).
                 _left_installing(state, name, now)
                 _result(rollout, False, f"updates did not finish within two hours. See {host_os.LOG} there")
                 rollout["stop"], rollout["failed"] = True, True
-            elif node.get("unconfirmed") and not state_now.get("active"):
+                return True
+            if node.get("unconfirmed") and not state_now.get("active"):
                 # The log's last line may be an earlier install's.
                 rollout["message"] = (f"{name} needs attention: the update launch did not finish within "
                                       f"{node['unconfirmed']:g} seconds, so Homestead cannot tell whether it started. "
@@ -830,7 +867,7 @@ def step(state, now=None):
                                       f"Installing updates on {name}. Its latest output is in the job's Log, under Jobs.")
             else:
                 rollout["message"] = f"Installing updates on {name}"
-            return True
+            return said != (rollout.get("message"), rollout.get("output"))
         if state_now.get("code") not in ("0", 0):
             _result(rollout, False, f"the package manager stopped with code {state_now.get('code')}. "
                                     f"Its output is in {host_os.LOG} there")
@@ -840,7 +877,7 @@ def step(state, now=None):
         if facts.get("reboot") and config["reboot"] == "when-needed":
             rollout["phase"], rollout["message"] = "restart", f"Updates are installed on {name}. Restarting it."
         elif facts.get("reboot"):
-            _result(rollout, True, "Updates installed. " + NEEDS_RESTART, restart_needed=True)
+            _result(rollout, True, "Updates installed. " + NEEDS_RESTART, restart_needed=True, installed=True)
         else:
             _result(rollout, True, "updates installed")
         return True
@@ -876,8 +913,11 @@ def step(state, now=None):
         try:
             if rollout.get("move"):
                 import homestead_move_kernel as MOVE
-                with VALIDATED.POLICY_LOCK:
-                    if rollout.get("stop"):
+                with VALIDATED.POLICY_LOCK.waiting():    # the run's own restart: it waits, a person's request is bounded
+                    # A Stop that came while this waited for the lock is read from the file
+                    # (an atomic replace, so no OS update lock is taken inside this one).
+                    stored = _load().get("rollout") or {}
+                    if rollout.get("stop") or (stored.get("id") == rollout.get("id") and stored.get("stop")):
                         return _stopped_waiting(rollout, "Stopped before the kernel restart.")
                     staged = MOVE.authorize(rollout, name, restarting=True)
                     facts = host_os.read(name)
@@ -904,7 +944,9 @@ def step(state, now=None):
                     return _stopped_waiting(rollout, wait_why)
                 node["attempts"] -= 1
                 node["waiting"], node["wait_why"] = True, wait_why
-                rollout["message"] = f"The Kubernetes API is busy ({str(error)[:60]}), so restarting {name} is tried again."
+                rollout["message"] = (f"Another platform or kernel change is running, so restarting {name} is tried again."
+                                      if _policy_busy(error) else
+                                      f"The Kubernetes API is busy ({str(error)[:60]}), so restarting {name} is tried again.")
                 return True
             parts = {}
             for part in getattr(error, "reasons", None) or []:
@@ -956,7 +998,14 @@ def step(state, now=None):
             node["restarted"] = True
             _result(rollout, True, "updates installed and restarted")
             return True
-        if status in ("failed", "cancelled") or not item:
+        if status == "cancelled":
+            # A person cancelled the restart before it was sent (#1736): the host keeps its
+            # updates and waits for someone, as when the review refuses it. Never tried again.
+            _uncordon(rollout)
+            _result(rollout, True, f"updates installed, but the restart was not done: {(item.get('message') or '')[:NOTE_LIMIT]}",
+                    restart_needed=True)
+            return True
+        if status == "failed" or not item:
             message = item.get("message") or "its restart job is gone"
             # The power job's words for "nothing reached the host", old and new.
             if any(words in message.lower() for words in ("nothing was sent", "stopped before the restart or shutdown was sent",
@@ -1053,12 +1102,18 @@ def _finish(state, rollout, now):
         # What happened to which host, first (#1527): the canary is the one host done.
         first = results[0] if results else {}
         why = rollout["canary_failed"]
-        words = [f"{rollout['canary']} was updated first{', and restarted' if first.get('restarted') else ''}, "
+        how = ", and restarted" if first.get("restarted") else UNRESTARTED if _soaked_unrestarted(rollout) else ""
+        words = [f"{rollout['canary']} was updated first{how}, "
                  f"then its check stopped the update. {why[:1].upper()}{why[1:]}"]
     elif rollout.get("canary_unrestarted"):
         words = [f"{rollout['canary']} was updated first but not restarted, so the update stopped there and the other "
                  f"hosts were left as they are. They follow only once {rollout['canary']} has run its updates"
                  + (f" for {CANARY.span(wait)}" if (wait := CANARY.wait_s(rollout.get('soak_s'))) else " and passed its checks")]
+    if rollout.get("canary_passed") and _soaked_unrestarted(rollout):
+        words.append(f"{rollout['canary']} went first{UNRESTARTED}")
+    if (rollout.get("canary_passed") or rollout.get("canary_failed")) and _soaked_unrestarted(rollout):
+        # Named once: the words above already say it waits for a restart.
+        waiting = [r for r in waiting if r["node"] != rollout["canary"]]
     one_copy = [r for r in waiting if "one_copy" in r]
     if one_copy:
         named = [r["node"] for r in one_copy]
@@ -1198,6 +1253,78 @@ def _window_lost(state, now):
         _window_alert(current)
 
 
+def _same_step(before, fresh):
+    """Whether fresh still holds the step that was taken from before: the same run,
+    running, at the same phase and host, with no step written since (another leader
+    for a moment can go restart, restarting, restart again). Stop, Save settings and
+    the hold round change none of these."""
+    def where(state):
+        rollout = state.get("rollout") or {}
+        return (rollout.get("id"), rollout.get("status"), rollout.get("phase"), (rollout.get("node") or {}).get("name"),
+                rollout.get("steps_written", 0))
+    return where(before) == where(fresh)
+
+
+def _merged(before, mine, fresh):
+    """The step's changes (mine against before) on top of fresh: what someone
+    else changed meanwhile and the step did not (a Stop, the settings) stays."""
+    def merge(old, new, now):
+        out = dict(now)
+        for key in set(old) | set(new):
+            if key in new and (key not in old or new[key] != old[key]):
+                out[key] = new[key]
+            elif key not in new and key in old:
+                out.pop(key, None)
+        return out
+    state = merge(before, mine, fresh)
+    if isinstance(mine.get("rollout"), dict) and isinstance(fresh.get("rollout"), dict):
+        state["rollout"] = merge(before.get("rollout") or {}, mine["rollout"], fresh["rollout"])
+    return state
+
+
+# The step tick() is running on this thread: the state it was taken from, which a
+# write ahead (_write_ahead) moves on so the step's own write is not read as another's.
+_TICK = threading.local()
+
+
+class _Moved(Exception):
+    """Another leader moved the run before the step could write ahead: the step stops there."""
+
+
+def _sync(target, source):
+    """target made equal to source in place, keeping the nested dicts a step holds."""
+    for key in list(target):
+        if key not in source:
+            del target[key]
+    for key, value in source.items():
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            _sync(target[key], value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
+def _write_ahead(state):
+    """Save the step's state now, before something that must not happen twice
+    (#1767's kernel launch). Inside tick() it goes through the same locked
+    compare-and-merge as the step's write-back, which then starts from it; a run
+    another leader moved meanwhile raises _Moved, before anything is launched.
+    Never called with POLICY_LOCK held: that lock is taken after this one."""
+    before = getattr(_TICK, "before", None)
+    with _lock:
+        if before is None:
+            _save(state)
+            return
+        fresh = _load()
+        if not _same_step(before, fresh):
+            raise _Moved()
+        merged = _merged(before, state, fresh)
+        if isinstance(merged.get("rollout"), dict):
+            merged["rollout"]["steps_written"] = (before.get("rollout") or {}).get("steps_written", 0) + 1
+        _save(merged)
+    _sync(state, merged)
+    _TICK.before = copy.deepcopy(merged)
+
+
 def tick(now=None):
     """Keep holds as the settings say, start a due window, move a rollout on."""
     p = platform() or {}
@@ -1220,14 +1347,34 @@ def tick(now=None):
     moved = False
     for _ in range(4):
         _hold_round(now)
+        # The step's host work (a package-list refresh, a look at an install, a
+        # restart's review) is outside the lock, so Stop, Save settings and Start
+        # never wait on a host, as _hold_round's tries don't. Its result is
+        # written to a fresh read, for the same step of the same run only.
         with _lock:
             state = _load()
-            try:
-                advanced = step(state, now)
-                for key in ("error_since", "error_last"):
-                    (state.get("rollout") or {}).pop(key, None)
-            except Exception as error:
-                advanced = _failing(state, error, now)
+        _TICK.before = copy.deepcopy(state)
+        try:
+            advanced = step(state, now)
+            for key in ("error_since", "error_last"):
+                (state.get("rollout") or {}).pop(key, None)
+        except _Moved:
+            with _lock:
+                state = _load()
+            break    # another tick moved this run before the step wrote ahead: its state stands
+        except Exception as error:
+            advanced = _failing(state, error, now)
+        finally:
+            before = _TICK.before
+            _TICK.before = None
+        with _lock:
+            fresh = _load()
+            if not _same_step(before, fresh):
+                state = fresh
+                break    # another tick (a new leader) moved this run meanwhile: its state stands
+            state = _merged(before, state, fresh)
+            if isinstance(state.get("rollout"), dict):
+                state["rollout"]["steps_written"] = (before.get("rollout") or {}).get("steps_written", 0) + 1
             _save(state)
         moved = moved or advanced
         if not advanced:
@@ -1285,8 +1432,10 @@ def alert_facts():
     if not stopped:
         return [_one_copy_fact(rollout, one_copy)]
     canary, left = rollout["canary"], [n for n in rollout["nodes"][rollout.get("index") or 0:] if n != rollout["canary"]]
+    found = f"found a problem during its {'day' if CANARY.wait_s(rollout.get('soak_s')) == CANARY.SOAK else 'wait'}"
     why = (f"{canary} was updated but not restarted" if rollout.get("canary_unrestarted")
-           else f"{canary}'s check found a problem during its {'day' if CANARY.wait_s(rollout.get('soak_s')) == CANARY.SOAK else 'wait'}")
+           else f"The check of {canary}{UNRESTARTED} {found}" if _soaked_unrestarted(rollout)
+           else f"{canary}'s check {found}")
     return [{"key": f"os-update-stopped:{rollout.get('id')}", "category": "degraded", "severity": "degraded",
              "title": "An OS update stopped after its first host",
              "resolved": "The stopped OS update no longer needs attention",
@@ -1374,7 +1523,7 @@ def _chosen(names):
     return list(dict.fromkeys(names))
 
 
-def preview(names, first=None, source=SAVED_FIRST, soak=None):
+def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False):
     """What an update of these hosts would do, for its review, and what the
     restart checks would say today. Read only. Hosts in the order they would
     run. blocked says why it can't start now; restart_refusal only means that
@@ -1383,7 +1532,8 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
     agreeing to, not the time anything was read; the reasons are not in it, as
     the words already are. first_host is the host that would go first (first,
     else the settings', else automatic; _first_host), and soak_s how long the
-    others wait for it (soak, else the settings')."""
+    others wait for it (soak, else the settings'). fresh: the kernel offer worked
+    out now, not the last minute's, for a Start or Continue that compares tokens."""
     names = _chosen(names)
     p = platform(30) or {}
     if p.get("harvester") or p.get("distribution") not in ("k3s", "rke2"):
@@ -1396,7 +1546,7 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None):
     except Exception:
         lone = []   # the alert says it too
     hosts = []
-    offers = KERNEL_COMBINATION.updates(names)
+    offers = KERNEL_COMBINATION.updates(names, fresh=fresh)
     for name in sorted(names, key=lambda name: (name == own, name)):
         facts = host_os.stored(name) or {}
         offer = PACKAGE_POLICY.kernel_observation(facts, offers.get(name, {}))
@@ -1459,7 +1609,7 @@ def start_asked(body=None):
                 "detail": f"Updating {len(rollout['nodes'])} hosts one at a time. Follow it under Jobs."}
     names = _chosen(body["nodes"])
     answer = _one_copy_answer(body)
-    review = preview(names)
+    review = preview(names, fresh=True)
     if review["blocked"]:
         raise ValueError(review["blocked"])
     if body.get("review_token") != review["review_token"]:
@@ -1546,7 +1696,7 @@ def _credit(name, now, limit=CANARY.SOAK):
     return int(min(limit, max(0, now - since)))
 
 
-def continue_preview(now=None):
+def continue_preview(now=None, fresh=False):
     """What continuing the stopped run would do, read now: its first host and the
     hosts it left alone, each with what its restart checks say today (preview),
     and how long the first host has already run its updates (credit_s). It keeps
@@ -1558,7 +1708,7 @@ def continue_preview(now=None):
     canary = rollout["canary"]
     rest = [name for name in rollout["nodes"][rollout.get("index") or 0:] if name != canary]
     soak = int(CANARY.wait_s(rollout.get("soak_s")))
-    review = preview([canary] + rest, first=canary, source="the stopped update's first host", soak=soak)
+    review = preview([canary] + rest, first=canary, source="the stopped update's first host", soak=soak, fresh=fresh)
     first = review["first_host"]["name"] or canary
     review.update(canary=first, credit_s=_credit(canary, now or time.time(), soak) if first == canary else 0,
                   stopped=rollout.get("message") or "", continues=rollout.get("id"))
@@ -1571,7 +1721,7 @@ def continue_asked(body=None):
     left alone. A review that no longer holds is refused (409) with a fresh one."""
     body = body or {}
     answer = _one_copy_answer(body)
-    review = continue_preview()
+    review = continue_preview(fresh=True)
     if review["blocked"]:
         raise ValueError(review["blocked"])
     if body.get("review_token") != review["review_token"] or body.get("continues") != review["continues"]:

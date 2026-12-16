@@ -50,6 +50,7 @@ Two pushes are timed, and a person asks for each: the [summary push](#summary-pu
 | Host services | Failed systemd units reported | A newly failed unit |
 | Host updates | Security updates, required restart, or automatic restarts without drain reported | Security-update count increases; other conditions recur after recovery |
 | Service address | Address has no route | Recurrence after confirmed recovery |
+| Homestead tasks | One of Homestead's own background tasks (as Settings > About > Homestead's health names them) is late, or keeps failing: three rounds in a row (two for a task that runs every half hour or less often), for at least 5 minutes. A round a data move holds back is not a failure. Critical for Jobs and Alerts, degraded for the rest; a hung Alerts task cannot raise its own alert, so for it the remedy is the hand-over: a leader whose Alerts or Jobs task has not finished a round for ten of its periods, and at least 5 minutes, hands the leader role to another copy | Recurrence after confirmed recovery |
 | UPS on battery | The UPS a NUT server reports has OB (on battery) in `ups.status`; raised at once and pushed as critical. With the UPS shutdown rule on, it says when the cluster shutdown starts ("in about 4 minutes") or what the rule did. A UPS that cannot be read keeps it as it was; a battery reading over 30 seconds old still raises it; removing the UPS ends it as removed | Low battery (`LB`), after the usual 60-second hold |
 | UPS not readable | Three reads in a row (about 30 seconds) with no answer, or with neither OL nor OB in `ups.status`; a last reading over 30 seconds old ("UPS readings are late"); or UPS settings that cannot be read | Recurrence after confirmed recovery |
 | UPS shutdown started | The UPS shutdown rule started the cluster shutdown; critical, raised at once, so quiet hours never hold it. A fresh mains reading ends it, or the rule turned off; an admin cancelling the shutdown or a shutdown that did not run ends it too (the latter raises **UPS shutdown not started**) | Recurrence after confirmed recovery |
@@ -62,6 +63,7 @@ Two pushes are timed, and a person asks for each: the [summary push](#summary-pu
 | UPS low battery on mains | With the rule on, the UPS reported low battery (`LB`) on a mains reading in the last hour: the battery may need replacing | Recurrence after confirmed recovery |
 | UPS shutdown rule failing | With the rule on, its part of the UPS round failed three rounds in a row, so it cannot start the shutdown; Homestead's health gives the kind of error | Recurrence after confirmed recovery |
 | UPS shutdown practice | **Practise UPS shutdown** raises what a real countdown would, with titles starting "Practice: " (on battery, and blocked with a count of checks), for admins only: in their bell and as a push to their devices. A warning, not critical, so quiet hours hold its push; raised at once, and ended when the practice run ends (or, if ending fails, at the UPS loop's next round). Other roles, the Timeline and the alert webhook do not get it | Each practice run |
+| Shared files not locked | A store on the data volume (alerts, push, history and others) could not lock its file, so other copies of Homestead are not held off its changes; the change is still saved. It names the stores and the error, and ends when each locks again (or after an hour without another failure) | Recurrence after confirmed recovery |
 | Failed job | A background operation fails | Once per operation |
 | Previous volume | A volume an app was moved off by Restore into app will be deleted within a day (info, under Warnings); a note when it is deleted, or kept because something mounts it again | Clears when it is kept, mounted again or deleted |
 | Scheduled job | A CronJob in any namespace: its last run failed (one that runs more than once an hour: no success for 30 minutes), or a run it was due to start has not started 15 minutes after its time (or its own starting deadline, if longer). Paused CronJobs and Longhorn's recurring jobs are not watched here. Runs that could not be read neither raise nor clear it | Recurrence after confirmed recovery |
@@ -72,6 +74,7 @@ Two pushes are timed, and a person asks for each: the [summary push](#summary-pu
 | Audit log | `audit.jsonl` on the data volume filled 10 MiB in under an hour (read from the files, so any copy's writes count); clears once a fill is slow again, or a day after the fast one | Recurrence after confirmed recovery |
 | Certificate expiry | A TLS Secret, webhook CA, cert-manager Certificate or the API server's certificate expires within 21 days (warning) or 7 days (critical), or has expired; a cert-manager renewal more than a day overdue. One that renews itself (cert-manager, or an operator's short-lived CA such as KubeVirt's and CDI's) alerts only once it has expired. Checked about hourly on the leader; a source that could not be read keeps its alerts | Inside 7 days, inside a day, expired |
 | API key expiry | Homestead API keys made to last over 30 days expire within 21 days: one alert for all of them, with no key names or owners | Inside 7 days, inside a day |
+| Alert checks | One or more of the checks above raised an error on every look for 10 minutes (a fault, or a permission missing after an upgrade): one warning, "Homestead cannot check some alerts", names them; their own alerts keep their last known state. Each failing check is also logged, the first time and then at most hourly. A component that is not installed (no Longhorn, say) is not a failure | Clears when every check reads again |
 
 SMART findings for the same drive are combined, retaining every reason and the
 highest severity. Drive identity uses its reported serial when available; without
@@ -377,6 +380,28 @@ An alert that was sent is always followed by its clear, even if it eased below
 that level first. Device tests are never sent. When more than 10 alerts arrive
 at once, the first 10 are sent and one more call says how many were left out.
 Calls go out one after another, in order, with `User-Agent: Homestead alerts`.
+
+A call that does not go through (no answer, a timeout, a server error, a rate
+limit, or an address or token the service does not take yet: 401, 403, 404)
+is tried again on later rounds, at 1, 2, 4 and 8 minutes and then every 10,
+for up to an hour after its alert was raised; at most 50 calls wait, and when
+more pile up the oldest are dropped first. Newer alerts wait behind them, so
+the order holds. Turning the webhook off, on again or to a new address starts
+afresh: calls that waited for the one before are dropped, never sent to the
+new address. A call the service refuses for what it is (400, 405, 411,
+413, 414, 415 or 422) is dropped at once. Dropped calls are counted on the
+card's last-call line, each with its reason: refused, not sent within an hour,
+or more than 50 waiting. An alert counts as sent only once its call went
+through, so a clear follows only an alert the service has; an alert that
+clears while its own call is still waiting sends neither. Delivery is at
+least once: a call that timed out after the service took it is sent again,
+and so can a call in flight while another copy of Homestead becomes the
+leader. Generic JSON carries `key` and `at`, so a receiver can drop repeats.
+While calls have been tried and failed for 10 minutes, the bell says **The
+alert webhook is not taking alerts**, with the last error and how many wait;
+that alert is never sent to the webhook itself, and it clears at the next
+call that goes through, once nothing is left to try, or when the webhook is
+turned off.
 
 | Format | What is sent |
 | --- | --- |

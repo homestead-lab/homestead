@@ -122,11 +122,6 @@ const UI = (() => {
   const issueParts = item => item && typeof item === "object"
     ? [text(item.short), text(item.more || "")]
     : splitIssue(item);
-  /* One concern as HTML: the short line, and the rest hidden until More. */
-  const issueHtml = (html, tag = "p") => {
-    const [short, more] = issueParts(html);
-    return `<${tag} class="ui-issue"><span class="ui-issue-short">${short}</span>${more ? `<span class="ui-issue-more"> ${more}</span>` : ""}</${tag}>`;
-  };
   /* A body that is only text, paragraphs or one plain list becomes concerns;
      anything with controls or structure of its own is left as written. */
   const BLOCK = /<(?:div|table|ol|button|input|select|textarea|details|pre|section|form|label|dl|figure|h\d)\b/i;
@@ -968,7 +963,7 @@ const UI = (() => {
   const openDialog = (title, spec, { wide = false, context = "", child = false } = {}) =>
     (child && typeof childModal === "function" ? childModal : modal)(title, dialog(spec), wide, context);
 
-  return { factIcon, withFactIcons, card, spark, strip, dialog, openDialog, head: subjectHtml, track, lead, callout, notices, issue: issueHtml, splitIssue, SHORT_CHARS, section, facts, activity, logTail, summary, summaryPart, reason, list, checklist, steps, progress, meter, table, more, ack,
+  return { factIcon, withFactIcons, card, spark, strip, dialog, openDialog, head: subjectHtml, track, lead, callout, notices, splitIssue, SHORT_CHARS, section, facts, activity, logTail, summary, summaryPart, reason, list, checklist, steps, progress, meter, table, more, ack,
     fields, field, typedConfirm, chip, button, actions, cancel, error, empty, stats, guide,
     pageHeader, moduleHeader, settingsCard, settingsGrid, saveBar, collectionHeader, workspace, workspaceNav, selectWorkspace, navigateWorkspace,
     sectionForm: dialogSectionForm, sectionNavigation: dialogSectionNavigation,
@@ -1194,7 +1189,7 @@ const menuButton = (label, items) => moreMenu(items, label, "btn pri");
 if (typeof window !== "undefined") { window.moreMenu = moreMenu; window.menuButton = menuButton; }
 
 /* A "…" menu opens against the screen, not its row: below its button when
-   there is room, above when not. A card's blur or overflow still clips a
+   there is room, above when not. A card's overflow still clips a
    fixed box inside it - the card, not the screen, is what it is placed in -
    so an open menu moves to the page itself, in an open <details> of its own
    so its items' this.closest('details').open=false still closes it, and goes
@@ -1291,13 +1286,6 @@ function comparisonTable(columns, rows, caption) {
     <tbody>${rows.map(r => `<tr${r.phone === false ? ' class="comparison-extra"' : ''}><th scope="row">${esc(r.label)}</th>
       ${r.values.map((v, i) => `<td${columns[i].selected ? ' class="selected"' : ''}${columns[i].attrs || ""}>${v}</td>`).join("")}</tr>`).join("")}</tbody>
     </table></div>`;
-}
-
-/* A disclosure changes how much of an item is shown; its actions remain in
-   actionBar. A native button makes the whole title keyboard accessible. */
-function collectionDisclosure({ label, bodyHtml, expanded, controls, run, id }) {
-  return `<button type="button" class="collection-disclosure" id="${esc(id)}" aria-label="${esc(label)}"
-    aria-expanded="${!!expanded}" aria-controls="${esc(controls)}" onclick="${run}">${bodyHtml}<span class="collection-chevron" aria-hidden="true">${icon("chevron-down")}</span></button>`;
 }
 
 /* Disclosures survive polling within a dialog. New dialogs reset this memory;

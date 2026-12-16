@@ -43,6 +43,8 @@ class Store(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         VALIDATED.DATA_DIR = folder.name
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", PUBLIC))
+        VALIDATED._VERIFIED.clear()
+        self.addCleanup(VALIDATED._VERIFIED.clear)
         self.fetched = []
         self.answer = None
 
@@ -168,6 +170,40 @@ class FetchTests(Store):
         generated = VALIDATED._when(BUNDLED.LIST["generated"])
         self.assertFalse(VALIDATED.summary(now=generated + 29 * 86400)["stale"])
         self.assertTrue(VALIDATED.summary(now=generated + 31 * 86400)["stale"])
+
+
+class CheckedOnceTests(Store):
+    """The list is checked against its signature once, not on every use (#1743):
+    the check is pure-Python Ed25519, and every host's row, every OS updates poll
+    and every Hosts page build asked for it again."""
+    def setUp(self):
+        super().setUp()
+        self.checks = self.enterContext(mock.patch.object(ED25519, "verify", wraps=ED25519.verify))
+
+    def test_a_downloaded_list_is_checked_once_however_often_it_is_used(self):
+        self.answer = signed(newer(platform={"k3s": [{"version": "v1.37.1+k3s1", "status": "validated"}]}))
+        VALIDATED.tick(now=T)
+        VALIDATED._VERIFIED.clear()    # as on a new replica: the first use checks it
+        self.checks.reset_mock()
+        for _ in range(5):
+            self.assertEqual("downloaded", VALIDATED.current()[1])
+            VALIDATED.combination_catalog()
+            VALIDATED.status("platform", "k3s", "v1.37.1+k3s1")
+        self.assertEqual(1, self.checks.call_count)
+
+    def test_a_list_changed_on_disk_is_checked_again_and_refused(self):
+        self.answer = signed(newer(platform={"k3s": [{"version": "v1.37.1+k3s1", "status": "validated"}]}))
+        VALIDATED.tick(now=T)
+        self.assertEqual("downloaded", VALIDATED.current()[1])
+        tampered = VALIDATED.SHARED.read_json(VALIDATED._cache_path(), {})
+        tampered["platform"]["k3s"][0]["version"] = "v1.37.2+k3s1"
+        VALIDATED.SHARED.write_json(VALIDATED._cache_path(), tampered)
+        self.assertEqual("built-in", VALIDATED.current()[1], "its signature no longer matches")
+
+    def test_another_key_checks_again(self):
+        document = signed(newer())
+        self.assertTrue(VALIDATED.verify(document))
+        self.assertFalse(VALIDATED.verify(document, public_key=ED25519.public_key(bytes(32)).hex()))
 
 
 class StatusTests(Store):

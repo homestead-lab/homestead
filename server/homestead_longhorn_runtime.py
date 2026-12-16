@@ -247,8 +247,8 @@ def status(operation_id):
     with ops.transaction(): return public(_saved(operation_id))
 
 
-def recheck(operation_id):
-    with ops.transaction():
+def recheck(operation_id, actor=''):
+    with ops.job_held(operation_id):   # never beside the job's own step; the store is not held across its host script (#1734)
         item = _saved(operation_id); ref = item['ref']
         _recheck(ref)
         if ref['phase'] in ('staging','unarmed'):
@@ -258,12 +258,12 @@ def recheck(operation_id):
         if state['phase'] == 'unarmed': state = _arm(ref)
         ref['phase'] = state['phase']
         item.update(status='running', message='Saved maintenance state checked again. The source has not been erased.')
-        ops.checkpoint(item)
+        ops.checkpoint(item, {'by':actor, 'why':'Saved state checked again'})   # a failed job carries on (#1748)
         return public(item)
 
 
 def retirement_review(operation_id):
-    with ops.transaction():
+    with ops.job_held(operation_id):   # a host script: not under the store's lock (#1734)
         item = _saved(operation_id); ref = item['ref']; _recheck(ref)
         state = _call(ref['node'], 'retirement(' + _folder(ref) + ')')
         cfg = {'id':operation_id, 'action':'retire-runtime'}
@@ -272,7 +272,7 @@ def retirement_review(operation_id):
 
 def retire(body):
     cfg = {k:body.get(k) for k in ('id','action','capacity_token')}
-    with ops.transaction():
+    with ops.job_held(cfg['id']):
         item = _saved(cfg['id']); ref = item['ref']; _recheck(ref)
         if body.get('confirm_capacity') is not True or body.get('confirm_device') != ref['hardware']['device'] or cfg['action'] != 'retire-runtime':
             raise ValueError('Type the reviewed device name and confirm retirement of its archived runtime files')
@@ -297,13 +297,14 @@ def register(operations):
     operations.RESOLVERS[KIND] = progress
     operations.CANCEL_BLOCKS[KIND] = lambda item: 'Runtime maintenance keeps a start-up gate and the kept source. Check its saved state again, and do not discard it.'
     operations.VIEWS[KIND] = lambda item, out: out.update(cancellable=False, cleanable=False, runtime_maintenance=True)
+    operations.RECOVERABLE.add(KIND)
 
 
 ROUTES = {
     ('POST','/api/disks/runtime/review'):('admin', lambda r: review(r.body)),
     ('POST','/api/disks/runtime/start'):('admin', lambda r: start(r.body)),
     ('GET','/api/disks/runtime/status'):('admin', lambda r: status(r.query.get('id',[''])[0])),
-    ('POST','/api/disks/runtime/recheck'):('admin', lambda r: recheck(r.body.get('id'))),
+    ('POST','/api/disks/runtime/recheck'):('admin', lambda r: recheck(r.body.get('id'), r.user)),
     ('POST','/api/disks/runtime/retirement-review'):('admin', lambda r: retirement_review(r.body.get('id'))),
     ('POST','/api/disks/runtime/retire'):('admin', lambda r: retire(r.body)),
 }

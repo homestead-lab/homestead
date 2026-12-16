@@ -26,8 +26,6 @@ const fmtAt = (v, { weekday = false, zone = "" } = {}) => { const at = asDate(v)
   if (zone) try { return at.toLocaleString(undefined, { ...parts, timeZone: zone, hourCycle: "h23" }); } catch { /* the reader's own time */ }
   return at.toLocaleString(undefined, parts); };
 const fmtDay = v => { const at = asDate(v); return at ? at.toLocaleDateString(undefined, { day: "numeric", month: "short", ...thisYear(at) }) : ""; };
-/* A day as a heading: "Saturday 24 October". */
-const fmtWeekday = v => { const at = asDate(v); return at ? at.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", ...thisYear(at) }) : ""; };
 /* A log line's time, to the second: "09:41:58". */
 const fmtLogClock = v => { const at = asDate(v); return at ? at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : ""; };
 const fmtClock = v => { const at = asDate(v); return at ? at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : ""; };
@@ -58,6 +56,6 @@ const stateWords = state => STATE_WORDS[state] || String(state ?? "").replace(/(
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  fmtUp, fmtAgo, asDate, ageSecs, thisYear, fmtAt, fmtDay, fmtWeekday, fmtLogClock, fmtClock, utcTip, fmtWhen, fmtNext, yourZone,
+  fmtUp, fmtAgo, asDate, ageSecs, thisYear, fmtAt, fmtDay, fmtLogClock, fmtClock, utcTip, fmtWhen, fmtNext, yourZone,
   zoneLine, upChip, svcUrl, plural, STATE_WORDS, stateWords
 };

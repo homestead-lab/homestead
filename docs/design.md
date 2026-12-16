@@ -458,7 +458,7 @@ Homestead is a working tool: show more at once, pad less.
   `details.actionmenu` where a card builds its own). Delete always lives in
   `…`, never as a full button in a row. Container and VM cards share one
   shape: name and state, a row of facts, what it runs, then the buttons. An
-  open `…` menu is lifted to the page (`ui.js`), so a card's blur or overflow
+  open `…` menu is lifted to the page (`ui.js`), so a card's overflow
   never clips it; items close it with `this.closest('details').open=false`,
   which still works there.
 - **A list is shorter than its cards.** A table a page offers as the
@@ -1077,7 +1077,7 @@ Keyboard reordering continues to use the normal card and live announcements.
 - Dashboard additions are optional account widgets. Do not insert them into existing saved layouts. Fetch only sources required by mounted widgets, share requests and reuse the existing Jobs refresh loop. Platform/host checks complement image checks in the Updates widget.
 - Backup freshness shows recorded external-backup ages and missing copies. A schedule, replica or snapshot is not proof of a successful external backup. Do not assume a daily recovery target for a weekly schedule.
 - Image selection ends with **Review selected** in `UI.actions`; checking registries is secondary. Review and acknowledgement still precede mutation. Keep policy and exact image/capacity detail in disclosures.
-- `rolloutProgress` uses `UI.progress` and `UI.checklist` for download, replacement pods and readiness. Show download percentages only with byte totals; old-pod readiness is not overall update progress. Finished queues count successfully updated apps. Preserve last-known progress under a disconnect notice.
+- `rolloutMarkup` uses `UI.progress` and `UI.checklist` for download, replacement pods and readiness. Show download percentages only with byte totals; old-pod readiness is not overall update progress. Finished queues count successfully updated apps. Preserve last-known progress under a disconnect notice.
 - SMART defaults stay **1 reallocated → warning; 1 pending / uncorrectable → critical**. Explain historical counts in tooltips and preserve user thresholds. The [smartmontools manual](https://github.com/smartmontools/smartmontools/blob/main/src/smartd.conf.5.in) reports nonzero pending and offline uncorrectable counts by default; severity mapping is Homestead's conservative policy, not a prediction of remaining drive life. [K3s embedded-etcd guidance](https://docs.k3s.io/datastore/ha-embedded) recommends an odd number of servers and at least three for high availability.
 
 

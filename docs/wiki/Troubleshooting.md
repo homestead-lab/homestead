@@ -54,6 +54,19 @@ questions. Every fix is written to `/var/log/homestead-doctor.log`.
 store from Kubernetes - usually the API server is restarting (an upgrade, a host
 rebooting). It retries by itself; the page comes back when the API does.
 
+**A message ends in "(ref" and six letters and digits, or says "Something went
+wrong".** Homestead hit an error it did not expect. Its log has a line starting
+`error ref=` with the same reference, followed by the details
+(`kubectl logs` on the Homestead pod). Give the reference and those lines when
+you ask for help. "Homestead could not reach the cluster API (ref ...)", or a
+host, means the network or that machine did not answer: try again once it is
+back.
+
+**Homestead does not start, and its log says `Homestead did not start: ... is
+"..."`.** A number setting in its Deployment (such as `SESSION_TTL_HOURS`)
+holds something that is not a whole number of at least 1, for example `12h` or
+`0`. Set it to a number, such as `12`, or remove it to use the default.
+
 **Through a Cloudflare tunnel, Homestead shows Cloudflare's "502 Bad gateway ·
 Host Error" while other apps work.** The browser is set to show another
 linked cluster (the switch in the top bar), and that cluster isn't answering
@@ -75,6 +88,45 @@ kubectl -n lab scale deployment/homestead --replicas=1
 
 Current releases replace Homestead with the Recreate strategy, which avoids
 this.
+
+**Homestead does not start after an update.** With one copy, the old Homestead
+stops before the new one starts, so a release that fails to start leaves no
+page to undo the update from. Kubernetes keeps the release that ran before.
+First keep the failed pod's log and events for the report. The failed pod is
+the newest one listed (`lab` for the manifest install, the release's namespace
+for Helm):
+
+```bash
+kubectl -n lab get pods -l app=homestead --sort-by=.metadata.creationTimestamp
+kubectl -n lab logs <pod> --previous > homestead-start.log   # no previous container: run it without --previous
+kubectl -n lab describe pod <pod> >> homestead-start.log     # an image that cannot be pulled shows here
+```
+
+Then put the earlier release back:
+
+```bash
+kubectl -n lab rollout undo deployment/homestead
+kubectl -n lab rollout status deployment/homestead --timeout=5m
+```
+
+This undoes an update made from the page on any install, Helm included. For
+an update made with `helm upgrade`, roll the release back instead, so Helm's
+record matches what runs (with no revision, `helm rollback` goes to the one
+before):
+
+```bash
+helm -n <namespace> history <release>
+helm -n <namespace> rollback <release>
+```
+
+With two copies (Redundancy), the old copy keeps running until a new one is
+ready, so the page stays up; the same commands undo the update.
+
+After the undo, settings the failed release saved stay as they are. The
+earlier release puts back its own permissions and node probe scripts as it
+starts. Updates may offer the failed release again: leave it until a fixed
+release is out. The update review also warns before a release older than the
+running one.
 
 **Settings says Homestead cannot update its role.** Grant it once, as shown
 there. For the manifest install in `lab`, that is:
@@ -252,17 +304,30 @@ do: it needs the `read` scope, and every key includes it. It gives:
   (`homestead_loop_state`);
 - jobs by state, open alerts by severity, hosts and apps by state, and when the
   newest backup finished (`homestead_backup_last_success_timestamp_seconds`);
+- counters of what failed since this copy started: jobs by kind
+  (`homestead_jobs_failed_total`), Kubernetes API requests by HTTP status, `none`
+  when there was no answer (`homestead_kube_api_errors_total`), and alerts and
+  app webhooks or push notifications that could not be sent, by channel
+  (`homestead_notifications_failed_total`: `alert_webhook`, `app_webhook`,
+  `push`). Also every answer this copy sent, by class
+  (`homestead_http_responses_total`: `2xx`, `4xx`, `5xx` and so on);
+- the memory this copy uses (`homestead_process_resident_bytes`);
 - `homestead_metrics_source_up`: 0 for any of these that could not be read
   this time, which are then left out.
 
 Times are Unix timestamps: in a query, `time() - x` is the age. No app, host,
 namespace or volume names appear, only counts. The answer is rebuilt at most
-every 10 seconds.
+every 10 seconds. A counter starts again at 0 when Homestead restarts, which
+Prometheus's `increase()` and `rate()` allow for: for example,
+`increase(homestead_jobs_failed_total[1h]) > 0` for a job that failed in the
+last hour. Every kind of job, `none` and the usual Kubernetes codes are there
+at 0 from the start, so such a rule sees the first failure too.
 
 Each copy of Homestead answers for itself: whether it leads, its own background
-tasks and its own readiness. The cluster's figures are the same from any copy.
-Scrape through the Service for one view of the cluster, or each pod for each
-copy. A Prometheus scrape config, with the key in a file:
+tasks, its own readiness, its counters and its memory. The cluster's figures
+are the same from any copy. Scrape through the Service for one view of the
+cluster, or each pod for each copy; the counters are only right per pod. A
+Prometheus scrape config, with the key in a file:
 
 ```yaml
 scrape_configs:
@@ -493,5 +558,5 @@ itself.
 ## Asking for help
 
 [Open an issue](https://github.com/homestead-lab/homestead/issues) with the
-Homestead version (Settings → Homestead), the cluster type, and the job's steps from
-the job tray.
+Homestead version (Settings → Homestead), the cluster type, the job's steps from
+the job tray, and any `error ref=` lines from Homestead's log.

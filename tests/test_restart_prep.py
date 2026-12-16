@@ -3,6 +3,7 @@ import copy
 import json
 import sys
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
@@ -45,10 +46,21 @@ class Preparation(unittest.TestCase):
 
     def get(self, path):
         self.assertTrue(path.startswith(prep.API + "/"))
+        self.reads = getattr(self, "reads", [])
+        self.reads.append(path[len(prep.API)+1:])
+        path, _, query = path.partition("?")
         kind, *name = path[len(prep.API)+1:].split("/")
         if name:
             return next((x for x in self.data[kind] if x["metadata"]["name"] == name[0]), None)
-        return dict(items=self.data[kind])
+        items = self.data[kind]
+        selector = urllib.parse.parse_qs(query).get("labelSelector")
+        if selector:
+            # Longhorn labels replicas, engines and snapshots longhornvolume=<volume>
+            # (longhorn-manager types.GetVolumeLabels); the stand-ins carry it in their spec.
+            label, _, volume = selector[0].partition("=")
+            self.assertEqual("longhornvolume", label)
+            items = [x for x in items if (x["spec"].get("volumeName") or x["spec"].get("volume")) == volume]
+        return dict(items=items)
 
     def send(self, method, path, body, *args):
         self.writes.append((method, path, body))
@@ -280,9 +292,128 @@ class Preparation(unittest.TestCase):
     def test_last_moment_volume_change_refuses_snapshot(self):
         pending = self.job("snapshot")
         changed = dict(self.v, metadata=dict(self.v["metadata"], resourceVersion="14"))
-        with patch.object(lh, "kget", side_effect=lambda path: changed if path.endswith("/volumes/disk") else self.get(path)):
+        reviewed = []
+
+        def read(path):
+            # Changed after the step's own review of the volume (its snapshots, then
+            # the volume), before the snapshot is taken.
+            if "snapshots?" in path:
+                reviewed.append("snapshots")
+            elif path.endswith("/volumes/disk") and reviewed:
+                if reviewed[-1] == "volume":
+                    return changed
+                reviewed.append("volume")
+            return self.get(path)
+        with patch.object(lh, "kget", side_effect=read):
             self.assertEqual("failed", self.step(pending))
         self.assertFalse(self.writes)
+
+    def other_volume(self):
+        """A second volume on the same hosts, which one volume's preparation never reads."""
+        for key in ("volumes", "engines", "replicas", "snapshots"):
+            for row in copy.deepcopy(self.data[key]):
+                row["metadata"]["name"] += "-other"
+                row["spec"]["volumeName" if key in ("engines", "replicas") else "volume"] = "disk-other"
+                self.data[key].append(row)
+
+    def test_preparing_one_volume_reads_only_that_volume(self):
+        self.other_volume()
+        job = self.job("snapshot")
+        self.reads.clear()
+        self.assertEqual(self.step(job), "running")
+        self.assertEqual(self.step(job), "running")
+        whole = [r for r in self.reads if r in ("volumes", "replicas", "engines", "snapshots")]
+        self.assertEqual([], whole, "no whole-cluster list of volumes, replicas, engines or snapshots")
+        self.assertIn("volumes/disk", self.reads)
+
+    def test_a_volume_name_over_40_characters_is_read_from_the_whole_lists(self):
+        # Longhorn labels a replica or engine with the name shortened to 40 characters
+        # (AutoCorrectName), so a label lookup by the full name would find no copies.
+        long = "volume-with-a-name-longer-than-forty-chars"
+        self.assertGreater(len(long), 40)
+        self.v["metadata"]["name"] = long
+        for key, field in (("replicas", "volumeName"), ("engines", "volumeName"), ("snapshots", "volume")):
+            for row in self.data[key]:
+                row["spec"][field] = long
+        row = prep.review(lh, "a")["volumes"][0]
+        self.reads.clear()
+        prep.start(lh, dict(node="a", volume=long, action="snapshot", token=row["token"], create_snapshot=True))
+        self.assertIn("snapshots", self.reads, "read from the whole list, as before")
+        self.assertFalse([r for r in self.reads if "labelSelector" in r])
+        self.assertTrue(self.start.called, "and it is prepared")
+
+    def test_a_volume_degraded_while_longhorn_checks_keeps_the_job_running(self):
+        job = self.job()
+        self.assertEqual(self.step(job), "running")
+        self.assertEqual("hash", job["ref"]["phase"])
+        self.v["status"]["robustness"] = "degraded"
+        job["ref"].pop("poll_after", None)
+        status, _, message = prep.resolve(job)
+        self.assertEqual("running", status)
+        self.assertIn("Waiting for the volume to be healthy again", message)
+        self.complete()
+        self.assertEqual(self.step(job), "running", "hashing ended, but the volume is not healthy yet")
+        self.v["status"]["robustness"] = "healthy"
+        self.assertEqual(self.step(job), "succeeded")
+
+    def test_a_copy_rebuilt_during_the_check_fails_and_says_so(self):
+        job = self.job()
+        self.step(job)
+        self.v["status"]["robustness"] = "degraded"
+        self.assertEqual(self.step(job), "running")
+        self.data["replicas"][0]["spec"]["healthyAt"] = "2026-11-03"    # rebuilt
+        self.v["status"]["robustness"] = "healthy"
+        self.complete()
+        job["ref"].pop("poll_after", None)
+        status, _, message = prep.resolve(job)
+        self.assertEqual("failed", status)
+        self.assertIn("A copy of this volume was rebuilt during the check", message)
+        self.assertNotIn("Storage changed", message)
+
+    def test_a_replaced_volume_during_the_check_still_fails(self):
+        job = self.job()
+        self.step(job)
+        self.v["status"]["robustness"] = "degraded"
+        self.v["metadata"]["uid"] = "replacement"
+        self.assertEqual(self.step(job), "failed")
+
+    def in_an_upgrade(self, job):
+        # A reviewed cluster upgrade's storage stage marks its preparation with the upgrade's
+        # job. Marked once the check is asked for: before that, a marked step also looks for
+        # the upgrade's own job, which these tests do not have.
+        self.assertEqual(self.step(job), "running")
+        self.assertEqual("hash", job["ref"]["phase"])
+        job["ref"]["move_id"] = "upgrade-1"
+        return job
+
+    def test_a_degraded_volume_in_an_upgrades_preparation_says_hosts_stay_online(self):
+        job = self.in_an_upgrade(self.job())
+        self.v["status"]["robustness"] = "degraded"
+        job["ref"].pop("poll_after", None)
+        status, _, message = prep.resolve(job)
+        self.assertEqual("running", status)
+        self.assertIn("Hosts stay online.", message)
+        self.assertNotIn("The host is still running", message)
+
+    def test_a_copy_rebuilt_in_an_upgrades_preparation_asks_to_review_the_upgrade_again(self):
+        job = self.in_an_upgrade(self.job())
+        self.data["replicas"][0]["spec"]["healthyAt"] = "2026-11-03"    # rebuilt
+        self.complete()
+        job["ref"].pop("poll_after", None)
+        status, _, message = prep.resolve(job)
+        self.assertEqual("failed", status)
+        self.assertIn("A copy of this volume was rebuilt during the check. Review the upgrade again.", message)
+        self.assertNotIn("Prepare it again", message)
+
+    def test_a_volume_row_without_its_copies_still_starts(self):
+        # The copies are pinned when the volume's row lists them; a row without them
+        # (a stand-in for the inventory) starts as before.
+        whole = prep.inventory
+        bare = lambda *args, **kwargs: [{k: v for k, v in r.items() if k != "copies"} for r in whole(*args, **kwargs)]
+        with patch.object(prep, "inventory", side_effect=bare):
+            job = self.job()
+        self.assertNotIn("copies", job["ref"])
+        self.assertEqual("running", self.step(job))
 
     def test_limited_space_still_allows_existing(self):
         self.data["nodes"][0]["status"]["diskStatus"]["disk"]["storageAvailable"] = 21*prep.GIB

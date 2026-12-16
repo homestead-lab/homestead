@@ -263,7 +263,7 @@ function volumeSnapshotsTab(name) {
 /* The backups, newest first, narrow enough for the sidebar: each one's state,
    size and date, with Restore and the rest in its ⋯. */
 function volumeBackupList(backups, vol, label) {
-  return UI.list(newestFirst(backups).map(b => ({ title: b.name, mono: true, detail: `${gibText(b.size_mb)} MiB · ${dayText(b.created)}`,
+  return UI.list(newestFirst(backups).map(b => ({ title: b.name, mono: true, detail: `${bytesText((b.size_mb || 0) * 1024 ** 2)} · ${dayText(b.created)}`,
     noteHtml: b.error ? `<span class="warntext xs">${esc(b.error)}</span>` : "",
     chipHtml: UI.chip(b.state || "Unknown", b.state === "Completed" ? "ok" : b.state === "Error" ? "bad" : "warn", { size: "slim" }),
     actionsHtml: actionBar([
@@ -283,8 +283,8 @@ function volumeActivityTab(name) {
   const backups = Array.isArray(protect.data?.backups) ? protect.data.backups : [];
   const rows = [
     ...(events.data?.events || []).filter(mine).map(e => ({ at: e.time, title: eventWords(e.reason), detail: reasonSentence(e.msg), tone: e.type === "Warning" ? "warn" : "" })),
-    ...(protect.data?.snaps || []).map(s => ({ at: s.created, title: s.source === "system" ? "Longhorn took a snapshot" : "Snapshot taken", detail: `${s.size_mb} MiB` })),
-    ...backups.map(b => ({ at: b.created, title: b.state === "Error" ? "Backup failed" : "Backed up", detail: b.error || `${b.size_mb} MiB`, tone: b.state === "Error" ? "bad" : "" })),
+    ...(protect.data?.snaps || []).map(s => ({ at: s.created, title: s.source === "system" ? "Longhorn took a snapshot" : "Snapshot taken", detail: bytesText((s.size_mb || 0) * 1024 ** 2) })),
+    ...backups.map(b => ({ at: b.created, title: b.state === "Error" ? "Backup failed" : "Backed up", detail: b.error || bytesText((b.size_mb || 0) * 1024 ** 2), tone: b.state === "Error" ? "bad" : "" })),
   ];
   return (events.error ? UI.callout("warn", "The cluster's events could not be read", esc(events.error)) : "")
     + UI.activity(rows, { empty: "Nothing has been recorded for this volume lately." })

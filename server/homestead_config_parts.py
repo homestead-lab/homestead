@@ -17,6 +17,7 @@ import homestead_alerts as ALERTS
 import homestead_auth as AUTH
 import homestead_group_tiers as GROUPS
 import homestead_hardware as HW
+import homestead_host_console as HOST_CONSOLE
 import homestead_imports as IMP
 import homestead_ipam as IPAM
 import homestead_isos as ISOS
@@ -85,6 +86,9 @@ def parts(default_ns, smb_ns, settings_map):
         {"id": "iso-library", "label": "ISO library", "detail": "The share folders ISO images are read from, and how long unused copies are kept",
          "caution": "The shares the folders are in come back with Network shares.",
          "pieces": [_piece("iso-library", _iso_export, _iso_check, _iso_apply)]},
+        {"id": "host-console", "label": "Host console", "detail": "Whether hosts have the console on their own screen",
+         "caution": "Hosts are brought to the restored setting a couple at a time, every ten minutes.",
+         "pieces": [_piece("host-console", _console_export, _console_check, _console_apply, _console_clear)]},
         {"id": "platform-policy", "label": "Platform version policy", "detail": "Validated versions only, latest stable, or custom versions",
          "pieces": [_piece("platform-policy", _policy_export, _policy_check,
                            lambda name: VALIDATED.save_settings({"policy": name}))]},
@@ -100,7 +104,7 @@ def parts(default_ns, smb_ns, settings_map):
 # data-volume files.
 PIECE_STORES = {"objects": {"ups": "UPS"},
                 "literals": {"homestead-iso-library": "ISO library", "homestead-backup-target": "Backup target"},
-                "files": {"alert-webhook.json": "Alerts", "logalerts.json": "Alerts", "quiet-hours.json": "Alerts",
+                "files": {"host-consoles.json": "Host console", "alert-webhook.json": "Alerts", "logalerts.json": "Alerts", "quiet-hours.json": "Alerts",
                           "os-rollout.json": "OS updates", "weekly-trim.json": "Weekly trim",
                           "validated-versions-settings.json": "Platform version policy",
                           "cluster-upgrade-strategy.json": "Platform version policy"}}
@@ -116,7 +120,6 @@ INSTALL = "made by and for this install: keys, setup codes, push subscriptions"
 KEY = "a key inside an object that a part holds, or that is listed here"
 LINKED = "linked clusters: restoring an old shared key cuts the links"
 WORKLOAD = "the name of a workload or class Homestead runs, not a setting"
-NOT_YET = "a setting not in a part yet: a later change adds it"
 NAMED = "a name for something that is not a stored object: a unit, ticket, bucket, cookie, alias or file format"
 NOT_CONFIGURATION = {
     "objects": {
@@ -160,7 +163,7 @@ NOT_CONFIGURATION = {
         "manifests-skipped.json": READING, "node-parity.json": READING, "platform.json": READING,
         "smart-readings.json": READING, "storage-forecast.json": READING, "validated-versions.json": READING,
         "validated-versions-state.json": READING, "combination-rehearsal-status.json": READING,
-        "expiry.json": READING,
+        "expiry.json": READING, "self-health.json": READING,  # only in a bug report package
         # state
         ".operations-initialized.json": STATE, ".operations-v2-initialized.json": STATE,
         ".self-data-completed-v1.json": STATE, ".self-data-handoff-v1.json": STATE,
@@ -174,8 +177,7 @@ NOT_CONFIGURATION = {
         # this install's own
         "homestead.json": INSTALL, "push.json": INSTALL, "vapid.json": INSTALL, "setup.json": INSTALL,
         "setup-code.json": INSTALL, "welcome.json": INSTALL,
-        # settings still to place
-        "default-class.json": NOT_YET, "host-consoles.json": NOT_YET,
+        "default-class.json": "a hint: the chosen default class is the cluster's own annotation, which stays on its StorageClass",
     },
 }
 
@@ -411,6 +413,34 @@ def _trim_prepare(value):
 def _trim_apply(value):
     TRIM.settings({k: value[k] for k in ("enabled", "weekday", "hour")})
     TRIM._update(lambda state: state.update(left_out=dict(value["left_out"])))
+
+
+# ---------------------------------------------------------------- host console
+def _console_export():
+    # Only the one setting: each host's own record (its uid, what is installed)
+    # belongs to the host and is made again by the next pass.
+    setting = HOST_CONSOLE._read().get(HOST_CONSOLE.CLUSTER)
+    return {"enabled": bool(setting["enabled"])} if isinstance(setting, dict) and "enabled" in setting else None
+
+
+def _console_check(saved):
+    if not isinstance(saved, dict) or not isinstance(saved.get("enabled"), bool):
+        raise ValueError("the host console is on or off")
+    return {"enabled": saved["enabled"]}
+
+
+def _console_apply(value):
+    HOST_CONSOLE.set_cluster(value["enabled"], "a configuration restore")
+
+
+def _console_clear():
+    # A restore that failed later puts a setting nobody had chosen back to unchosen:
+    # the hosts' own records stay.
+    with HOST_CONSOLE._lock:
+        state = HOST_CONSOLE._read()
+        if HOST_CONSOLE.CLUSTER in state:
+            del state[HOST_CONSOLE.CLUSTER]
+            SHARED.write_json(HOST_CONSOLE._path(), state, durable=True)
 
 
 # ---------------------------------------------------------------- platform
