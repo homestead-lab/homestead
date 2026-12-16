@@ -376,6 +376,23 @@ class TestedCombinationTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "requested Homestead image"):
             runner.run_guest(guest, self.pair, "fresh", "smoke", {}, "candidate-kernel")
 
+    def test_pinned_release_must_match_the_official_tag_and_repository(self):
+        repo = "ghcr.io/homestead-lab/homestead"
+        image, digest = repo + ":2.9.0", "sha256:" + "a" * 64
+        pinned = repo + "@" + digest
+        with patch.object(runner.registry, "manifest_digest", return_value=digest) as lookup:
+            self.assertTrue(runner.matches_deployment_image(image, [image]))
+            for actual in ([], [pinned, pinned], [repo + ":2.9.1"], ["other@" + digest], [pinned[:-1]]):
+                self.assertFalse(runner.matches_deployment_image(image, actual))
+            self.assertFalse(runner.matches_deployment_image("local:checkout", [pinned]))
+            lookup.assert_not_called()
+            self.assertTrue(runner.matches_deployment_image(image, [pinned]))
+            lookup.assert_called_once_with(image)
+            self.assertFalse(runner.matches_deployment_image(image, [pinned[:-1] + "b"]))
+            lookup.side_effect = TimeoutError("registry unavailable")
+            with self.assertRaises(TimeoutError):
+                runner.matches_deployment_image(image, [pinned])
+
     def test_combination_waits_for_deployment_api_and_ready_replica_after_server_joins(self):
         guest = runner.vm.Guest(None, None)
         image = "ghcr.io/homestead-lab/homestead:" + self.target["homestead"]

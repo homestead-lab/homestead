@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shlex
 import sys
 import uuid
@@ -20,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import tested_combinations as combos
 import validated_candidates as candidates
+import homestead_update_registry as registry
 
 
 def pins(desired):
@@ -182,12 +184,27 @@ def apply_upgrade(guest, source, target, *, checkout=False):
     return result
 
 
+def matches_deployment_image(expected, deployed):
+    """The release installer can pin its own image while the peers join."""
+    if deployed == [expected]:
+        return True
+    repo = "ghcr.io/homestead-lab/homestead"
+    if (len(deployed) != 1 or not expected.startswith(repo + ":")
+            or not re.fullmatch(r"\d+\.\d+\.\d+(?:-dev\.\d+)?", expected[len(repo) + 1:])
+            or not deployed[0].startswith(repo + "@")
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", deployed[0][len(repo) + 1:])):
+        return False
+    # Resolve the approved tag on the runner. Never resolve a guest-supplied
+    # reference or treat another image reporting the same version as proof.
+    return deployed[0] == repo + "@" + registry.manifest_digest(expected)
+
+
 def wait_for_deployment(guest, image):
     def ready():
         deployment = json.loads(guest.kubectl("--request-timeout=15s -n lab get deployment homestead -o json", timeout=30))
         containers = deployment["spec"]["template"]["spec"]["containers"]
         deployed = [c["image"] for c in containers if c["name"] == "homestead"]
-        if deployed != [image]:
+        if not matches_deployment_image(image, deployed):
             raise ValueError(f"the guest deployment does not use the requested Homestead image {image}: {deployed}")
         count = deployment.get("status", {}).get("readyReplicas", 0)
         desired = deployment["spec"].get("replicas", 1)
