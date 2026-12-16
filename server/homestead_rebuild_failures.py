@@ -160,7 +160,7 @@ def _transport(row):
         return None
     # The proxy and engine destination in a Longhorn message may both be
     # different from the replica. Never infer its identity from those fields.
-    match = re.search(r"\breplica(?: with Address)? (?:tcp://)?(\S+?:\d+)\b", reason, re.I)
+    match = re.search(r"\breplica(?: with Address)? (?:tcp://)?((?:\[[\da-f:.]+\]|[\w.-]+):\d+)\b", reason, re.I)
     return match[1] if match else None
 
 

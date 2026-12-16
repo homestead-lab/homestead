@@ -175,3 +175,9 @@ class RebuildFailures(unittest.TestCase):
                 result = FAILURES.by_volume([ENGINE, other], {"example": NOW - 600})["example"]
                 self.assertEqual(count, result["count"])
                 self.assertEqual(count, result["warnings"])
+
+    def test_address_includes_the_entire_ipv6_host_and_port(self):
+        for address in ("[2001:db8:1::2]:1234", "[2001:db8:1::3]:1234", "[2001:db8:1::2]:1235"):
+            row = {"reason": f"Failed rebuilding replica with Address {address}: context deadline exceeded",
+                   "first": NOW, "last": NOW, "count": 1}
+            self.assertEqual(address, FAILURES._transport(row))
