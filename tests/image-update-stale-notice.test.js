@@ -146,7 +146,24 @@ test("opening updates replaces a cached candidate with the current server report
   await w.ctx.imageUpdateCenter();
   assert.equal(reads, 1);
   assert.match(w.fields["#mbody"].innerHTML, /Images are current/);
-  assert.doesNotMatch(w.fields["#mbody"].innerHTML, /Review selected/);
+  assert.doesNotMatch(w.fields["#mbody"].innerHTML, /imageInlineReview|imageCapacityApply/);
+});
+
+test("viewers and a closed update window see the offer without requesting a review", async () => {
+  for (const operator of [true, false]) {
+    const w = world();
+    w.ctx.can = () => operator;
+    w.ctx.loadImageUpdates = async () => ({
+      workloads: [{ns:"lab", name:"esphome", available:true}],
+      policy: {allows_install:!operator, reason:"Wait for the maintenance window."}
+    });
+    await w.ctx.imageUpdateCenter();
+    const html = w.fields["#mbody"].innerHTML;
+    assert.match(html, /esphome/);
+    assert.match(html, operator ? /maintenance window/ : /operator or admin/);
+    assert.doesNotMatch(html, /imageInlineReview|imageCapacityApply|class="update-select"/);
+    assert.equal(w.sent.length, 0);
+  }
 });
 
 test("a late update report does not replace another dialog", async () => {
@@ -165,5 +182,5 @@ test("a failed report read does not offer a cached update", async () => {
   w.ctx.STATE.data.imageUpdates = { updates: 1, workloads: [{available: true}] };
   await w.ctx.imageUpdateCenter();
   assert.match(w.fields["#mbody"].innerHTML, /could not be checked/);
-  assert.doesNotMatch(w.fields["#mbody"].innerHTML, /Review selected/);
+  assert.doesNotMatch(w.fields["#mbody"].innerHTML, /imageInlineReview|imageCapacityApply/);
 });

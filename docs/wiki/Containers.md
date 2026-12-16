@@ -1237,6 +1237,13 @@ tier count. To remove the classes, set those apps back to Normal first
 
 ## Reviewed image updates and rollback
 
+In **Image updates**, select the apps you want to update. Homestead checks
+the selected apps automatically and shows the image changes beside each name.
+Expand **Release notes and changes** for more information. If an app cannot
+update, resolve the problem or deselect it. Changing your selection clears
+approval. Approve the changes and choose **Update app** or **Update N apps**
+in the same dialog to start.
+
 Image updates and rollback show the exact immutable target images and a full-pod
 capacity review before changing anything. This includes matching init containers,
 rollout downtime, overlapping pods and storage restrictions. High or unknown RAM
