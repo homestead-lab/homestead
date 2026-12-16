@@ -674,7 +674,7 @@ function closeModal(updateRoute = true) {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   toast, liftToasts, modal, setModalTitle, dialogShape, syncDialogHead, PROSE_CHARS, PROSE, condenseDialogProse, dialogOutline, dialogRequirement, syncDialogRequirement,
-  MODAL_OPENER, MODAL_FOCUSABLE, focusModal, restoreFocus, MODAL_FOCUS, MODAL_HEARD, dialogWords, dialogShown, keepDialogFocus, dialogNews, announceDialogNews, MODAL_EDITS, MODAL_UNKNOWN,
+  MODAL_OPENER, MODAL_FOCUSABLE, focusModal, restoreFocus, MODAL_FOCUS, MODAL_HEARD, dialogShown, dialogWords, keepDialogFocus, dialogNews, announceDialogNews, MODAL_EDITS, MODAL_UNKNOWN,
   fieldValue, noteModalField, modalChanged, modalHeadHeight, MODAL_STACK, modalIsOpen, pushModal, childModal,
   modalBack, paintModalBack, LAYOUT_DEFAULT, viewLayout, askDialog, dismissModal, closeModal
 };
