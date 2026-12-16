@@ -82,19 +82,24 @@ def _harvester_setting():
 
 
 def _seconds(poll):
-    match = re.fullmatch(r"(\d+)\s*([smh]?)", str(poll or "5m").strip())
-    if not match:
-        return 300
-    return int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
+    """Seconds from the form's interval: plain seconds, or a duration as Go
+    writes it (5m0s, 1h0m0s, 1h30m), which is how Longhorn shows its own."""
+    text = re.sub(r"\s+", "", str(poll or "5m"))
+    match = re.fullmatch(r"(\d+)|(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", text)
+    total = (int(match.group(1)) if match.group(1) else
+             sum(int(n or 0) * unit for n, unit in zip(match.groups()[1:], (3600, 60, 1)))) if match and text else 0
+    if not total:
+        raise ValueError("The poll interval must be a duration such as 300, 5m or 1h30m.")
+    return total
 
 
 def harvester_target_value(url, keys, poll, current=None):
     """Harvester's backup-target setting for a Longhorn-style URL: nfs://host:/path,
     or s3://bucket@region with the keys (kept from before when none are typed)."""
     current = current or {}
-    value = {"refreshIntervalInSeconds": _seconds(poll)}
     if not url:
         return {}
+    value = {"refreshIntervalInSeconds": _seconds(poll)}
     if url.startswith("nfs://"):
         return dict(value, type="nfs", endpoint=url)
     match = re.fullmatch(r"s3://([^@/]+)@([^/]+)/?", url)

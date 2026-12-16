@@ -35,7 +35,8 @@ def source(snapshot):
         return "system"
     if status.get("userCreated") is not True:
         return "unknown"
-    return "scheduled" if any("recurring-job" in key for key in labels) else "user"
+    # Longhorn labels a recurring job's snapshot RecurringJob: <job>.
+    return "scheduled" if any(key == "RecurringJob" or "recurring-job" in key for key in labels) else "user"
 
 
 def progress(volume):

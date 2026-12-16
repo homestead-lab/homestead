@@ -269,7 +269,8 @@ const PROTECT_SHOWS = [
   ["uncovered", "Not covered", v => Array.isArray(v.protected_by) && !v.protected_by.length],
   ["protected", "Protected", v => (v.protected_by || []).length > 0],
   ["never", "Never backed up", v => !v.last_backup_at],
-  ["unhealthy", "Unhealthy", v => v.robustness !== "healthy"],
+  // A detached volume reports robustness unknown while it rests; that is not unhealthy.
+  ["unhealthy", "Unhealthy", v => ["degraded", "faulted"].includes(v.robustness) || (v.state === "attached" && v.robustness !== "healthy")],
   // What the summary line names: a volume whose protection needs a person (views-protect-volumes.js).
   ["attention", "Needing attention", v => !!protectProblem(v)],
 ];
@@ -523,8 +524,18 @@ window.lhJobSave = async () => {
     toast(`Job "${body.name}" saved`, "ok"); closeModal(); resetPaint(); viewProtect();
   } catch (e) { toast(e.message, "bad"); }
 };
+/* The volumes a backup schedule's deletion leaves with no backup schedule at all. */
+function uncoveredAfterDelete(name) {
+  const d = STATE.data.lh || {}, jobs = d.jobs || [], job = jobs.find(j => j.name === name);
+  if (!job || !/^backup/.test(job.task || "")) return [];
+  const covered = new Set(jobs.filter(j => j !== job && /^backup/.test(j.task || "")).flatMap(j => j.volumes || []));
+  const label = v => ((d.volumes || []).find(x => x.name === v) || {}).pvc || v;
+  return (job.volumes || []).filter(v => !covered.has(v)).map(label);
+}
 window.lhJobDel = async name => {
-  if (!(await ask(`Delete the schedule "${name}"?\n\nExisting snapshots and backups are kept.`,
+  const left = uncoveredAfterDelete(name);
+  if (!(await ask(`Delete the schedule "${name}"?\n\nExisting snapshots and backups are kept.`
+      + (left.length ? `\n\nThese volumes will have no backup schedule: ${left.join(", ")}.` : ""),
       { title: "Delete schedule", ok: "Delete schedule", danger: true }))) return;
   try {
     await api("/api/lh/job/delete", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -612,7 +623,7 @@ function snapshotTimeline(snaps, vol, label) {
       <div class="snapshot-marker">${icon("snapshot")}</div><div class="snapshot-content">
       <div class="between"><b class="mono small">${esc(s.name)}</b>${UI.chip(title, source === "system" ? "info" : "neutral")}</div>
       <div class="snapshot-date">${valid ? `<time datetime="${esc(s.created)}" data-tip="${esc(s.created)}">${esc(fmtAt(date))}</time><span class="dim xs">${ago}</span>` : '<span class="dim small">Snapshot time unavailable</span>'}</div>
-      <div class="row small"><span class="dim">${esc(s.size_mb)} MiB</span>${s.deleting || s.removed ? UI.chip("cleanup pending", "warn") : !s.ready ? UI.chip("not ready", "warn") : ""}
+      <div class="row small"><span class="dim">${esc(bytesText((s.size_mb || 0) * 1024 ** 2))}</span>${s.deleting || s.removed ? UI.chip("cleanup pending", "warn") : !s.ready ? UI.chip("not ready", "warn") : ""}
       ${(s.children || []).includes("volume-head") ? UI.chip("newest snapshot", "neutral", { tip: "The live data is built on this snapshot. After it is removed, Longhorn may need a new snapshot before it can free the space." }) : ""}</div>
       ${source === "system" ? '<p class="dim xs">Longhorn-created checkpoint (for example expansion or rebuild), not a user recovery point.</p>' : ""}
       ${s.error ? `<p class="warntext small">${esc(s.error)}</p>` : ""}
@@ -717,7 +728,7 @@ function backupTable(bks, vol, label) {
     ${bks.map(b => `<tr><td class="mono small">${esc(b.name.slice(0, 28))}</td>
       <td>${UI.chip(b.state || "?", b.state === "Completed" ? "ok" : b.state === "Error" ? "bad" : "warn")}
           ${b.error ? `<div class="dim xs">${esc(b.error.slice(0, 80))}</div>` : ""}</td>
-      <td class="mono">${b.size_mb} MiB</td>
+      <td class="mono">${esc(bytesText((b.size_mb || 0) * 1024 ** 2))}</td>
       <td class="small dim">${fmtWhen(b.created)}</td>
       <td data-actions>${b.restorable ? "" : '<span class="dim xs">not ready</span> '}${actionBar([
         b.restorable ? { label: "Restore", icon: "rollback", run: `lhRestore(${jsq(b.name)},${jsq(label)})`, need: "admin" } : null,
@@ -739,16 +750,43 @@ window.lhBackupList = async (vol, label) => {
     if (window.applyRole) window.applyRole();
   } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhBackupList(${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
 };
-window.lhBackupDel = async (name, vol, label) => {
-  if (!(await ask(`Delete backup "${name}"?` + String.fromCharCode(10, 10)
-      + "It is also removed from the backup target, and cannot be restored afterwards.",
-      { title: "Delete backup", ok: "Delete backup", danger: true }))) return;
+/* Deleting one backup: what is lost, the name typed, and the backup that was
+   reviewed (its uid) is the one deleted. A restore still reading it says so. */
+const BACKUP_DELETE = { plan: null, vol: "", label: "" };
+function backupDeleteReview(p, label) {
+  // Named as the list was opened (the claim); Longhorn's own name is in the tip.
+  const vol = label || p.volume || "its volume";
+  const last = p.last_restorable && (p.volume_exists
+    ? UI.callout("bad", `This is the last restorable backup of ${vol}`, "After this, the volume's data cannot be restored from a backup.")
+    : UI.callout("bad", `${vol} was deleted. This backup is the only copy of its data left.`, "After this, its data cannot be restored."));
+  const back = `<button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Back</button>`;
+  return `${UI.lead("The backup is also removed from the backup target. It cannot be restored afterwards.")}
+    ${UI.facts([["Volume", `<span${p.volume && p.volume !== vol ? ` data-tip="Longhorn volume ${esc(p.volume)}"` : ""}>${esc(vol)}</span>${p.volume_exists ? "" : " · deleted"}`],
+      ["Taken", fmtWhen(p.created)], ["State", esc(p.state || "unknown")], ["Restorable backups left", esc(p.restorable_left ?? 0)]])}
+    ${p.blockers?.length ? UI.callout("bad", "This backup cannot be deleted now", `<ul class="ui-list">${p.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
+      : `${last || ""}${UI.typedConfirm({ id: "bd_confirm", expect: p.name, button: "bd_go" })}`}
+    ${UI.actions(back + (p.blockers?.length ? ""
+      : UI.button("Delete backup", "lhBackupDeleteGo()", { kind: "danger", id: "bd_go", disabled: true, attrs: 'data-need="admin"' })))}`;
+}
+window.lhBackupDeleteGo = async () => {
+  const p = BACKUP_DELETE.plan, confirmation = ($("#bd_confirm")?.value || "").trim();
+  if (!p || p.blockers?.length || confirmation !== p.name) return;
+  $("#bd_go").disabled = true;
   try {
     await api("/api/lh/backup/delete", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }) });
+      body: JSON.stringify({ name: p.name, uid: p.uid, confirmation }) });
     toast("Backup deleted", "ok");
-    if ($("#mbody")) lhBackupList(vol, label);
-  } catch (e) { toast(e.message, "bad"); }
+    modalBack(); lhBackupList(BACKUP_DELETE.vol, BACKUP_DELETE.label);
+  } catch (e) { toast(e.message, "bad"); $("#bd_go").disabled = false; }
+};
+window.lhBackupDel = async (name, vol, label) => {
+  childModal("Delete backup", '<div class="empty"><span class="spin2"></span>Checking what the backup holds</div>');
+  try {
+    const p = await api(`/api/lh/backup/delete-plan?name=${encodeURIComponent(name)}`);
+    Object.assign(BACKUP_DELETE, { plan: p, vol, label });
+    $("#mbody").innerHTML = backupDeleteReview(p, label);
+    if (window.applyRole) window.applyRole();
+  } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhBackupDel(${jsArg(name)},${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
 };
 window.lhSnapNow = (vol, label) => inFlight(`snapshot:${vol}`, async () => {
   try {
@@ -1137,7 +1175,7 @@ window.lhRestoreInto = async (backup, storageClass = "") => {
   const managed = p.managed && p.managed.by;
   $("#mbody").innerHTML = `${UI.lead(`The backup is restored into a new volume, and ${esc(app)} is moved onto it. If the app does not start, Homestead moves it back automatically.`)}
     ${UI.facts([["App", `${esc(p.app.namespace)}/${esc(app)}`], ["Volume", `<span class="mono small">${esc(p.claim)}</span>`],
-      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", esc(fmtWhen(p.created))]])}
+      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", fmtWhen(p.created)]])}
     ${UI.steps([{ title: `Restore into ${p.new_claim}`, detailHtml: `${esc(app)} keeps running meanwhile` },
       { title: `Stop ${app}` }, { title: `Point ${p.mount.volume || "its volume"} at ${p.new_claim}` }, { title: `Start ${app}` },
       { title: p.check === "uptime" ? "Wait until it is ready and responds" : "Wait until it is ready and stays ready" }])}

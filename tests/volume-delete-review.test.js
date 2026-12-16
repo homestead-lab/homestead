@@ -178,3 +178,48 @@ test("a delete started from an app's old-volume row stays on the Containers page
   await r.context.volumeDeleteNow("lab", "notes-data", "lh-uid");
   assert.deepEqual(shown, ["workloads"]);
 });
+
+// #TBD-backup-delete-checks: "N backups are kept" counted failed and unfinished
+// backups; only a restorable backup keeps a copy of the data.
+function backupReview(backups) {
+  const r = review(async () => ({...plan(), backups}));
+  vm.runInContext(fs.readFileSync(require.resolve("../web/js/core-format.js"), "utf8"), r.context);
+  return r;
+}
+const deleteDataOption = html => html.match(/<label class="volume-delete-option danger[^"]*">[\s\S]*?<\/label>/)[0];
+
+test("permanent delete counts only restorable backups as kept, with the newest one's day", async () => {
+  const r = backupReview({count: 3, restorable: 2, newest_restorable: "2026-12-01T02:30:00Z", running: 0});
+  await r.context.volumeDelete(target);
+  const option = deleteDataOption(r.html());
+  const day = vm.runInContext('fmtDay("2026-12-01T02:30:00Z")', r.context);
+  assert.ok(option.includes(`2 restorable backups are kept, newest ${day}.`), option);
+  assert.doesNotMatch(option, /3 backups/);
+  assert.match(r.html(), /Backups<\/[^>]+>\s*<[^>]+>2 restorable · 1 failed or unfinished/);
+});
+
+test("with no restorable backup the review says the data cannot be recovered, and still allows the typed delete", async () => {
+  const r = backupReview({count: 1, restorable: 0, newest_restorable: "", running: 0});
+  await r.context.volumeDelete(target);
+  const option = deleteDataOption(r.html());
+  assert.match(option, /No restorable backup is kept\. The data cannot be recovered afterwards\./);
+  assert.doesNotMatch(option, /disabled/);
+  r.confirm();
+  assert.equal(r.elements["#vd_go"].disabled, false);
+});
+
+test("a backup still running is named, as deleting the volume stops it", async () => {
+  const r = backupReview({count: 2, restorable: 1, newest_restorable: "2026-12-01T02:30:00Z", running: 1});
+  await r.context.volumeDelete(target);
+  assert.match(deleteDataOption(r.html()), /A backup of this volume is still running\. Deleting the volume stops it\./);
+});
+
+test("a backup list that could not be read shows ? and asks for a refresh, never that no backup is kept", async () => {
+  const r = review(async () => ({...plan(), backups: {unread: true}, actions: {...plan().actions, delete_data: {enabled: false}}}));
+  vm.runInContext(fs.readFileSync(require.resolve("../web/js/core-format.js"), "utf8"), r.context);
+  await r.context.volumeDelete(target);
+  assert.match(r.html(), /Backups<\/[^>]+>\s*<[^>]+>\?</);
+  const option = deleteDataOption(r.html());
+  assert.match(option, /The backup list could not be read\. Refresh the review\./);
+  assert.doesNotMatch(option, /No restorable backup|cannot be recovered/);
+});

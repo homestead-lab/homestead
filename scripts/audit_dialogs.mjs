@@ -254,6 +254,7 @@ const DIALOGS = [
     "new Promise(done=>{const t=setInterval(()=>{if(FM.panes[0]?.listing){clearInterval(t);done();}},100);}).then(()=>{fmClick({},0,'config.yml');return fmRestoreReview();})"],
   ["backups", "storage", "lhBackupList('pvc-demo-frigate','frigate-config')"],
   ["backup-restore", "storage", "lhBackupList('pvc-demo-frigate','frigate-config')", "click:lhRestore"],
+  ["backup-delete", "storage", "lhBackupList('pvc-demo-frigate','frigate-config')", "click:lhBackupDel"],
   ["restore-into-app", "protect", "lhRestoreInto('backup-demo-frigate-20260919')"],
   ["restore-into-app-gitops", "protect", "window.__demoRestoreGitops=true;lhRestoreInto('backup-demo-frigate-20260919')"],
   ["restore-into-app-late-class", "protect", "window.__demoRestoreLateClass=true;lhRestoreInto('backup-demo-frigate-20260919')"],

@@ -1,4 +1,5 @@
 import copy
+import json
 import sys
 import time
 import unittest
@@ -78,6 +79,16 @@ class SnapshotDeleteTests(unittest.TestCase):
         self.assertEqual("scheduled", sd.source(self.snap))
         del self.snap["status"]["userCreated"]
         self.assertEqual("unknown", sd.source(self.snap))
+
+    def test_a_snapshot_a_recurring_job_took_is_scheduled_as_longhorn_labels_it(self):
+        # #TBD-backup-delete-checks: Longhorn labels a recurring job's snapshot
+        # RecurringJob (the real 1.13 engine fixture), not recurring-job.
+        fixture = json.loads((Path(__file__).resolve().parent / "fixtures" / "longhorn_v1_13" / "engines.json").read_text())
+        labels = next(snap["labels"] for engine in fixture["items"]
+                      for snap in ((engine.get("status") or {}).get("snapshots") or {}).values()
+                      if "RecurringJob" in (snap.get("labels") or {}))
+        self.snap["status"].update(userCreated=True, labels=labels)
+        self.assertEqual("scheduled", sd.source(self.snap))
 
     def test_job_is_persisted_before_delete_and_uses_uid_precondition(self):
         item = self.item()
