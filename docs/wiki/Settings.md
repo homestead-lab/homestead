@@ -15,7 +15,7 @@ Settings has ten sections: nine that change the cluster for everyone, and
 | **Connections** | UniFi Network; MQTT and Home Assistant - stats, and power control for the containers and VMs you pick; a UPS read from a NUT server (see [UPS](#ups)); the alert webhook (alerts to ntfy, Gotify or any webhook, see [Alerts and PWA notifications](https://github.com/homestead-lab/homestead/blob/main/docs/notifications.md#alert-webhook)); the App Store catalogue |
 | **Users and access** | users and their roles, and [API keys](API) |
 | **Troubleshooting** | bug reports and logs |
-| **Personal** | appearance, notifications on this device, your summary push, quiet hours, refresh rate, your password and signing out |
+| **Personal** | appearance, date and time, notifications on this device, your summary push, quiet hours, refresh rate, your password and signing out |
 
 A section saves once: change what you like and a bar at its foot offers
 **Save** and **Discard**. Leaving the section or the page with changes not
@@ -23,6 +23,11 @@ saved asks first. Settings with many fields - MQTT, UniFi, the update window,
 the App Store catalogue - open in a dialog of their own.
 
 ![Settings - Cluster](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-settings-cluster.jpg)
+
+**Personal → Date and time** follows the browser’s date order and clock by default.
+Choose day first, month first or ISO dates and a 12-hour or 24-hour clock
+independently. Weekday and month names stay in English. The example updates
+immediately. These choices apply only in this browser and leave schedules unchanged.
 
 ## Refresh on a phone
 

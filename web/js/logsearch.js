@@ -24,12 +24,7 @@ function logSearchMark(line, query, regex = false, matchCase = false) {
 }
 
 function logSearchWhen(at) {
-  if (!at) return "";
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return "";
-  return new Date().toDateString() === d.toDateString()
-    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return at ? fmtLogAt(at) : "";
 }
 
 /* What the search could not cover, so a short answer is never mistaken for a

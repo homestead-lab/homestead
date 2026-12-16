@@ -202,6 +202,13 @@ async function viewSettings() {
           ${settingRow("Motion", "Pulses, loading shimmer and the lines in diagrams. Auto follows this device's setting.", `<div class="seg appearance-seg" id="optMotion"><button type="button" class="opt" data-v="auto">Auto</button><button type="button" class="opt" data-v="on">On</button><button type="button" class="opt" data-v="off">Reduced</button></div>`)}
           ${settingRow("Refresh every", "How often pages update their information", `<input type="range" class="rng" id="optRefresh" min="5" max="60" step="5"><span class="dim small mono"><span id="refreshVal"></span>s</span>`)}
         </div>`, {tab:`you`})}
+      ${UI.settingsCard(`${UI.moduleHeader("Date and time", "Applies immediately in this browser. Scheduled times stay the same.", "")}
+        <div class="srows">
+          ${settingRow("Date format", "", '<select id="optDateOrder"><option value="auto">Automatic</option><option value="day">Day first · 23 May</option><option value="month">Month first · May 23</option><option value="iso">ISO · 2026-05-23</option></select>')}
+          ${settingRow("Clock", "", '<select id="optClockFormat"><option value="auto">Automatic</option><option value="12">12-hour</option><option value="24">24-hour</option></select>')}
+          ${settingRow("Time zone", "From this browser", '<span id="optTimeZone"></span>')}
+          ${settingRow("Example", "", '<strong id="optTimeExample" aria-live="polite"></strong>')}
+        </div>`, {tab:`you`})}
       ${UI.settingsCard(`${UI.moduleHeader(`Your account`, `Signed in as ${esc(ME || "—")} · ${esc(ROLE || "viewer")}`, ``)}
         <div class="srows">
           ${settingRow("Password", "", '<button class="btn sm" onclick="pwChange()">Change</button>')}

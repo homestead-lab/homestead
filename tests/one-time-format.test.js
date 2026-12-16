@@ -60,14 +60,14 @@ test("the zone line names the reader's own zone", () => {
   assert.equal(run("zoneLine()"), "Times use this browser's time zone (Europe/Berlin)");
 });
 
-// Log lines keep their seconds, and a forecast's day key is a calendar day,
-// not a moment; everything else formats a time through core-format.js.
-const ALLOWED = new Set(["logsearch.js", "operations.js"]);
+// Log lines keep their seconds (fmtLogClock, fmtLogAt) and a forecast day key is a calendar day (fmtDayKey);
+// all of them are written in core-format.js, in English (#1799).
+const ALLOWED = new Set();
 test("no view formats a time itself", () => {
   const left = [];
   for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "core-format.js" && !isDemoFile(f) && !ALLOWED.has(f))) {
     fs.readFileSync(`web/js/${file}`, "utf8").split("\n").forEach((line, i) => {
-      if (/\.toLocale(Date|Time)?String\(/.test(line) && !/forecastDate/.test(line)) left.push(`${file}:${i + 1}`);
+      if (/\.toLocale(Date|Time)?String\(/.test(line)) left.push(`${file}:${i + 1}`);
     });
   }
   assert.deepEqual(left, [], "use fmtWhen, fmtAt, fmtNext, fmtDay or fmtClock from core-format.js");
