@@ -136,10 +136,16 @@ def _source(key, row):
     return row.get("source") or ("addresses" if key.startswith("address:") else key.split(":", 1)[0])
 
 
-def observe(results, now=None):
+def observe(results, now=None, *, cluster_revision=None):
     now = time.time() if now is None else now
     with _lock:
         state = _load()
+        # A slow inventory can span an entire upgrade, even a cleared job.
+        # Compare under the same lock as retirement before recording its result.
+        if cluster_revision is not None and cluster_revision != state.get("cluster_revision", 0):
+            results = {k: v for k, v in results.items() if k != "cluster-update"}
+            if not results:
+                return []
         watched = set(state.get("sources") or [])
         active, fresh, seen = state["active"], [], set()
         for source, facts in results.items():
@@ -1047,6 +1053,22 @@ def _health():
 def is_admin(request):
     """Whether the signed-in person is an admin: they see alerts for admins only."""
     return getattr(request, "role", None) == "admin"
+
+
+def cluster_revision():
+    return _load(strict=True).get("cluster_revision", 0)
+
+
+def retire_cluster_update():
+    """A successful update invalidates offers even after Jobs is cleared.
+    Preserve the event in history, and leave host and image notices alone."""
+    with _lock:
+        state = _load(strict=True)
+        state["cluster_revision"] = state.get("cluster_revision", 0) + 1
+        for key, row in list(state["active"].items()):
+            if row.get("source") == "cluster-update" and row.get("event"):
+                del state["active"][key]
+        _save(state)
 
 
 def cluster_update():

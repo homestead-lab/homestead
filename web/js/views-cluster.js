@@ -1119,7 +1119,15 @@ function hostDifferenceDetails(differences) {
   }).join("");
 }
 
-function nextValidatedUpdate(installed, rows, kernels, move) {
+// The alert and Settings reads can arrive in either order. Only a completed
+// check for this very report can supersede an older bell offer.
+function clusterCurrent(report, strategy) {
+  if (!report?.checked || report !== STATE.data.components || report.strategy !== strategy) return;
+  STATE.data.clusterCurrent = {report, strategy};
+  window.paintBell?.();
+}
+
+function nextValidatedUpdate(installed, rows, kernels, move, report) {
   if (move || installed.restart_node) return combinationMoveStatus(installed, move);
   const route = installed.move;
   const guarded = installed.conditional?.[0];
@@ -1182,6 +1190,7 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
     });
     if (!noMatch) return offer("Update check paused", requirement + details);
     if (installed.newer_set?.id) return moveOffer(installed.newer_set, details);
+    clusterCurrent(report, "validated");
     return offer("No newer tested update", requirement + details +
       `<div class="combo-guidance">Keep the current versions. Choose <b>Review kernel update</b> when a tested update is available.</div>`);
   }
@@ -1190,6 +1199,7 @@ function nextValidatedUpdate(installed, rows, kernels, move) {
   if (!STATE.data.kernelUpdates || STATE.data.kernelUpdates.checking?.running) return offer("Checking for tested updates…");
   if (installed.disk_check && installed.disk_check.state !== "ready") return "";
   if (installed.spec && installed.newer_set?.id) return moveOffer(installed.newer_set, "");
+  if (installed.spec && !installed.no_catalogue) clusterCurrent(report, "validated");
   return offer("No newer tested update");
 }
 
@@ -1225,7 +1235,10 @@ function stableUpgradeStatus(report) {
   if (!result || result.pending) return UI.lead("Checking for a stable cluster upgrade…");
   if (result.error) return UI.callout("warn", "Upgrade check paused", esc(result.error));
   const {latest, installed, current} = result;
-  if (!latest) return UI.lead("No newer stable cluster upgrade available.");
+  if (!latest) {
+    clusterCurrent(report, "latest");
+    return UI.lead("No newer stable cluster upgrade available.");
+  }
   const changes = Object.entries(latest.parts).filter(([k,v]) => installed[k] !== v)
     .map(([k,v]) => `${esc(combinationLabel(k))} ${esc(v)}`);
   if (latest.kernel[0] !== current?.[0]) changes.unshift("Kernel " + esc(latest.kernel[0]));
@@ -1288,9 +1301,10 @@ function componentsCard(r, settings = false) {
     }
     if (strategy === "latest" || strategy === "validated" && r.installed_combination) {
       const latest = strategy === "latest";
+      if (STATE.data.clusterCurrent?.report === r) delete STATE.data.clusterCurrent;
       const status = latest ? (move || installed.restart_node ? combinationMoveStatus(installed, move)
         : `<div id="stableUpgradeOffer">${stableUpgradeStatus(r)}</div>`)
-        : nextValidatedUpdate(installed, rows, [...kernelGroups.values()], move);
+        : nextValidatedUpdate(installed, rows, [...kernelGroups.values()], move, r);
       const disk = installed.disk_check && installed.disk_check.state !== "ready" ? localDiskStatus(installed.disk_check) : "";
       const versions = spec ? combinationVersions(spec, null, true)
         : UI.facts(rows.map(c => [c.name, esc(c.installed || "Unknown")]), {icons:false});

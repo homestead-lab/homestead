@@ -208,6 +208,23 @@ test("the bell separates the cluster plan and grouped host security fixes withou
   assert.doesNotMatch(run("notification"),/settingsComponents/);
   run('STATE.data.operations=[{kind:"combination-move",status:"succeeded",finished_at:"2026-12-15T10:30:00Z"}]; paintBell()');
   assert.doesNotMatch(run("notification"),/settingsComponents/);
+  run("STATE.data.operations=[]; paintBell()");
+  assert.equal(run("badge.textContent"),1);
+  assert.doesNotMatch(run("notification"),/settingsComponents/);
+  assert.match(run("notification"),/Security updates on 2 hosts/);
+  run('PWA_ALERTS.report.cluster_update={title:"New offer",checked:200}; paintBell()');
+  assert.match(run("notification"),/New offer/);
+  run(`STATE.data.validated={}; STATE.data.kernelUpdates={hosts:{}};
+    STATE.data.components={strategy:"validated",checked:250};
+    PWA_ALERTS.report.cluster_update.strategy="validated";
+    nextValidatedUpdate({spec:{}},[],[],null,STATE.data.components)`);
+  assert.doesNotMatch(run("notification"),/New offer/);
+  run('PWA_ALERTS.report.cluster_update.checked=300; paintBell()');
+  assert.match(run("notification"),/New offer/);
+  run('PWA_ALERTS.report.cluster_update={strategy:"latest",title:"Stable offer",checked:200}; paintBell()');
+  assert.match(run("notification"),/Stable offer/);
+  run('STATE.data.components={strategy:"latest",checked:250}; can=()=>true; stableOffers.set(STATE.data.components,{latest:null}); stableUpgradeStatus(STATE.data.components)');
+  assert.doesNotMatch(run("notification"),/Stable offer/);
 });
 
 test("a paused first host gets a fresh review in Jobs and Updates, with a separate confirmation", async () => {

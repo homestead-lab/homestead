@@ -56,6 +56,53 @@ class ClusterOffers(unittest.TestCase):
             self.assertEqual(bell["title"], OFFERS.ALERTS.cluster_update()["title"])
         self.assertEqual(1, len(self.sent))
 
+    def test_no_newer_set_retires_a_previously_saved_offer_but_an_incomplete_read_does_not(self):
+        self.scan()
+        self.installed.pop("move")
+        self.installed["waiting_for"] = "host"
+        self.scan()
+        self.assertIsNotNone(OFFERS.ALERTS.cluster_update())
+        self.installed.pop("waiting_for")
+        self.scan()
+        self.assertIsNone(OFFERS.ALERTS.cluster_update())
+        self.assertEqual(1, len(self.sent))
+        self.assertEqual(self.sent, OFFERS.ALERTS._load()["log"])
+
+    def test_upgrade_during_slow_scan_cannot_resurrect_the_old_offer_after_jobs_clear(self):
+        self.scan()
+        def finish(**_):
+            OFFERS.ALERTS.retire_cluster_update()
+            return self.report
+        self.read.side_effect = finish
+        self.scan()
+        self.assertIsNone(OFFERS.ALERTS.cluster_update())
+        self.read.side_effect = None
+        self.installed["move"]["target_id"] = "B"
+        self.scan()
+        self.assertIsNotNone(OFFERS.ALERTS.cluster_update())
+        self.assertEqual(2, len(self.sent))
+
+    def test_success_retires_only_cluster_offer_after_job_save(self):
+        self.strategy.return_value = "latest"
+        self.latest.return_value = {"latest":{"parts":{"k3s":"v2"}, "kernel":["kernel","revision"]}}
+        self.scan()
+        alerts, ops = OFFERS.ALERTS, OFFERS.OPS
+        alerts.observe({"other":[dict(key="other:notice", category="updates", title="Another notice", urgent=True)]})
+        job = dict(id="upgrade", kind="platform-upgrade", ref={}, status="running", message="Updating", progress=50)
+        def save(items):
+            self.assertIsNotNone(alerts.cluster_update())
+            self.assertEqual("succeeded", items[0]["status"])
+        def advance(item):
+            item["status"] = "succeeded"
+            return True
+        with (patch.object(ops, "_job_lock", return_value=nullcontext()), patch.object(ops, "_lock", nullcontext()),
+              patch.object(ops, "_read", side_effect=lambda:[job.copy()]), patch.object(ops, "_refresh", side_effect=advance),
+              patch.object(ops, "_write", side_effect=save)):
+            self.assertTrue(ops._resolve_outside(job["id"]))
+        self.assertIsNone(alerts.cluster_update())
+        self.assertIn("other:notice", alerts._load()["active"])
+        self.assertEqual(2, len(alerts._load()["log"]))
+
     def test_security_is_separate_even_without_a_destination_and_does_not_repeat(self):
         self.assertEqual(6 * 3600, OFFERS.HOST.EVERY)
         self.installed.pop("move")

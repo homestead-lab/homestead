@@ -87,8 +87,17 @@ function paintBell() {
   const alerts = pending.filter(a=>!security.includes(a)), alertCount=alerts.length;
   const securityLabel = security.length ? `Security updates on ${plural(security.length, "host")}` : "";
   const offer = report?.cluster_update;
-  const cluster = offer && !operations.some(op => ["combination-move", "platform-upgrade"].includes(op.kind)
-    && (!["succeeded","failed","cancelled"].includes(op.status) || Date.parse(op.finished_at) >= offer.checked * 1000));
+  const upgrades = operations.filter(op => ["combination-move", "platform-upgrade"].includes(op.kind));
+  // Dismissing a successful job before the next alert poll must not bring
+  // the old offer back from the browser's cached response.
+  if (offer && upgrades.some(op => op.status === "succeeded" && Date.parse(op.finished_at) >= offer.checked * 1000)) {
+    report.cluster_update = null;
+  }
+  const current = STATE.data.clusterCurrent;
+  const superseded = offer && current && current.report === STATE.data.components
+    && current.strategy === offer.strategy && current.report.checked >= offer.checked;
+  const cluster = report?.cluster_update && !superseded && !upgrades.some(op =>
+    !["succeeded","failed","cancelled"].includes(op.status) || Date.parse(op.finished_at) >= offer.checked * 1000);
   // A waiting request needs a person but is not an error; alerts are red
   // only while one of them is critical.
   // Alerts that could not be refreshed are said: the counts are the last read, not now (#620).
