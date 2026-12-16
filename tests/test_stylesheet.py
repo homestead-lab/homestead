@@ -310,5 +310,24 @@ class StylesheetTests(unittest.TestCase):
                         seen[key] = (important, match.start())
         self.assertEqual([], overridden)
 
+    def test_background_blur_is_only_on_bars_and_floating_layers_never_on_cards(self):
+        # A card redraws its blur whenever the page scrolls behind it, so a long page of cards
+        # was slow. The blur stays on what floats over the page: the top bar, side bar, bottom
+        # bar and save bar, dialogs and gates, drawers and scrims, menus, pop-overs and toasts.
+        allowed = {
+            ".side", ".top", ".bottombar", ".savebar", ".drawer", ".drawerhd",
+            ".modal", ".modalbox", ".modalhead", "#gate", ".gatebox", "#navscrim",
+            ".searchresults", ".actionmenu-pop", ".fleet-menu", ".ipam-pop", ".ipam-bulk",
+            ".uicard", ".tst", ".jobsummary", ".jobpanel", ".ui-actions",
+        }
+        blurred = set()
+        for selectors, declarations in rules():
+            for name in ("backdrop-filter", "-webkit-backdrop-filter"):
+                if declarations.get(name, "none") != "none":
+                    blurred.update(selectors)
+        self.assertEqual([], sorted(s for s in blurred if s not in allowed))
+        self.assertNotIn(".card", blurred)
+
+
 if __name__ == "__main__":
     unittest.main()
