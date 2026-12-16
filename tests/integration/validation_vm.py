@@ -66,11 +66,11 @@ class Guest:
         self.work, self.key = work, key
         self.address, self.port = address, port
 
-    def ssh(self, command, timeout=600, check=True, stdin=None, input_text=None):
+    def ssh(self, command, timeout=600, check=True, stdin=None, input_text=None, errors="strict"):
         done = subprocess.run(["ssh", "-i", str(self.key), "-p", str(self.port), "-o", "StrictHostKeyChecking=no",
                                "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
                                f"ubuntu@{self.address}", command], capture_output=True, text=True, timeout=timeout,
-                              stdin=stdin, input=input_text)
+                              stdin=stdin, input=input_text, errors=errors)
         if check and done.returncode != 0:
             raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {done.stdout[-900:]}\n{done.stderr[-900:]}")
         return done.stdout

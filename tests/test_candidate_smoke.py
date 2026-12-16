@@ -246,6 +246,24 @@ class CandidateSmokeTests(unittest.TestCase):
                 self.assertTrue(rows[-1]["inconclusive"])
                 self.assertEqual("multus", rows[-1]["blocked_by"])
 
+    def test_diagnostic_bytes_and_timeout_do_not_change_workload_checks(self):
+        guest = validation_vm.Guest(None, "key")
+        def run(args, **kwargs):
+            if "describe pods" in args[-1]:
+                raise checks.subprocess.TimeoutExpired(args, 30)
+            raw = b"pvc-first" if "jsonpath=" in args[-1] else b"partial \xeb"
+            return Mock(stdout=raw.decode("utf-8", errors=kwargs["errors"]), returncode=0)
+        with patch.object(validation_vm.subprocess, "run", side_effect=run):
+            log = checks.recovery_diagnostics(guest, "smoke", {"rwo": {"verified":False}})
+            self.assertIn(r"partial \xeb", log)
+            self.assertIn("diagnostic timed out", log)
+            self.assertIn("logs share-manager-pvc-first", log)
+            self.assertIn('"verified": false', log)
+            with self.assertRaises(UnicodeDecodeError):
+                guest.ssh("dpkg-query")
+            with self.assertRaises(checks.subprocess.TimeoutExpired):
+                guest.kubectl("describe pods")
+
     def test_pressure_diagnostics_keep_the_manager_decision_for_the_original_volume(self):
         guest = Mock()
         guest.kubectl.side_effect = lambda cmd, **kwargs: "pvc-first" if "jsonpath=" in cmd else "controller state"

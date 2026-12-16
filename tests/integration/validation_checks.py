@@ -177,13 +177,21 @@ def pressure_snapshot(guest, members=None, *, blocked=False):
 
 def recovery_diagnostics(guest, prefix, evidence):
     """Keep controller and workload evidence for each reader, including a reader that succeeded."""
+    def diagnostic(command, timeout=30):
+        # A container log can end in the middle of a byte sequence. Escape it
+        # only in the human-readable attachment, never in a check or receipt.
+        try:
+            return guest.kubectl(command, check=False, timeout=timeout, errors="backslashreplace")
+        except subprocess.TimeoutExpired:
+            return f"[diagnostic timed out after {timeout}s: {command}]"
+
     sections = [json.dumps(evidence, indent=2)]
     if not evidence:
-        sections.append(guest.kubectl(f"describe pod/{prefix}-seed", check=False, timeout=30))
+        sections.append(diagnostic(f"describe pod/{prefix}-seed"))
     ns = "-n longhorn-system"
     for mode in ("rwo", "rwx"):
         pvc = f"{prefix}-{mode}"
-        pv = guest.kubectl(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'", check=False).strip()
+        pv = diagnostic(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'").strip()
         commands = [f"get pvc {pvc} -o wide", f"describe pods -l app={pvc}-reader"]
         if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
             commands.extend([
@@ -199,20 +207,20 @@ def recovery_diagnostics(guest, prefix, evidence):
                                  f"{ns} describe pod share-manager-{pv}",
                                  f"{ns} logs share-manager-{pv} --all-containers --tail=100"])
         for cmd in commands:
-            sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])
+            sections.extend([cmd, diagnostic(cmd)])
     if prefix == "pressure":
         for cmd in (f"{ns} get nodes.longhorn.io -o yaml",
                     f"{ns} get settings.longhorn.io storage-minimal-available-percentage auto-salvage -o yaml",
                     f"{ns} get instancemanagers.longhorn.io -o yaml"):
-            sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=30)])
+            sections.extend([cmd, diagnostic(cmd)])
         # Capture the transient post-boot decision, which final CR state cannot identify.
         for mode in ("rwo", "rwx"):
             pvc = f"{prefix}-{mode}"
-            pv = guest.kubectl(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'", check=False).strip()
+            pv = diagnostic(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'").strip()
             if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
                 cmd = (f"{ns} logs -l app=longhorn-manager -c longhorn-manager --since=40m --tail=12000 --prefix "
                        f"| grep -F -- {pv} | tail -150")
-                sections.extend([cmd, guest.kubectl(cmd, check=False, timeout=45)])
+                sections.extend([cmd, diagnostic(cmd, timeout=45)])
     return "\n".join(sections)
 
 
