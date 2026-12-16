@@ -131,15 +131,32 @@ function forecastFor(key) {
   return row && row.days_left !== null && row.days_left <= (f.show_days || 60) ? row : null;
 }
 
+function validFileUsage(fs) {
+  return fs && Number.isFinite(fs.used_gb) && Number.isFinite(fs.capacity_gb)
+    && Number.isFinite(fs.used_pct) && fs.used_pct >= 0 && fs.used_pct <= 100
+    && fs.capacity_gb > 0 && fs.used_gb >= 0 && fs.used_gb <= fs.capacity_gb;
+}
+
+// These values never drive a live meter, an alert or an expansion suggestion.
+function offlineFileUsage(x) {
+  if (x.volume_mode === "Block") return { label: "Block device", size: `${x.size_gb} GiB provisioned` };
+  if (x.state !== "detached" || x.filesystem || x.unclaimed) return null;
+  const fs = x.last_filesystem;
+  if (validFileUsage(fs)) {
+    const when = fs.sample_at ? fmtAt(fs.sample_at) : fs.sample_day;
+    if (when) return { measured: true, label: `Last measured ${when}`, size: `${fs.used_gb} / ${fs.capacity_gb} GiB files` };
+  }
+  return { label: "No usage recorded yet", size: `${x.size_gb} GiB provisioned` };
+}
+
 /* The row's Usage cell: how much of the file system the files use, and a chip
    when the forecast says it fills soon. Its hover card has the sizes. */
 function volumeUsageCell(x) {
-  const fs = x.filesystem, problem = volumeProblem(x);
-  const known = fs && Number.isFinite(fs.used_gb) && Number.isFinite(fs.capacity_gb)
-    && Number.isFinite(fs.used_pct) && fs.used_pct >= 0 && fs.used_pct <= 100
-    && fs.capacity_gb > 0 && fs.used_gb >= 0 && fs.used_gb <= fs.capacity_gb;
+  const fs = x.filesystem, problem = volumeProblem(x), offline = offlineFileUsage(x);
+  const known = validFileUsage(fs);
   return `<div class="volusage-body" data-card="volume-usage|${esc(volumeKey(x))}">${known
     ? `<div class="volusage-line">${meter(fs.used_pct)}<span class="mono">${esc(fs.used_gb)} / ${esc(fs.capacity_gb)} GiB files</span></div>`
+    : offline ? `<span class="mono">${esc(offline.size)}</span><span class="dim xs">${esc(offline.label)}</span>`
     : `<span class="dim xs">Filesystem usage unavailable</span>`}${problem?.usage ? `<div class="forecast-tag">${UI.chip(problem.chip, problem.tone, { size: "slim" })}</div>` : ""}</div>`;
 }
 
@@ -958,7 +975,7 @@ const attachedWorkloads = volume => volume.attached
 if (typeof module === "object" && module.exports) module.exports = {
   volumeUse, volumeCopiesTip, volumeUseCell, volumeBusy, volumeProgressBar,
   volumeHealthCell, volumeActionItems, volumeActions, forecastWhen, forecastDate, forecastTone, forecastFor,
-  volumeUsageCell, volumeProgressPoll, volumeProgressWatch, shareGuestWindowsNote, otherVolumesHtml,
+  validFileUsage, offlineFileUsage, volumeUsageCell, volumeProgressPoll, volumeProgressWatch, shareGuestWindowsNote, otherVolumesHtml,
   storageLoad, partReading, filterStorageRows, viewStorage, storagePaint, volumeDeleteConfirmationValid, releasedBesideCurrent,
   volumeDeleteTarget, v2Summary, V2_HOW, v2Mark, v2Item, storageClassesPaint, homesteadClassLine, storageClassCard,
   storageClassOurs, storageClassTags, fileSize, monacoBase, monacoLoading, monacoLanguage, loadMonaco, monacoTheme, mountEditor,

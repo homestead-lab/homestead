@@ -52,9 +52,13 @@ The **Usage** column separates three different measurements (GiB = 1,024³ bytes
 
 - **Files** and its bar: fresh filesystem usage from kubelet, against the
   filesystem's capacity. Formatting can make that capacity slightly smaller
-  than the provisioned device. Missing or stale readings say **Filesystem usage
-  unavailable**, not zero. Detached volumes, raw block devices and some shared
-  mounts do not report this measurement; shared observations are never summed.
+  than the provisioned device. Shared observations are never summed.
+- **Last measured** shows a saved reading for a detached volume. Homestead
+  checks that the reading belongs to the same volume and claim. It can use
+  a dated storage history reading for up to 90 days. Opening Volumes leaves
+  stopped apps and disks alone. The live bar returns when the filesystem
+  reports usage again. If there is no matching reading, the row shows the
+  provisioned size. Block devices only show the provisioned size.
 - **Provisioned**: the logical size requested for the volume.
 - **Longhorn footprint**: allocated blocks including snapshots and untrimmed
   blocks, not a sum across replicas. It can legitimately exceed the provisioned
