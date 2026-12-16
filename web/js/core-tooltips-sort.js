@@ -206,6 +206,101 @@ document.addEventListener("focusout", e => {
 window.addEventListener("scroll", () => { hideTooltip(); hideCard(); }, true);
 window.addEventListener("resize", () => { hideTooltip(); hideCard(); });
 
+/* ---------------- keyboard reach for tooltips (deep sweep 13-7) ---------------- */
+// A tooltip on text, a time or a bar of uptime sits on an element with no tab stop, so a keyboard
+// or screen-reader user never reaches it. Every such element gets a tab stop here, in one place, so
+// the roughly 125 that exist and the ones added later are all reachable. Focus already shows the
+// tooltip (focusin above) and points aria-describedby at it, so an element with words of its own
+// needs nothing more, and one without words (a day of uptime) gets the tip as its label, as an image.
+// One stop per row: an element inside one that has a stop gets none (a strip, not each of its days).
+// An element that is, sits in or holds a control is left alone: the control is the stop.
+// paintWatcher and the observer below only ever write what differs, so a quiet page stays quiet,
+// and core-paint.js's syncAttrs keeps these marks through a repaint (the page's own markup has none).
+const REACH_NATIVE = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "SUMMARY", "IFRAME", "AUDIO", "VIDEO"]);
+const REACH_ROLES = new Set(["button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option", "textbox", "combobox", "slider"]);
+const REACH_GENERIC = new Set(["SPAN", "DIV", "I", "B", "EM", "STRONG", "SMALL", "P", "CODE", "TIME"]);
+const REACH_SKIP = new Set(["HTML", "HEAD", "BODY", "TITLE", "META", "LINK", "STYLE", "SCRIPT", "TABLE", "TBODY", "THEAD", "TR"]);
+// Whether a reader can already tab to it: what the tap code treats as acting (TAP_ACTION) and the roles that act.
+// A tabindex this code set (data-tip-reach) is not a reason to leave the element alone.
+function takesFocus(el, ours = false) {
+  // A tabindex other than the "0" this code writes is the page's own (a -1 stays -1).
+  if ((el.hasAttribute("tabindex") && !(ours && el.getAttribute("tabindex") === "0")) || el.hasAttribute("contenteditable") || el.hasAttribute("onclick")) return true;
+  if (REACH_ROLES.has(el.getAttribute("role"))) return true;
+  const name = el.nodeName.toUpperCase();
+  if (name === "A") return el.hasAttribute("href");
+  return REACH_NATIVE.has(name);
+}
+function holdsFocusable(el) {
+  return [...(el.childNodes || [])].some(kid => kid.nodeType === 1 && (takesFocus(kid, kid.hasAttribute("data-tip-reach")) || holdsFocusable(kid)));
+}
+// Inside a control or an element with a stop of its own (ours included: the outer one wins).
+function insideFocusable(el) {
+  for (let n = el.parentNode; n && n.nodeType === 1; n = n.parentNode) if (takesFocus(n)) return true;
+  return false;
+}
+function hiddenFromReaders(el) {
+  for (let n = el; n && n.nodeType === 1; n = n.parentNode) if (n.getAttribute("aria-hidden") === "true" || n.hasAttribute("hidden")) return true;
+  return false;
+}
+// Set an attribute only when it differs: a write of the same value still queues a mutation record.
+function putAttr(el, name, value) { if (el.getAttribute(name) !== value) el.setAttribute(name, value); }
+function dropAttr(el, name) { if (el.hasAttribute(name)) el.removeAttribute(name); }
+function unreachTooltip(el) {
+  const own = el.getAttribute("data-tip-reach");
+  if (own === null) return;
+  if (own && el.getAttribute("aria-label") === own) dropAttr(el, "aria-label");
+  if (own && el.getAttribute("role") === "img") dropAttr(el, "role");
+  if (el.getAttribute("tabindex") === "0") dropAttr(el, "tabindex");
+  dropAttr(el, "data-tip-reach");
+}
+function reachTooltip(el) {
+  const tip = String(el.getAttribute("data-tip") || el.getAttribute("title") || "").trim();
+  const name = el.nodeName.toUpperCase();
+  const skip = !tip || REACH_SKIP.has(name) || el.id === "uiTooltip" || el.id === "uiCard" || hiddenFromReaders(el)
+    || takesFocus(el, el.hasAttribute("data-tip-reach")) || insideFocusable(el) || holdsFocusable(el);
+  if (skip) return unreachTooltip(el);
+  const own = el.getAttribute("data-tip-reach");
+  const wordless = !(el.textContent || "").trim();
+  if (wordless) {
+    if (!el.hasAttribute("aria-label") || el.getAttribute("aria-label") === own) putAttr(el, "aria-label", tip);
+    if (!el.hasAttribute("role") && REACH_GENERIC.has(name)) putAttr(el, "role", "img");
+  } else if (own) {
+    if (el.getAttribute("aria-label") === own) dropAttr(el, "aria-label");
+    if (el.getAttribute("role") === "img") dropAttr(el, "role");
+  }
+  putAttr(el, "tabindex", "0");
+  putAttr(el, "data-tip-reach", wordless ? tip : "");
+  // Its parts go back to the row's one stop (they may have been reached before this one was).
+  el.querySelectorAll("[data-tip-reach]").forEach(unreachTooltip);
+}
+function reachTooltips(root = document) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  if (root.nodeType === 1 && (root.hasAttribute("data-tip") || root.hasAttribute("title") || root.hasAttribute("data-tip-reach"))) reachTooltip(root);
+  // First what was marked and may have lost its tip, so its parts are free to be reached below.
+  root.querySelectorAll("[data-tip-reach]").forEach(reachTooltip);
+  root.querySelectorAll("[data-tip]").forEach(reachTooltip);
+  root.querySelectorAll("[title]").forEach(reachTooltip);
+}
+window.reachTooltips = reachTooltips;
+// Run on what a paint or a dialog adds (or a morph strips), once per frame, over the changed parts only.
+if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.body) {
+  const pending = new Set();
+  let queued = false;
+  const flush = () => { queued = false; const roots = [...pending]; pending.clear(); roots.forEach(root => root.isConnected && reachTooltips(root)); };
+  const later = typeof requestAnimationFrame === "function" ? requestAnimationFrame : fn => setTimeout(fn, 16);
+  new MutationObserver(records => {
+    records.forEach(r => {
+      if (r.type === "childList") {
+        r.addedNodes.forEach(n => { if (n.nodeType === 1) pending.add(n); });
+        // Words added to or taken from a wordless element change what it needs.
+        if (r.target.nodeType === 1) pending.add(r.target);
+      } else if (r.target.nodeType === 1) pending.add(r.target);
+    });
+    if (pending.size && !queued) { queued = true; later(flush); }
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-tip", "title", "tabindex", "aria-label", "aria-hidden", "hidden"] });
+  reachTooltips(document.body);
+}
+
 const ACTION_ICONS = [
   [/^logs?\b/, "log"], [/^console\b/, "console"], [/^edit\b/, "edit"], [/^(move|migrate)\b/, "move"],
   [/^(restart|reboot)\b/, "restart"], [/^(delete|remove)\b/, "trash"],
@@ -416,7 +511,9 @@ document.addEventListener("keydown", event => {
 if (typeof module === "object" && module.exports) module.exports = {
   tooltipOwner, tooltipTarget, hideTooltip, showTooltip, HOVER_CARDS, CARD_DELAY, CARD_LINGER, cardOwner, cardTimer, cardHideTimer,
   cardTarget, cardFor, hideCard, lingerCard, showCard, dropOrphanTooltip, CARD_HOLD, TAP_ACTION, lastTouch, holdTimer,
-  holdFrom, heldCard, tapActs, touchedRecently, endHold, touchDown, ACTION_ICONS, enhanceActions,
+  holdFrom, heldCard, tapActs, touchedRecently, endHold, touchDown,
+  REACH_NATIVE, REACH_ROLES, REACH_GENERIC, REACH_SKIP, takesFocus,
+  holdsFocusable, insideFocusable, hiddenFromReaders, putAttr, dropAttr, unreachTooltip, reachTooltip, reachTooltips, ACTION_ICONS, enhanceActions,
   labelStackTables, SORT_UNITS, sortState, sortValue, sortRows, firstDataRow, sortBody, sortBar, saveSort,
   sortTables
 };
