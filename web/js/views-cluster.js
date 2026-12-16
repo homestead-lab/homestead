@@ -524,7 +524,12 @@ function moveRecoveryDetails(review, skipWait) {
   const waiting = until * 1000 > Date.now();
   const next = waiting ? `Monitoring of ${esc(host)} continues until ${fmtNext(until * 1000)}.`
     : "The monitoring period has ended. Homestead will check the first host again.";
-  const summary = review.release_review
+  const summary = review.controller_review
+    ? UI.callout("ok","Upgrade controller verified",
+      "Homestead manages Kubernetes upgrades and the cluster passed its health checks."
+      + (review.finished.length ? `<div>Already complete · ${review.finished.map(esc).join(" · ")}. These steps won’t run again.</div>` : ""))
+      + UI.lead(`Continue to update ${esc(steps[0].name)} one host at a time. Homestead checks health before moving to the next host.`)
+    : review.release_review
     ? UI.callout("ok","Cluster health checks passed",
       `Homestead ${esc(release)} verified the original plan. Completed steps won’t run again.<div class="dim small">${review.finished.map(esc).join(" · ")}</div>`)
       + UI.lead(review.monitor ? "First host monitoring will start before any further changes."
@@ -546,7 +551,7 @@ function moveRecoveryDetails(review, skipWait) {
     ${downtime.length ? UI.callout("warn","During restarts",downtime.map(d =>
       `<div>${esc(d.claim)} on ${esc(d.host)} · ${d.paused ? "Backups and transfers will pause." : "Already offline. Leave this disk unused until the host returns."}</div>`).join("")) : ""}
     ${security.length ? UI.more("Security updates remain separate", UI.lead(security.map(esc).join(" · ") + ". Review these in Host updates after the upgrade.")) : ""}
-    <p class="dim small">The original restart and storage approvals still apply.</p></div>`;
+    <p class="dim small">${review.controller_review ? "The original approval deadline still applies." : "The original restart and storage approvals still apply."}</p></div>`;
 }
 
 window.reviewMoveRecovery = async (id, skipWait = false) => {

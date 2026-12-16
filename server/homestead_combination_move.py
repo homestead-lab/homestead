@@ -230,6 +230,11 @@ def preview(body):
         steps = KERNEL.order_first(observed, steps, first)
         downtime = {}
         blockers, remaining = KERNEL.preflight(steps, downtime=downtime) if rolling else ([], {})
+        if any(step["part"] in PARTS.DISTRIBUTIONS for step in steps):
+            try:
+                COMPONENTS.review_controller()
+            except ValueError as error:
+                blockers.append({"node": "Kubernetes upgrade controller", "reason": str(error), "kind": "upgrade-controller"})
         try:
             evidence = _health(observed)
         except ValueError as error:
@@ -317,6 +322,8 @@ def start(body):
                 or current.get("cancel_request")):
             raise ValueError("This review has ended. Open a new review.")
         _check_live(ref, 0)
+        if any(step["part"] in PARTS.DISTRIBUTIONS for step in plan["steps"]):
+            COMPONENTS.review_controller()
         if rolling:
             KERNEL.check_restarts(plan, plan["steps"])
         if plan.get("downtime"):
@@ -490,6 +497,9 @@ def resolve(item):
         except Exception as error:
             # Even a timeout is ambiguous after dispatch. Never repeat a write on recovery.
             ref["stage"] = "paused"
+            if stage == "ready" and isinstance(error, COMPONENTS.ControllerOwnership) and not ref.get("child"):
+                ref["controller_stop"] = True
+                return "running", progress, RECOVERY.summary(item)
             if isinstance(error, RECOVERY.ReleaseChanged) and stage in ("waiting", "dispatching") and ref.get("child"):
                 ref["release_stop"] = True
                 return "running", progress, RECOVERY.summary(item)
@@ -535,6 +545,8 @@ def job_view(item, out):
                               "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
     if RECOVERY.eligible(item):
         out["move"]["review_recovery"] = True
+        if RECOVERY.controller_stop(item):
+            out["move"]["controller_review"] = True
         if ref.get("release_stop"):
             out["move"]["release_review"] = True
         out["message"] = RECOVERY.summary(item)

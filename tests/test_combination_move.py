@@ -1,6 +1,7 @@
 """A managed move must authorize exactly one chain and survive a lost HTTP/dispatch reply."""
 import copy
 import sys
+from urllib.error import HTTPError
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -690,6 +691,142 @@ class MoveTests(Store):
     def recovery_confirmation(self, request):
         result = self.call("recovery", request)
         return dict(request, token=result["token"], expires=result["expires"], confirm=True)
+
+    def controller_plan(self):
+        self.live["parts"]["cdi"] = "v1.66.1"
+        self.target["parts"].update({"cdi": "v1.67.0", "k3s": "v1.37.3+k3s1",
+                                     "kube-vip": self.live["parts"]["kube-vip"]})
+        with patch.object(COMPONENTS, "review_controller"):
+            data, body = self.conditional_plan(validated=True)
+        self.chart = {"metadata": {"namespace": "kube-system", "name": COMPONENTS.SUC_CHART, "generation": 1,
+                                   "uid": "verified", "labels": {"homestead.io/managed": "true"}}}
+        self.chart_path = "/apis/helm.cattle.io/v1/namespaces/kube-system/helmcharts/" + COMPONENTS.SUC_CHART
+        self.deploy = {"metadata": {"generation": 1}, "status": {"observedGeneration": 1, "updatedReplicas": 1,
+                                                               "availableReplicas": 1, "readyReplicas": 1}}
+        data[self.chart_path] = self.chart
+        data["/apis/upgrade.cattle.io/v1"] = {}
+        data["/apis/batch/v1/namespaces/system-upgrade/jobs"] = {"items": []}
+        data["/api/v1/namespaces/system-upgrade/pods"] = {"items": []}
+        data["/apis/apps/v1/namespaces/system-upgrade/deployments/system-upgrade-controller"] = self.deploy
+        def read(path):
+            if path not in data:
+                raise HTTPError(path, 404, "Missing", {}, None)
+            return data[path]
+        COMPONENTS.kget.side_effect = read
+        self.enterContext(patch.object(COMPONENTS, "cordoned", return_value=[]))
+        self.enterContext(patch.object(COMPONENTS, "_submit_upgrade", return_value="submitted"))
+        return data, body | {"accept_disk_risk": True}
+
+    def controller_pause(self, legacy=True):
+        data, body = self.controller_plan()
+        ident = body["id"]
+        draft = self.review()
+        self.assertEqual(["cdi", "k3s", "multus"], [s["part"] for s in draft["steps"]])
+        self.call("start", body)
+        started = self.next(ident)
+        self.assertEqual("waiting", started["phase"], started["message"])
+        self.settle(started["child"], draft["steps"][0])
+        self.assertEqual("ready", self.next(ident)["phase"])
+        self.chart["metadata"]["labels"].clear()
+        COMPONENTS._helmchart.side_effect = lambda name: data[self.chart_path] if name == COMPONENTS.SUC_CHART else None
+        stopped = self.next(ident)
+        self.assertEqual("paused", stopped["phase"], stopped["message"])
+        self.assertTrue(M._job(OPS.stored(), ident)["ref"].get("controller_stop"), stopped["message"])
+        if legacy:
+            with OPS.transaction() as txn:
+                item = M._job(txn.items, ident)
+                item["ref"].pop("controller_stop")
+                item["message"] = ("Move paused. Review the Kubernetes controller separately. Homestead cannot confirm "
+                                   "who manages it. Cancel the remaining steps to start a new review.")
+                txn.save()
+        self.chart["metadata"]["labels"]["homestead.io/managed"] = "true"
+        return data, {"id": ident}
+
+    def test_dev46_controller_review_continues_after_cdi_on_a_new_release(self):
+        _, request = self.controller_pause()
+        ident = request["id"]
+        before = M._job(OPS.stored(), ident)
+        view = {}
+        M.job_view(before, view)
+        self.assertTrue(view["move"]["controller_review"])
+        self.assertNotIn("Cancel", view["message"])
+        self.live["homestead"] = "2.9.1-dev.47"
+        review = self.call("recovery", request)
+        self.assertEqual(["CDI"], review["finished"])
+        self.assertEqual(["k3s", "Multus"], [s["name"] for s in review["steps"]])
+        confirmation = self.recovery_confirmation(request)
+        self.assertEqual(before, M._job(OPS.stored(), ident))
+        resumed = self.call("resume", confirmation)
+        self.assertEqual(("ready", 1, None, before["ref"]["deadline"]),
+                         (resumed["phase"], resumed["step"], resumed["child"], resumed["expires"]))
+        with self.assertRaises(ValueError):
+            self.call("resume", confirmation)
+        state = self.next(ident)
+        self.assertEqual("waiting", state["phase"], state["message"])
+        jobs = [j["ref"] for j in OPS.stored() if j["kind"] == "platform-upgrade"]
+        self.assertCountEqual(["cdi", "cluster"], [j["component"] for j in jobs])
+        self.assertEqual("host-check", next(j for j in jobs if j["component"] == "cluster")["phase"])
+
+    def test_controller_stop_requires_exact_refusal_no_child_and_live_approval(self):
+        _, request = self.controller_pause()
+        item = M._job(OPS.stored(), request["id"])
+        self.assertFalse(M.RECOVERY.eligible(item | {"message": item["message"] + " Other failure."}))
+        self.assertFalse(M.RECOVERY.eligible(item | {"ref": item["ref"] | {"child": "uncertain"}}))
+        self.assertFalse(M.RECOVERY.eligible(item | {"ref": item["ref"] | {"idx": 2}}))
+        self.assertFalse(M.RECOVERY.eligible(item | {"cancel_request": True}))
+        confirmation = self.recovery_confirmation(request)
+        with patch.object(M.time, "time", return_value=item["ref"]["deadline"]):
+            with self.assertRaisesRegex(ValueError, "no longer authorizes"):
+                self.call("resume", confirmation)
+
+    def test_controller_preflight_stops_before_cdi_and_distinguishes_first_install(self):
+        data, body = self.controller_plan()
+        self.chart["metadata"]["labels"].clear()
+        draft = self.review()
+        self.assertNotIn("id", draft)
+        self.assertIn("verify who installed", draft["blocked"][0]["reason"])
+        with self.assertRaisesRegex(ValueError, "verify who installed"):
+            self.call("start", body)
+        self.assertFalse(any(j["kind"] == "platform-upgrade" for j in OPS.stored()))
+        del data[self.chart_path]
+        self.assertIn("Another tool", self.review()["blocked"][0]["reason"])
+        del data["/apis/upgrade.cattle.io/v1"]
+        self.assertIn("id", self.review())
+        with self.assertRaisesRegex(ValueError, "removed"):
+            COMPONENTS.review_controller(recovery=True)
+        with patch.object(COMPONENTS, "kget", side_effect=HTTPError("", 403, "Forbidden", {}, None)):
+            with self.assertRaisesRegex(ValueError, "cluster access"):
+                COMPONENTS.review_controller()
+
+    def test_controller_confirmation_rechecks_identity_health_plans_and_prior_jobs(self):
+        data, request = self.controller_pause(legacy=False)
+        confirmation = self.recovery_confirmation(request)
+        with patch.dict(self.chart["metadata"], uid="changed"):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.call("resume", confirmation)
+        with patch.dict(self.chart["metadata"]["labels"], {"app.kubernetes.io/managed-by": "Helm"}):
+            with self.assertRaisesRegex(ValueError, "Another tool"):
+                self.call("resume", confirmation)
+        with patch.dict(self.deploy["status"], readyReplicas=0):
+            with self.assertRaisesRegex(ValueError, "not ready"):
+                self.call("resume", confirmation)
+        with patch.dict(data, {COMPONENTS.PLANS + "/homestead-agent": {"metadata": {}}}):
+            with self.assertRaisesRegex(ValueError, "earlier Kubernetes"):
+                self.call("resume", confirmation)
+        job = {"metadata": {"labels": {"upgrade.cattle.io/node": "one", "upgrade.cattle.io/plan": "homestead-server"}}}
+        with patch.dict(data, {"/apis/batch/v1/namespaces/system-upgrade/jobs": {"items": [job]}}):
+            with self.assertRaisesRegex(ValueError, "current Kubernetes"):
+                self.call("resume", confirmation)
+        with patch.dict(self.live["parts"], cdi="v1.66.1"):
+            with self.assertRaises(ValueError):
+                self.call("resume", confirmation)
+        with OPS.transaction() as txn:
+            child = next(j for j in txn.items if j["kind"] == "platform-upgrade")
+            child["ref"]["move_step"] = 1
+            txn.save()
+        with self.assertRaisesRegex(ValueError, "confirm the completed"):
+            self.call("resume", confirmation)
+        self.assertEqual("paused", M.status(request["id"])["phase"])
 
     def test_dev40_probe_pause_recovers_after_release_without_repeating_first_restart(self):
         from test_os_canary import probe

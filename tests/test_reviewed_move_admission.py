@@ -230,7 +230,7 @@ class ReviewedAdmissionTests(unittest.TestCase):
                 if change == "ok":
                     self.assertEqual("running", state)
                     health.assert_called_once_with(self.ref)
-                    write.assert_called_once_with(self.steps[0]["to"], reviewed=True, operation="child",
+                    write.assert_called_once_with(self.steps[0]["to"], reviewed=True, operation="child", controller_identity=None,
                                                   host=self.child["ref"]["host_order"][0])
                 else:
                     self.assertEqual("failed", state)
@@ -256,6 +256,20 @@ class ReviewedAdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not owned"):
             COMPONENTS._write_plans("v1.31.6+k3s1", reviewed=True)
         write.assert_not_called()
+
+    def test_replaced_controller_gets_no_further_hosts_after_recovery(self):
+        self.prepare_hosts()
+        self.stub(MOVE, "recheck_current")
+        meta = self.chart.return_value["metadata"]
+        meta.update(name=COMPONENTS.SUC_CHART, namespace=COMPONENTS.HELM_NS, uid="original", generation=1)
+        self.ref["controller_identity"] = ["original", 1]
+        self.assertEqual("running", COMPONENTS.status(self.child)[0])
+        self.nodes[0]["status"]["nodeInfo"]["kubeletVersion"] = self.steps[0]["to"]
+        meta["uid"] = "replacement"
+        state, _, message = COMPONENTS.status(self.child)
+        self.assertEqual("failed", state)
+        self.assertIn("controller changed", message)
+        self.assertEqual(1, self.send.call_count)
 
     def test_controller_only_receives_the_next_host_after_recovery(self):
         self.prepare_hosts()
