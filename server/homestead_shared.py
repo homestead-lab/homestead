@@ -17,7 +17,7 @@ import threading
 import errno
 import time
 import sys
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 
 try:
     import fcntl
@@ -89,16 +89,38 @@ def alert_facts(now=None):
 class SharedLock:
     """Re-entrant within a thread, exclusive across threads and replicas."""
 
-    def __init__(self, name, *, strict=False, directory=None, timeout=10, bounded=False):
+    BUSY = "The shared job store is busy, so no job was started"
+
+    def __init__(self, name, *, strict=False, directory=None, timeout=10, bounded=False, busy=None, busy_retried=None):
+        """bounded (strict locks): another thread of this copy holding it is waited
+        for only timeout seconds too, as another copy is (the job store, #1734; the
+        platform policy, #1743); otherwise without limit. waiting() lifts the bound
+        for work Homestead retries by itself. busy: what the timeout says (the
+        lock's own words); busy_retried: the same inside waiting(), with no
+        instruction to a person."""
         self.name = name
         self.strict, self.directory, self.timeout = strict, directory, timeout
-        # bounded: another thread of this copy holding it is waited for only
-        # timeout seconds too (the job store, #1734); otherwise without limit.
         self.bounded = bounded
+        self.busy = busy or self.BUSY
+        self.busy_retried = busy_retried or self.busy
+        self._waits = threading.local()
         self._thread = threading.RLock()
         self._depth = 0
         self._handle = None
         self._scope = None
+
+    @contextmanager
+    def waiting(self):
+        """The lock for work Homestead retries by itself (not a person's request):
+        on this replica it waits for the holder, however long, as an unbounded lock
+        does; across replicas the timeout stays."""
+        before = getattr(self._waits, "on", False)
+        self._waits.on = True
+        try:
+            with self:
+                yield self
+        finally:
+            self._waits.on = before
 
     def _path(self):
         folder = os.path.join(self.directory() if self.directory else DIR, ".locks")
@@ -106,14 +128,13 @@ class SharedLock:
         return os.path.join(folder, f"{self.name}.lock")
 
     def __enter__(self):
-        if not (self.strict and self.bounded):
+        if not (self.strict and self.bounded) or getattr(self._waits, "on", False):
             self._thread.acquire()
         elif not self._thread.acquire(timeout=max(0, self.timeout)):
-            # The job store: another thread of this copy holds it, so the same
-            # wait, and the same answer, as for another copy (#1734). It was a wait
-            # with no limit, so a request on the leader stalled while one on
-            # another copy failed.
-            raise TimeoutError("The shared job store is busy, so no job was started")
+            # Another thread of this copy holds it, so the same wait, and the same
+            # answer, as for another copy (#1734). It was a wait with no limit, so a
+            # request on the leader stalled while one on another copy failed.
+            raise TimeoutError(self.busy)
         if self._depth == 0:
             try:
                 directory = self.directory() if self.directory else DIR
@@ -180,7 +201,7 @@ class SharedLock:
                 if error.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("The shared job store is busy, so no job was started") from error
+                    raise TimeoutError(self.busy_retried if getattr(self._waits, "on", False) else self.busy) from error
                 time.sleep(.05)
 
     def __exit__(self, *exc):

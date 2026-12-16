@@ -1,6 +1,7 @@
 """One reviewed volume at a time. Longhorn owns hashing, Homestead never reboots or deletes here."""
 import hashlib
 import json
+import re
 import secrets
 import time
 import urllib.parse
@@ -15,6 +16,11 @@ TIMEOUT = 24 * 3600
 OWNER = "homestead.io/restart-preparation"
 EXCLUDED = "recurring-job-group.longhorn.io/no-scheduled-snapshots"
 CHANGED = "Storage changed. Review the volume again before preparing it."
+# In a reviewed cluster upgrade (move_id), the upgrade is reviewed again and hosts stay online.
+REBUILT = "A copy of this volume was rebuilt during the check. "
+UNHEALTHY = "Waiting for the volume to be healthy again. Longhorn keeps checking. "
+NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+LABELLED_NAME = 40
 
 
 def _items(read, kind):
@@ -159,8 +165,9 @@ def _inspect(row, v, replicas, engines, snapshots, disks, settings):
             row["warning"] = "Check the snapshot limits before taking another snapshot."
         else:
             row["actions"].append("snapshot")
+    copies = sorted([_identity(r)[1], _spec(r)["nodeID"], _spec(r)["healthyAt"]] for r in replicas)
     row.update(token=_digest([topology, sorted(active), tree["volume-head"].get("parent"), requested,
-                              sorted(row["actions"])]), topology=topology, uid=uid, requested=requested,
+                              sorted(row["actions"])]), topology=topology, uid=uid, requested=requested, copies=copies,
                version=v["metadata"]["resourceVersion"], targets=sorted(x[0] for x in active))
 
 
@@ -169,13 +176,21 @@ def inventory(lh, node, only=None):
     if not selected or any(not isinstance(n, str) or not n for n in selected):
         raise ValueError("Choose a host.")
     read = lh.kget
+    # One volume (a preparation's own steps, every 5 s while it waits): only its
+    # copies, engine and snapshots, by the label Longhorn gives them, and only it.
+    # Longhorn labels copies and engines with a name over 40 characters shortened
+    # (AutoCorrectName), so such a volume is read from the whole lists, as before.
+    labelled = bool(only) and len(only) <= LABELLED_NAME
+    scope = "?" + urllib.parse.urlencode({"labelSelector": f"longhornvolume={only}"}) if labelled else ""
+    if only and not NAME.fullmatch(only):
+        return []
     replicas, engines, snapshots, disks = {}, {}, {}, {}
-    for r in _items(read, "replicas"):
+    for r in _items(read, "replicas" + scope):
         replicas.setdefault(_spec(r).get("volumeName"), []).append(r)
-    for e in _items(read, "engines"):
+    for e in _items(read, "engines" + scope):
         if _status(e).get("currentState") == "running":
             engines.setdefault(_spec(e).get("volumeName"), []).append(e)
-    for snap in _items(read, "snapshots"):
+    for snap in _items(read, "snapshots" + scope):
         snapshots.setdefault(_spec(snap).get("volume"), []).append(snap)
     nodes = _items(read, "nodes")
     if not set(selected) <= {n["metadata"]["name"] for n in nodes}:
@@ -185,8 +200,14 @@ def inventory(lh, node, only=None):
             if disk.get("diskUUID"):
                 disks[n["metadata"]["name"], disk["diskUUID"]] = disk
     settings = {s["metadata"]["name"]: s.get("value") for s in _items(read, "settings")}
+    if only:
+        import homestead_kube as kube
+        volume = kube.get_optional(f"{API}/volumes/{only}", read=read)
+        volumes = [volume] if volume else []
+    else:
+        volumes = _items(read, "volumes")
     rows = []
-    for v in _items(read, "volumes"):
+    for v in volumes:
         name = v["metadata"]["name"]
         rs = replicas.get(name, [])
         hosts = {_spec(r).get("nodeID") for r in rs}
@@ -205,7 +226,7 @@ def inventory(lh, node, only=None):
 
 
 def review(lh, node):
-    private = {"version", "targets", "uid", "topology", "requested"}
+    private = {"version", "targets", "uid", "topology", "requested", "copies"}
     return {"node": node, "volumes": [{k: v for k, v in r.items() if k not in private}
                                       for r in inventory(lh, node)]}
 
@@ -256,6 +277,8 @@ def _approved(row, cfg, consent):
     if action == "snapshot" and consent is not True:
         raise ValueError("Confirm that Homestead may create a one-time snapshot.")
     ref = {k: row[k] for k in ("node", "volume", "namespace", "claim", "uid", "token", "topology", "targets", "requested")}
+    if "copies" in row:    # without them, a rebuilt copy reads as "Storage changed", as before
+        ref["copies"] = row["copies"]
     ref.update(since=time.time(), phase="start", action=action,
                snapshot="restart-" + secrets.token_hex(12) if action == "snapshot" else "")
     return ref
@@ -327,11 +350,16 @@ def _request(lh, ref, row):
 def _step(lh, ref):
     path = f"{API}/volumes/{ref['volume']}"
     v = lh.kget(path)
-    if _identity(v)[1] != ref["uid"] or _status(v).get("robustness") != "healthy":
+    healthy = _status(v).get("robustness") == "healthy"
+    if _identity(v)[1] != ref["uid"] or (not healthy and ref["phase"] != "hash"):
         raise ValueError(CHANGED)
     if ref["phase"] == "hash":
         if _spec(v).get("snapshotHashingRequestedAt") != ref["stamp"]:
             raise ValueError(CHANGED)
+        if not healthy:
+            # Another host restarting, say: Longhorn keeps checking, and whether a
+            # copy was rebuilt meanwhile is told once it is healthy again.
+            return "running", 25, UNHEALTHY + ("Hosts stay online." if ref.get("move_id") else "The host is still running.")
         if _status(v).get("lastOnDemandSnapshotHashingCompleteAt") != ref["stamp"]:
             default = None
             if _spec(v).get("snapshotDataIntegrity") in (None, "", "ignored"):
@@ -339,6 +367,8 @@ def _step(lh, ref):
             _require_integrity(_spec(v), default)
             return "running", 25, "Waiting for Longhorn to finish. The host is still running."
         row = _row(lh, ref)
+        if row["topology"] != ref["topology"] and "copies" in ref and row["copies"] != ref["copies"]:
+            raise ValueError(REBUILT + ("Review the upgrade again." if ref.get("move_id") else "Prepare it again."))
         if (row["topology"] != ref["topology"] or row["requested"] != ref["stamp"]
                 or sorted(map(tuple, row["targets"])) != sorted(map(tuple, ref["targets"]))):
             raise ValueError(CHANGED)

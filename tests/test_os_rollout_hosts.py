@@ -755,6 +755,7 @@ class HeldEveryStepTests(Runs):
         ROLLOUT.tick(now=1020)
         self.assertIn("node-c", self.holds(True), "held while the only host installs")
         self.hosts.codes["node-b"] = "0"
+        ROLLOUT.tick(now=1000 + ROLLOUT.RUN_LOOK)    # its next look at the install
         self.run_it()
         self.assertIn("node-c", self.holds(False), "let go at the end")
 
