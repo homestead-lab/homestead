@@ -628,7 +628,9 @@
         by_id: "/dev/disk/by-id/ata-WDC_WD10EZEX-00BN5A0_WD-WCC3F0123456", longhorn: device.endsWith("c") ? null : '{"diskName":"disk-1","diskUUID":"8f1c"}',
         replicas: device.endsWith("c") ? 0 : 3, entries: 2, tools: ["mkfs.ext4", "mkfs.xfs", "wipefs", "chattr", "findmnt"],
         error: "", system: false, state: device.endsWith("c") ? "blank" : "longhorn", mount_point: `/mnt/${device.split("/").pop()}`,
-        choices: device.endsWith("c") ? ["format"] : ["import", "erase"] };
+        choices: device.endsWith("c") ? ["format"] : ["import", "erase"],
+        identity: { by_id: "/dev/disk/by-id/ata-WDC_WD10EZEX-00BN5A0_WD-WCC3F0123456", size_gb: 931.5,
+          fstype: device.endsWith("c") ? "" : "ext4", uuid: "" } };
     },
     "/api/disks/setup": { ok: true, path: "/mnt/sdc", tags: ["hdd"], detail: "/dev/sdc is formatted and mounted at /mnt/sdc. Longhorn is adding it on harvester-node3, tagged hdd." },
     "/api/disks/os-space": { root: "/dev/mapper/ubuntu--vg-ubuntu--lv", root_free_gb: 71.2, vg: "ubuntu-vg", size_gb: 235.4, free_gb: 135.4,

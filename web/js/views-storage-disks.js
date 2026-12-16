@@ -9,16 +9,19 @@ function diskRowsHtml(node, disks, harvester) {
   return disks.map(d => {
     const [word, tone] = DISK_ROLE[d.role] || [d.role, "neutral"];
     const lh = d.longhorn.map(x => {
-      const pct = x.size_gb ? Math.round(x.used_gb / x.size_gb * 100) : 0;
+      // The filesystem's whole use against its whole capacity, as df shows it: Longhorn's
+      // reserve is not taken off, so the bar cannot pass 100 percent.
+      const whole = x.capacity_gb || x.size_gb;
+      const pct = whole ? Math.min(100, Math.round(x.used_gb / whole * 100)) : 0;
       return `<div class="disk-lh">
         <div class="between"><span class="mono xs">${esc(x.path)}${x.type === "block" ? ` ${UI.chip("V2", "info")}` : ""}</span>
-          <span class="mono xs">${esc(sizePair(x.used_gb, x.size_gb))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${x.replicas} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
+          <span class="mono xs">${esc(sizePair(x.used_gb, whole))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${x.replicas} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
         ${meter(pct, "", "disk")}
         ${x.reserved_gb > 0 ? UI.more('Capacity breakdown',UI.facts([
           [x.type==='block'?'Store capacity':'Filesystem capacity',esc(sizeText(x.capacity_gb))],
           ['Reserved by Longhorn',esc(sizeText(x.reserved_gb))],
           ['Capacity after reserve',esc(sizeText(x.size_gb))]
-        ])+`<p class="ui-help">The usage bar does not include Longhorn’s reserve.${x.type==='block'?'':' The filesystem capacity is smaller than the device because the filesystem uses some space itself.'} Making the system partition larger does not make this store larger.</p>`) : ''}
+        ])+`<p class="ui-help">The usage bar is the whole ${x.type==='block'?'store':'filesystem'} against its full capacity${x.type==='block'?'':', including the host’s own files when Longhorn shares it'}. Longhorn does not place new copies in its reserve.${x.type==='block'?'':' The filesystem capacity is smaller than the device because the filesystem uses some space itself.'} Making the system partition larger does not make this store larger.</p>`) : ''}
         ${!x.ready ? `<div class="badtext xs disk-why">${esc(x.missing || x.problem || "Longhorn reports that this disk is not ready")}</div>` : ""}
         <div class="row disk-tags">${(x.tags || []).map(t => UI.chip(t, "info")).join("")
           || '<span class="dim xs">No tags</span>'}
@@ -183,7 +186,7 @@ window.diskAdd = async (node, blockdevice = "", path = "", needsWipe = false) =>
   childModal(title, `
     ${blockdevice ? `<p>Harvester formats <b class="mono">${esc(path)}</b> and gives it to Longhorn, which starts placing volume copies on it.</p>`
       : `${diskMountGuide(path)}
-        <div class="f"><label>Disk location ${tip("For the V1 engine, the folder where a formatted disk is mounted on the host, such as /mnt/disk2. For V2, the raw device, such as /dev/sdb.")}</label>
+        <div class="f"><label>Disk location ${tip("For the V1 engine, the folder where a formatted disk is mounted on the host, such as /mnt/disk2. For V2, the raw device by its stable name, such as /dev/disk/by-id/wwn-0x5000c500a1b2c3d4. A name such as /dev/sdb is refused, because it can move to another drive.")}</label>
         <input id="da_path" class="mono" placeholder="/mnt/disk2" value="${path ? `/mnt/${esc(path.replace("/dev/", ""))}` : ""}"></div>`}
     <div class="f"><label>Engine</label><select id="da_engine">
       <option value="v1">V1 — ${blockdevice ? "formatted and mounted" : "a mounted folder"}</option>
@@ -199,7 +202,7 @@ window.diskAdd = async (node, blockdevice = "", path = "", needsWipe = false) =>
    safe for what it found: format a blank disk, keep one that already holds
    Longhorn data, or - typed to confirm - erase one holding something else.
    The system disk, and a mounted one, are refused. */
-window.diskSetup = async (node, device) => {
+window.diskSetup = async (node, device, failed = "") => {
   const title = `Add ${device} · ${node}`;
   childModal(title, '<div class="empty"><span class="spin2"></span> Checking the disk on its host…</div>');
   const reading = diskV2Read();
@@ -228,6 +231,7 @@ window.diskSetup = async (node, device) => {
     <span><b>${label}</b><small>${detail}</small></span></label>`;
   const modes = f.choices || [];
   $("#mbody").innerHTML = `<div class="ui-stack">
+    ${failed ? `<p class="badtext small"><b>The disk was not set up.</b> ${esc(failed)}</p>` : ""}
     ${UI.callout(["system", "mounted", "missing", "held", "longhorn-v2"].includes(f.state) ? "bad" : "info",
       { html: `<span class="mono">${esc(device)}</span> · ${f.size_gb} GiB${f.by_id ? ` · <span class="mono dim xs">${esc(f.by_id.replace("/dev/disk/by-id/", ""))}</span>` : ""}` },
       `${/<ul/.test(what) ? `<div>${what}</div>` : `<p>${what}</p>`}${(f.multipath || []).length ? `<p class="small">multipathd is using it (${esc(f.multipath.map(m => m.name).join(", "))}). Setting it up releases it and adds its WWID to the blacklist in /etc/multipath.conf, so that multipathd ignores this disk. Nothing else changes.</p>` : ""}`)}
@@ -349,7 +353,9 @@ window.diskSetupChanged = () => {
 window.diskSetupGo = async (node, device) => {
   const v2 = $("#ds_engine")?.value === "v2";
   const body = { node, device, engine: v2 ? "v2" : "v1", mode: $("input[name=ds_mode]:checked")?.value || "",
-    fstype: $("#ds_fs")?.value || "ext4", confirm: ($("#ds_confirm")?.value || "").trim() };
+    fstype: $("#ds_fs")?.value || "ext4", confirm: ($("#ds_confirm")?.value || "").trim(),
+    // The disk as it was reviewed: the server refuses if another disk has this name now.
+    reviewed: STATE.data.diskFacts?.identity };
   if (!$("#ds_confirm_row")?.hidden && !typedConfirmMatches("ds_confirm")) return;
   const go = $("#ds_go");
   if (go) { go.disabled = true; go.textContent = "Setting up…"; }
@@ -359,6 +365,10 @@ window.diskSetupGo = async (node, device) => {
   } catch (e) {
     toast(e.message, "bad");
     if (go) { go.disabled = false; go.textContent = "Set up disk"; }
+    // A failed attempt may have changed the disk (erased it, released its
+    // multipath map), and the server refuses a disk that no longer matches the
+    // review: look at it again, so the next attempt is reviewed as it is now.
+    if (!diskDialogGone(`Add ${device} · ${node}`)) await diskSetup(node, device, e.message);
   }
 };
 
