@@ -74,13 +74,21 @@ def labels(task, app=None, **extra):
     return made
 
 
+def _items(path):
+    """Every row of a list, or an error: a list that failed, came back
+    without items or was cut short is never read as nothing there (#1734).
+    A caller that wants "none" on failure catches it."""
+    listing = kget(path)
+    if (not isinstance(listing, dict) or not isinstance(listing.get("items"), list)
+            or (listing.get("metadata") or {}).get("continue")):
+        raise ValueError(f"Kubernetes returned an incomplete list for {path.split('?')[0]}. Refresh and try again.")
+    return listing["items"]
+
+
 def find(path, suffix, value=None):
     """Items carrying this label (with this value, when one is given)."""
     query = key(suffix) if value is None else f"{key(suffix)}={value}"
-    try:
-        return kget(f"{path}?labelSelector={urllib.parse.quote(query)}").get("items", [])
-    except Exception:
-        return []
+    return _items(f"{path}?labelSelector={urllib.parse.quote(query)}")
 
 
 def label_of(meta, suffix, default=""):
@@ -94,7 +102,4 @@ def annotation_of(meta, suffix, default=""):
 
 def nodeprobe_pods(namespace):
     """The probe DaemonSet's pods."""
-    try:
-        return kget(f"/api/v1/namespaces/{namespace}/pods?labelSelector=app%3D{NODEPROBE}").get("items", [])
-    except Exception:
-        return []
+    return _items(f"/api/v1/namespaces/{namespace}/pods?labelSelector=app%3D{NODEPROBE}")

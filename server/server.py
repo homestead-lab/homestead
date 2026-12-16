@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import homestead_http as HTTP, homestead_env as ENV, homestead_shutdown as SHUTDOWN
 import homestead_api_errors as API_ERRORS, homestead_request_errors as REQUEST_ERRORS
 import homestead_route_policy as ROUTE_POLICY
-import homestead_version as RELEASE
+import homestead_version as RELEASE, homestead_sa_token as SA_TOKEN
 from contextlib import nullcontext
 
 # Imported ahead of the feature modules because settings are read during start.
@@ -59,7 +59,7 @@ def api_origin(environ=os.environ):
 
 SA = "/var/run/secrets/kubernetes.io/serviceaccount"
 API = api_origin()
-TOKEN = open(f"{SA}/token").read().strip() if os.path.exists(f"{SA}/token") else ""
+TOKEN = SA_TOKEN.Token(f"{SA}/token")   # read again every minute and after a 401 (#1734)
 CTX = ssl.create_default_context(cafile=f"{SA}/ca.crt") if os.path.exists(f"{SA}/ca.crt") else ssl._create_unverified_context()
 WEBROOT = os.environ.get("WEBROOT", "/web")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

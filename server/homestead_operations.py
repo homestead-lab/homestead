@@ -69,7 +69,7 @@ CANCEL_REVIEW_KEEPS = 3600
 # data volume, before the job goes back to what it was.
 CANCEL_SLOW_AFTER = 600
 # Shared with any other Homestead replica on the same data volume.
-_lock = SHARED.SharedLock("operations", strict=True, directory=lambda: DATA_DIR)
+_lock = SHARED.SharedLock("operations", strict=True, directory=lambda: DATA_DIR, bounded=True)
 
 
 def bind(_kget, data_dir, _deployment_progress, _smart_progress=None):
@@ -1437,7 +1437,22 @@ def _tidy_job_locks(now):
 # to 240 s. It has no canceller or resume: a cancel only stops tracking it, once
 # its step has ended. A step whose result is dropped runs the script again,
 # which is safe: installing or removing the console twice ends the same way.
-OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep"}
+# A V2 disk conversion's evacuation look, Longhorn runtime maintenance, a disk
+# allocation's inspection and a V2 clean-up's host look each run a host script
+# for up to 60-120 s (#1734). Their requests that run a host script on a job
+# (prepare, recheck, finish, retirement review, retire) hold only the job's own
+# lock across it (job_held) and save with checkpoint(), so a request never runs
+# beside the job's step and the store's lock is not held across the script.
+# A host-gone end (homestead_host_gone) runs no script and uses job_transaction.
+OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep",
+                "disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
+# How long such a request waits for the job's step to end before it says so.
+REQUEST_WAIT = 10
+STEPPING = "This job is taking a step right now. Try again in a moment."
+# Of those, the kinds whose cancel runs at once, as it did while they were
+# resolved under the store's lock (it waits for a step in flight, as their
+# other requests do), rather than being recorded for the loop to apply.
+STEP_THEN_REQUEST = {"disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
 _resolving = threading.local()
 
 
@@ -1448,13 +1463,44 @@ def _job_lock_name(operation_id):
         f"crc{zlib.crc32(str(operation_id).encode()):08x}"
 
 
-def _job_lock(operation_id):
+def _job_lock(operation_id, wait=0):
     """The lock one job's resolver and its cancel share, on every replica. One
     per job, so a slow step holds up only its own job."""
     # The loop and cancel() take it, and only try. A job busy elsewhere (an old leader's
     # step, or a cancel running on any replica) is left for the next round, or refused.
+    # A request on a job of STEP_THEN_REQUEST waits up to wait seconds for its step.
     return SHARED.SharedLock(f"operations-job-{_job_lock_name(operation_id)}", strict=True,
-                             directory=lambda: DATA_DIR, timeout=0)
+                             directory=lambda: DATA_DIR, timeout=wait)
+
+
+@contextlib.contextmanager
+def job_held(operation_id):
+    """The job's own lock, and not the store's: for a request that runs a host
+    script on a job resolved outside the store's lock (STEP_THEN_REQUEST). It
+    never runs beside that job's step or another such request, on any copy,
+    and starting or cancelling other jobs does not wait for its host script
+    (#1734). It reads the job with stored() and saves it with checkpoint(),
+    which takes the store's lock for that write only."""
+    lock = _job_lock(operation_id, REQUEST_WAIT)
+    try:
+        lock.__enter__()
+    except TimeoutError:
+        raise ValueError(STEPPING) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+@contextlib.contextmanager
+def job_transaction(operation_id):
+    """transaction(), holding the job's own lock first (in the order its step
+    takes them): for a request that changes a job resolved outside the store's
+    lock, which must not run beside that job's step on any copy, and that runs
+    no host script (job_held is for those)."""
+    with job_held(operation_id):
+        with transaction() as tx:
+            yield tx
 
 
 def _same(a, b):
@@ -1514,6 +1560,8 @@ def _resolve_outside(operation_id):
 
 
 _HOST_KINDS = {"host-os", "host-bond", "host-bridge", "host-console"}
+# Storage jobs on one host's disks; a V2 clean-up spans hosts, so it steps alone.
+_ONE_HOST_STORAGE = {"disk-v2-convert", "longhorn-runtime", "disk-allocation"}
 
 
 def step_claims(item):
@@ -1522,11 +1570,15 @@ def step_claims(item):
     data move its workload and volumes; the weekly trim every volume. A kind
     not named here claims everything, so it steps alone, as every job did."""
     kind, ref = item.get("kind"), item.get("ref") or {}
-    if kind in _HOST_KINDS:
+    if kind in _HOST_KINDS or kind in _ONE_HOST_STORAGE:
         node = ref.get("node") or (item.get("resource") or {}).get("name")
         return {("host", node)} if node else {("all",)}
     if kind == "workload-copy":
         return {("object", ns, name) for ns, name in _vm_targets(kind, ref)} or {("all",)}
+    if kind == "longhorn-v2-cleanup":
+        # Each host it releases memory on, and Longhorn's V2 setting it may turn off.
+        rows = ref.get("nodes") if isinstance(ref.get("nodes"), list) else []
+        return {("cluster", "longhorn-v2")} | {("host", row.get("node")) for row in rows if isinstance(row, dict) and row.get("node")}
     if kind in ("weekly-trim", "restart-prep"):
         return {("object", "*")}
     if kind in ("combination-move", "platform-upgrade"):
@@ -1869,13 +1921,17 @@ def cancel(operation_id, options=None, confirm="", allowed=None, by=""):
             raise ValueError("operation not found")
         # A first cancel of a kind the loop applies is only recorded. Asking again
         # after one was cut off takes the lock, to tell one still running from one gone.
-        deferred = match.get("kind") in OUTSIDE_LOCK and match.get("status") != CANCELLING
+        deferred = (match.get("kind") in OUTSIDE_LOCK and match.get("kind") not in STEP_THEN_REQUEST
+                    and match.get("status") != CANCELLING)
+        waits = match.get("kind") in STEP_THEN_REQUEST and match.get("status") != CANCELLING
     if deferred:
         return _cancel_marked(operation_id, options, confirm, allowed, by)
-    lock = _job_lock(operation_id)
+    lock = _job_lock(operation_id, REQUEST_WAIT if waits else 0)
     try:
         lock.__enter__()
     except TimeoutError:
+        if waits:
+            raise ValueError(STEPPING) from None
         raise ValueError(f"it is being cancelled already: {_still_running(match)}") from None
     try:
         return _cancel_marked(operation_id, options, confirm, allowed, by)
@@ -1935,7 +1991,7 @@ def _cancel_marked(operation_id, options, confirm, allowed, by):
         match = next((item for item in items if item.get("id") == operation_id), None)
         if not match:
             raise ValueError("operation not found")
-        deferred = match.get("kind") in OUTSIDE_LOCK
+        deferred = match.get("kind") in OUTSIDE_LOCK and match.get("kind") not in STEP_THEN_REQUEST
         if deferred and match.get("cancel_request"):
             raise ValueError("a cancel is waiting for this job's current step already")
         try:

@@ -203,7 +203,11 @@ def sweep(now=None):
     """Remove watchers that finished, and those no one has asked about lately."""
     now = time.time() if now is None else now
     shared = _shared_asks()
-    for pod in NAMES.find(f"/api/v1/namespaces/{NS}/pods", "task", TASK):
+    try:
+        pods = NAMES.find(f"/api/v1/namespaces/{NS}/pods", "task", TASK)
+    except Exception:
+        return   # housekeeping: nothing is removed until the watchers can be listed
+    for pod in pods:
         if not disposable(pod):
             continue
         meta = pod.get("metadata") or {}

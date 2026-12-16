@@ -61,6 +61,7 @@ ALLOWED = {
     ("rootguard", "*"): "the root-disk guard's state file in the data dir",
     ("schedules", "*"): "scheduled stop/start results, from the data dir",
     ("self-loops", "*"): "Homestead's own background tasks, from their heartbeats in memory (homestead_loop_health)",
+    ("shared-locks", "*"): "this copy's own failed locks of its shared files, in memory (#1734)",
     ("self-data-grow", "*"): "the automatic move of Homestead's data to Longhorn, its record in the data dir",
     ("uptime", "*"): "the uptime monitors' state, in memory",
 }

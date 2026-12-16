@@ -26,7 +26,7 @@ class CleanupTests(unittest.TestCase):
         self.saved=[]; self.writes=[]; self.host_writes=[]
         def start(kind,title,resource,href,ref,message):
             op={'id':'cleanup-1','kind':kind,'status':'running','ref':ref,'message':message,'progress':0}; self.saved.append(op); return op
-        ops=SimpleNamespace(stored=lambda:self.saved,transaction=nullcontext,TERMINAL={'failed','succeeded','cancelled'},start=start,checkpoint=lambda item:None,_public=lambda item:{k:v for k,v in item.items() if k!='ref'})
+        ops=SimpleNamespace(stored=lambda:self.saved,transaction=nullcontext,job_held=lambda _id:nullcontext(),TERMINAL={'failed','succeeded','cancelled'},start=start,checkpoint=lambda item:None,_public=lambda item:{k:v for k,v in item.items() if k!='ref'})
         def send(method,path,body,**kwargs):
             self.writes.append((path,body));
             if path.endswith('v2-data-engine'): self.setting['value']='false'
@@ -151,7 +151,7 @@ class RefusalEndsTests(unittest.TestCase):
         self.saved=[]; self.staged=[]
         def start(kind,title,resource,href,ref,message):
             op={'id':'cleanup-1','kind':kind,'status':'running','ref':ref,'message':message,'progress':0}; self.saved.append(op); return op
-        ops=SimpleNamespace(stored=lambda:self.saved,transaction=nullcontext,TERMINAL={'failed','succeeded','cancelled'},start=start,
+        ops=SimpleNamespace(stored=lambda:self.saved,transaction=nullcontext,job_held=lambda _id:nullcontext(),TERMINAL={'failed','succeeded','cancelled'},start=start,
                             checkpoint=lambda item:None,_public=lambda item:{k:v for k,v in item.items() if k!='ref'})
         self.inspect_error=None; self.stage_error=None
         def host(row,action='inspect',**kwargs):

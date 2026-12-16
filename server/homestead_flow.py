@@ -337,7 +337,8 @@ def _network_forgotten(keys):
 
 def _network_popped(key, when):
     # On the popping thread, maybe under the cache's lock (the VIP loop):
-    # a plain pop, which takes no lock.
+    # the pop takes that lock again, which is safe: it is re-entrant and
+    # this is the thread that holds it (#1734).
     if key == "network":
         CACHE._cache.pop("flow2", None)
 

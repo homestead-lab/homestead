@@ -218,11 +218,12 @@ def held_alert_facts(held):
     return facts
 
 
-def held_status(now=None):
-    """held_volumes from the cluster as it is now."""
+def held_status(now=None, nodes=None):
+    """held_volumes from the cluster as it is now. nodes: the hosts' list,
+    when the caller has just read it (the alert look shares one, #1734)."""
     parse = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
     held = held_volumes(KUBE.items("/apis/storage.k8s.io/v1/volumeattachments", read=kget),
-                        KUBE.items("/api/v1/nodes", read=kget),
+                        KUBE.items("/api/v1/nodes", read=kget) if nodes is None else nodes,
                         KUBE.items("/api/v1/persistentvolumes", read=kget),
                         None, now or time.time(), parse)
     # The policy only changes what the alert advises, so it is read only when

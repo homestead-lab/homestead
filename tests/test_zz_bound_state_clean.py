@@ -148,7 +148,6 @@ class BoundStateClean(unittest.TestCase):
 # away: move one onto tests/rebind.py and take it off this list. A file listed here
 # that is not in the tree yet comes with an open PR of ours, so the combined run passes.
 UNRESTORED_FILES = frozenset({
-    "test_hostrun_lease",
     "test_hostrun_retry",
     "test_iso_storage",
     "test_longhorn_tags",

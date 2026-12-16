@@ -5,7 +5,8 @@ loop that raises alerts and sends push notifications (two would send each
 twice), and the engine that advances moves between clusters. The replicas
 elect a leader with a Kubernetes Lease, as Kubernetes' own controllers do:
 the leader renews it every few seconds, and if it stops - its node died - the
-lease runs out and another replica takes it within about fifteen seconds.
+lease runs out and another replica takes it within about fifteen seconds of
+its own clock (homestead_lease_clock).
 
 A single Homestead simply holds the lease itself.
 """
@@ -14,6 +15,8 @@ import os
 import threading
 import time
 import urllib.error
+
+import homestead_lease_clock as LEASE_CLOCK
 
 kget = ksend = None
 NS = "lab"
@@ -56,16 +59,6 @@ def _stamp(moment):
     return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _parse(value):
-    if not value:
-        return None
-    text = str(value).replace("Z", "+00:00")
-    try:
-        return datetime.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-
-
 def _path(name=""):
     base = f"/apis/coordination.k8s.io/v1/namespaces/{NS}/leases"
     return f"{base}/{name}" if name else base
@@ -97,9 +90,8 @@ def attempt(now=None):
         return _set(True, IDENTITY, started)
     current = lease.get("spec", {}) or {}
     holder = current.get("holderIdentity") or ""
-    renewed = _parse(current.get("renewTime")) or _parse(current.get("acquireTime"))
     duration = int(current.get("leaseDurationSeconds") or DURATION)
-    expired = not holder or not renewed or (now - renewed).total_seconds() > duration
+    expired = LEASE_CLOCK.expired(_path(NAME), current, duration)   # by this copy's clock (#1734)
     if holder != IDENTITY and not expired:
         return _set(False, holder)
     lease["spec"] = {**current, **spec}

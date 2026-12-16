@@ -766,7 +766,8 @@ def _request(method, path, data, headers, timeout, max_bytes=None):
 
     With max_bytes, at most max_bytes + 1 bytes of the answer are read; a
     connection whose answer was not read to its end is closed, not pooled."""
-    headers = {**headers, "Authorization": f"Bearer {TOKEN}"}
+    sent = str(TOKEN)    # the token as now (re-read every minute, #1734): a 401 compares with it
+    headers = {**headers, "Authorization": f"Bearer {sent}"}
     left = DEADLINE.remaining()
     at_deadline = left is not None and timeout >= left
     pooled = _take(timeout) if method in _READS else None
@@ -802,6 +803,9 @@ def _request(method, path, data, headers, timeout, max_bytes=None):
         connection.close()   # the rest of a cut answer was never read
     else:
         _give_back(connection)
+    if response.status == 401 and getattr(TOKEN, "refused", lambda sent: False)(sent):
+        # The kubelet wrote a new token since it was last read: once more with it (#1734).
+        return _request(method, path, data, headers, timeout, max_bytes)
     if not 200 <= response.status < 300:
         raise urllib.error.HTTPError(API + path, response.status, response.reason, response.headers,
                                      io.BytesIO(payload))

@@ -524,7 +524,7 @@ def prepare(body):
     request_id = str(body.get('request_id', ''))
     if body.get('confirm_capacity') is not True or not re.fullmatch(r'[a-f0-9]{24}', request_id):
         raise ValueError('Review and confirm device preparation first')
-    with ops.transaction():
+    with ops.job_held(body.get('operation_id')):   # never beside the job's own step; the store is not held across its host script (#1734)
         item = _saved(body.get('operation_id'))
         ref = item['ref']
         if ref.get('prepare_request_id') == request_id:

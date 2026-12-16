@@ -44,12 +44,57 @@ def bind(data_dir):
     DIR = data_dir
 
 
+# Non-strict stores whose lock file could not be locked lately: name ->
+# (when last, the error). A store that locks again comes off; one not used
+# again for UNLOCKED_FOR seconds goes off by age.
+_UNLOCKED = {}
+UNLOCKED_FOR = 3600
+_unlocked_guard = threading.Lock()
+
+
+def _not_locked(name, error):
+    with _unlocked_guard:
+        first = name not in _UNLOCKED
+        _UNLOCKED[name] = (time.time(), str(error)[:160])
+    if first:
+        print(f"shared: the {name} store could not lock its file, so other copies of Homestead are not held "
+              f"off its changes: {str(error)[:160]}", flush=True)
+
+
+def _locked(name):
+    if name in _UNLOCKED:
+        with _unlocked_guard:
+            if _UNLOCKED.pop(name, None):
+                print(f"shared: the {name} store locks its file again", flush=True)
+
+
+def alert_facts(now=None):
+    """One alert while any store could not lock its file lately (#1734)."""
+    now = time.time() if now is None else now
+    with _unlocked_guard:
+        for name in [name for name, (at, _) in _UNLOCKED.items() if now - at > UNLOCKED_FOR]:
+            del _UNLOCKED[name]
+        names, errors = sorted(_UNLOCKED), [error for _, error in _UNLOCKED.values()]
+    if not names:
+        return []
+    return [{"key": "shared-locks", "category": "degraded", "severity": "degraded",
+             "title": "Homestead's copies cannot lock their shared files",
+             "resolved": "Homestead's copies can lock their shared files again",
+             "body": (f"With more than one copy of Homestead running, a change made on one may be lost. "
+                      f"Stores affected: {', '.join(names)}. The data volume's share may be restarting. "
+                      f"Error: {errors[0]}"),
+             "href": "/settings?tab=health"}]
+
+
 class SharedLock:
     """Re-entrant within a thread, exclusive across threads and replicas."""
 
-    def __init__(self, name, *, strict=False, directory=None, timeout=10):
+    def __init__(self, name, *, strict=False, directory=None, timeout=10, bounded=False):
         self.name = name
         self.strict, self.directory, self.timeout = strict, directory, timeout
+        # bounded: another thread of this copy holding it is waited for only
+        # timeout seconds too (the job store, #1734); otherwise without limit.
+        self.bounded = bounded
         self._thread = threading.RLock()
         self._depth = 0
         self._handle = None
@@ -61,7 +106,14 @@ class SharedLock:
         return os.path.join(folder, f"{self.name}.lock")
 
     def __enter__(self):
-        self._thread.acquire()
+        if not (self.strict and self.bounded):
+            self._thread.acquire()
+        elif not self._thread.acquire(timeout=max(0, self.timeout)):
+            # The job store: another thread of this copy holds it, so the same
+            # wait, and the same answer, as for another copy (#1734). It was a wait
+            # with no limit, so a request on the leader stalled while one on
+            # another copy failed.
+            raise TimeoutError("The shared job store is busy, so no job was started")
         if self._depth == 0:
             try:
                 directory = self.directory() if self.directory else DIR
@@ -90,13 +142,22 @@ class SharedLock:
                 raise
             return self
         if self._depth == 1 and fcntl is not None:
+            present = os.path.isdir(self.directory() if self.directory else DIR)
             try:
                 self._handle = open(self._path(), "a+")
                 fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX)
-            except OSError:
-                # No shared directory (a read-only test tree): the thread lock
-                # still holds within this process.
+            except OSError as error:
+                # The thread lock still holds within this process, so the write
+                # goes ahead. With no data directory at all (a test tree, the
+                # demo) that is all there is; on a real data volume the other
+                # copies are not held off, which is said (#1734).
+                if self._handle is not None:
+                    self._handle.close()
                 self._handle = None
+                if present:
+                    _not_locked(self.name, error)
+            else:
+                _locked(self.name)
         return self
 
     def _strict_acquire(self):
