@@ -72,6 +72,7 @@ Two pushes are timed, and a person asks for each: the [summary push](#summary-pu
 | Audit log | `audit.jsonl` on the data volume filled 10 MiB in under an hour (read from the files, so any copy's writes count); clears once a fill is slow again, or a day after the fast one | Recurrence after confirmed recovery |
 | Certificate expiry | A TLS Secret, webhook CA, cert-manager Certificate or the API server's certificate expires within 21 days (warning) or 7 days (critical), or has expired; a cert-manager renewal more than a day overdue. One that renews itself (cert-manager, or an operator's short-lived CA such as KubeVirt's and CDI's) alerts only once it has expired. Checked about hourly on the leader; a source that could not be read keeps its alerts | Inside 7 days, inside a day, expired |
 | API key expiry | Homestead API keys made to last over 30 days expire within 21 days: one alert for all of them, with no key names or owners | Inside 7 days, inside a day |
+| Alert checks | One or more of the checks above raised an error on every look for 10 minutes (a fault, or a permission missing after an upgrade): one warning, "Homestead cannot check some alerts", names them; their own alerts keep their last known state. Each failing check is also logged, the first time and then at most hourly. A component that is not installed (no Longhorn, say) is not a failure | Clears when every check reads again |
 
 SMART findings for the same drive are combined, retaining every reason and the
 highest severity. Drive identity uses its reported serial when available; without
@@ -367,6 +368,28 @@ An alert that was sent is always followed by its clear, even if it eased below
 that level first. Device tests are never sent. When more than 10 alerts arrive
 at once, the first 10 are sent and one more call says how many were left out.
 Calls go out one after another, in order, with `User-Agent: Homestead alerts`.
+
+A call that does not go through (no answer, a timeout, a server error, a rate
+limit, or an address or token the service does not take yet: 401, 403, 404)
+is tried again on later rounds, at 1, 2, 4 and 8 minutes and then every 10,
+for up to an hour after its alert was raised; at most 50 calls wait, and when
+more pile up the oldest are dropped first. Newer alerts wait behind them, so
+the order holds. Turning the webhook off, on again or to a new address starts
+afresh: calls that waited for the one before are dropped, never sent to the
+new address. A call the service refuses for what it is (400, 405, 411,
+413, 414, 415 or 422) is dropped at once. Dropped calls are counted on the
+card's last-call line, each with its reason: refused, not sent within an hour,
+or more than 50 waiting. An alert counts as sent only once its call went
+through, so a clear follows only an alert the service has; an alert that
+clears while its own call is still waiting sends neither. Delivery is at
+least once: a call that timed out after the service took it is sent again,
+and so can a call in flight while another copy of Homestead becomes the
+leader. Generic JSON carries `key` and `at`, so a receiver can drop repeats.
+While calls have been tried and failed for 10 minutes, the bell says **The
+alert webhook is not taking alerts**, with the last error and how many wait;
+that alert is never sent to the webhook itself, and it clears at the next
+call that goes through, once nothing is left to try, or when the webhook is
+turned off.
 
 | Format | What is sent |
 | --- | --- |

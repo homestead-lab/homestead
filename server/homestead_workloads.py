@@ -67,6 +67,8 @@ API = TOKEN = CTX = None
 DEFAULT_NS = "lab"
 DATA_DIR = "/data"
 SYS_NS = PLATFORM_NS = frozenset()
+# A pod that has ended: kept until deleted, listed, but not the app running.
+DEAD_PHASES = ("Failed", "Succeeded")
 
 
 def bind(helpers, *, api, token, ssl_context, default_ns, data_dir, system_namespaces, platform_namespaces):
@@ -537,7 +539,12 @@ def get_workloads(pods=None):
                 for pt in s["spec"].get("ports", []):
                     ports.append({"port": pt.get("port"), "ip": ip, "name": pt.get("name", ""),
                                   "protocol": str(pt.get("protocol") or "TCP").upper()})
-        starts = [p["status"].get("startTime") for p in mine if p["status"].get("startTime")]
+        # Dead pods (evicted, failed in a host's shutdown, completed) stay until
+        # deleted, and a pod being deleted is on its way out: neither says how
+        # long the app has run nor where it runs. Both are still listed (#1732).
+        alive = [p for p in mine if (p.get("status") or {}).get("phase") not in DEAD_PHASES]
+        live = [p for p in alive if not p["metadata"].get("deletionTimestamp")]
+        starts = [p["status"].get("startTime") for p in live if p["status"].get("startTime")]
         uptime = max([age_secs(x) for x in starts], default=0) if starts else 0
         st = d.get("status", {})
         pspec = d["spec"]["template"]["spec"]
@@ -568,15 +575,21 @@ def get_workloads(pods=None):
         for p in mine:
             conditions = {c.get("type"): c for c in p.get("status", {}).get("conditions", []) or []}
             ready = conditions.get("Ready", {}).get("status") == "True"
-            waits = []
-            for cs in p.get("status", {}).get("containerStatuses", []) or []:
+            waits, stuck = [], False
+            # Init containers first: one failing holds the app's containers at
+            # PodInitializing, which says nothing of why (#1732).
+            for init, cs in [(True, cs) for cs in p.get("status", {}).get("initContainerStatuses", []) or []] + \
+                    [(False, cs) for cs in p.get("status", {}).get("containerStatuses", []) or []]:
                 waiting = (cs.get("state", {}).get("waiting") or {})
                 if waiting:
                     reason = waiting.get("reason", "Waiting")
                     waits.append({"container": cs.get("name", ""), "reason": reason,
                                   "message": (ROLLOUTS.explain_pull(waiting.get("message")) or waiting.get("message") or "")[:400]})
                     if reason in fatal_reasons:
+                        stuck = True
                         why = ROLLOUTS.explain_pull(waiting.get("message"))
+                        # "{pod}: {reason}[ - {why}]", the shape the alert's pod lead reads.
+                        why = (f"init container {cs.get('name', '')}" + (f": {why}" if why else "")) if init else why
                         fatal_waits.append(f"{p['metadata']['name']}: {reason}" + (f" - {why}" if why else ""))
             if not ready:
                 # Not ready since its Ready condition last changed: a restart
@@ -599,7 +612,7 @@ def get_workloads(pods=None):
             # A pod still fetching its image says how far it has got: events
             # say Pulling, containerd says how many bytes.
             pull = {}
-            if not ready and not p["metadata"].get("deletionTimestamp") and any(
+            if not ready and not stuck and not p["metadata"].get("deletionTimestamp") and any(
                     w["reason"] in ("ContainerCreating", "PodInitializing") for w in waits):
                 try:
                     pull = ROLLOUTS.pull_state(ns, p["metadata"]["name"]) or {}
@@ -663,10 +676,10 @@ def get_workloads(pods=None):
             # Its volumes, by claim, so the row can lead to them.
             "claims": sorted({(v.get("persistentVolumeClaim") or {}).get("claimName") for v in pspec.get("volumes") or []
                               if (v.get("persistentVolumeClaim") or {}).get("claimName")}),
-            "nodes": sorted({p["spec"].get("nodeName", "") for p in mine if p["spec"].get("nodeName")}),
+            "nodes": sorted({p["spec"].get("nodeName", "") for p in live if p["spec"].get("nodeName")}),
             "pods": pod_rows,
-            "pod_count": len(pod_rows),
-            "container_count": sum(p["container_count"] for p in pod_rows),
+            "pod_count": len(alive),
+            "container_count": sum(r["container_count"] for r in pod_rows if r["phase"] not in DEAD_PHASES),
             "cpu": round(cpu, 3), "mem_mb": round(mem / 1024**2, 1), "metrics": metrics,
             "ports": ports,
             "gpu": "igpu" in hardware,

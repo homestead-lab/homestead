@@ -50,7 +50,8 @@ def device(agent):
         (r"iPhone|iPad", "iOS"), (r"Android", "Android"), (r"Windows", "Windows"),
         (r"Mac OS X|Macintosh", "macOS"), (r"CrOS", "ChromeOS"), (r"Linux", "Linux")) if re.search(pattern, agent)), "")
     browser = next((name for pattern, name in (
-        (r"Edg/", "Edge"), (r"OPR/|Opera", "Opera"), (r"Firefox/", "Firefox"), (r"Chrome/", "Chrome"),
+        # Every browser on iOS says Safari/; these say which they are (#1732).
+        (r"Edg/|EdgiOS/", "Edge"), (r"OPR/|Opera", "Opera"), (r"Firefox/|FxiOS/", "Firefox"), (r"Chrome/|CriOS/", "Chrome"),
         (r"Safari/", "Safari"), (r"curl/", "curl"), (r"python", "a script")) if re.search(pattern, agent)), "")
     if browser and system:
         return f"{browser} on {system}"

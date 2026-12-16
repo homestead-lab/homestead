@@ -48,6 +48,8 @@ ALLOWED = {
     # correctly. (Unreadable data-dir files are another class: sweep
     # "unknown-as-fine", row 10.)
     ("agents", "*"): "AI agents' requests, from the data dir (SHARED.read_json, #658)",
+    ("alert-sources", "*"): "which alert sources raised on their last looks, in memory (#1732)",
+    ("alert-webhook", "*"): "the alert webhook's failing calls, in the leader's shared state (#1732)",
     ("audit", "*"): "the audit log's size, from the data dir",
     ("forecast", "*"): "the forecast's history samples, from the data dir",
     ("hostos", "*"): "host OS reports in the data dir; the node read only drops a restart the host has "
@@ -59,9 +61,6 @@ ALLOWED = {
     ("rootguard", "*"): "the root-disk guard's state file in the data dir",
     ("schedules", "*"): "scheduled stop/start results, from the data dir",
     ("self-data-grow", "*"): "the automatic move of Homestead's data to Longhorn, its record in the data dir",
-    ("updates", "*"): "the last update report, in memory, which here lists no update. Its scan reads the "
-                      "cluster's Deployments, but a failed read raises and the last report is kept, so "
-                      "a failed read clears nothing",
     ("uptime", "*"): "the uptime monitors' state, in memory",
 }
 
@@ -149,6 +148,8 @@ class UnreadNeverClearsTests(unittest.TestCase):
         # The UPS is read on its own thread too, started by the loop; the loop
         # only takes its last status ("starting" here: nothing read, so held).
         self.enterContext(mock.patch.object(self.OV.UPS, "start", lambda activity=None: None))
+        # Which sources failed, and since when, is the loop's memory (#1732): none here yet.
+        self.enterContext(mock.patch.dict(ALERTS._source_failures, clear=True))
         self.pushed = []
         self.enterContext(mock.patch.object(self.OV, "push_alerts", lambda fresh: self.pushed.extend(fresh or [])))
         self.failing, self.failed = None, {}
@@ -274,3 +275,49 @@ class UnreadNeverClearsTests(unittest.TestCase):
 
     def test_no_alert_clears_while_kubevirt_cannot_be_read(self):
         self.check("KubeVirt")
+
+
+class SourceFailureTests(UnreadNeverClearsTests):
+    """A source that raises on every look is logged and, after SOURCE_QUIET,
+    named in one alert; a component that is simply not installed is not a
+    failure (#1732). Same fixture: the real alert loop on the shared fake cluster."""
+
+    test_the_loop_has_its_sources = test_no_alert_clears_while_no_kubernetes_read_works = None
+    test_no_alert_clears_while_longhorn_cannot_be_read = test_no_alert_clears_while_kubevirt_cannot_be_read = None
+
+    def loop_for(self, seconds):
+        self.clock.rounds = seconds // 20 + 2
+        with mock.patch("builtins.print") as said, contextlib.suppress(_Stop):
+            self.OV._alerts_loop()
+        return [" ".join(map(str, call.args)) for call in said.call_args_list]
+
+    def raised(self):
+        return [(e["phase"], e["title"]) for e in self.pushed if e["key"] == "alert-sources:unreadable"]
+
+    def test_a_cluster_without_longhorn_has_no_source_that_cannot_be_checked(self):
+        self.cluster.kube.absent_groups.add("longhorn.io")
+        clean_cache(self)
+        clean_snapshot(self)
+        self.loop_for(ALERTS.SOURCE_QUIET + 3 * ALERTS.HOLD)
+        self.assertEqual({}, {n: f.get("error") for n, f in ALERTS._source_failures.items()})
+        self.assertEqual([], self.raised())
+
+    def test_no_other_optional_component_is_needed(self):
+        # The fake serves no API group but Longhorn's (KubeVirt, Harvester, Flux,
+        # snapshots, upgrades: all absent), so this is every other one missing.
+        self.assertEqual({"longhorn.io"}, {g for g in self.cluster.kube.groups if "." in g} - self.cluster.kube.absent_groups)
+        self.loop_for(ALERTS.SOURCE_QUIET + 3 * ALERTS.HOLD)
+        self.assertEqual({}, {n: f.get("error") for n, f in ALERTS._source_failures.items()})
+        self.assertEqual([], self.raised())
+
+    def test_a_source_that_keeps_failing_is_logged_and_raised_after_ten_minutes(self):
+        with mock.patch.object(self.OV.UPTIME, "report", side_effect=RuntimeError("uptime state unreadable")):
+            said = self.loop_for(ALERTS.SOURCE_QUIET - 60)
+            self.assertEqual(1, sum("could not check uptime" in line for line in said), said)
+            self.assertEqual([], self.raised())
+            self.loop_for(3 * ALERTS.HOLD)
+        self.assertEqual([("raised", "Homestead cannot check some alerts")], self.raised())
+        said = self.loop_for(3 * ALERTS.HOLD)
+        self.assertTrue(any("uptime can be checked again" in line for line in said))
+        self.assertEqual([("raised", "Homestead cannot check some alerts"),
+                          ("resolved", "Homestead can check all its alerts again")], self.raised())

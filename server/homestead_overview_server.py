@@ -331,10 +331,7 @@ def _alert_sources():
     keep, _looked[0] = min(KEPT_SECONDS, now - _looked[0]) + 0.001, now
 
     def take(name, fn):
-        try:
-            results[name] = fn()
-        except Exception:
-            results[name] = None
+        ALERTS.read_source(results, name, fn, now)
 
     take("health", lambda: ALERTS.health_facts(MODULE_ROUTES.page("ov", get_overview)))
     take("longhorn", lambda: ALERTS.longhorn_facts(MODULE_ROUTES.page("ov", get_overview)))
@@ -357,6 +354,7 @@ def _alert_sources():
     take("cronjobs", lambda: CRONJOBS.cronjob_alert_facts(keep))
     take("outage", lambda: OUTAGE.alert_facts())
     take("outage-lan", OUTAGE_CARRY.alert_facts)
+    take("alert-webhook", ALERT_WEBHOOK.alert_facts)
     take("starts-after", lambda: START_ORDER.alert_facts(cached("wl", 5, WORKLOADS.get_workloads)))
     take("housekeeping", lambda: HOUSEKEEPING.alert_facts(cached("housekeeping", 60, HOUSEKEEPING.report)))
     take("forecast", lambda: FORECAST.alert_facts(FORECAST.report()))
@@ -373,6 +371,8 @@ def _alert_sources():
     take("audit", AUDIT_LOG.alert_facts)
     take("platform", lambda: ALERTS.upgrade_facts(UPGRADES.report(
         cached(CLUSTER.VERSION_KEY, 15, CLUSTER.harvester_version))))
+    # Last: which of the sources above has failed for a while (#1732).
+    take("alert-sources", lambda: ALERTS.source_facts(now))
     # Twice a day whether or not anyone is looking - the Containers header and
     # the update notifications both read the result.
     if time.time() - _last_update_scan[0] > UPDATE_SCAN_EVERY:
@@ -388,13 +388,14 @@ def _alert_sources():
 
 def push_alerts(fresh):
     """Wakes every device that wants one of these alerts, and belongs to a user
-    still here; and sends them to the alert webhook, if one is set (#741)."""
-    if not fresh:
-        return None
+    still here; and sends them to the alert webhook, if one is set (#741). The
+    webhook hears every round, new alerts or not, to try again what it could not send (#1732)."""
     try:
-        ALERT_WEBHOOK.deliver(fresh)
+        ALERT_WEBHOOK.deliver(fresh or [])
     except Exception as error:
         print(f"alert webhook: {str(error)[:160]}", flush=True)
+    if not fresh:
+        return None
     users = {u["name"] for u in AUTH.list_users()}
     urgent = any(e["severity"] == "critical" and e["phase"] in ("raised", "worsened") for e in fresh)
     visible = {user: ALERTS.for_user(fresh, user) for user in users}
@@ -455,6 +456,8 @@ def _alerts_loop():
             except Exception as error:
                 beat("alerts", LOOK_SECONDS, error, leader_only=True)
                 print(f"alerts: {str(error)[:160]}", flush=True)
+        else:
+            ALERTS.forget_sources()
         time.sleep(LOOK_SECONDS)
 
 

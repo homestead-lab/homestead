@@ -41,6 +41,14 @@ _ONE_AT_A_TIME = threading.Lock()   # each search reads up to MAX_PODS x MAX_BYT
 _STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)$")
 
 
+def stamp_key(stamp):
+    """A kubelet timestamp as something that sorts in time order. As text it
+    does not: trailing zeros are trimmed, so ...05.1Z (100 ms) sorts after
+    ...05.12Z, a "Z" being above any digit (#1732). "" sorts first."""
+    whole, _, fraction = str(stamp or "").rstrip("Z").partition(".")
+    return whole, int((fraction + "000000000")[:9]) if fraction.isdigit() else 0
+
+
 def matcher(query, regex=False, case=False):
     """A function telling whether a line matches; ValueError for a bad query."""
     query = str(query or "")
@@ -243,7 +251,7 @@ def _search(workloads, match, since, read, window, apps, now, budget=None):
 
     with ThreadPoolExecutor(max_workers=8 if budget is None else REGEX_READERS) as pool:
         found = [row for rows in pool.map(one, asked) for row in rows]
-    found.sort(key=lambda r: r["at"], reverse=True)
+    found.sort(key=lambda r: stamp_key(r["at"]), reverse=True)
     return {"matches": found[:MAX_MATCHES], "total": len(found), "truncated": len(found) > MAX_MATCHES,
             "asked": len(asked), "skipped_pods": skipped, "errors": errors, "capped": sorted(set(full)),
             "cut": sorted(set(cut)), "cut_seconds": REGEX_SECONDS,
