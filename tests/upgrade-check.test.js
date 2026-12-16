@@ -188,6 +188,28 @@ test("only admins can review a running wait, and skipping requires a second clic
   assert.doesNotMatch(run("box.innerHTML"),/Skip wait and continue/);
 });
 
+test("the bell separates the cluster plan and grouped host security fixes without counting them twice", () => {
+  const run = page();
+  run(fs.readFileSync("web/js/homestead-update.js", "utf8"));
+  run(`homesteadUpdates=()=>({waiting:[]});
+    globalThis.plural=(n,s)=>n+" "+s+(n===1?"":"s");
+    globalThis.badge={classList:{toggle(){}}};
+    $=id=>id==="#bell"?{classList:{toggle(){}},querySelector:()=>null}:id==="#bellPop"?{cloneNode:()=>({})}:id==="#bellCount"?badge:null;
+    morph=(_,next)=>{ globalThis.notification=next.innerHTML };
+    globalThis.PWA_ALERTS={report:{cluster_update:{title:"Tested cluster update available",checked:100},
+      active:[{key:"hostos:a:security"},{key:"hostos:b:security"},{key:"hostos:c:security",acknowledged:true}]}};
+    paintBell()`);
+  assert.equal(run("badge.textContent"),2);
+  assert.match(run("notification"),/settingsHostUpdates.*Security updates on 2 hosts/);
+  assert.match(run("notification"),/settingsComponents.*Tested cluster update available/);
+  assert.doesNotMatch(run("notification"),/active alert/);
+  run('STATE.data.operations=[{kind:"combination-move",status:"running"}]; paintBell()');
+  assert.equal(run("badge.textContent"),1);
+  assert.doesNotMatch(run("notification"),/settingsComponents/);
+  run('STATE.data.operations=[{kind:"combination-move",status:"succeeded",finished_at:"2026-12-15T10:30:00Z"}]; paintBell()');
+  assert.doesNotMatch(run("notification"),/settingsComponents/);
+});
+
 test("a paused first host gets a fresh review in Jobs and Updates, with a separate confirmation", async () => {
   const run = page();
   run("$ = () => ({}); can = () => true");

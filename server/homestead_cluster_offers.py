@@ -99,6 +99,7 @@ def offer(strategy):
     digest = hashlib.sha256(json.dumps(target, sort_keys=True).encode()).hexdigest()[:24]
     return [{"key": f"cluster-update:{strategy}:{digest}", "event": True, "category": "updates", "severity": "info",
              "title": title, "body": (note + " Review in Settings › Updates.").strip(),
+             "strategy": strategy, "checked": int(time.time()), "valid_for": CHECKS.FRESH_FOR,
              "href": "/settings?tab=updates#settingsComponents"}]
 
 

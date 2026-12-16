@@ -81,7 +81,14 @@ function paintBell() {
   // AI agents' requests have a line of their own, which opens them, so
   // their alerts are not counted twice.
   const waitingAgents = window.PWA_ALERTS?.report?.agents?.pending || 0;
-  const alerts=(window.PWA_ALERTS?.report?.active || []).filter(a=>!a.acknowledged && a.category !== "agents"), alertCount=alerts.length;
+  const report = window.PWA_ALERTS?.report;
+  const pending = (report?.active || []).filter(a=>!a.acknowledged && a.category !== "agents");
+  const security = pending.filter(a=>/^hostos:[^:]+:security$/.test(a.key) && !a.stale);
+  const alerts = pending.filter(a=>!security.includes(a)), alertCount=alerts.length;
+  const securityLabel = security.length ? `Security updates on ${plural(security.length, "host")}` : "";
+  const offer = report?.cluster_update;
+  const cluster = offer && !operations.some(op => ["combination-move", "platform-upgrade"].includes(op.kind)
+    && (!["succeeded","failed","cancelled"].includes(op.status) || Date.parse(op.finished_at) >= offer.checked * 1000));
   // A waiting request needs a person but is not an error; alerts are red
   // only while one of them is critical.
   // Alerts that could not be refreshed are said: the counts are the last read, not now (#620).
@@ -92,18 +99,20 @@ function paintBell() {
     alertsUnread ? row("pwaAlertsDialog()", "alert", `${window.PWA_ALERTS?.report ? "The alerts could not be read just now · These counts are from the last read." : "The alerts could not be read."} ${alertsUnread}`, "warn") : "",
     waitingAgents ? row("go('agents')", "chip", `${plural(waitingAgents, "AI agent request")} waiting for approval`, "warn") : "",
     alertCount ? row("pwaAlertsDialog()", "alert", plural(alertCount, "active alert"), alerts.some(a => a.severity === "critical") ? "danger" : "warn") : "",
+    securityLabel ? row("openOperation('/settings?tab=updates#settingsHostUpdates')", "shield", securityLabel, "warn") : "",
+    cluster ? row("openOperation('/settings?tab=updates#settingsComponents')", "update", offer.title) : "",
     waiting.length ? row("homesteadUpdateDialog()", "update", release ? `Homestead ${release} is available` : plural(waiting.length, "Homestead helper update")) : "",
     images ? row("imageUpdateCenter()", "box", plural(images, "container update")) : "",
     errors ? row("imageUpdateCenter()", "alert", `${plural(errors, "image check")} failed`, "danger") : "",
     ...failedJobs.slice(0, 3).map(op => row(`openJob(${jsq(op.id || "")})`, "alert", `${op.title} failed`, "danger")),
   ].filter(Boolean);
-  const count = waitingAgents + alertCount + images + (waiting.length ? 1 : 0) + failedJobs.length + paused.length;
-  const words = [waitingAgents ? plural(waitingAgents, "AI agent request") : "", alertCount ? plural(alertCount,"active alert") : "", active.length ? `${plural(active.length, "job")} running` : "", waiting.length ? (release ? `Homestead ${release}` : "Homestead helpers") : "", images ? plural(images, "container update") : "",
+  const count = waitingAgents + alertCount + images + (waiting.length ? 1 : 0) + failedJobs.length + paused.length + (cluster ? 1 : 0) + (securityLabel ? 1 : 0);
+  const words = [cluster ? offer.title : "", securityLabel, waitingAgents ? plural(waitingAgents, "AI agent request") : "", alertCount ? plural(alertCount,"active alert") : "", active.length ? `${plural(active.length, "job")} running` : "", waiting.length ? (release ? `Homestead ${release}` : "Homestead helpers") : "", images ? plural(images, "container update") : "",
     paused.length ? "Upgrade paused" : "", errors ? `${plural(errors, "failed check")}` : "", failedJobs.length ? plural(failedJobs.length, "failed job") : "", alertsUnread ? "alerts not read" : ""].filter(Boolean).join(", ") || "Nothing needs attention";
   const badge = $("#bellCount"), dot = $("#bellErrors"), summary = bell.querySelector("summary");
   if (badge) { badge.textContent = count; badge.classList.toggle("hidden", !count); }
   if (dot) { dot.textContent = errors; dot.classList.toggle("hidden", !errors); }
-  if (summary) { summary.title = words; summary.setAttribute("aria-label", `Notifications: ${words}`); }
+  if (summary) { summary.setAttribute("data-tip", words); summary.setAttribute("aria-label", `Notifications: ${words}`); }
   bell.classList.toggle("has-news", count > 0 || errors > 0 || !!alertsUnread);
   bell.classList.toggle("running", active.length > 0);
   const html = (active.length ? `<div class="bell-head">Running now</div>${active.slice(0, 4).map(jobRow).join("")}` : "")
@@ -349,5 +358,6 @@ window.notificationsDialog=()=>{
 // On a phone the bell opens Notifications as a dialog; wider, its own menu opens
 // (#906: a listener, not an inline handler, so a tap before boot calls nothing).
 globalThis.document?.querySelector?.("#bell > summary")?.addEventListener?.("click", event => {
+  if (typeof hideTooltip === "function") hideTooltip(event.currentTarget);
   if (matchMedia("(max-width:900px)").matches) { event.preventDefault(); window.notificationsDialog(); }
 });

@@ -1049,8 +1049,23 @@ def is_admin(request):
     return getattr(request, "role", None) == "admin"
 
 
+def cluster_update():
+    """A current offer belongs in the bell, outside the health alert count.
+    Its event stays in history after a strategy change or a missed check."""
+    for row in _load()["active"].values():
+        if row.get("source") != "cluster-update" or not row.get("event") or row.get("admins"):
+            continue
+        if not 0 <= time.time() - row.get("checked", 0) < row.get("valid_for", 0):
+            continue
+        import homestead_validated as policy
+        if row.get("strategy") == policy.strategy():
+            return {k: row[k] for k in ("title", "strategy", "checked")}
+    return None
+
+
 ROUTES = {
     ("GET", "/api/alerts"): ("viewer", lambda request: {
+        "cluster_update": cluster_update(),
         "active": [a for a in active(user=request.user, admins=is_admin(request)) if a.get("announced", 0) > 0],
         "log": [a for a in log(limit=30, admins=is_admin(request))["alerts"] if a["category"] not in PRIVATE],
         "devices": _unknown(DEVICES[0], request.user), "agents": _unknown(AGENTS[0]),

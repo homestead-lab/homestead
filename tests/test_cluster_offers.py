@@ -42,6 +42,20 @@ class ClusterOffers(unittest.TestCase):
         self.scan()
         self.assertEqual(2, len(self.sent))
 
+    def test_bell_hides_old_offers_without_losing_the_history_or_notifying_twice(self):
+        self.scan()
+        bell = OFFERS.ALERTS.cluster_update()
+        self.assertEqual("Tested cluster update available", bell["title"])
+        self.assertFalse(OFFERS.ALERTS.active())
+        self.strategy.return_value = "custom"
+        self.assertIsNone(OFFERS.ALERTS.cluster_update())
+        self.strategy.return_value = "validated"
+        with patch.object(OFFERS.time, "time", return_value=bell["checked"] + 43201):
+            self.assertIsNone(OFFERS.ALERTS.cluster_update())
+            self.scan()
+            self.assertEqual(bell["title"], OFFERS.ALERTS.cluster_update()["title"])
+        self.assertEqual(1, len(self.sent))
+
     def test_security_is_separate_even_without_a_destination_and_does_not_repeat(self):
         self.assertEqual(6 * 3600, OFFERS.HOST.EVERY)
         self.installed.pop("move")

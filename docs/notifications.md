@@ -90,9 +90,10 @@ Each cluster checks its own **Validated only** or **Latest stable** strategy
 every 12 hours. The notification opens **Settings → Updates** for review.
 **Custom** has no automatic destination. Image checks run separately twice a day.
 
-Host security fixes have their own alert under **Updates**, even when there
+Host security fixes share one line in the bell, even when there
 is no new cluster version. Every six hours Homestead reads each ready host’s
-local package information. Open the alert to review that host’s packages.
+local package information. Open the line to review **Host updates**. Each
+host also keeps its individual alert under **All alerts**.
 An unchanged count stays quiet. A sustained increase can raise a new warning.
 Validated only excludes held kernel packages from this count.
 Health suggestions (such as two-member quorum or missing backup coverage) remain
