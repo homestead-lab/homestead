@@ -709,7 +709,7 @@ def alert_facts(state=None):
             facts.append({"key": f"hostos:{node}:security", "category": "updates", "severity": "degraded",
                           "title": f"{node} has {host['security']} security update{'s' if host['security'] != 1 else ''}",
                           "resolved": f"No security updates reported on {node}",
-                          "body": "Review pending packages and restart options for this host.",
+                          "body": "Review this host’s security fixes separately from cluster upgrades. Check whether a restart is needed.",
                           "href": updates_href(node, "package-updates"),
                           "signals": {"security_updates": host["security"]}})
         auto = host.get("auto") or {}

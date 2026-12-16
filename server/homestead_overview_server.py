@@ -12,6 +12,7 @@ reaches it here too; each name in VALUES is server.py's own value (the same
 object, for _cache)."""
 import copy
 import json
+import threading
 import time
 import urllib.request, urllib.parse, urllib.error
 import homestead_alert_webhook as ALERT_WEBHOOK
@@ -451,6 +452,13 @@ def _settle_node_down():
     for name, changed in results.items():
         if changed:
             print(f"longhorn: {RECOVERY_WORDS.get(name, name)}", flush=True)
+
+
+def start_alerts():
+    import homestead_cluster_offers as offers
+    threading.Thread(target=_alerts_loop, daemon=True).start()
+    threading.Thread(target=offers.run, args=(LEADER.is_leader, push_alerts, self_data_activity),
+                     name="cluster-updates", daemon=True).start()
 
 
 def _alerts_loop():
