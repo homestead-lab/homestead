@@ -468,7 +468,8 @@ class KeysAndAccounts(Routes):
         self.assertEqual((403, {"error": "you cannot demote yourself"}), (a.status, a.body))
         with mock.patch.object(AUTH, "set_role") as role:
             a = self.send("POST", "/api/auth/role", {"role": "viewer"}, token=token)
-        self.assertEqual((500, {"error": "'username'"}), (a.status, a.body))
+        # A field the request lacks is the request's fault (#1733).
+        self.assertEqual((400, {"error": "username is required"}), (a.status, a.body))
         role.assert_not_called()
         with mock.patch.object(AUTH, "delete_user", side_effect=ValueError("no such user")), \
                 mock.patch.object(ALERTS, "forget_user") as forget:

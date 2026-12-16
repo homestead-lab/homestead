@@ -41,8 +41,10 @@ import homestead_longhorn_target as BACKUP_TARGET
 import homestead_longhorn_jobs as JOBS
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
+import homestead_heartbeats as HEARTBEATS
 import homestead_lhrebuild as LHREBUILD
 import homestead_logalerts as LOGALERTS
+import homestead_loop_health as LOOP_HEALTH
 import homestead_mcp as MCP
 import homestead_names as NAMES
 import homestead_network_inventory as INV
@@ -336,6 +338,7 @@ def _alert_sources():
     take("health", lambda: ALERTS.health_facts(MODULE_ROUTES.page("ov", get_overview)))
     take("longhorn", lambda: ALERTS.longhorn_facts(MODULE_ROUTES.page("ov", get_overview)))
     take("jobs", lambda: ALERTS.job_facts(OPS.snapshot()))
+    take("self-loops", LOOP_HEALTH.alert_facts)
     take("joins", lambda: ALERTS.join_facts(kget("/api/v1/nodes").get("items", [])))
     take("addresses", lambda: VIPS.alert_facts(cached("network", keep, INV.inventory).get("addresses")))
     take("capacity", lambda: LHCAP.alert_facts(MODULE_ROUTES.page("lhcap", LHCAP.status, 15)))
@@ -442,6 +445,7 @@ def _alerts_loop():
     QUIET.start()
     # The UPS is read every 10 s on a thread of its own, on the leader.
     UPS.start(self_data_activity)
+    HEARTBEATS.begin("alerts")
     while True:
         # One replica raises alerts, or every notification arrives twice.
         if LEADER.is_leader():

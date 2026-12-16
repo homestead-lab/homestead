@@ -806,7 +806,15 @@ Kubernetes API answers, each copy of Homestead and which one leads, every
 background task (live charts, alerts, long-term stats, app usage history,
 rebalance after a host returns, hardware detection, cluster moves) with when it last did its work and its last error, the node
 probe (nodes running it, reporting, and with drive health), SMB status, the
-permissions check, backup storage and MQTT. SMB can be switched off from Settings → Hardware and storage → Add-ons -
+permissions check, backup storage and MQTT. A background task that keeps
+failing (three rounds in a row, two for a task that runs every half hour or
+less often, for at least 5 minutes) or stops also raises
+an alert (**Homestead tasks**, in [notifications](notifications.md)), critical
+for Jobs and Alerts; a hung Alerts task cannot raise its own, and is handed
+over instead (see Redundancy). At
+start-up the permissions check, the node probe upgrade and the update
+strategy are tried again, from 30 seconds apart up to 10 minutes apart, until
+the Kubernetes API answers. SMB can be switched off from Settings → Hardware and storage → Add-ons -
 shares stop being served, and their volumes, settings and passwords are kept -
 and on again, which installs it if the cluster has none.
 
@@ -825,13 +833,21 @@ alerts and sending push notifications, advancing moves between clusters - is
 done by a leader, elected with a Kubernetes Lease (`homestead-leader`) the
 way Kubernetes' own controllers elect theirs; if the leader's node dies the
 lease runs out and another copy takes over within about fifteen seconds, and
-a copy shutting down hands it over at once. Files on the data volume that are
+a copy shutting down hands it over at once. A leader whose Alerts or Jobs
+task hangs - has not finished a round, failed or not, for ten of its periods
+and at least 5 minutes - hands it over too; with one copy it takes it back
+about fifteen seconds later. A task that finishes its rounds but fails them
+keeps the lease, since another copy would fail the same way; its alert says so. Files on the data volume that are
 read and written back - job records, alert history, push subscriptions,
 moves - are changed under a lock every copy honours (an `flock` on the shared
 volume, which Longhorn's NFS-backed RWX volumes carry between pods), and
 written through temporary files of their own. Sign-ins are signed tokens, so
 any copy accepts them. Updates roll one copy at a time, so an update no
-longer takes Homestead away either.
+longer takes Homestead away either: a copy that is stopping leaves the Service
+first, answering for 5 more seconds while a new copy takes over, then takes no
+new request and finishes the ones in flight (up to 20 seconds) before it exits,
+all inside the pod's 30 seconds. With one copy that is replaced rather than
+rolled (the Recreate strategy), it does not wait the 5 seconds.
 
 Job-history writes require a working shared filesystem lock; lock failures do
 not fall back to a process-local lock. On Linux, Homestead flushes the file and

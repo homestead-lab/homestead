@@ -28,6 +28,7 @@ import homestead_leader as LEADER
 import homestead_lhrebuild as LHREBUILD
 import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_lifecycle as LC
+import homestead_heartbeats as HEARTBEATS
 import homestead_move as MOVE
 import homestead_move_source as MOVE_SOURCE
 import homestead_names as NAMES
@@ -44,6 +45,7 @@ import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_routes as MODULE_ROUTES
 import homestead_self as SELF
 import homestead_self_data_prepare as SELF_DATA_PREPARE
+import homestead_settle as SETTLE
 import homestead_storage_guard as STORAGE_GUARD
 import homestead_updates as UPDATES
 import homestead_update_rollouts as ROLLOUTS
@@ -216,6 +218,7 @@ def _jobs_loop():
     It beats each round, so a stalled loop or a hung resolver shows in health,
     and starts a round as soon as this replica becomes leader."""
     LEADER.when_leading(OPS.advance_soon)
+    HEARTBEATS.begin("jobs")
     OPS.run_jobs(LEADER.is_leader,
                  beat=lambda error=None: beat("jobs", OPS.JOBS_BEAT_EVERY, error, leader_only=True))
 
@@ -407,14 +410,7 @@ def _upgrade_node_probe():
     here too, so the pages never wait on one (#705).
     """
     NODES.start_probes()
-    try:
-        with self_data_activity():
-            result = PROBE.reconcile(HOMESTEAD_VERSION)
-    except Exception as error:
-        print(f"node probe: not updated ({str(error)[:120]})", flush=True)
-        return
-    if result["state"] in ("updated", "error"):
-        print(f"node probe: {result['detail']}", flush=True)
+    SETTLE.settle("node probe", _probe_once)
     try:
         for attempt in range(7):
             with self_data_activity():
@@ -427,6 +423,20 @@ def _upgrade_node_probe():
             print(f"VM placement checks: {result['detail']}", flush=True)
     except Exception:
         print("The VM placement helper was not updated. Review its settings in Cluster > Add-ons.", flush=True)
+
+
+def _probe_once():
+    """One try at the probe's upgrade; it raises while the API has not
+    answered (homestead_settle tries again). A refusal (403) will not change:
+    settled, as an absent probe is."""
+    with self_data_activity():
+        result = PROBE.reconcile(HOMESTEAD_VERSION)
+    unread = result["state"] == "unknown" and PROBE.shipped_scripts() and PROBE.UNREAD[0] != "HTTP 403"
+    if unread or result["state"] == "error":
+        raise RuntimeError(result["detail"])
+    if result["state"] == "updated":
+        print(f"node probe: {result['detail']}", flush=True)
+    return True
 
 
 def reviewed_image_update(body, action):

@@ -163,10 +163,54 @@ def leader_node():
         return ""
 
 
+# What may make this replica give the lease up (#1733): a copy shutting down,
+# or a leader whose own leader-only work is stuck. Each check answers a reason,
+# or "" to lead as usual. A replica that gave the lease up leaves it free for a
+# lease's length, so another copy can take it; with one copy it takes it back.
+_declines = []
+_held_back = [0.0]
+
+
+def decline_when(check):
+    """Give the lease up whenever check() answers a reason (a short phrase)."""
+    if check not in _declines:
+        _declines.append(check)
+
+
+def leading_since():
+    """When this replica's term as leader began (time.time()), 0 if it does not lead."""
+    return _state["since"] if _state["leader"] else 0.0
+
+
+def _declined():
+    for check in list(_declines):
+        try:
+            reason = check()
+        except Exception:
+            reason = ""
+        if reason:
+            return reason
+    return ""
+
+
+def _round():
+    """One round of run(): lead, or give the lease up when a check says so."""
+    reason = _declined()
+    if reason:
+        if _state["leader"]:
+            print(f"leader: giving the lease up: {reason}", flush=True)
+            release()
+            _held_back[0] = time.monotonic() + DURATION
+        return False
+    if time.monotonic() < _held_back[0]:
+        return False
+    return attempt()
+
+
 def run():
     while True:
         try:
-            attempt()
+            _round()
         except Exception as error:
             # Cannot reach the API: stop acting as leader rather than risk two.
             with _lock:

@@ -160,7 +160,7 @@ NOT_CONFIGURATION = {
         "manifests-skipped.json": READING, "node-parity.json": READING, "platform.json": READING,
         "smart-readings.json": READING, "storage-forecast.json": READING, "validated-versions.json": READING,
         "validated-versions-state.json": READING, "combination-rehearsal-status.json": READING,
-        "expiry.json": READING,
+        "expiry.json": READING, "self-health.json": READING,  # only in a bug report package
         # state
         ".operations-initialized.json": STATE, ".operations-v2-initialized.json": STATE,
         ".self-data-completed-v1.json": STATE, ".self-data-handoff-v1.json": STATE,

@@ -22,6 +22,7 @@ class Handler(http.LimitedHandler):
     protocol_version = "HTTP/1.1"
     release = None      # a threading.Event; /slow waits on it
     console_release = None
+    probe_release = None
     console_refused = None      # targets whose console the quota refused (not the slot check)
 
     def log_message(self, *args):
@@ -32,6 +33,8 @@ class Handler(http.LimitedHandler):
             raise RuntimeError("handler failed")
         if self.path == "/slow":
             self.release.wait(5)
+        if self.path == "/healthz?slow":
+            self.probe_release.wait(5)
         if self.path.startswith("/console/"):
             _, _, user, target = self.path.split("/", 3)
             if not self._take_console(user, ("fixture", target)):
@@ -126,6 +129,52 @@ class SlotTests(unittest.TestCase):
             thread.join(3)
         self.assertTrue(self.until(lambda: listener.active == 0), "slots come back once requests finish")
         self.assertEqual(200, self.get(self.client(listener))[0])
+
+    def busy(self, listener, count):
+        """count /slow requests holding every ordinary slot."""
+        threads = [threading.Thread(target=self.get, args=(self.client(listener), "/slow"), daemon=True)
+                   for _ in range(count)]
+        for thread in threads:
+            thread.start()
+        self.assertTrue(self.until(lambda: listener.active == count))
+        return threads
+
+    def test_liveness_and_readiness_are_answered_when_every_request_slot_is_busy(self):
+        # #1733: a busy server is not a dead one; the kubelet must not restart it.
+        listener = self.serve(max_connections=2)
+        self.busy(listener, 2)
+        self.assertEqual(503, self.get(self.client(listener))[0])
+        for path in ("/healthz", "/readyz", "/readyz?check=data"):
+            with self.subTest(path=path):
+                self.assertEqual(200, self.get(self.client(listener), path)[0])
+        self.assertEqual(2, listener.active, "a probe leaves the ordinary slots as they were")
+
+    def test_probes_have_a_small_pool_of_their_own_and_no_more(self):
+        listener = self.serve(max_connections=1, max_open=16)
+        self.busy(listener, 1)
+        held = [threading.Thread(target=self.get, args=(self.client(listener), "/healthz?slow"), daemon=True)
+                for _ in range(http.PROBE_SLOTS)]
+        Handler.probe_release = threading.Event()
+        self.addCleanup(Handler.probe_release.set)
+        for thread in held:
+            thread.start()
+        self.assertTrue(self.until(lambda: listener.probes_active == http.PROBE_SLOTS))
+        self.assertEqual(503, self.get(self.client(listener), "/healthz")[0])
+        Handler.probe_release.set()
+        for thread in held:
+            thread.join(3)
+        self.assertTrue(self.until(lambda: listener.probes_active == 0))
+        self.assertEqual(200, self.get(self.client(listener), "/healthz")[0])
+
+    def test_only_a_get_of_a_probe_path_uses_the_probe_pool(self):
+        listener = self.serve(max_connections=1)
+        self.busy(listener, 1)
+        for path in ("/healthzx", "/api/healthz", "/readyz/x"):
+            with self.subTest(path=path):
+                self.assertEqual(503, self.get(self.client(listener), path)[0])
+        connection = self.client(listener)
+        connection.request("POST", "/healthz", body=b"", headers={"Content-Length": "0"})
+        self.assertEqual(503, connection.getresponse().status)
 
     def test_a_console_uses_its_own_pool_and_leaves_http_capacity(self):
         listener = self.serve(max_connections=1, max_consoles=1)
