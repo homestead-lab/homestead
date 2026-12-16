@@ -1,4 +1,4 @@
-"""Daily three-host validation. Only the catalogue workflow can approve updates."""
+"""Daily three-host validation and review proposals. Only the catalogue workflow signs."""
 import hashlib
 import json
 import os
@@ -86,7 +86,7 @@ def discover():
             + f"Test setting · `{ci.APPARMOR}={target['host']['sysctls'][ci.APPARMOR]}`\n\n"
             + " · ".join(f"{p} `{v}`" for p, v in (target["parts"] | trials["packages"]).items()) + "\n\n"
             + (f"Unchanged since [the last successful checks]({previous}). Skipping both clusters." if previous else
-               f"Testing with Homestead {target['homestead']}. Catalogue approval is separate."))
+               f"Testing with Homestead {target['homestead']}. New results require catalogue review."))
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
         print("trials=" + json.dumps(trials), file=stream)
         print("key=" + key, file=stream)
@@ -110,8 +110,74 @@ def check(phase, work):
                 "Fresh installation, workload checks and both restart tests passed.")
 
 
+def verify_pair(trials, receipts, run, revision, attempt):
+    """Replay both independent release jobs. A timeout can only earn a recovery record."""
+    fresh, roll, packages = trials["fresh"], trials["upgrade"], trials["packages"]
+    fingerprint(trials)  # same complete target and kernel revision in both jobs
+    ci.supported(fresh["target"])
+    if (set(receipts) != set(PHASES) or set(packages) != set(candidates.HOST_PACKAGES)
+            or not all(isinstance(v, str) and v for v in packages.values())
+            or set(roll) != {"kind", "source", "target", "kernel"}
+            or set(roll["kernel"]) != {"from_version", "to_version"}
+            or not all(ci.combinations.valid_kernel_package_version(v) for v in roll["kernel"].values())):
+        raise ValueError("Expected an exact daily kernel pair and host package pins")
+    for proof in receipts.values():
+        if proof.get("attempt") != attempt or proof.get("build") != "release" or "control" in proof:
+            raise ValueError("Daily evidence must use the current release attempt")
+        for guest in proof["guests"].values():
+            addresses = {node["address"] for node in guest["nodes_before"]}
+            if len(addresses) != 3 or guest.get("host_packages") != dict.fromkeys(addresses, packages):
+                raise ValueError("Every daily guest must verify all host packages on three hosts")
+    ci.validate_preview(receipts["upgrade"], roll, "upgrade", run, revision)
+    if any(not str(s.get("homestead_pod", "")).startswith("pod/homestead-")
+           for s in receipts["upgrade"]["guests"]["smoke"]["kernel_roll"]):
+        raise ValueError("Homestead readiness is required after each rolling restart")
+    try:
+        ci.validate_receipt(receipts["fresh"], fresh, "fresh", run, revision)
+    except ValueError:
+        return ci.conditional_record(receipts["fresh"], fresh, run, revision)
+    return None
+
+
+def proposal(document, trials, receipts, run, revision, attempt):
+    warning = verify_pair(trials, receipts, run, revision, attempt)
+    fresh = trials["fresh"]
+    target = dict(fresh["target"], kernel_package_version=fresh["kernel_package_version"])
+    existing = ci.combinations.installed_record(document, target)
+    if existing and existing.get("kernel_package_version"):
+        return document
+    if warning:
+        key = ci.combinations.platform_identity(target, target["kernel_package_version"])
+        for row in ci.combinations.check_conditional(document):
+            if ci.combinations.platform_identity(row, row["kernel_package_version"]) == key:
+                return document
+        # Never use the same run for both sides of a storage warning.
+        return ci.append_conditional(document, warning)
+    return ci.record(document, fresh, [receipts["fresh"]], run, revision)
+
+
+def propose(work, data):
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    trials = json.loads(os.environ["TRIALS"])
+    receipts = {phase: json.loads((work / f"daily-receipt-{attempt}-{phase}" / "combination-receipt.json").read_bytes())
+                for phase in PHASES}
+    document = json.loads(data.read_bytes())
+    result = proposal(document, trials, receipts, os.environ["RUN_URL"], os.environ["GITHUB_SHA"], attempt)
+    if result == document:
+        summary("The catalogue already records this platform. No proposal needed.")
+        return
+    if result.get(ci.combinations.CONDITIONAL) != document.get(ci.combinations.CONDITIONAL):
+        summary("Storage recovery only. Keep the failed low-space test on record. "
+                "Offering this set requires a separate successful rolling run.")
+    else:
+        summary("The complete install and rolling tests passed. Review the exact installation set.")
+    data.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "discover":
         discover()
+    elif sys.argv[1] == "propose":
+        propose(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))
     else:
         check(sys.argv[1], pathlib.Path(sys.argv[2]))
