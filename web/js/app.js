@@ -563,6 +563,18 @@ function bindOpts(id, key, after) {
 /* The controls are drawn with Settings › You; bind them each time. They
    apply at once and belong to this browser, so they are not on the save bar. */
 function bindAppearance() {
+  const example = $("#optTimeExample");
+  if (example) {
+    const preview = () => { example.textContent = fmtAt(new Date(new Date().getFullYear(), 4, 23, 15, 9), {weekday:true}); };
+    for (const [id, key] of [["optDateOrder","dateOrder"], ["optClockFormat","clockFormat"]]) {
+      const control = $("#" + id);
+      control.value = SET[key] || "auto";
+      if (!control.value) control.value = "auto";
+      control.onchange = () => { SET[key] = control.value; applySettings(); preview(); };
+    }
+    $("#optTimeZone").textContent = yourZone();
+    preview();
+  }
   bindOpts("optTheme", "theme");
   bindOpts("optBg", "bg");
   bindOpts("optMotion", "motion", () => { if (STATE.view === "flow") drawArch(); });

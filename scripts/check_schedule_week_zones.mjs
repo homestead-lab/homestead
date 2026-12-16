@@ -73,6 +73,17 @@ async function inGerman() {
     assert.ok(week.length > 5, "German browser: the demo's week has runs");
     for (const r of week) assert.match(r.text, /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2,3}, \d\d:\d\d$/, `German browser: ${r.text} is an English date on a 24-hour clock`);
     assert.deepEqual(errors, [], "German browser: no page errors");
+    await page.evaluate(() => { settingsTab("you"); go("settings"); });
+    await page.selectOption("#optDateOrder", "iso");
+    await page.selectOption("#optClockFormat", "12");
+    assert.match(await page.locator("#optTimeExample").textContent(), /2026-05-23, 03:09 PM/);
+    await page.reload({waitUntil:"networkidle"});
+    await page.evaluate(() => { settingsTab("you"); go("settings"); });
+    await page.locator("#optTimeExample").waitFor();
+    assert.equal(await page.inputValue("#optDateOrder"), "iso");
+    assert.equal(await page.inputValue("#optClockFormat"), "12");
+    assert.equal(await page.locator("#optTimeZone").textContent(), "Pacific/Auckland");
+    assert.deepEqual(errors, [], "Changing display preferences keeps the schedule's time zone");
     await context.close();
     return week.length;
   } finally {

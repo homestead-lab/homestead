@@ -1,61 +1,47 @@
-// Dates are English whatever language the browser is set to (#1799): the words around them are English, so a
-// German default gave "Sa., 13. Dez." inside an English sentence. Each case runs in a fresh Node process whose
-// default locale is German, because a process reads its locale once, at start.
 "use strict";
+process.env.TZ = "UTC";
 const test = require("node:test"), assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
-
-const CHILD = `
 const vm = require("node:vm");
-const between = require("./tests/helpers/between");
-const core = require("./tests/helpers/core-source")();
-const ctx = { Date, Intl, esc: x => String(x ?? "") };
-vm.createContext(ctx);
-vm.runInContext(between(core, "const fmtUp", "const upChip"), ctx);
-const year = new Date().getFullYear();
-const out = { locale: new Intl.DateTimeFormat().resolvedOptions().locale };
-const run = s => vm.runInContext(s, ctx);
-out.at = run('fmtAt("' + year + '-03-14T15:09:10Z")');
-out.atWeekday = run('fmtAt("' + year + '-03-14T15:09:10Z", { weekday: true })');
-out.atOtherYear = run('fmtAt("2019-12-13T15:09:10Z")');
-out.zone = run('fmtAt("' + year + '-03-14T15:09:10Z", { zone: "Asia/Tokyo" })');
-out.day = run('fmtDay("2019-12-13T15:09:10Z")');
-out.clock = run('fmtClock("2019-12-13T15:09:10Z")');
-out.logClock = run('fmtLogClock("2019-12-13T15:09:10Z")');
-out.logAtOld = run('fmtLogAt("2019-12-13T15:09:10Z")');
-out.logAtNow = run('fmtLogAt(new Date())') === run('fmtLogClock(new Date())');
-out.dayKey = run('fmtDayKey("2026-12-13")');
-out.dayKeyBad = run('fmtDayKey("soon")');
-process.stdout.write(JSON.stringify(out));
-`;
 
-function inLocale(locale) {
-  const r = spawnSync(process.execPath, ["-e", CHILD], {
-    env: { ...process.env, TZ: "UTC", LC_ALL: locale, LANG: locale, LANGUAGE: "" }, encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  return JSON.parse(r.stdout);
+// Inject the browser's default locale explicitly. LANG does not switch Node's
+// default on Windows. Real browser defaults are exercised in the schedule audit.
+function browser(locale) {
+  const ctx = { Date, navigator:{language:locale}, SET:{}, Intl:{
+    DateTimeFormat: function(selected, opts) { return new Intl.DateTimeFormat(selected || locale, opts); }
+  }};
+  vm.createContext(ctx);
+  require("./helpers/load-time")(ctx);
+  return {prefs:ctx.SET, run:expr => vm.runInContext(expr, ctx)};
 }
 
-test("with a German default locale the shared formatters still give English dates", () => {
-  const o = inLocale("de_DE.UTF-8");
-  assert.match(o.locale, /^de/, "the child really runs with a German default");
-  assert.match(o.atWeekday, /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) 14 Mar, 15:09$/, "short weekday in English");
-  assert.match(o.at, /^14 Mar, 15:09$/);
-  assert.equal(o.atOtherYear, "13 Dec 2019, 15:09");
-  assert.equal(o.zone, "15 Mar, 00:09", "a named zone keeps the 24-hour clock");
-  assert.equal(o.day, "13 Dec 2019");
-  assert.equal(o.dayKey, "13 Dec");
-  assert.equal(o.dayKeyBad, "soon");
+const year = new Date().getFullYear();
+const sample = JSON.stringify(year + "-03-14T15:09:10Z");
+
+test("English dates follow the browser's date order and clock independently", () => {
+  const {run} = browser("de-DE");
+  assert.match(run("fmtAt(" + sample + ", {weekday:true})"), /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) 14 Mar, 15:09$/);
+  assert.equal(run('fmtDay("2019-12-13T00:00:00Z")'), "13 Dec 2019");
+  assert.equal(run("fmtAt(" + sample + ", {zone:'Asia/Tokyo'})"), "15 Mar, 00:09");
+  assert.equal(run("fmtLogAt(" + sample + ")"), run("new Date(" + sample + ").toDateString() === new Date().toDateString()") ? "15:09:10" : "14 Mar, 15:09:10");
+  const us = browser("en-US");
+  assert.equal(us.run("fmtAt(" + sample + ")"), "Mar 14, 03:09 PM");
+  assert.equal(us.run("fmtLogClock(" + sample + ")"), "03:09:10 PM");
+  assert.equal(browser("ja-JP").run("fmtDay(" + sample + ")"), year + "-03-14");
 });
 
-test("times keep the 24-hour clock, with seconds only where a log line needs them", () => {
-  const o = inLocale("de_DE.UTF-8");
-  assert.equal(o.clock, "15:09");
-  assert.equal(o.logClock, "15:09:10");
-  assert.equal(o.logAtOld, "13 Dec, 15:09:10");
-  assert.equal(o.logAtNow, true, "a hit from today shows the time alone");
-});
-
-test("an English default locale gives the same text", () => {
-  assert.deepEqual(inLocale("en_US.UTF-8"), { ...inLocale("de_DE.UTF-8"), locale: inLocale("en_US.UTF-8").locale });
+test("date order and clock change immediately without shifting day keys or UTC tooltips", () => {
+  const {run,prefs} = browser("en-US");
+  Object.assign(prefs,{dateOrder:"iso", clockFormat:"24"});
+  assert.equal(run("fmtAt(" + sample + ")"), year + "-03-14, 15:09");
+  assert.equal(run('fmtDayKey("2026-12-13")'), "2026-12-13");
+  assert.equal(run('fmtDayKey("soon")'), "soon");
+  assert.match(run("fmtNext(" + sample + ")"), /03-14 15:09:10 UTC/);
+  Object.assign(prefs,{dateOrder:"day",clockFormat:"12"});
+  assert.equal(run("fmtAt(" + sample + ")"), "14 Mar, 03:09 PM");
+  assert.equal(run('fmtDayKey("2026-12-13")'), "13 Dec");
+  assert.equal(run('fmtClock("2019-12-13T00:00:00Z")'), "12:00 AM");
+  Object.assign(prefs,{dateOrder:"month",clockFormat:"24"});
+  assert.equal(run("fmtAt(" + sample + ")"), "Mar 14, 15:09");
+  Object.assign(prefs,{dateOrder:"auto",clockFormat:"auto"});
+  assert.equal(run("fmtAt(" + sample + ")"), "Mar 14, 03:09 PM");
 });
