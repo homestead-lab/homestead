@@ -238,7 +238,10 @@ Every pull request and every push to `dev` and `main` runs CI
 (`.github/workflows/ci.yml`). A first job reads what the change touches, and
 the slow checks run only when their part of the code changed; a change to the
 docs alone runs none of them, and a release commit that only moves version
-numbers counts as no change.
+numbers counts as no change. A push to `dev` that merges a pull request whose
+own CI run passed on exactly the same files runs none of them again
+(`scripts/ci_tree_tested.py`); when that cannot be confirmed, the push is
+checked as before.
 
 | Check | Runs when | What it holds |
 |---|---|---|

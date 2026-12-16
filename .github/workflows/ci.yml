@@ -23,8 +23,14 @@ jobs:
     # version numbers (a release bump) touches none of them. A push to main
     # is judged the same way, by what it brought since main's last commit:
     # the pull request already ran what it needed, so main does not run every
-    # slow check after every merge.
+    # slow check after every merge. A push to dev that merges a pull request
+    # whose own run passed on the very same tree runs none of them: that tree
+    # was just tested (scripts/ci_tree_tested.py; reading the runs needs
+    # actions: read, for this job only).
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       ui: ${{ steps.paths.outputs.ui }}
       installer: ${{ steps.paths.outputs.installer }}
@@ -34,10 +40,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      # A pull request's run records the tree it tests, for the push that
+      # merges it (scripts/ci_tree_tested.py reads the name).
+      - id: tree
+        if: github.event_name == 'pull_request'
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          mkdir -p "$RUNNER_TEMP/tested-tree" && echo "$tree" > "$RUNNER_TEMP/tested-tree/tree"
+          echo "name=tested-tree-$tree" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          name: ${{ steps.tree.outputs.name }}
+          path: ${{ runner.temp }}/tested-tree/tree
+          retention-days: 30
+          overwrite: true
       - id: paths
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BEFORE: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           everything() {
             for job in ui installer self_data code; do echo "$job=true" >> "$GITHUB_OUTPUT"; done
@@ -54,6 +77,20 @@ jobs:
             everything "no earlier commit to compare with"
           fi
           git rev-parse -q --verify "$BASE^{commit}" >/dev/null || everything "cannot read $BASE"
+          # A push to dev whose tree the merged pull request's own run passed on.
+          # Anything the script cannot confirm prints false: the checks below run.
+          # A push that changes the workflows or the script is never asked about:
+          # its first run is this one, and the script must not judge itself.
+          if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/dev" ] \
+              && git diff --name-only --no-renames "$BASE" HEAD > /tmp/changed-files \
+              && ! grep -Eq '^(\.github/workflows/|scripts/ci_tree_tested\.py$)' /tmp/changed-files; then
+            tested=$(python3 -I scripts/ci_tree_tested.py --commit "$(git rev-list --parents -n1 HEAD)" \
+              --tree "$(git rev-parse 'HEAD^{tree}')" || echo false)
+            if [ "$tested" = "true" ]; then
+              for job in ui installer self_data code; do echo "$job=false" >> "$GITHUB_OUTPUT"; done
+              echo "tested=true"; exit 0
+            fi
+          fi
           touches() {
             git diff -U0 "$BASE" HEAD -- "$@" | grep -E '^[+-]' | grep -Ev '^(\+\+\+|---) ' \
               | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?/X/g' > /tmp/lines || true
