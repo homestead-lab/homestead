@@ -18,7 +18,9 @@ nor when usage is flat, shrinking, or too irregular for a line to mean anything.
 
 ## When a rebuild keeps starting over
 
-The **Copies** column shows failed rebuilds alongside the percentage of the current attempt. Open the volume for the latest Longhorn error. The degradation timer starts when the volume loses redundancy. A new attempt can start at zero while that timer keeps running. Homestead records Longhorn engine failure events while it is running, so the count covers the failures it observed.
+The **Copies** column shows the current attempt's progress. Open the volume to see where the new copy is being built and when Longhorn last reported a problem. Keep the hosts online until the rebuild finishes. A new attempt can start at zero while the timer continues from when the volume first lost a copy.
+
+Homestead groups a short burst of timeout warnings and the connection closing on the same copy into one rebuild issue. Details show the original warning count when warnings were grouped. These counts cover the issues Homestead observed during the current loss of redundancy. A warning can occur before any data is copied.
 
 Repeated failures with only one complete copy raise a critical Cluster Health issue. Review the host and disk holding that copy. If a rebuild repeatedly fails reading a snapshot, preserve the source and its snapshot chain. Recover current files onto independent healthy storage or restore a verified external backup into a new volume. Verify the recovered files and any copy errors before switching workloads. A fresh file-level copy can avoid unreadable blocks belonging only to snapshot history.
 

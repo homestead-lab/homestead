@@ -643,11 +643,8 @@ def get_volumes(pods=None):
             health_reason = f"Waiting to rebuild on {', '.join(waiting)}. Keep the other hosts online."
         if failure:
             label = ks.get("pvcName") or v["metadata"]["name"]
-            title = REBUILD_FAILURES.headline(label, failure["count"], mine, warnings,
-                                              retries=failure.get("retries", 0), interruptions=failure.get("interruptions", 0))
-            failure = {**failure, "headline": title}
-            status = f"Waiting to retry on {', '.join(waiting)}. " if waiting else ""
-            health_reason = f"{title} {status}{failure['advice']} {failure['reason']}"
+            failure = REBUILD_FAILURES.diagnosis(label, failure, mine, warnings, rebuild, waiting)
+            health_reason = " ".join(filter(None, (failure["headline"], failure["progress"], failure["history"])))
         if moving:
             health_reason = (f"moving a copy to another host: the new one is built first, and the volume keeps its "
                              f"{moving} whole cop{'y' if moving == 1 else 'ies'} meanwhile")
