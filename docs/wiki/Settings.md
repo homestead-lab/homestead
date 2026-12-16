@@ -312,6 +312,12 @@ manager choose kernels for ordinary OS updates. Both block known-bad releases.
 Changing the strategy starts no upgrades. Existing Custom installations keep
 their individual controls. Mixed preferences migrate to **Validated only**.
 
+In **Validated only**, select **Review Longhorn** for a storage update. If the
+three-host set carries a low-space warning, Homestead requires a separate
+successful rolling test and checks free space on every disk. Confirm the
+warning and choose the storage upgrade method. Homestead checks the installed
+versions and disks again before starting. Review again if either has changed.
+
 In **Custom**, select **Upgrade cluster** to compare the latest stable releases
 with the latest reachable tested combination, or choose individual versions.
 The wizard keeps Longhorn at its installed version. Use the separate Longhorn

@@ -79,8 +79,10 @@ function lhV2UpgradePaint() {
       + (view.mode === 'live' && !blockers.length ? UI.ack('lhV2UpgradeBackup','I have backed up the V2 volumes before this upgrade.',
         {onchange:"lhV2UpgradeReady()"}) : '')
       + view.input.details + (check ? componentCheckSection(check, {allowConfirmation:!blockers.length, onchange:"lhV2UpgradeReady()"}) : '')
+      + (view.input.reviewed.storage_review && !blockers.length ? UI.ack('lhStorageAck',
+        'I understand that low disk space can prevent volumes from coming back after a restart.', {onchange:"lhV2UpgradeReady()"}) : '')
       + (LH_V2_STARTING ? '<div class="note" id="lhV2UpgradeStarting" role="status"><span class="spin2" aria-hidden="true"></span> Checking the cluster and starting the upgrade. This can take up to a minute.</div>' : '')
-      + UI.actions([UI.cancel(),UI.button(LH_V2_STARTING ? 'Starting…' : `Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',id:'lhV2UpgradeGo',disabled:!!blockers.length || LH_V2_STARTING || view.mode === 'live' || check?.verdict === 'blocked'})].join(''))
+      + UI.actions([UI.cancel(),UI.button(LH_V2_STARTING ? 'Starting…' : `Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',id:'lhV2UpgradeGo',disabled:!!blockers.length || LH_V2_STARTING || view.mode === 'live' || !!view.input.reviewed.storage_review || check?.verdict === 'blocked'})].join(''))
       : (rows.length ? UI.section('Host progress',UI.table(['Host','Stage'],rows)) : UI.lead('No V2 host upgrade is recorded.')))
     + (!view.target && supported && admin ? UI.actions([
       UI.button(u.enabled ? 'Pause before next host' : 'Enable / resume live upgrades',`lhV2UpgradeSettings(${!u.enabled})`),
@@ -98,6 +100,7 @@ window.lhV2UpgradeReady = () => {
   const go = $('#lhV2UpgradeGo'), view = LH_V2_UPGRADE.review;
   const ack = $('#cmp_check_ack');
   if (go && view) go.disabled = lhV2Busy() || !!view.report[`${view.mode}_blockers`]?.length
+    || (!!view.input.reviewed.storage_review && !$('#lhStorageAck')?.checked)
     || (view.mode === 'live' && !$('#lhV2UpgradeBackup')?.checked) || (!!ack && !ack.checked);
 };
 // What Homestead's table knows about this target (views-cluster.js,
@@ -117,13 +120,16 @@ window.lhV2UpgradeStart = async () => {
   const view = LH_V2_UPGRADE.review;
   if (!view?.target || lhV2Busy() || view.report[`${view.mode}_blockers`]?.length) return;
   if (view.mode === 'live' && !$('#lhV2UpgradeBackup')?.checked) return toast('Confirm that the V2 volumes are backed up first.','bad');
+  const storage = view.input.reviewed.storage_review;
+  if (storage && !$('#lhStorageAck')?.checked) return toast('Review and confirm the storage warning first.','bad');
   const ack = $('#cmp_check_ack');
   if (ack && !ack.checked) return toast('Confirm that you accept the compatibility risk first.','bad');
   LH_V2_STARTING = true;
   lhV2UpgradePaint();
   try {
     const result = await api('/api/cluster/components/upgrade',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({component:'longhorn',to:view.target,...view.input.reviewed,v2_mode:view.mode,confirm_backup:view.mode === 'live',...(ack ? {accept_check:true} : {})})});
+      body:JSON.stringify({component:'longhorn',to:view.target,...view.input.reviewed,v2_mode:view.mode,confirm_backup:view.mode === 'live',
+        ...(storage ? {accept_storage_warning:true} : {}),...(ack ? {accept_check:true} : {})})});
     if (LH_V2_UPGRADE.review === view && $('#lhV2UpgradeBody')) closeModal();
     toast(result.detail,'ok');
     if (window.noteOperation) noteOperation(result.operation);

@@ -414,6 +414,23 @@ test("a direct offer uses the component review and an ongoing job replaces the a
   assert.doesNotMatch(active,/Review update/);
 });
 
+test("a signed Longhorn warning opens storage review and describes the recovery separately", () => {
+  const run = page(), card = run("componentsCard");
+  const spec = {parts:{longhorn:"v1.13.0"}, host:{kernel:"7"},topology:"three-server-ha"};
+  const target = {...spec,parts:{longhorn:"v1.13.1"},id:"next",install_run:"install",rolling_run:"roll",recovery_seconds:42};
+  const offer = {storage_review:"inventory",disk_count:6,combination:"next",install_run:"install",rolling_run:"roll"};
+  run(`STATE.data.validated = {settings:{platform:"validated"},combinations:[${JSON.stringify(target)}]}`);
+  const report = {components:[{id:"longhorn",name:"Longhorn",installed:"v1.13.0",next:"v1.13.1",tested_upgrade:offer}],
+    installed_combination:{spec,move:{status:"unavailable"},conditional:[{target,reason:"Review separately."}]}};
+  const html = card(report,true);
+  assert.match(html,/Longhorn update available[\s\S]*componentUpgrade[\s\S]*Review Longhorn/);
+  assert.doesNotMatch(html,/No newer tested|reviewCombinationMove/);
+  const details = run("platformCombinationReview")(offer,spec);
+  assert.match(details,/42 seconds[\s\S]*6 disks[\s\S]*upgrade itself was not tested/);
+  assert.doesNotMatch(details,/passed a fresh install/);
+  assert.equal(run("platformCombinationReview")({...offer,rolling_run:"another"},spec),"");
+});
+
 test("a disk requirement blocks a tested offer until the cluster has enough space", () => {
   const run = page(), card = run("componentsCard");
   run('STATE.data.validated = {settings:{platform:"validated"}}');

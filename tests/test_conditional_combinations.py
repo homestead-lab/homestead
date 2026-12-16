@@ -143,6 +143,69 @@ class Compatibility(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify(self.before, after)
 
+    def test_storage_offer_requires_independent_proof_and_an_exact_supported_destination(self):
+        import homestead_components as components
+        document = self.proposal()
+        observed = dict(self.row, parts=dict(self.row["parts"], longhorn="v1.12.2"))
+        versions = ["v1.13.0"]
+        def check(doc=document, source=observed, releases=versions, how="helmchart"):
+            row = {"how": how, "held": []}
+            return policy.review_longhorn(doc, source, releases, components.next_step, inventory().__getitem__, row)[0]
+        self.assertEqual(check(), versions[0])
+        self.assertIsNone(check(self.before))
+        self.assertIsNone(check(releases=[]))
+        self.assertIsNone(check(how="manual"))
+        self.assertIsNone(check(dict(document, conditional_combinations=[dict(self.row, withdrawn=True)])))
+        self.assertIsNone(check(dict(document, platform={"longhorn":[{"status":"bad","version":versions[0]}]})))
+        self.assertIsNone(ci.combinations.transition(document, observed, "longhorn", versions[0]))
+        for change in (dict(parts=dict(observed["parts"], cdi="v1.67.0")),
+                       dict(parts=dict(observed["parts"], longhorn="v1.11.2")),
+                       dict(topology="single-node"), dict(kernel_package_version="1.2.3")):
+            self.assertIsNone(check(source=dict(observed, **change)))
+
+    def test_longhorn_review_rechecks_storage_and_requires_confirmation_before_dispatch(self):
+        import homestead_components as components
+        import homestead_lhv2_upgrade as v2
+        from test_components import Cluster, LH_VERSION_SETTING, helmchart
+        env = Cluster(self, {"distribution":"k3s","longhorn":True}, dict(LH_VERSION_SETTING, value="v1.12.2"),
+                      helmchart("longhorn"))
+        observed = dict(self.row, parts=dict(self.row["parts"], longhorn="v1.12.2"))
+        data, document = inventory(), self.proposal()
+        get = components.kget
+        self.enterContext(patch.object(components, "kget", lambda path, *a, **kw: data[path] if path in data else get(path,*a,**kw)))
+        self.enterContext(patch.object(components.VALIDATED, "settings", return_value={"platform":"validated"}))
+        self.enterContext(patch.object(components.VALIDATED, "combination_catalog", return_value=document))
+        self.enterContext(patch.object(components.LIVE_COMBINATION, "current", return_value=observed))
+        self.enterContext(patch.object(components, "releases", side_effect=lambda key, **kw: ([self.row["parts"][key]], "")))
+        guard = self.enterContext(patch.object(v2, "require_upgrade"))
+        def storage():
+            return next(r for r in components.report()["components"] if r["id"] == "longhorn")
+        offer = storage()["tested_upgrade"]
+        self.assertEqual(offer["disk_count"], 3)
+        review = dict(source_id=offer["source_id"], target_id=offer["combination"], storage_review=offer["storage_review"],
+                      accept_storage_warning=True, v2_mode="live", confirm_backup=True)
+        def apply(options):
+            components.upgrade("longhorn", "v1.13.0", options)
+        for key in review:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                apply({k:v for k,v in review.items() if k != key})
+        disk = data[policy.LH + "nodes"]["items"][-1]["status"]["diskStatus"]["data"]
+        with patch.dict(disk, diskUUID="replacement"), self.assertRaises(ValueError):
+            apply(review)
+        with patch.dict(disk, storageAvailable=policy.GIB):
+            self.assertFalse(storage()["next"])
+            with self.assertRaises(ValueError):
+                apply(review)
+        with patch.dict(observed, kernel_package_version="1.2.3"), self.assertRaises(ValueError):
+            apply(review)
+        with patch.dict(document, validated_with_storage_warning=[]), self.assertRaises(ValueError):
+            apply(review)
+        self.assertFalse(env.helm_calls)
+        disk["storageAvailable"] += policy.GIB
+        apply(review)
+        guard.assert_called_with("v1.13.0", "live")
+        self.assertEqual(env.helm_calls, [{"namespace":"longhorn-system", "name":"longhorn", "version":"1.13.0"}])
+
     def test_ordinary_failures_missing_app_and_mismatched_evidence_never_qualify(self):
         after = self.proposal()
         for edit in (lambda r: r.update(control="ordinary"), lambda r: r.update(build="checkout"),

@@ -44,6 +44,22 @@ function world() {
 }
 const starts = w => w.posts.filter(p => p.path === "/api/cluster/components/upgrade");
 
+test("the storage warning and backup confirmation are independent", async () => {
+  const w = world();
+  await w.c.lhV2Upgrade("v1.13.0", {source_id:"a", target_id:"b", storage_review:"disk-set"});
+  assert.match(w.fields["#lhV2UpgradeBody"].innerHTML, /lhStorageAck/);
+  w.fields["#lhV2UpgradeBackup"].checked = true;
+  await w.c.lhV2UpgradeStart();
+  assert.equal(starts(w).length, 0);
+  w.fields["#lhStorageAck"] = {checked:true};
+  await w.c.lhV2UpgradeStart();
+  const [{b}] = starts(w);
+  assert.equal(b.accept_storage_warning,true);
+  assert.equal(b.confirm_backup,true);
+  assert.equal(b.storage_review,"disk-set");
+  assert.equal(b.target_id,"b");
+});
+
 test("Start still sends after the settings review and Back", async () => {
   const w = world(); await w.c.lhV2Upgrade("v1.13.0"); w.fields["#lhV2UpgradeBackup"].checked = true;
   w.c.lhV2UpgradeSettings(true); await w.c.lhV2UpgradeSettingsReview(true);

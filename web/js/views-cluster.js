@@ -1038,6 +1038,15 @@ function rollingKernelReview(sourceId, targetId, run) {
 function platformCombinationReview(offer, installed) {
   const target = STATE.data.validated?.combinations?.find(row => row.id === offer.combination);
   if (!installed || !target || !offer.install_run || target.install_run !== offer.install_run) return "";
+  if (offer.storage_review) {
+    if (!target.rolling_run || offer.rolling_run !== target.rolling_run) return "";
+    return UI.section("Storage during restarts", UI.callout("warn", "Keep free space on every disk",
+      `In a low-space test, some files were unavailable until space was restored. Both test files were verified ${esc(target.recovery_seconds)} seconds later.`)
+      + UI.lead(`All ${esc(offer.disk_count)} disks have enough free space now. Homestead checks them again before starting.`)
+      + UI.more("What was tested", UI.lead("The new versions ran together through rolling restarts. This Longhorn upgrade itself was not tested.")
+        + platformRunLink(target.install_run, "Storage recovery") + " · " + platformRunLink(target.rolling_run, "Rolling restarts")
+        + combinationVersions(installed, target)));
+  }
   if (offer.run && !target.upgrades_from.some(e => e.id === offer.upgrade_source && e.run === offer.run)) return "";
   const route = offer.run ? platformRunLink(offer.run, "Upgrade tested")
     : "No passing upgrade test covers the move from the installed versions.";
@@ -1166,6 +1175,9 @@ function nextValidatedUpdate(installed, rows, kernels, move, report) {
     `${esc(kernel.update.from)} → ${esc(kernel.update.kernel)} · ${esc(kernel.names.join(", "))}`,
     `osUpdatesReview(${JSON.stringify(kernel.names)})`, "Review kernel update");
   const component = rows.find(c => c.next && c.tested_upgrade?.combination);
+  if (component?.id === "longhorn" && component.tested_upgrade.storage_review)
+    return offer("Longhorn update available", `${esc(component.installed)} → ${esc(component.next)} · Review disk space and backup options before updating.`,
+      "componentUpgrade('longhorn')", "Review Longhorn");
   if (component) return offer("Tested update available", `${esc(component.name)} ${esc(component.installed)} → ${esc(component.next)}`,
     `componentUpgrade(${jsArg(component.id)})`);
   if (route?.status === "separate-review") return combinationMoveStatus(installed);
@@ -1381,6 +1393,7 @@ window.componentUpgrade = async id => {
   if (!c?.next) return;
   const offer = c.tested_upgrade, installed = STATE.data.components.installed_combination?.spec;
   const reviewed = offer ? {source_id:offer.source_id, target_id:offer.combination} : {};
+  if (offer?.storage_review) reviewed.storage_review = offer.storage_review;
   let details = offer ? platformCombinationReview(offer, installed) : "";
   if (offer && !details) {
     modal(`Review ${c.name} update`, '<p id="combinationReviewLoading">Reading test results for this combination…</p>');
