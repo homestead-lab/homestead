@@ -252,10 +252,21 @@ checked as before.
 | Source copy | Any code changes | SSH trust and interrupted copies rehearsed in an isolated container with no network |
 
 A release (`.github/workflows/release.yml`) waits for that CI run on its
-commit, or runs the tests itself when there was none, and publishes nothing
-until the candidate image and its base and helper images pass the security
-scan for amd64 and arm64 (`scripts/security_scan.sh`). Releases go to the dev
-channel first (`2.8.N-dev.1`) and reach `main` as the same code.
+commit, or runs the tests itself when there was none. It then pushes the image
+under its digest only, scans that image for amd64 and arm64
+(`scripts/security_scan.sh`), signs it, and only then gives it the release's
+tags, so a release tag always names the image that was scanned. A failed scan
+leaves an untagged image that nothing installs. Releases go to the dev channel
+first (`2.8.N-dev.1`) and reach `main` as the same code.
+
+Images are signed with cosign, keyless: the signature's certificate names the
+release workflow and the tag it ran for. To check an image:
+
+```sh
+cosign verify ghcr.io/homestead-lab/homestead:<version> \
+  --certificate-identity-regexp '^https://github\.com/homestead-lab/homestead/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## The 2.8.215 audit
 
