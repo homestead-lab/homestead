@@ -43,6 +43,31 @@ class ClusterOffers(unittest.TestCase):
         self.scan()
         self.assertEqual(2, len(self.sent))
 
+    def test_security_is_separate_even_without_a_destination_and_does_not_repeat(self):
+        self.assertEqual(6 * 3600, OFFERS.HOST.EVERY)
+        self.installed.pop("move")
+        packages = [{"name": name, "security": True} for name in ("openssl", "linux-image-7.0.0-48-generic")]
+        state = {"alpha": {"security": 2, "package_manager": "apt", "updates": packages}}
+        def observe(at):
+            facts = OFFERS.HOST.alert_facts(state)
+            self.sent.extend(OFFERS.ALERTS.observe({"hostos": facts}, now=at))
+
+        with patch.object(OFFERS.POLICY, "settings", return_value={"host": "validated"}):
+            observe(100)
+            self.scan()
+            observe(200)
+            security, = self.sent
+            self.assertEqual("alpha has 1 security update", security["title"])
+            self.assertEqual("updates", security["category"])
+            self.assertIn("node=alpha&section=hostos&panel=package-updates", security["href"])
+            self.strategy.return_value = "latest"
+            self.latest.return_value = {"latest":{"parts":{"k3s":"v2"}, "kernel":["kernel","revision"]}}
+            self.scan()
+            self.scan()
+            observe(50000)
+            self.assertEqual(["alpha has 1 security update", "Stable cluster upgrade available"],
+                             [e["title"] for e in self.sent])
+
     def test_latest_uses_whole_destination_and_respects_the_strategy(self):
         self.strategy.return_value = "latest"
         self.scan()
