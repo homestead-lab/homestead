@@ -113,7 +113,8 @@ test("a Try again that redraws the dialog leaves focus on the redrawn Try again,
   const { c, el, doc, body } = page();
   c.modal("Hardware · host-a", "");
   const failed = () => [el("div", { cls: "ui-callout bad", attrs: { role: "alert" }, text: "This could not be loaded" }),
-    el("div", { cls: "ui-actions" }, el("button", { text: "Close" }), el("button", { cls: "btn pri", text: "Try again" }))];
+    el("div", { cls: "ui-actions" }, el("button", { text: "Close" }), el("button", { cls: "btn pri", text: "Try again",
+      attrs: { "data-dialog-retry": "", onclick: "retry()" } }))];
   body.replaceChildren(...failed());
   c.settle();
   const retry = body.querySelectorAll("button").find(b => b.textContent === "Try again");
@@ -134,6 +135,20 @@ test("a control with an id is found again by its id, even when its words changed
   body.replaceChildren(el("p", { text: "Open ports" }), el("button", { id: "portsCheck", text: "Check now" }));
   c.settle();
   assert.equal(doc.activeElement.id, "portsCheck");
+});
+
+test("a removed row never transfers focus to another action with matching words or a reused id", () => {
+  const { c, el, doc, body, title } = page();
+  c.modal("Subnets", "");
+  for (const id of ["", "row-1"]) {
+    const remove = target => el("button", { id, text: "Remove", attrs: { onclick: "remove(" + target + ")" } });
+    const lost = remove("b");
+    body.replaceChildren(remove("a"), lost);
+    c.press(lost);
+    body.replaceChildren(remove("a"));
+    c.settle();
+    assert.equal(doc.activeElement, title);
+  }
 });
 
 test("when the focused control is gone for good, focus goes to the dialog's title", () => {
@@ -201,6 +216,9 @@ test("nothing is repeated, and a notice that speaks for itself is not said twice
   body.replaceChildren(el("h3", { text: "Open ports" }), el("p", { text: "22, 443, 8080" }));
   c.settle();
   assert.equal(status.textContent, "", "a poll that redraws the same heading says nothing");
+  body.replaceChildren(el("h3", { text: "Ready" }));
+  c.settle();
+  assert.equal(status.textContent, "Ready");
 
   body.replaceChildren(el("div", { cls: "ui-callout bad", attrs: { role: "alert" }, text: "This could not be loaded" }));
   c.settle();
@@ -213,6 +231,9 @@ test("another dialog, or the same one opened again, starts quiet", () => {
   c.modal("Ports · host-a", "");
   body.replaceChildren(el("h3", { text: "Open ports" }));
   c.settle();
+  body.replaceChildren(el("h3", { text: "Port check passed" }));
+  c.settle();
+  assert.equal(status.textContent, "Port check passed");
   c.childModal("Port 22 · host-a", "");
   body.replaceChildren(el("h3", { text: "Who listens" }));
   c.settle();

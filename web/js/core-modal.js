@@ -370,24 +370,38 @@ document.addEventListener("keydown", event => {
 /* A dialog that redraws keeps focus and says what changed. Many dialogs
    rewrite their body - a Try again, a Check again, a read that arrives - and
    a rewrite that removes the focused control drops focus to the page. Focus
-   goes back to that control as redrawn (the same id, or the same kind and
-   words), else to the title. A new notice or heading in the same dialog is
+   goes back only to a uniquely identified control or an explicit retry
+   of the same read, else to the title. A new notice or heading in the same dialog is
    read out through a polite status line; a warning or error notice is an
    alert, which the browser reads out itself, and a new dialog's title is read
    when it takes focus. */
 let MODAL_FOCUS = null;
 let MODAL_HEARD = { title: null, news: "" };
-const dialogWords = el => String(el?.textContent || "").replace(/\s+/g, " ").trim();
-const dialogShown = el => !el.closest("[hidden], .hidden") && el.getClientRects().length > 0;
+const dialogShown = el => !el.closest('[hidden], .hidden, [inert], [aria-hidden="true"]') && el.getClientRects().length > 0;
+function dialogWords(el) {
+  if (!el || !dialogShown(el)) return "";
+  // textContent also includes collapsed details and text hidden by CSS.
+  const read = node => node.nodeType === 3 ? node.nodeValue :
+    node.nodeType === 1 && dialogShown(node) ? [...node.childNodes].map(read).join(" ") : "";
+  return (el.childNodes ? read(el) : el.textContent).replace(/\s+/g, " ").trim();
+}
 function keepDialogFocus() {
   const lost = MODAL_FOCUS, here = document.activeElement;
   if (!lost || lost.isConnected || !modalIsOpen() || document.querySelector(".askdlg")) return;
   MODAL_FOCUS = null;
   if (here && here !== document.body && here !== document.documentElement) return;
-  const words = dialogWords(lost);
-  const same = [...$("#mbody").querySelectorAll(lost.tagName.toLowerCase())].filter(el => !el.disabled && dialogShown(el));
-  const again = (lost.id && same.find(el => el.id === lost.id)) || (words && same.find(el => dialogWords(el) === words));
-  (again || $("#mtitle")).focus({ preventScroll: true });
+  // A removed row may leave just one other "Remove". Never transfer focus by label.
+  const retry = lost.hasAttribute("data-dialog-retry") && lost.getAttribute("onclick");
+  const candidates = [...$("#mbody").querySelectorAll(lost.tagName.toLowerCase())].filter(el =>
+    lost.id ? el.id === lost.id : retry && el.hasAttribute("data-dialog-retry") && el.getAttribute("onclick") === retry);
+  const again = candidates.length === 1 && candidates[0];
+  if (!again || again.disabled || again.type !== lost.type || !dialogShown(again)
+      || again.getAttribute("aria-disabled") === "true" || again.getAttribute("onclick") !== lost.getAttribute("onclick")) {
+    $("#mtitle").focus({ preventScroll: true });
+    return;
+  }
+  again.focus({ preventScroll: true });
+  if (document.activeElement !== again) $("#mtitle").focus({ preventScroll: true });
   // A field redrawn while a person types keeps the caret where it was, or at the end when its text changed.
   if (again && typeof again.setSelectionRange === "function" && typeof again.value === "string") {
     const kept = again.value === lost.value && Number.isInteger(lost.selectionStart), end = again.value.length;
@@ -406,7 +420,10 @@ function announceDialogNews(body) {
   const title = $("#mtitle").textContent, news = dialogNews(body), heard = MODAL_HEARD;
   MODAL_HEARD = { title, news };
   const status = $("#mstatus");
-  if (status && heard.title === title && news && news !== heard.news) status.textContent = news;
+  if (!status) return;
+  if (heard.title !== title || !news) {
+    if (status.textContent) status.textContent = "";
+  } else if (news !== heard.news) status.textContent = news;
 }
 if ($("#mbody")) $("#mbody").addEventListener("focusin", event => { MODAL_FOCUS = event.target; });
 if ($(".modalbox") && !$("#mstatus") && typeof document.createElement === "function") {

@@ -61,6 +61,20 @@ try {
   await page.waitForFunction(() => document.querySelector('#modal [role="status"]')?.textContent === "Open ports");
   assert.equal(await status.evaluate(el => !el.closest("#mbody") && el.getClientRects().length > 0 && el.getBoundingClientRect().width <= 1), true,
     "the status line sits in the dialog, outside the body, out of sight");
+  await page.evaluate(() => { document.getElementById("mbody").innerHTML = '<h3>Ready<span hidden>old text</span><span aria-hidden="true">icon</span></h3>'; });
+  await page.waitForFunction(() => document.getElementById("mstatus").textContent === "Ready");
+  await page.evaluate(() => { document.getElementById("mbody").innerHTML = UI.callout("warn","Failed","Check again"); });
+  await page.waitForFunction(() => !document.getElementById("mstatus").textContent);
+  await page.evaluate(() => {
+    STATE.data.ipam = {subnets:["A","B"].map((name,i) => ({name,cidr:"192.0."+i+".0/24"}))};
+    ipamSubnets();
+  });
+  const remove = page.locator("#is_rows").getByRole("button", { name: "Remove" });
+  await remove.nth(1).press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "mtitle");
+  await page.keyboard.press("Enter");
+  assert.equal(await remove.count(), 1, "Enter never removes the other subnet");
+  await page.evaluate(() => modal("Ports · host-a", ""));
   // A text field redrawn while a person types keeps the caret where it was.
   const field = '<input id="testCaret" value="hello">';
   await page.evaluate(html => { document.getElementById("mbody").innerHTML = html; }, field);
