@@ -210,6 +210,99 @@ class RolloutTests(unittest.TestCase):
             ROLLOUT.step(state, now=T)
         self.assertEqual("canary", state["rollout"]["phase"])
 
+    def unrestarted(self, **extra):
+        """A run with restarts off whose first host installed updates that need a restart:
+        the row the run's install step writes under Never."""
+        return self.rollout(restart="never", results=[{"node": "b", "ok": True, "restarted": False, "restart_needed": True,
+                                                       "installed": True, "note": "Updates installed. " + ROLLOUT.NEEDS_RESTART}],
+                            **extra)
+
+    def test_a_first_host_that_was_not_restarted_is_named_so_through_its_wait_and_in_the_job(self):
+        # W2 item 2 (11-5), option C: the wait stays, and nothing reads as a tested restart.
+        keep_bound(self, CANARY)
+        cluster = Cluster()
+        CANARY.bind(cluster.get, lambda: [], lambda: [])
+        state = self.unrestarted()
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}), \
+                mock.patch.object(ROLLOUT, "_nodes", lambda: {}):
+            ROLLOUT.step(state, now=T)
+            rollout = state["rollout"]
+            self.assertEqual("canary", rollout["phase"], "the wait itself is kept")
+            self.assertIn("b is the canary (installed, not restarted): the other hosts follow", rollout["message"])
+            ROLLOUT.step(state, now=T + 3600)
+            self.assertEqual("canary", rollout["phase"])
+            self.assertIn("Monitoring b (installed, not restarted). The other hosts follow in", rollout["message"])
+            ROLLOUT.step(state, now=T + CANARY.SOAK)
+            self.assertTrue(rollout["canary_passed"], "a day of passing checks still lets the others follow")
+            self.assertIn("b passed a day as the canary (installed, not restarted)", rollout["message"])
+            for minute in range(1, 4):
+                ROLLOUT.step(state, now=T + CANARY.SOAK + 60 * minute)
+        self.assertEqual("done", rollout["phase"])
+        self.assertIn("b went first (installed, not restarted)", rollout["message"], "the job's last words say so")
+        self.assertEqual(1, rollout["message"].count("b "), "and name it once: " + rollout["message"])
+
+    def test_a_restarted_first_host_reads_as_before(self):
+        keep_bound(self, CANARY)
+        cluster = Cluster()
+        CANARY.bind(cluster.get, lambda: [], lambda: [])
+        state = self.rollout()
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}), \
+                mock.patch.object(ROLLOUT, "_nodes", lambda: {}):
+            for at in (T, T + 3600, T + CANARY.SOAK, T + CANARY.SOAK + 60, T + CANARY.SOAK + 120):
+                ROLLOUT.step(state, now=at)
+                self.assertNotIn("not restarted", state["rollout"]["message"])
+
+    def test_a_stopped_run_whose_first_host_was_not_restarted_says_so_in_the_job_and_the_alert(self):
+        state = self.unrestarted()
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}):
+            ROLLOUT.step(state, now=T)
+            with mock.patch.object(CANARY, "watch", lambda soak, now: ("stop", "the canary failed its checks: b is not Ready")):
+                ROLLOUT.step(state, now=T + 60)
+            ROLLOUT.step(state, now=T + 120)
+        self.assertEqual("stopped", state["rollout"]["status"])
+        self.assertIn("b was updated first (installed, not restarted), then its check stopped the update",
+                      state["rollout"]["message"])
+        self.assertNotIn("needing a restart: b", state["rollout"]["message"], "named once")
+        with mock.patch.object(ROLLOUT, "_load", lambda: state), \
+                mock.patch.object(ROLLOUT.OPS, "stored", lambda: [{"id": "op-1", "kind": "os-rollout", "ref": {"rollout": "os-1"}}]):
+            facts = ROLLOUT.alert_facts()
+        self.assertIn("The check of b (installed, not restarted) found a problem during its day, so a was not updated",
+                      facts[0]["body"])
+
+    def test_the_mark_survives_the_run_state_being_saved_and_read_again(self):
+        # The run's state is JSON on disk (_save/_load): a restart or a new leader reads it back mid-wait.
+        import json
+        keep_bound(self, CANARY)
+        cluster = Cluster()
+        CANARY.bind(cluster.get, lambda: [], lambda: [])
+        state = self.unrestarted()
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}), \
+                mock.patch.object(ROLLOUT, "_nodes", lambda: {}):
+            ROLLOUT.step(state, now=T)
+            state = json.loads(json.dumps(state))
+            ROLLOUT.step(state, now=T + 3600)
+            self.assertIn("Monitoring b (installed, not restarted). The other hosts follow in", state["rollout"]["message"])
+            state = json.loads(json.dumps(state))
+            for at in (T + CANARY.SOAK, T + CANARY.SOAK + 60, T + CANARY.SOAK + 120, T + CANARY.SOAK + 180):
+                ROLLOUT.step(state, now=at)
+                state = json.loads(json.dumps(state))
+        self.assertEqual("done", state["rollout"]["phase"])
+        self.assertIn("b went first (installed, not restarted)", state["rollout"]["message"])
+
+    def test_a_first_host_that_was_already_up_to_date_is_not_called_installed(self):
+        # Nothing installed in this run, only a restart left from before: its wait reads as before.
+        keep_bound(self, CANARY)
+        cluster = Cluster()
+        CANARY.bind(cluster.get, lambda: [], lambda: [])
+        state = self.rollout(restart="never", results=[{"node": "b", "ok": True, "restarted": False, "restart_needed": True,
+                                                        "note": "Up to date. " + ROLLOUT.NEEDS_RESTART}])
+        with mock.patch.object(ROLLOUT, "settings", lambda state=None: {**ROLLOUT.DEFAULTS, "manage": "homestead"}), \
+                mock.patch.object(ROLLOUT, "_nodes", lambda: {}):
+            for at in (T, T + 3600, T + CANARY.SOAK, T + CANARY.SOAK + 60, T + CANARY.SOAK + 120):
+                ROLLOUT.step(state, now=at)
+                self.assertNotIn("installed", state["rollout"]["message"])
+        self.assertEqual("done", state["rollout"]["phase"])
+
     def test_no_canary_on_one_host_or_when_the_first_host_failed(self):
         for extra in ({"canary": ""}, {"results": [{"node": "b", "ok": False, "note": "x"}]}):
             state = self.rollout(**extra)

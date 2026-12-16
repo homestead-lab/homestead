@@ -900,3 +900,10 @@ test("a host waiting for copies to rebuild says so, not 15 minutes", async () =>
   assert.match(words(t.html()), /A restart on node-a waits for copies to finish rebuilding\./);
   assert.doesNotMatch(t.html(), /15 minutes/);
 });
+
+test("beside the weekly window, Settings says a kernel update installs in it without a review of each run", async () => {
+  // W2 item 1 (11-4), option A: the tested set is the review for scheduled runs, and the dialog says so.
+  const t = await opened({ state: { settings: { schedule: { enabled: true, days: ["sun"], hour: 3 }, reboot: "when-needed", one_copy: false, manage: "homestead" } } });
+  const windowFields = between(t.html(), 'id="osu_window"', 'id="osu_reboot"');
+  assert.match(words(windowFields), /Kernel updates install in the window too, with no review of each run\. Under Validated only, only tested kernels install\./);
+});
