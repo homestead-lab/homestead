@@ -660,6 +660,40 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(("updates installed", "up to date", "updates installed and restarted"),
                          (notes["node-2"], notes["node-3"], notes["node-1"]))
 
+    def test_a_restart_a_person_cancelled_is_not_tried_again(self):
+        # Cancel before power is sent (#1736) ends the job cancelled with "Nothing was sent",
+        # which on its own reads as Homestead drained off its host mid-way.
+        ROLLOUT.start(now=1000)
+        for _ in range(30):
+            ROLLOUT.tick(now=1000)
+            rollout = ROLLOUT._load()["rollout"]
+            if (rollout.get("node") or {}).get("name") == "node-1" and rollout.get("phase") == "restarting":
+                break
+        self.assertEqual("restarting", rollout["phase"])
+        self.ops[rollout["node"]["op"]].update(status="cancelled", message=(
+            "Cancelled. Nothing was sent. The host was uncordoned, because this job had cordoned it."))
+        done = self.run_until_done()
+        self.assertEqual(["node-1"], self.restarts, "not restarted again")
+        result = next(r for r in done["results"] if r["node"] == "node-1")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["restart_needed"])
+        self.assertIn("the restart was not done: Cancelled. Nothing was sent", result["note"])
+        self.assertIn(("node-1", False), self.cordons, "the rollout's own cordon comes off")
+
+    def test_a_restart_cancelled_while_the_rollout_waits_for_it_is_not_tried_again(self):
+        # The usual way: the rollout's own restart runs in its tick, and a cancel during its
+        # drain comes back from it as rollout_reboot's "Cancelled. Nothing was sent" (#1736).
+        self.refuse["node-1"] = "Cancelled. Nothing was sent"
+        ROLLOUT.start(now=1000)
+        done = self.run_until_done(on_step=self.finish_restarts)
+        self.assertEqual(1, [name for name, _ in self.allowed].count("node-1"), "asked to restart once, not again")
+        self.assertNotIn("node-1", self.restarts)
+        result = next(r for r in done["results"] if r["node"] == "node-1")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["restart_needed"])
+        self.assertIn("the restart was not done: Cancelled. Nothing was sent", result["note"])
+        self.assertIn(("node-1", False), self.cordons, "the rollout's own cordon comes off")
+
     def test_each_host_is_let_go_of_once_its_updates_are_installed(self):
         ROLLOUT.start(now=1000)
         done = self.run_until_done(on_step=self.finish_restarts)

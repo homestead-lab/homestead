@@ -64,16 +64,19 @@ class HostPowerCancel(Base):
         return self.job("node-power", {"node": f"node-{phase}", "action": action, "phase": phase,
                                        "phase_at": 9e12, "started_epoch": 9e12})
 
-    def test_while_the_host_is_prepared_cancel_is_not_offered_and_the_reason_is_true(self):
+    def test_while_a_restart_or_shutdown_is_prepared_cancel_is_offered_and_says_what_it_puts_back(self):
         for phase in ("reviewed", "cordoning", "holding", "draining", "verifying"):
-            with self.subTest(phase):
-                op = self.power(phase)
-                self.assertFalse(public(op)["cancellable"])
-                why = OPS.cancel_plan(op)["why_not"]
-                self.assertNotIn("after it has been sent", why)
-                self.assertIn("without sending anything", why)
-                with self.assertRaises(ValueError):
-                    OPS.cancel(op, by="alice")
+            for action in ("reboot", "poweroff"):
+                with self.subTest(phase=phase, action=action):
+                    op = self.job("node-power", {"node": f"node-{phase}-{action}", "action": action, "phase": phase,
+                                                 "phase_at": 9e12, "started_epoch": 9e12})
+                    self.assertTrue(public(op)["cancellable"])
+                    plan = OPS.cancel_plan(op)
+                    self.assertTrue(plan["can"], plan["why_not"])
+                    self.assertEqual("rollback", plan["mode"])
+                    self.assertIn("Nothing is sent to the host", plan["undo"])
+                    self.assertIn("The cordon this job put on comes off. A cordon from before it stays", plan["undo"])
+                    self.assertIn("What was stopped to wait for the host starts again", plan["undo"])
 
     def test_once_sent_it_still_says_it_cannot_be_called_back(self):
         op = self.power("observing")
@@ -91,7 +94,10 @@ class HostPowerCancel(Base):
 
     def test_maintenance_says_maintenance(self):
         op = self.power("draining", action="maintenance")
+        self.assertFalse(public(op)["cancellable"])
         self.assertTrue(OPS.cancel_plan(op)["why_not"].startswith("Maintenance"))
+        with self.assertRaises(ValueError):
+            OPS.cancel(op, by="alice")
 
 
 class HostMoveCancel(Base):

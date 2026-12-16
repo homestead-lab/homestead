@@ -476,6 +476,15 @@ class Superseded(ValueError):
     """Another replica has taken this job over; this one must stop quietly."""
 
 
+class CancelAsked(ValueError):
+    """A person cancelled this job: its worker goes no further (STOP_ON_CANCEL)."""
+
+
+# Kinds whose work runs on a thread of its own, which a cancel stops at its
+# next recorded step: the canceller waits for it (answer_cancel), then puts back.
+STOP_ON_CANCEL = set()
+
+
 def record_phase(operation_id, phase, progress, message, owner=None, expect_worker=None, expect_phase=None, **ref_updates):
     """Persist synchronous maintenance progress before irreversible steps.
 
@@ -496,10 +505,26 @@ def record_phase(operation_id, phase, progress, message, owner=None, expect_work
             raise Superseded("this job has gone past the step it was taken over at")
         if item.get("status") in TERMINAL or (POWER_RECEIPTS.protected(item.get("kind"), item.get("ref") or {}) and item.get("status") == CANCELLING):
             raise ValueError("This maintenance job has ended, so no further actions are taken")
+        if item.get("status") == CANCELLING and item.get("kind") in STOP_ON_CANCEL:
+            raise CancelAsked("This job is being cancelled, so it takes no further step")
         item["ref"].update(ref_updates, phase=phase, phase_at=time.time())
         _finish(item, "failed" if phase == "failed" else "running", progress, message)
         _write(items)
         return _public(item)
+
+
+def answer_cancel(operation_id, **ref_updates):
+    """A job's worker, stopped by its cancel (CancelAsked): what it did is kept
+    on the job, and the canceller waiting for it goes on. False when the job is
+    no longer being cancelled."""
+    with _lock:
+        items = _read()
+        item = next(i for i in items if i["id"] == operation_id)
+        if item.get("status") != CANCELLING:
+            return False
+        item["ref"].update(ref_updates, worker_stopped=time.time())
+        _write(items)
+        return True
 
 
 def dispatch_guard():

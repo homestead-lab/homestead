@@ -21,6 +21,7 @@ import homestead_hostrun as HOSTRUN
 import homestead_image_cache as IMAGES
 import json
 import homestead_operations as OPS
+import homestead_power_jobs as JOBS
 import homestead_revert as REVERT
 import homestead_cdi_cleanup as CDI_CLEANUP
 import homestead_components as COMPONENTS
@@ -1405,6 +1406,39 @@ class LeaseSomeoneElseHolds(Base):
         self.check("host-bridge")
 
 
+class HostPowerPutBack(Base):
+    """A restart cancelled before it was sent gives the host and its apps back
+    only while they carry this job's mark (#1736)."""
+    NODE = "/api/v1/nodes/node-a"
+
+    def test_a_host_cordoned_and_an_app_made_again_since_are_left_when_it_runs_again(self):
+        self.kube.add({"apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-a", "uid": "uid-a"},
+                       "spec": {}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}})
+        app = {"id": "Deployment/lab/web", "kind": "Deployment", "ns": "lab", "name": "web", "was": "1"}
+        op = self.job("node-power", {"node": "node-a", "node_uid": "uid-a", "action": "reboot", "phase": "draining",
+                                     "phase_at": time.time(), "cordoned_before": False, "held": [app],
+                                     "plan": {"node": "node-a", "node_uid": "uid-a", "action": "reboot"}})
+        JOBS.CORDON.cordon("node-a", JOBS.CORDON_KIND, op)
+        OPS.record_phase(op, "draining", 10, "Waiting", own_cordon=True, cordon_held=True)
+        stopped = deployment(**{JOBS.HOLD.HELD_BY: op, JOBS.HOLD.HELD_AS: "1"})
+        stopped["spec"]["replicas"] = 0
+        self.kube.add(stopped)
+        self.kube.fail(self.NODE, Died(), method="PATCH", applied=True)
+        self.cut_off(op)
+        self.assertFalse(self.kube.object(self.NODE)["spec"].get("unschedulable"), "the first run uncordoned it")
+        cordoned = self.kube.object(self.NODE)
+        cordoned["spec"]["unschedulable"] = True     # a person cordons it again, with no job's mark
+        self.kube.add(cordoned)
+        made = deployment()
+        made["spec"]["replicas"] = 0
+        path, uid = self.again(made)
+        self.leader_round()
+        self.finished(op)
+        self.survives(path, uid)
+        self.assertEqual(0, self.kube.object(path)["spec"]["replicas"], "an app made again since is not started")
+        self.assertTrue(self.kube.object(self.NODE)["spec"]["unschedulable"], "a person's cordon stays")
+
+
 # What each kind's real canceller is given when it writes nothing to the cluster.
 NO_WRITE = {
     "auto-update": ({"namespace": "lab", "name": "web", "phase": "snapshotting"}, {}),
@@ -1419,7 +1453,7 @@ NO_WRITE = {
     "image-update": ({"namespace": "lab", "name": "web"}, {}),
     "image-rollback": ({"namespace": "lab", "name": "web"}, {}),
 }
-NEVER_MARKED = ("node-power", "self-data-move", "self-data-prepare", "vm-create", "vm-edit")
+NEVER_MARKED = ("self-data-move", "self-data-prepare", "vm-create", "vm-edit")
 
 
 class NothingToTake(Base):
@@ -1461,6 +1495,7 @@ PROOF = {
     "import-create": "test_import_create",
     "move": "test_abandoning_again_leaves_a_new_object_of_that_name",
     "network-service": "test_a_service_made_again_since_is_not_deleted",
+    "node-power": "test_a_host_cordoned_and_an_app_made_again_since_are_left_when_it_runs_again",
     "platform-upgrade": "test_a_replaced_node_keeps_its_cordon_when_the_cancel_runs_again",
     "protect-run": "test_protect_run",
     "restore-test": "test_restore_test",
