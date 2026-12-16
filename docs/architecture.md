@@ -40,8 +40,11 @@ fails instead of reading through the real client.
 `homestead_kube.kget` sets the timeout and asks again, a few times, when the
 API server answers 429. During a GET request all its reads share one
 deadline (`homestead_read_deadline`, started by `homestead_request_scope`).
-A route whose reads ran out answers 503 (`homestead_routes.call`) rather than
-a page with parts missing. Background loops have no deadline.
+A POST route that only reads (a preview or plan) has it too when it is listed
+in `homestead_request_scope.READ_ONLY_POSTS`, and so do the MCP read and
+preview tools (`homestead_mcp.PREVIEW_TOOLS`). A route whose reads ran out
+answers 503 (`homestead_routes.call`) rather than a page with parts missing.
+Background loops and changes have no deadline.
 
 ### Writes
 

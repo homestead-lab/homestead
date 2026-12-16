@@ -15,10 +15,14 @@ without the deadline and is kept for the next caller (homestead_cache);
 the request waits only for what it has left, then answers the last
 complete copy or 503.
 
-The deadline is the request thread's own. Background loops, POST and DELETE
-requests (whose writes and waits keep their own timeouts), the console and
-shell connections and a download's stream have none, and a read on a thread
-with none keeps its own timeout, as before."""
+A POST that only reads - a preview or plan a person reviews before acting,
+listed in homestead_request_scope.READ_ONLY_POSTS - has it too, and so does
+an agent's read or preview over /mcp (homestead_mcp, #1780).
+
+The deadline is the request thread's own. Background loops, other POST and
+DELETE requests (whose writes and waits keep their own timeouts), the console
+and shell connections and a download's stream have none, and a read on a
+thread with none keeps its own timeout, as before."""
 import threading
 import time
 
