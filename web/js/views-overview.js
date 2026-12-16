@@ -658,7 +658,7 @@ function nodeComparisonRows(nodes) {
   return [
     metric("Status", n => { const h = nodeHealth(n);
       return UI.chip(h.status, h.tone, { tip: [n.status, ...h.issues, n.host_os && h.tone !== "ok" ? n.host_os.text : ""].filter(Boolean).join(" · ") })
-        + (window.hostMaintenanceChip?.(n.name) || ""); }),
+        + (window.hostMaintenanceChip?.(n.name, n.site) || ""); }),
     metric("CPU", n => percent(live(n, n.cpu_pct), "cpu")),
     metric("Cores", n => `<span class="mono">${esc(n.cpu_cap ?? "—")}</span>${n.temps?.cpu_model ? `<span class="comparison-note">${esc(n.temps.cpu_model)}</span>` : ""}`),
     metric("Memory", n => n.status === "Ready" ? `${percent(n.mem_pct, "memory")}<span class="comparison-note">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span>` : percent(null)),
@@ -734,14 +734,15 @@ const uptimeDayStriped = d => d.maintenance && uptimeTone(uptimeDayShare(d)) ===
 function nodeUptimeStrip(n) {
   const remote = remoteRow(n);
   // A failed read keeps the last good strip and says so, where a phone shows it too.
-  const unread = !remote && STATE.data.nodeUptimeUnread;
-  const u = remote ? null : STATE.data.nodeUptime?.nodes?.[n.name];
+  const member = remote && STATE.data.memberUptime?.get(n.site.id);
+  const unread = remote ? member?.unread : STATE.data.nodeUptimeUnread;
+  const u = (remote ? member : STATE.data.nodeUptime)?.nodes?.[n.name];
   const days = (u?.days || []).slice(-30);
   // The share outside maintenance Homestead caused (#535), saying when there
   // was some, so a 100% never hides it; the share Ready in the tip.
   const raw = u?.windows?.["30d"], month = u?.windows_excluding_maintenance?.["30d"] ?? raw;
   const kept = u?.maintenance_s?.["30d"] || 0, outs = (u?.outages || []).filter(o => !o.maintenance).length;
-  const tip = remote ? "Open this host to see its cluster’s uptime history"
+  const tip = remote && !member ? "Open this host to see its cluster’s uptime history"
     : unread ? `The uptime could not be read. ${unread}${u ? " The last reading is shown." : ""}` : u
     ? [kept ? `Ready ${uptimePct(raw)} of the last 30 days; ${uptimeDuration(kept)} of planned maintenance left out` : "",
        outs ? `${outs} outage${outs === 1 ? "" : "s"} recorded. Open the host to see when.` : "No outage recorded"].filter(Boolean).join(". ")
@@ -1329,7 +1330,15 @@ async function viewNodes() {
   // Read beside the page, never waited for: it can take a few cluster-wide lists.
   const read = STATE.data.restartRead = {};
   const ready = api("/api/nodes/restart-ready", {timeout:30000}).catch(e => ({ unread: e.message }));
-  const [n, up] = await Promise.all([api("/api/nodes"), api("/api/nodes/uptime").catch(e => ({ unread: e.message })), loadHardwareFeatures()]);
+  const local = window.fleetAll?.() && window.FLEET?.view?.self;
+  const [n, up] = await Promise.all([api("/api/nodes"), api("/api/nodes/uptime", local
+    ? {headers:{"X-Homestead-Cluster":local}} : {}).catch(e => ({ unread: e.message })), loadHardwareFeatures()]);
+  const members = new Set(n.filter(host => host.site?.id && !host.site.self).map(host => host.site.id));
+  const reports = await Promise.all([...members].map(async id => [id, await api("/api/nodes/uptime", {
+    headers:{"X-Homestead-Cluster":id}, timeout:6000
+  }).catch(e => ({unread:e.message}))]));
+  if (STATE.data.restartRead !== read) return;
+  STATE.data.memberUptime = new Map(reports);
   STATE.data.nodes = n;
   noteNodeUptime(up);
   // The Nov 2026 mockup: cards on a computer, the comparison on a phone, unless

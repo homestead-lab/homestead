@@ -6,6 +6,8 @@
 // What a restart of each host would stop (/api/nodes/impact, as "If this host
 // fails" reads it), read beside the page and reused for a minute or until jobs change.
 const HOST_IMPACT = new Map();
+const hostImpactKey = n => n.site?.id ? JSON.stringify([n.site.id, n.name]) : n.name;
+const incompleteImpact = p => !Array.isArray(p?.apps) || p.unread?.length || p.apps.some(a => a.outcome === "unknown");
 const hostSentence = text => { const s = String(text || "").trim(); return s ? `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? "" : "."}` : ""; };
 const hostNames = names => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
@@ -19,6 +21,8 @@ function hostRestartVerdict(name) {
   const apps = p.apps || [], stops = apps.filter(a => a.outcome === "stops"), waits = apps.filter(a => a.outcome === "waits");
   if (stops.length) return { tone: "warn", title: `A restart stops ${hostNames(stops.slice(0, 2).map(a => a.name))}${stops.length > 2 ? ` and ${stops.length - 2} more` : ""}`,
     line: hostSentence(String(stops[0].why || "").replace(/^no other host can run it: lacks (the )?/i, "No other host has a ")) };
+  if (incompleteImpact(p)) return { tone: "warn", title: "Restart check incomplete",
+    line: "Some information is missing. Review the host before restarting it." };
   const moves = apps.filter(a => a.outcome === "moves"), to = [...new Set(moves.flatMap(a => a.to || []))];
   const where = to.length === 1 ? to[0] : to.length === 2 ? "the other two hosts" : "the other hosts";
   return { tone: "ok", title: "Safe to restart", line: moves.length
@@ -33,12 +37,14 @@ function hostsSummary(nodes) {
   const ready = nodes.filter(n => n.status === "Ready"), down = nodes.filter(n => n.status !== "Ready");
   const head = !nodes.length ? "No hosts reported." : !down.length ? `${nodes.length === 1 ? "The host is" : `All ${nodes.length} hosts are`} ready.`
     : `${ready.length} of ${nodes.length} hosts ${ready.length === 1 ? "is" : "are"} ready.`;
-  const read = nodes.every(n => HOST_IMPACT.has(n.name)) && nodes.length > 1;
-  const safe = nodes.filter(n => hostRestartVerdict(n.name)?.tone === "ok").map(n => n.name);
+  const read = nodes.length > 1 && nodes.every(n => HOST_IMPACT.has(hostImpactKey(n)));
+  const safe = nodes.filter(n => hostRestartVerdict(hostImpactKey(n))?.tone === "ok")
+    .map(n => n.site?.name ? `${n.name} (${n.site.name})` : n.name);
+  const unknown = nodes.some(n => incompleteImpact(HOST_IMPACT.get(hostImpactKey(n))));
   return UI.summary({ head: `<b>${head}</b>`, parts: [
     // Kubernetes' NotReady, in words: not ready.
     ...down.map(n => ({ text: `${n.name} is ${String(n.status || "NotReady").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`, tone: "bad", run: `nodeDetail(${jsq(n.name)})` })),
-    read && { text: safe.length === nodes.length ? "Every host can restart without stopping an app."
+    read && { text: unknown ? "Some restart checks are incomplete." : safe.length === nodes.length ? "Every host can restart without stopping an app."
       : safe.length ? `${hostNames(safe)} can restart without stopping an app.` : "No host can restart without stopping an app.", note: true }], narrow: { parts: down.map(n => ({ text: `${n.name} is not ready`, tone: "bad", run: `nodeDetail(${jsq(n.name)})` })) } });
 }
 
@@ -69,7 +75,7 @@ function hostCard(n) {
           <div class="dim xs" title="${esc((n.roles || []).join(" · "))}">${esc([(n.roles || []).join(" · "), up].filter(Boolean).join(" · "))}</div></div>
       </div>
       <div class="row nodehead-acts" style="gap:7px">
-        ${window.hostMaintenanceChip?.(n.name) || (n.schedulable === false ? UI.chip("cordoned", "warn", { tip: nodeCordonWords(n) }) : "")}
+        ${window.hostMaintenanceChip?.(n.name, n.site) || (n.schedulable === false ? UI.chip("cordoned", "warn", { tip: nodeCordonWords(n) }) : "")}
         ${n.host_os && ["warn", "bad"].includes(n.host_os.tone) ? UI.chip("host OS", n.host_os.tone === "bad" ? "bad" : "warn", { tip: n.host_os.text }) : ""}
       </div>
       <div class="host-status">
@@ -87,11 +93,11 @@ function hostCard(n) {
       ${workloads.length ? workloads.slice(0, 5).map(w => `<button type="button" class="tag movable" title="Move ${esc(w)} to another host" onclick="moveWorkload(${jsq(w)})">${esc(w)} <span class="mv" aria-hidden="true">⇄</span></button>`).join("")
         + (workloads.length > 5 ? `<span class="tag more" data-tip="${esc(workloads.slice(5).join(", "))}">+${workloads.length - 5}</span>` : "")
         : '<span class="dim xs">none</span>'}</div></div>
-    <div class="host-verdict" data-host-verdict="${esc(n.name)}">${hostVerdictHtml(n.name)}</div>
+    <div class="host-verdict" data-host-verdict="${esc(hostImpactKey(n))}">${hostVerdictHtml(hostImpactKey(n))}</div>
     <div class="host-actions">${actionBar([
       { label: "Restart host…", run: `nodePowerReview(${jsq(n.name)},'reboot')`, need: "admin", plain: true, tip: "Reviewed first: what moves, what waits for the host, and its volume copies." },
       // A host already in maintenance changes it from its ⋯ (host actions).
-      window.hostMaintenanceReview && !window.hostMaintenanceChip?.(n.name) && { label: "Start maintenance…", run: `hostMaintenanceReview(${jsq(n.name)})`, need: "admin", plain: true, tip: "Mark the host as in maintenance, so its downtime is not counted against its uptime." },
+      window.hostMaintenanceReview && !window.hostMaintenanceChip?.(n.name, n.site) && { label: "Start maintenance…", run: `hostMaintenanceReview(${jsq(n.name)})`, need: "admin", plain: true, tip: "Mark the host as in maintenance, so its downtime is not counted against its uptime." },
     ].filter(Boolean), { shown: 2 })}</div></div>`;
 }
 
@@ -99,24 +105,25 @@ function hostCard(n) {
    verdict and the summary line, without drawing the page again. */
 let impactPending, impactLast;
 async function hostsReadImpact(nodes) {
-  if (nodes.length < 2) return;
+  if (!nodes.length) return;
   const data = STATE.data;
-  const key = JSON.stringify([nodes.map(n => n.name).sort(), data.jobRevision]);
+  const key = JSON.stringify([nodes.map(hostImpactKey).sort(), data.jobRevision]);
   if (impactPending) {
     await impactPending;
     if (data === STATE.data && STATE.view === "nodes" && nodes === data.nodes) return hostsReadImpact(nodes);
     return;
   }
   if (impactLast?.data === data && impactLast.key === key && Date.now() - impactLast.at < 60000) return;
-  const load = Promise.all(nodes.map(n => api(`/api/nodes/impact?node=${encodeURIComponent(n.name)}`, { keep:true, timeout:30000 })
+  const load = Promise.all(nodes.map(n => api(`/api/nodes/impact?node=${encodeURIComponent(n.name)}`, {
+    keep:true, timeout:30000, headers:n.site?.id ? {"X-Homestead-Cluster":n.site.id} : {} })
     .catch(e => ({unread:e.message}))));
   impactPending = load;
   let answers;
   try { answers = await load; } finally { impactPending = null; }
-  if (data !== STATE.data) return;
+  if (data !== STATE.data || key !== JSON.stringify([(data.nodes || []).map(hostImpactKey).sort(), data.jobRevision])) return;
   impactLast = {data, key, at:Date.now()};
   HOST_IMPACT.clear();
-  nodes.forEach((n,i) => HOST_IMPACT.set(n.name, answers[i]));
+  nodes.forEach((n,i) => HOST_IMPACT.set(hostImpactKey(n), answers[i]));
   if (typeof document === "undefined" || STATE.view !== "nodes") return;
   document.querySelectorAll("[data-host-verdict]").forEach(slot => paintPart(slot,hostVerdictHtml(slot.dataset.hostVerdict)));
   const line = document.querySelector("#views .phead > div:first-child > p");
@@ -141,5 +148,5 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["host-disks"] = name => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  HOST_IMPACT, hostSentence, hostNames, hostRestartVerdict, hostVerdictHtml, hostsSummary, hostProbeLines, hostCard, hostsReadImpact,
+  HOST_IMPACT, hostImpactKey, incompleteImpact, hostSentence, hostNames, hostRestartVerdict, hostVerdictHtml, hostsSummary, hostProbeLines, hostCard, hostsReadImpact,
 };
