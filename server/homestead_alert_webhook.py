@@ -23,6 +23,7 @@ import threading
 import time
 
 import homestead_alerts as ALERTS
+import homestead_counters as COUNTERS
 import homestead_leader_state as LEADER_STATE
 import homestead_outage as OUTAGE
 import homestead_routes as ROUTER
@@ -173,6 +174,8 @@ def _wanted(entry, least):
 
 
 def _record(result):
+    if result.get("ok") is False:
+        COUNTERS.notification_failed("alert_webhook")
     _last["call"] = result
     LEADER_STATE.put("alert-webhook", result)
 

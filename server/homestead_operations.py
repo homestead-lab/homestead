@@ -15,6 +15,7 @@ import homestead_vm_power_receipts as POWER_RECEIPTS
 import homestead_storage_conflicts as STORAGE_CONFLICTS
 import homestead_cancel_rerun as CANCEL_RERUN
 import homestead_cdi_cleanup as CDI_CLEANUP
+import homestead_counters as COUNTERS
 import homestead_storage_journal as STORAGE_JOURNAL
 import homestead_job_steps as STEPS
 import homestead_value_masks as MASKS
@@ -124,7 +125,9 @@ def _read_store(store, marker):
         raise ValueError("Homestead could not read the job history safely. Restore access or recover the store before starting or changing jobs. Existing records were not replaced.") from error
     held = _memo.get(path)
     if held and held[0] == raw:
-        return pickle.loads(held[1])
+        value = pickle.loads(held[1])
+        _statuses[path] = {item["id"]: item["status"] for item in value}
+        return value
     try:
         value = json.loads(raw.decode("utf-8"))
     except (ValueError, TypeError) as error:
@@ -134,7 +137,27 @@ def _read_store(store, marker):
             for item in value) or len({item["id"] for item in value}) != len(value)):
         raise ValueError("The job history has invalid records. Recover the store before starting or changing jobs. Existing records were not replaced.")
     _memo[path] = (raw, pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
+    _statuses[path] = {item["id"]: item["status"] for item in value}
     return value
+
+
+# Each job's status as this copy last read or wrote it, per store file: a
+# write that is the first to record a job as failed counts it (homestead_counters),
+# once, on the copy that wrote it. Only a write whose jobs were read under the
+# same hold of the lock counts (read=True): one that was handed a list it did
+# not read, or a store this copy never read, would compare with an old
+# reading and count another copy's failures as its own, so it counts nothing.
+_statuses = {}
+
+
+def _count_failed(path, rows, read):
+    before = _statuses.get(path)
+    if read and before is not None:
+        for item in rows:
+            if item.get("status") == "failed" and before.get(item.get("id")) != "failed":
+                COUNTERS.job_failed(item.get("kind"))
+    _statuses[path] = {item.get("id"): item.get("status") for item in rows}
+    COUNTERS.known(COUNTERS.FAILED_JOBS, {item.get("kind") for item in rows})   # at 0 before a first failure
 
 
 def _read():
@@ -165,7 +188,7 @@ def _pending_move_updates(items):
             and (j.get("ref", {}).get("move_id"), j.get("ref", {}).get("move_step")) in active}
 
 
-def _write(items):
+def _write(items, read=True):
     require_write()
     initialized = _initialized()
     # Record consumption before writing/pruning visible history. A clock jump,
@@ -184,6 +207,7 @@ def _write(items):
     legacy = [{key: value for key, value in item.items() if key != "_legacy_store"}
               for i, item in enumerate(items) if i in kept and item.get("_legacy_store")]
     SHARED.write_json(path, current, durable=True, separators=(",", ":"))
+    _count_failed(path, current, read)
     # A later missing file is not a new installation. Publish the marker before
     # returning permission to perform the mutation the journal precedes.
     if not initialized:
@@ -192,6 +216,7 @@ def _write(items):
     # not a cross-file transaction: each store contains disjoint job identities.
     if legacy != _read_store(LEGACY_STORE, LEGACY_MARKER):
         SHARED.write_json(os.path.join(DATA_DIR, LEGACY_STORE), legacy, durable=True, separators=(",", ":"))
+        _count_failed(os.path.join(DATA_DIR, LEGACY_STORE), legacy, read)
         if not _initialized(LEGACY_MARKER):
             SHARED.write_json(os.path.join(DATA_DIR, LEGACY_MARKER), {"version": 1}, durable=True)
 
@@ -210,17 +235,20 @@ class Transaction:
     """The jobs, read on first use, while the lock is held; written only by save()."""
     def __init__(self):
         self._items = None
+        self._read = False
 
     @property
     def items(self):
         if self._items is None:
             self._items = _read()
+            self._read = True
         return self._items
 
     def save(self, items=None):
         if items is not None:
             self._items = items
-        _write(self.items)
+        # Handed jobs it never read, it cannot tell which failed now (_count_failed).
+        _write(self.items, read=self._read)
 
 
 @contextlib.contextmanager
