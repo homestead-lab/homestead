@@ -983,6 +983,8 @@ Browsers allow neither on a plain-HTTP address; see
 
 ### How a combination earns a recommendation
 
+Each day Homestead checks the latest stable components together on three k3s hosts. It skips an unchanged set after a successful run. A new set must pass a fresh installation and rolling kernel checks before maintainers can review it for the signed list. If storage recovers only after the test restores free space, Homestead records that failure separately. Offering the set with a storage warning requires another successful rolling test in a different run.
+
 Homestead runs its automated tests on separate test clusters. The daily schedule gives two of every three discovery slots to three-host k3s and one to single-host RKE2. The one-host k3s test remains available on request. Each test uses a published Homestead release, an Ubuntu kernel and exact versions of the managed components. The installer test checks workloads and reads the original files after an ordinary power cut and a separate restart with simulated low disk space. On three-host k3s, all three hosts must return with their original identities.
 
 Single-host k3s can use a matching three-host result for a reviewed platform update. **Tested on three hosts** identifies the source. The kernel package, operating system, required settings and component versions must match. A direct one-host result takes priority. Restarting your only host interrupts service. Kernel upgrade paths and unattended installations still require evidence for your own host layout.

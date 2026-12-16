@@ -9,10 +9,12 @@ import subprocess
 import zipfile
 
 import tested_combinations as trials
+import latest_validation as daily
 import homestead_validated as validated
 
 REPO = "homestead-lab/homestead"
 WORKFLOW = ".github/workflows/tested-combinations.yml"
+DAILY_WORKFLOW = ".github/workflows/validated-candidates.yml"
 MAX_BYTES = 1 << 20
 SHA = re.compile("[a-f0-9]{40}")
 
@@ -33,7 +35,7 @@ def archive_json(raw, name, *, diagnostics=False):
 class Rehearsals:
     def __init__(self, fetch=api):
         self.fetch = fetch
-        self.workflow_id = None
+        self.workflow_ids = {}
         self.verified = {}
 
     def get(self, path):
@@ -47,17 +49,20 @@ class Rehearsals:
         if not trials.combinations.RUN.fullmatch(url):
             raise ValueError("The evidence must be a Homestead Actions run.")
         run_id = int(url.rsplit("/", 1)[1])
-        if self.workflow_id is None:
-            workflow = self.get("actions/workflows/tested-combinations.yml")
-            if workflow["path"] != WORKFLOW:
-                raise ValueError("Cannot identify the tested-combinations workflow.")
-            self.workflow_id = workflow["id"]
         run = self.get(f"actions/runs/{run_id}")
+        is_daily = run["path"] == DAILY_WORKFLOW
+        path = DAILY_WORKFLOW if is_daily else WORKFLOW
+        if path not in self.workflow_ids:
+            workflow = self.get("actions/workflows/" + path.split("/")[-1])
+            if workflow["path"] != path:
+                raise ValueError("Cannot identify the release rehearsal workflow.")
+            self.workflow_ids[path] = workflow["id"]
         event = (run["event"], run["head_branch"])
-        if (run["id"] != run_id or run["workflow_id"] != self.workflow_id or run["path"] != WORKFLOW
+        if (run["id"] != run_id or run["workflow_id"] != self.workflow_ids[path] or run["path"] != path
                 or any(run[k]["full_name"] != REPO for k in ("repository", "head_repository"))
                 or event not in {("schedule", "main"), ("workflow_dispatch", "dev")}
-                or run["status"] != "completed" or run["conclusion"] != ("failure" if conditional else "success")
+                or (is_daily and (event != ("workflow_dispatch", "dev") or run.get("display_title") != daily.DAILY))
+                or run["status"] != "completed" or run["conclusion"] != ("failure" if conditional and not is_daily else "success")
                 or not SHA.fullmatch(run["head_sha"])):
             raise ValueError(f"{url} is not a successful release rehearsal on a trusted branch.")
         attempt = run["run_attempt"]
@@ -80,7 +85,8 @@ class Rehearsals:
                 raise ValueError("The downloaded evidence archive differs from the GitHub artifact digest.")
             return archive_json(raw, entry, diagnostics=diagnostics)
 
-        plan = artifact(f"combination-plan-{attempt}", "plan.json")
+        prefix = "daily" if is_daily else "combination"
+        plan = artifact(f"{prefix}-plan-{attempt}", "plan.json")
         revision = plan["revision"]
         if plan["run"] != url or plan["attempt"] != attempt or not SHA.fullmatch(revision):
             raise ValueError("The planning artifact names a different revision or run attempt.")
@@ -91,6 +97,22 @@ class Rehearsals:
             ancestry = self.get(f"compare/{revision}...dev")
             if ancestry["status"] not in ("ahead", "identical") or ancestry["merge_base_commit"]["sha"] != revision:
                 raise ValueError("The scheduled rehearsal checkout is not part of dev.")
+        if is_daily:
+            plans = plan["trials"]
+            pair = {phase: artifact(f"daily-receipt-{attempt}-{phase}", "combination-receipt.json")
+                    for phase in daily.PHASES}
+            recovered = daily.verify_pair(plans, pair, url, revision, attempt)
+            if warning is not None:
+                row, date = warning
+                if not run["created_at"][:10] <= date <= run["updated_at"][:10]:
+                    raise ValueError("The rolling test date differs from the trusted run")
+                return trials.rolling_evidence(row, pair["upgrade"], plans["upgrade"], url, revision, date)
+            if conditional != (recovered is not None):
+                raise ValueError("The proposed result differs from the daily low-space test")
+            # The daily roll is a preview. It cannot approve an upgrade path.
+            result = recovered if conditional else (plans["fresh"], run, plans["fresh"]["kernel_package_version"])
+            self.verified[url, conditional] = result
+            return result
         trial = plan["trial"]
         trials.supported(trial["target"])
         if warning is not None:

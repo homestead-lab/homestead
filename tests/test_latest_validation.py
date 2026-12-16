@@ -4,7 +4,10 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from test_tested_combinations import FIXTURE, ci, runner
+from test_tested_combinations import FIXTURE, REVISION, RUN, ci, runner
+from test_combination_provenance import Github, KEY, provenance, signed
+from test_rolling_kernel import proof
+from test_conditional_combinations import outcome
 import latest_validation as daily
 
 REPO = "homestead-lab/homestead"
@@ -19,6 +22,70 @@ def plans():
             patch.object(ci, "homestead_releases", return_value=["2.9.0"]), \
             patch.object(ci, "available_versions", return_value=versions):
         return daily.plan({}, Mock(), "")
+
+
+class Publication(unittest.TestCase):
+    def setUp(self):
+        self.trials = plans()
+        self.pair = {p: proof(self.trials["upgrade"], p) for p in daily.PHASES}
+        self.pair["fresh"]["trial"] = self.trials["fresh"]
+        del self.pair["upgrade"]["guests"]["pressure"]
+        for receipt in self.pair.values():
+            receipt["attempt"] = 1
+            for guest in receipt["guests"].values():
+                guest["host_packages"] = {n["address"]: self.trials["packages"].copy() for n in guest["nodes_before"]}
+                for step in guest.get("kernel_roll", []):
+                    step["homestead_pod"] = "pod/homestead-test"
+        self.old = signed({"generated": "2020-01-01T00:00:00Z"})
+        self.new = self.propose(self.old)
+        api = self.api = Github(self.trials["fresh"], self.new["generated"][:10])
+        api.run.update(path=provenance.DAILY_WORKFLOW, display_title=daily.DAILY)
+        api.workflow["path"] = provenance.DAILY_WORKFLOW
+        api.artifacts.clear()
+        api.add(10, "daily-plan-1", "plan.json", dict(run=RUN, revision=REVISION, attempt=1, trials=self.trials))
+        for i, phase in enumerate(daily.PHASES, 11):
+            api.add(i, "daily-receipt-1-" + phase, "combination-receipt.json", self.pair[phase])
+
+    def propose(self, old):
+        return daily.proposal(old, self.trials, self.pair, RUN, REVISION, 1)
+
+    def verify(self, new):
+        provenance.check_publication(self.old, new, key=KEY, rehearsals=provenance.Rehearsals(self.api.get))
+
+    def test_daily_set_has_no_transition_and_repeats_do_not_rewrite_it(self):
+        self.verify(self.new)
+        self.assertFalse(self.new[ci.combinations.STATIC][0]["upgrades_from"])
+        self.assertEqual(self.propose(self.new), self.new)
+
+    def test_signer_rechecks_attempt_branch_and_both_receipts(self):
+        for attr in (dict(head_branch="other"), dict(display_title="Individual version diagnostics"),
+                     dict(conclusion="failure"), dict(run_attempt=2), dict(workflow_id=99)):
+            with patch.dict(self.api.run, attr), self.assertRaises(ValueError):
+                self.verify(self.new)
+        for receipt in self.pair.values():
+            for attr in (dict(attempt=2), dict(build="checkout"), dict(control="smoke")):
+                with patch.dict(receipt, attr), self.assertRaises(ValueError):
+                    self.verify(self.new)
+            with patch.dict(receipt["guests"]["smoke"], host_packages={}), self.assertRaises(ValueError):
+                self.verify(self.new)
+        self.pair["upgrade"]["guests"]["smoke"]["kernel_roll"][1].pop("homestead_pod")
+        with self.assertRaises(ValueError):
+            self.verify(self.new)
+
+    def test_recovery_cannot_certify_a_pass_or_a_same_run_warning(self):
+        pressure = self.pair["fresh"]["guests"]["pressure"]
+        pressure["checks"] = outcome()["guests"]["pressure"]["checks"]
+        with self.assertRaises(ValueError):
+            self.verify(self.new)
+        recovered = self.propose(self.old)
+        self.verify(recovered)
+        self.assertFalse(ci.combinations.rows(recovered))
+        row, = ci.combinations.check_conditional(recovered)
+        with self.assertRaises(ValueError):
+            provenance.Rehearsals(self.api.get).load(RUN, warning=(row, recovered["generated"][:10]))
+        pressure["checks"].pop()
+        with self.assertRaises(ValueError):
+            self.propose(self.old)
 
 
 class Daily(unittest.TestCase):
