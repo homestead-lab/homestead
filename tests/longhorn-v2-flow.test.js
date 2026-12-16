@@ -44,6 +44,16 @@ function world() {
 }
 const starts = w => w.posts.filter(p => p.path === "/api/cluster/components/upgrade");
 
+test("a cluster without V2 volumes asks about backups without claiming V2 volumes exist", async () => {
+  const w = world(), api = w.c.api;
+  w.c.api = async path => ({...await api(path), v2_volumes:0});
+  await w.c.lhV2Upgrade("v1.13.0", {storage_review:"disk-set"});
+  const html = w.fields["#lhV2UpgradeBody"].innerHTML;
+  assert.match(html,/no V2 volumes to detach/);
+  assert.match(html,/My backups are current/);
+  assert.doesNotMatch(html,/I have backed up the V2 volumes/);
+});
+
 test("the storage warning and backup confirmation are independent", async () => {
   const w = world();
   await w.c.lhV2Upgrade("v1.13.0", {source_id:"a", target_id:"b", storage_review:"disk-set"});

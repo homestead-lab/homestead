@@ -68,19 +68,22 @@ function lhV2UpgradePaint() {
   const check = view.target && lhV2UpgradeCheck(view.target);
   const supported = /^v?1\.(1[3-9]|[2-9]\d)\./.test(r.installed) && !r.harvester;
   host.innerHTML = UI.lead(view.target
-    ? 'Choose how to upgrade V2 storage. Homestead checks the cluster again when the upgrade starts.'
+    ? (r.v2_volumes === 0 ? 'This cluster has no V2 volumes to detach. Check your backups before updating Longhorn.'
+      : 'Choose how to upgrade V2 storage. Homestead checks the cluster again when the upgrade starts.')
     : 'Longhorn upgrades V2 storage one host at a time. Volumes stay attached while engines move temporarily.')
     + UI.facts([['Installed',esc(r.installed)], ...(view.target ? [['Target',esc(r.target)]] : []), ['V2 volumes',r.v2_volumes],
       ...(!view.target ? [['Live upgrades',supported ? UI.chip(u.enabled ? 'Enabled' : 'Paused',u.enabled ? 'ok' : '') : 'Requires Longhorn 1.13+']] : []),
       ...(u.current_node ? [['Current host',esc(u.current_node)]] : [])])
     + (view.target ? UI.fields(UI.field('Upgrade method', `<select id="lhV2UpgradeMode" onchange="lhV2UpgradeMode(this.value)"><option value="live" ${view.mode === 'live' ? 'selected' : ''}>Live · volumes stay attached</option><option value="offline" ${view.mode === 'offline' ? 'selected' : ''}>Offline · detach V2 volumes</option></select>`))
       + (blockers.length ? UI.notices(blockers.map(b => ['bad', b]), view.mode === 'live' ? 'Live upgrade unavailable' : 'Offline upgrade unavailable', {blocked:true})
-        : UI.checklist([{state:'ok',title: view.mode === 'live' ? 'Hosts and V2 copies meet the live upgrade requirements.' : 'V2 volumes are detached and their copies are stopped.'}]))
-      + (view.mode === 'live' && !blockers.length ? UI.ack('lhV2UpgradeBackup','I have backed up the V2 volumes before this upgrade.',
+        : UI.checklist([{state:'ok',title: r.v2_volumes === 0 ? 'The selected method meets the storage requirements.'
+          : view.mode === 'live' ? 'Hosts and V2 copies meet the live upgrade requirements.' : 'V2 volumes are detached and their copies are stopped.'}]))
+      + (view.mode === 'live' && !blockers.length ? UI.ack('lhV2UpgradeBackup',r.v2_volumes === 0
+        ? 'My backups are current for this storage update.' : 'I have backed up the V2 volumes before this upgrade.',
         {onchange:"lhV2UpgradeReady()"}) : '')
       + view.input.details + (check ? componentCheckSection(check, {allowConfirmation:!blockers.length, onchange:"lhV2UpgradeReady()"}) : '')
       + (view.input.reviewed.storage_review && !blockers.length ? UI.ack('lhStorageAck',
-        'I understand that low disk space can prevent volumes from coming back after a restart.', {onchange:"lhV2UpgradeReady()"}) : '')
+        'Continue despite the risk of delayed recovery if disk space runs low.', {onchange:"lhV2UpgradeReady()"}) : '')
       + (LH_V2_STARTING ? '<div class="note" id="lhV2UpgradeStarting" role="status"><span class="spin2" aria-hidden="true"></span> Checking the cluster and starting the upgrade. This can take up to a minute.</div>' : '')
       + UI.actions([UI.cancel(),UI.button(LH_V2_STARTING ? 'Starting…' : `Upgrade to ${r.target}`,'lhV2UpgradeStart()', {kind:'pri',id:'lhV2UpgradeGo',disabled:!!blockers.length || LH_V2_STARTING || view.mode === 'live' || !!view.input.reviewed.storage_review || check?.verdict === 'blocked'})].join(''))
       : (rows.length ? UI.section('Host progress',UI.table(['Host','Stage'],rows)) : UI.lead('No V2 host upgrade is recorded.')))
@@ -119,7 +122,8 @@ window.lhV2UpgradeMode = mode => {
 window.lhV2UpgradeStart = async () => {
   const view = LH_V2_UPGRADE.review;
   if (!view?.target || lhV2Busy() || view.report[`${view.mode}_blockers`]?.length) return;
-  if (view.mode === 'live' && !$('#lhV2UpgradeBackup')?.checked) return toast('Confirm that the V2 volumes are backed up first.','bad');
+  if (view.mode === 'live' && !$('#lhV2UpgradeBackup')?.checked) return toast(view.report.v2_volumes === 0
+    ? 'Confirm that your backups are current first.' : 'Confirm that the V2 volumes are backed up first.','bad');
   const storage = view.input.reviewed.storage_review;
   if (storage && !$('#lhStorageAck')?.checked) return toast('Review and confirm the storage warning first.','bad');
   const ack = $('#cmp_check_ack');
