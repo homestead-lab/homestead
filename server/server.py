@@ -128,7 +128,7 @@ def _late(*names):
 # server patches it there too; server.py imports back the names it still uses.
 import homestead_overview_server as OVERVIEW_ROUTES
 from homestead_overview_server import (
-    _alerts_loop, _diagnostic_read, _history_loop, _sampler, _schedules_loop, _uptime_loop,
+    _diagnostic_read, _history_loop, _sampler, _schedules_loop, _uptime_loop,
     api_scale, change_undo_plan, is_self, restart_workload, scheduled_items,
     set_schedule, set_uptime_setting, set_vm_monitoring,
 )
