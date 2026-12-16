@@ -1,4 +1,7 @@
 """Disk safeguards for a signed, explicitly reviewed low-space exception only."""
+import hashlib
+import json
+
 import homestead_combinations as C
 import homestead_kube as KUBE
 
@@ -138,14 +141,49 @@ def headroom(read, previous=None, *, topology=C.HA):
         raise ValueError("Could not verify free space on every disk. Refresh storage before continuing.") from error
 
 
-def disk_check(read, topology):
+def disk_check(read, topology, *, pin=False):
     """Report the local check separately from the catalogue's simulated failure."""
     try:
-        return {"state": "ready", "count": len(headroom(read, topology=topology))}
+        disks = headroom(read, topology=topology)
+        check = {"state": "ready", "count": len(disks)}
+        if pin:
+            inventory = [(d["name"], d["uid"], d["minimum"]) for d in disks]
+            check["inventory"] = hashlib.sha256(json.dumps(inventory).encode()).hexdigest()
+        return check
     except LowSpace as error:
         return {"state": "low", "reason": str(error)}
     except ValueError as error:
         return {"state": "unknown", "reason": str(error)}
+
+
+def review_longhorn(document, observed, versions, next_step, read, component):
+    """Only a direct storage change with independent rolling proof can use the storage dialog."""
+    if (component.get("how") != "helmchart" or observed["topology"] != C.HA
+            or not C.valid_kernel_package_version(observed.get("kernel_package_version"))
+            or not C.available_host(document, observed["host"])):
+        return None, None
+    here = observed["parts"]["longhorn"]
+    eligible = {}
+    for row in validated(document):
+        version = row["parts"]["longhorn"]
+        if (version in versions and C.supported_step(here, version)
+                and C.matches_installed(document, row, dict(observed, parts=dict(observed["parts"], longhorn=version)))):
+            eligible[version] = row
+    target = next_step(here, list(eligible))
+    if not target:
+        return None, None
+    check = disk_check(read, observed["topology"], pin=True)
+    if check["state"] != "ready":
+        component["versions_note"] = check["reason"]
+        return None, check
+    destination = eligible[target]
+    component["held"] = [entry for entry in component["held"] if entry["version"] != target]
+    component["versions_note"] = ""
+    component["tested_upgrade"] = {
+        **C.platform_proof(document, observed, destination),
+        "storage_review": check["inventory"], "disk_count": check["count"],
+        "rolling_run": destination["rolling_run"]}
+    return target, check
 
 
 def offers(document, observed, versions, read, planner, blocker, *, checked=None):

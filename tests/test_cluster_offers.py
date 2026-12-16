@@ -28,6 +28,17 @@ class ClusterOffers(unittest.TestCase):
     def scan(self, leader=lambda: True):
         OFFERS.check(leader, self.sent.extend, nullcontext)
 
+    def test_guarded_longhorn_uses_its_own_review_even_when_the_move_wizard_cannot_upgrade_storage(self):
+        self.installed.update(move={"status":"unavailable"},
+                              conditional=[{"target":{"id":"storage","rolling_run":"verified"}, "reason":"Review separately."}])
+        storage = {"id":"longhorn", "name":"Longhorn", "next":"v1.13.1",
+                   "tested_upgrade":{"combination":"storage", "storage_review":"disks"}}
+        self.report["components"] = [storage]
+        notice, = OFFERS.offer("validated")
+        self.assertIn("Longhorn v1.13.1", notice["body"])
+        storage["next"] = ""
+        self.assertEqual([], OFFERS.offer("validated"))
+
     def test_first_offer_reaches_the_bell_once_and_routes_to_review(self):
         self.scan()
         self.scan()

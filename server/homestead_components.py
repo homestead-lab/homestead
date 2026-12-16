@@ -522,7 +522,9 @@ def report(force=False, *, live=False, for_move=False):
                 newer_set = _newer_kernel_set(combinations, error.platform, error.differences["kernel"].values())
         except Exception as error:
             unavailable = f"Cannot identify the cluster's complete installed combination. {str(error)[:220]}"
+    import homestead_conditional as guarded
     move_versions = {}
+    storage_check = None
     for row in rows:
         if PARTS.is_managed(row["how"], row.get("can_manage")):
             key = distribution if row["id"] == "cluster" else row["id"]
@@ -539,16 +541,17 @@ def report(force=False, *, live=False, for_move=False):
                     target, row["held"], row["versions_note"] = VALIDATED.platform_offer(
                         key, row["installed"], available, next_step, parse, document=catalog,
                         combinations=combinations, spec=matching, mode=mode, unavailable=unavailable)
-                    row["next"] = target or ""
-                    row["steps_left"] = bool(target and row["newest"] and target != row["newest"])
                     if target and mode != "custom":
                         destination = VALIDATED.COMBINATIONS.transition(combinations, matching, key, target)
                         row["tested_upgrade"] = VALIDATED.COMBINATIONS.platform_proof(combinations, matching, destination)
+                    elif not target and key == "longhorn" and matching and mode == "validated" and not release_error:
+                        target, storage_check = guarded.review_longhorn(combinations, matching, available, next_step, kget, row)
+                    row["next"] = target or ""
+                    row["steps_left"] = bool(target and row["newest"] and target != row["newest"])
                     if key in NOTES and (target or row["newest"]):
                         row["notes_url"] = NOTES[key].format(target or row["newest"])
     pairs = UPGRADE_CHECK.annotate(rows, kube)
     match = VALIDATED.COMBINATIONS.installed_record(combinations, spec)
-    import homestead_conditional as guarded
     single = spec and spec["topology"] == "single-node" and "k3s" in spec["parts"]
     if not match and spec and (single or combinations.get(VALIDATED.COMBINATIONS.WARNINGS)):
         candidates = guarded.shared_platforms(combinations) if single else guarded.validated(combinations)
@@ -574,9 +577,11 @@ def report(force=False, *, live=False, for_move=False):
         installation["no_catalogue"] = True
     if restart_node:
         installation["restart_node"] = restart_node
+    if storage_check and not live:
+        installation["disk_check"] = storage_check
     if match and ("rolling_run" in match or "tested_topology" in match):
         installation["storage_warning"] = match
-        if not live:
+        if not live and not storage_check:
             installation["disk_check"] = guarded.disk_check(kget, spec["topology"])
     if spec:
         installation["spec"] = spec
@@ -617,9 +622,16 @@ def _component(component):
 
 def _check_combination_review(found, options):
     proof = found.get("tested_upgrade") or {}
-    if proof or any(k in (options or {}) for k in ("source_id", "target_id")):
-        if (not proof or (options or {}).get("source_id") != proof["source_id"]
-                or (options or {}).get("target_id") != proof["combination"]):
+    options = options or {}
+    if proof.get("storage_review") or "storage_review" in options or "accept_storage_warning" in options:
+        if (found["id"] != "longhorn" or not proof.get("storage_review")
+                or options.get("storage_review") != proof["storage_review"]):
+            raise ValueError("The disks or tested storage update changed. Review the update again.")
+        if options.get("accept_storage_warning") is not True or options.get("v2_mode") not in ("live", "offline"):
+            raise ValueError("Review the storage warning and confirm the Longhorn upgrade method.")
+    if proof or any(k in options for k in ("source_id", "target_id")):
+        if (not proof or options.get("source_id") != proof["source_id"]
+                or options.get("target_id") != proof["combination"]):
             raise ValueError("The tested combination differs from the review. Review the upgrade again.")
 
 
