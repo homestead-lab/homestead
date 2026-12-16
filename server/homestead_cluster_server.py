@@ -38,6 +38,7 @@ import homestead_operations as OPS
 import homestead_os_rollout as OS_ROLLOUT
 import homestead_place as PLACE
 import homestead_ports as PORTS
+import homestead_recovery as RECOVERY
 import homestead_probe as PROBE
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_routes as MODULE_ROUTES
@@ -499,7 +500,10 @@ def autoupdate_tick():
         OPS.start(AUTOUPDATE.KIND, f"Update {chosen['name']} automatically",
                   {"kind": "Deployment", "name": chosen["name"], "namespace": chosen["ns"]},
                   "/containers?" + urllib.parse.urlencode({"find": chosen["name"]}),
-                  {"namespace": chosen["ns"], "name": chosen["name"], "phase": "snapshot"},
+                  {"namespace": chosen["ns"], "name": chosen["name"], "phase": "snapshot",
+                   # Kept so a cancel holds this update off until the window closes (#1716).
+                   "offered": AUTOUPDATE.offered(report, chosen["ns"], chosen["name"]),
+                   "window_closes": RECOVERY.window(status["maintenance"], time.time())[1] if status.get("maintenance") else 0},
                   "Snapshotting its volumes before the update", unless=(CREBALANCE.KIND,))
     except ValueError:
         return None

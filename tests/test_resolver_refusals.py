@@ -375,8 +375,8 @@ class ScanFindsRefusals(unittest.TestCase):
 
     def test_a_helper_of_the_same_module_is_read_one_level(self):
         import homestead_snapshot_delete as SNAP
-        names = [fn.__name__ for fn in helpers(SNAP.resume_resolve)]
-        self.assertEqual(["resolve"], names)
+        names = [fn.__name__ for fn in helpers(SNAP.start_guarded)]
+        self.assertEqual(["start"], names)
         import homestead_lhv2_cleanup as LHV2
         self.assertIn("inventory", [fn.__name__ for fn in helpers(LHV2.progress)])
 

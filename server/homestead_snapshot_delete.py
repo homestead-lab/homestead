@@ -168,7 +168,10 @@ def resolve(item):
     if snap and snap["metadata"].get("uid") != ref["uid"]:
         return "failed", 0, "The snapshot changed, so its replacement was not touched"
     if ref["phase"] == "request" and snap and not snap["metadata"].get("deletionTimestamp"):
-        p = plan(ref["volume"], ref["name"])
+        try:
+            p = plan(ref["volume"], ref["name"])
+        except ValueError as error:     # a refusal no later round clears
+            return "failed", 0, f"Nothing was removed: {error}"
         if p["uid"] != ref["uid"] or p["volume_uid"] != ref["volume_uid"]:
             return "failed", 0, "The snapshot or volume changed during the second check, so its replacement was not touched"
         if p["blockers"] or p["source"] != ref["source"]:
@@ -209,10 +212,11 @@ def resumable(item):
     return "" if item.get("ref", {}).get("uid") else "Snapshot identity is missing"
 
 
-def resume_resolve(item):
-    if item.get("message") == "Carrying on from where it stopped":
-        item["ref"]["since"] = time.time()
-    return resolve(item)
+def resuming(item):
+    """Resume starts its hour again, in the resume itself (homestead_operations
+    .RESUMING): a first round the storage fence refuses must not leave the old
+    start for the next round to time out on (#1716)."""
+    item["ref"]["since"] = time.time()
 
 
 def start_guarded(cfg):

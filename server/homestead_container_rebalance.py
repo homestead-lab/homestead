@@ -38,7 +38,6 @@ import time
 import urllib.error
 import urllib.parse
 
-import homestead_cancel_rerun as RERUN
 import homestead_capacity_review as CAPACITY_REVIEW
 import homestead_host_access as HOSTACCESS
 import homestead_kube as KUBE
@@ -1071,7 +1070,15 @@ def status(item):
         return "running", progress, f"Image on {move['to']}; moving {move['id']}"
     if stage == "starting":
         seen = {}
-        settled, hosts = _running_on(move["ns"], move["name"], seen)
+        try:
+            settled, hosts = _running_on(move["ns"], move["name"], seen)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            # Removed while it restarted: as the move stage does, Balance
+            # skips it and goes on; a person's picks stop here (#1716).
+            ref["stage"] = "move"
+            return skip("it was removed")
         if ref.get("unwatched") and move.get("how") == "restart":
             _watch_late(ref, move, seen["dep"], now)
         if settled and hosts and move["from"] not in hosts:
@@ -1095,8 +1102,6 @@ def status(item):
                 return _halt(ref, i, move, f"did not start on {move['to']} within 10 minutes")
             if settled and hosts == {move["from"]}:
                 where = f"{move['id']} restarted on {move['from']}, not {move['to']}"
-                if ref.get("stop_on_failure"):
-                    return _halt(ref, i, move, where.split(" ", 1)[1])
                 return "failed", progress, f"{where}. The rest were not moved. Moved {done} before it."
             return "failed", progress, (f"{move['id']} did not start on {move['to']} within 10 minutes. The rest were not moved. "
                                         f"Moved {done} before it. Check its events in Containers.")
@@ -1113,31 +1118,8 @@ def cancel_plan(item):
 
 def cancel_run(work, chosen):
     ref = work.get("ref") or {}
-    left = []
-    if ref.get("pulls"):
-        # The pulls are cleared when their stage ends; a cancel ends it too,
-        # or the pre-pull DaemonSets would go on pulling for good. Only those this
-        # cancel first saw: run again, a new pull of the name is someone's. One that
-        # fails stops none of the others, and is named.
-        import homestead_image_cache as IMAGES
-        paths = {name: f"/apis/apps/v1/namespaces/{IMAGES.I.NS}/daemonsets/{name}?propagationPolicy=Background"
-                 for name in ref["pulls"]}
-        for path in paths.values():    # all saved before any goes
-            try:
-                RERUN.remember(work, KUBE.kget, path)
-            except Exception as error:
-                print(f"pull not saved: {str(error)[:160]}", flush=True)
-        for name, path in paths.items():
-            try:
-                RERUN.delete_saved(work, KUBE.kget, KUBE.ksend, path)
-            except Exception as error:
-                print(f"pull {name} not cleared: {str(error)[:160]}", flush=True)
-                left.append(name)
-        ref.pop("pulls")
-    note = ""
-    if left:
-        names = ", ".join(left[:-1]) + " and " + left[-1] if len(left) > 1 else left[0]
-        note = f". {names} could not be stopped. Delete {'them' if len(left) > 1 else 'it'} under Image cache"
+    import homestead_host_move as HOST_MOVE
+    note = HOST_MOVE.stop_pulls(work)
     if ref.get("stop_on_failure"):
         # The one moving now finishes its restart; the rest are not reached.
         first = ref.get("index", 0) + (1 if ref.get("stage") == "starting" else 0)

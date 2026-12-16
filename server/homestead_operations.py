@@ -585,7 +585,10 @@ def _view_k3s_cluster(item, out):
 def _view_auto_update(item, out):
     ref = item.get("ref") or {}
     out["auto_update"] = {"namespace": ref.get("namespace", ""), "name": ref.get("name", ""),
-                          "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or []}
+                          "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or [],
+                          # What it was to install and when its window closes: a cancelled one is not
+                          # started again in that window (homestead_autoupdate.pick, #1716).
+                          "offered": ref.get("offered") or [], "window_closes": ref.get("window_closes") or 0}
 
 
 def _view_node_power(item, out):
@@ -1230,10 +1233,10 @@ def _attention_action(item):
     if why_not:
         return f"Fix what the error names. {why_not}"
     if item.get("kind") in CANCELLERS:
-        return "Fix what the error names, or cancel it: the cancel review says what it puts back."
-    # _plan_for's default for a kind with no canceller: Cancel only stops tracking it.
-    return ("Fix what the error names, or stop tracking it here with Cancel. "
-            "What it started continues in Kubernetes.")
+        return "Fix what the error names, or cancel it: the cancel review says what cancelling does."
+    # _plan_for's default for a kind with no canceller (FOLLOW_ONLY).
+    return ("Fix what the error names, or stop following it with Cancel. What it has already started "
+            "carries on, and steps Homestead had still to take are not taken.")
 
 
 def _archived_preparation(item):
@@ -1777,10 +1780,27 @@ CANCEL_BLOCKS = {
 }
 
 
+# What cancelling a kind with no canceller does. True of every such kind: one
+# that only follows Kubernetes, and one whose resolver takes steps of its own
+# (a weekly trim, restart preparation), which a cancel ends (#1716).
+FOLLOW_ONLY = ("Homestead stops following this job. What it has already started carries on in Kubernetes, "
+               "and steps Homestead had still to take are not taken.")
+
+
+# Extra lines a kind adds to what a cancel keeps, from function(item) -> line or "".
+# Restart preparation that a reviewed upgrade started: cancelling it pauses that upgrade.
+def _note_restart_prep(item):
+    if (item.get("ref") or {}).get("move_id"):
+        return "Cancelling this pauses the whole upgrade. No host is updated until you cancel its remaining steps and review it again."
+    return ""
+
+
+CANCEL_NOTES = {"restart-prep": _note_restart_prep}
+
+
 def _plan_for(item):
     plan = {"mode": "forget", "can": True, "why_not": "", "undo": [], "severity": "low",
-            "keeps": ["Homestead has no way to stop this kind of job: it carries on in Kubernetes "
-                      "and only stops showing here."],
+            "keeps": [FOLLOW_ONLY],
             "confirm": "", "needs": "operator", "options": []}
     entry = CANCELLERS.get(item.get("kind"))
     if item.get("ref", {}).get("cdi_cleanup") and item.get("kind") not in CDI_CANCELLABLE:
@@ -1797,6 +1817,10 @@ def _plan_for(item):
     plan.setdefault("action", MODES[plan["mode"]])
     plan["undo"] = [str(line) for line in plan.get("undo") or []]
     plan["keeps"] = [str(line) for line in plan.get("keeps") or []]
+    note = CANCEL_NOTES.get(item.get("kind"))
+    line = note(item) if note else ""
+    if line:
+        plan["keeps"].append(line)
     return plan
 
 

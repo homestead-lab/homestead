@@ -650,9 +650,31 @@ def _status(item):
     return "running", 20, "Waiting for the host to leave Ready"
 
 
+def cancel_block(item):
+    """Why a power job is never cancellable, true to its step (#1716). Sent is
+    sent: a host that is powering off or restarting cannot be called back.
+    Before that, the drain has no way to be stopped part-way; a drain that
+    cannot finish stops the job (homestead_power_jobs._after_stop)."""
+    ref = item.get("ref") or {}
+    if ref.get("phase") == "restoring-policy":
+        # Not sent, not before-send: the job is putting Longhorn's rule back and ends by itself.
+        return ("Nothing was sent. Homestead is putting Longhorn's restart policy back, "
+                "and the job ends by itself once that is done.")
+    if ref.get("phase") not in BEFORE_SEND:
+        return "A host power command cannot be cancelled after it has been sent"
+    maintenance = ref.get("action") == "maintenance"
+    what = "Maintenance" if maintenance else "A host restart or shutdown"
+    sends = "" if maintenance else " without sending anything"
+    if ref.get("planned_outage") or ref.get("forced"):
+        # These neither cordon nor drain (homestead_power_jobs._after_stop leaves the host as it is).
+        return f"{what} cannot be cancelled while it is checked. If a check fails, the job stops by itself{sends}."
+    return (f"{what} cannot be cancelled while its host is prepared. If the host cannot be drained, the job stops "
+            f"by itself{sends}, takes off the cordon it put on, and starts what waited for the host.")
+
+
 def register(ops):
     """The job store's entry for a host power command (#622)."""
     ops.RESOLVERS["node-power"] = status
-    # Sent is sent: a host that is powering off or restarting cannot be called back.
-    ops.CANCELLERS["node-power"] = (lambda item: {"can": False, "why_not":
-        "A host power command cannot be cancelled after it has been sent"}, lambda item, options: "")
+    # The refusal is a block, so the job tray and the stalled-job alert offer no Cancel.
+    ops.CANCEL_BLOCKS["node-power"] = cancel_block
+    ops.CANCELLERS["node-power"] = (lambda item: {"can": False, "why_not": cancel_block(item)}, lambda item, options: "")

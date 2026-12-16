@@ -1272,6 +1272,18 @@ class MadeAgainSurvives(Base):
         self.leader_round()
         self.survives(path, uid)
 
+    def test_host_move_pulls(self):
+        made = {"apiVersion": "apps/v1", "kind": "DaemonSet",
+                "metadata": {"namespace": IMAGES.I.NS, "name": "homestead-pull-web"}, "spec": {}}
+        path = self.kube.add(made)
+        op = self.job("host-move", {"namespace": "lab", "name": "web", "node": "node-b", "stage": "pulling",
+                                    "pulls": ["homestead-pull-web"], "since": time.time()})
+        self.kube.fail(path, Died(), method="DELETE", applied=True)
+        self.cut_off(op)
+        path, uid = self.again(made)
+        self.leader_round()
+        self.survives(path, uid)
+
     def test_import_workload_and_volume(self):
         older = OlderImport.started
         op = older(self)
@@ -1395,6 +1407,7 @@ class LeaseSomeoneElseHolds(Base):
 
 # What each kind's real canceller is given when it writes nothing to the cluster.
 NO_WRITE = {
+    "auto-update": ({"namespace": "lab", "name": "web", "phase": "snapshotting"}, {}),
     "combination-move": ({"stage": "waiting", "child": "active-platform-upgrade"}, {}),
     "k3s-cluster": ({"name": "lab", "phase": "booting"}, {}),
     "restructure": ({"name": "web"}, {"ack": True}),
@@ -1438,6 +1451,7 @@ PROOF = {
     "deployment": "test_deployment",
     "disk-v2-convert": "test_a_replaced_host_is_not_touched_when_the_cancel_runs_again",
     "helm": "test_helm_install",
+    "host-move": "test_host_move_pulls",
     "host-bond": "test_host_bond",
     "host-bridge": "test_host_bridge",
     "host-os": "test_host_os",

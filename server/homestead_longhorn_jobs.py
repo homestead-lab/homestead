@@ -123,8 +123,9 @@ def run_status(item):
             return "failed", 100, condition.get("message") or condition.get("reason") or "The run failed"
     if status.get("succeeded"):
         return "succeeded", 100, "Finished"
-    if status.get("failed") and not status.get("active"):
-        return "failed", 100, "The run failed. Its pod's log in longhorn-system says why."
+    # A failed pod and none active is not a failed run: a pod evicted or lost
+    # with its host counts as failed while Kubernetes makes the next one, after
+    # a back-off. Kubernetes says when the Job itself has failed (#1716).
     return "running", 40 if status.get("active") else 10, "Running" if status.get("active") else "Starting"
 
 
