@@ -156,7 +156,13 @@ function condenseDialogProse(body) {
       onclick="const r=this.previousElementSibling,o=r.hidden;r.hidden=!o;this.setAttribute('aria-expanded',o);this.textContent=o?'Less':'More'">More</button>`;
   }
 }
-if (typeof MutationObserver === "function" && $("#mbody")) new MutationObserver(() => { syncDialogHead(); keepDialogFocus(); }).observe($("#mbody"), { childList: true, subtree: true });
+if (typeof MutationObserver === "function" && $("#mbody")) new MutationObserver(() => {
+  syncDialogHead();
+  keepDialogFocus();
+  // Capture the opening content before a quick response can replace it in
+  // the same animation frame. Only subsequent changes should be announced.
+  if (modalIsOpen() && $("#mstatus") && MODAL_HEARD.title !== $("#mtitle").textContent) announceDialogNews($("#mbody"));
+}).observe($("#mbody"), { childList: true, subtree: true });
 
 /* Build the same outline for older markup and UI.dialog. Leave controls
    in their original forms, including unsaved fields and live job output.

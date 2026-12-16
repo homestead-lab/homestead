@@ -100,9 +100,10 @@ function page() {
   vm.runInContext(source, c);
   // A browser runs the dialog's watchers after each change; here the test says when.
   c.settle = () => {
-    for (const w of watchers) if (w.target === body) w.fn([]);
+    c.mutate();
     while (frames.length) frames.shift()();
   };
+  c.mutate = () => { for (const w of watchers) if (w.target === body) w.fn([]); };
   // What a person's keyboard does: focus lands on the node, and the page hears focusin.
   c.press = node => { node.focus(); for (let n = node; n; n = n.parent) for (const fn of n.listeners.focusin || []) fn({ type: "focusin", target: node, isTrusted: true }); };
   c.status = () => doc.body.querySelector('[role="status"][aria-live="polite"]');
@@ -181,6 +182,16 @@ test("focus a person moved elsewhere, or a closed dialog, is left alone", () => 
   doc.activeElement = doc.body;
   c.settle();
   assert.equal(doc.activeElement, doc.body, "a closed dialog takes nothing");
+});
+
+test("an answer arriving before the opening frame is still announced", () => {
+  const { c, el, body } = page();
+  c.modal("Ports", "");
+  body.replaceChildren(el("p", {text:"Loading"}));
+  c.mutate();
+  body.replaceChildren(el("h3", {text:"Open ports"}));
+  c.settle();
+  assert.equal(c.status().textContent, "Open ports");
 });
 
 test("a new heading or notice in the same dialog is read out through a polite status line", () => {
