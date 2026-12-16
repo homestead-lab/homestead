@@ -517,7 +517,7 @@ const UI = (() => {
   /* A failed load: what went wrong and Try again, never an empty list. In a
      dialog it brings its footer, so Close still works (#507). */
   const error = (err, { retry = "", title = "This could not be loaded", dialog = false } = {}) => {
-    const again = retry ? button("Try again", retry, { icon: "refresh", kind: dialog ? "pri" : "" }) : "";
+    const again = retry ? button("Try again", retry, { icon: "refresh", kind: dialog ? "pri" : "", attrs: dialog ? "data-dialog-retry" : "" }) : "";
     const box = callout("bad", title, `<p>${text(err?.message || err || "Something went wrong.")}</p>`);
     if (dialog) return box + actions(cancel("Close") + again);
     return `<div class="ui-error">${box}${again ? `<div class="ui-error-actions">${again}</div>` : ""}</div>`;

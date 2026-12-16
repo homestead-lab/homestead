@@ -1,5 +1,6 @@
 // Demo-only browser check (#486): a dialog takes focus when it opens, keeps
-// Tab inside it, gives focus back when it closes, and its ✕ is a named button.
+// Tab inside it, keeps focus and says what changed when it redraws, gives
+// focus back when it closes, and its ✕ is a named button.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 const base = process.env.HOMESTEAD_URL || "http://127.0.0.1:4173";
@@ -46,6 +47,45 @@ try {
     "a click on the toast's text reaches what is under it");
   await page.mouse.click(10, 300);
   assert.equal(await error.count(), 0, "the next click elsewhere clears the error");
+
+  // A dialog that redraws its body keeps focus inside it: on the redrawn
+  // Try again, else on the title; a new heading is read out politely.
+  await page.evaluate(() => modal("Ports · host-a", UI.error("timed out", { retry: "void 0", dialog: true })));
+  await page.getByRole("button", { name: "Try again" }).focus();
+  await page.evaluate(() => { document.getElementById("mbody").innerHTML = UI.error("timed out", { retry: "void 0", dialog: true }); });
+  assert.equal(await page.evaluate(() => document.activeElement?.closest("#mbody") && document.activeElement.textContent.trim()), "Try again",
+    "focus stays on the redrawn Try again");
+  await page.evaluate(() => { document.getElementById("mbody").innerHTML = "<h3>Open ports</h3><p>22, 443</p>"; });
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "mtitle", "with the button gone, focus is on the title");
+  const status = page.locator('#modal [role="status"][aria-live="polite"]');
+  await page.waitForFunction(() => document.querySelector('#modal [role="status"]')?.textContent === "Open ports");
+  assert.equal(await status.evaluate(el => !el.closest("#mbody") && el.getClientRects().length > 0 && el.getBoundingClientRect().width <= 1), true,
+    "the status line sits in the dialog, outside the body, out of sight");
+  await page.evaluate(() => { document.getElementById("mbody").innerHTML = '<h3>Ready<span hidden>old text</span><span aria-hidden="true">icon</span></h3>'; });
+  await page.waitForFunction(() => document.getElementById("mstatus").textContent === "Ready");
+  await page.evaluate(() => { document.getElementById("mbody").innerHTML = UI.callout("warn","Failed","Check again"); });
+  await page.waitForFunction(() => !document.getElementById("mstatus").textContent);
+  await page.evaluate(() => {
+    STATE.data.ipam = {subnets:["A","B"].map((name,i) => ({name,cidr:"192.0."+i+".0/24"}))};
+    ipamSubnets();
+  });
+  const remove = page.locator("#is_rows").getByRole("button", { name: "Remove" });
+  await remove.nth(1).press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "mtitle");
+  await page.keyboard.press("Enter");
+  assert.equal(await remove.count(), 1, "Enter never removes the other subnet");
+  await page.evaluate(() => modal("Ports · host-a", ""));
+  // A text field redrawn while a person types keeps the caret where it was.
+  const field = '<input id="testCaret" value="hello">';
+  await page.evaluate(html => { document.getElementById("mbody").innerHTML = html; }, field);
+  await page.locator("#testCaret").focus();
+  await page.keyboard.press("End");
+  await page.evaluate(html => { document.getElementById("mbody").innerHTML = html; }, field);
+  await page.keyboard.type("XY");
+  assert.equal(await page.locator("#testCaret").inputValue(), "helloXY", "typing goes on after the redraw where it was");
+  await page.evaluate(() => closeModal());     // typed text would make Escape ask first
+  await page.locator("#modal.hidden").waitFor({ state: "attached" });
+  assert.equal(await status.textContent(), "", "closing clears it");
   assert.deepEqual(errors, []);
 
   // ask() and askText() fit their box: the button bar reached 4px past each
@@ -114,5 +154,5 @@ try {
     assert.deepEqual(sizedErrors, [], `no page errors at ${width}px`);
     await sized.close();
   }
-  console.log("Dialog focus, prompts, notifications, consent, section navigation and detail controls passed at desktop and phone widths.");
+  console.log("Dialog focus, redraws, prompts, notifications, consent, section navigation and detail controls passed at desktop and phone widths.");
 } finally { await browser.close(); }
