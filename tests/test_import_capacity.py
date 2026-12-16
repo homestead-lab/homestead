@@ -264,7 +264,7 @@ class ImportCapacityTests(unittest.TestCase):
         self.assertEqual("/api/icons/persisted.svg", prepared["deployment"]["metadata"]["annotations"]["homestead.io/icon"])
 
     def test_preview_requires_same_admin_role_as_import(self):
-        self.assertIn("/api/import/preview", server.ADMIN_ROUTES)
+        self.assertEqual("admin", server.needed_role("/api/import/preview", "POST"))
 
 
 class ImportInterlockTests(unittest.TestCase):

@@ -154,8 +154,8 @@ class SourceTrustTests(unittest.TestCase):
         self.assertEqual(["PUT"],[row[0] for row in self.sent])
 
     def test_trust_endpoints_require_admin(self):
-        self.assertIn("/api/sources/scan",server.ADMIN_ROUTES)
-        self.assertIn("/api/sources/trust",server.ADMIN_ROUTES)
+        self.assertEqual("admin", server.needed_role("/api/sources/scan", "POST"))
+        self.assertEqual("admin", server.needed_role("/api/sources/trust", "POST"))
 
 
 class SourceProbeTests(unittest.TestCase):

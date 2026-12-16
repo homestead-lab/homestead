@@ -274,7 +274,7 @@ class VMMutationJobTests(unittest.TestCase):
 
     def test_recovery_routes_are_admin_only_and_monitor_does_not_write(self):
         for suffix in ("preview", "resolve"):
-            self.assertIn("/api/operations/vm-recovery/" + suffix, server.ADMIN_ROUTES)
+            self.assertEqual("admin", server.needed_role("/api/operations/vm-recovery/" + suffix, "POST"))
         item = {"progress": 20, "ref": {"phase": "writing"}}
         self.assertEqual("running", job.status(item)[0])
         self.assertFalse(job.cancel_plan(item)["can"])
@@ -503,7 +503,7 @@ class UncertainCreateRemovalTests(unittest.TestCase):
 
     def test_the_removal_routes_are_admins_and_kept_from_agents(self):
         for suffix in ("removal-preview", "remove"):
-            self.assertIn("/api/operations/vm-recovery/" + suffix, server.ADMIN_ROUTES)
+            self.assertEqual("admin", server.needed_role("/api/operations/vm-recovery/" + suffix, "POST"))
             self.assertEqual("admin", POLICY.role("/api/operations/vm-recovery/" + suffix, "POST"))
 
     def write_record_without_the_vm(self):

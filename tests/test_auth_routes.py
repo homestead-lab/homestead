@@ -553,7 +553,7 @@ class Home(unittest.TestCase):
                      "/api/auth/role", "/api/auth/users/delete"):
             with self.subTest(path=path):
                 self.assertEqual("homestead_auth_routes", getattr(ROUTES.find("POST", path), "module", None))
-                self.assertIn(path, server.ADMIN_ROUTES)        # listed from the module's role, not by hand
+                self.assertEqual("admin", server.needed_role(path, "POST"))
 
     def test_an_in_process_account_change_without_a_connection_changes_nothing(self):
         import homestead_routes as ROUTES
