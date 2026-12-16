@@ -340,6 +340,11 @@ window.operationActive = operationActive;
 // back to 3 s (refreshOperations(true)).
 const OPERATION_POLL = {active: 3000, settled: 10000, idle: 15000, hidden: 60000, settleAfter: 60000};
 let operationsSeen = "", operationsChangedAt = 0;
+// The minute last drawn: job ages ("2m") move on even when the jobs do not.
+// Equal markup is still skipped (writeJobMarkup), so this costs at most one
+// morph a minute.
+let operationsMinute = -1;
+const currentMinute = () => Math.floor(Date.now() / 60000);
 
 function operationPollDelay(immediate) {
   if (document.hidden) return OPERATION_POLL.hidden;
@@ -373,8 +378,10 @@ async function refreshOperations(immediate = false) {
     if (previousMove?.updated_at !== currentMove?.updated_at || previousMove?.move.phase !== currentMove?.move.phase)
       window.refreshCombinationMove?.();
     const seen = JSON.stringify(STATE.data.operations);
-    if (seen !== operationsSeen || wasStale || immediate || STATE.data.impactJobs === undefined) {
-      operationsSeen = seen; operationsChangedAt = Date.now();
+    const changed = seen !== operationsSeen || wasStale || immediate || STATE.data.impactJobs === undefined;
+    if (changed) { operationsSeen = seen; operationsChangedAt = Date.now(); }
+    if (changed || currentMinute() !== operationsMinute) {
+      operationsMinute = currentMinute();
       renderOperations();
     }
   } catch (_) { STATE.operationsStale = true; paintJobsDialog(); }
