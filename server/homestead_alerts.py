@@ -209,7 +209,9 @@ def observe(results, now=None):
                         row.pop("worsening_since", None)
                         fresh.append(entry)
                     continue
-                if fact.get("event") and seeding:
+                # The first eligible destination is actionable on installation.
+                # Other event sources may contain a backlog of old events.
+                if fact.get("event") and seeding and source != "cluster-update":
                     row["announced"] = -1
                 # A condition may ask to be held longer before it is raised:
                 # one that settles by itself on its own time (a cluster

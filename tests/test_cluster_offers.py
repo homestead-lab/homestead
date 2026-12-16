@@ -1,0 +1,126 @@
+"""The bell follows the chosen cluster destination without approving a move."""
+from contextlib import nullcontext
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+import server
+import homestead_cluster_offers as OFFERS
+
+
+class ClusterOffers(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(OFFERS.ALERTS, "DATA_DIR", directory))
+        self.platform = self.enterContext(patch.object(OFFERS.COMPONENTS, "platform", return_value={"distribution":"k3s"}))
+        self.strategy = self.enterContext(patch.object(OFFERS.POLICY, "strategy", return_value="validated"))
+        self.jobs = self.enterContext(patch.object(OFFERS.OPS, "snapshot", return_value=[]))
+        self.installed = {"spec": {"parts": {}}, "move":{"steps":2,"status":"needs-tests","target_id":"A","untested":1}}
+        self.report = {"strategy":"validated", "installed_combination":self.installed, "components":[]}
+        self.read = self.enterContext(patch.object(OFFERS.COMPONENTS, "report", return_value=self.report))
+        self.latest = self.enterContext(patch.object(OFFERS.CUSTOM, "options", return_value={"latest":None}))
+        self.hosts = {"a":{"kernel_update":{}}}
+        self.enterContext(patch.object(OFFERS.HOST, "report", return_value={"hosts":self.hosts}))
+        self.sent = []
+
+    def scan(self, leader=lambda: True):
+        OFFERS.check(leader, self.sent.extend, nullcontext)
+
+    def test_first_offer_reaches_the_bell_once_and_routes_to_review(self):
+        self.scan()
+        self.scan()
+        event, = self.sent
+        self.assertTrue(event["event"])
+        self.assertEqual("updates", event["category"])
+        self.assertIn("approval", event["body"])
+        self.assertEqual("/settings?tab=updates#settingsComponents", event["href"])
+        self.assertEqual("Tested cluster update available", event["title"])
+        self.latest.assert_not_called()
+        self.installed["move"]["target_id"] = "B"
+        self.scan()
+        self.assertEqual(2, len(self.sent))
+
+    def test_latest_uses_whole_destination_and_respects_the_strategy(self):
+        self.strategy.return_value = "latest"
+        self.scan()
+        self.assertFalse(self.sent)
+        self.latest.return_value = {"latest":{"parts":{"k3s":"v2","cdi":"v1"}, "kernel":["kernel","revision"]}}
+        self.scan()
+        self.latest.return_value["latest"]["parts"] = {"cdi":"v1","k3s":"v2"}
+        self.scan()
+        self.assertEqual(1, len(self.sent))
+        self.assertIn("Stable", self.sent[0]["title"])
+        self.latest.return_value["latest"]["parts"]["cdi"] = "v2"
+        self.scan()
+        self.assertEqual(2, len(self.sent))
+        self.latest.assert_called_with(latest_only=True)
+        self.read.assert_not_called()
+
+    def test_disabled_incomplete_and_busy_do_not_offer_a_target(self):
+        self.scan(lambda:False)
+        self.strategy.return_value = "custom"
+        self.scan()
+        self.strategy.return_value = "validated"
+        self.jobs.return_value = [{"kind":"combination-move","status":"running"}]
+        self.scan()
+        self.jobs.return_value = []
+        self.platform.return_value["harvester"] = True
+        self.scan()
+        self.read.assert_not_called()
+        self.platform.return_value.clear()
+        self.platform.return_value["distribution"] = "k3s"
+        for field in ("restart_node","waiting_for","no_catalogue"):
+            with patch.dict(self.installed, {field:True}):
+                self.scan()
+        self.installed.pop("move")
+        self.report["components"] = [{"next":"unverified","behind":True}]
+        self.scan()
+        self.assertFalse(self.sent)
+
+    def test_a_move_or_strategy_change_during_a_check_discards_its_answer(self):
+        self.jobs.side_effect = [[], [{"kind":"platform-upgrade","status":"running"}]]
+        self.scan()
+        self.jobs.side_effect = None
+        self.strategy.side_effect = ["validated","latest"]
+        self.scan()
+        self.assertFalse(self.sent)
+
+    def test_a_conditional_destination_needs_disk_clearance(self):
+        self.installed.pop("move")
+        item = {"target":{"id":"id"},"disk_check":{"state":"low"}}
+        self.installed["conditional"] = [item]
+        self.scan()
+        self.assertFalse(self.sent)
+        item["disk_check"]["state"] = "ready"
+        self.scan()
+        self.assertIn("Conditional", self.sent[0]["title"])
+        self.assertIn("disk space", self.sent[0]["body"])
+
+    def test_kernel_and_mixed_host_routes_follow_signed_offers(self):
+        self.installed.pop("move")
+        self.hosts["a"]["kernel_update"] = {"source_id":"source","kernel":"new","target_id":"next"}
+        self.scan()
+        self.assertIn("Kernel new", self.sent[0]["body"])
+        self.hosts["a"] = {"kernel":"old","kernel_update":{"no_match":True}}
+        self.installed["host_differences"] = {"kernel":{"a":"old","b":"new"}}
+        self.installed["newer_set"] = {"id":"combined","kernel":"newer","requires_disk_check":True}
+        self.scan()
+        self.hosts["b"] = {"kernel":"new","kernel_update":{"no_match":True}}
+        with patch.object(OFFERS.CONDITIONAL, "disk_check", return_value={"state":"low"}):
+            self.scan()
+        self.assertEqual(1, len(self.sent))
+        with patch.object(OFFERS.CONDITIONAL, "disk_check", return_value={"state":"ready"}):
+            self.scan()
+        self.assertIn("newer", self.sent[1]["body"])
+
+    def test_scan_interval_and_retry_after_unavailable_read(self):
+        class Done(Exception):
+            pass
+        with (patch.object(OFFERS, "check", side_effect=[ValueError("offline"),None]) as check,
+              patch.object(OFFERS.time, "monotonic", side_effect=[0,0,60,43199,43200,43200])):
+            with self.assertRaises(Done):
+                OFFERS.run(lambda:True, self.sent.extend, nullcontext, unittest.mock.Mock(side_effect=[None,None,None,Done]))
+        self.assertEqual(2, check.call_count)

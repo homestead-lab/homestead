@@ -81,7 +81,11 @@ notifications for every small fluctuation.
 
 The first successful observation seeds existing **events** silently, avoiding
 historical job/release floods. Existing **conditions** are still confirmed and
-raised. Image checks retain their existing twice-daily background schedule.
+raised. The next eligible cluster update is an exception. Homestead announces
+it on the first successful check and remembers the destination across restarts.
+Each cluster checks its own **Validated only** or **Latest stable** strategy
+every 12 hours. The notification opens **Settings → Updates** for review.
+**Custom** has no automatic destination. Image checks run separately twice a day.
 Health suggestions (such as two-member quorum or missing backup coverage) remain
 read-only guidance; this change does not turn every suggestion into a push.
 

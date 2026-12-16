@@ -1057,7 +1057,8 @@ async function validatedVersionsPaint() {
   const from = r.source === "downloaded" ? "downloaded" : "built into this release";
   host.innerHTML = `<div class="combo-policy">
       <div class="combo-line"><strong>Cluster upgrade strategy</strong><div class="combo-switch" role="group" aria-label="Cluster upgrade strategy">${choose("validated", !custom, "Validated only")}${choose("latest", latest, "Latest stable")}${choose("custom", custom && !latest, "Custom")}</div></div>
-      <div class="combo-safety">${icon(custom ? "info" : "shield")}<div>${latest ? "Show one upgrade to the latest stable versions. They may not have been tested together." : custom ? "Choose individual versions or plan a cluster upgrade. Untested combinations are allowed." : "Only offer kernel and platform versions tested together."}</div></div>
+      <div class="combo-safety">${icon(custom ? "info" : "shield")}<div>${latest ? "Show one upgrade to the latest stable versions. They may not have been tested together." : custom ? "Choose individual versions or plan a cluster upgrade. Untested combinations are allowed." : "Only offer kernel and platform versions tested together."}
+        ${!custom || latest ? "Homestead checks every 12 hours and notifies you when a new cluster upgrade is available." : ""}</div></div>
     </div>
     ${UI.more("Tested versions", `<div class="combo-line combo-catalogue">${UI.button("Browse tested combinations", "browseTestedCombinations()")}
       <span class="combo-hint">Version list · ${esc(r.generated.slice(0, 10))} · ${from}</span></div>

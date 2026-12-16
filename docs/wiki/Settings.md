@@ -276,6 +276,11 @@ volume-health and canary checks still apply.
 
 The **Helm** page links to the same review for managed chart upgrades.
 An administrator chooses the **Cluster upgrade strategy** in Settings → Updates.
+
+Every 12 hours, Homestead checks for the next cluster upgrade under **Validated
+only** or **Latest stable**. A new destination appears in the notification bell.
+Enable **Updates** under Personal notifications for push alerts on this device.
+The check never installs an update or restarts a host.
 Homestead remembers the choice for the cluster.
 
 - **Validated only** offers a tested destination for the installed cluster.

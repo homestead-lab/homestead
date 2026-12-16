@@ -1652,7 +1652,7 @@ def start_background_tasks():
     threading.Thread(target=_moves_loop, daemon=True).start()
     # Older join plans each kept a join token in a Secret.
     threading.Thread(target=ONBOARD.tidy_old_plans, daemon=True).start()
-    threading.Thread(target=_alerts_loop, daemon=True).start()
+    OVERVIEW_ROUTES.start_alerts()
     threading.Thread(target=_jobs_loop, daemon=True).start()
     threading.Thread(target=_detached_copies_loop, daemon=True).start()
     threading.Thread(target=_host_fix_loop, daemon=True).start()
