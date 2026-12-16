@@ -290,6 +290,13 @@ def settle_once():
         _waited.update(seconds=time.monotonic() - began, threads=len(threads), running=len(still))
 
 
+def threads_left():
+    """How many threads tests left running when the run's final check began (0 before it),
+    the "N thread(s)" of the network-wait line. tests/test_zz_leak_counts.py ratchets it."""
+    settle_once()
+    return _waited.get("threads", 0)
+
+
 def install():
     """Refuse the real network for the rest of this process (once)."""
     if _installed:

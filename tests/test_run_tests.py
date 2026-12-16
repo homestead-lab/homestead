@@ -167,11 +167,12 @@ class GuardInEveryRunTests(unittest.TestCase):
 
     def test_shared_guards_do_not_displace_tests_from_one_share(self):
         a, b = RUN.test_files()[:2]
-        times = {a.name: 1, b.name: 1, RUN.BOUND_GUARD.name: 10, RUN.GUARD.name: 0}
-        with mock.patch.object(RUN, "test_files", return_value=[a, b, RUN.BOUND_GUARD, RUN.GUARD]), \
+        times = {a.name: 1, b.name: 1, RUN.LEAK_GUARD.name: 1, RUN.BOUND_GUARD.name: 10, RUN.GUARD.name: 0}
+        with mock.patch.object(RUN, "test_files", return_value=[a, b, RUN.LEAK_GUARD, RUN.BOUND_GUARD, RUN.GUARD]), \
                 mock.patch.object(RUN, "load_durations", return_value=times):
             shares = [self.planned(["--shard", f"{k}/2"]) for k in (1, 2)]
-        self.assertEqual([[a, RUN.BOUND_GUARD, RUN.GUARD], [b, RUN.BOUND_GUARD, RUN.GUARD]], shares)
+        guards = [RUN.LEAK_GUARD, RUN.BOUND_GUARD, RUN.GUARD]
+        self.assertEqual([[a, *guards], [b, *guards]], shares)
 
     def test_a_changed_run_ends_with_the_guard_once(self):
         files = self.planned(["--changed", "dev"])
@@ -189,6 +190,14 @@ class GuardInEveryRunTests(unittest.TestCase):
             files = self.planned(argv)
             self.assertEqual([RUN.BOUND_GUARD, RUN.GUARD], files[-2:], argv)
             self.assertEqual(1, files.count(RUN.BOUND_GUARD), argv)
+
+    def test_the_leak_count_guard_runs_once_before_the_other_two(self):
+        """test_zz_leak_counts counts what the whole run left, so it comes after every other file."""
+        self.assertIn(RUN.LEAK_GUARD, RUN.test_files())
+        for argv in (["--shard", "1/4"], ["--shard", "4/4"], ["--shard", "3/8"], ["--changed", "dev"]):
+            files = self.planned(argv)
+            self.assertEqual([RUN.LEAK_GUARD, RUN.BOUND_GUARD, RUN.GUARD], files[-3:], argv)
+            self.assertEqual(1, files.count(RUN.LEAK_GUARD), argv)
 
 
 class TimedShardTests(unittest.TestCase):
