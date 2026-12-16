@@ -975,7 +975,7 @@ const attachedWorkloads = volume => volume.attached
 if (typeof module === "object" && module.exports) module.exports = {
   volumeUse, volumeCopiesTip, volumeUseCell, volumeBusy, volumeProgressBar,
   volumeHealthCell, volumeActionItems, volumeActions, forecastWhen, forecastDate, forecastTone, forecastFor,
-  volumeUsageCell, volumeProgressPoll, volumeProgressWatch, shareGuestWindowsNote, otherVolumesHtml,
+  validFileUsage, offlineFileUsage, volumeUsageCell, volumeProgressPoll, volumeProgressWatch, shareGuestWindowsNote, otherVolumesHtml,
   storageLoad, partReading, filterStorageRows, viewStorage, storagePaint, volumeDeleteConfirmationValid, releasedBesideCurrent,
   volumeDeleteTarget, v2Summary, V2_HOW, v2Mark, v2Item, storageClassesPaint, homesteadClassLine, storageClassCard,
   storageClassOurs, storageClassTags, fileSize, monacoBase, monacoLoading, monacoLanguage, loadMonaco, monacoTheme, mountEditor,
