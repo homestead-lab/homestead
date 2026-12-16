@@ -83,7 +83,7 @@ function dashboardAlert(items) {
    working on) are not faults (#941), so they stay neutral with a pulsing
    dot. Dashed is "not there yet": CHECKING before the first answer, UNKNOWN when there is no verdict
    (null, or the server's "unknown"), and the last verdict once it is a
-   minute old. h undefined (a server without the field) leaves the pill be. */
+   minute old, its age then in its text. h undefined (a server without the field) leaves the pill be. */
 function paintHealthPill(h) {
   const pill = $("#healthPill");
   if (!pill || h === undefined) return;
@@ -93,9 +93,13 @@ function paintHealthPill(h) {
   const busy = ["starting", "updating", "repairing", "maintenance"].includes(state);
   const age = unread || typeof h.age_s !== "number" ? null : h.age_s;
   const extra = unread ? " pending" : busy ? " busy" : "";
-  pill.className = `ui-chip ${tone}${extra}${age !== null && age >= 60 ? " stale" : ""}`;
-  // role="status": a rewritten text is read out again, so only when it changes.
-  if (pill.textContent !== state.toUpperCase()) pill.textContent = state.toUpperCase();
+  const old = age !== null && age >= 60;
+  pill.className = `ui-chip ${tone}${extra}${old ? " stale" : ""}`;
+  // An old verdict says how old in its text, not only on hover: a phone has
+  // no hover (#1797). role="status": a rewritten text is read out again, so
+  // only when it changes - for the age, once a minute.
+  const label = old ? `${state.toUpperCase()} · ${fmtAgo(age)}` : state.toUpperCase();
+  if (pill.textContent !== label) pill.textContent = label;
   pill.dataset.state = state;
   const checked = age === null ? "" : age < 10 ? "checked just now" : age < 60 ? `checked ${age}s ago` : `checked ${fmtAgo(age)}`;
   // An "unknown" verdict that says why (a part not read, #1002) says so.

@@ -282,6 +282,7 @@ function go(v, options = {}) {
   // STATE.busy: views read STATE.busy as "a quiet refresh is running".
   const page = window.NAV_TOKEN;
   STATE.loadingFor = page; STATE.loadingSince = Date.now();
+  staleRefreshReset(page);
   Promise.resolve(fn()).then(() => { if (page === window.NAV_TOKEN) return applyDeepLink(v, locationParams || options.params || {}); })
     .then(() => { if (anchor && STATE.view === v) window.focusInPage?.(anchor, mark); })
     .catch(e => { resetPaint(); V().innerHTML = UI.error(e, { retry: `go(${jsArg(v)})` }); })
@@ -320,23 +321,63 @@ async function refresh(force, signal) {
   const owner = STATE.refreshRead = {page, signal, quiet: !force};
   // Even a page helper waiting on something other than fetch must release
   // the refresh lock when this tick ends. Navigation has its own guard.
-  let cancel;
+  // How it went, for the notice of old data (null: neither way).
+  let cancel, worked = null;
   try {
     if (signal?.aborted) return false;
-    if (!signal) { await fn(); return true; }
+    if (!signal) { await fn(); return worked = true; }
     const ended = new Promise(resolve => {
       cancel = () => resolve(false);
       signal.addEventListener("abort", cancel, {once:true});
     });
-    return await Promise.race([Promise.resolve(fn()).then(() => true), ended]);
+    const done = await Promise.race([Promise.resolve(fn()).then(() => true), ended]);
+    // Given up on as too slow is a failure; stopped on purpose is neither.
+    if (done || signal.reason?.name === "TimeoutError") { worked = done; if (!done) owner.unanswered = true; }
+    return done;
   }
-  catch (e) { if (force) toast(e.message || "This page could not be refreshed", "bad"); return false; }
+  catch (e) { worked = false; if (force) toast(e.message || "This page could not be refreshed", "bad"); return false; }
   finally {
     if (cancel) signal.removeEventListener("abort", cancel);
     if (STATE.refreshRead === owner) { STATE.busy = false; delete STATE.refreshRead; }
+    // A read the page kept to itself (Volumes keeps its last answer) fails the tick too.
+    if (worked !== null) noteRefresh(page, worked && !owner.unanswered, !!owner.unanswered);
   }
 }
 window.refresh = refresh;
+
+/* Old data says so (#1797). A refresh that fails leaves the page as it was,
+   which looks current; the health pill only dashes. After STALE_AFTER
+   refreshes of this page in a row that failed, one band under the header says
+   since when it has not updated, and the next refresh that works takes it
+   away. A tick skipped (another running, the page loading, a dialog open)
+   counts neither way. The band is written only when its words change, so an
+   idle page is never repainted. */
+const STALE_AFTER = 3;
+const staleRefresh = { page: null, fails: 0, since: 0, unanswered: false };
+function staleRefreshReset(page) {
+  Object.assign(staleRefresh, { page, fails: 0, since: Date.now(), unanswered: false });
+  paintStaleNotice();
+}
+function noteRefresh(page, worked, unanswered) {
+  if (page !== window.NAV_TOKEN) return;
+  if (staleRefresh.page !== page) Object.assign(staleRefresh, { page, fails: 0, since: 0, unanswered: false });
+  if (worked) Object.assign(staleRefresh, { fails: 0, since: Date.now() });
+  else Object.assign(staleRefresh, { fails: staleRefresh.fails + 1, since: staleRefresh.since || Date.now(), unanswered });
+  paintStaleNotice();
+}
+function paintStaleNotice() {
+  const show = staleRefresh.fails >= STALE_AFTER;
+  // Empty in index.html from the start: a live region added with its words
+  // already in it is not read out by every screen reader.
+  const band = $("#staleNotice");
+  if (!band) return;
+  const words = !show ? "" : `${staleRefresh.unanswered ? "No answer from Homestead" : "This page could not be refreshed"} since ${fmtClock(staleRefresh.since)}`;
+  if ((band.dataset.words || "") === words) return;
+  band.dataset.words = words;
+  band.classList.toggle("hidden", !show);
+  band.innerHTML = show ? `<div class="setup-return-copy"><b>${esc(words)}</b><div>The page shows what was read then. It updates once a refresh works.</div></div>
+    <div class="row">${UI.button("Try again", "refresh(true)")}</div>` : "";
+}
 
 /* The main refresh loop is a UI.poll that is not a dialog's (closing one must
    not stop it). window.__loopTimer is its handle: .stop() ends it. A tab coming

@@ -59,7 +59,7 @@ test("identical job markup leaves the dialog and its focus alone", () => {
 test("a late page read is aborted and cannot hold the next refresh", async () => {
   let signal, count = 0;
   const {ctx, load} = page({fetch:(_url,opts) => {signal = opts.signal;return new Promise(()=>{});},
-    $:()=>({classList:{contains:()=>true}}), pageLoading:()=>false});
+    $:()=>({classList:{contains:()=>true}}), pageLoading:()=>false, noteRefresh:()=>{}});
   load("core-api");
   load("app", "async function refresh(force,", "window.refresh = refresh;");
   ctx.STATE.view = "nodes";
