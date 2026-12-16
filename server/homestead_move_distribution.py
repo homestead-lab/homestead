@@ -120,7 +120,8 @@ def _progress(item, parent, step):
         # If the API reply is lost, observe this host. Never retry a write or
         # give another host permission just because a worker was restarted.
         OPS.checkpoint(item)
-        COMPONENTS._write_plans(step["to"], reviewed=True, host=target, operation=item["id"])
+        COMPONENTS._write_plans(step["to"], reviewed=True, host=target, operation=item["id"],
+                                controller_identity=latest.get("controller_identity"))
     return "running", progress, f"Updating {name} · host {sent + 1} of {len(order)}."
 
 

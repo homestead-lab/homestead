@@ -1,4 +1,4 @@
-"""Review first-host monitoring or a Homestead update after a completed change."""
+"""Review recoverable stops in an approved cluster upgrade."""
 import copy
 import re
 import time
@@ -8,6 +8,7 @@ import homestead_combinations as COMBINATIONS
 import homestead_operations as OPS
 import homestead_os_canary as CANARY
 import homestead_validated as POLICY
+import homestead_validation_parts as PARTS
 
 
 class ReleaseChanged(ValueError):
@@ -42,9 +43,26 @@ def _probe_stop(item):
         "The other hosts were left as they are Cancel the remaining steps to start a new review.")
 
 
+def controller_stop(item):
+    # Through dev.46 only this exact pre-reservation refusal was persisted.
+    # Never infer a safe retry from a log line or a generic dispatch error.
+    ref = item["ref"]
+    index = ref.get("idx")
+    steps = ref.get("plan", {}).get("steps", [])
+    return (not ref.get("child") and not ref.get("release_stop")
+            and type(index) is int and 0 <= index < len(steps)
+            and steps[index]["part"] in PARTS.DISTRIBUTIONS
+            and (ref.get("controller_stop") is True or item.get("message") == (
+                "Move paused. Review the Kubernetes controller separately. Homestead cannot confirm who manages it. "
+                "Cancel the remaining steps to start a new review.")))
+
+
 def eligible(item):
     ref = item["ref"]
     obs = ref.get("observation") or {}
+    if controller_stop(item):
+        return (item["status"] == "running" and ref.get("stage") == "paused"
+                and ref.get("approved") is True and not item.get("cancel_request"))
     if ref.get("release_stop") is True:
         return bool(item["status"] == "running" and ref.get("stage") == "paused"
                     and ref.get("approved") is True and not item.get("cancel_request")
@@ -68,6 +86,9 @@ def can_skip_wait(item):
 
 
 def summary(item):
+    if controller_stop(item):
+        return ("Homestead could not verify who manages Kubernetes upgrades. The Kubernetes update hasn’t started. "
+                "Check the controller and cluster health again to continue.")
     if item["ref"].get("release_stop"):
         ref = item["ref"]
         step = ref["plan"]["steps"][ref["idx"]]
@@ -135,7 +156,20 @@ def _idle(items, item):
     other = [j for j in items if j["id"] != item["id"]]
     POLICY.require_idle_platform(other, OPS.TERMINAL)
     children = [j for j in other if j["ref"].get("move_id") == item["id"] and j["kind"] in ("os-rollout", "platform-upgrade")]
-    if item["ref"].get("release_stop"):
+    if controller_stop(item):
+        ref = item["ref"]
+        completed = ref["plan"]["steps"][:ref["idx"]]
+        if len(children) != len(completed):
+            raise ValueError("Cannot confirm which updates started. Check Jobs and start a new review.")
+        for index, step in enumerate(completed):
+            matches = [j for j in children if j["ref"].get("move_step") == index]
+            kernel = step["part"] == "kernel"
+            if (len(matches) != 1 or matches[0]["status"] != "succeeded" or matches[0].get("cancel_request")
+                    or matches[0]["kind"] != ("os-rollout" if kernel else "platform-upgrade")
+                    or not kernel and any(matches[0]["ref"].get(key) != value for key, value in (
+                        ("component", PARTS.REGISTRY[step["part"]].row), ("from", step["from"]), ("to", step["to"])))):
+                raise ValueError("Cannot confirm the completed updates. Check Jobs and start a new review.")
+    elif item["ref"].get("release_stop"):
         # Jobs may have trimmed older steps. The current child is retained
         # until its parent advances. Verify its exact identity on both reads.
         ref = item["ref"]
@@ -153,11 +187,15 @@ def _idle(items, item):
         raise ValueError("Wait for the current host update or restart to finish.")
 
 
-def _inspect_release(item, ref, expires):
+def _inspect_remaining(item, ref, expires):
     import homestead_combination_move as M
     plan = ref["plan"]
-    boundary = ref["idx"] + 1
-    monitor = boundary == 1 and bool(plan.get("first_host"))
+    controller = controller_stop(item)
+    # A controller refusal precedes the current step. A release stop follows it.
+    boundary = ref["idx"] if controller else ref["idx"] + 1
+    monitor = not controller and boundary == 1 and bool(plan.get("first_host"))
+    if controller:
+        ref["controller_identity"] = M.COMPONENTS.review_controller(recovery=True)
     if monitor:
         M.KERNEL.check_first_settings(plan["first_host"])
     M._check_live(ref, boundary, review_release=True)
@@ -172,14 +210,16 @@ def _inspect_release(item, ref, expires):
     ref["checksum"] = M._digest(plan)
     view = {}
     M.job_view(item, view)
-    result = dict(id=item["id"], expires=expires, release_review=True, monitor=monitor,
-                  release=plan["steps"][boundary - 1]["spec"]["homestead"],
+    result = dict(id=item["id"], expires=expires, monitor=monitor,
+                  release=(plan["steps"][boundary - 1]["spec"] if boundary else plan["source"])["homestead"],
                   finished=[step["name"] for step in view["move"]["steps"][:boundary]],
                   steps=view["move"]["steps"][boundary:],
                   downtime=[dict(host=node, claim=disk["claim"], paused=bool(disk.get("workload")))
                             for node, disks in plan.get("downtime", {}).items() if node in hosts
                             for disk in disks.values()])
-    token = M._digest([result, item["ref"]["checksum"], ref["checksum"], ref["idx"], ref["child"], ref["deadline"]])
+    result["controller_review" if controller else "release_review"] = True
+    token = M._digest([result, item["ref"]["checksum"], ref["checksum"], ref["idx"], ref.get("child"),
+                       ref.get("controller_identity"), ref["deadline"]])
     return item, ref, {**result, "token": token}
 
 
@@ -193,9 +233,9 @@ def _inspect(ident, expires=None, *, skip_wait=False):
         raise ValueError("This upgrade is no longer waiting for recovery. Check Jobs.")
     M._require_approval(item)
     ref = copy.deepcopy(item["ref"])
-    if ref.get("release_stop"):
+    if ref.get("release_stop") or controller_stop(item):
         _idle(items, item)
-        return _inspect_release(item, ref, expires)
+        return _inspect_remaining(item, ref, expires)
     plan = ref["plan"]
     obs, first = ref["observation"], plan["first_host"]
     if (plan["steps"][0].get("node") != first["name"]
@@ -295,7 +335,11 @@ def resume(body, *, skip_wait=False):
             if item != original or time.time() >= result["expires"] or (skip_wait and not can_skip_wait(item)):
                 raise ValueError("The job changed or this review expired. Check Jobs.")
             _idle(txn.items, item)
-            if result.get("release_review"):
+            if result.get("controller_review"):
+                ref.pop("controller_stop", None)
+                item["ref"] = {**ref, "stage": "ready"}
+                message = "Checking health again before starting the Kubernetes update."
+            elif result.get("release_review"):
                 # Consume the same successful child through the usual resolver.
                 # This also starts first-host monitoring when it is still due.
                 ref.pop("release_stop")

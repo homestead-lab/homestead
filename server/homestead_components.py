@@ -301,6 +301,53 @@ def _operator_chart_owner(chart):
     return ""
 
 
+class ControllerOwnership(ValueError):
+    """A reviewed Kubernetes step stopped before any child job was reserved."""
+
+
+def _controller_identity(chart):
+    meta = chart.get("metadata") or {}
+    if (meta.get("name") != SUC_CHART or meta.get("namespace") != HELM_NS
+            or not meta.get("uid") or not meta.get("generation") or meta.get("deletionTimestamp")):
+        raise ValueError("The Kubernetes upgrade controller changed. Check its installation and review again.")
+    return [meta["uid"], meta["generation"]]
+
+
+def review_controller(*, recovery=False):
+    """Only confirmed absence of both chart and API permits a first installation."""
+    missing = object()
+    try:
+        chart = KUBE.get_optional(f"/apis/helm.cattle.io/v1/namespaces/{HELM_NS}/helmcharts/{SUC_CHART}",
+                                  read=kget, missing=missing)
+        if chart is missing:
+            if KUBE.get_optional("/apis/upgrade.cattle.io/v1", read=kget, missing=missing) is not missing:
+                raise ValueError("Another tool manages Kubernetes upgrades. Use that tool to update Kubernetes first.")
+            if recovery:
+                raise ValueError("The upgrade controller was removed. Start a new upgrade review.")
+            return None
+        if not chart:
+            raise ValueError("Cannot confirm the Kubernetes upgrade controller installation. Check again.")
+        if OPERATOR_MANIFESTS.external(chart):
+            raise ValueError("Another tool manages the upgrade controller. Use that tool to update Kubernetes first.")
+        if _operator_chart_owner(chart):
+            raise ControllerOwnership(
+                f"Ask an administrator to verify who installed {SUC_CHART} in {HELM_NS}. "
+                "Only a verified Homestead installation should have the homestead.io/managed=true label.")
+        identity = _controller_identity(chart)
+        if not _controller_ready():
+            raise ValueError("The Kubernetes upgrade controller is not ready. Wait for it to recover and check again.")
+        for name in PLAN_NAMES:
+            if KUBE.get_optional(f"{PLANS}/{name}", read=kget, missing=missing) is not missing:
+                raise ValueError(f"An earlier Kubernetes upgrade plan ({name}) still exists. Check Jobs before continuing.")
+        if any(_upgrade_work().values()):
+            raise ValueError("Wait for the current Kubernetes upgrade jobs to finish, then check again.")
+        return identity
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError("Could not check the Kubernetes upgrade controller. Check cluster access and try again.") from error
+
+
 def _image_tag(path):
     ds = _get(path) or {}
     containers = (((ds.get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or []
@@ -698,7 +745,9 @@ def _reviewed_move_step(move_id, child_id=None):
     elif found["id"] == "cluster":
         controller = _helmchart(SUC_CHART)
         if controller and _operator_chart_owner(controller):
-            raise ValueError("Review the Kubernetes controller separately. Homestead cannot confirm who manages it.")
+            raise ControllerOwnership("Review the Kubernetes controller separately. Homestead cannot confirm who manages it.")
+        if ref.get("controller_identity") and (not controller or _controller_identity(controller) != ref["controller_identity"]):
+            raise ValueError("The upgrade controller changed after review. Start a new upgrade review.")
         found = found | {"reviewed_controller": True}
     upstream, error = releases(part)
     allowed = [v for v in upstream if v == target or
@@ -865,10 +914,12 @@ def plan_bodies(distribution, target):
              "spec": spec} for name, spec in zip(PLAN_NAMES, (server, agent))]
 
 
-def _write_plans(target, *, reviewed=False, host=None, operation=None):
+def _write_plans(target, *, reviewed=False, host=None, operation=None, controller_identity=None):
     controller = _helmchart(SUC_CHART)
     if not controller or OPERATOR_MANIFESTS.external(controller) or (reviewed and _operator_chart_owner(controller)):
         raise ValueError("Homestead no longer manages system-upgrade-controller. No upgrade Plans were changed.")
+    if controller_identity and _controller_identity(controller) != controller_identity:
+        raise ValueError("The upgrade controller changed after review. No upgrade Plans were changed.")
     distribution = (platform(False) or {}).get("distribution", "")
     bodies = plan_bodies(distribution, target)
     current_plans = {name: KUBE.get_optional(f"{PLANS}/{name}", read=kget) for name in PLAN_NAMES}

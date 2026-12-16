@@ -266,6 +266,22 @@ test("release review identifies the updated host, the immediate next step and fi
   assert.doesNotMatch(details({...review,monitor:true}),/immediately/);
 });
 
+test("controller recovery keeps CDI complete and reviews only k3s and Multus", () => {
+  const run = page();
+  run('$=()=>({}); can=()=>true');
+  run(fs.readFileSync("web/js/operations.js", "utf8"));
+  const steps = ["CDI","k3s","Multus"].map(name => ({name,from:"1",to:"2",tested:false}));
+  const job = {id:"controller",kind:"combination-move",status:"running",message:"Check the controller.",
+    move:{phase:"paused",completed:1,review_recovery:true,controller_review:true,steps}};
+  const html = run("operationCard")(job);
+  assert.match(html,/Kubernetes update paused[\s\S]*Review and continue[\s\S]*CDI[\s\S]*Health checks passed[\s\S]*k3s[\s\S]*Needs attention[\s\S]*Multus[\s\S]*Waiting/);
+  const details = run("moveRecoveryDetails")({controller_review:true,finished:["CDI"],steps:steps.slice(1),downtime:[]});
+  assert.match(details,/Upgrade controller verified[\s\S]*CDI[\s\S]*won’t run again[\s\S]*k3s one host at a time[\s\S]*Multus/);
+  assert.doesNotMatch(html + details,/monitoring|undefined|restart and storage approvals/i);
+  run('can=()=>false');
+  assert.doesNotMatch(run("operationCard")(job),/Review and continue/);
+});
+
 test("a recovered probe puts the review on the first host and leaves the next host waiting", () => {
   const run = page();
   run('$=()=>({}); can=()=>true; fmtNext=()=>"Wed 01:43"');
