@@ -90,6 +90,16 @@ class CandidateSmokeTests(unittest.TestCase):
         self.assertEqual(("smoke-restored", backup["status"]["url"]), (restored["metadata"]["name"],restored["spec"]["fromBackup"]))
         read.assert_called_once_with(guest, "smoke-restore-reader", ["smoke-restored"], ["original-0"])
 
+    def test_checkout_helpers_use_the_same_local_image_without_publishing(self):
+        with patch.object(validation_checkout.subprocess, "check_output", return_value="a"*40), \
+                patch.object(validation_checkout.subprocess, "run") as run:
+            image, archive = validation_checkout.build(Path("work"), "2.9.1-dev.50")
+            alias = "ghcr.io/homestead-lab/homestead:2.9.1-dev.50"
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertEqual(commands[1:], [["docker", "tag", image, alias],
+                                             ["docker", "save", "-o", str(archive), image, alias]])
+            self.assertTrue(image.endswith("a"*40))
+
     def test_checkout_image_is_preloaded_before_install_and_used_by_the_manifest(self):
         guest = Mock(rke2=False)
         with tempfile.TemporaryDirectory() as directory:
@@ -327,6 +337,21 @@ class CandidateSmokeTests(unittest.TestCase):
         rows["unclean-restart"]["machine_id"] = "b" * 32
         with self.assertRaisesRegex(ValueError, "identity"):
             qualify()
+
+    def test_plain_48_denial_is_negative_evidence_and_never_a_kernel_pass(self):
+        for kernel, workaround in (("7.0.0-48-generic",False), ("7.0.0-48-generic",True), ("7.0.0-49-generic",False)):
+            rows = self.kernel_pr_rows(workaround)
+            for name in ("homestead", "unclean-restart"):
+                rows[name]["test_environment"]["kernel"] = kernel
+            rows["console"].update(passed=False, blocked_by="vm")
+            rows["vm"].update(passed=False, detail="the VM crashed: qemu:cpus_kick_thread: Permission denied")
+            results = list(rows.values())
+            if workaround or kernel != "7.0.0-48-generic":
+                with self.assertRaisesRegex(ValueError, "VM"):
+                    validation_vm.qualify_pr(results, workaround, "a"*40)
+            else:
+                self.assertEqual("known-negative", validation_vm.qualify_pr(results, False, "a"*40)["outcome"])
+                self.assertFalse(rows["vm"]["passed"])
 
     def test_only_the_plain_kernel_can_reproduce_the_specific_recorded_qemu_failure(self):
         for workaround in (False, True):

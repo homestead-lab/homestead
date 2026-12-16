@@ -65,8 +65,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
+          bash scripts/validation_kvm.sh
           ls -l /dev/kvm
       - name: ${{ github.event_name == 'pull_request' && 'Test the kernel validator under ordinary disk conditions' || 'Validate ordinary recovery and recovery under disk pressure' }}
         env:

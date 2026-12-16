@@ -609,7 +609,9 @@ def qualify_pr(results, workaround, revision):
         raise ValueError("The ordinary restart is missing original RWO or RWX marker evidence")
     if failures:
         crash = by_name["vm"].get("detail", "")
-        if (workaround or env["kernel"] not in ("7.0.0-43-generic", "7.0.0-44-generic")
+        # Run 49925010287 reproduced this exact plain-kernel denial on -48.
+        # This classifies the PR control only. The VM check remains failed.
+        if (workaround or env["kernel"] not in ("7.0.0-43-generic", "7.0.0-44-generic", "7.0.0-48-generic")
                 or failures != {"vm", "console"}
                 or by_name["console"].get("blocked_by") != "vm" or not crash.startswith("the VM crashed: ")
                 or "qemu:cpus_kick_thread: Permission denied" not in crash):
