@@ -1,5 +1,15 @@
 FROM python:3.12-alpine
 
+# Homestead and its host helpers do not use SQLite. Remove both Python
+# bindings and let apk drop the unused library. Keep the official image's
+# other runtime dependencies, including ones specific to each architecture.
+RUN set -eu; \
+    deps="$(apk info --depends .python-rundeps | awk '/^so:/ && !/^so:libsqlite3[.]/ {print $1}')"; \
+    test -n "$deps"; \
+    apk add --no-network --virtual .homestead-python-rundeps $deps; \
+    rm -r /usr/local/lib/python3.12/sqlite3 /usr/local/lib/python3.12/lib-dynload/_sqlite3.*.so; \
+    apk del --no-network .python-rundeps
+
 # Optional, read-only node allocation collector. Hash-locked binary wheels
 # keep compilers and generation tools out of the runtime image.
 COPY requirements-topology.txt /srv/requirements-topology.txt
@@ -35,6 +45,9 @@ COPY --chown=homestead:homestead server/*.py /srv/
 # start on two cores (#1749). Only /srv's own modules (-l): the probe and console
 # scripts are read as text and sent elsewhere.
 RUN python -m compileall -q -l /srv
+# Check both architectures at build time, including the native helper wheels.
+RUN if apk info --installed sqlite-libs; then exit 1; fi \
+    && python -c "import bz2, ctypes, grpc, lzma, ssl, zlib, google.protobuf, importlib.util; assert importlib.util.find_spec('sqlite3') is None"
 COPY --chown=homestead:homestead scripts/host-console.py scripts/install-console.sh /srv/host-console/
 # The licence and the notices for what the image carries travel with it.
 COPY --chown=homestead:homestead LICENSE THIRD_PARTY_NOTICES.md /srv/
