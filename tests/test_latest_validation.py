@@ -13,6 +13,21 @@ import latest_validation as daily
 REPO = "homestead-lab/homestead"
 
 
+def baseline(guest):
+    from test_qualification_controls import inject_control
+    fixture = copy.deepcopy(guest)
+    inject_control(dict(phase="fresh", trial={"target": {"topology": ci.combinations.HA}}, guests={"pressure": fixture}))
+    control = fixture["pressure_control"]
+    normal, pressured = control["relieved"], control["before"]
+    normal["boots"] = pressured["boots"]
+    for stage in (normal, pressured):
+        for mode, volume in stage["volumes"].items():
+            volume["desired"] = 3
+            volume["replicas"] = [dict(volume["replicas"][0], node=name, disk="disk-" + name, uid=mode + name)
+                                  for name in stage["boots"]]
+    return dict(normal=normal, pressured=pressured)
+
+
 def plans():
     fixture = json.loads(FIXTURE.read_text())
     packages = {"linux-image-7.0.0-44-generic": "7.0.0-44.44", "linux-image-7.0.0-48-generic": "7.0.0-48.48",
@@ -29,6 +44,8 @@ class Publication(unittest.TestCase):
         self.trials = plans()
         self.pair = {p: proof(self.trials["upgrade"], p) for p in daily.PHASES}
         self.pair["fresh"]["trial"] = self.trials["fresh"]
+        guest = self.pair["fresh"]["guests"]["pressure"]
+        guest["pressure_baseline"] = baseline(guest)
         del self.pair["upgrade"]["guests"]["pressure"]
         for receipt in self.pair.values():
             receipt["attempt"] = 1
@@ -71,6 +88,43 @@ class Publication(unittest.TestCase):
         self.pair["upgrade"]["guests"]["smoke"]["kernel_roll"][1].pop("homestead_pod")
         with self.assertRaises(ValueError):
             self.verify(self.new)
+
+    def test_signer_requires_the_same_healthy_copies_at_both_floors(self):
+        pressure = self.pair["fresh"]["guests"]["pressure"]
+        with patch.dict(pressure, pressure_baseline={}), self.assertRaises(ValueError):
+            self.verify(self.new)
+        for stage in ("normal", "pressured"):
+            observed = pressure["pressure_baseline"][stage]
+            for mode in ("rwo", "rwx"):
+                copy = observed["volumes"][mode]["replicas"][-1]
+                for changed in (dict(mode="WO"), dict(failed_at="before"), dict(active=False),
+                                dict(uid="replacement"), dict(healthy_at="later"), dict(state="stopped")):
+                    with self.subTest(stage=stage, mode=mode, changed=changed), patch.dict(copy, changed), self.assertRaises(ValueError):
+                        self.verify(self.new)
+
+    def test_waits_for_all_copies_and_rechecks_after_pressure_before_cutting_power(self):
+        import validation_ha
+        guest = Mock()
+        pressure = self.pair["fresh"]["guests"]["pressure"]["pressure_baseline"]
+        stale = copy.deepcopy(pressure["normal"])
+        stale["volumes"]["rwx"]["replicas"][1]["failed_at"] = "before"
+        def wait(_, probe, seconds):
+            self.assertEqual(seconds, 600)
+            self.assertIn("rwx", probe())
+            self.assertIs(probe(), True)
+        guest.wait.side_effect = wait
+        for changed in (True, False):
+            final = copy.deepcopy(pressure["pressured"])
+            if changed:
+                final["volumes"]["rwx"]["replicas"][0]["mode"] = "WO"
+            fixture = dict(pressure_baseline={}, boots=pressure["normal"]["boots"])
+            with patch.object(runner.checks, "seed"), patch.object(runner.checks, "read_holders"), \
+                    patch.object(runner.checks, "pressure", return_value="25"), \
+                    patch.object(runner.checks, "pressure_snapshot", side_effect=[stale, pressure["normal"], final]), \
+                    patch.object(validation_ha, "reboot", side_effect=RuntimeError("power cut")) as restart:
+                with self.assertRaisesRegex(ValueError if changed else RuntimeError, "rwx" if changed else "power cut"):
+                    runner.vm.restart(guest, "original", "pressure", {}, {}, fixture, members=[guest]*3)
+                self.assertEqual(restart.called, not changed)
 
     def test_recovery_cannot_certify_a_pass_or_a_same_run_warning(self):
         pressure = self.pair["fresh"]["guests"]["pressure"]

@@ -101,6 +101,10 @@ def read_holders(guest, marker, prefix, evidence=None, *, pressure_control=None)
                 seen[mode] = {"reader": reader, "verified": verified,
                               "detail": "original marker matched" if verified else "marker contents differ"}
             except (RuntimeError, subprocess.TimeoutExpired) as error:
+                if re.search(r"cat: [^\n]*/mnt/0/mark['\"]?: No such file or directory", str(error)):
+                    mismatched.add(mode)
+                    if pressure_control is not None:
+                        pressure_control["marker_mismatch"] = True
                 seen[mode] = {"reader": reader, "verified": False, "detail": str(error)[-200:]}
         return all(row["verified"] for row in seen.values()) or "; ".join(
             f"{mode}: {row['detail']}" for mode, row in seen.items())

@@ -378,8 +378,19 @@ def smoke(guest, marker, results, stores, *, observe_apparmor=False):
 
 
 def restart(guest, marker, prefix, evidence, before, fixture, members=None, pressure_nodes=None):
+    baseline = fixture.get("pressure_baseline")
     if prefix == "pressure":
         checks.seed(guest, marker, prefix)
+        if baseline is not None:
+            import qualification_pressure
+            def healthy():
+                baseline["normal"] = checks.pressure_snapshot(guest, members)
+                try:
+                    qualification_pressure.healthy_copies(baseline["normal"], fixture["boots"], pressured=False)
+                except ValueError as error:
+                    return str(error)
+                return True
+            guest.wait("all original copies healthy before simulating low disk space", healthy, 600)
         fixture["original_floor"] = (checks.pressure(guest, members, pressure_nodes) if members else checks.pressure(guest))
     control = fixture.get("pressure_control")
     marker_control = fixture.get("marker_control", control)
@@ -387,6 +398,11 @@ def restart(guest, marker, prefix, evidence, before, fixture, members=None, pres
     if marker_control is not None:
         marker_control.setdefault("marker_mismatch", False)
     checks.read_holders(guest, marker, prefix, before, **options)
+    if prefix == "pressure" and baseline is not None:
+        baseline["pressured"] = checks.pressure_snapshot(guest, members)
+        qualification_pressure.verify_baseline(baseline, fixture["boots"])
+        if fixture["original_floor"] != baseline["normal"]["floor"]:
+            raise ValueError("The storage baseline changed before the power cut")
     if control is not None:
         control["original_floor"] = fixture["original_floor"]
         control["before"] = checks.pressure_snapshot(guest, members)

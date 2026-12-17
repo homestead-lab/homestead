@@ -73,6 +73,18 @@ class PressureCaptureTests(unittest.TestCase):
             checks.read_holders(guest, "marker", "pressure", pressure_control=control)
         self.assertTrue(control["marker_mismatch"])
 
+    def test_missing_file_on_a_running_reader_cannot_be_retried_into_a_pass(self):
+        guest, control = Mock(), {}
+        guest.kubectl.side_effect = ["original-0", RuntimeError("cat: can't open '/mnt/0/mark': No such file or directory"),
+                                     "original-1"]
+        def wait(_, probe, seconds):
+            self.assertIn("No such file", probe())
+            self.assertIn("No such file", probe())
+        guest.wait.side_effect = wait
+        checks.read_holders(guest, "original", "pressure", pressure_control=control)
+        self.assertTrue(control["marker_mismatch"])
+        self.assertEqual(2, guest.kubectl.call_count)
+
     def test_only_the_post_boot_marker_failure_records_elapsed_time_and_blocked_snapshot(self):
         guest, control = Mock(), {}
         guest.ssh.return_value = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"

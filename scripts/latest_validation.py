@@ -128,6 +128,9 @@ def verify_pair(trials, receipts, run, revision, attempt):
             addresses = {node["address"] for node in guest["nodes_before"]}
             if len(addresses) != 3 or guest.get("host_packages") != dict.fromkeys(addresses, packages):
                 raise ValueError("Every daily guest must verify all host packages on three hosts")
+    pressure = receipts["fresh"]["guests"]["pressure"]
+    boots = {row["name"]: row["boot_id"] for row in pressure["nodes_after"]}
+    ci.qualification_pressure.verify_baseline(pressure.get("pressure_baseline") or {}, boots, pressure["checks"])
     ci.validate_preview(receipts["upgrade"], roll, "upgrade", run, revision)
     if any(not str(s.get("homestead_pod", "")).startswith("pod/homestead-")
            for s in receipts["upgrade"]["guests"]["smoke"]["kernel_roll"]):
