@@ -184,6 +184,7 @@
         message: "3 hosts done; 0 restarted; needing a restart: harvester-node2 (harvester-node2: some workloads have no other host to run on)",
         results: [{ node: "harvester-node2", ok: true, note: "updates installed, but the restart was not done: some workloads have no other host to run on", restart_needed: true }] };
       const every = run && run.nodes.length === 3;
+      const monitoring = run && run.nodes.length > 1 && !run.skipped && Date.now() - run.at > 10000;
       return { applies: true, every_s: 21600, checking: { running: false, hosts: [], done: [], failed: {} },
         hosts: Object.fromEntries(Object.keys(DEMO_OS_WAITING).map(name => [name, host(name)])),
         settings: { schedule: { enabled: true, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", one_copy: false, host_data: false, manage: "ubuntu",
@@ -193,8 +194,12 @@
         rollout: !run ? lastRun : ended
           ? { id: "os-2", status: "succeeded", reason: every ? "asked" : "asked-hosts", finished: now, nodes: run.nodes, results: [],
               message: `${run.nodes.length} host${run.nodes.length === 1 ? "" : "s"} done; 0 restarted` }
-          : { id: "os-2", status: "running", reason: every ? "asked" : "asked-hosts", nodes: run.nodes, index: 0, node: { name: run.nodes[0] },
-              message: `${run.nodes[0]}: installing ${DEMO_OS_WAITING[run.nodes[0]].length} updates`, results: [] },
+          : monitoring ? { id:"os-2", status:"running", nodes:run.nodes, index:1, results:[],
+              message:`Monitoring ${run.nodes[0]} before updating the other hosts.`,
+              os_monitoring:{id:"os-2", first:run.nodes[0], next:run.nodes[1], until:run.at / 1000 + 40, token:"demo"} }
+          : { id: "os-2", status: "running", reason: every ? "asked" : "asked-hosts", nodes: run.nodes, index: run.skipped ? 1 : 0, node: { name: run.nodes[run.skipped ? 1 : 0] },
+              message: run.skipped ? `Updating ${run.nodes[1]}` :
+                `${run.nodes[0]}: installing ${DEMO_OS_WAITING[run.nodes[0]].length} updates`, results: [] },
         last: null };
     },
     "/api/os-updates/preview": url => {
@@ -214,6 +219,10 @@
           restart_reasons: node === own ? DEMO_OS_REASONS : node === DEMO_ONE_COPY.node ? DEMO_ONE_COPY.reasons : [],
           // Held only by the one-copy question (#1696): its review asks it.
           one_copy_ask: node === DEMO_ONE_COPY.node, restart_unread: "", busy: "" }; }) };
+    },
+    "/api/os-updates/skip-wait": () => {
+      if (window.__demoOsRun) window.__demoOsRun.skipped = true;
+      return {ok:true, detail:"Checking the first host before continuing the OS update."};
     },
     "/api/os-updates/start": (url, init) => {
       const nodes = JSON.parse(init?.body || "{}").nodes || ["harvester-node2", "harvester-node3", "harvester-node1"];

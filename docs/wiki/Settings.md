@@ -163,6 +163,13 @@ checks keep passing and no new degraded or critical alert is raised in that
 time, the other hosts follow, one at a time. If a check fails, the run stops and
 the other hosts keep what they run.
 
+During a host OS update, an administrator can open **Jobs**, select the
+running OS update and choose **Skip remaining wait…**. The same action is in
+the OS update dialog. Review which host comes next and whether hosts may
+restart. **Skip wait and continue** checks the first host and alerts again.
+An unfinished storage repair still holds up the update. A problem that appears
+later could affect more hosts. The saved wait for future updates stays the same.
+
 During a managed cluster upgrade, an administrator can open **Jobs**, select
 the running upgrade and choose **Skip remaining wait…** under the first host.
 Review the next restart and any downtime. **Keep monitoring** leaves the timer

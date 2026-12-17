@@ -450,6 +450,60 @@ def stop():
     return rollout
 
 
+def _monitoring(state, now):
+    """Describe the remaining timer of this run, including runs started before the skip action existed."""
+    run = state.get("rollout") or {}
+    soak, nodes, results = run.get("soak") or {}, run.get("nodes") or [], run.get("results") or []
+    if (run.get("status") != "running" or run.get("phase") != "canary" or run.get("stop") or run.get("move")
+            or run.get("skip_request") or run.get("canary_passed") or run.get("index") != 1 or len(nodes) < 2
+            or len(results) != 1 or not results[0].get("ok") or results[0].get("node") != nodes[0]
+            or not run.get("id") or not run.get("canary") or run["canary"] != nodes[0] or soak.get("name") != nodes[0]):
+        return None
+    until = soak["since"] + CANARY.wait_of(soak) - (soak.get("credit") or 0)
+    if not soak["since"] <= now < until:
+        return None
+    review = {"id": run["id"], "first": nodes[0], "next": nodes[1], "until": until,
+              "unrestarted": bool(soak.get("unrestarted")), "restart": run.get("restart") or settings(state)["reboot"]}
+    # Bind confirmation to this observation and host order, not the changing countdown or alert cursor.
+    scope = [review, nodes, soak["since"], run.get("last_skip_request")]
+    review["token"] = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+    return review
+
+
+def _active_job(ident):
+    return any(job.get("kind") == "os-rollout" and (job.get("ref") or {}).get("rollout") == ident
+               and job.get("status") == "running" and not job.get("cancel_request") for job in OPS.stored())
+
+
+def skip_wait(body):
+    if not isinstance(body, dict) or body.get("confirm") is not True:
+        raise ValueError("Confirm that you want to skip the remaining monitoring time.")
+
+    def checked():
+        state = _load()
+        review = _monitoring(state, time.time())
+        if not review or review["id"] != body.get("id") or review["token"] != body.get("token"):
+            raise ValueError("The OS update or its monitoring period changed. Check Jobs again.")
+        return state
+
+    # Give the administrator an immediate reason if the host is unhealthy or a repair is unfinished.
+    # Checks can take time, so never hold the rollout lock while asking the cluster.
+    run = checked()["rollout"]
+    verdict, reason = CANARY.watch(copy.deepcopy(run["soak"]), skip_wait=True)
+    if verdict != "go":
+        raise ValueError(reason)
+    with _lock:
+        state = checked()
+        run = state["rollout"]
+        if not _active_job(run["id"]):
+            raise ValueError("This OS update is no longer active. Check Jobs again.")
+        # Only the leader advances a rollout. An offline leader must not act on a stale request later.
+        run["skip_request"] = {"at": time.time(), "token": body["token"]}
+        run["message"] = f"Checking {run['canary']} again before continuing the OS update."
+        _save(state)
+    return {"ok": True, "detail": run["message"]}
+
+
 def _holds(state, want_hold, names):
     """Ubuntu's automatic updates held off (or let go) on each host that has them.
     A host whose install may still be running stays held (#1540)."""
@@ -723,9 +777,27 @@ def step(state, now=None):
         if rollout.get("stop"):
             rollout["phase"] = "next"
             return True
-        verdict, words = CANARY.watch(rollout["soak"], now)
+        # Consume once. A pending check or repair keeps the original wait in force.
+        request = rollout.pop("skip_request", None)
+        skip = False
+        if request:
+            review = _monitoring(state, now)
+            skip = (0 <= now - request["at"] < 120 and review and request["token"] == review["token"]
+                    and _active_job(rollout["id"]))
+            rollout["last_skip_request"] = request["at"]
+        if skip:
+            verdict, words = CANARY.watch(rollout["soak"], now, skip_wait=True)
+        else:
+            verdict, words = CANARY.watch(rollout["soak"], now)
         if verdict == "go":
             rollout["canary_passed"], rollout["phase"] = True, "next"
+            if skip:
+                rollout["wait_skipped_at"] = int(now)
+                first = rollout["results"][0]
+                first["note"] = first.get("note", "").rstrip(".") + ". An administrator skipped the remaining monitoring time."
+        elif verdict == "wait" and request:
+            rollout["message"] = ("Monitoring continues. " + words)[:300]
+            return False
         elif verdict == "stop":
             # A hold, not a host that broke: the run ends "stopped", the other hosts left as they are (#1527).
             rollout["stop"], rollout["phase"] = True, "next"
@@ -1098,6 +1170,8 @@ def _finish(state, rollout, now):
     # A host left alone or that failed is not done (#1530); the last that failed is named below.
     done = sum(1 for r in results if r["ok"])
     words = [f"{done} host{'s' if done != 1 else ''} done", f"{restarted} restarted"]
+    if rollout.get("wait_skipped_at"):
+        words.append("an administrator skipped the remaining monitoring time")
     if rollout.get("canary_failed"):
         # What happened to which host, first (#1527): the canary is the one host done.
         first = results[0] if results else {}
@@ -1463,8 +1537,12 @@ def job_status(item):
     """status(item), with what the host being updated printed (output) noted in
     the job's Log: the job list says only the rollout's own sentence."""
     found = status(item)
-    rollout = _load().get("rollout") or {}
+    state = _load()
+    rollout = state.get("rollout") or {}
+    item.pop("os_monitoring", None)
     if rollout.get("id") == (item.get("ref") or {}).get("rollout"):
+        if not item.get("cancel_request") and (monitor := _monitoring(state, time.time())):
+            item["os_monitoring"] = monitor
         if rollout.get("output"):
             OPS.note_output(item, rollout["output"])
         # One host per managed step. The rollout percentage counts finished
@@ -1489,6 +1567,8 @@ def report(choices=False):
              "settings": settings(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
              "window_skip": state.get("window_skip") if settings(state)["schedule"]["enabled"] else None,
              **{k: v for k, v in hosts.items() if k in ("hosts", "every_s", "checking")}}
+    if monitor := _monitoring(state, time.time()):
+        found["rollout"] = dict(found["rollout"], os_monitoring=monitor)
     if choices:
         own = own_node()
         found["canary_choices"] = sorted(name for name in hosts.get("hosts") or {} if name != own) if own else []
@@ -1743,6 +1823,7 @@ ROUTES = {
     ("GET", "/api/os-updates"): ("viewer", lambda request: report(bool(request.query.get("choices")))),
     ("POST", "/api/os-updates/settings"): ("admin", lambda request: {"ok": True, "settings": save_settings(request.body)}),
     ("POST", "/api/os-updates/stop"): ("admin", lambda request: stop_asked()),
+    ("POST", "/api/os-updates/skip-wait"): ("admin", lambda request: skip_wait(request.body)),
     ("GET", "/api/os-updates/continue"): ("admin", lambda request: continue_preview()),
     ("POST", "/api/os-updates/continue"): ("admin", lambda request: continue_asked(request.body)),
 }

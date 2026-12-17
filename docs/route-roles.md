@@ -434,6 +434,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/os-updates/continue` | admin |  | homestead_os_rollout |
 | GET | `/api/os-updates/preview` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/settings` | admin |  | homestead_os_rollout |
+| POST | `/api/os-updates/skip-wait` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/start` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/stop` | admin |  | homestead_os_rollout |
 | GET | `/api/overview` | viewer |  | homestead_cluster |

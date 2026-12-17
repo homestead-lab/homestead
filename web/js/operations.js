@@ -230,6 +230,28 @@ function renderOperations() {
   if (window.applyRole) window.applyRole();
 }
 
+function osMonitoringAction(monitor) {
+  if (!window.can?.("admin") || !monitor?.token || monitor.until * 1000 <= Date.now()) return "";
+  return `<div class="combo-monitor"><span>Monitoring until ${fmtNext(monitor.until * 1000)}</span>`
+    + UI.button("Skip remaining wait…", `skipOsWait(${JSON.stringify(monitor)})`, {attrs:'data-need="admin"'}) + "</div>";
+}
+
+window.skipOsWait = async monitor => {
+  if (!window.can?.("admin")) return;
+  const next = monitor.restart === "never" ? "Hosts will not restart automatically." : "Hosts may restart if needed.";
+  const first = monitor.unrestarted ? `${monitor.first} still needs a restart. ` : "";
+  if (!await ask(`${first}If health and alert checks pass, Homestead will start updating ${monitor.next}. ${next}\n\nA problem that appears later could affect more hosts. Future updates keep the usual wait.`,
+    {title:`Stop monitoring ${monitor.first} early?`, ok:"Skip wait and continue", cancel:"Keep monitoring"})) return;
+  try {
+    const result = await api("/api/os-updates/skip-wait", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({id:monitor.id, token:monitor.token, confirm:true})});
+    toast(result.detail, "ok");
+  } catch (error) {
+    toast(error.message, "bad");
+  }
+  refreshOperations(true);
+};
+
 function operationCard(operation, previous) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
     <div class="jobitemtop"><div><b>${UI.statusDot(({succeeded:"ok",failed:"bad",cancelled:"neutral"})[operation.status] || "warn")}${esc(operation.title)}</b>
       <span>${operation.move?.phase === "preparing" ? "Before step 1 · Storage checks" : operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
@@ -237,6 +259,8 @@ function operationCard(operation, previous) { return `<article class="jobitem${o
     ${moveProgress(operation, previous)}
     ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
     <div class="jobfoot"><span>${operation.move && operationActive(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
+    ${operation.kind === "os-rollout" && operation.status === "running" && operation.cancellable !== false
+      ? osMonitoringAction(operation.os_monitoring) : ""}
     <div class="jobactions">
       <span class="jobactions-side"><button class="btn sm" data-tip="Every step the job has taken, and the output of the process doing the work" onclick="operationLog(${jsq(operation.id)})">${icon("log")}Log</button>${operationActive(operation) || operation.dismissible === false ? "" : `<button class="btn sm" data-need="operator" data-tip="Remove this finished job from the list. Volumes and the records needed for recovery are kept." onclick="dismissOperation(${jsq(operation.id)})">Dismiss</button>`}</span>
       <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">${operation.move ? "Updates" : "Open"}</button>
