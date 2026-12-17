@@ -393,6 +393,7 @@ function osUpdatesStatusHtml(r) {
   const results = rollout => (rollout.results || []).map(x => `<li><b>${esc(x.node)}</b> · ${esc(x.note)}</li>`).join("");
   if (run) return `${UI.progress(Math.round((run.index || 0) * 100 / Math.max(1, run.nodes.length)),
       { label: run.nodes.length === 1 ? `Updating ${run.nodes[0]}` : `Updating ${osuHosts(run.nodes.length)}, one at a time`, detail: run.message || "" })}
+    ${run.os_monitoring ? osMonitoringAction(run.os_monitoring) : ""}
     ${results(run) ? `<ul class="osu-results small">${results(run)}</ul>` : ""}
     ${osUpdatesHoldsHtml(run)}`;
   // The last run as a notice: a failed one is an error, the rest information (UI.callout).
