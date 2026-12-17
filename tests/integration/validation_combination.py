@@ -245,6 +245,8 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
     image = checkout[0] if checkout else "ghcr.io/homestead-lab/homestead:" + initial["homestead"]
     wait_for_deployment(guest, image)
     observe_stage(guest, trial, phase, "before", receipt, kernel, members)
+    if members:
+        checks.prepare_readers(guest, receipt["nodes_before"])
     marker = uuid.uuid4().hex
     marker_options = {"pressure_control": fixture["marker_control"]} if fixture and "marker_control" in fixture else {}
     if phase == "upgrade":

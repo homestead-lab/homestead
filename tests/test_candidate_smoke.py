@@ -279,6 +279,8 @@ class CandidateSmokeTests(unittest.TestCase):
         guest.kubectl.side_effect = lambda cmd, **kwargs: "pvc-first" if "jsonpath=" in cmd else "controller state"
         data = checks.recovery_diagnostics(guest, "pressure", {})
         for text in ("nodes.longhorn.io -o yaml", "instancemanagers.longhorn.io -o yaml", "auto-salvage",
+                     "logs -l app=pressure-rwo-reader -c check --previous",
+                     "logs -l app=pressure-rwx-reader -c check --previous",
                      "logs -l app=longhorn-manager", "grep -F -- pvc-first"):
             self.assertIn(text, data)
 
@@ -512,6 +514,22 @@ class CandidateSmokeTests(unittest.TestCase):
                 native = json.loads((directory / "results.json").read_text())
                 self.assertNotIn("pr_qualification", native)
                 self.assertIs(native["passed"], False, "ordinary-only results must never qualify a released kernel")
+
+    def test_reader_image_runs_without_volumes_on_every_guest_before_seeding(self):
+        guest = Mock()
+        hosts = ["node-1", "node-2", "node-3"]
+        with patch.object(checks, "resource") as create, patch.object(checks, "wait_for") as wait:
+            checks.prepare_readers(guest, [{"name": n} for n in hosts])
+        pods = [call.args[1] for call in create.call_args_list]
+        self.assertEqual([pod["spec"]["nodeName"] for pod in pods], hosts)
+        for pod, call in zip(pods, wait.call_args_list, strict=True):
+            self.assertNotIn("volumes", pod["spec"])
+            self.assertEqual(pod["spec"]["containers"][0]["image"], checks.READER_IMAGE)
+            self.assertEqual(call.args[1:], ("pod/" + pod["metadata"]["name"], "status.phase", "Succeeded"))
+        guest.kubectl.assert_called_once_with("delete pod prepare-reader-0 prepare-reader-1 prepare-reader-2 --wait=true")
+        with patch.object(checks, "resource"), patch.object(checks, "wait_for", side_effect=RuntimeError("unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                checks.prepare_readers(guest, [{"name": hosts[0]}])
 
     def test_original_writer_detaches_before_readers_start(self):
         guest = Mock()
