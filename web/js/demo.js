@@ -9,7 +9,7 @@
   window.HOMESTEAD_DEMO_SCENARIO = scenario;
   // The running release (scripts/bump_version.py rewrites this line). The samples that
   // show it must equal it: one left at an older value was offered as an update to itself.
-  const DEMO_RELEASE = "2.10.0";
+  const DEMO_RELEASE = "2.10.1-dev.1";
 
   /* What the counters add up to, the way the server computes it. */
   const diskHealth = smart => {
@@ -511,7 +511,7 @@
       // Samples ahead of any release cut so far: a version bump rewrites the
       // running version everywhere in this file, and a sample equal to it was
       // offered as an update to itself.
-      image.candidate_tag = channel === "dev" ? "2.10.0-dev.1" : "2.10.0";
+      image.candidate_tag = channel === "dev" ? "2.11.0-dev.1" : "2.11.0";
       image.candidate = "ghcr.io/homestead-lab/homestead:" + image.candidate_tag;
       return new Response(JSON.stringify(responses["/api/settings"]), { status: 200, headers: { "Content-Type": "application/json" } });
     }
