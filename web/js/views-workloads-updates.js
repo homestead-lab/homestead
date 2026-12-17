@@ -151,6 +151,7 @@ window.rolloutChanged = rolloutChanged;
    and the one-shot send. Sending starts the rollout queue below, which runs on its own: it is not the flow's
    to hold, so another review can be asked for while it runs (and stops it, by replacing its dialog). */
 let IMAGE_REVIEW_OPEN = null, IMAGE_QUEUE_TOKEN = null, IMAGE_QUEUE_RUNNING = null;
+const imageUpdateLabel = count => count > 1 ? `Update ${count} apps` : "Update app";
 function imageReviewLive(input) {
   return IMAGE_REVIEW_OPEN === input && !!$("#imageReviewLoading") &&
     (!input.center || (input.center === $("#imageInlineReview") && !$("#modal").classList.contains("hidden")));
@@ -159,8 +160,14 @@ const IMAGE_REVIEW = UI.reviewFlow({
   loading: input => {
     IMAGE_REVIEW_OPEN = input;
     if (input.center) {
-      input.center.innerHTML = '<div id="imageReviewLoading" role="status" class="dim small"><span class="spin2"></span> Checking images and available resources…</div>'
-        + imageCenterActions();
+      // Only the finished review gets a submit handler and an approval checkbox.
+      input.center.innerHTML = `<div id="imageCheckStatus" class="image-check" role="status" aria-atomic="true">
+        <span class="spin2" aria-hidden="true"></span>
+        <div><b>Checking images</b> <span id="imageReviewLoading"></span>
+          <div class="image-check-hint">When checks pass, review the changes and approve the update.</div>
+        </div></div>`
+        + UI.actions(UI.button(imageUpdateLabel(input.items.length), "", {kind:"pri", disabled:true,
+          attrs:'data-need="operator" aria-describedby="imageCheckStatus"'}), UI.cancel("Close"));
       return;
     }
     const count = input.items.length;
@@ -178,8 +185,8 @@ const IMAGE_REVIEW = UI.reviewFlow({
     }
     const rows = [];
     for (const item of HomesteadUpdateState.orderApply(items)) {
-      if (input.center && items.length > 1) $("#imageReviewLoading").textContent =
-        `Checking ${item.name} · ${rows.length + 1} of ${items.length}`;
+      if (input.center) $("#imageReviewLoading").textContent = items.length > 1
+        ? `· ${rows.length + 1} of ${items.length} · ${item.name}` : `· ${item.name}`;
       const config = {ns: item.ns, name: item.name, action, approved: true,
         ...(item.cluster ? {cluster: item.cluster, clusterName: item.clusterName || item.cluster} : {}),
         ...(item.part ? {part: item.part} : {}), ...(item.version ? {version: item.version} : {})};
@@ -268,7 +275,7 @@ const IMAGE_REVIEW = UI.reviewFlow({
       ack: { id: "imageCapacityApprove", sentence: concerns.length || unread.length ? "Update despite the warnings"
         : center ? permission : many ? "Restart them now" : "Restart it now", onchange: "imageReviewReady()" },
       actions: { ...(center ? {dismiss:"Close", start:UI.button("Check now", "imageUpdateCenter(true)")} : {}),
-        primary: { label: rollback ? "Start rollback" : many ? `Update ${rows.length} apps` : "Update app", onclick: "imageReviewedApply()", id: "imageCapacityApply", disabled: true, attrs: center ? 'data-need="operator"' : "" } },
+        primary: { label: rollback ? "Start rollback" : imageUpdateLabel(rows.length), onclick: "imageReviewedApply()", id: "imageCapacityApply", disabled: true, attrs: center ? 'data-need="operator"' : "" } },
     });
     if (center) {
       center.innerHTML = review;
@@ -688,6 +695,6 @@ window.jobLogs = (ns, job) => openLogs(job, `/api/logs?ns=${encodeURIComponent(n
 if (typeof module === "object" && module.exports) module.exports = {
   shortImage, imageVersion, imageChangeWords, imagePlacementBlocker, UNCHANGED_BY_UPDATE, updateConcerns,
   groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, restartsHomestead, rolloutChanged,
-  IMAGE_REVIEW_OPEN, imageReviewLive, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
+  IMAGE_REVIEW_OPEN, imageUpdateLabel, imageReviewLive, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
   asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutMarkup
 };

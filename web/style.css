@@ -1185,6 +1185,16 @@ html[data-theme="light"] .modalbox[data-context="snapshot-files"] .ui-steps .cur
 .update-center .upd-change{flex-wrap:wrap;white-space:normal;overflow-wrap:anywhere;min-width:0}
 .update-center .upd-change code{max-width:100%}
 .update-center .update-review{margin-top:12px}
+/* Let the review footer stick to the whole app list, even before the last app is in view. */
+.update-center:has(>.update-review>.ui-dialog){display:grid;grid-template-columns:minmax(0,1fr);row-gap:12px}
+.update-center:has(>.update-review>.ui-dialog)>.update-selectbar{padding-bottom:0}
+.update-center .update-review:has(>.ui-dialog),.update-center .update-review>.ui-dialog{display:contents}
+.update-center .update-review:has(>.image-check){position:sticky;bottom:0;z-index:2;background:var(--surf);padding-top:8px}
+.image-check{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--low) 30%,transparent);
+  border-radius:12px;background:color-mix(in srgb,var(--low) 8%,var(--surf));overflow-wrap:anywhere}
+.image-check .spin2{flex:none;margin:2px 0 0;border-color:color-mix(in srgb,var(--low) 25%,transparent);border-top-color:var(--low)}
+.image-check b{color:var(--low)}
+.image-check-hint{color:var(--mut);font-size:12px;margin-top:3px}
 @media(max-width:640px){
   .update-center-row{display:grid;grid-template-columns:22px minmax(0,1fr);gap:6px 12px}
   .update-center-row>.row{grid-column:2;justify-content:flex-start;gap:8px}
