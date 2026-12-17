@@ -115,7 +115,8 @@ def check_installer():
 def health(baseline=None):
     import homestead_os_rollout as OS
     import homestead_combination_health as HEALTH
-    platform = OS.platform(True) or {}
+    # Only capability discovery is shared. HEALTH reads live resources on every check.
+    platform = OS.platform(5) or {}
     if platform.get("harvester") or platform.get("distribution") not in ("k3s", "rke2"):
         raise ValueError("Cannot verify host update support.")
     return HEALTH.observe(OS.kget, {k for k in ("kubevirt", "longhorn") if platform.get(k)}, baseline=baseline)
