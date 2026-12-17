@@ -20,7 +20,15 @@ def build(directory, version=None):
             raise ValueError("invalid Homestead version for a rehearsal build")
         build_args += ["--build-arg", f"VERSION={version}"]
     subprocess.run(["docker", "build", *build_args, "-t", image, str(ROOT)], check=True)
-    subprocess.run(["docker", "save", "-o", str(archive), image], check=True)
+    # The application creates host-check pods with its compiled helper name.
+    # Preload that name in disposable guests too, using the same checkout
+    # bytes. Never publish the alias or rely on a prior dev release.
+    names = [image]
+    if version is not None:
+        helper = "ghcr.io/homestead-lab/homestead:" + version
+        subprocess.run(["docker", "tag", image, helper], check=True)
+        names.append(helper)
+    subprocess.run(["docker", "save", "-o", str(archive), *names], check=True)
     return image, archive
 
 

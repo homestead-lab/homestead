@@ -66,11 +66,11 @@ class Guest:
         self.work, self.key = work, key
         self.address, self.port = address, port
 
-    def ssh(self, command, timeout=600, check=True, stdin=None, input_text=None):
+    def ssh(self, command, timeout=600, check=True, stdin=None, input_text=None, errors="strict"):
         done = subprocess.run(["ssh", "-i", str(self.key), "-p", str(self.port), "-o", "StrictHostKeyChecking=no",
                                "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
                                f"ubuntu@{self.address}", command], capture_output=True, text=True, timeout=timeout,
-                              stdin=stdin, input=input_text)
+                              stdin=stdin, input=input_text, errors=errors)
         if check and done.returncode != 0:
             raise RuntimeError(f"{command[:80]}: exit {done.returncode}: {done.stdout[-900:]}\n{done.stderr[-900:]}")
         return done.stdout
@@ -609,7 +609,9 @@ def qualify_pr(results, workaround, revision):
         raise ValueError("The ordinary restart is missing original RWO or RWX marker evidence")
     if failures:
         crash = by_name["vm"].get("detail", "")
-        if (workaround or env["kernel"] not in ("7.0.0-43-generic", "7.0.0-44-generic")
+        # Run 49925010287 reproduced this exact plain-kernel denial on -48.
+        # This classifies the PR control only. The VM check remains failed.
+        if (workaround or env["kernel"] not in ("7.0.0-43-generic", "7.0.0-44-generic", "7.0.0-48-generic")
                 or failures != {"vm", "console"}
                 or by_name["console"].get("blocked_by") != "vm" or not crash.startswith("the VM crashed: ")
                 or "qemu:cpus_kick_thread: Permission denied" not in crash):
