@@ -971,6 +971,50 @@ html[data-theme="light"] .a2act{background:rgba(0,0,0,.07)}
 .vm-state-confirm{overflow-wrap:anywhere}
 html[data-theme="light"] .vm-state-confirm .note.warn{color:var(--tx)}
 .note code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:#ffc86b}
+/* Maintenance window calendar */
+.sc-preview{--sc-muted:color-mix(in srgb,var(--tx) 70%,var(--surf));font-size:13px;line-height:1.45;color:var(--tx);font-variant-numeric:tabular-nums;container-type:inline-size}
+.sc-preview .sc-heading,.sc-preview .sc-key,.sc-heading label,.sc-key span{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sc-preview .sc-heading{justify-content:space-between;gap:12px;color:var(--sc-muted)}
+.sc-heading strong{font-size:17px;color:var(--tx);letter-spacing:-.35px}
+.sc-heading label{font-size:13px;margin:0;color:var(--sc-muted)}
+.sc-heading .sc-duration{width:auto;min-height:36px;margin:0;font-size:13px}
+.sc-preview .sc-key{color:var(--sc-muted);font-size:12px;margin:20px 0 10px;gap:6px 16px}
+.sc-key strong{color:var(--tx);margin-right:auto}
+.sc-preview .sc-security{--sc-color:var(--ok)}
+.sc-preview .sc-cluster{--sc-color:var(--low)}
+.sc-preview .sc-monitor{--sc-color:var(--vio)}
+.sc-key i,.sc-lane li i{width:12px;height:12px;border-radius:4px;background:var(--sc-color);flex:none}
+.sc-days{border:1px solid var(--line2);border-radius:16px;overflow:hidden;background:var(--surf)}
+.sc-preview .sc-row{display:grid;grid-template-columns:146px minmax(0,1fr);padding:16px;gap:16px;margin:0}
+.sc-row+.sc-row{border-top:1px solid var(--line2)}
+.sc-date{display:flex;align-items:flex-start;flex-direction:column;gap:4px}
+.sc-date strong{font-size:14px}
+.sc-date span,.sc-date em,.sc-preview p,.sc-lane time,.sc-lane li small{font-size:12px;color:var(--sc-muted);font-style:normal}
+.sc-date em{color:var(--tone-info);font-weight:550}
+.sc-preview p{margin:14px 0 0}
+.sc-preview p.sc-warning{color:var(--tone-warn);font-weight:550}
+.sc-track{height:26px;border-radius:7px;position:relative;overflow:hidden;background:repeating-linear-gradient(to right,transparent 0,transparent calc(25% - 1px),var(--line2) calc(25% - 1px),var(--line2) 25%),var(--surf3)}
+.sc-bar{display:flex;align-items:center;justify-content:center;position:absolute;inset-block:0;overflow:hidden;background:var(--sc-color);font-size:12px;font-weight:700;color:var(--surf);border-right:1px solid var(--surf)}
+.sc-preview .sc-key .sc-monitor i,.sc-preview .sc-lane li i,.sc-preview .sc-bar.sc-monitor{background:repeating-linear-gradient(120deg,color-mix(in srgb,var(--vio) 24%,transparent) 0 3px,transparent 3px 7px),color-mix(in srgb,var(--vio) 11%,var(--surf));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--vio) 42%,transparent);color:var(--tx)}
+.sc-preview .sc-lane ol{list-style:none;display:flex;flex-direction:column;gap:7px;padding:0;margin:12px 0 0}
+.sc-preview .sc-lane li{display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;margin:0;padding:0;font-size:13px}
+.sc-lane li b{display:inline-grid;place-items:center;border-radius:5px;min-width:19px;height:19px;font-size:11px;color:var(--sc-color);background:color-mix(in srgb,var(--sc-color) 14%,transparent)}
+.sc-lane li i{margin-inline:3.5px}
+.sc-lane li span{flex:1 1 auto}
+.sc-lane li.sc-monitor span{flex:1;color:var(--sc-muted);font-size:12px}
+.sc-lane time{margin-left:auto}
+.sc-lane li small{flex-basis:100%;padding-left:27px}
+@container (max-width:580px){
+  .sc-key strong{width:100%}
+  .sc-preview .sc-key{gap:6px 12px}
+  .sc-preview .sc-row{grid-template-columns:1fr;padding:12px;gap:10px}
+  .sc-date{flex-flow:row wrap;align-items:baseline;gap:3px 10px}
+  .sc-date strong{margin-right:auto}
+  .sc-date em{flex-basis:100%}
+  .sc-preview .sc-lane li{font-size:12px}
+  .sc-preview .sc-heading label{justify-content:space-between;width:100%}
+  .sc-heading .sc-duration{min-height:40px}
+}
 .modalbox.wide{width:min(1000px,100%)}
 .copy.dimmed{opacity:.22;filter:saturate(.4)}
 .copy{transition:opacity .22s var(--e),filter .22s var(--e),transform .25s var(--e),border-color .25s var(--e)}

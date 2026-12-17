@@ -257,25 +257,122 @@ function osUpdatesCheckFollow(running) {
   if (!running) { osUpdatesCheckPoll?.stop(); osUpdatesCheckPoll = null; }
   else if (!osUpdatesCheckPoll || osUpdatesCheckPoll.stopped) osUpdatesCheckPoll = UI.poll(signal => osUpdatesCardPaint(signal), 4000, { later: true, page: true });
 }
-// `signal` is the poll's own read; any other paint starts or ends the poll.
-// A card replaced while the read was on its way (Settings redrawn) drops the
-// answer but keeps the poll: the redraw's own paint has taken over the card,
-// and the next turn reads for the new one. Only no card at all ends it.
-function automaticWindow(m, now = new Date()) {
-  if (!m?.days?.length || !m.start) return "Check the maintenance window.";
-  const [h, min] = m.start.split(":").map(Number);
-  for (let offset = -1; offset <= 7; offset++) {
-    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset, h, min));
-    if (!m.days.includes((day.getUTCDay() + 6) % 7)) continue;
-    if (day > now) return "Next window · " + fmtDayKey(day.toISOString().slice(0, 10)) + " at " + m.start + " UTC";
-    if (+day + m.duration_minutes * 60000 > +now) return "Window open · Updates can start now.";
+// Illustrate a rolling update in each selected category. No jobs, offers or approvals are created.
+function scheduleWindows(m, now) {
+  if (!m?.days?.length || !/^([01]\d|2[0-3]):[0-5]\d$/.test(m.start) ||
+      !(m.duration_minutes >= 15 && m.duration_minutes <= 1440)) return [];
+  const [h, min] = m.start.split(":").map(Number), slots = [];
+  const start = new Date(now);
+  start.setUTCHours(h, min, 0, 0);
+  for (let offset = -1; offset <= 7 * 12 && slots.length < 12; offset++) {
+    const open = +start + offset * 86400000, close = open + m.duration_minutes * 60000;
+    if (close > now && m.days.includes((new Date(open).getUTCDay() + 6) % 7)) slots.push({open, close});
   }
-  return "Check the maintenance window.";
+  return slots;
+}
+
+function scheduleExample({maintenance, security, cluster, hours, hosts, now}, minutes) {
+  const slots = scheduleWindows(maintenance, now), events = [];
+  const phases = [security && "security", cluster && "cluster"].filter(Boolean);
+  let cursor = Math.ceil(now / 60000) * 60000, step = 0;
+  for (const kind of phases) {
+    for (let host = 1; host <= hosts; host++) {
+      const slot = slots.find(w => cursor < w.close);
+      if (!slot) return {slots, events, more:true};
+      const start = Math.max(slot.open, cursor);
+      cursor = start + minutes * 60000;
+      events.push({kind, host, step:++step, start, end:cursor});
+      if (host === 1 && hosts > 1) {
+        const end = cursor + hours * 3600000;
+        events.push({kind:"monitor", start:cursor, end, after:start});
+        cursor = end;
+      }
+    }
+  }
+  return {slots:slots.slice(0, phases.length ? slots.findLastIndex(w => w.open < cursor) + 1 : 3), events, more:false};
+}
+
+function scheduleGraph(options, minutes) {
+  const {slots, events, more} = scheduleExample(options, minutes);
+  if (!slots.length) return "<p>Choose the days and times for the maintenance window first.</p>";
+  const day = t => esc(displayDay(new Date(t), {weekday:true, zone:"UTC"}));
+  const clock = t => esc(displayClock(new Date(t), false, "UTC"));
+  const dateTime = t => day(t) + " " + clock(t);
+  const label = {security:"Security", cluster:"Cluster", monitor:"Monitoring"};
+  const colors = Object.keys(label).filter(k => events.some(e => e.kind === k));
+  const key = colors.map(k => `<span class="sc-${k}"><i></i>${label[k]}</span>`).join("");
+  const rows = slots.map(({open, close}, index) => {
+    const relativeTime = t => {
+      const days = Math.floor(t / 86400000) - Math.floor(open / 86400000);
+      return clock(t) + (days ? ` (+${days} day${days > 1 ? "s" : ""})` : "");
+    };
+    const pct = t => Math.max(0, Math.min(100, 100 * (t - open) / (close - open)));
+    const visible = events.filter(e => e.end > open && e.start < close);
+    const bars = visible.map(e => {
+      const width = pct(e.end) - pct(e.start);
+      const text = e.kind === "monitor" ? (width >= 45 ? "Monitoring" : "") : width >= 9 ? e.step : "";
+      return `<span class="sc-bar sc-${e.kind}" style="left:${pct(e.start)}%;width:${width}%">${text}</span>`;
+    }).join("");
+    const entries = events.filter(e => e.kind === "monitor"
+      ? (e.after >= open && e.after < close) || (e.start < close && e.end > open)
+      : e.end > open && e.start < close);
+    const lines = entries.map(e => {
+      if (e.kind === "monitor") return `<li class="sc-monitor"><i></i><span>${e.start < open ? "Monitoring continues" : "Monitor host 1 for " + options.hours + (options.hours === 1 ? " hour" : " hours")} · until ${dateTime(e.end)}</span></li>`;
+      const continued = e.start < open, start = Math.max(e.start, open);
+      return `<li class="sc-${e.kind}"><b>${e.step}</b><span>${label[e.kind]} · Host ${e.host}${continued ? " continues" : ""}</span><time>${clock(start)}–${relativeTime(e.end)}</time>${e.end > close ? "<small>Finishes after the window closes</small>" : ""}</li>`;
+    }).join("");
+    const range = clock(open) + "–" + relativeTime(close);
+    const gap = index ? (open - slots[index-1].open) / 86400000 : 0;
+    return `<section class="sc-row">
+      <div class="sc-date"><strong>${day(open)}</strong><span>${range}</span>${open <= options.now ? "<em>Open now</em>" : gap > 1 ? `<em>${gap} days later</em>` : ""}</div>
+      <div class="sc-lane"><div class="sc-track" aria-hidden="true">${bars}</div><ol>${lines || "<li>No update scheduled</li>"}</ol></div>
+    </section>`;
+  }).join("");
+  return `<div class="sc-key"><strong>Maintenance windows · UTC</strong>${key}</div><div class="sc-days">${rows}</div>` +
+    (more ? "<p>Showing the first 12 windows. Remaining hosts follow in order.</p>" : "");
+}
+
+function schedulePreviewHtml(options) {
+  const {security, cluster, hosts, hours} = options;
+  const title = security && cluster ? "Security → Cluster" : security ? "Security updates" : cluster ? "Cluster updates" : "Automatic updates are off";
+  const duration = `<label>Time per host <select class="sc-duration">${[10,20,30,45,60].map(n => `<option value="${n}" ${n === 20 ? "selected" : ""}>${n} min</option>`).join("")}</select></label>`;
+  return `<div class="sc-preview">
+    <div class="sc-heading"><div><strong>${title}</strong><div>${security || cluster ? `Example · ${hosts} host${hosts === 1 ? "" : "s"}${hosts > 1 ? ` · ${hours} h monitoring` : ""}` : "Choose an update type to see the order."}</div></div>${security || cluster ? duration : ""}</div>
+    ${options.caution ? `<p class="sc-warning">${esc(options.caution)}</p>` : ""}
+    <div class="sc-graph" aria-live="polite">${scheduleGraph(options, 20)}</div>
+    ${security || cluster ? `<p>Each step includes any restart and health checks. ${hosts > 1 ? "Monitoring continues between windows. " : ""}Actual times depend on available updates and recovery.</p>` : ""}
+  </div>`;
+}
+
+function bindSchedulePreview(root, options) {
+  root.querySelector(".sc-duration")?.addEventListener("change", event => {
+    root.querySelector(".sc-graph").innerHTML = scheduleGraph(options, Number(event.target.value));
+  });
+}
+
+window.previewAutomaticSchedule = () => {
+  const card = $("#automaticUpdates");
+  const options = {security:$("#automatic_security").checked, cluster:$("#automatic_cluster").checked,
+    hours:+$("#automaticHours").value, hosts:card.previewHosts, now:Date.now(),
+    maintenance:STATE.data.appSettings?.updates?.maintenance,
+    caution:card.previewWarning || (card.dataset.editing ? "Previewing unsaved changes." : "")};
+  modal("Schedule preview", UI.dialog({shape:"info", body:schedulePreviewHtml(options)}), true);
+  window.__modalGuard = () => ""; // Time per host is an illustration only. No edits to save here.
+  bindSchedulePreview($("#mbody"), options);
+};
+
+function automaticWindow(m, now = new Date()) {
+  const first = scheduleWindows(m, +now)[0];
+  if (!first) return "Check the maintenance window.";
+  return first.open <= now ? "Window open · Updates can start now." :
+    "Next window · " + fmtDayKey(new Date(first.open).toISOString().slice(0, 10)) + " at " + m.start + " UTC";
 }
 
 function automaticUpdatesPaint(report) {
   const card = $("#automaticUpdates");
   if (!card) return;
+  if (report?.hosts) card.previewHosts = Object.keys(report.hosts).length;
+  card.previewHosts ||= 3;
   if (card.dataset.editing && report?.automatic) {
     card.osConfig = report.settings;
     automaticUpdatesSummary();
@@ -287,7 +384,8 @@ function automaticUpdatesPaint(report) {
   const admin = can("admin"), flag = key => `<label class="toggle"><input type="checkbox" role="switch" id="automatic_${key}" ${saved[key] ? "checked" : ""} ${admin ? "" : "disabled"} onchange="automaticUpdatesSummary()"><span></span></label>`;
   card.savedSchedule = saved;
   card.osConfig = report.settings;
-  card.innerHTML = UI.moduleHeader("Automatic updates", "Choose what Homestead can install without asking each time.", "") +
+  card.innerHTML = UI.moduleHeader("Automatic updates", "Choose what Homestead can install without asking each time.",
+    UI.button("Preview schedule", "previewAutomaticSchedule()", {id:"previewAutomatic"})) +
     `<div class="srows">
       ${settingRow("Security updates", "Install security fixes on Ubuntu and Debian. Kernel changes follow the cluster update setting.", flag("security"))}
       ${settingRow("Cluster updates", "Install tested kernel and platform updates. Changes that need an exception wait for review.", flag("cluster"))}
@@ -318,6 +416,7 @@ window.automaticUpdatesSummary = () => {
   const blocked = active && (config.schedule?.enabled || config.reboot === "never");
   const strategy = cluster && STATE.data.validated?.settings?.platform === "custom";
   const reason = config.schedule?.enabled ? "Turn off the weekly OS schedule first so the two schedules cannot overlap." : "Allow restarts when needed in Host updates first.";
+  card.previewWarning = strategy ? "Choose Validated only before scheduling cluster updates." : blocked ? reason : "";
   $("#automaticPlan").innerHTML = (strategy ? UI.callout("warn", "Automatic cluster updates need Validated only",
     "Change the cluster upgrade strategy or turn off automatic cluster updates.") + UI.button("Review strategy", "document.getElementById('validatedVersionsCard').scrollIntoView({block:'center'})") :
     blocked ? UI.callout("warn", "Check host settings", reason) + UI.button("Manage host updates", "osUpdates()") :
@@ -354,6 +453,7 @@ window.saveAutomaticUpdates = async button => {
   } catch (error) { button.disabled = false; toast(error.message, "bad"); }
 };
 
+// A replaced card drops an in-flight response and leaves polling to its successor.
 window.osUpdatesCardPaint = async signal => {
   const card = $("#settingsHostUpdates");
   if (!card) return false;

@@ -27,6 +27,20 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false);
     }
     await automatic.screenshot({ path: `${output}/automatic-updates-${width}-${theme}.png` });
+    await automatic.locator("#previewAutomatic").click();
+    const calendar = page.locator("#mbody .sc-preview");
+    await calendar.waitFor({state:"visible"});
+    assert.ok(await calendar.locator(".sc-row").count() >= 3);
+    assert.ok(await calendar.locator(".sc-bar.sc-monitor").count() >= 2);
+    assert.equal(await calendar.evaluate(el => el.scrollWidth > el.clientWidth + 1), false);
+    const first = calendar.locator(".sc-lane time").first();
+    const initial = await first.innerText();
+    await calendar.locator(".sc-duration").selectOption("45");
+    assert.notEqual(await first.innerText(), initial);
+    await page.keyboard.press("Escape");
+    await calendar.waitFor({state:"hidden"});
+    assert.equal(await page.evaluate(() => !!window.__demoAutomatic), false);
+    assert.ok(await automatic.locator("#automatic_cluster").isChecked());
     await automatic.locator("#saveAutomatic").click();
     await page.getByRole("button", {name:"Save schedule", exact:true}).last().click();
     await page.waitForFunction(() => window.__demoAutomatic?.security && window.__demoAutomatic?.cluster);

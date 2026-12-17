@@ -133,6 +133,12 @@ time. Monitoring continues between windows. With a weekly window and 24 hours
 of monitoring, the next host may wait a week. Choose a daily window to finish
 sooner.
 
+Choose **Preview schedule** to see an example on a calendar before saving.
+The numbered bars show the order of host updates in each UTC window. Stripes
+show first-host monitoring. Change **Time per host** to see how a longer
+restart or health check could push the next step to a later window.
+The preview uses your current choices and never starts an update.
+
 **Jobs** shows progress. Review a stopped update before continuing. Turning
 off a schedule prevents new steps and leaves work already started to finish.
 The previous host update policy applies again when you turn off security
