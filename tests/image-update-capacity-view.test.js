@@ -81,6 +81,34 @@ function inlineReview(options) {
   return {...t, picks, html:()=>html};
 }
 
+test("image checks show the active app and a disabled update action until review and approval", async () => {
+  const {ctx,fields,html,sent,picks} = inlineReview();
+  const api = ctx.api;
+  const steps = [];
+  ctx.api = (...args) => {
+    steps.push(fields["#imageReviewLoading"].textContent);
+    assert.match(html(), /role="status"[\s\S]*class="spin2"[\s\S]*Checking images/);
+    assert.match(html(), /<button [^>]*disabled[^>]*>Update 2 apps<\/button>/);
+    assert.doesNotMatch(html(), /imageReviewedApply|imageCapacityApprove/);
+    assert.equal(ctx.imageReviewReady(), false);
+    return api(...args);
+  };
+  await ctx.syncImageUpdateSelection(true);
+  assert.deepEqual(steps, ["· 1 of 2 · web", "· 2 of 2 · db"]);
+  assert.equal(fields["#imageReviewLoading"], undefined);
+  assert.equal(ctx.imageReviewReady(), false);
+  fields["#imageCapacityApprove"].checked = true;
+  assert.equal(ctx.imageReviewReady(), true);
+  ctx.api = api;
+  picks[0].checked = false;
+  const next = ctx.syncImageUpdateSelection(true);
+  assert.match(html(), /<button [^>]*disabled[^>]*>Update app<\/button>/);
+  assert.equal(fields["#imageReviewLoading"].textContent, "· db");
+  await next;
+  assert.equal(ctx.imageReviewReady(), false);
+  assert.equal(sent.some(r => r.path.endsWith("/apply")), false);
+});
+
 test("inline image selection resets approval and sends only the final reviewed app once", async () => {
   const {ctx,fields,picks,sent,html} = inlineReview();
   await ctx.syncImageUpdateSelection();
