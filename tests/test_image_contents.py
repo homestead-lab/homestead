@@ -59,6 +59,20 @@ class ImageContentTests(unittest.TestCase):
         self.assertTrue((ROOT / "server" / "probe" / "probe.py").exists())
         self.assertTrue((ROOT / "server" / "probe" / "smart.py").exists())
 
+    def test_runtime_code_does_not_import_the_removed_database_driver(self):
+        import ast
+        paths = [*(ROOT / "server").glob("*.py"), *(ROOT / "server/probe").glob("*.py"),
+                 ROOT / "scripts/host-console.py"]
+        for path in paths:
+            source = path.read_text(encoding="utf-8")
+            if "sqlite3" not in source:
+                continue
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+                    for name in names:
+                        self.assertNotIn(name.split(".")[0], ("sqlite3", "_sqlite3"), str(path))
+
 
     def test_the_image_carries_homesteads_modules_compiled(self):
         """The image writes no bytecode at runtime (PYTHONDONTWRITEBYTECODE), so
