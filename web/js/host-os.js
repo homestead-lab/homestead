@@ -343,7 +343,7 @@ window.saveAutomaticUpdates = async button => {
   const title = choices.length ? `Schedule ${choices.join(" and ")}?` : "Turn off automatic updates?";
   const detail = choices.length ? `${updateWindowText(body.maintenance)}\n\nHosts can restart one at a time. Homestead monitors the first host for ${body.soak_h} hour${body.soak_h === 1 ? "" : "s"}, including during manual host updates.\n\nIf a check fails or an app must stop, review the update in Jobs.` :
     "A step already in progress can finish. No new automatic updates will start.";
-  if (!await ask([detail, note].filter(Boolean).join("\n\n"), {title, ok:"Save schedule"})) return;
+  if (!await ask([detail, note].filter(Boolean).join("\n\n"), {title:title, ok:"Save schedule"})) return;
   button.disabled = true;
   try {
     const result = await api("/api/os-updates/automatic", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
