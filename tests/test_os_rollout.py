@@ -155,6 +155,7 @@ class RolloutTests(unittest.TestCase):
         return ops.RESOLVERS["os-rollout"](item)
 
     def test_scheduled_security_run_never_calls_full_upgrade_and_monitors_first_host(self):
+        health = self.enterContext(mock.patch.object(ROLLOUT.AUTO, "health", return_value={"hosts": {}}))
         self.enterContext(mock.patch.object(ROLLOUT.AUTO, "open_now", return_value=True))
         self.enterContext(mock.patch.object(ROLLOUT, "_not_in_maintenance", return_value=True))
         self.enterContext(mock.patch.object(ROLLOUT.CANARY, "checks", return_value=""))
@@ -176,6 +177,7 @@ class RolloutTests(unittest.TestCase):
         run = ROLLOUT._load()["rollout"]
         self.assertEqual("succeeded", run["status"], run)
         self.assertEqual(2, self.hosts.start_security.call_count)
+        self.assertEqual(4, health.call_count)
         self.assertFalse(self.hosts.began)
         self.assertIn(86400, [call.args[0]["wait"] for call in watch.call_args_list])
         self.assertEqual([1, 1], [result["security"] for result in run["results"]])

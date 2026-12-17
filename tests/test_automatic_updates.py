@@ -25,6 +25,7 @@ class Schedule(unittest.TestCase):
         self.enterContext(patch.object(OS.VALIDATED, "strategy", return_value="validated"))
         self.enterContext(patch.object(OS.OPS, "stored", return_value=[]))
         self.enterContext(patch.object(OS, "_alert"))
+        self.installer = self.enterContext(patch.object(AUTO, "check_installer"))
         self.enterContext(patch.object(AUTO.time, "time", return_value=NOW))
         self.enterContext(patch.object(OS, "_busy_cluster", return_value=""))
         self.security = self.enterContext(patch.object(AUTO, "security_hosts", return_value=[]))
@@ -44,6 +45,12 @@ class Schedule(unittest.TestCase):
             AUTO.save(self.body)
         with self.assertRaisesRegex(ValueError, "weekly"):
             OS.save_settings(dict(schedule=dict(enabled=True, days=["sun"])))
+
+    def test_no_takeover_without_a_working_installer(self):
+        self.installer.side_effect = ValueError("Missing python3-apt")
+        with self.assertRaisesRegex(ValueError, "python3-apt"):
+            AUTO.save(self.body)
+        self.assertFalse(AUTO.view(OS._load())["security"])
 
     def test_shared_cross_midnight_window_once_and_in_order(self):
         AUTO.save(self.body)
@@ -96,7 +103,7 @@ class Schedule(unittest.TestCase):
 
     def test_checks_required_after_each_host(self):
         saved = AUTO.save(self.body)
-        run = dict(automatic=saved["revision"], phase="installing", index=0, status="running",
+        run = dict(id="security-one", automatic=saved["revision"], phase="installing", index=0, status="running",
                    nodes=["one", "two"], results=[], node={"name":"one", "updates":2})
         state = OS._load() | {"rollout": run}
         OS._result(run, True, "installed")
@@ -107,6 +114,7 @@ class Schedule(unittest.TestCase):
             OS.step(state, NOW)
         self.assertEqual("failed", run["status"])
         self.assertIn("unhealthy", run["message"])
+        OS._alert.assert_called_once()
 
     def test_failure_cannot_grant_unattended_consent(self):
         AUTO.save(self.body)
@@ -116,6 +124,42 @@ class Schedule(unittest.TestCase):
         OS._alert.assert_called_once()
         AUTO.tick(NOW + 1000)
         self.cluster.assert_not_called()
+
+    def test_kubernetes_rollout_monitors_first_host_before_the_window_gate(self):
+        import homestead_move_distribution as D
+        order = [{"name":"one"}, {"name":"two"}]
+        item = {"ref":{"hosts_sent":1, "host_order":order}}
+        parent = {"plan":{"automatic":"schedule", "monitor_seconds":86400}}
+        step = {"from":"a", "to":"b"}
+        self.enterContext(patch.object(D, "_inventory", return_value=(order, {"one":"b","two":"a"})))
+        self.enterContext(patch.object(D.COMPONENTS, "_failed_upgrade_job", return_value=(False, "")))
+        self.enterContext(patch.object(D.COMPONENTS, "_upgrade_work", return_value={}))
+        check = self.enterContext(patch.object(OS.CANARY, "watch", return_value=("wait", "Monitoring one")))
+        gate = self.enterContext(patch.object(AUTO, "open_now", return_value=False))
+        self.assertEqual("Monitoring one", D._progress(item, parent, step)[2])
+        gate.assert_not_called()
+        self.assertEqual(86400, check.call_args.args[0]["wait"])
+        check.return_value = ("go", "Healthy")
+        self.assertEqual(AUTO.WAIT, D._progress(item, parent, step)[2])
+        self.assertEqual(1, item["ref"]["hosts_sent"])
+
+    def test_signed_rolling_test_must_match_the_exact_packages(self):
+        from test_combinations import entry
+        source = entry(topology="three-server-ha")
+        dest = entry(topology="three-server-ha", host={**source["host"], "kernel":"7.0.0-45-generic"})
+        dest["kernel_package_version"] = "7.0.0-45.45"
+        step = {"part":"kernel", "from":source["host"]["kernel"], "to":dest["host"]["kernel"],
+                "from_version":"7.0.0-44.44", "version":dest["kernel_package_version"], "combination":None}
+        plan = {"steps":[step], "source":source, "target_pin":dest}
+        doc = {"ha_combinations":[source, dest]}
+        with self.assertRaisesRegex(ValueError, "rolling restart"):
+            AUTO.eligible(plan, doc)
+        dest["kernel_upgrades_from"] = [{"id":source["id"], "from_version":step["from_version"],
+                                         "to_version":step["version"], "run":dest["install_run"]}]
+        AUTO.eligible(plan, doc)
+        step["version"] = "7.0.0-45.99"
+        with self.assertRaisesRegex(ValueError, "rolling restart"):
+            AUTO.eligible(plan, doc)
 
     def test_conditional_downtime_and_untested_combinations_require_review(self):
         plan = {"steps":[{"part":"multus", "combination":"signed"}], "target_pin":{}}

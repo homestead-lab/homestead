@@ -793,6 +793,14 @@ def step(state, now=None):
             if verdict == "wait":
                 rollout["message"] = reason
                 return False
+            if verdict == "go":
+                try:
+                    AUTO.health(rollout.get("security_health"))
+                except ValueError as error:
+                    if now - rollout["verify_security"].setdefault("settling", now) < 20 * 60:
+                        rollout["message"] = f"Waiting for recovery after security updates. {str(error)[:200]}"
+                        return False
+                    verdict, reason = "stop", str(error)[:300]
             rollout.pop("verify_security")
             if verdict != "go":
                 rollout.update(stop=True, failed=True, security_error=reason)
@@ -916,6 +924,7 @@ def step(state, now=None):
                     return True
                 if problem := CANARY.checks(name):
                     raise ValueError(problem)
+                rollout["security_health"] = AUTO.health(rollout.get("security_health"))
                 node.update(updates=len(packages), security=len(packages), since=now, security_since=now)
                 rollout["phase"] = "starting-security"
                 _write_ahead(state)
@@ -1279,6 +1288,10 @@ def _finish(state, rollout, now):
     if rollout.get("automatic") and AUTO.view(state)["revision"] == rollout["automatic"]:
         blocked = rollout["status"] != "succeeded"
         state["automatic"].update(message=rollout["message"], attention=blocked, security_blocked=blocked)
+        if blocked:
+            _alert({"key": "os-update-security:" + rollout["id"], "category": "updates", "severity": "degraded",
+                    "event": True, "title": "Security updates stopped", "body": rollout["message"],
+                    "href": "/settings?tab=updates#settingsHostUpdates"})
     rollout["phase"] = "done"
     state["last_rollout"] = {k: rollout.get(k) for k in ("id", "status", "finished", "message", "reason", "nodes", "index")}
     return True
@@ -1637,6 +1650,8 @@ def report(choices=False):
              "settings": settings(state), "automatic": AUTO.view(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
              "window_skip": state.get("window_skip") if settings(state)["schedule"]["enabled"] else None,
              **{k: v for k, v in hosts.items() if k in ("hosts", "every_s", "checking")}}
+    if found.get("rollout") and "security_health" in found["rollout"]:
+        found["rollout"] = {key: val for key, val in found["rollout"].items() if key != "security_health"}
     if monitor := _monitoring(state, time.time()):
         found["rollout"] = dict(found["rollout"], os_monitoring=monitor)
     if choices:

@@ -1064,6 +1064,7 @@ async function validatedVersionsPaint() {
   catch (e) { host.innerHTML = `${UI.moduleHeader("Kernel &amp; platform updates", "", "")}${UI.callout("bad", "Homestead could not read its list of tested versions.", esc(e.message))}`; return; }
   if ($("#validatedVersionsCard") !== host) return;
   STATE.data.validated = r;
+  window.automaticUpdatesSummary?.();
   const custom = r.settings.platform === "custom" && r.settings.host === "any";
   const latest = custom && r.strategy === "latest";
   const choose = (value, active, label) => UI.button(label, `chooseVersionPolicy(${jsArg(value)})`,

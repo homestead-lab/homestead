@@ -275,7 +275,12 @@ function automaticWindow(m, now = new Date()) {
 
 function automaticUpdatesPaint(report) {
   const card = $("#automaticUpdates");
-  if (!card || card.dataset.editing) return;
+  if (!card) return;
+  if (card.dataset.editing && report?.automatic) {
+    card.osConfig = report.settings;
+    automaticUpdatesSummary();
+    return;
+  }
   card.hidden = !report?.applies || !report?.automatic;
   if (card.hidden) return;
   const saved = report.automatic, hours = report.settings.soak_h || 24;
@@ -312,12 +317,15 @@ window.automaticUpdatesSummary = () => {
       : "Finish the current step when the window closes. Start the next step in an open window.") +
     " If a check fails or an app must go offline, review the update in Jobs.";
   const blocked = active && (config.schedule?.enabled || config.reboot === "never");
+  const strategy = cluster && STATE.data.validated?.settings?.platform === "custom";
   const reason = config.schedule?.enabled ? "Turn off the weekly OS schedule first so the two schedules cannot overlap." : "Allow restarts when needed in Host updates first.";
-  $("#automaticPlan").innerHTML = (blocked ? UI.callout("warn", "Check host settings", reason) + UI.button("Manage host updates", "osUpdates()") :
+  $("#automaticPlan").innerHTML = (strategy ? UI.callout("warn", "Automatic cluster updates need Validated only",
+    "Change the cluster upgrade strategy or turn off automatic cluster updates.") + UI.button("Review strategy", "document.getElementById('validatedVersionsCard').scrollIntoView({block:'center'})") :
+    blocked ? UI.callout("warn", "Check host settings", reason) + UI.button("Manage host updates", "osUpdates()") :
     UI.callout("info", title, esc(detail))) +
     (!changed && active && saved.message ? UI.callout(saved.attention ? "warn" : "info", saved.attention ? "Review updates" : "Last check", esc(saved.message)) : "");
   $("#automaticSave").hidden = !can("admin") || !changed;
-  if ($("#saveAutomatic")) $("#saveAutomatic").disabled = !!blocked;
+  if ($("#saveAutomatic")) $("#saveAutomatic").disabled = !!(blocked || strategy);
 };
 
 window.discardAutomaticUpdates = () => {
@@ -435,11 +443,12 @@ window.osUpdates = async (child = false) => {
     <div id="osu_status">${osUpdatesStatusHtml(r)}</div>
     <div id="osu_hosts">${osUpdatesHostsHtml(r, true)}</div>
     ${UI.section("Settings", `
+      ${r.automatic?.security ? UI.callout("info", "Security updates are scheduled", "Homestead pauses automatic updates on each host. The installer setting below applies again when the security schedule is off.") : ""}
       <div class="f"><label>Who installs updates ${tip("Ubuntu's unattended-upgrades installs security updates on each host automatically, and with Automatic-Reboot it restarts the host without draining it. Homestead pauses it only while it updates hosts itself. If Homestead is chosen, it turns unattended-upgrades off on every host and installs updates itself, one host at a time, with its review and drain before each restart.")}</label>
         <select id="osu_manage">
           <option value="ubuntu" ${s.manage === "ubuntu" ? "selected" : ""}>Each host automatically (Ubuntu's automatic updates)</option>
           <option value="homestead" ${s.manage === "homestead" ? "selected" : ""}>Homestead, one host at a time</option></select></div>
-      <label class="switch"><input type="checkbox" id="osu_on" ${s.schedule.enabled ? "checked" : ""} onchange="osUpdatesWindow()"> <span>A weekly window</span></label>
+      <label class="switch"><input type="checkbox" id="osu_on" ${s.schedule.enabled ? "checked" : ""} ${r.automatic?.cluster || r.automatic?.security ? "disabled" : ""} onchange="osUpdatesWindow()"> <span>Weekly schedule for all OS updates</span></label>
       <div id="osu_window" ${s.schedule.enabled ? "" : "hidden"}>
         <div class="osu-days">${OSU_DAYS.map(([id, label]) => `<label class="check"><input type="checkbox" value="${id}" ${s.schedule.days.includes(id) ? "checked" : ""}> ${label}</label>`).join("")}</div>
         <div class="f"><label>Starting at (${esc(tz)})</label><select id="osu_hour">${Array.from({ length: 24 }, (_, h) =>

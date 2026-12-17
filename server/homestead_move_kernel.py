@@ -196,6 +196,8 @@ def authorize(rollout, name, *, restarting=False):
             custom = target if target.get("untested") else None
         else:
             doc = GUARDED.scoped(POLICY.combination_catalog(), plan["target_id"], C.HA)
+            if plan.get("automatic"):
+                move.AUTO.eligible(plan, doc)
         expected = plan["steps"][ref["idx"] - 1]["spec"] if ref["idx"] else plan["source"]
         actual = inventory(components.kget, components.NETWORK_PARTS, doc, restarting=name)
         first = plan.get("first_host") if ref["idx"] == 0 else None

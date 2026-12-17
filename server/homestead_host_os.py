@@ -536,6 +536,13 @@ def upgrade_begin(node, facts=None, ref=None):
         return _launch_upgrade(node, facts, ref)
 
 
+def security_supported(name):
+    probe = (". /etc/os-release && case \"$ID\" in ubuntu|debian) "
+             "command -v apt-get >/dev/null && /usr/bin/python3 -c 'import apt, apt_pkg; print(1)' ;; esac")
+    out, _ = hostrun.run(name, probe, timeout=15)
+    return out.strip() == "1"
+
+
 def start_security(name, facts, node, rollout):
     import homestead_automatic_updates as AUTO
     import homestead_os_rollout as OS
