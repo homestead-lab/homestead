@@ -240,7 +240,7 @@ window.skipOsWait = async monitor => {
   if (!window.can?.("admin")) return;
   const next = monitor.restart === "never" ? "Hosts will not restart automatically." : "Hosts may restart if needed.";
   const first = monitor.unrestarted ? `${monitor.first} still needs a restart. ` : "";
-  if (!await ask(`${first}If health and alert checks pass, Homestead will start updating ${monitor.next}. ${next}\n\nA problem that appears later could affect more hosts. Your usual wait stays the same for future updates.`,
+  if (!await ask(`${first}If health and alert checks pass, Homestead will start updating ${monitor.next}. ${next}\n\nA problem that appears later could affect more hosts. Future updates keep the usual wait.`,
     {title:`Stop monitoring ${monitor.first} early?`, ok:"Skip wait and continue", cancel:"Keep monitoring"})) return;
   try {
     const result = await api("/api/os-updates/skip-wait", {method:"POST", headers:{"Content-Type":"application/json"},
