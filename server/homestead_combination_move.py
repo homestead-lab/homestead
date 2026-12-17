@@ -15,6 +15,7 @@ import homestead_move_kernel as KERNEL
 import homestead_move_recovery as RECOVERY
 import homestead_move_storage as STORAGE
 import homestead_custom_move as CUSTOM
+import homestead_automatic_updates as AUTO
 
 KIND = "combination-move"
 PREVIEW_SECONDS = 600
@@ -124,6 +125,8 @@ def _check_live(ref, index, *, review_release=False):
         raise ValueError("The installed versions or host settings differ from the reviewed step. Review the cluster again.")
     if "custom" not in plan:
         remaining, target = _route(observed, doc, versions, plan["target_id"])
+        if plan.get("automatic"):
+            AUTO.eligible(plan, doc)
     if index == 0 and plan.get("first_host"):
         KERNEL.check_first(plan["first_host"])
         remaining = KERNEL.order_first(observed, remaining, plan["first_host"])
@@ -203,7 +206,7 @@ def review_blocker(steps):
     return ""
 
 
-def preview(body):
+def preview(body, *, automatic=None):
     target_id = body.get("target_id")
     custom = set(body) == {"custom"}
     if body == {"choices": True} or body == {"latest": True}:
@@ -268,6 +271,15 @@ def preview(body):
             pin["disks"] = disks
         if rolling and "longhorn" in observed["parts"]:
             pin["storage_prep"] = STORAGE.review(steps)
+        if automatic:
+            AUTO.require_window("cluster", automatic)
+            AUTO.eligible(pin, doc)
+            import homestead_os_rollout as OS
+            # Signed rolling tests cover the temporary host split. No blanket
+            # consent to an untested platform step is recorded.
+            pin.update(automatic=automatic, untested=False, monitor_seconds=OS._soak_s(OS.settings()))
+            # Allow time between weekly windows, but retain a finite deadline.
+            pin["run_seconds"] += 8 * AUTO.DAY * (len(steps) + 3)
         key = _digest(pin)
         now = int(time.time())
         with OPS.transaction() as txn:
@@ -285,6 +297,8 @@ def preview(body):
                 title = "Move to a tested set"
             if custom:
                 title = "Upgrade cluster"
+            if automatic:
+                title = "Automatic cluster update"
             job = OPS.start(KIND, title, {"kind": "Cluster", "name": "Platform"},
                             "/settings?tab=updates#settingsComponents", ref, "Waiting for approval of these exact steps.")
             return {**plan, "id": job["id"], "checksum": ref["checksum"]}
@@ -298,6 +312,8 @@ def start(body):
         current = _job(OPS.stored(), body.get("id"))
         ref = current["ref"]
         plan = _review(ref)
+        if plan.get("automatic"):
+            AUTO.require_window("cluster", plan["automatic"])
         if (body.get("checksum") != ref["checksum"] or body.get("confirm") is not True
                 or (plan["untested"] and body.get("accept_untested") is not True)):
             raise ValueError("Confirm the exact move and explicitly accept every untested intermediate combination.")
@@ -334,7 +350,7 @@ def start(body):
             if item != current or time.time() >= plan["expires"]:
                 raise ValueError("This review changed or expired. Open a new review.")
             POLICY.require_idle_platform(txn.items, OPS.TERMINAL)
-            if rolling and any(j["kind"] in ("host-os", "os-rollout", "node-power") and j["status"] not in OPS.TERMINAL for j in txn.items):
+            if (rolling or plan.get("automatic")) and any(j["kind"] in ("host-os", "os-rollout", "node-power") and j["status"] not in OPS.TERMINAL for j in txn.items):
                 raise ValueError("Wait for the current host update or restart to finish.")
             item["ref"].update(approved=True, accept_untested=body.get("accept_untested") is True,
                                accept_restarts=rolling,
@@ -380,6 +396,8 @@ def authorized_step(operation_id, *, pending_child_id=None):
             raise ValueError("This child job no longer owns the reviewed step.")
     elif ref["stage"] != "dispatching" or children:
         raise ValueError("This step has already been claimed or has no saved dispatch intent.")
+    if plan.get("automatic") and not pending_child_id:
+        AUTO.require_window("cluster", plan["automatic"])
     return ref, plan["steps"][ref["idx"]]
 
 
@@ -470,6 +488,8 @@ def resolve(item):
                 return "running", int(100 * ref["idx"] / len(plan["steps"])), "Step completed and health checks passed."
             if stage != "ready":
                 raise ValueError("This move has no valid next step. Open a new review.")
+            if plan.get("automatic") and not AUTO.open_now("cluster", plan["automatic"]):
+                return "running", progress, AUTO.WAIT
             if waiting := _settled(ref, index):
                 return "running", progress, waiting
             ref.pop("settling", None)
@@ -542,7 +562,8 @@ def job_view(item, out):
     steps = ref.get("plan", {}).get("steps", [])
     out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
                    "steps": [{"name": f"Restart {s['node']}" if s["part"] == "kernel" else PARTS.NAMES.get(s["part"], s["part"]), "from": s["from"], "to": s["to"],
-                              "tested": bool(s["combination"]) and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
+                              "tested": (bool(s["combination"]) or bool(ref["plan"].get("automatic")) and s["part"] == "kernel")
+                              and not ("disks" in ref["plan"] and s is steps[-1])} for s in steps]}
     if RECOVERY.eligible(item):
         out["move"]["review_recovery"] = True
         if RECOVERY.controller_stop(item):

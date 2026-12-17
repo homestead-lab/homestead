@@ -73,6 +73,29 @@ class MoveTests(Store):
             OPS._finish(found, "succeeded", 100, "Observed the installed version")
             txn.save()
 
+    def test_scheduled_move_uses_signed_step_and_waits_for_the_window(self):
+        window = self.enterContext(patch.object(M.AUTO, "open_now", return_value=True))
+        self.enterContext(patch.object(ROLL, "DATA_DIR", POLICY.DATA_DIR))
+        body = {"target_id": self.target["id"]}
+        with self.assertRaisesRegex(ValueError, "intermediate"):
+            M.preview(body, automatic="policy")
+        self.assertFalse(OPS.stored())
+        self.live["parts"]["kube-vip"] = self.target["parts"]["kube-vip"]
+        plan = M.preview(body, automatic="policy")
+        self.assertFalse(plan["untested"])
+        ident = plan["id"]
+        M.start(dict(id=ident, checksum=plan["checksum"], confirm=True))
+        window.return_value = False
+        self.assertEqual(M.AUTO.WAIT, self.next(ident)["message"])
+        self.assertFalse(self.submitted)
+        window.return_value = True
+        active = self.next(ident)
+        self.assertEqual("waiting", active["phase"], active)
+        window.return_value = False
+        self.settle(active["child"], plan["steps"][0])
+        self.assertEqual("succeeded", self.next(ident)["status"])
+        self.assertEqual(1, len(self.submitted))
+
     def test_reviewed_exception_is_private_and_each_change_has_its_own_durable_job_and_health_gate(self):
         retire = self.enterContext(patch.object(ALERTS, "retire_cluster_update"))
         draft = self.review()

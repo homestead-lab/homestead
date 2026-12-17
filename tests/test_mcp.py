@@ -912,7 +912,7 @@ class CatalogueTests(unittest.TestCase):
             "/api/node/probe/install", "/api/node/probe/remove", "/api/node/promote", "/api/node/smart/test",
             "/api/passthrough/inspect", "/api/passthrough/iommu", "/api/passthrough/pci", "/api/passthrough/usb",
             "/api/passthrough/vbios/capture", "/api/hardware/features", "/api/cluster/remove-node",
-            "/api/network/uplinks/apply", "/api/network/uplinks/preview", "/api/os-updates/check",
+            "/api/network/uplinks/apply", "/api/network/uplinks/preview", "/api/os-updates/automatic", "/api/os-updates/check",
             "/api/os-updates/continue", "/api/os-updates/settings", "/api/os-updates/skip-wait",
             "/api/os-updates/start", "/api/os-updates/stop"),
             "hosts, their disks, network links, OS and power are read-only to agents"),

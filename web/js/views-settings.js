@@ -240,6 +240,7 @@ async function viewSettings() {
           `<label class="toggle"><input id="set_smart_notify" type="checkbox" ${smart.notify_failures !== false ? "checked" : ""} ${can("admin") ? "" : "disabled"}><span></span></label>`)}</div>
       `, {tab:`health`, save:`app`})}
 
+      ${UI.settingsCard("", {tab:"updates", id:"automaticUpdates", hidden:true})}
       ${UI.settingsCard(`
         ${UI.moduleHeader(`Container updates`, `When Homestead checks for newer images, and when a reviewed update may start`, `${can("admin") ? "" : UI.chip("admin managed", "neutral")}`)}
         <div class="srows">
@@ -253,7 +254,7 @@ async function viewSettings() {
           ${settingRow("Notify when an image check fails", "", `<label class="toggle"><input id="set_notify_failures" type="checkbox" ${updates.notify_failures !== false ? "checked" : ""} ${can("admin") ? "" : "disabled"}><span></span></label>`)}
           ${settingRow("Update window", `<span id="set_update_window">${esc(updateWindowText(maintenance))}</span>` + (updates.policy === "maintenance_window" ? ""
             : `<div class="dim xs">${updates.policy === "notify_only" ? "No image is installed while the policy is Notify only, including for apps set to update themselves. Moving apps back after a host returns still uses this window, if that is turned on."
-              : "Approved updates start immediately under this policy. Only apps set to update themselves wait for this window."}</div>`),
+              : "Approved app updates start immediately. Automatic updates use this window."}</div>`),
             can("admin") ? '<button class="btn sm" onclick="updateWindowEdit()">Change</button>' : "")}
         </div>
       `, {tab:`updates`, save:`app`})}
@@ -1236,7 +1237,7 @@ function updateWindowText(m, now = new Date()) {
 }
 window.updateWindowEdit = () => {
   const m = (STATE.data.appSettings?.updates || {}).maintenance || {};
-  modal("Update window", UI.lead("When a reviewed update may start under the Maintenance window policy. Times are in UTC.") +
+  modal("Update window", UI.lead("This window also applies to scheduled host, cluster and app updates. Times are in UTC.") +
     UI.fields(UI.field("Start time (UTC)", `<input id="set_update_start" type="time" value="${esc(m.start || "02:00")}">`),
       UI.field("Duration (minutes)", `<input id="set_update_duration" type="number" min="15" max="1440" step="15" value="${+(m.duration_minutes || 120)}">`)) +
     UI.field("Days", `<div class="update-days">${DAYS.map((day, index) =>
@@ -1254,6 +1255,7 @@ window.updateWindowSave = async button => {
     // The row changes in place: re-rendering would put the unsaved fields back.
     const row = $("#set_update_window");
     if (row) row.textContent = updateWindowText((saved.updates || {}).maintenance || maintenance);
+    window.automaticUpdatesSummary?.();
     closeModal(); toast("Update window saved", "ok");
     loadImageUpdates(false, true);
   } catch (e) { toast(e.message, "bad"); if (button) button.disabled = false; }

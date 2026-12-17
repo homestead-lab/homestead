@@ -429,6 +429,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/operations/vm-recovery/remove` | admin |  | homestead_operations |
 | POST | `/api/operations/vm-recovery/resolve` | admin |  | homestead_operations |
 | GET | `/api/os-updates` | viewer |  | homestead_os_rollout |
+| POST | `/api/os-updates/automatic` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/check` | admin |  | homestead_host_os |
 | GET | `/api/os-updates/continue` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/continue` | admin |  | homestead_os_rollout |

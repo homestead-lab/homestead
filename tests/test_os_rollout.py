@@ -154,6 +154,34 @@ class RolloutTests(unittest.TestCase):
         ROLLOUT.register(ops)
         return ops.RESOLVERS["os-rollout"](item)
 
+    def test_scheduled_security_run_never_calls_full_upgrade_and_monitors_first_host(self):
+        health = self.enterContext(mock.patch.object(ROLLOUT.AUTO, "health", return_value={"hosts": {}}))
+        self.enterContext(mock.patch.object(ROLLOUT.AUTO, "open_now", return_value=True))
+        self.enterContext(mock.patch.object(ROLLOUT, "_not_in_maintenance", return_value=True))
+        self.enterContext(mock.patch.object(ROLLOUT.CANARY, "checks", return_value=""))
+        watch = self.enterContext(mock.patch.object(ROLLOUT.CANARY, "watch", return_value=("go", "Healthy")))
+        self.enterContext(mock.patch.object(ROLLOUT.OPS, "stored", return_value=[]))
+        self.hosts.start_security = mock.Mock()
+        self.enterContext(mock.patch.object(ROLLOUT.CANARY, "pick", return_value="node-2"))
+        for name in ("node-1", "node-2"):
+            data = self.hosts.facts[name]
+            data["updates"] = data["updates"][:1]
+            data.update(id="ubuntu", package_manager="apt", refreshed=True)
+            data["updates"][0]["security"] = True
+        ROLLOUT._save({"automatic":{"security":True, "revision":"scheduled"}})
+        ROLLOUT.start("security", only=["node-1","node-2"], restart="when-needed", automatic="scheduled")
+        for _ in range(12):
+            ROLLOUT.tick()
+            if ROLLOUT._load()["rollout"]["status"] != "running":
+                break
+        run = ROLLOUT._load()["rollout"]
+        self.assertEqual("succeeded", run["status"], run)
+        self.assertEqual(2, self.hosts.start_security.call_count)
+        self.assertEqual(4, health.call_count)
+        self.assertFalse(self.hosts.began)
+        self.assertIn(86400, [call.args[0]["wait"] for call in watch.call_args_list])
+        self.assertEqual([1, 1], [result["security"] for result in run["results"]])
+
     def restart_state(self, policy="validated"):
         return {"rollout":{"id":"test", "reason":"schedule", "status":"running", "phase":"restart",
                            "nodes":["node-2","node-3"], "index":0, "results":[], "kernel_policy":policy,

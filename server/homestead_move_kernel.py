@@ -176,6 +176,8 @@ def authorize(rollout, name, *, restarting=False):
     child = children[0]["id"]
     ref, step = move.authorized_step(link["move_id"], pending_child_id=child)
     plan = ref["plan"]
+    if plan.get("automatic") and not restarting:
+        move.AUTO.require_window("cluster", plan["automatic"])
     policy = POLICY.POLICIES["custom" if "custom" in plan else "validated"]
     if POLICY.settings() != policy or rollout.get("kernel_policy") != policy["host"]:
         raise ValueError("The update policy changed. Review the move again.")
@@ -194,6 +196,8 @@ def authorize(rollout, name, *, restarting=False):
             custom = target if target.get("untested") else None
         else:
             doc = GUARDED.scoped(POLICY.combination_catalog(), plan["target_id"], C.HA)
+            if plan.get("automatic"):
+                move.AUTO.eligible(plan, doc)
         expected = plan["steps"][ref["idx"] - 1]["spec"] if ref["idx"] else plan["source"]
         actual = inventory(components.kget, components.NETWORK_PARTS, doc, restarting=name)
         first = plan.get("first_host") if ref["idx"] == 0 else None

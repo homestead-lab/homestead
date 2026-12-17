@@ -38,6 +38,7 @@ import time
 import urllib.error
 
 import homestead_alerts as ALERTS
+import homestead_automatic_updates as AUTO
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_history as HISTORY
 import homestead_kernel_combination as KERNEL_COMBINATION
@@ -168,6 +169,9 @@ def save_settings(cfg, check_host=True):
     kept = clean_settings(cfg, check_host)
     with _lock:
         state = _load()
+        if any(AUTO.view(state)[key] for key in ("security", "cluster")):
+            if kept["schedule"]["enabled"] or kept["reboot"] != "when-needed" or not kept["soak_h"]:
+                raise ValueError("Turn off automatic updates before changing restart or weekly schedule settings.")
         state["settings"] = kept
         _save(state)
     return kept
@@ -346,7 +350,7 @@ def _busy_host(name):
 
 
 def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues="", soak=None,
-          reviewed_kernels=None, reviewed_policy=None, move=None, one_copy_once=()):
+          reviewed_kernels=None, reviewed_policy=None, move=None, one_copy_once=(), automatic=None):
     """Begin a rollout over every Ready host, or the hosts in only, all or
     none. restart ("when-needed" or "never") is this run's own answer, over the
     settings. Returns it. A run whose job can't be made does not start: what was
@@ -368,6 +372,8 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
         if current.get("status") == "running":
             raise ValueError(RUNNING)
         own, config = own_node(), settings(state)
+        if automatic:
+            AUTO.enabled(state, "security", automatic)
         nodes = _nodes()
         ready = sorted(name for name, item in nodes.items() if _ready(item))
         names = ready
@@ -390,6 +396,8 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
         first = _first_host(names, own, config["canary"] if asked is None else asked, nodes,
                             SAVED_FIRST if asked is None else "the chosen first host", list(nodes) if only is None else only)
         canary = first["name"]
+        if automatic and len(names) > 1 and not canary:
+            raise ValueError("Cannot choose a first host to monitor.")
         if canary:
             names.remove(canary)
             names.insert(0, canary)
@@ -401,6 +409,9 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
                    # Not only the run's hosts: another host's own automatic update
                    # must not restart it while this one is drained.
                    "held_hosts": ready, "kernel_policy": reviewed_policy or VALIDATED.settings()["host"]}
+        if automatic:
+            AUTO.require_window("security", automatic)
+            rollout["automatic"] = automatic
         if move:
             if len(names) != 1 or restart != "when-needed" or reviewed_policy not in ("validated", "any"):
                 raise ValueError("A reviewed kernel step must restart one host.")
@@ -688,6 +699,11 @@ def _soaked_unrestarted(rollout):
 
 def _result(rollout, ok, note, **extra):
     node = rollout.get("node") or {}
+    if rollout.get("automatic"):
+        if not ok or extra.get("restart_needed"):
+            rollout.update(stop=True, failed=True)
+        elif node.get("updates"):
+            rollout["verify_security"] = {"name": node["name"], "since": node.get("security_since", time.time()), "wait": 0}
     rollout["results"].append({"node": node.get("name", ""), "ok": ok, "note": note,
                                "updates": node.get("updates", 0), "security": node.get("security", 0),
                                "restarted": node.get("restarted", False), **extra})
@@ -753,6 +769,11 @@ def _ordinary_restart(rollout, node, name, config):
                     raise ValueError(f"Cannot verify the tested kernel on {name}. Review Host updates before restarting.")
             elif _pending_kernel(facts):
                 raise ValueError(f"{name} has a pending kernel outside this update. Review the restart in Host updates.")
+        if rollout.get("automatic"):
+            facts = host_os.read(name)
+            if _pending_kernel(facts) or facts.get("upgrading"):
+                raise ValueError("Review the pending kernel or package installation before restarting.")
+            return reboot(name, False, False)
         return reboot(name, config["one_copy"] or name in (rollout.get("one_copy_once") or ()), config["host_data"])
 
 
@@ -766,6 +787,37 @@ def step(state, now=None):
     if rollout.get("restart"):
         config["reboot"] = rollout["restart"]
     phase, node = rollout["phase"], rollout.get("node") or {}
+    if rollout.get("automatic") and not rollout.get("stop"):
+        if phase == "next" and rollout.get("verify_security"):
+            verdict, reason = CANARY.watch(rollout["verify_security"], now)
+            if verdict == "wait":
+                rollout["message"] = reason
+                return False
+            if verdict == "go":
+                try:
+                    AUTO.health(rollout.get("security_health"))
+                except ValueError as error:
+                    if now - rollout["verify_security"].setdefault("settling", now) < 20 * 60:
+                        rollout["message"] = f"Waiting for recovery after security updates. {str(error)[:200]}"
+                        return False
+                    verdict, reason = "stop", str(error)[:300]
+            rollout.pop("verify_security")
+            if verdict != "go":
+                rollout.update(stop=True, failed=True, security_error=reason)
+        if phase in ("next", "check") and rollout["index"] < len(rollout["nodes"]) and not rollout.get("stop"):
+            # Observe the first host immediately, even if the window has just closed.
+            monitoring = (phase == "next" and rollout["index"] == 1 and rollout.get("canary")
+                          and not rollout.get("canary_passed"))
+            if not monitoring:
+                try:
+                    if rollout.get("hold_failed") or rollout.get("hold_unread"):
+                        raise ValueError("Cannot verify that automatic OS updates are paused.")
+                    if not AUTO.open_now("security", rollout["automatic"], now):
+                        rollout["message"] = AUTO.WAIT
+                        return False
+                except ValueError as error:
+                    rollout.update(stop=True, failed=True, security_error=str(error), phase="next")
+                    return True
     if rollout.get("move") and rollout.get("hold_failed") and phase in ("hold", "check"):
         rollout.update(stop=True, failed=True, phase="next", message="Could not pause automatic updates.")
         return True
@@ -852,6 +904,10 @@ def step(state, now=None):
         rollout["phase"], rollout["message"] = "check", f"Refreshing the package lists on {name}"
         return True
     name = node["name"]
+    if phase == "starting-security":
+        _left_installing(state, name, now)
+        _result(rollout, False, "A security update was interrupted. Check the host before trying again.")
+        return True
     if phase == "staging-kernel":
         # A lost reply cannot authorize a second launch.
         _left_installing(state, name, now)
@@ -860,6 +916,24 @@ def step(state, now=None):
         return True
     if phase == "check":
         facts = host_os.read(name, refresh=True)
+        if rollout.get("automatic"):
+            try:
+                packages = AUTO.security_packages(name, facts)
+                if not packages:
+                    _result(rollout, True, "No security updates are waiting.")
+                    return True
+                if problem := CANARY.checks(name):
+                    raise ValueError(problem)
+                rollout["security_health"] = AUTO.health(rollout.get("security_health"))
+                node.update(updates=len(packages), security=len(packages), since=now, security_since=now)
+                rollout["phase"] = "starting-security"
+                _write_ahead(state)
+                host_os.start_security(name, facts, node, rollout)
+            except Exception as error:
+                _result(rollout, False, str(error)[:NOTE_LIMIT])
+                return True
+            rollout.update(phase="installing", message=f"Installing security updates on {name}.")
+            return True
         if facts.get("upgrading"):
             # An install Homestead is not following: upgrade_begin would refuse it (#1540).
             _left_installing(state, name, now)
@@ -1157,7 +1231,7 @@ def _move_holds(now):
 
 
 def _finish(state, rollout, now):
-    if settings(state)["manage"] != "homestead" and not (rollout.get("move") and _move_holds(now)):
+    if not AUTO.view(state)["security"] and settings(state)["manage"] != "homestead" and not (rollout.get("move") and _move_holds(now)):
         _holds(state, False, _held_hosts(rollout))
     results = rollout["results"]
     if rollout.get("move") and not (len(results) == 1 and results[0]["ok"] and results[0].get("restarted")):
@@ -1208,7 +1282,16 @@ def _finish(state, rollout, now):
         words.append(f"{failed[-1]['node']}: {failed[-1]['note']}")
     for name, row in sorted((rollout.get("hold_failed") or {}).items()):
         words.append(f"automatic updates could not be held on {name} ({row.get('error')})")
+    if rollout.get("security_error"):
+        words.append(rollout["security_error"])
     rollout["message"] = "; ".join(words)
+    if rollout.get("automatic") and AUTO.view(state)["revision"] == rollout["automatic"]:
+        blocked = rollout["status"] != "succeeded"
+        state["automatic"].update(message=rollout["message"], attention=blocked, security_blocked=blocked)
+        if blocked:
+            _alert({"key": "os-update-security:" + rollout["id"], "category": "updates", "severity": "degraded",
+                    "event": True, "title": "Security updates stopped", "body": rollout["message"],
+                    "href": "/settings?tab=updates#settingsHostUpdates"})
     rollout["phase"] = "done"
     state["last_rollout"] = {k: rollout.get(k) for k in ("id", "status", "finished", "message", "reason", "nodes", "index")}
     return True
@@ -1412,7 +1495,7 @@ def tick(now=None):
         if not running:
             ready = [name for name, item in _nodes().items() if _ready(item)]
             between_hosts = bool((state.get("rollout") or {}).get("move")) and _move_holds(now or time.time())
-            _holds(state, config["manage"] == "homestead" or between_hosts, ready)
+            _holds(state, config["manage"] == "homestead" or AUTO.view(state)["security"] or between_hosts, ready)
         _save(state)
     if not running and due(state, now):
         _open_window(state, now or time.time())
@@ -1564,9 +1647,11 @@ def report(choices=False):
     p = platform(30) or {}
     hosts = host_os.report()
     found = {"applies": not p.get("harvester") and p.get("distribution") in ("k3s", "rke2"),
-             "settings": settings(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
+             "settings": settings(state), "automatic": AUTO.view(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
              "window_skip": state.get("window_skip") if settings(state)["schedule"]["enabled"] else None,
              **{k: v for k, v in hosts.items() if k in ("hosts", "every_s", "checking")}}
+    if found.get("rollout") and "security_health" in found["rollout"]:
+        found["rollout"] = {key: val for key, val in found["rollout"].items() if key != "security_health"}
     if monitor := _monitoring(state, time.time()):
         found["rollout"] = dict(found["rollout"], os_monitoring=monitor)
     if choices:
@@ -1578,6 +1663,8 @@ def report(choices=False):
 def title(rollout):
     """The job tray's name for a rollout."""
     names = rollout["nodes"]
+    if rollout.get("automatic"):
+        return f"Install security updates on {len(names)} host{'s' if len(names) != 1 else ''}"
     if rollout.get("move"):
         return f"Update the kernel and restart {names[0]}"
     if rollout.get("continues"):
@@ -1745,7 +1832,7 @@ def stopped_after_first(state=None):
     """The last run, when it stopped after its first host (its check stopped it,
     or it was not restarted) and can be continued; else None."""
     rollout = (state if state is not None else _load()).get("rollout") or {}
-    if (rollout.get("status") == "stopped" and rollout.get("canary")
+    if (rollout.get("status") == "stopped" and rollout.get("canary") and not rollout.get("automatic")
             and (rollout.get("canary_failed") or rollout.get("canary_unrestarted"))):
         return rollout
     return None
@@ -1822,6 +1909,7 @@ ROUTES = {
     ("GET", "/api/os-updates/preview"): ("admin", lambda request: preview(request.query.get("node"))),
     ("GET", "/api/os-updates"): ("viewer", lambda request: report(bool(request.query.get("choices")))),
     ("POST", "/api/os-updates/settings"): ("admin", lambda request: {"ok": True, "settings": save_settings(request.body)}),
+    ("POST", "/api/os-updates/automatic"): ("admin", lambda request: {"ok": True, "automatic": AUTO.save(request.body)}),
     ("POST", "/api/os-updates/stop"): ("admin", lambda request: stop_asked()),
     ("POST", "/api/os-updates/skip-wait"): ("admin", lambda request: skip_wait(request.body)),
     ("GET", "/api/os-updates/continue"): ("admin", lambda request: continue_preview()),

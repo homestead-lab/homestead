@@ -536,6 +536,26 @@ def upgrade_begin(node, facts=None, ref=None):
         return _launch_upgrade(node, facts, ref)
 
 
+def security_supported(name):
+    probe = (". /etc/os-release && case \"$ID\" in ubuntu|debian) "
+             "command -v apt-get >/dev/null && /usr/bin/python3 -c 'import apt, apt_pkg; print(1)' ;; esac")
+    out, _ = hostrun.run(name, probe, timeout=15)
+    return out.strip() == "1"
+
+
+def start_security(name, facts, node, rollout):
+    import homestead_automatic_updates as AUTO
+    import homestead_os_rollout as OS
+    with VALIDATED.POLICY_LOCK.waiting():
+        VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
+        current = OS._load().get("rollout") or {}
+        if current.get("stop") or current.get("id") != rollout["id"] or current.get("phase") != "starting-security":
+            raise ValueError("The scheduled security update changed.")
+        command = PACKAGE_POLICY.security_command(AUTO.security_packages(name, facts))
+        AUTO.require_window("security", rollout["automatic"])
+        return _launch_command(name, "apt", command, f"Install security updates on {name}", node)
+
+
 def _launch_upgrade(node, facts, ref):
     manager = facts.get("package_manager")
     if manager not in PACKAGE_POLICY.UPGRADE:

@@ -261,6 +261,99 @@ function osUpdatesCheckFollow(running) {
 // A card replaced while the read was on its way (Settings redrawn) drops the
 // answer but keeps the poll: the redraw's own paint has taken over the card,
 // and the next turn reads for the new one. Only no card at all ends it.
+function automaticWindow(m, now = new Date()) {
+  if (!m?.days?.length || !m.start) return "Check the maintenance window.";
+  const [h, min] = m.start.split(":").map(Number);
+  for (let offset = -1; offset <= 7; offset++) {
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset, h, min));
+    if (!m.days.includes((day.getUTCDay() + 6) % 7)) continue;
+    if (day > now) return "Next window · " + fmtDayKey(day.toISOString().slice(0, 10)) + " at " + m.start + " UTC";
+    if (+day + m.duration_minutes * 60000 > +now) return "Window open · Updates can start now.";
+  }
+  return "Check the maintenance window.";
+}
+
+function automaticUpdatesPaint(report) {
+  const card = $("#automaticUpdates");
+  if (!card) return;
+  if (card.dataset.editing && report?.automatic) {
+    card.osConfig = report.settings;
+    automaticUpdatesSummary();
+    return;
+  }
+  card.hidden = !report?.applies || !report?.automatic;
+  if (card.hidden) return;
+  const saved = report.automatic, hours = report.settings.soak_h || 24;
+  const admin = can("admin"), flag = key => `<label class="toggle"><input type="checkbox" role="switch" id="automatic_${key}" ${saved[key] ? "checked" : ""} ${admin ? "" : "disabled"} onchange="automaticUpdatesSummary()"><span></span></label>`;
+  card.savedSchedule = saved;
+  card.osConfig = report.settings;
+  card.innerHTML = UI.moduleHeader("Automatic updates", "Choose what Homestead can install without asking each time.", "") +
+    `<div class="srows">
+      ${settingRow("Security updates", "Install security fixes on Ubuntu and Debian. Kernel changes follow the cluster update setting.", flag("security"))}
+      ${settingRow("Cluster updates", "Install tested kernel and platform updates. Changes that need an exception wait for review.", flag("cluster"))}
+      ${settingRow("Maintenance window", '<span id="automaticWindow"></span>', admin ? UI.button("Change", "updateWindowEdit()") : "")}
+      ${settingRow("Monitor first host", "Restart one host at a time when needed. Check health after each step.",
+        `<select id="automaticHours" onchange="automaticUpdatesSummary()" ${admin ? "" : "disabled"}>${[1,6,12,24,48].map(n => `<option value="${n}" ${n === hours ? "selected" : ""}>${n} hour${n === 1 ? "" : "s"}</option>`).join("")}</select>`)}
+    </div><div id="automaticPlan" role="status" class="ui-stack"></div>
+    <div id="automaticSave" hidden>${UI.actions(UI.button("Discard", "discardAutomaticUpdates()") + UI.button("Save schedule", "saveAutomaticUpdates(this)", {kind:"pri", id:"saveAutomatic"}))}</div>`;
+  automaticUpdatesSummary();
+}
+
+window.automaticUpdatesSummary = () => {
+  const card = $("#automaticUpdates");
+  if (!card?.savedSchedule || !$("#automaticPlan")) return;
+  const saved = card.savedSchedule, config = card.osConfig;
+  const security = $("#automatic_security").checked, cluster = $("#automatic_cluster").checked, active = security || cluster;
+  const hours = +$("#automaticHours").value, m = STATE.data.appSettings?.updates?.maintenance;
+  const changed = security !== saved.security || cluster !== saved.cluster || (active && hours !== (config.soak_h || 24));
+  if (changed) card.dataset.editing = "1";
+  else delete card.dataset.editing;
+  $("#automaticHours").disabled = !active || !can("admin");
+  $("#automaticWindow").textContent = updateWindowText(m);
+  const title = security && cluster ? "Security first, then cluster updates" : security ? "Security updates only" : cluster ? "Tested cluster updates only" : "Automatic updates are off";
+  const detail = !active ? "Existing app and host schedules stay the same." :
+    `<div>${esc(automaticWindow(m))}</div><div>${m?.days?.length === 1 && hours * 60 >= m.duration_minutes
+      ? "The next host may wait a week. Choose a daily window to finish sooner."
+      : "When the window closes, Homestead finishes the current step and waits for the next window."}</div>`;
+  const blocked = active && (config.schedule?.enabled || config.reboot === "never");
+  const strategy = cluster && STATE.data.validated?.settings?.platform === "custom";
+  const reason = config.schedule?.enabled ? "Turn off the weekly OS schedule first so the two schedules cannot overlap." : "Allow restarts when needed in Host updates first.";
+  $("#automaticPlan").innerHTML = (strategy ? UI.callout("warn", "Automatic cluster updates need Validated only",
+    "Change the cluster upgrade strategy or turn off automatic cluster updates.") + UI.button("Review strategy", "document.getElementById('validatedVersionsCard').scrollIntoView({block:'center'})") :
+    blocked ? UI.callout("warn", "Check host settings", reason) + UI.button("Manage host updates", "osUpdates()") :
+    UI.callout("info", title, detail)) +
+    (!changed && active && saved.message ? UI.callout(saved.attention ? "warn" : "info", saved.attention ? "Review updates" : "Last check", esc(saved.message)) : "");
+  $("#automaticSave").hidden = !can("admin") || !changed;
+  if ($("#saveAutomatic")) $("#saveAutomatic").disabled = !!(blocked || strategy);
+};
+
+window.discardAutomaticUpdates = () => {
+  const card = $("#automaticUpdates");
+  delete card.dataset.editing;
+  automaticUpdatesPaint({applies:true, automatic:card.savedSchedule, settings:card.osConfig});
+};
+
+window.saveAutomaticUpdates = async button => {
+  const card = $("#automaticUpdates"), s = card.savedSchedule;
+  const body = {security:$("#automatic_security").checked, cluster:$("#automatic_cluster").checked, soak_h:+$("#automaticHours").value,
+    revision:s.revision, maintenance:STATE.data.appSettings?.updates?.maintenance || null, confirm:true};
+  const choices = [body.security && "security fixes", body.cluster && "tested cluster updates"].filter(Boolean);
+  const note = body.security ? "Homestead will manage security fixes and pause each host’s automatic installer." :
+    (s.security ? "The previous host update policy will apply again." : "");
+  const title = choices.length ? `Schedule ${choices.join(" and ")}?` : "Turn off automatic updates?";
+  const detail = choices.length ? `${updateWindowText(body.maintenance)}\n\nHosts can restart one at a time. Homestead monitors the first host for ${body.soak_h} hour${body.soak_h === 1 ? "" : "s"}, including during manual host updates.\n\nIf a check fails or an app must stop, review the update in Jobs.` :
+    "A step already in progress can finish. No new automatic updates will start.";
+  if (!await ask([detail, note].filter(Boolean).join("\n\n"), {title:title, ok:"Save schedule"})) return;
+  button.disabled = true;
+  try {
+    const result = await api("/api/os-updates/automatic", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    delete card.dataset.editing;
+    automaticUpdatesPaint({applies:true, automatic:result.automatic, settings:{...card.osConfig, soak_h:choices.length ? body.soak_h : card.osConfig.soak_h}});
+    toast("Automatic updates saved", "ok");
+    osUpdatesCardPaint();
+  } catch (error) { button.disabled = false; toast(error.message, "bad"); }
+};
+
 window.osUpdatesCardPaint = async signal => {
   const card = $("#settingsHostUpdates");
   if (!card) return false;
@@ -275,6 +368,7 @@ window.osUpdatesCardPaint = async signal => {
       if (STATE.data.components && $("#settingsComponents")) $("#settingsComponents").outerHTML = componentsCard(STATE.data.components, true);
     }
     if (!signal) osUpdatesCheckFollow(following);
+    automaticUpdatesPaint(r);
     if (!r.applies) { card.innerHTML = header("") + osUpdatesUnavailableHtml(); return false; }
     const s = r.settings || {}, schedule = s.schedule || {};
     const run = r.rollout?.status === "running" ? r.rollout : null;
@@ -282,7 +376,7 @@ window.osUpdatesCardPaint = async signal => {
     const days = OSU_DAYS.filter(([id]) => (schedule.days || []).includes(id)).map(([, label]) => label).join(", ");
     const windowText = schedule.enabled ? `${days} at ${String(schedule.hour ?? 0).padStart(2, "0")}:00 ${schedule.tz || ""}` : "Weekly window off";
     const check = r.checking || {};
-    const manual = s.manage === "homestead" && schedule.enabled === false;
+    const manual = !r.automatic?.security && s.manage === "homestead" && schedule.enabled === false;
     const needsReview = manual && !run && !check.running && Object.values(r.hosts || {}).some(h => h.security > 0 && !h.upgrading);
     const moving = needsReview && typeof currentCombinationMove === "function" && currentCombinationMove();
     const action = can("admin") ? "Open Manage host updates to review packages or set a weekly window."
@@ -301,7 +395,7 @@ window.osUpdatesCardPaint = async signal => {
         ${check.running ? UI.progress(Math.round(check.done.length * 100 / Math.max(1, check.hosts.length)),
           { label: "Reading every host again", detail: `${check.done.length} of ${check.hosts.length} · Each host refreshes its package lists first.` }) : ""}
         ${osUpdatesHostsHtml(r)}
-        <p class="dim small">${manual ? "Homestead installs packages only when you start a host update."
+        <p class="dim small">${r.automatic?.security ? "Homestead installs security fixes in the maintenance window." : manual ? "Homestead installs packages only when you start a host update."
           : (s.manage === "homestead" ? "Managed by Homestead" : "Each host controls its own automatic updates") + " · " + esc(windowText) + "."}
           ${s.reboot === "never" ? "Homestead leaves restarts to you." : "Homestead restarts a host only if required and safety checks pass."}</p>
       </div>`;
@@ -309,6 +403,7 @@ window.osUpdatesCardPaint = async signal => {
     return following ? undefined : false;
   } catch (e) {
     if (UI.pollCancelled(signal) || $("#settingsHostUpdates") !== card) return UI.pollCancelled(signal) || !$("#settingsHostUpdates") ? false : undefined;
+    automaticUpdatesPaint(null);
     osUpdatesCheckFollow(false);
     if (typeof componentsCard === "function") {
       STATE.data.kernelUpdates = null;
@@ -348,11 +443,12 @@ window.osUpdates = async (child = false) => {
     <div id="osu_status">${osUpdatesStatusHtml(r)}</div>
     <div id="osu_hosts">${osUpdatesHostsHtml(r, true)}</div>
     ${UI.section("Settings", `
+      ${r.automatic?.security ? UI.callout("info", "Security updates are scheduled", "Homestead pauses automatic updates on each host. The installer setting below applies again when the security schedule is off.") : ""}
       <div class="f"><label>Who installs updates ${tip("Ubuntu's unattended-upgrades installs security updates on each host automatically, and with Automatic-Reboot it restarts the host without draining it. Homestead pauses it only while it updates hosts itself. If Homestead is chosen, it turns unattended-upgrades off on every host and installs updates itself, one host at a time, with its review and drain before each restart.")}</label>
         <select id="osu_manage">
           <option value="ubuntu" ${s.manage === "ubuntu" ? "selected" : ""}>Each host automatically (Ubuntu's automatic updates)</option>
           <option value="homestead" ${s.manage === "homestead" ? "selected" : ""}>Homestead, one host at a time</option></select></div>
-      <label class="switch"><input type="checkbox" id="osu_on" ${s.schedule.enabled ? "checked" : ""} onchange="osUpdatesWindow()"> <span>A weekly window</span></label>
+      <label class="switch"><input type="checkbox" id="osu_on" ${s.schedule.enabled ? "checked" : ""} ${r.automatic?.cluster || r.automatic?.security ? "disabled" : ""} onchange="osUpdatesWindow()"> <span>Weekly schedule for all OS updates</span></label>
       <div id="osu_window" ${s.schedule.enabled ? "" : "hidden"}>
         <div class="osu-days">${OSU_DAYS.map(([id, label]) => `<label class="check"><input type="checkbox" value="${id}" ${s.schedule.days.includes(id) ? "checked" : ""}> ${label}</label>`).join("")}</div>
         <div class="f"><label>Starting at (${esc(tz)})</label><select id="osu_hour">${Array.from({ length: 24 }, (_, h) =>

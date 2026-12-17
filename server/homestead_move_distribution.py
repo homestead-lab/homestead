@@ -92,6 +92,18 @@ def _progress(item, parent, step):
             return COMPONENTS._end(item, ("succeeded", 100, f"All hosts run {step['to']}."))
     target = order[sent]
     name = target["name"]
+    if plan.get("automatic"):
+        import homestead_os_canary as CANARY
+        if sent == 1 and not ref.get("monitored"):
+            observation = ref.setdefault("observation", {"name": current, "since": time.time(), "wait": plan["monitor_seconds"]})
+            verdict, message = CANARY.watch(observation)
+            if verdict == "wait":
+                return "running", progress, message
+            if verdict != "go":
+                raise ValueError(message)
+            ref["monitored"] = True
+        if not MOVE.AUTO.open_now("cluster", plan["automatic"]):
+            return "running", progress, MOVE.AUTO.WAIT
     if ref.get("health_wait") and time.time() - ref["checked_at"] < MOVE.SETTLE_RECHECK:
         return "running", progress, ref["health_wait"]
     try:
@@ -115,6 +127,8 @@ def _progress(item, parent, step):
         latest, latest_step = _approval(item)
         if latest["checksum"] != parent["checksum"] or latest_step != step:
             raise ValueError("The approved Kubernetes update changed.")
+        if plan.get("automatic"):
+            MOVE.AUTO.require_window("cluster", plan["automatic"])
         ref.pop("health_wait", None)
         ref.update(host_order=order, hosts_sent=sent + 1, sent_at=time.time())
         # If the API reply is lost, observe this host. Never retry a write or
