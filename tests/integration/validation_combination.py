@@ -268,6 +268,9 @@ def run_guest(guest, trial, phase, prefix, receipt, kernel, checkout=None, membe
         if fixture is None:
             fixture = {}
         fixture["marker"] = marker
+        if prefix == "pressure" and members:
+            fixture["pressure_baseline"] = receipt["pressure_baseline"] = {}
+            fixture["boots"] = {n["name"]: n["boot_id"] for n in receipt["nodes_after"]}
         vm.check(rows, combos.RESTARTS[prefix], lambda: vm.restart(guest, marker, prefix, after, before, fixture,
                  **({"members": members, "pressure_nodes": receipt.setdefault("pressure_nodes", [])} if members else {})))
         rows[-1].update(before_restart=before, volumes=after)
@@ -376,7 +379,7 @@ def run(trial, phase, work, *, checkout=False, qualification=None, host_packages
                     checks.read_holders(guest, fixture["marker"], "edge", row.setdefault("after_upgrade_relief", {}),
                                         pressure_control=fixture["marker_control"])
                 if fixture["marker_control"].get("marker_mismatch") is True:
-                    raise ValueError("A workload reader observed different original file contents")
+                    raise ValueError("A workload reader observed a missing or changed original file")
                 if host_packages is not None:
                     row["host_packages"] = observe_packages(members, host_packages)
         except Exception as error:

@@ -42,6 +42,39 @@ def _volume_identity(snapshot):
     return identities
 
 
+def healthy_copies(snapshot, boots, *, pressured):
+    """Reject a degraded start, including a stale copy that could later be salvaged."""
+    disks = _disks(snapshot, pressured=pressured)
+    floor = snapshot.get("floor")
+    if (len(boots) != 3 or snapshot.get("boots") != boots or set(disks.values()) != set(boots)
+            or snapshot.get("auto_salvage") is not True or not isinstance(floor, str) or not floor.isdecimal()
+            or (floor != "99" if pressured else int(floor) >= 99)):
+        raise ValueError("Expected the three original servers and the correct free-space limit")
+    identity = _volume_identity(snapshot)
+    for mode, row in snapshot["volumes"].items():
+        copies = row.get("replicas") or []
+        if (row.get("state") != "attached" or row.get("robustness") != "healthy"
+                or row.get("salvage_requested") is not False or type(row.get("desired")) is not int
+                or row["desired"] != len(copies) or len(copies) < 2
+                or len({r.get("node") for r in copies}) != len(copies)
+                or len({r.get("uid") for r in copies}) != len(copies)
+                or any(not r.get("uid") or r.get("node") not in boots or disks.get(r.get("disk")) != r["node"]
+                       or r.get("active") is not True or r.get("state") != "running" or r.get("mode") != "RW"
+                       or not r.get("healthy_at") or r.get("failed_at") != "" for r in copies)):
+            raise ValueError(f"Every {mode} copy must be healthy and read/write on a separate host before the restart")
+        identity[mode] += tuple(sorted((r["uid"], r["node"], r["disk"], r["healthy_at"]) for r in copies))
+    return identity
+
+
+def verify_baseline(baseline, boots, checks=()):
+    original = healthy_copies(baseline.get("normal", {}), boots, pressured=False)
+    if healthy_copies(baseline.get("pressured", {}), boots, pressured=True) != original:
+        raise ValueError("The original healthy copies must remain in service until the power cut")
+    for check in checks:
+        if check["check"] == "pressure-relief" and check.get("restored_free_space_floor") != baseline["normal"]["floor"]:
+            raise ValueError("The recovery must restore the measured free-space limit")
+
+
 def verify(guest):
     """Raise unless the failed restart and the separate recovery satisfy the complete control."""
     if guest.get("error"):
