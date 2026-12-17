@@ -312,17 +312,16 @@ window.automaticUpdatesSummary = () => {
   $("#automaticWindow").textContent = updateWindowText(m);
   const title = security && cluster ? "Security first, then cluster updates" : security ? "Security updates only" : cluster ? "Tested cluster updates only" : "Automatic updates are off";
   const detail = !active ? "Existing app and host schedules stay the same." :
-    automaticWindow(m) + " · " + (m?.days?.length === 1 && hours * 60 >= m.duration_minutes
+    `<div>${esc(automaticWindow(m))}</div><div>${m?.days?.length === 1 && hours * 60 >= m.duration_minutes
       ? "The next host may wait a week. Choose a daily window to finish sooner."
-      : "Finish the current step when the window closes. Start the next step in an open window.") +
-    " If a check fails or an app must go offline, review the update in Jobs.";
+      : "When the window closes, Homestead finishes the current step and waits for the next window."}</div>`;
   const blocked = active && (config.schedule?.enabled || config.reboot === "never");
   const strategy = cluster && STATE.data.validated?.settings?.platform === "custom";
   const reason = config.schedule?.enabled ? "Turn off the weekly OS schedule first so the two schedules cannot overlap." : "Allow restarts when needed in Host updates first.";
   $("#automaticPlan").innerHTML = (strategy ? UI.callout("warn", "Automatic cluster updates need Validated only",
     "Change the cluster upgrade strategy or turn off automatic cluster updates.") + UI.button("Review strategy", "document.getElementById('validatedVersionsCard').scrollIntoView({block:'center'})") :
     blocked ? UI.callout("warn", "Check host settings", reason) + UI.button("Manage host updates", "osUpdates()") :
-    UI.callout("info", title, esc(detail))) +
+    UI.callout("info", title, detail)) +
     (!changed && active && saved.message ? UI.callout(saved.attention ? "warn" : "info", saved.attention ? "Review updates" : "Last check", esc(saved.message)) : "");
   $("#automaticSave").hidden = !can("admin") || !changed;
   if ($("#saveAutomatic")) $("#saveAutomatic").disabled = !!(blocked || strategy);
@@ -339,11 +338,12 @@ window.saveAutomaticUpdates = async button => {
   const body = {security:$("#automatic_security").checked, cluster:$("#automatic_cluster").checked, soak_h:+$("#automaticHours").value,
     revision:s.revision, maintenance:STATE.data.appSettings?.updates?.maintenance || null, confirm:true};
   const choices = [body.security && "security fixes", body.cluster && "tested cluster updates"].filter(Boolean);
-  const note = body.security ? "Homestead pauses each host’s automatic security installer while this is on." :
+  const note = body.security ? "Homestead will manage security fixes and pause each host’s automatic installer." :
     (s.security ? "The previous host update policy will apply again." : "");
-  const detail = choices.length ? `Allow ${choices.join(" and ")} during ${updateWindowText(body.maintenance)}. Hosts can restart one at a time. Monitor the first host for ${body.soak_h} hour${body.soak_h === 1 ? "" : "s"}. This wait also applies to manual host updates.` :
-    "No new automatic host or cluster updates will start.";
-  if (!await ask([detail, note, "A step already in progress can finish."].filter(Boolean).join(" "), {title:"Save automatic updates?", ok:"Save schedule"})) return;
+  const title = choices.length ? `Schedule ${choices.join(" and ")}?` : "Turn off automatic updates?";
+  const detail = choices.length ? `${updateWindowText(body.maintenance)}\n\nHosts can restart one at a time. Homestead monitors the first host for ${body.soak_h} hour${body.soak_h === 1 ? "" : "s"}, including during manual host updates.\n\nIf a check fails or an app must stop, review the update in Jobs.` :
+    "A step already in progress can finish. No new automatic updates will start.";
+  if (!await ask([detail, note].filter(Boolean).join("\n\n"), {title, ok:"Save schedule"})) return;
   button.disabled = true;
   try {
     const result = await api("/api/os-updates/automatic", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
