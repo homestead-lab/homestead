@@ -33,6 +33,8 @@ persistence:
   storageClass: ""
   accessMode: ReadWriteOnce
   size: 2Gi
+  # A claim of your own for the data, used at install. Once Homestead runs,
+  # an upgrade keeps the claim it is using, which a data move may have changed.
   existingClaim: ""
 
 # The class new volumes default to on the Deploy and Import pages. Empty: the
@@ -51,6 +53,15 @@ samba:
 cloudflareAccess:
   teamDomain: ""
   aud: ""
+
+# More settings for Homestead, as a container's env list: any variable in the
+# Configuration table of docs/reference.md that has no value of its own above,
+# such as ENABLE_NODE_POWER or SESSION_TTL_HOURS. One the chart sets from a
+# value above, or that belongs to the image, cannot be set here.
+#   extraEnv:
+#     - name: SESSION_TTL_HOURS
+#       value: "24"
+extraEnv: []
 
 resources:
   requests:

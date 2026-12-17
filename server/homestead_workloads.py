@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 import homestead_affinity as AFFINITY
+import homestead_alerts as ALERTS
 import homestead_auth as AUTH
 import homestead_autoupdate as AUTOUPDATE
 import homestead_capacity_review as CAPACITY_REVIEW
@@ -47,7 +48,9 @@ import homestead_restructure as RESTRUCTURE
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_routes as ROUTER
 import homestead_schedules as SCHEDULES
+import homestead_shared as SHARED
 import homestead_start_order as START_ORDER
+import homestead_topology as TOPOLOGY
 import homestead_updates as UPDATES
 import homestead_update_rollouts as ROLLOUTS
 import homestead_usage as USAGE
@@ -64,6 +67,8 @@ API = TOKEN = CTX = None
 DEFAULT_NS = "lab"
 DATA_DIR = "/data"
 SYS_NS = PLATFORM_NS = frozenset()
+# A pod that has ended: kept until deleted, listed, but not the app running.
+DEAD_PHASES = ("Failed", "Succeeded")
 
 
 def bind(helpers, *, api, token, ssl_context, default_ns, data_dir, system_namespaces, platform_namespaces):
@@ -486,15 +491,36 @@ def get_workloads(pods=None):
         svcs = None
     tiers = GROUPS.stored(kget)    # each group's tier (#430); None when it can't be read
     hardware_definitions = HW.features()    # one read for every app, not one each (#977)
+    # Starts after hints: the links found in the apps' settings (kept a minute,
+    # homestead_app_links), each checked against this cycle's own lists. A
+    # reading made now takes this cycle's Deployments and Services; on a
+    # request's own thread only a kept one is used.
+    import homestead_app_links as APP_LINKS   # here: it imports homestead_start_order
+    links = APP_LINKS.links_of(APP_LINKS.request_links(kget, deps, svcs))
+    # Starts after may wait for a StatefulSet: listed only when an app has a
+    # setting, or a link could become a hint. Unread, an app it names that is
+    # not a Deployment is not known to be gone, its alert is held, and no app
+    # gets a hint.
+    targets = START_ORDER.targets(deps, [])
+    if any(START_ORDER.read(d) is not None for d in deps) or START_ORDER.may_hint(links):
+        try:
+            targets = START_ORDER.targets(deps, KUBE.items("/apis/apps/v1/statefulsets", read=kget))
+        except Exception as error:
+            print(f"Apps: could not read the StatefulSets ({type(error).__name__})", flush=True)
+            targets = None
 
     out = []
     for d in deps:
         ns, name = d["metadata"]["namespace"], d["metadata"]["name"]
         if ns in SYS_NS and ns not in PLATFORM_NS:
             continue
-        sel = d["spec"].get("selector", {}).get("matchLabels", {})
+        # Its pods by its whole selector (matchExpressions too), and its
+        # Services by what its pods carry: a selector of expressions alone
+        # matched every pod in the namespace and no Service.
+        selector = d["spec"].get("selector") or {}
         mine = [p for p in pods if p["metadata"]["namespace"] == ns and
-                all(p["metadata"].get("labels", {}).get(k) == v for k, v in sel.items())]
+                TOPOLOGY.owns(selector, p["metadata"].get("labels") or {})]
+        carried = ((d["spec"].get("template") or {}).get("metadata") or {}).get("labels") or {}
         cpu = mem = 0.0
         for p in mine:
             m = pm.get((ns, p["metadata"]["name"]))
@@ -506,14 +532,19 @@ def get_workloads(pods=None):
         for s in svcs or []:
             if s["metadata"]["namespace"] != ns: continue
             ssel = s["spec"].get("selector") or {}
-            if ssel and all(sel.get(k) == v for k, v in ssel.items()):
+            if ssel and all(carried.get(k) == v for k, v in ssel.items()):
                 ip = ""
                 ing = s.get("status", {}).get("loadBalancer", {}).get("ingress", [])
                 if ing: ip = ing[0].get("ip", "")
                 for pt in s["spec"].get("ports", []):
                     ports.append({"port": pt.get("port"), "ip": ip, "name": pt.get("name", ""),
                                   "protocol": str(pt.get("protocol") or "TCP").upper()})
-        starts = [p["status"].get("startTime") for p in mine if p["status"].get("startTime")]
+        # Dead pods (evicted, failed in a host's shutdown, completed) stay until
+        # deleted, and a pod being deleted is on its way out: neither says how
+        # long the app has run nor where it runs. Both are still listed (#1732).
+        alive = [p for p in mine if (p.get("status") or {}).get("phase") not in DEAD_PHASES]
+        live = [p for p in alive if not p["metadata"].get("deletionTimestamp")]
+        starts = [p["status"].get("startTime") for p in live if p["status"].get("startTime")]
         uptime = max([age_secs(x) for x in starts], default=0) if starts else 0
         st = d.get("status", {})
         pspec = d["spec"]["template"]["spec"]
@@ -540,20 +571,25 @@ def get_workloads(pods=None):
         pod_rows = []
         transition_ages = []
         fatal_waits = []
-        fatal_reasons = {"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff",
-                         "CreateContainerConfigError", "CreateContainerError"}
+        fatal_reasons = ALERTS.FATAL_WAITS     # a health alert keeps these after the pod's name
         for p in mine:
             conditions = {c.get("type"): c for c in p.get("status", {}).get("conditions", []) or []}
             ready = conditions.get("Ready", {}).get("status") == "True"
-            waits = []
-            for cs in p.get("status", {}).get("containerStatuses", []) or []:
+            waits, stuck = [], False
+            # Init containers first: one failing holds the app's containers at
+            # PodInitializing, which says nothing of why (#1732).
+            for init, cs in [(True, cs) for cs in p.get("status", {}).get("initContainerStatuses", []) or []] + \
+                    [(False, cs) for cs in p.get("status", {}).get("containerStatuses", []) or []]:
                 waiting = (cs.get("state", {}).get("waiting") or {})
                 if waiting:
                     reason = waiting.get("reason", "Waiting")
                     waits.append({"container": cs.get("name", ""), "reason": reason,
                                   "message": (ROLLOUTS.explain_pull(waiting.get("message")) or waiting.get("message") or "")[:400]})
                     if reason in fatal_reasons:
+                        stuck = True
                         why = ROLLOUTS.explain_pull(waiting.get("message"))
+                        # "{pod}: {reason}[ - {why}]", the shape the alert's pod lead reads.
+                        why = (f"init container {cs.get('name', '')}" + (f": {why}" if why else "")) if init else why
                         fatal_waits.append(f"{p['metadata']['name']}: {reason}" + (f" - {why}" if why else ""))
             if not ready:
                 # Not ready since its Ready condition last changed: a restart
@@ -576,7 +612,7 @@ def get_workloads(pods=None):
             # A pod still fetching its image says how far it has got: events
             # say Pulling, containerd says how many bytes.
             pull = {}
-            if not ready and not p["metadata"].get("deletionTimestamp") and any(
+            if not ready and not stuck and not p["metadata"].get("deletionTimestamp") and any(
                     w["reason"] in ("ContainerCreating", "PodInitializing") for w in waits):
                 try:
                     pull = ROLLOUTS.pull_state(ns, p["metadata"]["name"]) or {}
@@ -586,13 +622,17 @@ def get_workloads(pods=None):
                         pull = {}
                 except Exception:
                     pull = {}
+            # A volume that cannot attach because its host keeps a stale iSCSI
+            # session: the reason rollouts and the job give too (#932's finding).
+            stale = (ROLLOUTS.stale_session_reason(ns, p) if not ready and not p["metadata"].get("deletionTimestamp")
+                     and any(w["reason"] in ("ContainerCreating", "PodInitializing") for w in waits) else "")
             pod_rows.append({"name": p["metadata"]["name"], "hostname": p["spec"].get("hostname", ""),
                              "ip": (p.get("status") or {}).get("podIP", ""),
                              "phase": p["status"].get("phase"),
                              "node": p["spec"].get("nodeName", ""), "ready": ready,
                              # Told to stop, and not stopped yet.
                              "terminating": bool(p["metadata"].get("deletionTimestamp")),
-                             "unplaced": unplaced,
+                             "unplaced": unplaced, "stale_session": stale,
                              "pull": pull,
                              "waiting": waits,
                              "uptime": age_secs(p["status"].get("startTime")),
@@ -636,17 +676,17 @@ def get_workloads(pods=None):
             # Its volumes, by claim, so the row can lead to them.
             "claims": sorted({(v.get("persistentVolumeClaim") or {}).get("claimName") for v in pspec.get("volumes") or []
                               if (v.get("persistentVolumeClaim") or {}).get("claimName")}),
-            "nodes": sorted({p["spec"].get("nodeName", "") for p in mine if p["spec"].get("nodeName")}),
+            "nodes": sorted({p["spec"].get("nodeName", "") for p in live if p["spec"].get("nodeName")}),
             "pods": pod_rows,
-            "pod_count": len(pod_rows),
-            "container_count": sum(p["container_count"] for p in pod_rows),
+            "pod_count": len(alive),
+            "container_count": sum(r["container_count"] for r in pod_rows if r["phase"] not in DEAD_PHASES),
             "cpu": round(cpu, 3), "mem_mb": round(mem / 1024**2, 1), "metrics": metrics,
             "ports": ports,
             "gpu": "igpu" in hardware,
             "hardware": hardware,
             "icon": display_icon(annotations),
             # A logo whose cached copy is being fetched again still counts as one.
-            "has_logo": bool(NAMES.read(annotations, "icon")),
+            "has_logo": ICONS.has_logo(NAMES.read(annotations, "icon")),
             "logo_skipped": NAMES.read(annotations, "logo-skipped") == "true",
             # The Helm release it belongs to, whose chart may name a logo.
             "helm_release": annotations.get("meta.helm.sh/release-name", ""),
@@ -667,20 +707,36 @@ def get_workloads(pods=None):
             "prefers_balance": bool(PLACE.balance_preference(d)),
             "lan": (LAN.read(d) or {}).get("address", ""),
             # Starts after (#746): its setting, its gate, and whether a pod waits.
-            **_start_fields(d, mine, deps),
+            **_start_fields(d, mine, deps, targets, links, svcs),
         })
     return sorted(out, key=lambda x: (x["ns"], x["name"]))
 
 
-def _start_fields(dep, pods, deps):
+def _start_fields(dep, pods, deps, targets, links=None, svcs=None):
     """Starts after's row fields; a setting that breaks them marks that app
-    and never the whole list."""
+    and never the whole list. targets is None when the StatefulSet list
+    could not be read: the setting and its gate are still shown as they are,
+    and an app it names that is not a Deployment is not known to be gone.
+    start_hint: the rules worth adding, by name and kind only; none when
+    the links, the StatefulSets or the Services could not be read."""
     try:
-        return START_ORDER.row_fields(dep, pods, deps)
+        if targets is None:
+            fields = START_ORDER.row_fields(dep, pods, deps, unread=True)
+        else:
+            fields = START_ORDER.row_fields(dep, pods, targets)
     except Exception as error:
         print(f"workloads: starts-after of {dep['metadata'].get('namespace')}/{dep['metadata'].get('name')} "
               f"not read: {str(error)[:160]}", flush=True)
         return START_ORDER.row_unread()
+    # Its own try: a hint is advice, and a fault in it never takes the row's setting with it.
+    try:
+        hint = START_ORDER.row_hints(START_ORDER.hints(dep, links, targets, svcs))
+    except Exception as error:
+        # The type only: no value reaches here, and no error text is logged for it either.
+        print(f"workloads: start hint of {dep['metadata'].get('namespace')}/{dep['metadata'].get('name')} "
+              f"not worked out ({type(error).__name__})", flush=True)
+        hint = []
+    return {**fields, "start_hint": hint}
 
 
 def set_workload_logos(b):
@@ -789,18 +845,6 @@ def preview_host_move(body):
     current, capacity, context = move_capacity_plan(body)
     return {"capacity": capacity, "capacity_token": CAPACITY_REVIEW.issue(body, context),
             "managed": GITOPS.notice(current)}
-
-
-def reviewed_host_move(body):
-    proposed, capacity, context = move_capacity_plan(body)
-    CAPACITY_REVIEW.enforce(body, capacity, context)
-    meta = proposed["metadata"]
-    # Preserve resourceVersion: a concurrent controller edit must conflict,
-    # never be silently overwritten by a second, unreviewed fetch-and-move.
-    ksend("PUT", f"/apis/apps/v1/namespaces/{meta['namespace']}/deployments/{meta['name']}", proposed)
-    PLACE._bust("wl", "ov", "flow", "nodes", "impact:")
-    return {"ok": True, "moved": meta["name"], "to": capacity["move"]["node"] or "any node",
-            "mode": capacity["move"]["mode"]}
 
 
 def edit_capacity_plan(config):
@@ -949,6 +993,18 @@ def workload_edit_payload(ns, name, deployment, hardware_definitions=None, servi
             return f"Resource field · {ref['resourceFieldRef'].get('resource', '')}".strip(" ·")
         return "Managed Kubernetes reference"
 
+    # Its out-of-memory stops, read once for every container's Memory max
+    # advice; None when the record could not be read, which the advice says.
+    # Imported here: homestead_restarts imports this module.
+    import homestead_restarts as RESTARTS
+    uid = deployment["metadata"].get("uid", "")
+    try:
+        kill_records = RESTARTS.for_app(ns, name, "Deployment", uid)["records"] if uid else []
+    except SHARED.Unreadable:
+        kill_records = None
+    kills_since = time.time() - USAGE.WINDOW_DAYS * 86400
+    tier = PRIORITY.tier_of(pspec)[0]
+
     containers = []
     for container in pspec.get("containers", []) or []:
         mounts, hardware = [], []
@@ -978,11 +1034,19 @@ def workload_edit_payload(ns, name, deployment, hardware_definitions=None, servi
                 if item.get("name") and item.get("valueFrom") and item["name"] not in own_values]
         requests = (container.get("resources", {}) or {}).get("requests", {}) or {}
         limits = (container.get("resources", {}) or {}).get("limits", {}) or {}
+        used = USAGE.summary(ns, name, container.get("name", ""), requests, limits, tier=tier)
+        # Stops at the limit the form sets; with none set, at any limit (a
+        # namespace default, a webhook), which the advice names.
+        stops = None if kill_records is None else RESTARTS.memory_stops(
+            kill_records, container.get("name", ""), limits.get("memory") or RESTARTS.ANY_LIMIT, kills_since)
         containers.append({
             "original_name": container.get("name", ""), "name": container.get("name", ""),
             "image": container.get("image", ""), "cpu": requests.get("cpu", ""), "memory": requests.get("memory", ""),
             "memory_limit": limits.get("memory", ""),
-            "usage": USAGE.summary(ns, name, container.get("name", ""), requests, limits, tier=PRIORITY.tier_of(pspec)[0]),
+            "usage": used,
+            "limit_advice": USAGE.limit_advice(
+                used, limits, None if stops is None else stops["kills"], tier=tier, at_least=bool(stops and stops["at_least"]),
+                outside="" if stops is None or limits.get("memory") else stops["limit"]),
             "env": literals, "env_refs": refs, "secret_env": sorted(own_values),
             "ports": [{"container": port.get("containerPort"), "name": port.get("name", ""),
                        "protocol": port.get("protocol", "TCP"),

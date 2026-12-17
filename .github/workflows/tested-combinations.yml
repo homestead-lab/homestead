@@ -1,33 +1,297 @@
 name: Rehearse tested platform combinations
+run-name: ${{ inputs.mode == 'kernel-preview' && 'Rolling kernel preview (diagnostic only)' || 'Rehearse tested platform combinations' }}
 
-# GitHub schedules workflows from the default branch. The reviewed runner,
-# test dependencies and catalogue proposals live on dev.
 on:
+  pull_request:
+    paths:
+      - .github/workflows/tested-combinations.yml
+      - scripts/tested_combinations.py
+      - scripts/qualification_pressure.py
+      - tests/test_qualification_controls.py
+      - tests/integration/combination-proof.json
+      - tests/integration/validation*py
+      - scripts/combination_provenance.py
+      - scripts/validation_kvm.sh
+      - scripts/rehearsal_diagnostic.py
+      - server/homestead_combinations.py
   schedule:
     - cron: "43 4 * * *"
+    - cron: "17 3 * * 0"
   workflow_dispatch:
     inputs:
       profile:
-        description: "Cluster layout to test"
+        description: "Cluster layout to test (auto rotates daily)"
         type: choice
         default: auto
         options: [auto, k3s-single, k3s-ha3, rke2-single]
       combination:
-        description: "Optional exact release combination"
+        description: "Install spec, source_id and target_id for a transition, or complete source and target sets for a kernel preview"
         type: string
+        required: false
+      mode:
+        description: "A kernel preview alone cannot validate a set or authorize a kernel change."
+        type: choice
+        options: [auto, install, transition, kernel-preview]
+        default: auto
 
-permissions: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ inputs.mode == 'kernel-preview' && format('kernel-preview-{0}', github.run_id) || github.event_name == 'pull_request' && format('qualify-validator-{0}', github.ref) || 'tested-combinations-catalogue' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  dispatch:
-    if: github.repository == 'homestead-lab/homestead' && github.ref == 'refs/heads/main'
+  discover:
     runs-on: ubuntu-latest
-    permissions:
-      actions: write
+    outputs:
+      trial: ${{ steps.plan.outputs.trial }}
+      phases: ${{ steps.plan.outputs.phases }}
+      controls: ${{ steps.plan.outputs.controls }}
+      caption: ${{ steps.plan.outputs.caption }}
+      revision: ${{ steps.code.outputs.commit }}
     steps:
-      - name: Start the reviewed validation workflow on dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: code
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          persist-credentials: false
+      - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          PROFILE: ${{ inputs.profile || 'auto' }}
           COMBINATION: ${{ inputs.combination }}
-        run: gh workflow run tested-combinations.yml --repo "$GITHUB_REPOSITORY" --ref dev -f profile="$PROFILE" -f combination="$COMBINATION"
+          PROFILE: ${{ inputs.profile || 'auto' }}
+          MODE: ${{ github.event.schedule == '17 3 * * 0' && 'transition' || inputs.mode || 'install' }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            controls=$(python3 scripts/tested_combinations.py plan-controls --proof-fixture tests/integration/combination-proof.json)
+            echo "controls=$controls" >> "$GITHUB_OUTPUT"
+            trial=$(jq -c .fresh <<< "$controls")
+          else
+            trial=$(python3 scripts/tested_combinations.py plan --profile "$PROFILE" --mode "$MODE")
+          fi
+          echo "trial=$trial" >> "$GITHUB_OUTPUT"
+          if [[ "$trial" == null ]]; then
+            echo 'No eligible new install or upgrade was found for this run.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'phases=[]' >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "phases=$(jq -c keys <<< "$controls")" >> "$GITHUB_OUTPUT"
+          elif jq -e '.kind == "transition" or .kind == "kernel-preview"' <<< "$trial" >/dev/null; then
+            echo 'phases=["upgrade"]' >> "$GITHUB_OUTPUT"
+          elif jq -e '.source != null' <<< "$trial" >/dev/null; then
+            echo 'phases=["fresh","upgrade"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'phases=["fresh"]' >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ "$trial" != null ]]; then
+            caption=$(jq -r '. as $t | .target as $to |
+              (if .kernel then "kernel"
+               elif .source == null then ($to.parts | keys[] | select(. == "k3s" or . == "rke2"))
+               else ($to.parts | keys[] | select($t.source.parts[.] != $to.parts[.])) end) as $part |
+              "\($part) \($to.parts[$part] // $to.host.kernel) · \($to.topology) · Homestead \($to.homestead)"' <<< "$trial")
+            echo "caption=$caption" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              jq -r '(.kind // "combined") as $kind | .target as $t |
+                "### " + (if $kind == "install" then "Fresh install of a complete platform set"
+                          elif .warning_id then "Rolling restart check for a set with a recorded low-space failure"
+                          elif $kind == "kernel-preview" then "Rolling kernel preview only · no pressure test or catalogue approval"
+                          elif $kind == "transition" then "Optional upgrade between tested installations"
+                          else "Combined installation and upgrade rehearsal" end) +
+                "\n\n" + $t.topology + " · Homestead " + $t.homestead + " · " + $t.host.os + " " + $t.host.release +
+                " " + $t.host.arch + " · kernel " + $t.host.kernel +
+                (if .kernel_package_version then " (" + .kernel_package_version + ")" else "" end) +
+                "\n\n| Component | Planned version |\n| --- | --- |\n" +
+                ($t.parts | to_entries | map("| " + .key + " | " + .value + " |") | join("\n"))' <<< "$trial" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+      - name: Keep the discovery revision and exact trial for the signing check
+        if: github.event_name != 'pull_request' && steps.plan.outputs.trial != 'null'
+        env:
+          REVISION: ${{ steps.code.outputs.commit }}
+          TRIAL: ${{ steps.plan.outputs.trial }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          jq -n --arg revision "$REVISION" --arg run "$RUN_URL" --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson trial "$TRIAL" \
+            '{revision: $revision, run: $run, attempt: $attempt, trial: $trial}' > "$RUNNER_TEMP/plan.json"
+      - if: github.event_name != 'pull_request' && steps.plan.outputs.trial != 'null'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: combination-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+
+  rehearse:
+    name: ${{ github.event_name == 'pull_request' && 'PR validator control' || 'rehearse' }} (${{ matrix.phase }}) · ${{ github.event_name == 'pull_request' && (matrix.phase == 'fresh' && 'pressure rejection and recovery' || 'ordinary workloads and reboot') || needs.discover.outputs.caption }}
+    needs: discover
+    if: needs.discover.outputs.trial != 'null'
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: ${{ fromJSON(needs.discover.outputs.phases) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.discover.outputs.revision }}
+          persist-credentials: false
+      - name: Prepare space for the three-host cluster
+        if: endsWith(matrix.phase, '-ha3') || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha'
+        run: |
+          # These SDKs are preinstalled in the disposable GitHub-hosted image.
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h "$RUNNER_TEMP"
+      - name: Install KVM tools
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          bash scripts/validation_kvm.sh
+        env:
+          HA: ${{ endsWith(matrix.phase, '-ha3') || fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha' }}
+      - name: Verify observed versions, workloads and original files through restart
+        env:
+          TRIAL: ${{ needs.discover.outputs.trial }}
+          CHECKOUT_PLANS: ${{ needs.discover.outputs.controls }}
+          TEST_REVISION: ${{ needs.discover.outputs.revision }}
+          PHASE: ${{ matrix.phase }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          optional=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if [[ "$PHASE" == fresh ]]; then
+              optional+=(--checkout --qualification pressure)
+            else
+              optional+=(--checkout --qualification ordinary)
+            fi
+            TRIAL=$(jq -ce --arg phase "$PHASE" '.[$phase]' <<< "$CHECKOUT_PLANS")
+            case "$PHASE" in
+              fresh|fresh-ha3) PHASE=fresh ;;
+              upgrade|upgrade-kube-vip|rolling-kernel-ha3) PHASE=upgrade ;;
+              *) exit 1 ;;
+            esac
+          fi
+          python3 -u tests/integration/validation_combination.py "$PHASE" "$RUNNER_TEMP/rehearsal" "${optional[@]}"
+      - name: Report rehearsal checks and volume recovery time
+        if: always() && (github.event_name != 'pull_request' || failure())
+        run: python3 scripts/rehearsal_diagnostic.py "$RUNNER_TEMP/rehearsal/combination-receipt.json"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: combination-diagnostics-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: |
+            ${{ runner.temp }}/rehearsal/combination-receipt.json
+            ${{ runner.temp }}/rehearsal/*-recovery.txt
+            ${{ runner.temp }}/rehearsal/*console.log
+          if-no-files-found: warn
+      - name: Keep the small release receipt separately from the diagnostic logs
+        if: github.event_name != 'pull_request' && inputs.mode != 'kernel-preview'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: combination-receipt-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/rehearsal/combination-receipt.json
+          if-no-files-found: error
+
+      - name: Keep the checkout evidence for independent validator qualification
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pr-validator-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/rehearsal/combination-receipt.json
+          if-no-files-found: error
+
+  qualify-validator:
+    name: Qualify PR validator with positive workloads and negative pressure control
+    needs: [discover, rehearse]
+    if: github.event_name == 'pull_request' && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all qualification scenarios to finish
+        env:
+          RESULT: ${{ needs.rehearse.result }}
+        run: test "$RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.discover.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: pr-validator-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/controls
+      - name: Verify every checkout receipt and the recovered original files
+        env:
+          CHECKOUT_PLANS: ${{ needs.discover.outputs.controls }}
+          TEST_REVISION: ${{ needs.discover.outputs.revision }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/tested_combinations.py qualify-controls --receipts "$RUNNER_TEMP/controls"
+
+  propose:
+    needs: [discover, rehearse]
+    if: inputs.mode != 'kernel-preview' && needs.rehearse.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: combination-receipt-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/receipts
+      - name: Recheck the current baseline and prepare its evidence for maintainer review
+        env:
+          TRIAL: ${{ needs.discover.outputs.trial }}
+          TEST_REVISION: ${{ needs.discover.outputs.revision }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/tested_combinations.py record --receipts "$RUNNER_TEMP/receipts"
+          branch="validated/combinations-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add data/validated-versions.json
+          if jq -e '.warning_id' <<< "$TRIAL" >/dev/null; then
+            git commit -s -m 'Validate normal operation and rolling restarts with a storage warning'
+            echo "Low-space recovery remains a warning. This result cannot approve a kernel change." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git commit -s -m 'Record verified platform combination and upgrade evidence'
+          fi
+          git push origin "$branch"
+          echo "[Review the tested combination and open a pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+
+  conditional:
+    name: Review a recovered low-space failure separately
+    needs: [discover, rehearse]
+    if: >-
+      failure() && needs.discover.result == 'success' && needs.rehearse.result == 'failure' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')) &&
+      fromJSON(needs.discover.outputs.trial).kind == 'install' && fromJSON(needs.discover.outputs.trial).target.topology == 'three-server-ha'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: combination-diagnostics-${{ github.run_attempt }}-fresh
+          path: ${{ runner.temp }}/failure
+      - name: Require every normal check and verified recovery of both original files
+        env:
+          TRIAL: ${{ needs.discover.outputs.trial }}
+          TEST_REVISION: ${{ needs.discover.outputs.revision }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/tested_combinations.py record-conditional --receipts "$RUNNER_TEMP/failure"
+          branch="validated/conditional-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add data/validated-versions.json
+          git commit -s -m 'Record conditional result with failed pressure restart and recovery'
+          git push origin "$branch"
+          echo "[Review conditional result and failed test]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"

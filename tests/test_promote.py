@@ -337,10 +337,12 @@ class Ops:
     def read(self):
         return self.items
 
-    def record_phase(self, op_id, phase, progress, message, owner=None, **updates):
+    def record_phase(self, op_id, phase, progress, message, owner=None, expect_worker=None, **updates):
         item = self.items[0]
         worker = item["ref"].get("worker")
         if owner and worker and worker != owner:
+            raise OPS.Superseded(f"{worker} carries this job on now")
+        if expect_worker is not None and worker != expect_worker:
             raise OPS.Superseded(f"{worker} carries this job on now")
         if item["status"] in ("succeeded", "failed", "cancelled"):
             raise ValueError("Maintenance job has ended; refusing further actions")
@@ -350,7 +352,7 @@ class Ops:
         self.phases.append((phase, message))
 
 
-class JobTests(PlanBase):
+class JobFixture(PlanBase):
     def setUp(self):
         super().setUp()
         self.ops, self.cordons, self.drains = Ops(), [], []
@@ -361,6 +363,7 @@ class JobTests(PlanBase):
                 mock.patch.object(PROMOTE, "OPS_RECORD", self.ops.record_phase),
                 mock.patch.object(PROMOTE, "OPS_READ", self.ops.read),
                 mock.patch.object(PROMOTE, "POD", "homestead-a"),
+                mock.patch("homestead_power_jobs.own_restarts", lambda: 0),
                 mock.patch.object(PROMOTE, "_thread", lambda target: target()),
                 mock.patch.object(PROMOTE, "is_leader", lambda: True),
                 mock.patch.object(NODE_ACTIONS, "set_cordon", lambda n, on: self.cordons.append((n, on))),
@@ -383,6 +386,20 @@ class JobTests(PlanBase):
     def started(self):
         return PROMOTE.start("app-1", PROMOTE.plan("app-1")["review_token"])
 
+    def run_with(self, out, item=None, now=None):
+        item = item or self.started()
+        self.probe = out if callable(out) else "MARKED\n" + out
+        if callable(out):
+            self.host.out = out
+        return item, PROMOTE.status(item, now=now or item["ref"]["running_since"] + 30)
+
+    def joined_item(self):
+        item, _ = self.run_with("CODE 0\n")
+        self.cluster.label("app-1", **{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"})
+        return item
+
+
+class JobTests(JobFixture):
     def test_stale_review_is_refused(self):
         with self.assertRaises(ValueError):
             PROMOTE.start("app-1", "0" * 64)
@@ -469,17 +486,12 @@ class JobTests(PlanBase):
             PROMOTE.status(item)
         self.assertEqual(1, len(threads))
 
-    def run_with(self, out, item=None, now=None):
-        item = item or self.started()
-        self.probe = out if callable(out) else "MARKED\n" + out
-        if callable(out):
-            self.host.out = out
-        return item, PROMOTE.status(item, now=now or item["ref"]["running_since"] + 30)
-
     def test_running_follows_the_unit(self):
         item, result = self.run_with("[INFO]  Starting k3s\n")
-        self.assertEqual("running", result[0])
-        self.assertIn("Starting k3s", result[2])
+        self.assertEqual(("running", "Reinstalling k3s on app-1. Its latest output is in the job's Log."),
+                         (result[0], result[2]))
+        self.assertEqual(["[INFO] Starting k3s"], [step["m"] for step in item["history"] if step.get("output")],
+                         "the host's line goes to the job's Log, not to the job list")
 
     def test_running_unreachable_is_running_then_fails_after_limit(self):
         def boom(node, script):
@@ -491,11 +503,13 @@ class JobTests(PlanBase):
         self.assertIn(PROMOTE.LOG, result[2])
 
     def test_running_failure_message_has_rejoin(self):
-        _, result = self.run_with("CODE 1\ncurl: (6) Could not resolve host\n")
+        item, result = self.run_with("CODE 1\ncurl: (6) Could not resolve host\n")
         self.assertEqual("failed", result[0])
         self.assertIn("AGENT-JOIN-CMD", result[2])
-        self.assertIn("code 1", result[2])
+        self.assertIn("The reinstall on app-1 stopped with code 1. Its last output is in the job's Log.", result[2])
         self.assertNotIn("k3s is stopped", result[2])
+        self.assertNotIn("Could not resolve host", result[2])
+        self.assertEqual(["curl: (6) Could not resolve host"], [step["m"] for step in item["history"] if step.get("output")])
 
     def test_running_code_10_is_the_node_password(self):
         _, result = self.run_with("CODE 10\n")
@@ -506,11 +520,6 @@ class JobTests(PlanBase):
         item, result = self.run_with("CODE 0\n")
         self.assertEqual("running", result[0])
         self.assertEqual("joining", item["ref"]["phase"])
-
-    def joined_item(self):
-        item, _ = self.run_with("CODE 0\n")
-        self.cluster.label("app-1", **{"node-role.kubernetes.io/control-plane": "true", "node-role.kubernetes.io/etcd": "true"})
-        return item
 
     def test_joining_waits_for_etcd(self):
         item = self.joined_item()
@@ -570,7 +579,7 @@ class KindTests(unittest.TestCase):
         self.assertIn('"host-promote"', source)
 
 
-class FixTests(JobTests):
+class FixTests(JobFixture):
     """The final review's findings (2026-10-11)."""
 
     def test_start_on_a_follower_leaves_the_job_to_the_leader(self):
@@ -591,6 +600,62 @@ class FixTests(JobTests):
             item = self.started()
         self.assertFalse(any("systemd-run" in s for _, s in self.host.calls))
         self.assertNotEqual("failed", item["status"])
+
+    def taken_over_from(self, worker, gone):
+        """The job as a new leader finds it: draining, worker named."""
+        with mock.patch.object(PROMOTE, "is_leader", lambda: False):
+            item = self.started()
+        item["ref"]["worker"] = worker
+        self.enterContext(mock.patch("homestead_power_jobs.power_worker_gone", lambda pod, restarts=None: gone))
+        return item
+
+    def test_a_new_leader_leaves_the_drain_to_an_old_worker_still_running(self):
+        """#1734: relaunching while the old worker still drains drains the host twice."""
+        item = self.taken_over_from("homestead-b", gone=False)
+        PROMOTE.status(item)
+        self.assertEqual([], self.drains)
+        self.assertEqual("homestead-b", item["ref"]["worker"])
+
+    def test_a_new_leader_carries_on_once_the_old_worker_has_gone(self):
+        item = self.taken_over_from("homestead-b", gone=True)
+        PROMOTE.status(item)
+        self.assertEqual([("app-1", True)], [d for d in self.cordons if d[1]][:1])
+        self.assertEqual(1, len(self.drains))
+        self.assertEqual("homestead-a", item["ref"]["worker"])
+
+    def test_the_claim_records_the_workers_container_restarts(self):
+        item = self.started()
+        self.assertEqual(0, item["ref"]["worker_restarts"])
+
+    def test_a_new_leader_carries_on_once_the_old_workers_container_restarted(self):
+        """The pod lives on, Running, but the process that drained died with its
+        container: no copy works on the job, so the host would stay cordoned."""
+        import homestead_names as NAMES
+        import homestead_power_jobs as POWER_JOBS
+        with mock.patch.object(PROMOTE, "is_leader", lambda: False):
+            item = self.started()
+        item["ref"].update(worker="homestead-b", worker_restarts=0)
+        pod = {"metadata": {"name": "homestead-b"}, "status": {"phase": "Running", "containerStatuses": [
+            {"name": NAMES.BRAND, "restartCount": 1}]}}
+        self.enterContext(mock.patch.object(POWER_JOBS, "kget", lambda path: pod))
+        PROMOTE.status(item)
+        self.assertEqual(1, len(self.drains))
+        self.assertEqual("homestead-a", item["ref"]["worker"])
+
+    def test_a_worker_whose_drain_fails_after_another_took_over_leaves_the_host_cordoned(self):
+        """The old worker's error path must not uncordon a host the new worker drains."""
+        def taken_then_failed(*a, **k):
+            self.ops.items[0]["ref"]["worker"] = "homestead-b"
+            raise ValueError("The drain stopped: a pod would not leave")
+        with mock.patch.object(NODE_ACTIONS, "drain", taken_then_failed):
+            self.started()
+        self.assertNotIn(("app-1", False), self.cordons)
+
+    def test_a_drain_that_fails_on_its_own_worker_still_uncordons(self):
+        with mock.patch.object(NODE_ACTIONS, "drain", mock.Mock(side_effect=ValueError("a pod would not leave"))):
+            item = self.started()
+        self.assertIn(("app-1", False), self.cordons)
+        self.assertEqual("failed", item["status"])
 
     def test_cancelled_before_launch_launches_nothing(self):
         def cancel(*a, **k):
@@ -697,7 +762,7 @@ class HostrunStdinTests(unittest.TestCase):
         self.assertEqual(b"secret", seen.get("stdin"))
 
 
-class ClaimTests(JobTests):
+class ClaimTests(JobFixture):
     def test_a_job_cancelled_before_its_thread_runs_is_left_alone(self):
         threads = []
         with mock.patch.object(PROMOTE, "_thread", lambda target: threads.append(target)):

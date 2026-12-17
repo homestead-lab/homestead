@@ -1,0 +1,19 @@
+{
+ "total_count": 1,
+ "workflow_runs": [
+  {
+   "id": 49303524832,
+   "name": "CI",
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "failure",
+   "path": ".github/workflows/ci.yml",
+   "head_branch": "ui/cluster-overview",
+   "head_sha": "fcc0fd9848c2c714f7074fdc8dc562293f06a994",
+   "run_number": 3472,
+   "run_attempt": 1,
+   "created_at": "2026-12-14T14:00:33Z",
+   "pull_requests": []
+  }
+ ]
+}

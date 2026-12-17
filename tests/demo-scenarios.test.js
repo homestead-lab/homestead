@@ -8,7 +8,7 @@ async function fixture(scenario = "", live = false, clock = Date) {
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   return async (path, body) => (await ctx.fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined)).json();
 }
 test("public and local demos start with consistent healthy cluster data", async () => {
@@ -48,7 +48,8 @@ test("public and local demos start with consistent healthy cluster data", async 
     const imageUpdates = await api("/api/image-updates");
     assert.equal(imageUpdates.errors, 0);
     assert.ok(imageUpdates.workloads.every(row => row.images.every(image => !image.error)));
-    assert.equal(imageUpdates.updates, 3, "available updates are compatible with healthy checks (one in Flux, a notice)");
+    assert.equal(imageUpdates.updates, 2, "available updates are compatible with healthy checks");
+    assert.equal(imageUpdates.managed_updates, 1, "one in Flux, a notice counted apart");
     assert.ok(operations.every(row => row.status !== "failed"));
     assert.ok(events.events.every(row => row.type !== "Warning"));
     assert.deepEqual(alerts.active, []);
@@ -180,4 +181,15 @@ test("the demo timeline is a weekend away; a source it cannot read lists none of
   assert.deepEqual(incidents.unread.map(u => u.source), ["restarts"]);
   assert.equal(incidents.entries.filter(e => e.kind === "restart").length, 0);
   assert.equal(incidents.counts.restart, undefined);
+});
+
+test("the demo's down app keeps the time it went down while the clock moves on", async () => {
+  let offset = 0;
+  class Moving extends Date { static now() { return super.now() + offset; } }
+  const api = await fixture("", false, Moving);
+  const downSince = answer => Object.values(answer.apps).find(app => app.state === "down").since;
+  const first = downSince(await api("/api/uptime"));
+  offset = 61000;
+  const second = downSince(await api("/api/uptime"));
+  assert.equal(second, first, "a real outage's start does not move with the clock");
 });

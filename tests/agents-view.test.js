@@ -6,6 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const between = require("./helpers/between");
 
 const request = (id, over = {}) => ({ id, tool: "delete_container", title: "Delete a container", status: "pending", reason: "Clean up",
   created: 1000, expires: 4600, ended: null, decided_by: null, detail: "", role: "operator", escalated: false, key: "Claude Code",
@@ -80,4 +81,27 @@ test("an approval the server could not run is reported as a failure", async () =
   t.c.api = async () => ({ id: "p1", status: "failed", detail: "The cluster changed since you reviewed this" });
   await t.c.agentApproveRun("p1", null);
   assert.deepEqual(t.toasts.at(-1), ["The cluster changed since you reviewed this", "bad"]);
+});
+
+test("a request whose details the server left out says who can see them", async () => {
+  const hidden = request("p1", { tool: "deploy_container", title: "Deploy a container", role: "admin", escalated: true, can_decide: false,
+    details_hidden: true, app: "lab/web", summary: undefined, args: undefined });
+  const t = setup([hidden]);
+  await t.c.viewAgents();
+  const html = t.painted[0];
+  assert.match(html, /Details are shown to people who can approve this request\./);
+  assert.match(html, /lab\/web/, "the app it is about is named");
+  assert.doesNotMatch(html, /Raw details/, "nothing to unfold");
+});
+
+test("why a request waits for a higher role is not put as the agent's words", async () => {
+  const waits = request("p1", { tool: "deploy_container", title: "Deploy a container", role: "admin", escalated: true, can_decide: false,
+    details_hidden: true, app: "lab/web", action: "Deploy a container", reason: "This needs the admin role.", summary: undefined, args: undefined });
+  const t = setup([waits, request("p2", { reason: "Clean up" })]);
+  await t.c.viewAgents();
+  const html = t.painted[0];
+  const card = between(html, 'id="agent-req-p1"', 'id="agent-req-p2"');
+  assert.match(card, /Why it needs approval/);
+  assert.doesNotMatch(card, /The agent says/);
+  assert.match(between(html, 'id="agent-req-p2"', null), /The agent says/, "an agent's own reason keeps its label");
 });

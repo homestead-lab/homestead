@@ -94,29 +94,6 @@ def _prepare_seed_configs(ns, dep, requested):
 
 
 # --------------------------------------------------------------- edit / rename
-def _wait_for_replicas(ns, name, desired, timeout=120):
-    """Wait for a Deployment to reach an unambiguous ready or stopped state."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        dep = L.kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
-        status = dep.get("status", {}) or {}
-        if desired == 0:
-            if (int(status.get("replicas", 0) or 0) == 0 and
-                    int(status.get("readyReplicas", 0) or 0) == 0):
-                return dep
-        else:
-            generation = int(dep.get("metadata", {}).get("generation", 0) or 0)
-            observed = int(status.get("observedGeneration", 0) or 0)
-            if (int(status.get("updatedReplicas", 0) or 0) >= desired and
-                    int(status.get("readyReplicas", 0) or 0) >= desired and
-                    int(status.get("availableReplicas", 0) or 0) >= desired and
-                    (not generation or observed >= generation)):
-                return dep
-        time.sleep(2)
-    state = "stop" if desired == 0 else f"reach {desired}/{desired} ready instances"
-    raise TimeoutError(f"timed out waiting for {name} to {state}")
-
-
 def _renamed_deployment(dep, ns, new_name):
     """Clone a Deployment as a create-safe object with a non-overlapping selector."""
     cloned = copy.deepcopy(dep)
@@ -149,11 +126,6 @@ def _renamed_deployment(dep, ns, new_name):
     labels[marker] = new_name
     spec["replicas"] = 0
     return cloned
-
-
-def rename_workload(*args, **kwargs):
-    raise ValueError("Use the reviewed rename. The older rename cannot change apps safely.")
-
 
 
 def _container_feature_ids(spec, container, definitions):

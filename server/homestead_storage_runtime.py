@@ -14,7 +14,7 @@ import homestead_shared as SHARED
 from homestead_storage_journal import Held
 
 FILE = "storage-runtime-v1.json"
-PROTOCOL = 1
+PROTOCOL = 2
 SELF_DATA_PROTOCOL = 2  # shared activity drain, including direct file writers
 
 

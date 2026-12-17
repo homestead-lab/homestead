@@ -23,6 +23,7 @@ import threading
 import time
 
 import homestead_alerts as ALERTS
+import homestead_counters as COUNTERS
 import homestead_leader_state as LEADER_STATE
 import homestead_outage as OUTAGE
 import homestead_routes as ROUTER
@@ -36,6 +37,24 @@ MAX_PER_ROUND = 10
 # alert eased below the level chosen before it cleared (the leader's, shared).
 SENT = "alert-webhook-sent"
 MAX_SENT = 500
+# Calls that did not go through, tried again for up to an hour, at most 50
+# (the oldest are dropped first when more pile up), and the failing streak
+# (#1732). A change of webhook (off, on, a new address) bumps the generation
+# and starts afresh: what waited for one address never goes to another.
+OUTBOX = "alert-webhook-outbox"
+FAILING = "alert-webhook-failing"
+GENERATION = "alert-webhook-generation"
+RETRY_FOR = 3600
+MAX_WAITING = 50
+RETRY_FIRST = 60
+RETRY_MAX = 600
+# Calls failing this long is an alert in the bell, never sent to the webhook itself.
+WEBHOOK_FAILING = 600
+OWN = "alert-webhook:"
+# Answers about the call itself: sent again, it is refused again. Dropped at
+# once and counted. Anything else (no answer, 401/403 a token being fixed, 404 a
+# route still loading, 5xx, 408, 429) is tried again for the hour (#1732).
+REFUSED = (400, 405, 411, 413, 414, 415, 422)
 _lock = SHARED.SharedLock("alert-webhook")
 _last = {}
 # One sender, in the order the rounds came: a slow webhook never has a clear
@@ -78,6 +97,10 @@ def save(value):
     """Admin-only (ROUTES): the webhook, checked as part 1 checks an outage webhook's."""
     given = value.get("webhook") if isinstance(value, dict) else ""
     with _lock:
+        try:
+            before = (load() or {}).get("webhook")
+        except Exception:
+            before = None
         # Turning it off needs nothing kept, so it works even when the store cannot be read.
         cfg = clean(value, load()) if str(given or "").strip() else None
         if cfg:
@@ -93,7 +116,13 @@ def save(value):
                 os.remove(_path())
             except FileNotFoundError:
                 pass
-            LEADER_STATE.put(SENT, [])     # set again later, it starts afresh
+        if not cfg or cfg["webhook"] != before:
+            # Off, on or a new address: it starts afresh, and a round still
+            # running for the one before writes nothing back (_send_round).
+            LEADER_STATE.put(GENERATION, _generation() + 1)
+            LEADER_STATE.put(SENT, [])
+            LEADER_STATE.put(OUTBOX, [])
+            LEADER_STATE.put(FAILING, {})
     return {"ok": True, **public(),
             "detail": "Alerts go to the webhook" if cfg else "Alerts go to no webhook"}
 
@@ -145,6 +174,8 @@ def _wanted(entry, least):
 
 
 def _record(result):
+    if result.get("ok") is False:
+        COUNTERS.notification_failed("alert_webhook")
     _last["call"] = result
     LEADER_STATE.put("alert-webhook", result)
 
@@ -154,24 +185,45 @@ def _sent():
     return [k for k in found if isinstance(k, str)] if isinstance(found, list) else []
 
 
-def _pick(fresh, least):
+def _generation():
+    found, _ = LEADER_STATE.get(GENERATION)
+    return found if isinstance(found, int) else 0
+
+
+def _waiting():
+    found, _ = LEADER_STATE.get(OUTBOX)
+    return [w for w in found if isinstance(w, dict) and isinstance(w.get("entry"), dict)] \
+        if isinstance(found, list) else []
+
+
+def _failing():
+    found, _ = LEADER_STATE.get(FAILING)
+    return found if isinstance(found, dict) and found.get("since") else {}
+
+
+def _pick(fresh, least, sent, waiting):
     """The alerts to send: at or above the level, and the clear of any alert
-    sent before, whatever its severity now (it may have eased first)."""
-    sent = _sent()
-    known = set(sent)
-    picked = []
+    sent before, whatever its severity now (it may have eased first). An alert
+    that cleared while its raise still waits to go out sends neither: the
+    waiting calls for its key are taken back (#1732)."""
+    picked, coming = [], set()
     for e in fresh or []:
         key = e.get("key")
-        if e.get("phase") == "resolved" and key in known:
+        if str(key or "").startswith(OWN):
+            continue       # the bell's word that the webhook fails: news only where the webhook is not
+        if e.get("phase") == "resolved":
+            for w in list(waiting):
+                if w["entry"].get("phase") == "resolved":
+                    continue
+                if w["entry"].get("key") == key:
+                    waiting.remove(w)
+                elif key in w.get("covers", ()):    # a summary no longer speaks for it
+                    w["covers"] = [k for k in w["covers"] if k != key]
+            if key in sent or key in coming:
+                picked.append(e)
+        elif _wanted(e, least):
             picked.append(e)
-            known.discard(key)
-        elif e.get("phase") != "resolved" and _wanted(e, least):
-            picked.append(e)
-            if key and not e.get("event"):
-                known.add(key)
-    if known != set(sent):
-        LEADER_STATE.put(SENT, [k for k in sent if k in known][-MAX_SENT:] +
-                         sorted(known - set(sent))[:MAX_SENT])
+            coming.add(key)      # its clear in this same round follows it
     return picked
 
 
@@ -200,9 +252,107 @@ def _enqueue(run):
     _queue.put(run)
 
 
-def deliver(fresh, start=None):
-    """Sends the alerts just raised, worsened or cleared, one round after
-    another on Homestead's own sender, so a slow webhook holds up nothing."""
+def _refused(error):
+    """A call the receiver answered and refused for what it is (REFUSED)."""
+    words = str(error)
+    return any(words.startswith(f"HTTP {code}") for code in REFUSED)
+
+
+def _alerts(n):
+    return f"{n} alert{'' if n == 1 else 's'}"
+
+
+def _send_round(fresh, now):
+    """One round, on the sender's thread: the new calls join what waits, then
+    what is due goes out oldest first. A key counts as sent only once its call
+    went through, so a clear follows only an alert the receiver has."""
+    with _lock:
+        # One snapshot of the webhook as it is now: a round queued before a
+        # change of webhook sends nothing of the old one to the new address.
+        cfg, generation = load(), _generation()
+        if not cfg:
+            return 0
+        sent, waiting, failing = _sent(), _waiting(), _failing()
+    picked = _pick(fresh, cfg.get("min_severity", DEFAULT_SEVERITY), set(sent), waiting)
+    calls = [{"entry": e, "first": now} for e in picked[:MAX_PER_ROUND]]
+    if len(picked) > MAX_PER_ROUND:
+        left = picked[MAX_PER_ROUND:]
+        calls.append({"entry": _summary(left), "first": now,
+                      "covers": [e.get("key") for e in left if e.get("phase") != "resolved" and e.get("key")],
+                      "clears": [e.get("key") for e in left if e.get("phase") == "resolved" and e.get("key")]})
+    waiting += calls
+    # An hour of tries is enough: what is older is over or stale by now.
+    expired = sum(1 for w in waiting if now - w.get("first", now) > RETRY_FOR)
+    waiting = [w for w in waiting if now - w.get("first", now) <= RETRY_FOR]
+    over = max(0, len(waiting) - MAX_WAITING)
+    waiting = waiting[over:]       # the oldest are dropped first
+    result = None
+    if waiting and now >= failing.get("retry_at", 0):
+        result = {"at": round(now), "ok": True, "sent": 0}
+        done, refused, failed = 0, 0, False
+        for w in waiting[:MAX_PER_ROUND + 1]:
+            e = w["entry"]
+            try:
+                OUTAGE.post(cfg["webhook"], body(e), cfg.get("format", "generic"), bool(cfg.get("lan")), notice(e))
+            except Exception as error:
+                result.update(ok=False, error=OUTAGE.scrub(str(error), cfg["webhook"])[:200])
+                if not _refused(error):
+                    failed = True
+                    break               # the receiver is away: the rest wait their turn
+                done += 1               # refused for what it is: sent again, refused again
+                refused += 1
+                continue
+            done += 1
+            result["sent"] += 1
+            key = e.get("key")
+            if e.get("phase") == "resolved":
+                sent = [k for k in sent if k != key]
+            else:
+                for k in ([key] if key and key != "summary" and not e.get("event") else []) + list(w.get("covers", ())):
+                    if k not in sent:
+                        sent.append(k)
+            if w.get("clears"):
+                sent = [k for k in sent if k not in w["clears"]]
+        waiting = waiting[done:]
+        if refused:
+            result["error"] = f"{result['error']}; {_alerts(refused)} refused and dropped"
+        if failed:
+            streak = failing.get("streak", 0) + 1
+            failing = {"since": failing.get("since") or now, "streak": streak, "error": result["error"],
+                       "tried": now,
+                       # Backing off: 1, 2, 4, 8, then every 10 minutes.
+                       "retry_at": now + min(RETRY_MAX, RETRY_FIRST * 2 ** (streak - 1))}
+        else:
+            failing = {}
+    if expired or over:
+        notes = [result["error"]] if result and result.get("error") else []
+        last = "" if notes else (failing.get("error") or (_last_call() or {}).get("error") or "")
+        if expired:
+            notes.append(f"{_alerts(expired)} could not be sent within an hour and "
+                         f"{'was' if expired == 1 else 'were'} dropped" + (f" (last error: {last})" if last else ""))
+        if over:
+            notes.append(f"{_alerts(over)} dropped: more than {MAX_WAITING} were waiting")
+        result = {**(result or {"sent": 0}), "at": round(now), "ok": False, "error": "; ".join(notes)}
+    if not waiting:
+        failing = {}       # nothing left to try: nothing is failing now
+    with _lock:
+        # Turned off or pointed elsewhere while this round ran: save() reset
+        # what it had to, and this round's state is not that webhook's.
+        if _generation() != generation:
+            return len(calls)
+        LEADER_STATE.put(SENT, sent[-MAX_SENT:])
+        LEADER_STATE.put(OUTBOX, waiting)
+        LEADER_STATE.put(FAILING, failing)
+    if result:
+        _record(result)
+    return len(calls)
+
+
+def deliver(fresh, start=None, now=None):
+    """Sends the alerts just raised, worsened or cleared, and what earlier
+    rounds could not, one round after another on Homestead's own sender, so a
+    slow webhook holds up nothing. Called every alert round, even with nothing
+    new, so what waits is tried again."""
     try:
         cfg = load()
     except Exception as error:
@@ -210,28 +360,32 @@ def deliver(fresh, start=None):
         return 0
     if not cfg:
         return 0
-    picked = _pick(fresh, cfg.get("min_severity", DEFAULT_SEVERITY))
-    if not picked:
+    if not fresh and not _waiting():
         return 0
-    calls = [(body(e), notice(e)) for e in picked[:MAX_PER_ROUND]]
-    if len(picked) > MAX_PER_ROUND:
-        summary = _summary(picked[MAX_PER_ROUND:])
-        calls.append((body(summary), notice(summary)))
+    (start or _enqueue)(lambda: _send_round(fresh, now or time.time()))
+    return len(fresh or [])
 
-    def run():
-        result = {"at": round(time.time()), "ok": True, "sent": 0}
-        for data, shown in calls:
-            try:
-                OUTAGE.post(cfg["webhook"], data, cfg.get("format", "generic"), bool(cfg.get("lan")), shown)
-                result["sent"] += 1
-            except Exception as error:
-                result.update(ok=False, error=OUTAGE.scrub(str(error), cfg["webhook"])[:200])
-                break
-        result["at"] = round(time.time())
-        _record(result)
 
-    (start or _enqueue)(run)
-    return len(calls)
+def alert_facts(now=None):
+    """The bell's own word while calls to the webhook are being tried and
+    failing, for WEBHOOK_FAILING seconds: it reaches devices by push, not by
+    the webhook. Gone at the next call that goes through, when nothing is left
+    to try, or when the webhook is turned off."""
+    failing = _failing()
+    now = now or time.time()
+    if not failing or now - failing["since"] < WEBHOOK_FAILING or not load():
+        return []
+    waiting = len(_waiting())
+    if not waiting:
+        return []
+    return [{"key": f"{OWN}failing", "category": "degraded", "severity": "degraded",
+             "title": "The alert webhook is not taking alerts",
+             "resolved": "The alert webhook is taking alerts again",
+             "body": (f"Calls to the alert webhook have failed for {int((now - failing['since']) // 60)} minutes: "
+                      f"{failing.get('error') or 'no answer'}. {_alerts(waiting)} "
+                      f"{'waits' if waiting == 1 else 'wait'}; Homestead tries each again for up to an hour "
+                      "after it was raised."),
+             "signals": {"condition": 1}, "href": "/settings?tab=connections"}]
 
 
 def test_webhook(b):

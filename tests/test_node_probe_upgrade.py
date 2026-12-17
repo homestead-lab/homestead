@@ -153,7 +153,7 @@ class ProbeAccountTests(unittest.TestCase):
                          rules)
 
 
-class ReconcileTests(unittest.TestCase):
+class ReconcileFixture(unittest.TestCase):
     def setUp(self):
         self.objects = {}
         self.sent = []
@@ -184,6 +184,8 @@ class ReconcileTests(unittest.TestCase):
         self.objects[f"/api/v1/namespaces/lab/configmaps/{name}"] = {
             "metadata": {"name": name}, "data": scripts}
 
+
+class ReconcileTests(ReconcileFixture):
     def test_an_out_of_date_probe_is_updated_and_restarted(self):
         self._install("homestead-nodeprobe", {"probe.py": "print(0)" + chr(10) + "",
                                               "smart.py": "print(0)" + chr(10) + ""})
@@ -216,6 +218,20 @@ class ReconcileTests(unittest.TestCase):
         self.objects["/api/v1/namespaces/lab/serviceaccounts/homestead-nodeprobe"] = {"metadata": {"name": "homestead-nodeprobe"}}
         probe.reconcile("2.8.49")
         self.assertNotIn("account_command", probe.status(), "gone once it is there")
+
+    def test_on_a_helm_install_the_account_command_is_the_helm_upgrade(self):
+        # deploy/rbac.yaml names lab/homestead: applied to a Helm install it
+        # would rebind Homestead's own role away from Homestead.
+        import homestead_self as SELF
+        self._install("homestead-nodeprobe", {"probe.py": "print(1)" + chr(10), "smart.py": "print(2)" + chr(10)})
+        self.addCleanup(probe.ACCOUNT.__setitem__, 0, None)
+        self.addCleanup(SELF.bind, SELF.kget, SELF.ksend, SELF.NS, SELF.VERSION, SELF.DATA_DIR)
+        SELF.bind(SELF.kget, SELF.ksend, "homestead", SELF.VERSION, SELF.DATA_DIR)
+        probe.reconcile("2.8.49")
+        with mock.patch.dict(os.environ, {"HOMESTEAD_HELM_RELEASE": "homestead"}):
+            status = probe.status()
+        self.assertRegex(status["account_command"], r"^helm upgrade homestead oci://\S+ -n homestead --version ")
+        self.assertIn("Helm", status["account_note"])
 
     def test_a_probe_already_current_is_left_alone(self):
         self._install("homestead-nodeprobe", {"probe.py": "print(1)" + chr(10),
@@ -268,7 +284,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual("keep me", written["data"]["local.conf"])
 
 
-class PodSpecTests(ReconcileTests):
+class PodSpecTests(ReconcileFixture):
     """An installed probe's pod spec follows the release too: its images, and
     the watchdog's record folder (homestead_watchdog.py)."""
     def _patches(self):

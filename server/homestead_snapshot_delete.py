@@ -3,6 +3,7 @@
 Never remove volume-head or force finalizers. A removed head parent can remain
 until another snapshot exists; report that wait rather than promising space.
 """
+import json
 import re
 import time
 
@@ -13,6 +14,7 @@ import homestead_storage_guard as STORAGE_GUARD
 API = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
 kget = ksend = None
 TIMEOUT = 3600
+QUEUE_ANNOTATION = "homestead.io/snapshot-cleanup-queue"
 
 
 def bind(get, send):
@@ -33,7 +35,8 @@ def source(snapshot):
         return "system"
     if status.get("userCreated") is not True:
         return "unknown"
-    return "scheduled" if any("recurring-job" in key for key in labels) else "user"
+    # Longhorn labels a recurring job's snapshot RecurringJob: <job>.
+    return "scheduled" if any(key == "RecurringJob" or "recurring-job" in key for key in labels) else "user"
 
 
 def progress(volume):
@@ -43,9 +46,64 @@ def progress(volume):
     if not isinstance(listing.get("items"), list) or listing.get("metadata", {}).get("continue"):
         raise ValueError("engine inventory incomplete")
     engines = [e for e in listing["items"] if (e.get("spec") or {}).get("volumeName") == volume]
+    result = engine_progress(volume, engines)
+    # Queue metadata is optional. A failed read must not hide the engine meter.
+    try:
+        vol = kget(f"{API}/volumes/{volume}")
+        if QUEUE_ANNOTATION in (vol["metadata"].get("annotations") or {}):
+            result["queue"] = cleanup_queue(vol, KUBE.items(f"{API}/snapshots", read=kget), engines)
+    except Exception:
+        result["queue_unread"] = True
+    return result
+
+
+def cleanup_queue(volume, snapshots, engines):
+    """Display a runner's ordered intent. Reading this never schedules a deletion."""
+    meta = volume["metadata"]
+    raw = (meta.get("annotations") or {}).get(QUEUE_ANNOTATION)
+    if not raw:
+        return None
+    try:
+        plan = json.loads(raw)
+        names = plan["remove"]
+        if not isinstance(names, list) or not 0 < len(names) <= 250:
+            return None
+        names = [identity(name) for name in names if isinstance(name, str)]
+        keep = identity(plan["keep"]) if plan.get("keep") else None
+        if len(set(names)) != len(plan["remove"]) or keep in names or "volume-head" in names:
+            return None
+    except (ValueError, TypeError, KeyError):
+        return None
+    rows = {s["metadata"]["name"]: s for s in snapshots or [] if s.get("spec", {}).get("volume") == meta["name"]}
+    trees = [e.get("status", {}).get("snapshots") for e in engines or []
+             if e.get("spec", {}).get("volumeName") == meta["name"]]
+    complete_trees = bool(trees) and all(isinstance(tree, dict) for tree in trees)
+    def state(name):
+        snap = rows.get(name)
+        if snapshots is None:
+            return "Unknown"
+        if snap:
+            if snap.get("status", {}).get("error"):
+                return "Error"
+            if snap["metadata"].get("deletionTimestamp") or snap.get("status", {}).get("markRemoved"):
+                return "Removing"
+            return "Queued"
+        if not complete_trees:
+            return "Unknown"
+        return "Removing" if any(name in tree for tree in trees) else "Complete"
+    return {"paused": plan.get("paused") is True,
+            "items": [{"name": name, "state": state(name),
+                       "created": rows.get(name, {}).get("status", {}).get("creationTime", "")} for name in names],
+            "keep": keep}
+
+
+def engine_progress(volume, engines):
+    """Summarize the same engine samples for the volumes table and the snapshot dialog."""
     replicas = []
     for engine in engines:
         for name, row in ((engine.get("status") or {}).get("purgeStatus") or {}).items():
+            if not isinstance(row, dict):
+                continue
             try:
                 pct = max(0, min(100, int(row["progress"])))
             except (ValueError, TypeError, KeyError):
@@ -111,7 +169,10 @@ def resolve(item):
     if snap and snap["metadata"].get("uid") != ref["uid"]:
         return "failed", 0, "The snapshot changed, so its replacement was not touched"
     if ref["phase"] == "request" and snap and not snap["metadata"].get("deletionTimestamp"):
-        p = plan(ref["volume"], ref["name"])
+        try:
+            p = plan(ref["volume"], ref["name"])
+        except ValueError as error:     # a refusal no later round clears
+            return "failed", 0, f"Nothing was removed: {error}"
         if p["uid"] != ref["uid"] or p["volume_uid"] != ref["volume_uid"]:
             return "failed", 0, "The snapshot or volume changed during the second check, so its replacement was not touched"
         if p["blockers"] or p["source"] != ref["source"]:
@@ -152,10 +213,11 @@ def resumable(item):
     return "" if item.get("ref", {}).get("uid") else "Snapshot identity is missing"
 
 
-def resume_resolve(item):
-    if item.get("message") == "Carrying on from where it stopped":
-        item["ref"]["since"] = time.time()
-    return resolve(item)
+def resuming(item):
+    """Resume starts its hour again, in the resume itself (homestead_operations
+    .RESUMING): a first round the storage fence refuses must not leave the old
+    start for the next round to time out on (#1716)."""
+    item["ref"]["since"] = time.time()
 
 
 def start_guarded(cfg):

@@ -22,7 +22,9 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 import time
 import unittest
@@ -41,6 +43,9 @@ SHARED = {"server/server.py", "requirements-test.txt", "requirements-topology.tx
 GUARD = TESTS / "test_zz_guard_state_clean.py"
 # And every bound name (bind()'s globals) checked the same way, just before it.
 BOUND_GUARD = TESTS / "test_zz_bound_state_clean.py"
+# And the counts of what the tests leave (changed names, stray threads, turned-away cluster
+# reads) that may only go down: before both, so it counts what the whole run left.
+LEAK_GUARD = TESTS / "test_zz_leak_counts.py"
 
 
 def test_files():
@@ -70,12 +75,14 @@ def shard(files, index, count, durations=None):
     weighs its size times the recorded seconds per byte, so the two compare."""
     durations = load_durations() if durations is None else durations
     sizes = {path: path.stat().st_size for path in files}
-    timed = [path for path in files if path.name in durations]
-    timed_bytes = sum(sizes[path] for path in timed)
-    rate = sum(durations[path.name] for path in sorted(timed)) / timed_bytes if timed_bytes else 1
+    # Timings round to hundredths. At zero cost every fast file would land
+    # on the same share, since adding one would never change its load.
+    recorded = {p: max(0.01, durations[p.name]) for p in sorted(files) if p.name in durations}
+    timed_bytes = sum(sizes[path] for path in recorded)
+    rate = sum(recorded.values()) / timed_bytes if timed_bytes else 1
 
     def weight(path):
-        return durations[path.name] if path.name in durations else sizes[path] * rate
+        return recorded.get(path, sizes[path] * rate)
 
     loads, shares = [0] * count, [[] for _ in range(count)]
     for path in sorted(files, key=lambda p: (-weight(p), p.name)):
@@ -87,8 +94,7 @@ def shard(files, index, count, durations=None):
 
 def record_durations(files, clock=time.perf_counter, previous=None):
     """Run each file once, in this process and in name order, and return its
-    seconds to a hundredth (at a tenth most files read 0, and files that
-    weigh nothing would all pile onto one share). A file that fails is often
+    seconds to a hundredth (at a tenth most files read 0). A file that fails is often
     cut short, so it keeps its time from `previous` or gets none (it is then
     weighed by its size); it is named."""
     previous = previous or {}
@@ -148,9 +154,13 @@ def affected(files, changed, known=None):
     return picked
 
 
+def without_guards(files):
+    return [path for path in files if path not in (LEAK_GUARD, BOUND_GUARD, GUARD)]
+
+
 def with_guard(files):
-    """The files, then the two leak guards last (and only there)."""
-    return [path for path in files if path not in (BOUND_GUARD, GUARD)] + [BOUND_GUARD, GUARD]
+    """The files, then the three leak guards last (and only there)."""
+    return without_guards(files) + [LEAK_GUARD, BOUND_GUARD, GUARD]
 
 
 def run(files):
@@ -159,14 +169,32 @@ def run(files):
     # modules load. A CI runner has none and a container has its own, and a test that only
     # passes without one went unseen in CI (#1410's read of Homestead's own pod).
     os.environ["HOSTNAME"] = POD_NAME
-    # Before any test file loads: a real lookup or connect fails at once and is
-    # named (tests/network_guard.py); a test file not on its list is reported
-    # (and fails the run once network_guard.ENFORCE is on).
-    import network_guard as NETWORK
-    NETWORK.install()
-    suite = unittest.defaultTestLoader.loadTestsFromNames([path.stem for path in files])
-    print(f"{len(files)} test files", flush=True)
-    passed = unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+    # Homestead keeps its data under DATA_DIR, /data when unset, read when its modules
+    # load. On CI's runner /data does not exist and cannot be made, so a test that writes
+    # to the shared store without a folder of its own fails there; on a machine where /data
+    # is writable it would pass and write into a real Homestead's data (#1749). The tests
+    # get a DATA_DIR that cannot be made on any machine (a path in a folder they may not
+    # write), so such a test fails everywhere, as on CI, and nothing reaches /data.
+    machine = os.environ.get("DATA_DIR")
+    sealed = tempfile.mkdtemp(prefix="homestead-test-data-")
+    os.chmod(sealed, 0o500)
+    os.environ["DATA_DIR"] = os.path.join(sealed, "data")
+    try:
+        # Before any test file loads: a real lookup or connect fails at once and is
+        # named (tests/network_guard.py); a test file not on its list is reported
+        # (and fails the run once network_guard.ENFORCE is on).
+        import network_guard as NETWORK
+        NETWORK.install()
+        suite = unittest.defaultTestLoader.loadTestsFromNames([path.stem for path in files])
+        print(f"{len(files)} test files", flush=True)
+        passed = unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+    finally:
+        if machine is None:
+            os.environ.pop("DATA_DIR", None)
+        else:
+            os.environ["DATA_DIR"] = machine
+        os.chmod(sealed, 0o700)
+        shutil.rmtree(sealed, ignore_errors=True)
     # Files under tests/fakes/kube.py no_cluster() are not seen by the guard: say what
     # it turned away, so a sweep can find reads a Kube() should answer (advisory).
     fakes_kube = sys.modules.get("fakes.kube")
@@ -199,7 +227,8 @@ def main(argv=None):
         match = re.fullmatch(r"(\d+)/(\d+)", args.shard)
         if not match or not 1 <= int(match[1]) <= int(match[2]):
             parser.error("--shard is K/N, with 1 <= K <= N")
-        files = shard(files, int(match[1]), int(match[2]))
+        # Both guards run on every share. Charging one share for them skews the split.
+        files = shard(without_guards(files), int(match[1]), int(match[2]))
     else:
         picked = affected(files, changed_paths(args.changed))
         if picked is None:

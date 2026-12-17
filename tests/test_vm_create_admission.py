@@ -221,6 +221,11 @@ class VMCreateAdmissionTests(unittest.TestCase):
                       mock.patch.object(passthrough, "_kubevirt", side_effect=lambda: copy.deepcopy(self.config))):
             patch.start(); self.addCleanup(patch.stop)
 
+    def test_operator_cannot_preview_host_device_creation(self):
+        self.passthrough_setup()
+        with server.HOSTACCESS.acting_as("operator"), self.assertRaisesRegex(server.HOSTACCESS.Refused, "only an admin"):
+            server.VM_REVIEW.preview_vm_create(self.body)
+
     def test_create_review_is_read_only_then_applies_device_and_rom_before_vm(self):
         self.passthrough_setup()
         body = self.reviewed()

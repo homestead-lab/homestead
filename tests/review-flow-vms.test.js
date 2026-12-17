@@ -208,9 +208,9 @@ test("a 409 after Back from VM Edit's review leaves the edit form alone", async 
 });
 
 /* ---------------- New k3s cluster ---------------- */
-function k3s({ warnings = ["Memory above 90% on host-1"], blocked = false, ok = true, missing = false, fail = null, stopped = [] } = {}) {
+function k3s({ warnings = ["Memory above 90% on host-1"], blocked = false, ok = true, missing = false, fail = null, stopped = [], policy = {} } = {}) {
   const t = harness((path, body) => {
-    if (path.endsWith("/plan")) return { ok, setup: "homestead", kubevirt: true, url: "https://192.0.2.60",
+    if (path.endsWith("/plan")) return { ok, setup: "homestead", kubevirt: true, url: "https://192.0.2.60", ...policy,
       config: missing ? null : { ...body, review_id: "frozen", macs: { "demo-server-1": "52:54:00:00:00:01" } }, capacity_token: "k3s-token",
       nodes: [{ name: "demo-server-1", role: "server", address: "192.0.2.60", problem: stopped[0] }, { name: "demo-agent-1", role: "agent", address: "192.0.2.61" }],
       capacity: { blocked, warnings, blockers: [], reasons: [], example: [{ service: "demo-server-1", host: "host-1" }],
@@ -252,6 +252,21 @@ test("pinned: New k3s cluster's review reads the same and needs the tick", async
   assert.deepEqual(t.calls, ["closeModal", "refreshOperations", "go vms"]);
   await t.ctx.k3sCreate();
   assert.equal(t.sent.length, 2);
+});
+
+test("cluster review names the signed versions and host or the explicit custom policy", async () => {
+  const t = k3s({policy:{combination:{parts:{k3s:"v1.34.1+k3s1",longhorn:"v1.13.1"},
+    host:{os:"ubuntu",release:"26.04",arch:"amd64",kernel:"7.0.0-44-generic"},tested:"2026-12-10",
+    install_run:"https://github.com/homestead-lab/homestead/actions/runs/1234"}}});
+  await t.ctx.k3sReview();
+  assert.match(t.html(), /Tested installation/);
+  assert.match(t.html(), /longhorn v1.13.1/);
+  assert.match(t.html(), /7.0.0-44-generic/);
+  assert.match(t.html(), /Each VM checks its host and kernel settings/);
+  const custom = k3s({policy:{version_policy:"custom",k3s_version:"v1.34.1+k3s1"}});
+  await custom.ctx.k3sReview();
+  assert.match(custom.html(), /Custom versions/);
+  assert.match(custom.html(), /untested combination/);
 });
 
 test("pinned: a stopped, blocked or unusable k3s review cannot create, and a failed plan only toasts", async () => {

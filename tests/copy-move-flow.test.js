@@ -30,6 +30,23 @@ const volume = { name: "pvc-1", pvc_name: "data" };
 const posts = w => w.log.filter(e => e[0] === "api" && e[1] === "/api/longhorn/copies/move");
 const plans = w => w.log.filter(e => e[0] === "api" && e[1].startsWith("/api/longhorn/copies/plan"));
 
+test("a missing preset stays visible and removable, including the last host tag", async () => {
+  const w=world();
+  w.ctx.volumeCopyMove(volume,{node_tags:["retired<1>"]});
+  w.answer({...PLAN, choices:{disk_tags:["ssd"],node_tags:[]},ok:false,blockers:["No available disk matches"]});
+  await settle();
+  assert.match(w.fields["#cm_body"].innerHTML,/checked[^>]+> retired&lt;1&gt; \(unavailable\)/);
+  assert.equal(w.fields["#cm_go"].disabled,true);
+  w.ctx.volumeCopyMoveTag("node","retired<1>",false);
+  assert.doesNotMatch(plans(w).at(-1)[1], /retired/);
+  w.answer({...PLAN,ok:false,needs_destination:true,blockers:["Select a disk or host tag"],warnings:[]});
+  await settle();
+  assert.match(w.fields["#cm_body"].innerHTML,/Select a destination/);
+  assert.doesNotMatch(w.fields["#cm_body"].innerHTML,/retired|Copies cannot move/);
+  assert.equal(w.fields["#cm_go"].disabled,true);
+  assert.equal(posts(w).length,0);
+});
+
 test("Start twice sends the move once", async () => {
   const w = world(); w.ctx.volumeCopyMove(volume, { disk_tags: ["nvme"] }); w.answer(PLAN); await settle();
   const first = w.ctx.volumeCopyMoveStart(), second = w.ctx.volumeCopyMoveStart(); await settle();

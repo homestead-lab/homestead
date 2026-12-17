@@ -3,7 +3,9 @@
 # about the same time, so each group gets a runner of its own:
 #   sh scripts/ci_ui_checks.sh <group>
 # Every check in the list belongs to exactly one group; a new check joins
-# the group that finishes soonest (the CI job's timings show which).
+# the group that finishes soonest (the CI job's timings show which). The groups
+# were last balanced on 14 Dec 2026, to 170-185 s each (dialog-flows and pages
+# had grown to about 280 s).
 set -eu
 # The demo server the CI job starts; the checks that do not read it ignore it.
 export HOMESTEAD_URL="${HOMESTEAD_URL:-http://127.0.0.1:4173}"
@@ -11,16 +13,28 @@ export HOMESTEAD_URL="${HOMESTEAD_URL:-http://127.0.0.1:4173}"
 case "${1:-}" in
   dialogs-0|dialogs-1|dialogs-2)
     AUDIT_SHARD=${1#dialogs-} AUDIT_SHARDS=3 node scripts/audit_dialogs.mjs
+    # Checks that moved here to even out the groups' times; each runs once, in this group only.
+    case $1 in
+      dialogs-0)
+        HOST_MAINTENANCE_SCREENSHOTS=release-assets/pages/host-maintenance node tests/integration/host-maintenance.mjs
+        node tests/integration/operator-enable.mjs
+        ;;
+      dialogs-1)
+        SET_RESTART_SCREENSHOTS=release-assets/dialogs/set-restart node tests/integration/set-restart.mjs
+        PAGE_STANDARD_SCREENSHOTS=release-assets/pages/components node tests/integration/page-components.mjs
+        ;;
+      dialogs-2)
+        DEPLOY_FORM_SCREENSHOTS=release-assets/pages/container-deploy node tests/integration/container-deploy-form.mjs
+        DASHBOARD_EDITOR_SCREENSHOTS=release-assets/pages/dashboard-editor node tests/integration/dashboard-editor.mjs
+        ;;
+    esac
     ;;
   dialog-flows)
     node tests/integration/audit-ready.mjs
     node tests/integration/edit-after-first-page.mjs
-    node tests/integration/operator-enable.mjs
     node tests/integration/os-updates-hosts.mjs
     node tests/integration/ha-update-reload.mjs
     DIALOG_STANDARD_SCREENSHOTS=release-assets/dialogs/section-rail node tests/integration/dialog-section-rail.mjs
-    EDIT_SCREENSHOTS=release-assets/dialogs/container-edit node tests/integration/container-edit-steps.mjs
-    CONTAINER_SET_SCREENSHOTS=release-assets/dialogs/container-set node tests/integration/container-set.mjs
     PASSTHROUGH_SCREENSHOTS=release-assets/dialogs/passthrough node tests/integration/passthrough-devices.mjs
     VM_ISOLATION_SCREENSHOTS=release-assets/dialogs/vm-isolation node tests/integration/vm-network-isolation.mjs
     FIREWALL_SCREENSHOTS=release-assets/dialogs/firewall node tests/integration/workload-firewall.mjs
@@ -32,7 +46,6 @@ case "${1:-}" in
     node scripts/check_dialog_focus.mjs
     node scripts/check_reduced_motion.mjs
     node scripts/check_shell_before_boot.mjs
-    SET_RESTART_SCREENSHOTS=release-assets/dialogs/set-restart node tests/integration/set-restart.mjs
     SNAPSHOT_RESTORE_SCREENSHOTS=release-assets/dialogs/snapshot-restore node tests/integration/snapshot-restore.mjs
     HOST_SELECT_SCREENSHOTS=release-assets/dialogs/host-select node tests/integration/host-select-chips.mjs
     node tests/integration/data-copies.mjs
@@ -40,10 +53,7 @@ case "${1:-}" in
     ;;
   pages)
     node scripts/audit_pages.mjs
-    PAGE_STANDARD_SCREENSHOTS=release-assets/pages/components node tests/integration/page-components.mjs
-    DASHBOARD_EDITOR_SCREENSHOTS=release-assets/pages/dashboard-editor node tests/integration/dashboard-editor.mjs
     node tests/integration/dashboard-account.mjs
-    DEPLOY_FORM_SCREENSHOTS=release-assets/pages/container-deploy node tests/integration/container-deploy-form.mjs
     WIDGET_OPTIONS_SCREENSHOTS=release-assets/pages/widget-options node tests/integration/dashboard-widget-options.mjs
     CUSTOM_WIDGET_SCREENSHOTS=release-assets/pages/custom-widget node tests/integration/dashboard-custom.mjs
     PORTAL_COLUMN_SCREENSHOTS=release-assets/pages/portal-columns node tests/integration/portal-widget-columns.mjs
@@ -53,9 +63,10 @@ case "${1:-}" in
     UI_TABLE_SCREENSHOTS=release-assets/pages/ui-table node tests/integration/ui-table-phone.mjs
     IPAM_FIGURES_SCREENSHOTS=release-assets/pages/ipam-figures node tests/integration/ipam-figures.mjs
     node tests/integration/unread-is-not-empty.mjs
+    node tests/integration/hardware-browse-host-read.mjs
     UPTIME_STRIP_SCREENSHOTS=release-assets/pages/uptime-strip node tests/integration/host-uptime-strip.mjs
-    HOST_MAINTENANCE_SCREENSHOTS=release-assets/pages/host-maintenance node tests/integration/host-maintenance.mjs
     node tests/integration/settings-reads.mjs
+    node tests/integration/volumes-page-reads.mjs
     ;;
   pages-dashboard)
     INSIGHTS_OUTPUT=release-assets/pages/insights node tests/integration/health-insights.mjs
@@ -70,6 +81,7 @@ case "${1:-}" in
     node scripts/check_dashboard_storage.mjs
     node scripts/check_collection_layouts.mjs
     SEARCH_SCREENSHOTS=release-assets/pages/global-search node scripts/check_global_search.mjs
+    EDIT_SCREENSHOTS=release-assets/dialogs/container-edit node tests/integration/container-edit-steps.mjs
     ;;
   pages-setup)
     node scripts/check_setup_guide.mjs
@@ -80,10 +92,13 @@ case "${1:-}" in
     node tests/integration/setup-reach-late-focus.mjs
     node scripts/check_alert_links.mjs
     node scripts/check_schedule_week_zones.mjs
+    CONTAINER_SET_SCREENSHOTS=release-assets/dialogs/container-set node tests/integration/container-set.mjs
     ;;
   pages-live)
     node scripts/check_dashboard_stream.mjs
     node scripts/check_icon_retries.mjs
+    node scripts/check_tooltip_reach.mjs
+    node scripts/check_logos_everywhere.mjs
     node scripts/check_lh_v2_back.mjs
     node scripts/check_move_send.mjs
     VOLUME_SCREENSHOTS=release-assets/pages/planned-volumes node tests/integration/planned-container-volumes.mjs

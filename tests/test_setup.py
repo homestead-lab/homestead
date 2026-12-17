@@ -157,7 +157,7 @@ class StampTests(unittest.TestCase):
             self.assertGreater(SETUP.stamp(), 0)
 
 
-class UniFiSetupStateTests(unittest.TestCase):
+class SetupStateFixture(unittest.TestCase):
     def setUp(self):
         import server
         self.server = server
@@ -180,6 +180,8 @@ class UniFiSetupStateTests(unittest.TestCase):
         patch = mock.patch.object(server.CACHE, "cached", side_effect=lambda key, *_: {} if key in ("ov", "network") else [])
         patch.start(); self.addCleanup(patch.stop)
 
+
+class UniFiSetupStateTests(SetupStateFixture):
     def test_unifi_observes_saved_configuration_without_a_tuple_error_or_connection_probe(self):
         ipam = self.server.IPAM
         for saved, expected in (({}, False), ({"unifi": {}}, False), ({"unifi": {"url": ""}}, False),
@@ -223,7 +225,7 @@ class UniFiSetupStateTests(unittest.TestCase):
                 self.assertNotIn("tuple", step["error"])
 
 
-class PlacementSetupStateTests(UniFiSetupStateTests):
+class PlacementSetupStateTests(SetupStateFixture):
     """How hosts share the work: done once a way is chosen, and shown only
     with two hosts taking work - read from the cluster, not only the demo."""
 
@@ -244,7 +246,7 @@ class PlacementSetupStateTests(UniFiSetupStateTests):
         self.assertFalse(self.step({"mode": "", "hosts": [], "applies": False})["applies"])
 
 
-class QuorumSetupStateTests(UniFiSetupStateTests):
+class QuorumSetupStateTests(SetupStateFixture):
     def test_the_quorum_step_names_its_tiebreakers(self):
         nodes = [{"name": "one", "status": "Ready", "roles": ["control-plane", "etcd"], "labels": {}, "taints": []},
                  {"name": "pi", "status": "Ready", "roles": ["control-plane", "etcd"],
@@ -308,33 +310,6 @@ class NetworkSetupStateTests(unittest.TestCase):
                 self.assertEqual(code != 404, "error" in step)
         self.read.side_effect = RuntimeError("network inventory unavailable")
         self.assertIn("error", self.state()["lan"])
-
-    def test_a_failed_read_of_the_probe_keeps_the_last_answer_and_says_so(self):
-        import homestead_probe as PROBE
-        answers = iter(["homestead-nodeprobe", None, "", None])
-        patch = mock.patch.object(PROBE, "installed", side_effect=lambda: next(answers))
-        patch.start(); self.addCleanup(patch.stop)
-        # Reset what the guide remembers by answering "not installed" (cleanups run last-in first).
-        self.addCleanup(lambda: (setattr(PROBE.installed, "side_effect", lambda: ""), SETUP.welcome("admin")))
-        self.assertEqual({"done": True}, SETUP.welcome("admin")["steps"]["probe"])
-        step = SETUP.welcome("admin")["steps"]["probe"]
-        self.assertTrue(step["done"], "an unread probe is not a removed one")
-        self.assertIn("error", step)
-        self.assertEqual({"done": False}, SETUP.welcome("admin")["steps"]["probe"], "a clean 404 answer still says not done")
-        step = SETUP.welcome("admin")["steps"]["probe"]
-        self.assertFalse(step["done"])
-        self.assertIn("error", step)
-
-    def test_an_unread_probe_names_the_error_and_a_way_out(self):
-        import homestead_probe as PROBE
-        for failure, words in ((urllib.error.HTTPError("/ds", 403, "Forbidden", None, None), "HTTP 403"),
-                               (TimeoutError("timed out"), "timed out")):
-            with self.subTest(words=words):
-                with mock.patch.object(PROBE, "kget", side_effect=failure):
-                    error = SETUP.welcome("admin")["steps"]["probe"]["error"]
-                self.assertIn(f"({words})", error)
-                self.assertIn("Check Homestead's permissions and try again.", error)
-                self.assertNotIn("could not check", error, "the callout title already says it")
 
     def test_smb_needs_an_installed_enabled_server_but_does_not_claim_client_access(self):
         for installed, enabled, expected in ((False, False, False), (False, True, False), (True, False, False), (True, True, True)):

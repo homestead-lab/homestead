@@ -36,11 +36,8 @@ window.checkImageUpdates = async () => {
   try {
     const report = await loadImageUpdates(true, false);
     if (!report) return;      // the failure has been said already
-    const updates = HomesteadUpdateState.availableWorkloads(report).length;
-    const errors = report?.errors || 0;
-    toast(updates ? `${updates} update${updates === 1 ? "" : "s"} available${errors ? `. ${errors} image${errors === 1 ? "" : "s"} could not be checked.` : ""}`
-      : errors ? `no updates found; ${errors} image${errors === 1 ? "" : "s"} could not be checked`
-      : "every image is up to date", updates ? "ok" : errors ? "warn" : "ok");
+    const said = HomesteadUpdateState.checkImagesMessage(report);
+    toast(said.text, said.tone);
     if (report && STATE.view === "workloads") renderWorkloads();
   } catch (e) {
     toast(e.message, "bad");
@@ -102,9 +99,15 @@ function imagePlacementBlocker(plan) {
    (the lead says it restarts) - goes in Details, not in the warning, so an
    ordinary update asks for no tick. */
 const UNCHANGED_BY_UPDATE = new RegExp([
-  /^No memory limit is set/, /^hostPath contents are node-local/, /^Recreate stops all old pods before replacements start/,
+  /^No memory limit is set/, /^hostPath contents are node-local/, /^Recreate stops all old pods before (replacements|the new ones) start/,
+  // A stopped app: the update changes its template and starts nothing.
+  /^This app is stopped\. The template changes, but no pods are started/, /^this workload is stopped; the template changes/,
+  /^Stopped workloads have no current running image\./,
   /^PVC \S+ uses local storage without verified node affinity/, /^PVC \S+'s volume topology could not be verified/,
   /^ephemeral PVC provisioning and capacity need scheduler review/,
+  // An image update keeps the app's host networking and its ports, and the
+  // declared ports are still checked; a deploy, edit or move still warns.
+  /^Host networking may use ports that are not declared\./, /^host networking may use undeclared host listeners/,
 ].map(re => re.source).join("|"));
 const updateConcerns = plan => capacityNotes(plan).concerns.filter(text => !UNCHANGED_BY_UPDATE.test(text));
 function groupedConcerns(rows) {
@@ -148,18 +151,35 @@ window.rolloutChanged = rolloutChanged;
    and the one-shot send. Sending starts the rollout queue below, which runs on its own: it is not the flow's
    to hold, so another review can be asked for while it runs (and stops it, by replacing its dialog). */
 let IMAGE_REVIEW_OPEN = null, IMAGE_QUEUE_TOKEN = null, IMAGE_QUEUE_RUNNING = null;
+function imageReviewLive(input) {
+  return IMAGE_REVIEW_OPEN === input && !!$("#imageReviewLoading") &&
+    (!input.center || (input.center === $("#imageInlineReview") && !$("#modal").classList.contains("hidden")));
+}
 const IMAGE_REVIEW = UI.reviewFlow({
   loading: input => {
     IMAGE_REVIEW_OPEN = input;
+    if (input.center) {
+      input.center.innerHTML = '<div id="imageReviewLoading" role="status" class="dim small"><span class="spin2"></span> Checking images and available resources…</div>'
+        + imageCenterActions();
+      return;
+    }
     const count = input.items.length;
     modal(input.action === "rollback" ? "Review rollback" : count > 1 ? `Update ${count} apps` : "Review image update",
       '<div id="imageReviewLoading" class="empty"><span class="spin2"></span> Checking exact images and rollout capacity…</div>', true);
   },
-  live: () => !!$("#imageReviewLoading"),
+  live: imageReviewLive,
   preview: async input => {
     const { items, action } = input;
+    // Invalidate approval at once, but let a burst of checkbox changes settle
+    // before asking the registries to check the new selection.
+    if (input.center && !input.immediate) {
+      await new Promise(resolve => setTimeout(resolve, 220));
+      if (!imageReviewLive(input)) return [];
+    }
     const rows = [];
     for (const item of HomesteadUpdateState.orderApply(items)) {
+      if (input.center && items.length > 1) $("#imageReviewLoading").textContent =
+        `Checking ${item.name} · ${rows.length + 1} of ${items.length}`;
       const config = {ns: item.ns, name: item.name, action, approved: true,
         ...(item.cluster ? {cluster: item.cluster, clusterName: item.clusterName || item.cluster} : {}),
         ...(item.part ? {part: item.part} : {}), ...(item.version ? {version: item.version} : {})};
@@ -168,20 +188,23 @@ const IMAGE_REVIEW = UI.reviewFlow({
         preview = await api("/api/image-updates/preview", {method: "POST",
           headers: {"Content-Type": "application/json", ...clusterHeaders(config)}, body: JSON.stringify(rolloutBody(config))});
       } catch (error) {
-        if (action !== "rollback" && /no image update is currently available/i.test(error.message || "")) {
+        if (input.center) error.reviewItem = item;
+        if (action === "update" && error.body?.image_check_failed === true) {
+          error.unverifiedImage = item;
+        } else if (action !== "rollback" && /no image update is currently available/i.test(error.message || "")) {
           await loadImageUpdates(false, true);
           error.imageAlreadyCurrent = true;
         }
         throw error;
       }
-      if (IMAGE_REVIEW_OPEN !== input || !$("#imageReviewLoading")) throw new Error("This review was replaced");
+      if (!imageReviewLive(input)) throw new Error("This review was replaced");
       if (!preview.capacity || !preview.capacity_token || !Array.isArray(preview.images)) throw new Error("The capacity review is not available. No update was started.");
-      rows.push({config, preview});
+      rows.push({config, preview, reviewedAt: Date.now()});
     }
     if (!rows.length) throw new Error("Choose at least one image change");
     return rows;
   },
-  render: (rows, { items, action }) => {
+  render: (rows, { items, action, center }) => {
     const rollback = action === "rollback";
     const blocked = rows.some(row => row.preview.capacity.blocked);
     const many = rows.length > 1;
@@ -189,11 +212,19 @@ const IMAGE_REVIEW = UI.reviewFlow({
     // One line per app: its name, and what its image moves from and to -
     // once, when every container moves between the same two images.
     const changeWords = i => imageChangeWords(i.before, i.after, i.before_tag, i.after_tag);
+    const picks = center && new Map($$("#mbody .update-select:checked").map(box =>
+      [updateKey(box.dataset.ns, box.dataset.name), box.closest(".update-center-row")]));
     const apps = rows.map(({config, preview}) => {
       const flagged = preview.capacity.blocked || updateConcerns(preview.capacity).length;
       const words = preview.images.map(changeWords), same = words.every(w => w.join() === words[0]?.join());
       const change = (same ? [[null, words[0]]] : preview.images.map((i, n) => [i.container, words[n]]))
         .filter(([, w]) => w).map(([container, [was, now]]) => `<span class="upd-change">${container ? `${esc(container)} ` : ""}<code>${esc(was)}</code> → <code>${esc(now)}</code></span>`).join("");
+      if (picks) {
+        const row = picks.get(updateKey(config.ns, config.name));
+        row.querySelector(".update-candidate").hidden = !!change;
+        row.querySelector(".update-exact").innerHTML = change;
+        return "";
+      }
       return `<li><span class="upd-name">${flagged ? `<span class="upd-flag ${preview.capacity.blocked ? "bad" : "warn"}" title="See the notes above">!</span>` : ""}<b>${esc(config.name)}</b> <span class="dim">${config.clusterName ? `${esc(config.clusterName)} · ` : ""}${esc(config.ns)}</span></span>${change}</li>`;
     }).join("");
     // Details: per app, the exact images and where it can run; notes shared
@@ -212,24 +243,74 @@ const IMAGE_REVIEW = UI.reviewFlow({
     const unread = rows.filter(r => r.preview.unread).map(({config, preview}) => ["warn", {
       short: `${config.name} is installed by its tag`,
       more: `Homestead could not read the registry (${preview.unread}), so the cluster downloads ${config.version} by its tag. If the tag is missing, the old copy keeps running.`}]);
-    $("#mbody").innerHTML = `<div class="update-review">${UI.dialog({ shape: "review",
-      subject: one ? { kind: "App", name: one.config.name, where: `${one.config.clusterName ? `${one.config.clusterName} · ` : ""}${one.config.ns}`,
+    const imageDetails = `${details}
+        ${notes.length ? `<ul class="ui-list">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        <p class="ui-help">Each app is checked again before it updates. A failure stops the rest, and so does closing this dialog.</p>`;
+    const stopped = rows.every(r => r.preview.capacity.rollout?.replicas === 0);
+    const permission = stopped ? (many ? "Update without starting these apps" : "Update without starting this app")
+      : many ? "Allow running apps to restart" : "Allow this app to restart";
+    const review = UI.dialog({ shape: "review",
+      subject: center ? null : one ? { kind: "App", name: one.config.name, where: `${one.config.clusterName ? `${one.config.clusterName} · ` : ""}${one.config.ns}`,
         change: sameChange ? oneWords[0] : null }
         : { kind: "Apps", name: rows.length > 3 ? `${rows.slice(0, 3).map(r => r.config.name).join(", ")} and ${rows.length - 3} more` : rows.map(r => r.config.name).join(", ") },
-      lead: `${many ? "Apps update one at a time, with Homestead last. " : ""}${items.some(restartsHomestead) ? "Homestead is briefly unavailable while it restarts. " : ""}${many ? "Each app restarts" : "The app restarts"} to ${rollback ? "return to its previous image" : "use the new image"}.`,
+      lead: center ? (blocked ? (many ? "Deselect blocked apps or resolve the issues and check again." : "")
+        : many ? "Apps update one at a time. Stopped apps stay stopped."
+          : stopped ? "This app will stay stopped." : "The app may be briefly unavailable while it restarts.")
+        : blocked ? (many ? "No updates will start. Review the affected apps or select a smaller group." : "")
+        : `${many ? "Apps update one at a time, with Homestead last. " : ""}${items.some(restartsHomestead) ? "Homestead is briefly unavailable while it restarts. " : ""}${many ? "Each app restarts" : "The app restarts"}${rollback ? " with its previous image" : ""}.`,
       issues: [...concerns.map(c => [blocked ? "bad" : "warn", c]), ...unread],
       issuesTitle: blocked ? "Update blocked" : "",
-      body: `${one && sameChange ? "" : `<ul class="upd-apps">${apps}</ul>`}${rollback ? "" : '<div id="updNotes"></div>'}`,
-      details: `${details}
-        ${notes.length ? `<ul class="ui-list">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
-        <p class="ui-help">Each app is checked again before it updates. A failure stops the rest, and so does closing this dialog.</p>`,
-      ack: { id: "imageCapacityApprove", sentence: concerns.length || unread.length ? "Update despite the warnings" : many ? "Restart them now" : "Restart it now", onchange: "imageReviewReady()" },
-      actions: { primary: { label: rollback ? "Start rollback" : many ? `Update ${rows.length} apps` : "Update app", onclick: "imageReviewedApply()", id: "imageCapacityApply", disabled: true } },
-    })}</div>`;
+      body: center ? "" : `${one && sameChange ? "" : `<ul class="upd-apps">${apps}</ul>`}${rollback ? "" : '<div id="updNotes"></div>'}`,
+      details: center ? [
+        {summary:"Release notes and changes", html:'<div id="updNotes"></div>'},
+        {summary:"Images, capacity and policy", html: imageDetails + UI.section("Update policy", esc(center.dataset.policy))}
+      ] : imageDetails,
+      ack: { id: "imageCapacityApprove", sentence: concerns.length || unread.length ? "Update despite the warnings"
+        : center ? permission : many ? "Restart them now" : "Restart it now", onchange: "imageReviewReady()" },
+      actions: { ...(center ? {dismiss:"Close", start:UI.button("Check now", "imageUpdateCenter(true)")} : {}),
+        primary: { label: rollback ? "Start rollback" : many ? `Update ${rows.length} apps` : "Update app", onclick: "imageReviewedApply()", id: "imageCapacityApply", disabled: true, attrs: center ? 'data-need="operator"' : "" } },
+    });
+    if (center) {
+      center.innerHTML = review;
+      window.applyRole?.();
+    } else $("#mbody").innerHTML = `<div class="update-review">${review}</div>`;
     // What is in the update: read beside the review, never waited for.
-    if (!rollback && window.updateNotesInto) updateNotesInto($("#updNotes"), rows.map(r => r.config));
+    if (!rollback && window.updateNotesInto) {
+      const target = $("#updNotes");
+      const load = () => updateNotesInto(target, rows.map(r => r.config));
+      const disclosure = center && target.closest("details");
+      if (disclosure && !disclosure.open) disclosure.addEventListener("toggle", load, {once:true});
+      else load();
+    }
   },
-  failed: error => {
+  failed: (error, input) => {
+    if (input.center) {
+      const app = error.reviewItem;
+      const title = error.imageAlreadyCurrent ? "Update no longer available" : "Could not check the update";
+      const message = error.imageAlreadyCurrent ? "Choose Check now to refresh the list."
+        : `${error.message}${input.items.length > 1 ? " Retry or deselect this app to continue." : ""}`;
+      input.center.innerHTML = UI.callout("warn", app ? `${title} · ${app.ns}/${app.name}` : title, esc(message))
+        + imageCenterActions(error.imageAlreadyCurrent ? "" : UI.button("Retry check", "syncImageUpdateSelection()", {kind:"pri"}));
+      return;
+    }
+    if (error.unverifiedImage) {
+      // A new review discards all prior capacity tokens. Keep linked clusters
+      // and Homestead's own parts together, even if one registry times out.
+      const others = input.items.some(i => i.cluster || i.part || restartsHomestead(i))
+        ? [] : input.items.filter(i => i !== error.unverifiedImage);
+      const otherLabel = others.length === 1 ? "Review 1 other app" : `Review ${others.length} other apps`;
+      $("#mbody").innerHTML = UI.callout("warn", "Image check incomplete", esc(error.message))
+        + UI.lead("No updates started. Retry the check" + (others.length ? " or leave this app out of the review." : "."))
+        + UI.actions(UI.cancel("Close")
+          + (others.length ? UI.button(otherLabel, "", {id:"imageReviewOthers"}) : "")
+          + UI.button("Retry check", "", {kind:"pri", id:"imageReviewRetry"}));
+      const reopen = items => {
+        if (IMAGE_REVIEW_OPEN === input) return reviewImageActions(items, input.action);
+      };
+      $("#imageReviewRetry").onclick = () => reopen(input.items);
+      if (others.length) $("#imageReviewOthers").onclick = () => reopen(others);
+      return;
+    }
     if (error.imageAlreadyCurrent) {
       $("#mbody").innerHTML = UI.callout("", "The selected update is no longer available.",
         "No update was started by this review. Open Image updates to see what remains.")
@@ -239,6 +320,13 @@ const IMAGE_REVIEW = UI.reviewFlow({
     $("#mbody").innerHTML = UI.callout("bad", "The review could not finish.", `${esc(String(error.message).replace(/\.$/, ""))}. Nothing was changed. Close this dialog and review again.`) + UI.actions(UI.cancel("Close"));
   },
   blocked: rows => rows.some(row => row.preview.capacity.blocked), ack: "imageCapacityApprove", button: "imageCapacityApply",
+  check: rows => {
+    if (!IMAGE_REVIEW_OPEN?.center) return true;
+    const selected = new Set($$("#mbody .update-select:checked").map(box => updateKey(box.dataset.ns, box.dataset.name)));
+    return IMAGE_REVIEW_OPEN.center === $("#imageInlineReview") && !$("#modal").classList.contains("hidden")
+      && (!window.can || window.can("operator")) && selected.size === rows.length
+      && rows.every(({config}) => selected.has(updateKey(config.ns, config.name)));
+  },
   apply: async rows => {
     // Arm the reload only when this Homestead's own rollout starts, and hold
     // version notices until the whole queue has finished, including both pods
@@ -260,10 +348,23 @@ const IMAGE_REVIEW = UI.reviewFlow({
       let complete = false;
       try {
         for (let index = start; index < rows.length; index++) {
-          const {config, preview} = rows[index], key = rolloutKey(config);
+          const {config} = rows[index], key = rolloutKey(config);
           if (!active()) return;
-          let job = "";
+          let job = "", preview = rows[index].preview;
           try {
+            // The server keeps a review for 10 minutes, and the queue waits for
+            // each app before the next: an app reached later is checked again
+            // first, and goes on only when nothing the person saw has changed.
+            if (Date.now() - rows[index].reviewedAt > REVIEW_FRESH_MS) {
+              states[key] = {phase: "checking again", ready: 0, desired: 0}; paint();
+              const fresh = await api("/api/image-updates/preview", {method: "POST",
+                headers: {"Content-Type": "application/json", ...clusterHeaders(config)}, body: JSON.stringify(rolloutBody(config))});
+              if (!active()) return;
+              const changed = reviewChanged(preview, fresh);
+              if (changed) throw new Error(`${config.name} changed since the review. ${changed}`);
+              rows[index] = {config, preview: fresh, reviewedAt: Date.now()};
+              preview = fresh;
+            }
             if (restartsHomestead(config) && !config.cluster && config.action !== "rollback") {
               try { sessionStorage.setItem("homestead.selfUpdate", String(Date.now())); } catch (e) { /* the bar offers Reload */ }
             }
@@ -345,7 +446,6 @@ const IMAGE_REVIEW = UI.reviewFlow({
 function reviewImageActions(items, action = "update") { return IMAGE_REVIEW.open({ items, action }); }
 window.imageReviewReady = () => IMAGE_REVIEW.ready();
 window.imageUpdateReview = (ns, name) => reviewImageActions([{ns, name}]);
-window.imageUpdateApply = () => imageReviewedApply();
 window.imageReviewedApply = async () => {
   if (!imageReviewReady()) return toast("First review the image and capacity changes and accept them", "bad");
   IMAGE_QUEUE_RUNNING = null;
@@ -356,6 +456,27 @@ let IMAGE_QUEUE = null;     // the stopped queue, while Skip and continue can re
 // Progress reads in a row with no answer before the queue stops: about a
 // minute and a half, with each read's own 10 s timeout and 3 s pause.
 const PROGRESS_MISSES = 20;
+// How old an app's review may be when the queue reaches it. The server keeps
+// a review for 10 minutes; older than this, the app is checked again first.
+const REVIEW_FRESH_MS = 5 * 60 * 1000;
+/* What differs between the review a person accepted and a fresh one for the
+   same app, as a sentence; "" when the fresh one shows nothing new: the same
+   images, not blocked, and no warning the person did not see. */
+function reviewChanged(reviewed, fresh) {
+  if (!fresh?.capacity || !fresh.capacity_token || !Array.isArray(fresh.images)) return "Its review could not be checked again.";
+  if (fresh.capacity.blocked) return imagePlacementBlocker(fresh.capacity);
+  const after = preview => JSON.stringify(Object.fromEntries((preview.images || []).map(i => [i.container, i.after])));
+  if (after(reviewed) !== after(fresh)) {
+    const now = (fresh.images || []).map(i => shortImage(i.after)).join(", ");
+    return `Its new image is now ${now || "different"}.`;
+  }
+  // A warning's live figures move between two reviews ("projected RAM
+  // reaches 89.2%" then 89.4%), so it is the same warning when only they do.
+  const kind = text => text.replace(/\d+(?:\.\d+)?/g, "#");
+  const seen = new Set(updateConcerns(reviewed.capacity || {}).map(kind));
+  const added = updateConcerns(fresh.capacity).filter(text => !seen.has(kind(text)));
+  return added.length ? `A new warning: ${added.map(text => text.replace(/\.$/, "")).join("; ")}.` : "";
+}
 
 /* After a rollout: the list and the waiting updates as they are now, so the
    page shows the new image without a refresh. The server has re-asked about
@@ -392,7 +513,10 @@ function batchUpdateMarkup(items, states, startFailures = [], reconnecting = fal
   const ready = items.filter(item => phaseOf(item) === "ready" && !failureMap[rolloutKey(item)]);
   const current = items.filter(item => phaseOf(item) === "up to date");
   const failedItems = items.filter(item => failureMap[rolloutKey(item)] || phaseOf(item) === "failed");
-  const notStarted = items.filter(item => phaseOf(item) === "not started");
+  // An app that failed to start is counted once, as failed.
+  const notStarted = items.filter(item => phaseOf(item) === "not started" && !failureMap[rolloutKey(item)]);
+  // Only the failure that stopped the queue can be skipped: an earlier one was skipped already.
+  const stopper = startFailures.length ? rolloutKey(startFailures[startFailures.length - 1]) : "";
   const done = ready.length + current.length;
   const pending = items.filter(item => !ready.includes(item) && !current.includes(item));
   const failed = failedItems.length > 0;
@@ -407,8 +531,8 @@ function batchUpdateMarkup(items, states, startFailures = [], reconnecting = fal
       // The ready count can be the old pod's: what the new one waits for says more.
       const waiting = !["ready", "up to date"].includes(phase) && (state?.pods || []).find(pod => pod.blocked);
       const actions = startError && queueMode ? [startError.job ? UI.button("Open job", `imageQueueJob(${jsArg(startError.job)})`) : "",
-        IMAGE_QUEUE && notStarted.length ? UI.button(`Skip and continue with ${notStarted.length} more`, "imageQueueSkip()") : ""].join("") : "";
-      return `<div><span><b>${esc(item.name)}</b><small>${item.clusterName ? `${esc(item.clusterName)} · ` : ""}${esc(item.ns)}${state && state.desired ? ` · ${state.ready || 0}/${state.desired} ready` : ""}</small></span>
+        IMAGE_QUEUE && notStarted.length && key === stopper ? UI.button(`Skip and continue with ${notStarted.length} more`, "imageQueueSkip()") : ""].join("") : "";
+      return `<div><span><b>${esc(item.name)}</b><small>${item.clusterName ? `${esc(item.clusterName)} · ` : ""}${esc(item.ns)}${state && state.desired && !["not started", "queued"].includes(state.phase) ? ` · ${state.ready || 0}/${state.desired} ready` : ""}</small></span>
         ${UI.chip(phase, tone)}${startError ? `<div class="updateerror">${esc(startError.error)}</div>` : ""}
         ${actions ? `<div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">${actions}</div>` : ""}
         ${waiting ? `<div class="dim xs">New copy waiting${waiting.node ? ` on ${esc(waiting.node)}` : ""}: ${esc(waiting.blocked)}</div>` : ""}</div>`;
@@ -419,12 +543,14 @@ function batchUpdateMarkup(items, states, startFailures = [], reconnecting = fal
     : done + failedItems.length < items.length ? '<p class="ui-help">Closing stops the apps still waiting. Updates already started continue in Jobs.</p>' : "";
   // One track across the apps: the one updating fills its segment as it goes
   // through its stages; its stage and detail are said under the track.
-  const live = running && states[rolloutKey(running)], st = live && rolloutStages(live);
+  const live = running && states[rolloutKey(running)], checking = live?.phase === "checking again";
+  const st = live && !checking && rolloutStages(live);
   const at = running ? items.indexOf(running) : failed ? items.length : items.findIndex(item => pending.includes(item));
   const list = items.map(item => {
     const key = rolloutKey(item), phase = failureMap[key] ? "failed" : states[key]?.phase;
     return { title: item.name, state: phase === "failed" ? "failed" : ["ready", "up to date"].includes(phase) ? "done" : item === running ? "current" : "todo",
-      detailHtml: item === running && st ? `${esc(st.list[Math.min(st.current, 2)].title)}${st.list[Math.min(st.current, 2)].detailHtml ? `: ${st.list[Math.min(st.current, 2)].detailHtml}` : ""}` : "" };
+      detailHtml: item === running && checking ? "Checking the review again, since it is more than 5 minutes old"
+        : item === running && st ? `${esc(st.list[Math.min(st.current, 2)].title)}${st.list[Math.min(st.current, 2)].detailHtml ? `: ${st.list[Math.min(st.current, 2)].detailHtml}` : ""}` : "" };
   });
   const status = failed ? [queueMode ? (IMAGE_QUEUE ? "queue stopped" : "queue ended") : "needs attention", "warn"]
     : done === items.length ? ["finished", "ok"] : reconnecting ? ["reconnecting", "warn"] : ["monitoring", "ok"];
@@ -448,36 +574,6 @@ function batchUpdateMarkup(items, states, startFailures = [], reconnecting = fal
       ${closing}`,
     actions: { dismiss: queueMode ? done === items.length ? "Done" : "Close queue" : "Continue in background" } })}</div>`;
 }
-
-window.imageUpdateBatchApply = () => imageReviewedApply();
-
-window.monitorImageRollouts = (items, startFailures = [], initialStates = {}, allItems = items) => {
-  window.__updateTimer?.stop?.();
-  const states = { ...initialStates };
-  let misses = 0;
-  const poll = async signal => {
-    if ($("#modal").classList.contains("hidden")) return false;
-    const results = await Promise.all(items.map(async item => {
-      try {
-        const state = await api(`/api/image-updates/progress?ns=${encodeURIComponent(item.ns)}&name=${encodeURIComponent(item.name)}`, { keep: true, signal });
-        return { item, state };
-      } catch (error) { return { item, error }; }
-    }));
-    if (UI.pollCancelled(signal)) return false;
-    const successful = results.filter(result => result.state);
-    misses = results.some(result=>result.error) ? misses + 1 : 0;
-    successful.forEach(result => { states[rolloutKey(result.item)] = result.state; });
-    if ($("#mbody")) paintRollout($("#mbody"), batchUpdateMarkup(allItems, states, startFailures, misses > 0));
-    if (window.applyRole) window.applyRole();
-    const terminal = items.every(item => ["ready", "failed"].includes(states[rolloutKey(item)]?.phase));
-    if (terminal && !misses) {
-      window.__updateTimer = null;
-      setTimeout(() => loadImageUpdates(true, true), 1000);
-      return false;
-    }
-  };
-  window.__updateTimer = UI.poll(poll, 2000);
-};
 
 function pullElapsed(seconds) {
   const value = Math.max(0, Math.round(seconds || 0));
@@ -503,6 +599,20 @@ function pullDetail(s) {
 
 function pullSize(b) { return bytesText(b); }
 
+function rolloutReadiness(s) {
+  if (s.phase === "failed") return "Kubernetes reported a problem with the rollout.";
+  if (s.phase === "ready") return s.desired === 0 ? "Update complete. The app is scaled to zero copies." : "The updated version is ready.";
+  if (s.observed_generation < s.generation) return "Waiting for Kubernetes to start the rollout.";
+  if (s.desired === 0) return "Waiting for all copies to stop.";
+  if (s.updated < s.desired || s.pull?.state === "pulling") return "Waiting for the new copies to start.";
+  // Deployment readyReplicas includes old copies until they stop.
+  if (s.replicas > s.updated) return s.ready === s.replicas
+    ? "The updated version is ready. Waiting for the old copies to stop."
+    : "Waiting for the new version to become ready and replace the old copies.";
+  if (s.ready < s.desired) return `${s.ready} of ${s.desired} updated copies ready.`;
+  return "Waiting for Kubernetes to confirm the new version is available.";
+}
+
 /* One rollout as a track of its three stages; a download of known size fills
    the stage it is on. One measure, never a second bar beside it. */
 function rolloutStages(s) {
@@ -511,13 +621,12 @@ function rolloutStages(s) {
   const pulling = pull.state === "pulling";
   const pulled = s.updated >= s.desired && !pulling && pull.state !== "failed";
   const current = ready ? 3 : !accepted ? 0 : !pulled ? 1 : 2;
-  const desired = s.desired ?? 0;
   const list = [
     { title: "Change accepted" },
     { title: pulling ? "Downloading image" : "Image and new copies",
-      detailHtml: esc(pull.state === "failed" ? pull.detail || "Image download failed" : pulling ? pullDetail(s) : `${s.updated || 0} of ${desired || "?"} new copies created`),
+      detailHtml: esc(pull.state === "failed" ? pull.detail || "Image download failed" : pulling ? pullDetail(s) : `${s.updated || 0} of ${s.desired ?? "?"} new copies created`),
       state: pull.state === "failed" ? "failed" : undefined },
-    { title: "Readiness checks", detailHtml: esc(`${s.ready || 0}/${desired || "?"} pods ready; completion waits for the accepted update.`),
+    { title: "Readiness checks", detailHtml: esc(rolloutReadiness(s)),
       state: failed && current === 2 ? "failed" : undefined },
   ];
   // A failed rollout stopped at the stage it was on.
@@ -526,15 +635,6 @@ function rolloutStages(s) {
   // measure, and old pods still count as ready.
   const value = current === 1 && pulling && pull.total_bytes ? pull.percent || 0 : null;
   return { list, current, value, ready, failed };
-}
-function rolloutProgress(s) {
-  const st = rolloutStages(s);
-  return UI.dialog({ shape: "watch",
-    steps: { list: st.list, current: st.current }, progress: { value: st.value },
-    issues: [...(st.failed ? [["bad", "Review the failure details before retrying."]] : []), ...(s.problems || []).map(p => ["bad", p])], issuesTitle: st.failed ? "Update needs attention" : "",
-    body: s.pods?.length ? UI.more("Pod details", UI.insightList(s.pods.map(p => ({ title: p.name, detail: [p.node || "Scheduling", p.blocked, p.waiting?.[0]?.reason].filter(Boolean).join(" · "),
-      label: p.pull?.state === "pulling" ? "Pulling image" : p.phase, tone: p.blocked ? "warn" : p.phase === "Running" ? "ok" : "info" })))) : "",
-    actions: { dismiss: false } });
 }
 function rolloutMarkup(s) {
   const st = rolloutStages(s);
@@ -574,7 +674,6 @@ window.monitorImageRollout = (ns, name) => {
 };
 
 window.imageRollback = (ns, name) => reviewImageActions([{ns, name}], "rollback");
-window.imageRollbackApply = () => imageReviewedApply();
 window.wlLogs = (ns, pod, workload = "", fromRoute = false) => {
   if (!fromRoute && window.setModalRoute) setModalRoute({ panel: "logs", ns, workload: workload || pod }, (workload || pod) + " logs");
   if (!pod) return modal("Logs unavailable", '<div class="empty"><b>No running copy</b><br><span class="dim small">Start the container and wait for Kubernetes to start it.</span></div>');
@@ -589,6 +688,6 @@ window.jobLogs = (ns, job) => openLogs(job, `/api/logs?ns=${encodeURIComponent(n
 if (typeof module === "object" && module.exports) module.exports = {
   shortImage, imageVersion, imageChangeWords, imagePlacementBlocker, UNCHANGED_BY_UPDATE, updateConcerns,
   groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, restartsHomestead, rolloutChanged,
-  IMAGE_REVIEW_OPEN, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, refreshAfterRollout,
-  asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutStages, rolloutProgress, rolloutMarkup
+  IMAGE_REVIEW_OPEN, imageReviewLive, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
+  asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutMarkup
 };

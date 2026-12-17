@@ -113,7 +113,7 @@ COUNTS = {
     "homestead_overview_server.py": 6,
     "homestead_passthrough.py": 2,
     "homestead_power_handoff.py": 1,
-    "homestead_power_hold.py": 6,
+    "homestead_power_hold.py": 4,
     "homestead_power_jobs.py": 1,
     "homestead_priority.py": 3,
     "homestead_probe.py": 3,
@@ -145,7 +145,7 @@ COUNTS = {
     "homestead_vms.py": 6,
     "homestead_volumes.py": 1,
     "homestead_workload_edit.py": 2,
-    "homestead_workloads.py": 4,
+    "homestead_workloads.py": 3,
 }
 
 MERGE = ("merge-patch", "strategic-merge-patch")

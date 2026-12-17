@@ -23,8 +23,9 @@ import homestead_operations as OPS
 def reference_plan(item):
     """homestead_operations._plan_for before its kind branches moved (#622)."""
     plan = {"mode": "forget", "can": True, "why_not": "", "undo": [], "severity": "low",
-            "keeps": ["Homestead has no way to stop this kind of job: it carries on in Kubernetes "
-                      "and only stops showing here."],
+            # Reworded in #1716; the matrix is about the branches.
+            "keeps": ["Homestead stops following this job. What it has already started carries on in Kubernetes, "
+                      "and steps Homestead had still to take are not taken."],
             "confirm": "", "needs": "operator", "options": []}
     entry = OPS.CANCELLERS.get(item.get("kind"))
     if item.get("ref", {}).get("cdi_cleanup") and item.get("kind") not in OPS.CDI_CANCELLABLE:
@@ -45,6 +46,9 @@ def reference_plan(item):
     if item.get("kind") == "snapshot-delete":
         plan.update(can=False, why_not="Longhorn snapshot removal cannot be undone or safely cancelled")
         return plan
+    if item.get("kind") == "volume-rename":
+        plan.update(can=False, why_not="This claim handover owns the retained disk and workload restarts until it finishes.")
+        return plan
     if item.get("kind") == "disk-allocation":
         plan.update(can=False, why_not="Storage growth cannot be interrupted safely. Let the helper finish, then recheck its saved outcome.")
         return plan
@@ -60,7 +64,9 @@ def reference_plan(item):
     return plan
 
 
-BLOCKED = ["self-data-handoff", "reclass", "longhorn-v2-prepare", "longhorn-v2-cleanup", "snapshot-delete", "disk-allocation", "longhorn-runtime"]
+# The kinds _plan_for refused before the move, then those added since (#1716).
+LATER = ["auto-update", "node-power"]
+BLOCKED = ["volume-rename", "self-data-handoff", "reclass", "longhorn-v2-prepare", "longhorn-v2-cleanup", "snapshot-delete", "disk-allocation", "longhorn-runtime"]
 # Every blocked kind, a kind cancellable while its CDI receipt is held, kinds
 # with and without a canceller of their own, and one no registry knows.
 KIND_NAMES = BLOCKED + ["vm-disk-import", "workload-copy", "vm-power", "no-such-kind"]
@@ -124,7 +130,8 @@ class SamePlanTests(unittest.TestCase):
 
 class RegistryTests(unittest.TestCase):
     def test_every_kind_that_had_a_refusal_has_one_of_its_own(self):
-        self.assertEqual(set(BLOCKED), set(OPS.CANCEL_BLOCKS))
+        import server  # noqa: F401  (the kinds registered by their modules)
+        self.assertEqual(set(BLOCKED + LATER), set(OPS.CANCEL_BLOCKS))
 
     def test_a_kind_names_its_own_refusal(self):
         import server  # noqa: F401  (fills the registries, so every kind is there)

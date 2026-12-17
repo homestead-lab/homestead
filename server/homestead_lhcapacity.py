@@ -19,6 +19,7 @@ import time
 import urllib.error
 from datetime import datetime
 import homestead_disk_v2 as DISK_V2
+import homestead_drain_blockers as BLOCKERS
 import homestead_operations as OPS
 import homestead_routes
 import homestead_kube as KUBE
@@ -40,15 +41,17 @@ NODE_DOWN_VALUES = ("do-nothing", "delete-statefulset-pod", "delete-deployment-p
 # Longhorn's default, do-nothing, keeps a down node's pods - and with them
 # every volume one node mounts at a time - until a person deletes them: an app
 # set to move starts on another host and waits there for its volume for as
-# long as the host is down. Homestead sets the policy once (ensure_node_down);
+# long as the host is down. Homestead sets the policy once (ensure_recovery_defaults);
 # the mark on the setting keeps a later choice, do-nothing included, as it is.
 NODE_DOWN_RELEASE = "delete-both-statefulset-and-deployment-pod"
 NODE_DOWN_MARK = "homestead.io/node-down-set"
 # Network shares (SMB and NFS shares on ReadWriteMany volumes) are served by a
-# share-manager pod on one host. Without fast failover, a share whose host
-# fails comes back only after Kubernetes stops waiting for the host - several
-# minutes; with it, Longhorn notices through a lease and moves it in about a
-# minute.
+# share-manager pod on one host. Without fast failover, Longhorn moves a share
+# whose host fails once Kubernetes marks the host NotReady (its share-manager
+# controller force deletes the pod; no pod eviction, no node-down policy, no
+# app toleration is waited for), about a minute after the host goes silent;
+# the share is usually served again two or three minutes after it (pod start,
+# attach, NFS grace). With it, Longhorn notices sooner through a lease.
 RWX_FAST = "rwx-volume-fast-failover"
 RWX_FAST_MARK = "homestead.io/rwx-fast-failover-set"
 # How long Longhorn waits for a failed host to come back before it copies that
@@ -75,7 +78,11 @@ HELD_GRACE = 180
 # Longhorn reads 0 as never rebuild, which would leave volumes a copy short
 # without a word, so it is not offered.
 REBUILD = "concurrent-replica-rebuild-per-node-limit"
+# On, Longhorn may put a volume's copies on one host when there are too few (#16-4).
+SOFT_ANTI_AFFINITY = "replica-soft-anti-affinity"
 REBUILD_RANGE = (1, 10)
+# How long whether Longhorn removes orphan records by itself is kept (seconds).
+ORPHAN_KEEP = 300
 WARN_PCT, CRIT_PCT = 80, 95
 GiB = 1024 ** 3
 
@@ -106,6 +113,18 @@ def node_down(read=None):
     return str(value) if value not in (None, "") else "do-nothing"
 
 
+def _share_hosts_ready(read):
+    """Longhorn needs another Ready, schedulable host for fast share failover."""
+    hosts = set()
+    for node in read(f"{LH}/nodes")["items"]:
+        meta = node["metadata"]
+        conditions = node.get("status", {}).get("conditions") or []
+        ready = {c["type"] for c in conditions if c.get("status") == "True"}
+        if meta.get("name") and not meta.get("deletionTimestamp") and {"Ready", "Schedulable"} <= ready:
+            hosts.add(meta["name"])
+    return len(hosts) >= 2
+
+
 def _settle_default(name, longhorns, ours, mark, read, send):
     """Once per cluster: a Longhorn setting still at Longhorn's default becomes
     Homestead's, and the setting is marked so any later choice is kept. True
@@ -122,14 +141,18 @@ def _settle_default(name, longhorns, ours, mark, read, send):
         return False
     value = item.get("value") if item.get("value") not in (None, "") else item.get("default")
     change = value in (None, "", *longhorns)
+    if name == RWX_FAST and change:
+        # Fast failover fences an expired share lease's host. A single host
+        # can fence itself across a reboot with nowhere else to run the share.
+        # Leave Longhorn's default alone until two hosts can serve shares.
+        try:
+            if not _share_hosts_ready(read):
+                return None
+        except Exception:
+            return None
     body = {"metadata": {"annotations": {mark: "1"}}, **({"value": ours} if change else {})}
     send("PATCH", f"{LH}/settings/{name}", body, ctype="application/merge-patch+json")
     return change
-
-
-def ensure_node_down(read=None, send=None):
-    """Once per cluster: a failed host lets go of its volumes (NODE_DOWN_RELEASE)."""
-    return _settle_default(NODE_DOWN, ("do-nothing",), NODE_DOWN_RELEASE, NODE_DOWN_MARK, read or kget, send or ksend)
 
 
 def ensure_recovery_defaults(read=None, send=None):
@@ -195,11 +218,12 @@ def held_alert_facts(held):
     return facts
 
 
-def held_status(now=None):
-    """held_volumes from the cluster as it is now."""
+def held_status(now=None, nodes=None):
+    """held_volumes from the cluster as it is now. nodes: the hosts' list,
+    when the caller has just read it (the alert look shares one, #1734)."""
     parse = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
     held = held_volumes(KUBE.items("/apis/storage.k8s.io/v1/volumeattachments", read=kget),
-                        KUBE.items("/api/v1/nodes", read=kget),
+                        KUBE.items("/api/v1/nodes", read=kget) if nodes is None else nodes,
                         KUBE.items("/api/v1/persistentvolumes", read=kget),
                         None, now or time.time(), parse)
     # The policy only changes what the alert advises, so it is read only when
@@ -225,6 +249,8 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
     Longhorn marks such a volume's copy failed and salvages it only from a
     disk that takes copies, so the volume never comes back on its own
     (November 2026: Homestead's own data, on a disk under 25% free).
+    After a simultaneous outage even multiple copies may all be refused.
+    Report that risk separately, only with explicit pressure on every disk.
     own_claims: "namespace/name" of the claims Homestead's own pod mounts."""
     disks = {}
     for node in lhnodes or []:
@@ -234,6 +260,7 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
             takes = (cond.get("status") == "True" and spec.get("allowScheduling", True)
                      and ((spec.get("disks") or {}).get(disk) or {}).get("allowScheduling", True))
             disks[(name, state.get("diskUUID") or "")] = {
+                "pressure": cond.get("status") == "False" and cond.get("reason") == "DiskPressure",
                 "takes": bool(takes), "reason": cond.get("reason") or ("" if spec.get("allowScheduling", True) else "host"),
                 "path": ((spec.get("disks") or {}).get(disk) or {}).get("path") or disk,
                 "available": int(state.get("storageAvailable") or 0), "maximum": int(state.get("storageMaximum") or 0)}
@@ -246,17 +273,82 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
     for volume in volumes or []:
         name = (volume.get("metadata") or {}).get("name", "")
         whole = copies.get(name) or []
-        if len(whole) != 1:
-            continue   # none is detached-copies' alert; two or more can salvage from each other
+        if not whole or (len(whole) > 1 and (volume.get("status") or {}).get("robustness") == "faulted"):
+            continue  # Already faulted volumes have a separate recovery alert.
+        k8s = (volume.get("status") or {}).get("kubernetesStatus") or {}
+        claim = "/".join(x for x in (k8s.get("namespace"), k8s.get("pvcName")) if x) or name
+        if len(whole) > 1:
+            keys = {(s.get("nodeID"), s.get("diskID")) for s in whole}
+            if all(host and uid and disks.get((host, uid), {}).get("pressure") for host, uid in keys):
+                locations = [{"node": host, "path": disks[host, uid]["path"],
+                              "available": disks[host, uid]["available"]} for host, uid in sorted(keys)]
+                out.append({"volume": name, "claim": claim, "own": claim in set(own_claims or ()),
+                            "pressured_disks": locations, "copies": len(whole)})
+            continue
         disk = disks.get((whole[0].get("nodeID") or "", whole[0].get("diskID") or ""))
         if not disk or disk["takes"]:
             continue
-        k8s = (volume.get("status") or {}).get("kubernetesStatus") or {}
-        claim = "/".join(x for x in (k8s.get("namespace"), k8s.get("pvcName")) if x) or name
         out.append({"volume": name, "claim": claim, "own": claim in set(own_claims or ()),
                     "node": whole[0].get("nodeID") or "", "path": whole[0].get("diskPath") or disk["path"],
                     "reason": disk["reason"], "available": disk["available"], "maximum": disk["maximum"]})
     return sorted(out, key=lambda row: (not row["own"], row["claim"]))
+
+
+def pressure_recovery(volumes, replicas, nodes, minimal=None):
+    """Report an existing fault only when all recorded data copies are on identified pressure-blocked disks."""
+    disks = {}
+    for node in nodes:
+        host = node["metadata"]["name"]
+        status = node.get("status") or {}
+        if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or []):
+            continue
+        for key, disk in (status.get("diskStatus") or {}).items():
+            conditions = {c.get("type"): c for c in disk.get("conditions") or []}
+            cond = conditions.get("Schedulable") or {}
+            if (disk.get("diskUUID") and conditions.get("Ready", {}).get("status") == "True"
+                    and cond.get("status") == "False" and cond.get("reason") == "DiskPressure"):
+                path = (((node.get("spec") or {}).get("disks") or {}).get(key) or {}).get("path") or key
+                disks[host, disk["diskUUID"]] = {"host": host, "path": path, "free": disk.get("storageAvailable"),
+                                                  "size": disk.get("storageMaximum")}
+    by_volume = {}
+    for replica in replicas:
+        spec = replica.get("spec") or {}
+        by_volume.setdefault(spec.get("volumeName"), []).append(replica)
+    blocked = {}
+    for volume in volumes:
+        status, spec = volume.get("status") or {}, volume.get("spec") or {}
+        if (status.get("state") != "detached" or status.get("robustness") != "faulted" or status.get("restoreRequired")
+                or status.get("isStandby") or (spec.get("dataEngine") or "v1") != "v1"):
+            continue
+        found = {}
+        for replica in by_volume.get(volume["metadata"]["name"], []):
+            r = replica.get("spec") or {}
+            disk = disks.get((r.get("nodeID"), r.get("diskID")))
+            if (not disk or not r.get("failedAt") or not r.get("healthyAt") or r.get("active") is False
+                    or replica.get("metadata", {}).get("deletionTimestamp")):
+                break
+            found[disk["host"], disk["path"]] = disk
+        else:
+            if found:
+                locations = []
+                for key in sorted(found):
+                    disk = found[key]
+                    text = f"{disk['path']} on {disk['host']}"
+                    if isinstance(disk["free"], int) and isinstance(disk["size"], int) and disk["size"] > 0:
+                        text += f" ({disk['free'] / 2**30:.1f} GiB free of {disk['size'] / 2**30:.1f} GiB"
+                        if minimal is not None and disk["free"] * 100 <= disk["size"] * minimal:
+                            # Longhorn requires strictly more than the minimum. Round up to tenths of a GiB.
+                            needed = (disk["size"] * minimal - disk["free"] * 100) // (10 * 2**30) + 1
+                            text += f", free at least {needed / 10:.1f} GiB more"
+                        text += ")"
+                    locations.append(text)
+                threshold = f" The configured free-space minimum is {minimal}%." if minimal is not None else ""
+                blocked[volume["metadata"]["name"]] = {
+                    "disks": list(found.values()),
+                    "detail": "Longhorn cannot recover this volume while its replica storage is under disk pressure: "
+                              + ", ".join(locations) + "." + threshold + " Free space on the affected storage. "
+                              "Longhorn can retry recovery when its storage can accept copies."}
+    return blocked
 
 
 def _own_claims():
@@ -275,22 +367,40 @@ def salvage_status():
         own = _own_claims()
     except Exception:
         own = []   # unread: every volume still gets its warning
-    rows = salvage_blocked(KUBE.items(f"{LH}/volumes", read=kget), KUBE.items(f"{LH}/replicas", read=kget),
-                           KUBE.items(f"{LH}/nodes", read=kget), own)
-    return {"rows": rows, "minimal": _int(_setting(MINIMAL, 25), 25) if rows else 25}
+    # A cluster without Longhorn has nothing to salvage: an empty answer, not a failed read (#1732).
+    volumes, replicas, nodes = [KUBE.items(f"{LH}/{kind}", optional_group="longhorn.io", read=kget)
+                                for kind in ("volumes", "replicas", "nodes")]
+    rows = salvage_blocked(volumes, replicas, nodes, own)
+    faulted = [v for v in volumes if (v.get("status") or {}).get("robustness") == "faulted"]
+    minimal = _int(_setting(MINIMAL, None), None) if rows or faulted else None
+    faults = pressure_recovery(faulted, replicas, nodes, minimal) if faulted else {}
+    for volume in volumes:
+        name = volume["metadata"]["name"]
+        if name in faults:
+            claim = (volume.get("status") or {}).get("kubernetesStatus") or {}
+            label = "/".join(filter(None, [claim.get("namespace"), claim.get("pvcName")])) or name
+            rows.append({"volume": name, "claim": label, "own": label in own, "pressure_recovery": faults[name]})
+    return {"rows": rows, "minimal": minimal}
 
 
 def unclean_restart_warning(rows, node):
     """For a review that restarts node: the volumes there that would not
     come back on their own if it stopped without a drain, or ""."""
-    names = [("Homestead's own data" if row["own"] else row["claim"]) for row in rows or [] if row["node"] == node]
+    names = [("Homestead's own data" if row["own"] else row["claim"]) for row in rows or [] if row.get("node") == node]
+    shared = [row["claim"] for row in rows or [] if any(d["node"] == node for d in row.get("pressured_disks", []))]
+    outage = ""
+    if shared:
+        claims = ", ".join(shared[:4]) + (f" and {len(shared) - 4} more" if len(shared) > 4 else "")
+        outage = (f"Every copy of {claims} is on a disk low on space. If all copies go offline together, "
+                  "recovery may wait for free space. Keep the other hosts online.")
     if not names:
-        return ""
+        return outage
     shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
     return (f"If {node} stops without a drain, for example in a power cut, {len(names)} volume"
             f"{'s' if len(names) != 1 else ''} would not come back on {'their' if len(names) != 1 else 'its'} own: {shown}. "
             f"{'Their only copies are' if len(names) != 1 else 'Its only copy is'} on a disk here that takes no new copies. "
-            "Free space on the disk, or move the copies with Move copies on Volumes, before restarting.")
+            "Free space on the disk, or move the copies with Move copies on Volumes, before restarting."
+            + (" " + outage if outage else ""))
 
 
 def salvage_alert_facts(state):
@@ -299,6 +409,25 @@ def salvage_alert_facts(state):
     facts = []
     minimal = state.get("minimal", 25)
     for row in state.get("rows") or []:
+        if row.get("pressured_disks"):
+            disks = ", ".join(f"{d['node']} {d['path']} ({d['available'] / 1024 ** 3:.1f} GiB free)"
+                              for d in row["pressured_disks"])
+            count = "both" if row["copies"] == 2 else f"all {row['copies']}"
+            floor = f"Longhorn requires {minimal}% free. " if minimal is not None else ""
+            facts.append({"signals": {"blocked": 1}, "key": f"salvage-blocked:{row['volume']}", "category": "degraded",
+                          "severity": "critical" if row["own"] else "degraded",
+                          "title": f"Low disk space affects all copies of {row['claim']}",
+                          "body": (f"If {count} copies go offline together, recovery may stall. {floor}"
+                                   f"Free space on at least one affected disk or move a copy to another disk. {disks}."),
+                          "resolved": f"Disk space no longer puts every copy of {row['claim']} at risk",
+                          "href": "/volumes?find=" + row["claim"].split("/")[-1]})
+            continue
+        if row.get("pressure_recovery"):
+            facts.append({"signals": {"blocked": 1}, "key": f"salvage-blocked:{row['volume']}", "category": "degraded",
+                          "severity": "critical", "title": f"Disk space is blocking recovery of {row['claim']}",
+                          "resolved": f"The disk-space recovery block for {row['claim']} has cleared",
+                          "body": row["pressure_recovery"]["detail"], "href": "/volumes?find=" + row["claim"].split("/")[-1]})
+            continue
         free = (f"{row['available'] / 1024 ** 3:.1f} GiB free of {row['maximum'] / 1024 ** 3:.1f} GiB "
                 f"({row['available'] * 100 // row['maximum']}%)") if row["maximum"] else "an unknown amount of free space"
         if row["reason"] == "host":
@@ -307,7 +436,7 @@ def salvage_alert_facts(state):
             why = f"Longhorn does not place copies on {row['path']} on {row['node']}, the disk that holds its only copy"
         else:
             why = (f"Its only copy is on {row['path']} on {row['node']}, which has {free}. Longhorn keeps "
-                   f"{minimal}% of a disk free and salvages a volume only from a disk above that")
+                   f"{str(minimal) + '%' if minimal is not None else 'a minimum amount'} of a disk free and salvages a volume only from a disk above that")
         fix = ("Free space on that disk, move the copy to another disk with Move copies on Volumes, "
                "or lower Minimal free space in Settings, Hardware and storage")
         what = "Homestead's own data" if row["own"] else row["claim"]
@@ -328,6 +457,22 @@ def _int(text, default):
         return default
 
 
+def orphan_auto_removal():
+    """Whether Longhorn removes orphan records by itself, as the settings page
+    says it: {"setting": the name read or None, "said": a sentence}. Shown
+    only; Homestead does not change it (drain blockers say it per row)."""
+    auto = BLOCKERS.auto_removal(kget)
+    unsure = BLOCKERS.auto_unsure(auto, "orphan records")
+    if unsure:
+        return {"setting": auto and auto["setting"], "said": unsure}
+    on = [BLOCKERS.AUTO_WORDS[kind] for kind in BLOCKERS.AUTO_KINDS if auto[kind] is True]
+    off = [BLOCKERS.AUTO_WORDS[kind] for kind in BLOCKERS.AUTO_KINDS if auto[kind] is False]
+    said = (f"Longhorn removes records of {' and '.join(on)} by itself"
+            + (f", but not records of {' or '.join(off)}." if off else ".")
+            if on else f"Longhorn does not remove records of {' or '.join(off)} by itself.")
+    return {"setting": auto["setting"], "said": said}
+
+
 def settings():
     return {"over_provisioning": _int(_setting(OVER, 100), 100),
             "minimal_available": _int(_setting(MINIMAL, 25), 25),
@@ -335,6 +480,7 @@ def settings():
             "rwx_fast_failover": _setting(RWX_FAST, "false").lower() == "true",
             "replenish_wait": _int(_setting(REPLENISH, 600), 600),
             "rebuild_limit": _int(_setting(REBUILD, 5), 5),
+            "soft_anti_affinity": _setting(SOFT_ANTI_AFFINITY, "false").lower() == "true",
             "v2": v2_status()}
 
 
@@ -348,7 +494,8 @@ def capacity(cfg=None):
     cfg = cfg or settings()
     over, minimal = cfg["over_provisioning"], cfg["minimal_available"]
     nodes = []
-    for node in kget(f"{LH}/nodes").get("items", []):
+    # No Longhorn installed: no disks, rather than a read that fails for ever (#1732).
+    for node in KUBE.items(f"{LH}/nodes", optional_group="longhorn.io", read=kget):
         spec, status = node.get("spec") or {}, node.get("status") or {}
         node_ok = spec.get("allowScheduling", True) is not False
         disks = []
@@ -369,7 +516,11 @@ def capacity(cfg=None):
                           "used_gb": _gb(maximum - available), "free_gb": _gb(available),
                           "room_gb": 0.0 if reason else _gb(max(0, limit - scheduled)),
                           "physical_room_gb": 0.0 if reason else _gb(physical_room),
-                          "pct": round(scheduled / limit * 100, 1) if limit else 0.0, "blocked": reason})
+                          "pct": round(scheduled / limit * 100, 1) if limit else 0.0, "blocked": reason,
+                          # Off by a setting on the host or disk, not refused by Longhorn.
+                          "turned_off": not node_ok or disk_spec.get("allowScheduling", True) is False,
+                          # Homestead's own disk jobs turn copies off this way while they move them away.
+                          "evicting": disk_spec.get("evictionRequested") is True})
         usable = [d for d in disks if not d["blocked"]]
         allocated = sum(d["allocated_gb"] for d in disks)
         limit = sum(d["limit_gb"] for d in disks)
@@ -381,11 +532,42 @@ def capacity(cfg=None):
                       "used_gb": round(sum(d["used_gb"] for d in disks), 1), "pct": pct, "room_gb": room,
                       "physical_room_gb": physical_room,
                       "level": "crit" if not usable or pct >= CRIT_PCT else "warn" if pct >= WARN_PCT else "ok",
-                      "blocked": "" if usable else (disks[0]["blocked"] if disks else "no disks")})
+                      "blocked": "" if usable else (disks[0]["blocked"] if disks else "no disks"),
+                      # No copies can go there by the cluster's own choice (#16-8): no
+                      # Longhorn disk at all, or every disk turned off by a setting.
+                      "by_choice": "" if usable else ("no disks" if not disks else "" if not all(
+                          d["turned_off"] for d in disks) else "host off" if not node_ok else
+                          "disk job" if any(d["evicting"] for d in disks) else "disks off")})
     rooms = sorted((n["room_gb"] for n in nodes), reverse=True)
     largest = {str(copies): (rooms[copies - 1] if len(rooms) >= copies else 0.0) for copies in (1, 2, 3)}
     return {"over_provisioning": over, "minimal_available": minimal, "nodes": nodes, "largest": largest,
+            "soft_anti_affinity": bool(cfg.get("soft_anti_affinity")),
             "warn_pct": WARN_PCT, "crit_pct": CRIT_PCT}
+
+
+def class_room(cap, copies, disk_tags=(), node_tags=(), engine="v1"):
+    """The biggest new volume, in GiB, a storage class can place with this
+    many copies (#16-4): only disks that carry every one of the class's disk
+    tags, of its data engine (V2 on block disks, V1 on filesystem ones), on
+    hosts that carry every one of its host tags, as Longhorn places them. Each
+    copy needs a host of its own, unless Longhorn's replica soft anti-affinity
+    is on: then copies may share a host, and each needs a disk. capacity()'s
+    "largest" counts every disk. None when cap lists no hosts."""
+    nodes = cap.get("nodes") if isinstance(cap, dict) else None
+    if nodes is None:
+        return None
+    want_disk, want_node = set(disk_tags or ()), set(node_tags or ())
+    kind = "block" if str(engine or "v1").lower() == "v2" else "filesystem"
+    fits = lambda d: (not d.get("blocked") and (d.get("type") or "filesystem") == kind
+                      and want_disk <= set(d.get("tags") or ()))
+    hosts = [n for n in nodes if want_node <= set(n.get("tags") or ())]
+    if cap.get("soft_anti_affinity"):
+        rooms = sorted((d["room_gb"] for n in hosts for d in n.get("disks") or [] if fits(d)), reverse=True)
+    else:
+        rooms = sorted((max((d["room_gb"] for d in n.get("disks") or [] if fits(d)), default=0.0) for n in hosts),
+                       reverse=True)
+    copies = max(1, int(copies or 1))
+    return rooms[copies - 1] if len(rooms) >= copies else 0.0
 
 
 def status():
@@ -396,6 +578,9 @@ def status():
     out["rwx_fast_failover"] = cfg["rwx_fast_failover"]
     out["replenish_wait"] = cfg["replenish_wait"]
     out["replenish_choices"] = list(REPLENISH_CHOICES)
+    # Only the settings card shows it, but its route serves the leader's snapshot
+    # of status(); kept a while, so status()'s other callers add no read each.
+    out["orphan_auto_removal"] = homestead_routes.cached("lh-orphan-auto-removal", ORPHAN_KEEP, orphan_auto_removal)
     return out
 
 
@@ -507,6 +692,25 @@ def alert_facts(cap):
     facts = []
     for node in cap.get("nodes") or []:
         if node["level"] == "ok":
+            continue
+        if node.get("by_choice"):
+            # Information, not a warning that never clears: nothing is wrong there.
+            name, why = node["name"], node["by_choice"]
+            facts.append({"signals": {"blocked": 0, "by_choice": why},
+                          "key": f"capacity:{name}", "category": "degraded", "severity": "info",
+                          "title": (f"{name} has no Longhorn disks" if why == "no disks" else
+                                    f"New volume copies are turned off on {name}"),
+                          "resolved": (f"{name} has a Longhorn disk now" if why == "no disks" else
+                                       f"New volume copies are allowed on {name} again"),
+                          "body": {"no disks": "Longhorn stores no volume copies on this host. "
+                                               "Add a disk to it for it to hold copies.",
+                                   "host off": "Scheduling is turned off for this host in Longhorn. "
+                                               "Copies already there stay.",
+                                   "disk job": "A disk job is moving copies off this host, so it takes no new ones. "
+                                               "Copies already there stay until the job moves them.",
+                                   "disks off": "Copies already there stay. To use this host again, choose Disks on "
+                                                "the Volumes page, then Allow new copies."}[why],
+                          "href": "/volumes"})
             continue
         facts.append({"signals": {"blocked": int(bool(node["blocked"])), "allocation_band": int(node["pct"] // 5)},
                       "key": f"capacity:{node['name']}", "category": "degraded", "severity": "degraded",

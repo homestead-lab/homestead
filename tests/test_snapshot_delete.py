@@ -1,9 +1,11 @@
 import copy
+import json
 import sys
 import time
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -13,6 +15,21 @@ from rebind import keep_bound
 
 
 class SnapshotDeleteTests(unittest.TestCase):
+    def test_published_queue_tracks_both_inventories_and_never_submits_a_delete(self):
+        self.volume["metadata"].update(name="vol", annotations={sd.QUEUE_ANNOTATION:
+            '{"remove":["gone","merging","expand-200"],"keep":"latest","paused":true}'})
+        self.engine["status"]["snapshots"]["merging"] = {}
+        self.objects[f"{sd.API}/snapshots"] = {"items": [self.snap]}
+        def states():
+            return [r["state"] for r in sd.progress("vol")["queue"]["items"]]
+        self.assertEqual(states(), ["Complete", "Removing", "Queued"])
+        self.assertTrue(sd.progress("vol")["queue"]["paused"])
+        del self.engine["status"]["snapshots"]
+        self.assertEqual(states(), ["Unknown", "Unknown", "Queued"])
+        self.objects[f"{sd.API}/snapshots"]["metadata"] = {"continue": "next"}
+        self.assertTrue(sd.progress("vol")["queue_unread"])
+        self.assertFalse(self.sent)
+
     def test_external_cleanup_progress_is_read_only_and_volume_scoped(self):
         self.engine["status"]["purgeStatus"] = {"a": {"isPurging": True, "progress": 81}, "b": {"isPurging": True, "progress": 51}}
         self.objects[f"{sd.API}/engines"]["items"].append({"spec": {"volumeName": "other"}, "status": {"purgeStatus": {"x": {"isPurging": True, "progress": 1}}}})
@@ -62,6 +79,16 @@ class SnapshotDeleteTests(unittest.TestCase):
         self.assertEqual("scheduled", sd.source(self.snap))
         del self.snap["status"]["userCreated"]
         self.assertEqual("unknown", sd.source(self.snap))
+
+    def test_a_snapshot_a_recurring_job_took_is_scheduled_as_longhorn_labels_it(self):
+        # #TBD-backup-delete-checks: Longhorn labels a recurring job's snapshot
+        # RecurringJob (the real 1.13 engine fixture), not recurring-job.
+        fixture = json.loads((Path(__file__).resolve().parent / "fixtures" / "longhorn_v1_13" / "engines.json").read_text())
+        labels = next(snap["labels"] for engine in fixture["items"]
+                      for snap in ((engine.get("status") or {}).get("snapshots") or {}).values()
+                      if "RecurringJob" in (snap.get("labels") or {}))
+        self.snap["status"].update(userCreated=True, labels=labels)
+        self.assertEqual("scheduled", sd.source(self.snap))
 
     def test_job_is_persisted_before_delete_and_uses_uid_precondition(self):
         item = self.item()
@@ -132,8 +159,36 @@ class SnapshotDeleteTests(unittest.TestCase):
         item = self.item()
         item["ref"]["since"] = time.time() - sd.TIMEOUT - 1
         self.assertEqual("failed", sd.resolve(item)[0])
-        item["message"] = "Carrying on from where it stopped"
-        self.assertEqual("running", sd.resume_resolve(item)[0])
+        sd.resuming(item)
+        self.assertEqual("running", sd.resolve(item)[0])
+
+    def test_a_refusal_of_the_second_check_ends_the_job_and_sends_nothing(self):
+        # #1716: a bare refusal there left the job asking again for an hour.
+        item = self.item()
+        self.snap["spec"]["volume"] = "another"
+        self.assertEqual("failed", sd.resolve(item)[0])
+        self.assertEqual([], self.sent)
+
+    def test_resume_starts_the_hour_again_even_when_its_first_round_is_refused(self):
+        # #1716: the clock was reset only while the job still said "Carrying on
+        # from where it stopped"; a first round the storage fence refused
+        # rewrote that, and the next round timed out at once.
+        import tempfile
+        import server  # the kind's registrations, as the running app has them
+        from fakes.job_store import put
+        OPS = server.OPS
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(OPS, "DATA_DIR", tmp))
+        ref = dict(self.item()["ref"], phase="monitor", since=time.time() - sd.TIMEOUT - 1)
+        op = OPS.start("snapshot-delete", "Remove expand-200", {"kind": "Snapshot", "name": "expand-200"},
+                       "/data-protection", ref)["id"]
+        items = OPS.stored()
+        items[-1].update(status="failed", finished_at=OPS._now(), message="The cleanup is still pending after one hour.")
+        put(OPS, items)
+        OPS.resume(op)
+        item = next(row for row in OPS.stored() if row["id"] == op)
+        item["message"] = "Status temporarily unavailable: the volume is busy"   # the fence's first round
+        self.assertEqual("running", sd.resolve(item)[0])
 
 
 if __name__ == "__main__":

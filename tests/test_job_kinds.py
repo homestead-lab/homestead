@@ -192,7 +192,7 @@ def started_kinds():
 
 def page_job_kinds(text):
     """Job kinds a page compares a job's kind with, either quote, or lists
-    with .includes(op.kind); and the kinds of demo.js's jobs."""
+    with .includes(op.kind); and the kinds of the demo's jobs (web/js/demo*.js)."""
     found = set(PAGE_BRANCH.findall(text)) | set(DEMO_JOB.findall(text))
     for listed in PAGE_INCLUDES.findall(text):
         found |= set(QUOTED.findall(listed))

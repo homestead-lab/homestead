@@ -17,7 +17,7 @@ import threading
 import errno
 import time
 import sys
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 
 try:
     import fcntl
@@ -44,16 +44,83 @@ def bind(data_dir):
     DIR = data_dir
 
 
+# Non-strict stores whose lock file could not be locked lately: name ->
+# (when last, the error). A store that locks again comes off; one not used
+# again for UNLOCKED_FOR seconds goes off by age.
+_UNLOCKED = {}
+UNLOCKED_FOR = 3600
+_unlocked_guard = threading.Lock()
+
+
+def _not_locked(name, error):
+    with _unlocked_guard:
+        first = name not in _UNLOCKED
+        _UNLOCKED[name] = (time.time(), str(error)[:160])
+    if first:
+        print(f"shared: the {name} store could not lock its file, so other copies of Homestead are not held "
+              f"off its changes: {str(error)[:160]}", flush=True)
+
+
+def _locked(name):
+    if name in _UNLOCKED:
+        with _unlocked_guard:
+            if _UNLOCKED.pop(name, None):
+                print(f"shared: the {name} store locks its file again", flush=True)
+
+
+def alert_facts(now=None):
+    """One alert while any store could not lock its file lately (#1734)."""
+    now = time.time() if now is None else now
+    with _unlocked_guard:
+        for name in [name for name, (at, _) in _UNLOCKED.items() if now - at > UNLOCKED_FOR]:
+            del _UNLOCKED[name]
+        names, errors = sorted(_UNLOCKED), [error for _, error in _UNLOCKED.values()]
+    if not names:
+        return []
+    return [{"key": "shared-locks", "category": "degraded", "severity": "degraded",
+             "title": "Homestead's copies cannot lock their shared files",
+             "resolved": "Homestead's copies can lock their shared files again",
+             "body": (f"With more than one copy of Homestead running, a change made on one may be lost. "
+                      f"Stores affected: {', '.join(names)}. The data volume's share may be restarting. "
+                      f"Error: {errors[0]}"),
+             "href": "/settings?tab=health"}]
+
+
 class SharedLock:
     """Re-entrant within a thread, exclusive across threads and replicas."""
 
-    def __init__(self, name, *, strict=False, directory=None, timeout=10):
+    BUSY = "The shared job store is busy, so no job was started"
+
+    def __init__(self, name, *, strict=False, directory=None, timeout=10, bounded=False, busy=None, busy_retried=None):
+        """bounded (strict locks): another thread of this copy holding it is waited
+        for only timeout seconds too, as another copy is (the job store, #1734; the
+        platform policy, #1743); otherwise without limit. waiting() lifts the bound
+        for work Homestead retries by itself. busy: what the timeout says (the
+        lock's own words); busy_retried: the same inside waiting(), with no
+        instruction to a person."""
         self.name = name
         self.strict, self.directory, self.timeout = strict, directory, timeout
+        self.bounded = bounded
+        self.busy = busy or self.BUSY
+        self.busy_retried = busy_retried or self.busy
+        self._waits = threading.local()
         self._thread = threading.RLock()
         self._depth = 0
         self._handle = None
         self._scope = None
+
+    @contextmanager
+    def waiting(self):
+        """The lock for work Homestead retries by itself (not a person's request):
+        on this replica it waits for the holder, however long, as an unbounded lock
+        does; across replicas the timeout stays."""
+        before = getattr(self._waits, "on", False)
+        self._waits.on = True
+        try:
+            with self:
+                yield self
+        finally:
+            self._waits.on = before
 
     def _path(self):
         folder = os.path.join(self.directory() if self.directory else DIR, ".locks")
@@ -61,7 +128,13 @@ class SharedLock:
         return os.path.join(folder, f"{self.name}.lock")
 
     def __enter__(self):
-        self._thread.acquire()
+        if not (self.strict and self.bounded) or getattr(self._waits, "on", False):
+            self._thread.acquire()
+        elif not self._thread.acquire(timeout=max(0, self.timeout)):
+            # Another thread of this copy holds it, so the same wait, and the same
+            # answer, as for another copy (#1734). It was a wait with no limit, so a
+            # request on the leader stalled while one on another copy failed.
+            raise TimeoutError(self.busy)
         if self._depth == 0:
             try:
                 directory = self.directory() if self.directory else DIR
@@ -90,13 +163,22 @@ class SharedLock:
                 raise
             return self
         if self._depth == 1 and fcntl is not None:
+            present = os.path.isdir(self.directory() if self.directory else DIR)
             try:
                 self._handle = open(self._path(), "a+")
                 fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX)
-            except OSError:
-                # No shared directory (a read-only test tree): the thread lock
-                # still holds within this process.
+            except OSError as error:
+                # The thread lock still holds within this process, so the write
+                # goes ahead. With no data directory at all (a test tree, the
+                # demo) that is all there is; on a real data volume the other
+                # copies are not held off, which is said (#1734).
+                if self._handle is not None:
+                    self._handle.close()
                 self._handle = None
+                if present:
+                    _not_locked(self.name, error)
+            else:
+                _locked(self.name)
         return self
 
     def _strict_acquire(self):
@@ -119,7 +201,7 @@ class SharedLock:
                 if error.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("The shared job store is busy, so no job was started") from error
+                    raise TimeoutError(self.busy_retried if getattr(self._waits, "on", False) else self.busy) from error
                 time.sleep(.05)
 
     def __exit__(self, *exc):
@@ -223,6 +305,44 @@ def parse_json(handle, path, default):
     if not isinstance(value, type(default)):
         raise Unreadable(f"{name} on Homestead's data volume does not hold what Homestead saved there, "
                          "so it changed nothing; the saved data is kept")
+    return _known_format(name, value)
+
+
+# The stores whose files say which format they are in, by file name, and the
+# newest format this release reads (#1788). write_json adds the number as a
+# top-level FORMAT_KEY; read_json and parse_json take it off again and refuse
+# a file with a higher number, so a release that was rolled back does not
+# misread, or save over, a file a newer release wrote. A file with no number
+# was written before its store was listed here and reads as before. Raise a
+# store's number when a release changes the store in a way an older release
+# would misread. Only object stores whose top-level keys are fixed field names
+# are listed: no record can be called "format", and older releases, which
+# read the fields they know, pass over the number. A listed store is read
+# through read_json or parse_json only: load_json leaves the number in, and its
+# callers start afresh from a file they cannot use, which would save over it.
+# A refused file stops what reads it until the newer release is back: for
+# os-rollout.json that is the OS updates loop's whole round, whose one try in
+# homestead_cluster_server also holds kernel holds and the validated-versions
+# refresh. Releases from before this list do not check the number.
+FORMAT_KEY = "format"
+FORMATS = {
+    "os-rollout.json": 1,
+}
+
+
+def _known_format(name, value):
+    """value without its format number; Unreadable for a format this release does not read."""
+    newest = FORMATS.get(name)
+    if newest is None or not isinstance(value, dict) or FORMAT_KEY not in value:
+        return value
+    found = value.pop(FORMAT_KEY)
+    if type(found) is not int or found < 1:
+        raise Unreadable(f"{name} on Homestead's data volume does not hold what Homestead saved there, "
+                         "so it changed nothing; the saved data is kept")
+    if found > newest:
+        raise Unreadable(f"{name} on Homestead's data volume was saved by a newer Homestead release. "
+                         "This release cannot read it, so it changed nothing and kept the file. "
+                         "Install the newer release again.")
     return value
 
 
@@ -271,6 +391,9 @@ def _same(path, text):
 def _write_json(path, value, *, durable=False, mode=None, **dump):
     if WRITE_GUARD is not None:
         WRITE_GUARD(path)
+    newest = FORMATS.get(os.path.basename(path))
+    if newest is not None and isinstance(value, dict):
+        value = {**value, FORMAT_KEY: newest}
     text = json.dumps(value, **dump)
     if not durable and mode is None and _same(path, text):
         return None                  # loops save each round; what has not changed is not written again

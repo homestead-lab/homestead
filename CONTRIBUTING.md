@@ -6,16 +6,19 @@ acts, and leave a person able to see what happened.
 
 ## How the project is built
 
-- **Server:** Python 3.12, standard library only. No `pip install`, no
-  frameworks - `server/server.py` routes requests and each feature lives in its
-  own `server/homestead_*.py` module. A new route goes in its module's `ROUTES`
+- **Server:** Python 3.12, standard library only at runtime, apart from the
+  optional node-allocation collector, which uses gRPC and Protocol Buffers from
+  hash-pinned wheels (`requirements-topology.txt`). No frameworks -
+  `server/server.py` routes requests and each feature lives in its own
+  `server/homestead_*.py` module. A new route goes in its module's `ROUTES`
   table with its role (`server/homestead_routes.py`), not a new branch in
   `server.py`; a test keeps `server.py` from growing. A new dependency needs a
   very good reason; the image is small and has nothing to patch.
 - **Browser:** plain JavaScript and one stylesheet, no build step. Files in
   `web/js/` are loaded in order by `web/index.html` and share globals such as
-  `api()`, `paint()`, `modal()` and `toast()`. The one vendored library is the
-  Monaco editor in `web/vendor/monaco/`.
+  `api()`, `paint()`, `modal()` and `toast()`. The vendored libraries are the
+  Monaco editor, noVNC, xterm.js and two fonts, all in `web/vendor/` and listed
+  in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Manifests:** `deploy/deploy.yaml` is the source of truth for what Homestead
   installs and the permissions it holds. Homestead carries it in its image and
   updates its own ClusterRole to match on start, so a new permission reaches
@@ -30,7 +33,7 @@ How the server talks to Kubernetes, chooses a leader and runs jobs is in
 |---|---|
 | `server/` | `server.py` and one `homestead_*.py` module per feature |
 | `web/` | `index.html`, the stylesheet, `web/js/` and the service worker `sw.js` |
-| `web/js/demo.js` | the sample cluster the demo answers from |
+| `web/js/demo*.js` | the sample cluster the demo answers from: `demo.js` (the shared fixtures, `?demo=1` and its fetch), one `demo-<area>.js` per API area, `demo-scenarios.js` last |
 | `deploy/` | the manifests Homestead installs, some generated (see below) |
 | `charts/` | the Helm chart, rendered by `scripts/render_chart.py` |
 | `tests/` | `test_*.py` for the server, `*.test.js` for browser code |
@@ -73,16 +76,21 @@ PORT=8124 WEBROOT=web DATA_DIR=/tmp/homestead python server/server.py
 ```
 
 Open <http://localhost:8124/?demo=1>. The demo answers every API call from
-deterministic sample data in `web/js/demo.js`, so the whole UI works with no
+deterministic sample data in `web/js/demo*.js`, so the whole UI works with no
 cluster. Without `?demo=1`, Homestead needs a cluster to talk to: run it in
 one, or give it a service-account token the way the Deployment does.
 
 ## Tests
 
 Run all three before sending a change; CI runs the same, with the server tests
-split across four jobs (`scripts/run_tests.py --shard K/4`).
+split across four jobs (`scripts/run_tests.py --shard K/4`). Two test modules
+need packages the server itself does not (`yaml` for the deploy and netplan
+tests, `grpc` for the allocation collector), so install both requirements files
+once, as CI does.
 
 ```bash
+python -m pip install --only-binary=:all: --require-hashes -r requirements-topology.txt
+python -m pip install --only-binary=:all: --require-hashes -r requirements-test.txt
 python -m unittest discover -s tests
 for file in web/js/*.js web/sw.js; do node --check "$file"; done
 node --test tests/*.test.js
@@ -93,8 +101,17 @@ server tests that name a module or web file your branch changes (against
 `origin/dev`, or the base you give it), plus every test that scans the whole
 tree. It is a quick check, not a substitute for the full run.
 
-The four CI shares are balanced by how long each test file takes, from
-`tests/durations.json`; a new test file is weighed by its size until then.
+When several test classes share setup, put the helpers on a base class
+without `test_*` methods. Python runs inherited tests again in each subclass.
+Inherit a suite deliberately when the same assertions need to run against
+different inputs or implementations, and explain what changes.
+Import other test modules by module name. A module-level alias for a
+`TestCase` class makes Python discover its tests again in the importing file.
+
+The four CI shares use the times in `tests/durations.json`. A time rounded
+to zero counts as 0.01 seconds so quick files spread across jobs. New files
+use an estimate based on file size. The two state checks run last on every
+job and have no effect on the split.
 When the shares drift apart (a file got much slower or faster, or many new
 ones), refresh it with `python scripts/run_tests.py --record-durations`,
 which runs every test file once in one process and rewrites the file. A file
@@ -125,8 +142,29 @@ bug fix starts with a test that fails without it.
 - **Browser code** is tested in `tests/<area>.test.js`. These load the real
   file into a `vm` context, so a function needs no export to be tested.
   `tests/helpers/load-ui.js` loads the shared components for view tests.
-- **New API calls** get an answer in `web/js/demo.js`, so the page works in
-  the demo and the browser checks can open it.
+- **New API calls** get an answer in the demo file for their area, so the page
+  works in the demo and the browser checks can open it. The file goes by the
+  path's first part after `/api/`:
+
+  | File | Paths |
+  |---|---|
+  | `demo-hosts.js` | `node`, `nodes`, `cluster`, `os-updates`, `host-console`, `hardware`, `uptime`, `power-schedules`, `passthrough`, `quorum`, `platform`, `capacity`, `placement`, `recovery`, `updates`, `ups` |
+  | `demo-storage.js` | `volumes`, `storage`, `storageclasses`, `lh`, `longhorn`, `disks`, `shares`, `snapshot-files`, `weekly-trim`, `restore-tests`, `restore-swap`, `files`, `homestead`, `self` |
+  | `demo-apps.js` | `workloads`, `workload`, `container`, `statefulset`, `compose`, `deploy`, `preview`, `appstore`, `edit`, `image-updates`, `images`, `helm`, `logos`, `logo-fit`, `gitops`, `namespaces`, `resources`, `portal`, `schedules` |
+  | `demo-vms.js` | `vm`, `vms`, `vm-disks` |
+  | `demo-move.js` | `move`, `fleet`, `objectstore`, `import`, `imports`, `sources` |
+  | `demo-network.js` | `network`, `ipam`, `firewall` |
+  | `demo-settings.js` | `settings`, `auth`, `setup`, `agents`, `config`, `mqtt`, `addons` |
+  | `demo-activity.js` | `operations`, `events`, `alerts`, `changes`, `timeline`, `logs`, `history`, `monitoring`, `flow`, `overview`, `onboard`, `diagnostics`, `expiry`, `audit`, `logalerts` |
+
+  A sample several areas read (the hosts, the apps, the volumes) lives in
+  `demo.js` and reaches the other files through `window.__homesteadDemo`,
+  which a file reads at its top. `demo-scenarios.js` loads last and sets the
+  `?demo-scenario=` on the answers the others made. A new file needs its own
+  `<script>` tag next to theirs in `index.html`. Any file in `web/js` named
+  `demo.js` or `demo-<area>.js` (lower-case letters and hyphens) is a demo
+  file: the server leaves it out of a plain visit and the UI guards skip it,
+  so nothing else may take a name of that shape.
 
 Some tests guard the project's structure rather than a feature: routes are
 declared once and `server.py` does not grow (`test_module_routes.py`), pages
@@ -195,6 +233,15 @@ icons: re-run their script and commit the PNGs with any change to it.
 - **Permissions stay narrow.** A new permission goes in `deploy/deploy.yaml`
   with a comment saying what uses it; limit it by `resourceNames` where Kubernetes
   allows.
+- **API answers and route names follow the written convention.** A refusal is
+  an error status with `{"error": "..."}` (409 for a state that forbids it now,
+  400 for a request its sender can fix); an action answers 200 with
+  `"ok": true`; work that continues as a job answers with `operation`.
+  Collections are plural and one thing singular (`/api/nodes`, `/api/node/drain`);
+  `delete` is for what a person made, `remove` for taking something out of a
+  place. The detail and the places where today's code differs are in
+  [docs/architecture.md](docs/architecture.md#api-answers-and-route-names). A
+  module follows it when a change touches its routes; no route is renamed for it.
 
 ## Code quality
 

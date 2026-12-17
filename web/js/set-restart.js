@@ -3,15 +3,13 @@
    has stopped answering. The review is a fresh read of the cluster; the run
    sends its token back, and a changed review asks to be read again. */
 let SET_RESTART_PLAN = null;
-let SET_RESTART_FOLLOW = 0;
+let SET_RESTART_FOLLOW = null;   // the poll following the job, one at a time
 const setRestartAgo = seconds => {
   const minutes = Math.max(0, Math.round(Number(seconds) / 60));
   return minutes >= 120 ? `${Math.round(minutes / 60)} h` : `${minutes} min`;
 };
-const setRestartClock = iso => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? String(iso || "unknown") : d.toISOString().slice(11, 16) + " UTC";
-};
+// The browser's own time zone and the day, as everywhere else (deep sweep 13-13).
+const setRestartClock = iso => fmtAt(iso) || String(iso || "unknown");
 
 function setRestartBody(plan, node) {
   const blockers = plan.blockers || [];
@@ -31,23 +29,28 @@ function setRestartBody(plan, node) {
   const podList = UI.table([{ label: "Pod to remove" }, { label: "State" }], pods.map(p => [`<span class="mono">${esc(p.name)}</span>`,
     p.terminating ? "being deleted, now forced" : "stuck on the host"]));
   return `<div class="ui-stack">
-    ${UI.lead(esc(`${set.ns}/${set.name} has a pod on ${node}, which has stopped answering.`))}
-    ${set.wait_mode ? UI.callout("warn", "This app is set to wait for its host to come back. This overrides that setting once.") : ""}
-    ${UI.section("What Homestead checked", facts)}
-    ${UI.section("What will happen", `<ul class="ui-list"><li>The stuck copy is removed, and the StatefulSet starts it again on another host.</li>
-      <li>Its volume is attached there. That can take about 6 minutes, so a slow start is not a failure.</li></ul>`)}
+    ${UI.lead(esc(`${node} is unreachable. Remove the stuck copy of ${set.ns}/${set.name} and restart it on another host.`))}
+    ${set.wait_mode ? '<p class="ui-help">Override “Wait for host” once.</p>' : ""}
+    ${UI.more("Host and volume checks", facts)}
+    <p class="ui-help">Attaching the volume can take about 6 minutes.</p>
     ${UI.section("Pods", podList)}
-    <p class="ui-help">Homestead cannot tell a host that is off from one only cut off from the network.</p>
+    ${UI.callout("warn", "Check that the old host is off", "A disconnected host may still be writing to the volume.")}
     ${UI.typedConfirm({ id: "sr_confirm", expect: set.name, button: "sr_run" })}
     ${UI.actions(UI.button("Start on another host", `setRestartRun(${jsArg(set.ns)},${jsArg(set.name)},${jsArg(node)})`,
       { kind: "danger", id: "sr_run", disabled: true, attrs: 'data-need="admin"' }))}</div>`;
 }
 
+let restartRead = 0;
 window.setRestartReview = async (ns, name, node) => {
+  const revision = window.dialogRevision, request = ++restartRead;
   SET_RESTART_PLAN = null;
   let plan;
   try { plan = await api(`/api/statefulset/restart-elsewhere/plan?${new URLSearchParams({ ns, name, node })}`); }
-  catch (e) { return toast(`This could not be checked. ${e.message}`, "bad"); }
+  catch (e) {
+    if (revision === window.dialogRevision && request === restartRead) toast(`Host check failed. ${e.message}`, "bad");
+    return;
+  }
+  if (revision !== window.dialogRevision || request !== restartRead) return;
   if (plan.ready && (!plan.review_token || !plan.set)) return toast("The review is incomplete. Try again.", "bad");
   if (plan.ready) SET_RESTART_PLAN = { ...plan, set: { ...plan.set, ns, name } };
   modal(`Start on another host · ${name}`, setRestartBody(plan.ready ? SET_RESTART_PLAN : plan, node), true);
@@ -85,23 +88,31 @@ window.setRestartRun = async (ns, name, node) => {
   } finally { window.refreshOperations?.(true); }
 };
 
-/* The job as it goes: its progress and message from Recent jobs, until it ends. */
-window.setRestartFollow = async (id, name) => {
-  const sequence = ++SET_RESTART_FOLLOW;
+/* The job as it goes: its progress and message from Recent jobs, until it ends.
+   A poll (UI.poll, #1406), every 2 s: it reads nothing in a hidden tab and
+   once when the tab is shown again, and stops when the dialog closes. api()
+   leaves its own `timeout` to a caller that passes a signal, so the 10 s limit
+   on a read joins the poll's signal here; the poll gives up after 30 s itself. */
+window.setRestartFollow = (id, name) => {
+  SET_RESTART_FOLLOW?.stop();
   modal(`Starting elsewhere · ${name}`, '<div id="srProgress"><div class="empty"><span class="spin2"></span> Starting…</div></div>', true);
   let last = null;
-  while (sequence === SET_RESTART_FOLLOW && $("#srProgress")) {
+  const poll = SET_RESTART_FOLLOW = UI.poll(async signal => {
+    if (!$("#srProgress")) return false;
     let offline = false;
-    try { last = (await api("/api/operations", { keep: true, timeout: 10000 })).find(o => o.id === id) || last; }
-    catch { offline = true; }
-    if (!$("#srProgress") || sequence !== SET_RESTART_FOLLOW) return;
+    try {
+      const timeout = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(10000) : null;
+      const limit = timeout && signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : signal || timeout;
+      last = (await api("/api/operations", { keep: true, signal: limit })).find(o => o.id === id) || last;
+    } catch { offline = true; }
+    if (UI.pollCancelled(signal) || !$("#srProgress") || poll !== SET_RESTART_FOLLOW) return false;
     const done = last?.status === "succeeded", stopped = last?.status === "failed" || last?.status === "cancelled";
     if (last) $("#srProgress").innerHTML = UI.progress(done ? 100 : last.progress, { label: done ? "Finished" : stopped ? "Stopped" : "In progress", kind: done ? "ok" : stopped ? "bad" : "info" })
       + (last.message ? UI.lead(esc(last.message)) : "")
       + (offline ? UI.callout("warn", "Reconnecting", "Homestead cannot be reached right now. This view continues automatically.") : "")
       + UI.actions(UI.cancel("Close"));
-    else if (!offline) { $("#srProgress").innerHTML = UI.callout("warn", "Job not found", "It may have been cleared. Check Recent jobs.") + UI.actions(UI.cancel("Close")); return; }
-    if (done || stopped) { window.refreshOperations?.(true); return; }
-    await new Promise(resolve => setTimeout(resolve, 2000));
-  }
+    else if (!offline) { $("#srProgress").innerHTML = UI.callout("warn", "Job not found", "It may have been cleared. Check Recent jobs.") + UI.actions(UI.cancel("Close")); return false; }
+    if (done || stopped) { window.refreshOperations?.(true); return false; }
+  }, 2000);
+  return poll.first;
 };

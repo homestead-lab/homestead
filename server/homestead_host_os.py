@@ -33,6 +33,8 @@ import homestead_host_reads as READS
 import homestead_job_cadence as CADENCE
 import homestead_operations as OPS
 import homestead_kernel_hold as KERNEL_HOLD
+import homestead_kernel_combination as KERNEL_COMBINATION
+import homestead_os_package_policy as PACKAGE_POLICY
 import homestead_validated as VALIDATED
 import homestead_pod_exec as POD_EXEC
 import homestead_shared as SHARED
@@ -57,14 +59,32 @@ echo "OS ${PRETTY_NAME:-${ID:-Linux}}"
 echo "OSID ${ID:-} ${VERSION_ID:-}"
 echo "KERNEL $(uname -r)"
 echo "ARCH $(uname -m)"
-# A kernel setting a validated-versions workaround needs (homestead_validated.fixed).
-echo "SYSCTL kernel.apparmor_restrict_unprivileged_unconfined=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_unconfined 2>/dev/null)"
 echo "UP $(cut -d. -f1 /proc/uptime)"
 [ -f /var/run/reboot-required ] && echo "REBOOT $(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null | cut -c1-300)"
+if [ -f /run/homestead-kernel-restart ] ||
+   grep -Eq '^linux-(image|modules)-' /var/run/reboot-required.pkgs 2>/dev/null; then
+  echo KERNEL_PENDING
+  # Check the effective GRUB selection, including one-boot overrides. Only
+  # report an explicit entry that is still in the generated menu.
+  G=/boot/grub/grub.cfg
+  if [ -r "$G" ] && ENVLIST=$(grub-editenv - list 2>/dev/null); then
+    ENTRY=$(printf '%s\n' "$ENVLIST" | sed -n 's/^next_entry=//p')
+    if [ -z "$ENTRY" ]; then
+      ENTRY=$(sed -n 's/^[[:space:]]*set default="\(gnulinux-[^"]*\)".*/\1/p' "$G")
+    fi
+    if [ -n "$ENTRY" ] && [ "$(printf '%s\n' "$ENTRY" | wc -l)" -eq 1 ]; then
+      ID=${ENTRY##*>}
+      if grep -Fq "'$ID'" "$G"; then
+        printf '%s\n' "$ID" | sed -nE 's/^gnulinux-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9]+)-advanced-.+$/BOOT_KERNEL \1/p'
+      fi
+    fi
+  fi
+fi
+[ -f /etc/apt/apt.conf.d/91-homestead-tested-kernel ] && echo KERNEL_FILTER
 if command -v apt-get >/dev/null 2>&1; then
   echo "PKG apt"
-  echo "KPKG $(dpkg-query -W -f='${Version}' "linux-image-$(uname -r)" 2>/dev/null)"
-  echo "KINST $(dpkg-query -W -f='${db:Status-Status} ${Package}=${Version}\n' 'linux-image-[0-9]*' 'linux-headers-[0-9]*' 2>/dev/null | awk '$1=="installed" {printf "%s ", $2}')"
+  echo "KPKG $(dpkg-query -W -f='${db:Status-Status} ${Version}' "linux-image-$(uname -r)" 2>/dev/null | sed -n 's/^installed //p')"
+  echo "KINST $(dpkg-query -W -f='${db:Status-Status} ${Package}=${Version}\n' 'linux-image-[0-9]*' 'linux-headers-[0-9]*' 'linux-modules-extra-[0-9]*' 2>/dev/null | awk '$1=="installed" {printf "%s ", $2}')"
   echo "HOLDS $(apt-mark showhold 2>/dev/null | tr '\n' ' ')"
   [ "$REFRESH" = 1 ] && DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=60 update >/dev/null 2>&1 && echo "REFRESHED"
   echo "LISTS $(ls -t /var/lib/apt/lists/*_Packages 2>/dev/null | head -n 1 | xargs -r stat -c %Y 2>/dev/null)"
@@ -72,13 +92,19 @@ if command -v apt-get >/dev/null 2>&1; then
 elif command -v dnf >/dev/null 2>&1; then
   echo "PKG dnf"
   [ "$REFRESH" = 1 ] && dnf -q makecache >/dev/null 2>&1 && echo "REFRESHED"
-  dnf -q -C updateinfo list --security 2>/dev/null | awk 'NF>=3 {print "SEC " $3}' | head -n 800
+  dnf -q -C updateinfo list --security 2>/dev/null | awk 'NF>=3 && $3 ~ /-[^-]+-[^-]+\.[^.]+$/ {a=$3; sub(/^.*\./,"",a); p=$3; sub(/-[^-]+-[^-]+$/,"",p); print "SEC " p "." a}' | head -n 800
   dnf -q -C check-update 2>/dev/null | awk 'NF==3 && $1 ~ /\./ {print "UPD " $1 "|"}' | head -n 800
   command -v needs-restarting >/dev/null 2>&1 && ! needs-restarting -r >/dev/null 2>&1 && echo "REBOOT"
 elif command -v zypper >/dev/null 2>&1; then
   echo "PKG zypper"
   [ "$REFRESH" = 1 ] && zypper -q refresh >/dev/null 2>&1 && echo "REFRESHED"
-  zypper -q --no-refresh list-patches --category security 2>/dev/null | awk -F'|' 'NR>2 && NF>3 {print "SECP"}' | head -n 800
+  zypper --non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout patch --dry-run --category security 2>/dev/null |
+    python3 -c 'import sys,xml.etree.ElementTree as ET
+for group in ET.parse(sys.stdin).iter("install-summary"):
+    for action in ("to-upgrade", "to-install"):
+        for p in group.findall(action + "/solvable"):
+            if p.get("type") == "package":
+                print("SEC", p.get("name", ""))' 2>/dev/null | head -n 800
   zypper -q --no-refresh list-updates 2>/dev/null | awk -F'|' 'NR>2 && NF>3 {gsub(/ /, "", $3); print "UPD " $3 "|"}' | head -n 800
   zypper -q needs-rebooting >/dev/null 2>&1; [ $? = 102 ] && echo "REBOOT"
 else echo "PKG none"; fi
@@ -92,6 +118,7 @@ if command -v unattended-upgrade >/dev/null 2>&1; then
   U=$(apt-config dump 2>/dev/null | awk -F'"' '/^APT::Periodic::Unattended-Upgrade /{v=$2} END{print v}')
   B=$(apt-config dump 2>/dev/null | awk -F'"' '/^Unattended-Upgrade::Automatic-Reboot /{v=$2} END{print v}')
   echo "AUTO unattended-upgrades ${U:-0} ${B:-false} $(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null || echo unknown)"
+  if [ -f __HOLD__ ] && { [ "$U" != 0 ] || [ "$B" != false ]; }; then echo HOLD_UNCONFIRMED; fi
 elif systemctl is-enabled --quiet dnf-automatic-install.timer 2>/dev/null || systemctl is-enabled --quiet dnf-automatic.timer 2>/dev/null; then
   echo "AUTO dnf-automatic 1 unknown enabled"
 fi
@@ -109,22 +136,12 @@ HOLD_TEXT = ('// Homestead installs updates on this host itself (Nodes > OS upda
              'APT::Periodic::Unattended-Upgrade "0";\n'
              'Unattended-Upgrade::Automatic-Reboot "false";\n')
 
-# The whole upgrade runs on the host, detached: a systemd unit of its own,
-# which a helper pod being deleted cannot stop halfway through dpkg. apt's
-# upgrade --with-new-pkgs, not dist-upgrade: new kernels come in, but no
-# package is ever removed - open-iscsi, say, which Longhorn cannot do without.
-UPGRADE = {
-    "apt": ("apt-get -o DPkg::Lock::Timeout=300 update && DEBIAN_FRONTEND=noninteractive apt-get -y "
-            "-o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade --with-new-pkgs"),
-    "dnf": "dnf -y upgrade --refresh",
-    "zypper": "zypper --non-interactive refresh && zypper --non-interactive update",
-}
 BLK = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 
-def updates_href(node):
-    """Settings > Updates, at the Host updates card, with this host marked."""
-    return f"/settings?tab=updates&find={node}#settingsHostUpdates"
+def updates_href(node, panel):
+    """Open the relevant review with the host's OS details behind it."""
+    return f"/nodes?node={node}&section=hostos&panel={panel}"
 
 
 def bind(_kget, _hostrun, _platform, data_dir="/data"):
@@ -176,6 +193,12 @@ def parse(out, now=None):
             facts["arch"] = value
         elif key == "KPKG":
             facts["kernel_package_version"] = value
+        elif key == "KERNEL_PENDING":
+            facts.update(kernel_pending=True, reboot=True)
+        elif key == "BOOT_KERNEL":
+            facts["boot_kernel"] = value
+        elif key == "KERNEL_FILTER":
+            facts["kernel_filter"] = True
         elif key == "KINST":
             facts["kernels"] = value.split()
         elif key == "HOLDS":
@@ -219,6 +242,8 @@ def parse(out, now=None):
                                  reboots=parts[2].lower() == "true")
         elif key == "HELD":
             facts["auto"]["held"] = True
+        elif key == "HOLD_UNCONFIRMED":
+            facts["auto"]["unconfirmed"] = True
         elif key == "UPGRADING":
             facts["upgrading"] = True
         elif key == "BLK":
@@ -269,15 +294,17 @@ def layout(blocks, starts):
 
 def read(node, refresh=False, now=None):
     """Look at node's OS now and keep what was seen."""
-    out, err = hostrun.run(node, f"REFRESH={1 if refresh else 0}\n" + SCRIPT, timeout=240 if refresh else 90)
+    import homestead_live_combination as COMBINATION
+    observed = COMBINATION.sysctl_script(VALIDATED.combination_catalog())
+    out, err = hostrun.run(node, f"REFRESH={1 if refresh else 0}\n" + observed + SCRIPT, timeout=240 if refresh else 90)
     facts = parse(out)
     if not facts["complete"]:
         # The facts are one per line, so the last one says how far it got.
         last = next((line.split(" ", 1)[0] for line in reversed(out.splitlines()) if line.strip()), "")
-        raise ValueError(f"could not read {node}'s operating system: the check stopped part-way"
-                         + (f", after {last}" if last else "")
-                         + (f": {err.strip()[-160:]}" if (err or "").strip() else
-                            ". The host's kernel log (dmesg) says whether it ran out of memory"))
+        said = f"could not read {node}'s operating system: the check stopped part-way" + (f", after {last}" if last else "")
+        if (err or "").strip():
+            raise OPS.HostOutput(said, err.strip()[-160:])
+        raise ValueError(said + ". The host's kernel log (dmesg) says whether it ran out of memory")
     facts["at"] = int(now or time.time())
     # The boot this read saw: a later restart makes its "restart needed" old
     # news. And whether it runs VMs (KubeVirt labels the hosts it schedules
@@ -293,7 +320,7 @@ def read(node, refresh=False, now=None):
         state = _load()
         state[node] = facts
         _save(state)
-    return facts
+    return PACKAGE_POLICY.inventory(facts, validated=VALIDATED.settings()["host"] == "validated")
 
 
 def facts_by_host():
@@ -307,7 +334,7 @@ def facts_by_host():
 
 def stored(node):
     """What was last read of node's OS, without looking again."""
-    return _load().get(node)
+    return PACKAGE_POLICY.inventory(_load().get(node), validated=VALIDATED.settings()["host"] == "validated")
 
 
 def summary(facts):
@@ -358,11 +385,17 @@ def report(node=None):
     p = platform() or {}
     state, boots = _load(), _boots()
     rows = {}
+    offers = KERNEL_COMBINATION.updates([node] if node else list(state))
+    validated = VALIDATED.settings()["host"] == "validated"
     for name, facts in state.items():
         if node is None or name == node:
             facts = current(facts, boots.get(name, ""))
-            rows[name] = {**facts, "summary": summary(facts), "kernel_status": VALIDATED.kernel_status(facts),
-                          "kernel_fallback": KERNEL_HOLD.fallback(facts)}
+            offer = PACKAGE_POLICY.kernel_observation(facts, offers.get(name, {}))
+            facts = PACKAGE_POLICY.inventory(facts, validated=validated, offer=offer)
+            status = VALIDATED.kernel_status(facts)
+            rows[name] = {**facts, "summary": summary(facts), "kernel_status": status,
+                          "kernel_update": offer, "kernel_fallback": KERNEL_HOLD.fallback(facts, offer),
+                          "custom_kernel_fallback": KERNEL_HOLD.custom_fallback(facts) if status.get("status") == "bad" else ""}
     return {"applies": applies(p), "hosts": rows, "every_s": EVERY, "checking": checking()}
 
 
@@ -405,7 +438,7 @@ def check_all(reader=None, wait=False):
             reader(name)
         except Exception as error:
             with _check_lock:
-                _CHECK["failed"][name] = str(error)[:160]
+                _CHECK["failed"][name] = getattr(error, "whole", str(error))[:160]   # as before, with what the host said
         with _check_lock:
             _CHECK["done"].append(name)
 
@@ -466,7 +499,7 @@ def tick(now=None):
             read_now.append(name)
         else:
             READS.failed(_FAILED, name, now)
-            print(f"host OS: {name}: {str(error)[:160]}", flush=True)
+            print(f"host OS: {name}: {getattr(error, 'whole', str(error))[:160]}", flush=True)   # the server log keeps what the host said
     return read_now
 
 
@@ -497,24 +530,58 @@ def upgrade_begin(node, facts=None, ref=None):
     The host stays held for the upgrade; ref keeps the hold, which
     upgrade_done lets go of."""
     facts = facts or read(node)
+    # A request waits at most 10 s for a platform change; work Homestead retries by
+    # itself (an OS update run's step, ref["retried"]) waits for it (homestead_shared).
+    with VALIDATED.POLICY_LOCK.waiting() if (ref or {}).get("retried") else VALIDATED.POLICY_LOCK:
+        return _launch_upgrade(node, facts, ref)
+
+
+def _launch_upgrade(node, facts, ref):
     manager = facts.get("package_manager")
-    if manager not in UPGRADE:
+    if manager not in PACKAGE_POLICY.UPGRADE:
         raise ValueError(f"{node} has no package manager Homestead knows (apt, dnf or zypper)")
     if facts.get("upgrading"):
         raise ValueError(f"{node} is installing updates already")
-    command = UPGRADE[manager]
-    kernel = KERNEL_HOLD.install_command(facts) if manager == "apt" else ""
-    if kernel:
-        # The newest validated kernel by its exact version, after the package
-        # lists are fresh: the held meta packages would bring in no kernel.
-        command = command.replace(" && ", f" && {kernel} && ", 1)
+    policy = VALIDATED.settings()["host"]
+    if ref and ref.get("reviewed_policy", policy) != policy:
+        raise ValueError("The update policy changed since review. Review the host update again.")
+    validated = policy == "validated"
+    command = PACKAGE_POLICY.upgrade_command(manager, validated=validated)
+    offer = KERNEL_COMBINATION.updates([node], live=True).get(node, {}) if validated and KERNEL_HOLD.applies(facts) else {}
+    if ref is not None and "reviewed_kernel" in ref and ref["reviewed_kernel"] != KERNEL_COMBINATION.reviewed_ids(offer):
+        raise ValueError("The tested kernel upgrade changed since review. Review this host again.")
+    if offer.get("kernel"):
+        VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
+        command += " && " + KERNEL_HOLD.install_command(facts, offer)
+        if ref is not None:
+            ref["staged_kernel"] = offer
+    return _launch_command(node, manager, command, _title(node, facts), ref)
+
+
+def stage_move_kernel(node, facts, rollout):
+    """Only the durable rollout can request an exact kernel. Do not run an ordinary OS upgrade."""
+    import homestead_move_kernel as MOVE
+    with VALIDATED.POLICY_LOCK.waiting():    # the run's own install: it waits, a person's request is bounded
+        offer = MOVE.authorize(rollout, node)
+        command = KERNEL_HOLD.install_command(facts, offer, once=rollout["kernel_policy"] == "any")
+        if not command or facts.get("upgrading") or facts.get("kernel_pending"):
+            raise ValueError(f"Cannot stage the reviewed kernel on {node}. Check host updates.")
+        ref = rollout["node"]
+        ref["staged_kernel"] = offer
+        return _launch_command(node, "apt", command, f"Install kernel {offer['kernel']} on {node}", ref)
+
+
+def _launch_command(node, manager, command, what, ref):
     # This launch's own id goes into the result, so a result left by an
     # earlier install is never read as this one's (upgrade_state(run=)).
     run = secrets.token_hex(6)
-    unit = f"( {command} ) > {LOG} 2>&1; echo {run} $? > {STATUS}"
-    script = (f"mkdir -p {os.path.dirname(STATUS)} && rm -f {STATUS} && "
-              f"systemd-run --unit={UNIT} --collect --quiet sh -c {shlex.quote(unit)} && echo STARTED")
-    what = _title(node, facts)
+    unit = 'trap \'rm -f -- "$0"\' EXIT\n' + f"( {command} ) > {LOG} 2>&1; echo {run} $? > {STATUS}"
+    # systemd expands dollar signs in ExecStart arguments. Pass only a private
+    # script path, so the host shell receives the exact package policy reviewed.
+    script = (f"umask 077 && mkdir -p {os.path.dirname(STATUS)} && rm -f {STATUS} && "
+              f"job=$(mktemp {STATUS}.{run}.XXXXXX) && "
+              f"printf '%s\\n' {shlex.quote(unit)} > \"$job\" && "
+              f"if systemd-run --unit={UNIT} --collect --quiet sh \"$job\"; then echo STARTED; else rm -f \"$job\"; fi")
     lease = hostrun.hold(node, what, seconds=UPGRADE_HOLD)
     try:
         out, err = hostrun.run(node, script, timeout=60, change=what, holder=lease)
@@ -531,7 +598,7 @@ def upgrade_begin(node, facts=None, ref=None):
         raise
     if "STARTED" not in out:
         hostrun.let_go(node, lease)
-        raise ValueError(f"updates on {node} did not start: {(err or out)[-200:]}")
+        raise OPS.HostOutput(f"The updates on {node} did not start, because the host did not confirm the launch", (err or out)[-200:])
     if ref is not None:
         ref.update(lease=lease, run=run)
     return manager
@@ -564,11 +631,14 @@ def upgrade_state(node, run=None):
     return {"running": code is None, "code": code, "last": last, "active": "RUNNING" in lines}
 
 
-def upgrade_start(node, ops):
+def upgrade_start(node, ops, reviewed_kernel=None):
     """Install every waiting update on node, detached on the host, as a job."""
     facts = read(node)
-    held = {}
-    manager = upgrade_begin(node, facts, held)
+    held = {"reviewed_kernel": reviewed_kernel, "reviewed_policy": "validated"} if reviewed_kernel is not None else {}
+    try:
+        manager = upgrade_begin(node, facts, held)
+    except OPS.HostOutput as error:
+        raise ValueError(error.whole) from None   # the answer to the person who asked keeps what the host said
     ref = {"node": node, "since": time.time(), "manager": manager, **held}
     return ops.start("host-os", _title(node, facts), {"kind": "Node", "name": node}, "/nodes", ref,
                      _unconfirmed(ref) if ref.get("unconfirmed") else f"{manager} is installing updates on {node}")
@@ -612,8 +682,10 @@ def _step(item, now=None):
             return "failed", 100, f"No result from {node}'s update after two hours. See {LOG} there."
         if ref.get("unconfirmed") and not now_state.get("active"):
             return "running", 50, _unconfirmed(ref)
-        last = now_state["last"]
-        return "running", 50, f"Installing on {node}: {last}" if last else f"Installing updates on {node}"
+        if now_state["last"]:
+            OPS.note_output(item, [now_state["last"]])
+            return "running", 50, f"Installing updates on {node}. Its latest output is in the job's Log."
+        return "running", 50, f"Installing updates on {node}"
     try:
         facts = read(node)
     except Exception:
@@ -630,12 +702,15 @@ def alert_facts(state=None):
         boots = _boots()
         state = {node: current(facts, boots.get(node, "")) for node, facts in _load().items()}
     facts = []
+    validated = VALIDATED.settings()["host"] == "validated"
     for node, host in state.items():
+        host = PACKAGE_POLICY.inventory(host, validated=validated)
         if host.get("security"):
             facts.append({"key": f"hostos:{node}:security", "category": "updates", "severity": "degraded",
                           "title": f"{node} has {host['security']} security update{'s' if host['security'] != 1 else ''}",
                           "resolved": f"No security updates reported on {node}",
-                          "body": "Review host updates in Settings › Updates.", "href": updates_href(node),
+                          "body": "Review this host’s security fixes separately from cluster upgrades. Check whether a restart is needed.",
+                          "href": updates_href(node, "package-updates"),
                           "signals": {"security_updates": host["security"]}})
         auto = host.get("auto") or {}
         if auto.get("on") and auto.get("reboots") and not auto.get("held"):
@@ -643,12 +718,13 @@ def alert_facts(state=None):
                           "title": f"{node} restarts itself for updates",
                           "resolved": f"{node} no longer restarts itself for updates",
                           "body": ("unattended-upgrades has Automatic-Reboot on, so it restarts without a drain. "
-                                   "Review host update and restart settings in Settings › Updates."),
-                          "href": updates_href(node)})
+                                   "Review how host updates and restarts are scheduled across the cluster."),
+                          "href": updates_href(node, "update-policy")})
         if host.get("reboot"):
             facts.append({"key": f"hostos:{node}:reboot", "category": "updates", "severity": "info",
                           "title": f"{node} needs a restart to finish an update", "resolved": f"Restart requirement cleared on {node}",
-                          "body": host.get("reboot_for") or "", "href": updates_href(node)})
+                          "body": host.get("reboot_for") or "Review the restart checks for this host.",
+                          "href": updates_href(node, "restart")})
         if host.get("failed_units"):
             facts.append({"key": f"hostos:{node}:failed", "category": "degraded", "severity": "degraded",
                           "title": f"{node}: {', '.join(host['failed_units'][:3])} failed",
@@ -674,13 +750,17 @@ def _host(body):
 
 def check_now(body):
     """One host's OS read again now, for its card."""
-    facts = read(_host(body), refresh=True)
-    return {"ok": True, "facts": {**facts, "summary": summary(facts)}}
+    name = _host(body)
+    read(name, refresh=True)
+    return {"ok": True, "facts": report(name)["hosts"][name]}
 
 
 def upgrade_now(body):
     node = _host(body)
-    return {"ok": True, "operation": upgrade_start(node, OPS),
+    reviewed = body.get("reviewed_kernel")
+    if reviewed is None and VALIDATED.settings()["host"] == "validated":
+        reviewed = {}
+    return {"ok": True, "operation": upgrade_start(node, OPS, reviewed),
             "detail": f"Installing updates on {node}. Follow it under Jobs."}
 
 

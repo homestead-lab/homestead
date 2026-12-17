@@ -6,7 +6,7 @@ const fs = require("node:fs"), vm = require("node:vm");
 
 function card(report) {
   const ctx = { console, Date, Map, Set, Promise, document: { addEventListener() {} }, STATE: { data: {} },
-    $: () => null, $$: () => [], icon: () => "", safeHref: String,
+    $: () => null, $$: () => [], icon: () => "", safeHref: String, safeUrl: String,
     esc: v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`) };
   ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
   ctx.jsArg = s => JSON.stringify(String(s ?? "")); ctx.jsq = s => ctx.esc(ctx.jsArg(s));
@@ -45,4 +45,20 @@ test("every release-notes link has the same label", () => {
     part("kubevirt", { how: "helmchart", notes_url: "https://example.com/b" })] });
   assert.doesNotMatch(html, />Notes</);
   assert.equal((html.match(/Release notes/g) || []).length, 2);
+});
+
+
+test("up to date is independent of the test verdict for the installed version", () => {
+  const render = result => card({components: [part("cdi", {how: "helmchart", installed_validation: result})]}).html;
+  assert.match(render({status: "untested"}), /up to date[\s\S]*Installed version · No test result yet/);
+  const run = "https://github.com/homestead-lab/homestead/actions/runs/1234";
+  const inconclusive = render({status: "untested", inconclusive: true, reason: "Node checks failed", evidence: run});
+  assert.match(inconclusive, /Installed version · Test inconclusive · Node checks failed/);
+  assert.ok(inconclusive.includes(`href="${run}"`));
+  const passed = render({status: "validated", evidence: run});
+  assert.match(passed, /Installed version · Passed Homestead tests/);
+  assert.ok(passed.includes(`href="${run}"`));
+  const fixed = render({status: "bad", reason: "Disk import failed", workaround_available: true});
+  assert.match(fixed, /Known issue · workaround available · Disk import failed/);
+  assert.doesNotMatch(fixed, /Passed Homestead tests/);
 });

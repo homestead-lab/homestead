@@ -103,10 +103,10 @@ class HostMoveCapacityTests(unittest.TestCase):
 
     def test_unavailable_inventory_never_writes(self):
         self.objects["/api/v1/pods"] = urllib.error.HTTPError("pods", 503, "unavailable", {}, None)
-        with mock.patch.object(server.KUBE_HELPERS, "ksend") as send:
-            with self.assertRaises(urllib.error.HTTPError):
-                server.WORKLOADS.reviewed_host_move({**self.config, "confirm_capacity": True})
+        result, send, job = self.call("/api/move", {**self.config, "confirm_capacity": True})
+        self.assertEqual(503, result[0], result)
         send.assert_not_called()
+        job.assert_not_called()
 
     def test_all_replicas_must_fit_selected_host(self):
         self.current["spec"]["replicas"] = 2
@@ -198,15 +198,6 @@ class HostMoveCapacityTests(unittest.TestCase):
         other["spec"]["nodeName"] = "b"
         self.pods.append(other)
         self.assertTrue(server.WORKLOADS.preview_host_move(self.config)["capacity"]["blocked"])
-
-    def test_put_conflict_propagates_without_retry_or_second_fetch(self):
-        config = self.reviewed()
-        conflict = urllib.error.HTTPError("deployment", 409, "changed", {}, None)
-        with mock.patch.object(server.KUBE_HELPERS, "ksend", side_effect=conflict) as send:
-            with self.assertRaises(urllib.error.HTTPError):
-                server.WORKLOADS.reviewed_host_move(config)
-        send.assert_called_once()
-        self.assertEqual("10", send.call_args.args[2]["metadata"]["resourceVersion"])
 
     def test_managed_share_containers_cannot_bypass_addon_management(self):
         with mock.patch.object(server.OVERVIEW_ROUTES, "guard_managed_smb", side_effect=ValueError("managed add-on")):

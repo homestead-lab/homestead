@@ -44,17 +44,21 @@ Plain text is the default. A regular expression is matched in a separate
 process and gets 2 seconds of matching per alert a minute (the process's start-up
 is not counted).
 
-**Not read is never zero.** If an app is not running, could not be read, was
-beyond the minute's reads, or its expression ran out of time, the row says
-**Could not count** and the minute stays blank in the bars. It neither raises the
-alert nor ends one that is raised.
+**Not read is never zero.** If an app could not be read, was beyond the
+minute's reads, or its expression ran out of time, the row says **Not counted**
+and the minute stays blank in the bars. It neither raises the alert nor ends
+one that is raised.
+
+**An app that is not running writes nothing.** If an app of the alert is
+stopped or deleted, the row says so and its minutes count as no lines, so an
+alert it raised clears once its window has passed.
 
 ### Crash loops
 
 When a container has restarted since the last count, Homestead reads the log of
 the container before it as well, so the lines it wrote before it died count.
 Lines already counted are skipped, so none is counted twice. If that earlier log cannot be read (a node
-rebooted, say), that minute shows as **Could not count**, and counting carries
+rebooted, say), that minute shows as **Not counted**, and counting carries
 on the next minute. Restarts that happened before Homestead first looked, or
 before a different host became the leader, are not treated as news.
 

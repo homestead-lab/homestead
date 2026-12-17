@@ -16,7 +16,7 @@ an Unraid share does - `\\192.0.2.245\media`.
 ## The first share
 
 The first share installs Samba. It asks which address Samba answers on - one of
-[your VIPs](Networking#add-default-and-choose-workload-vips), or the next free one - because a share needs
+[your VIPs](Networking#add-default-and-choose-virtual-ips), or the next free one - because a share needs
 an address of its own on port 445. Samba is put in place before anything else,
 so a share that could not be served leaves nothing behind.
 
@@ -147,10 +147,17 @@ their own modified date, not the date they were deleted.
 
 Each shared volume is served from one host by Longhorn's share manager. With
 **Restart network shares quickly after a host failure** on (under
-**Settings → Hardware and storage**, and on by default), Longhorn moves it to
-another host within about a minute. When it is off, the share moves only after
-Kubernetes stops waiting for the host, which takes several minutes. The SMB server itself restarts on another
-host about 15 seconds after its host stops responding. A volume that is
+**Settings → Hardware and storage**), Longhorn moves it to another host within
+about a minute. Homestead enables this by default once two storage hosts are ready
+and can take a share. On a single-host cluster, leave this off so a share can
+restart on the same host after a power cut. If an earlier installation has it
+enabled, turn it off in Settings. When it is off on a multi-host cluster, Longhorn starts moving the
+share once Kubernetes marks the host as not ready, about a minute after the host
+stops answering. The share is usually back two or three minutes after the host
+stops answering. An app's choice for when its host fails does not keep the share
+on the host, but an app on the failed host still follows its own choice. The SMB
+server itself moves to another host on its own failover time, which also starts
+once Kubernetes marks the host as not ready. A volume that is
 rebuilding a copy stays readable and writable, so shares keep working during a
 rebuild.
 

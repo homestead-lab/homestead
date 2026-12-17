@@ -70,6 +70,19 @@ test("a verdict a minute or more old keeps its tone, dashed, and says how old", 
   assert.equal(pill.title, "A volume is rebuilding · checked 2m ago");
 });
 
+test("an old verdict carries its age in the pill's own text, not only on hover (#1797)", () => {
+  assert.equal(painted({ state: "degraded", summary: "A volume is rebuilding", age_s: 120 }).textContent, "DEGRADED · 2m ago");
+  assert.equal(painted({ state: "healthy", age_s: 59 }).textContent, "HEALTHY", "under a minute is current: no age");
+  assert.equal(painted({ state: "healthy", age_s: 300 }, { state: "healthy", age_s: 2 }).textContent, "HEALTHY", "a fresh answer drops it");
+  // Read out as a status when it changes: the age changes it once a minute, not on every 20 s read.
+  const { ctx, pill } = pillContext();
+  for (const age_s of [120, 140, 160, 179]) ctx.paintHealthPill({ state: "healthy", summary: "Fine", age_s });
+  assert.equal(pill.writes, 1);
+  ctx.paintHealthPill({ state: "healthy", summary: "Fine", age_s: 180 });
+  assert.equal(pill.textContent, "HEALTHY · 3m ago");
+  assert.equal(pill.writes, 2);
+});
+
 test("a verdict that could not be read is UNKNOWN and dashed, not CHECKING", () => {
   const pill = painted(null);
   assert.deepEqual(classes(pill), ["neutral", "pending", "ui-chip"]);

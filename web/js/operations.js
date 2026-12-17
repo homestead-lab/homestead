@@ -3,6 +3,163 @@ let operationTimer = null;
 let operationPanelOpen = false;
 
 const operationActive = operation => !["succeeded", "failed", "cancelled"].includes(operation.status);
+
+function moveNeedsAttention(job) {
+  return operationActive(job) && job.move?.phase === "paused";
+}
+
+function moveStepStatus(job) {
+  const move = job.move;
+  const component = move.child && STATE.data.operations?.find(item => item.id === move.child);
+  const running = move.phase === "waiting" && operationActive(job) && !move.checking;
+  let message = (job.message || "").replace(/^Move paused\. /, "");
+  let stage = move.checking ? "Checking health" : "";
+  if (running && component) {
+    if (component.status === "succeeded") {
+      stage = "Checking health";
+      message = "Update finished. Checking cluster health before continuing.";
+    } else {
+      stage = component.status === "queued" ? "Queued" : component.upgrade_stage || "Updating";
+      message = component.message || message;
+    }
+  }
+  // A move already in progress may still have a status saved by an older release.
+  if (running) message = message.replace(/\. Its latest output is in the job's Log, under Jobs\.$/, ".")
+    .replace(/^Waiting for the .+ upgrade in Jobs\.$/, "Waiting for the next update from the cluster.");
+  const pct = running && component?.kind === "platform-upgrade" && operationActive(component)
+    && component.progress > 0 && component.progress < 100 ? Math.round(component.progress) : null;
+  return {component, message, stage, pct};
+}
+
+function moveLogPanel(job, previous, finished) {
+  const id = job.move.child;
+  const same = previous?.dataset?.stepLog === id;
+  const state = same ? previous.querySelector("small").textContent : "";
+  const lines = same ? previous.querySelector("pre").textContent : "";
+  return `<details class="ui-more combo-log" data-mkey="log-${esc(id)}" data-disclosure="step-log-${esc(job.id)}"
+      data-step-log="${esc(id)}" data-step-parent="${esc(job.id)}" ontoggle="toggleMoveLog(this)">
+    <summary>${finished ? "Step log" : "Live log"}<small class="dim">${esc(state)}</small></summary>
+    <pre class="mono" tabindex="0" aria-label="Upgrade step output">${esc(lines)}</pre>
+  </details>`;
+}
+
+function moveLogLines(data) {
+  const lines = (data.history || []).map(row => {
+    const time = new Date(row.t);
+    const stamp = fmtLogClock(time);
+    return [stamp, row.m].filter(Boolean).join("  ");
+  });
+  for (const source of data.sources || []) {
+    lines.push(...[source.title, source.note, source.text].filter(Boolean));
+  }
+  return lines.join("\n") || data.message || "Waiting for the first log entry…";
+}
+
+window.toggleMoveLog = panel => {
+  panel.stepPoll?.stop();
+  if (!panel.open || !panel.isConnected) return;
+  const {stepLog:id, stepParent:parent} = panel.dataset;
+  const state = panel.querySelector("small"), output = panel.querySelector("pre");
+  const current = () => panel.isConnected && panel.open && panel.dataset.stepLog === id && panel.dataset.stepParent === parent;
+  let completed;
+  state.textContent = "Loading…";
+  panel.stepPoll = UI.poll(async signal => {
+    if (!current()) return false;
+    try {
+      const read = key => api(`/api/operations/log?id=${encodeURIComponent(key)}`, {keep:true,signal});
+      const data = completed || await read(id);
+      if (!current() || UI.pollCancelled(signal) || data.id !== id) return false;
+      let live = operationActive(data);
+      let lines = moveLogLines(data);
+      if (parent && data.status === "succeeded" && data.finished_at) {
+        // Once the installer stops, only the parent records recovery checks.
+        // Follow those until this step ends. Never mix two hosts' output.
+        completed = data;
+        const move = await read(parent);
+        if (!current() || UI.pollCancelled(signal) || move.id !== parent) return false;
+        live = operationActive(move) && move.move?.child === id && move.move.phase === "waiting";
+        if (live) {
+          const history = (move.history || []).filter(row => row.t >= data.finished_at && !row.output);
+          if (history.length) lines += "\n" + moveLogLines({history});
+        }
+      }
+      const selection = window.getSelection?.();
+      if (selection && !selection.isCollapsed && selection.containsNode(output, true)) return;
+      const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 12;
+      lines = lines.slice(-16000);
+      if (output.textContent !== lines) {
+        output.textContent = lines;
+        if (follow) output.scrollTop = output.scrollHeight;
+      }
+      state.textContent = live ? "Every 3 seconds" : "Finished";
+      return live;
+    } catch (error) {
+      if (!current() || UI.pollCancelled(signal)) return false;
+      state.textContent = "Unavailable · Retrying";
+    }
+  }, 3000);
+};
+
+function moveProgress(job, previous) {
+  if (job.kind !== "combination-move" || !job.move) return "";
+  const {steps, completed, child, phase} = job.move;
+  const paused = moveNeedsAttention(job);
+  const {component, message:reason, stage, pct} = moveStepStatus(job);
+  const prep = job.move.preparation;
+  const preparing = prep === "check" || prep === "snapshot";
+  const link = component ? UI.button(preparing ? "View storage checks" : "View component update", `openJob(${jsArg(child)})`, {size:"sm"}) : "";
+  const recovery = paused && job.move.review_recovery;
+  const releaseReview = recovery && job.move.release_review;
+  const controllerReview = recovery && job.move.controller_review;
+  const notice = paused ? UI.callout("warn", controllerReview ? "Kubernetes update paused" : releaseReview ? "Homestead updated · Review required" : recovery ? "First host monitoring paused" : preparing ? "Storage preparation stopped" : `Paused at step ${completed + 1} of ${steps.length}`,
+    `<div>${esc(reason)}</div>`, {className:"combo-notice", actions:recovery ? moveRecoveryButton(job.id) : link}) : "";
+  const storage = preparing && !paused && operationActive(job) ? UI.callout("info","Checking copies before the first restart",esc(reason),{actions:link})
+    : prep === "done" ? UI.chip("Storage prepared","ok") : prep === "skip" ? UI.chip("Storage preparation skipped","neutral") : "";
+  const cleanup = job.move.cleanup && job.status === "succeeded" ? UI.callout("ok","Final health checks passed",
+    "You can now remove the snapshots created for this upgrade. Freeing the space can take time.",
+    {actions:UI.button("Review snapshot cleanup",`reviewMoveCleanup(${jsArg(job.id)})`,{size:"sm",attrs:'data-need="admin"'})}) : "";
+  const timeline = UI.steps(steps.map((step, index) => {
+    let status = "Waiting", tone = "neutral";
+    const observing = phase === "observing";
+    const active = operationActive(job) && !paused && !preparing && index === completed - (observing ? 1 : 0);
+    if (active && observing) {
+      status = "Monitoring first host";
+      tone = "info";
+    } else if (releaseReview && index === completed) {
+      status = "Updated · Review needed";
+      tone = "warn";
+    } else if (recovery && !releaseReview && !controllerReview && index === completed - 1) {
+      status = "Updated · Monitoring paused";
+      tone = "warn";
+    } else if (index < completed) {
+      status = "Health checks passed";
+      tone = "ok";
+    } else if (index === completed && paused && !preparing && (!recovery || controllerReview)) {
+      status = "Needs attention";
+      tone = "warn";
+    } else if (!operationActive(job)) {
+      status = index === completed && child ? "Check update job" : "Stopped";
+    } else if (active) {
+      const stopped = component && ["failed", "cancelled"].includes(component.status);
+      status = stopped ? "Check update job" : stage || (child ? "Updating" : "Checking");
+      if (pct !== null && !stopped) status += ` · ${pct}%`;
+      tone = stopped ? "warn" : "info";
+    }
+    return {title:step.name, asideHtml:UI.chip(status,tone),
+      detailHtml:`<div class="combo-delta"><span>${esc(step.from)}</span> → <strong>${esc(step.to)}</strong></div>`
+        + (active && reason ? `<div class="combo-wait">${esc(reason)}</div>` : "")
+        + (active && phase === "waiting" && child && previous !== false
+          ? moveLogPanel(job, previous, ["failed","cancelled"].includes(component?.status)) : "")
+        + (active && observing && job.status === "running" && job.move.monitoring_until
+          ? `<div class="combo-monitor"><span>Monitoring until ${fmtNext(job.move.monitoring_until * 1000)}</span>${
+            window.can?.("admin") ? UI.button("Skip remaining wait…", `reviewMoveRecovery(${jsArg(job.id)}, true)`,
+              {size:"sm", attrs:'data-need="admin"'}) : ""}</div>` : "")
+        + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
+  }));
+  const linkedAbove = paused || (preparing && operationActive(job)) || (phase === "waiting" && previous !== false && operationActive(job));
+  return `${notice}${cleanup || storage}<div class="combo-timeline">${timeline}</div>${linkedAbove ? "" : link}`;
+}
+
 // A job's chip tone (UI.chip), here and in the VM imports list.
 const operationTone = status => status === "succeeded" ? "ok" : status === "failed" ? "bad" :
   status === "cancelled" ? "neutral" : "warn";
@@ -16,8 +173,25 @@ function operationAge(value) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
+// Compare the source we rendered. The browser normalises HTML and the user
+// may have opened disclosures or moved focus since the last paint.
+const jobMarkup = new WeakMap();
+function writeJobMarkup(host, html) {
+  if (jobMarkup.get(host) === html) return false;
+  if (typeof paintPart === "function") paintPart(host, html);
+  else host.innerHTML = html;
+  jobMarkup.set(host, html);
+  return true;
+}
+
 function renderOperations() {
   const tray = $("#jobTray"), items = STATE.data.operations || [];
+  // Restart impact depends on jobs starting and finishing, not progress ticks.
+  const jobs = JSON.stringify(items.map(job => [job.id, operationActive(job)]));
+  if (STATE.data.impactJobs !== jobs) {
+    STATE.data.impactJobs = jobs;
+    STATE.data.jobRevision = (STATE.data.jobRevision || 0) + 1;
+  }
   window.HealthInsights?.liveJobs(items,STATE.operationsStale);
   const active = items.filter(operationActive);
   // Clearing one at a time is fine for a stray failure and tedious after a
@@ -33,7 +207,7 @@ function renderOperations() {
   }
   if (!items.length) {
     tray.classList.add("hidden");
-    $("#jobList").innerHTML = "";
+    writeJobMarkup($("#jobList"), "");
     paintJobsDialog();
     if (window.paintBell) paintBell();
     if (window.uvmCopiesPaint) uvmCopiesPaint();
@@ -42,37 +216,39 @@ function renderOperations() {
   tray.classList.remove("hidden");
   tray.classList.toggle("open", operationPanelOpen);
   const latest = active[0] || items[0];
-  $("#jobSummary").innerHTML = `<span class="jobpulse ${active.length ? "" : "idle"}"></span>
+  writeJobMarkup($("#jobSummary"), `<span class="jobpulse ${active.length ? "" : "idle"}"></span>
     <span class="jobsummarycopy"><b>${active.length ? `${active.length} active job${active.length === 1 ? "" : "s"}` : "Recent jobs"}</b>
     <small>${esc(latest.title)} · ${esc(latest.message || latest.status)}</small></span>
     ${active.length ? `<span class="jobsummarypct">${Math.round(latest.progress || 0)}%</span>` : ""}
-    <span class="jobchev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></span>`;
+    <span class="jobchev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></span>`);
   $("#jobSummary").setAttribute("aria-expanded", String(operationPanelOpen));
-  const list = items.slice(0, 12).map(operationCard).join("");
-  $("#jobList").innerHTML = list;
+  const list = items.slice(0, 12).map(item => operationCard(item, false)).join("");
+  writeJobMarkup($("#jobList"), list);
   paintJobsDialog();
   if (window.paintBell) paintBell();
   if (window.uvmCopiesPaint) uvmCopiesPaint();
   if (window.applyRole) window.applyRole();
 }
 
-function operationCard(operation) { return `<article class="jobitem" data-operation="${esc(operation.id)}">
+function operationCard(operation, previous) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
     <div class="jobitemtop"><div><b>${UI.statusDot(({succeeded:"ok",failed:"bad",cancelled:"neutral"})[operation.status] || "warn")}${esc(operation.title)}</b>
-      <span>${esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "")}${esc(operation.resource?.kind || operation.kind)}</span></div>
-      ${UI.chip(operation.status, operationTone(operation.status))}</div>
-    ${operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
-    <div class="jobfoot"><span>${esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
+      <span>${operation.move?.phase === "preparing" ? "Before step 1 · Storage checks" : operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
+      ${UI.chip(moveNeedsAttention(operation) ? "Paused" : operation.status, operationTone(operation.status))}</div>
+    ${moveProgress(operation, previous)}
+    ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
+    <div class="jobfoot"><span>${operation.move && operationActive(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
     <div class="jobactions">
       <span class="jobactions-side"><button class="btn sm" data-tip="Every step the job has taken, and the output of the process doing the work" onclick="operationLog(${jsq(operation.id)})">${icon("log")}Log</button>${operationActive(operation) || operation.dismissible === false ? "" : `<button class="btn sm" data-need="operator" data-tip="Remove this finished job from the list. Volumes and the records needed for recovery are kept." onclick="dismissOperation(${jsq(operation.id)})">Dismiss</button>`}</span>
-      <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">Open</button>
+      <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">${operation.move ? "Updates" : "Open"}</button>
       ${operation.preparation_archivable ? `<button class="btn sm" data-need="admin" onclick="selfDataArchiveReview(${jsq(operation.id)})">Archive preparation</button>` : ""}
       ${operation.power_recovery ? `<button class="btn sm" data-need="admin" onclick="powerRecoveryReview(${jsq(operation.id)})">Check outcome</button>` : ""}
       ${operation.storage_recovery ? `<button class="btn sm" data-need="admin" onclick="storageRecoveryReview(${jsq(operation.id)})">Review storage move</button>` : ""}
       ${operation.host_gone_endable ? `<button class="btn sm" data-need="admin" data-tip="For a job whose host was removed. Review what it left behind, then end it so that it no longer holds anything back." onclick="hostGoneReview(${jsq(operation.id)})">End job for removed host</button>` : ""}
       ${operation.mutation_recovery ? `<button class="btn sm" data-need="admin" onclick="powerRecoveryReview(${jsq(operation.id)},${operation.kind === 'import-create' ? "'import'" : 'true'})">Check ${operation.kind === "k3s-cluster" ? "batch" : operation.kind === "import-create" ? "import" : "save"} outcome</button>` : ""}
+      ${operation.mutation_recovery && operation.kind === "vm-create" && operation.status === "failed" ? `<button class="btn sm danger" data-need="admin" data-tip="Shows what this create made and what removing it takes away" onclick="vmCreateRemoveReview(${jsq(operation.id)})">Remove kept resources</button>` : ""}
       ${operation.resumable ? `<button class="btn sm pri" data-need="admin" data-tip="Run the remaining steps, starting from the one where it stopped" onclick="resumeOperation(${jsq(operation.id)})">Resume job</button>` : ""}
       ${operation.cleanable ? `<button class="btn sm ${operation.tracking_only || ["disk-retire", "helm"].includes(operation.kind) ? "" : "danger"}" data-need="admin" data-tip="${operation.tracking_only ? "Review the resources that were kept and the recovery choices. Nothing is deleted." : ["disk-retire", "helm"].includes(operation.kind) ? "Shows what it restores" : "Shows what it left behind and what cleaning up removes"}" onclick="cancelOperation(${jsq(operation.id)})">${operation.tracking_only ? "Review kept resources" : "Clean up"}</button>` : ""}
-      ${operation.cancellable ? `<button class="btn sm danger" data-need="${operation.copy_recovery ? "admin" : "operator"}" data-tip="Shows what can be stopped or recovered before anything changes" onclick="cancelOperation(${jsq(operation.id)})">${operation.rename_recovery || operation.copy_recovery ? "Check outcome" : operation.status === "cancelling" ? "Cancel again" : "Cancel job"}</button>` : ""}
+      ${operation.cancellable ? `<button class="btn sm danger" data-need="${operation.copy_recovery || operation.move ? "admin" : "operator"}" data-tip="Shows what can be stopped or recovered before anything changes" onclick="cancelOperation(${jsq(operation.id)})">${operation.rename_recovery || operation.copy_recovery ? "Check outcome" : operation.status === "cancelling" ? "Cancel again" : operation.move ? "Cancel remaining steps" : "Cancel job"}</button>` : ""}
     </div>
   </article>`; }
 
@@ -83,24 +259,39 @@ function paintJobsDialog() {
   const host = $("#jobsDialogList");
   if (!host) return;
   const items = STATE.data.operations || [];
-  const attention = items.filter(item => item.status === "failed");
-  const active = items.filter(operationActive);
+  const attention = items.filter(item => item.status === "failed" || moveNeedsAttention(item));
+  const active = items.filter(item => operationActive(item) && !moveNeedsAttention(item));
   const completed = items.filter(item => ["succeeded", "cancelled"].includes(item.status));
   const selected = items.find(item => item.id === selectedJobId) || attention[0] || active[0] || completed[0];
   selectedJobId = selected?.id || "";
   // Capture disclosure state before replacing the DOM; polling must not close it.
   const expanded = [...host.querySelectorAll("details[open][data-disclosure]")].map(el => [el.dataset.disclosure, el.closest("[data-operation]")?.dataset.operation || ""]);
   const rows = items => items.map(item => ({key:item.id, title:item.title,
-    tone:({succeeded:"ok",failed:"bad",cancelled:"neutral"})[item.status] || "warn", detail:`${item.status}${item.resource?.namespace ? ` · ${item.resource.namespace}` : ""}`, attention:item.status === "failed"}));
+    tone:({succeeded:"ok",failed:"bad",cancelled:"neutral"})[item.status] || "warn", detail:`${moveNeedsAttention(item) ? "Paused" : item.status}${item.resource?.namespace ? ` · ${item.resource.namespace}` : ""}`, attention:item.status === "failed" || moveNeedsAttention(item)}));
   const stale = STATE.operationsStale ? UI.callout("warn", "Connection lost", "The last known status is shown. Homestead keeps checking, and does not assume the jobs have finished.") : "";
-  host.innerHTML = stale + (selected ? UI.masterDetail([
+  const previous = host.querySelector?.("details[data-step-log]");
+  // The resolver briefly clears the child between steps. Follow the next
+  // step of this same move, never another job's output.
+  if (previous) host.followMove = previous.open ? previous.closest("[data-operation]")?.dataset.operation : "";
+  if (selected?.id !== host.followMove) host.followMove = "";
+  const html = stale + (selected ? UI.masterDetail([
     {key:"attention", title:`Needs attention · ${attention.length}`, items:rows(attention)},
     {key:"active", title:`Running · ${active.length}`, items:rows(active)},
     {key:"Completed", title:`Completed · ${completed.length}`, items:rows(completed), collapsed:true}
-  ], selectedJobId, operationCard(selected), {label:"Jobs", detailLabel:"Selected job", onSelect:id => `selectJob(${jsArg(id)})`}) : '<div class="empty small">No jobs.</div>');
+  ], selectedJobId, operationCard(selected, previous), {label:"Jobs", detailLabel:"Selected job", onSelect:id => `selectJob(${jsArg(id)})`}) : '<div class="empty small">No jobs.</div>');
+  if (!writeJobMarkup(host, html)) return;
+  if (previous && !previous.isConnected) previous.stepPoll?.stop();
+  if (host.followMove) {
+    const log = host.querySelector("details[data-step-log]");
+    if (log) log.open = true;
+  }
   if (selected) {
     // A running job is never cleared; only a finished one kept back is a record.
-    if (selected.dismissible === false && !operationActive(selected)) host.querySelector(".dialog-master-content .jobfoot").insertAdjacentHTML("afterend", '<p class="ui-help">This recovery record is kept until its outcome is resolved.</p>');
+    if (selected.dismissible === false && !operationActive(selected)) {
+      const reason = selected.kind === "platform-upgrade" ? "The move to a tested set still needs this update result."
+        : "This recovery record is kept until its outcome is resolved.";
+      host.querySelector(".dialog-master-content .jobfoot").insertAdjacentHTML("afterend", `<p class="ui-help">${reason}</p>`);
+    }
   }
   for (const detail of host.querySelectorAll("details[data-disclosure]")) {
     if (expanded.some(([label, id]) => label === detail.dataset.disclosure && id === (detail.closest("[data-operation]")?.dataset.operation || ""))) detail.open = true;
@@ -150,6 +341,11 @@ window.operationActive = operationActive;
 // back to 3 s (refreshOperations(true)).
 const OPERATION_POLL = {active: 3000, settled: 10000, idle: 15000, hidden: 60000, settleAfter: 60000};
 let operationsSeen = "", operationsChangedAt = 0;
+// The minute last drawn: job ages ("2m") move on even when the jobs do not.
+// Equal markup is still skipped (writeJobMarkup), so this costs at most one
+// morph a minute.
+let operationsMinute = -1;
+const currentMinute = () => Math.floor(Date.now() / 60000);
 
 function operationPollDelay(immediate) {
   if (document.hidden) return OPERATION_POLL.hidden;
@@ -169,14 +365,26 @@ async function refreshOperations(immediate = false) {
   if (!ME) return;
   if (immediate) operationsChangedAt = Date.now();
   try {
+    const previousMove = window.currentCombinationMove?.();
     // keep: the tray outlives every page. A read abandoned by navigating away
     // never settles, which stopped this loop for good - the job an App Store
     // install started sat at "queued" while its container ran.
-    STATE.data.operations = await api("/api/operations", { keep: true });
+    const wasStale = STATE.operationsStale;
+    STATE.data.operations = await api("/api/operations", { keep: true, timeout:30000 });
     STATE.operationsStale = false;
+    const currentMove = window.currentCombinationMove?.();
+    if (previousMove?.id !== currentMove?.id || previousMove?.move.completed !== currentMove?.move.completed) {
+      if ($("#settingsComponents")) window.clusterComponentsPaint?.();
+    }
+    if (previousMove?.updated_at !== currentMove?.updated_at || previousMove?.move.phase !== currentMove?.move.phase)
+      window.refreshCombinationMove?.();
     const seen = JSON.stringify(STATE.data.operations);
-    if (seen !== operationsSeen) { operationsSeen = seen; operationsChangedAt = Date.now(); }
-    renderOperations();
+    const changed = seen !== operationsSeen || wasStale || immediate || STATE.data.impactJobs === undefined;
+    if (changed) { operationsSeen = seen; operationsChangedAt = Date.now(); }
+    if (changed || currentMinute() !== operationsMinute) {
+      operationsMinute = currentMinute();
+      renderOperations();
+    }
   } catch (_) { STATE.operationsStale = true; paintJobsDialog(); }
   if (!ME) return;
   scheduleOperations(operationPollDelay(immediate));
@@ -320,7 +528,7 @@ window.resumeOperation = async id => {
 const STORAGE_RECOVERY = UI.reviewFlow({
   loading: () => {
     window.__reclassTimer?.stop?.(); window.__reclassWatchToken = null;
-    modal("Review storage move", '<div id="storageRecoveryContent"><div class="empty"><span class="spin2"></span>Checking this move…</div></div>', true, "operation-review");
+    modal("Review storage move", '<div id="storageRecoveryContent" class="ui-stack"><div class="empty"><span class="spin2"></span>Checking this move…</div></div>', true, "operation-review");
   },
   live: () => !!$("#storageRecoveryContent"),
   preview: async id => {
@@ -339,34 +547,35 @@ const STORAGE_RECOVERY = UI.reviewFlow({
     review.host = host;
     const {plan: p, tokens, action, forward} = review;
     const rollback = !!forward && p.can_rollback === true;
-    const phases = {stop:"Stopping apps and VMs",copy:"Copying and checking",cutover:"Switching storage",restart:"Restarting apps and VMs",done:"Complete"};
-    const leads = {stop:"Continue stopping the affected apps and VMs before copying their data.",
+    if (p.awaiting_cutover && $("#mtitle")) $("#mtitle").textContent = "Review the write pause";
+    const phases = {seed:"Copying files online",stop:p.awaiting_cutover ? "Waiting for write-pause approval" : "Stopping apps and VMs",copy:"Copying and checking",cutover:"Switching storage",restart:"Restarting apps and VMs",done:"Complete"};
+    const leads = {seed:"Continue the online copy while the original stays in use.", stop:p.awaiting_cutover ? "Pause the listed writers, sync the latest changes, and compare file checksums before switching to the replacement." : "Continue stopping the affected apps and VMs before copying their data.",
       copy:"Continue copying and checking the data. The apps and VMs stay stopped during the copy.",
       cutover:"Switch to the checked copy. Restarting the apps and VMs has its own capacity review.",
       restart:"Restart the apps and VMs on the copied volume after new capacity checks. The original data is kept."};
-    const rollbackAck = "Roll back. Restart on the original volume, and keep the copy under Volumes as an old copy to remove later.";
-    const labels = {continue:"Continue move", retry:"Retry step", finish:"Finish move", rollback:"Roll back to original", pause:"Pause move"};
+    const rollbackAck = "Restart on the original volume. Keep the replacement as an old copy.";
+    const labels = {continue:p.awaiting_cutover ? "Pause writes and switch" : "Continue move", retry:"Retry step", finish:"Finish move", rollback:"Roll back to original", pause:"Pause move"};
     const issues = p.blockers.length ? p.blockers : p.warnings;
     const writeNames = {accepted:"Confirmed",intent:"No receipt",uncertain:"Response lost",unverified:"Unverified receipt",refused:"Rejected"};
     const lead = action === "continue" ? leads[p.phase] || "Continue from the confirmed steps after new safety checks." :
-      action === "retry" ? "Retry the paused step with new safety checks and a new time limit. Nothing whose outcome is unknown is sent again." :
-      action === "finish" ? "The copy has been checked. Finishing the move switches to the copied volume and starts the apps and VMs on it, after new capacity checks. The original data is kept." :
-      action === "rollback" ? "This move cannot continue as it is. Rolling it back starts what it stopped again on the original volume, which was never released. The copy is kept." :
+      action === "retry" ? "Recheck safety and retry the paused step. Unconfirmed actions will not repeat." :
+      action === "finish" ? "Check capacity, switch to the verified copy and restart apps and VMs. The original data stays." :
+      action === "rollback" ? "The move is blocked. Restart on the original volume and keep the copy." :
       action === "pause" ? "Pause the next steps without deleting data or rolling back. A copy that is already running can still finish." :
       "This move must be checked before it can continue. Its apps, VMs and data have been left in place.";
-    host.innerHTML = UI.lead(lead + (rollback ? " It can also be rolled back, which starts what it stopped again on the original volume. That volume was never released, and the copy is kept." : "")) +
+    host.innerHTML = UI.lead(lead) +
       (issues.length ? UI.callout(p.blockers.length ? "bad" : "warn", p.blockers.length ? "Needs attention" : "Check before continuing", `<ul>${issues.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`) : "") +
       UI.facts([["Volume",esc(p.claim)],["Stage",esc(phases[p.phase] || p.phase)],["Storage",`${esc(p.from_class || "—")} → ${esc(p.to_class || "—")}`],
         ...(p.status === "failed" && p.can_rollback === false && p.rollback?.blockers?.length ? [["Roll back",esc(p.rollback.blockers.join(" "))]] : [])]) +
-      UI.section("Current position", `<p>${esc(p.message || "Waiting for the next step")}</p>`) +
-      UI.more("Apps, VMs and kept resources", UI.table(["App or VM","Type"], (p.workloads || []).map(c=>[esc(c.name),esc(c.kind)])) +
-        UI.table(["Resource","Last request","Now"], p.resources.map(r=>[esc(r.resource?.name || "—"),esc(writeNames[r.receipt] || r.receipt),esc(r.relationship)]))) +
+      `<p class="ui-help">${esc(p.message || "Waiting for the next step")}</p>` +
+      UI.more("Apps, VMs and kept resources", UI.table([{label:"App or VM"},{label:"Type"}], (p.workloads || []).map(c=>[esc(c.name),esc(c.kind)])) +
+        UI.table([{label:"Resource"},{label:"Last request"},{label:"Now"}], p.resources.map(r=>[esc(r.resource?.name || "—"),esc(writeNames[r.receipt] || r.receipt),esc(r.relationship)]))) +
       (action ? UI.ack("storageRecoveryAck", action === "pause" ? "Pause the move. A copy that is already running still finishes." :
-        action === "rollback" ? rollbackAck : "Continue despite the warnings", {onchange:"storageRecoveryReady()"}) : "") +
-      (rollback ? UI.ack("storageRecoveryRollbackAck", rollbackAck, {onchange:"storageRecoveryReady()"}) : "") +
+        action === "rollback" ? rollbackAck : p.awaiting_cutover ? "Pause writes, verify and switch" : issues.length ? "Continue despite the warnings" : "Proceed with this step", {onchange:"storageRecoveryReady()"}) : "") +
+      (rollback ? UI.more("Roll back to the original volume", UI.ack("storageRecoveryRollbackAck", rollbackAck, {onchange:"storageRecoveryReady()"}) +
+        UI.button(labels.rollback, "storageRecoveryApply('rollback')", {id:"storageRecoveryRollback",disabled:true})) : "") +
       UI.actions(UI.cancel("Close") + UI.button("Refresh review", `storageRecoveryReview(${jsArg(id)})`) +
-        (rollback ? UI.button(labels.rollback, "storageRecoveryApply('rollback')", {id:"storageRecoveryRollback",disabled:true}) : "") +
-        (action ? UI.button(labels[action], "storageRecoveryApply()", {kind:"pri",id:"storageRecoveryApply",disabled:true}) : ""));
+        (action ? UI.button(labels[action], "storageRecoveryApply()", {kind:"pri",id:"storageRecoveryApply",disabled:true,attrs:'data-review-ack="storageRecoveryAck"'}) : ""));
   },
   failed: error => {
     const host = $("#storageRecoveryContent");
@@ -504,6 +713,59 @@ window.powerRecoveryReview = (id, mutation = false) => POWER_RECOVERY.open({id, 
 window.powerRecoveryReady = () => POWER_RECOVERY.ready();
 window.powerRecoveryResolve = () => POWER_RECOVERY.apply();
 
+/* Remove what a Create VM left after an uncertain error. The review lists
+   each object the job's write record made and whether it goes: only what
+   this attempt provably made is removed, and a VM of that name that is not
+   this attempt's keeps everything it may use. The typed VM name confirms. */
+const removalKind = kind => ({VirtualMachine:"VM",PersistentVolumeClaim:"Volume"})[kind] || kind;
+const VM_CREATE_REMOVAL = UI.reviewFlow({
+  loading: () => modal("Remove kept resources", '<div id="vmCreateRemoveLoading" class="empty"><span class="spin2"></span>Checking the current resources…</div>', true, "operation-review"),
+  live: () => !!$("#vmCreateRemoveLoading"),
+  preview: async ({id}) => {
+    const review = await api("/api/operations/vm-recovery/removal-preview", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})});
+    const p = review.plan;
+    if (!p || typeof p.blocked !== "boolean" || (!p.blocked && !review.capacity_token)) throw new Error("The removal review is incomplete. Nothing was removed.");
+    return {id, ...review};
+  },
+  render: review => {
+    const p = review.plan;
+    if ($("#mtitle")) $("#mtitle").textContent = `Remove kept resources · ${p.confirm || "VM"}`;
+    $("#mbody").innerHTML = UI.lead(`Review what the failed create of <b>${esc(p.confirm || "this VM")}</b> left behind.`) +
+      (p.blocked ? UI.callout("bad", "Nothing can be removed now", (p.blockers || []).map(esc).join("<br>")) : "") +
+      UI.section("Kept resources", UI.table([{label:"Resource"},{label:"Now"},{label:"Outcome"}], (p.resources || []).map(row => [
+        `${esc(removalKind(row.resource.kind))} · ${esc(row.resource.name)}`, esc(row.relationship), row.remove ? "Removed" : row.with_vm ? "Removed with the VM" : "Kept"]))) +
+      UI.notices((p.warnings || []).map(w => ["warn", w])) +
+      (!p.blocked ? UI.typedConfirm({id: "vmCreateRemoveName", expect: p.confirm, oninput: "vmCreateRemoveReady()"}) : "") +
+      UI.actions(UI.cancel("Cancel") + (!p.blocked ? UI.button("Remove resources", "vmCreateRemoveApply()", {kind: "danger", id: "vmCreateRemoveApply", disabled: true}) : ""));
+    if ($(".modalbox")) $(".modalbox").scrollTop = 0;
+  },
+  failed: error => {
+    $("#mbody").innerHTML = UI.callout("bad", "", esc(error.message)) + UI.actions(UI.cancel("Close"));
+  },
+  blocked: review => review.plan.blocked, button: "vmCreateRemoveApply",
+  check: () => typedConfirmMatches("vmCreateRemoveName"),
+  apply: async review => {
+    const button = $("#vmCreateRemoveApply");
+    button.disabled = true;
+    try {
+      const result = await api("/api/operations/vm-recovery/remove", {method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({id:review.id,capacity_token:review.capacity_token,confirm:review.plan.confirm})});
+      if (result.operation) noteOperation(result.operation);
+      toast(result.detail, result.ok ? "ok" : result.removed ? "warn" : "bad"); closeModal();
+    } catch (error) {
+      if ($("#vmCreateRemoveApply") === button) {
+        $("#mbody").insertAdjacentHTML("afterbegin", UI.callout("bad", "", `${esc(String(error.message).replace(/\.$/, ""))}. Review again before removing anything.`));
+        if ($(".modalbox")) $(".modalbox").scrollTop = 0;
+      }
+      toast(error.message, "bad");
+    }
+  },
+  after: () => refreshOperations(true),
+});
+window.vmCreateRemoveReview = id => VM_CREATE_REMOVAL.open({id});
+window.vmCreateRemoveReady = () => VM_CREATE_REMOVAL.ready();
+window.vmCreateRemoveApply = () => VM_CREATE_REMOVAL.apply();
+
 /* A disk job whose host was removed (V2 preparation, storage allocation,
    runtime maintenance) can never finish and is never forgotten. The review
    checks the host's identity afresh and lists what the job may have left on
@@ -523,14 +785,14 @@ window.hostGoneReview = async id => {
     HOST_GONE = {id, ...review};
     $("#mbody").innerHTML = UI.lead(p.blocked
         ? `This job is tied to <b>${esc(p.node)}</b>. Homestead checks that the host has been removed before the job can be ended.`
-        : `It is tied to <b>${esc(p.node)}</b>, which has been removed, so it cannot finish. Ending it keeps its record and releases what it held back.`) +
-      UI.callout(p.blocked ? "bad" : "warn", p.blocked ? "Not ready to end" : "Nothing on the host is changed",
+        : `This job cannot finish because <b>${esc(p.node)}</b> was removed. Its history stays.`) +
+      UI.callout(p.blocked ? "bad" : "warn", p.blocked ? "Cannot end this job" : "Effect on the host",
         p.blocked ? (p.blockers || []).map(esc).join("<br>") : (p.warnings || []).map(esc).join("<br>")) +
-      UI.section("What may remain on the machine", hostGoneList(p.left_on_host)) +
+      UI.section("On the removed host", hostGoneList(p.left_on_host)) +
       ((p.left_in_cluster || []).length ? UI.section("Left in the cluster", hostGoneList(p.left_in_cluster)) : "") +
-      UI.section("Released when it ends", hostGoneList(p.released)) +
+      UI.more("Tasks this will unblock", hostGoneList(p.released)) +
       (!p.blocked ? UI.typedConfirm({ id: "hostGoneName", expect: p.confirm, oninput: "hostGoneReady()" }) +
-        UI.ack("hostGoneAck", "The lists were checked, and the job can be ended", {onchange:"hostGoneReady()"}) : "") +
+        UI.ack("hostGoneAck", "I checked what will remain.", {onchange:"hostGoneReady()"}) : "") +
       UI.actions(UI.cancel("Keep the job") + UI.button("End job", "hostGoneResolve()", {kind:"danger", id:"hostGoneApply", disabled:true}));
     if ($(".modalbox")) $(".modalbox").scrollTop = 0;
   } catch (error) {
@@ -644,7 +906,7 @@ window.operationLog = async id => {
   modal(`Log · ${title}`, `<div class="logtools"><span id="oplogState"><span class="spin2"></span> Loading</span>
       <label class="switch"><input type="checkbox" id="oplogFollow" checked> Follow latest</label></div>
     <div id="oplogBody"></div>`, true);
-  const stamp = t => { const d = new Date(t); return isNaN(d) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }); };
+  const stamp = t => fmtLogClock(t);
   const followLatest = () => {
     if (!$("#oplogFollow")?.checked) return;
     const steps = $("#oplogBody .oplog-steps");
@@ -657,17 +919,25 @@ window.operationLog = async id => {
   const poll = async signal => {
     if ($("#modal").classList.contains("hidden") || !$("#oplogBody")) return false;
     if (polling || window.__logSequence !== sequence) return window.__logSequence === sequence;
+    const selected = () => {
+      const selection = window.getSelection?.();
+      if (!selection || selection.isCollapsed || !selection.containsNode($("#oplogBody"), true)) return false;
+      $("#oplogState").textContent = "Updates paused while text is selected";
+      return true;
+    };
+    if (selected()) return;
     polling = true;
     let d;
     try { d = await api(`/api/operations/log?id=${encodeURIComponent(id)}`, signal ? { keep: true, signal } : undefined); }
     catch (e) { if (!UI.pollCancelled(signal) && window.__logSequence === sequence && $("#oplogState")) $("#oplogState").textContent = e.message; return; }
     finally { polling = false; }
     if (window.__logSequence !== sequence || $("#modal").classList.contains("hidden") || !$("#oplogBody")) return;
+    if (selected()) return;
     const follow = $("#oplogFollow")?.checked;
     const box = $(".modalbox"), outerScroll = box?.scrollTop || 0;
     const stepScroll = $("#oplogBody .oplog-steps")?.scrollTop || 0;
     const kept = new Map([...$$("#oplogBody pre")].map(pre => [pre.dataset.source, pre.scrollTop]));
-    $("#oplogBody").innerHTML = `<div class="between oplog-head">${UI.chip(d.status, operationTone(d.status))}
+    const html = `<div class="between oplog-head">${UI.chip(d.status, operationTone(d.status))}
         <span class="small">${esc(d.message || "")}</span><b class="mono">${Math.round(d.progress || 0)}%</b></div>
       <div class="jobmeter"><span class="${d.status === "failed" ? "failed" : ""}" style="width:${Math.max(2, Math.min(100, d.progress || 0))}%"></span></div>
       <div class="ctitle" style="margin-top:14px">Steps</div>
@@ -678,10 +948,12 @@ window.operationLog = async id => {
         ${src.kind === "disk-copy" ? operationCopyProgress(src.progress, operationActive(d)) : ""}
         ${src.text ? `<pre class="logview oplog-pre${src.kind === "disk-copy" ? " oplog-copy" : ""}" data-source="${esc(JSON.stringify([src.pod || "", src.title]))}">${esc(src.text)}</pre>` : ""}`).join("")}
       ${d.sources?.length ? "" : '<p class="dim xs" style="margin-top:12px">This kind of job has no process of its own, so the steps above are its log.</p>'}`;
-    const steps = $("#oplogBody .oplog-steps");
-    if (steps) steps.scrollTop = follow ? steps.scrollHeight : stepScroll;
-    $$("#oplogBody pre").forEach(pre => { pre.scrollTop = follow ? pre.scrollHeight : (kept.get(pre.dataset.source) || 0); });
-    if (box) box.scrollTop = outerScroll;
+    if (writeJobMarkup($("#oplogBody"), html) || follow) {
+      const steps = $("#oplogBody .oplog-steps");
+      if (steps) steps.scrollTop = follow ? steps.scrollHeight : stepScroll;
+      $$("#oplogBody pre").forEach(pre => { pre.scrollTop = follow ? pre.scrollHeight : (kept.get(pre.dataset.source) || 0); });
+      if (box) box.scrollTop = outerScroll;
+    }
     active = operationActive(d);
     $("#oplogState").innerHTML = active ? '<span class="ld"></span> Live · refreshes every 3 seconds' : `${esc(d.status)} · ${esc(stamp(d.finished_at || d.updated_at))}`;
     if (!active) return false;

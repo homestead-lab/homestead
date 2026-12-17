@@ -96,7 +96,7 @@ test("a member being rechecked that answered last time keeps its version and sta
 });
 
 test("the demo has a linked cluster that is still being checked", () => {
-  const src = fs.readFileSync("web/js/demo.js", "utf8");
+  const src = require("./helpers/demo-source")();
   const sites = between(src, "const demoSites = [", "const siteTag");
   assert.match(sites, /reachable: false[^}]*checking: true, answered: false[^}]*error: "still checking"/);
 });
@@ -117,7 +117,7 @@ test("a member whose last check failed reads not answering while it is asked aga
 });
 
 test("the demo's view of all clusters names the lab as waiting, as the server does", () => {
-  const src = fs.readFileSync("web/js/demo.js", "utf8");
+  const src = require("./helpers/demo-source")();
   const flow = between(src, '"/api/fleet/all/flow"', "\n");
   assert.match(flow, /\{id:"d4ab1e",name:"Lab",error:"has not answered yet",state:"waiting"\}/);
   assert.match(flow, /\{id:"c3beef",name:"DR site",error:"not answering",state:"not answering"\}/, "the DR site reads like the server's, lowercase, with its state");

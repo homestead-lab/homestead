@@ -34,6 +34,7 @@ import homestead_self_data_review as SELF_DATA_REVIEW
 import homestead_self_data_route as SELF_DATA_ROUTE
 import homestead_self_data_worker as SELF_DATA_WORKER
 import homestead_self_health as SELF_HEALTH
+import homestead_settle as SETTLE
 import homestead_storage_runtime as STORAGE_RUNTIME
 import homestead_update_rollouts as ROLLOUTS
 
@@ -177,18 +178,29 @@ def fit_own_strategy():
     """An update from this page changes only the image, so a Deployment that
     was once set to roll keeps rolling. Put right at start-up what the data
     volume can take. The strategy is not part of the pod template, so this
-    starts no rollout."""
+    starts no rollout. Tried again until it is read (homestead_settle): the
+    merge patch sets the same fields each time, after a fresh read."""
+    SETTLE.settle("own update strategy", _fit_own_strategy_once)
+
+
+def _fit_own_strategy_once():
     try:
         ns, name = SELF.NS, NAMES.BRAND
-        dep = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
+        dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
+        if dep is None:
+            print("could not check Homestead's own update strategy: its Deployment is not there", flush=True)
+            return True
         want = SELF_HEALTH.own_strategy(homestead_data_volume(dep)["shareable"])
         if (dep["spec"].get("strategy") or {}).get("type") != want["type"]:
             ksend("PATCH", f"/apis/apps/v1/namespaces/{ns}/deployments/{name}",
                   {"spec": {"strategy": {"type": want["type"], "rollingUpdate": want.get("rollingUpdate")}}},
                   ctype="application/merge-patch+json")
             print(f"own update strategy set to {want['type']}", flush=True)
-    except Exception as error:
+    except urllib.error.HTTPError as error:
+        if error.code != 403:               # a refusal will not change; anything else is tried again
+            raise
         print(f"could not check Homestead's own update strategy: {error}", flush=True)
+    return True
 
 
 def _own_copies():
@@ -305,10 +317,6 @@ def preview_self_data_move(body, actor):
         raise SELF_DATA_FENCE.Held("The data move review is unavailable. Nothing was changed. Check access to the cluster and whether the volumes are ready.") from None
 
 
-def move_homestead_data(storage_class):
-    raise SELF_DATA_FENCE.Held("The live-copy mover was retired. Open Settings to prepare and confirm a verified data move.")
-
-
 def _data_move_status(item):
     # Old jobs lack pre-write receipts and a quiesced-copy proof. Reading one
     # after an upgrade must not silently switch claims or report safe success.
@@ -317,13 +325,16 @@ def _data_move_status(item):
 
 
 def _reconcile_permissions():
-    """Bring Homestead's own ClusterRole up to this release, before anything needs it."""
-    try:
-        with self_data_activity():
-            result = SELF.reconcile()
-    except Exception as error:
-        print(f"permissions: not checked ({str(error)[:120]})", flush=True)
-        return
+    """Bring Homestead's own ClusterRole up to this release, before anything
+    needs it; tried again until the API gives an answer (homestead_settle)."""
+    SETTLE.settle("permissions", _permissions_once)
+
+
+def _permissions_once():
+    with self_data_activity():
+        result = SELF.reconcile()
+    if result["state"] == "unknown" and SELF.desired_rules():
+        raise RuntimeError(result["detail"])
     print(f"permissions: {result['state']} - {result['detail']}", flush=True)
     try:
         with self_data_activity():
@@ -332,6 +343,7 @@ def _reconcile_permissions():
             print(f"moved {adopted['changed']} objects' keys to {NAMES.DOMAIN}", flush=True)
     except Exception as error:
         print(f"old keys: not moved ({str(error)[:120]})", flush=True)
+    return True
 
 
 def _replace_own_pod():

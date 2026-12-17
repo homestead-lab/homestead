@@ -3,8 +3,9 @@
 Some fixes can only be made on the machine itself - a file k3s reads at
 start, a disk to format and mount. Kubernetes reaches a node only through a
 pod, so this is the node shell's helper (homestead_nodeshell) in miniature:
-a privileged Alpine pod pinned to the node, sharing the host's namespaces,
-that runs one script through nsenter into PID 1 - the host as SSH gives it -
+a privileged pod of Homestead's own image pinned to the node, sharing the
+host's namespaces, that runs one script through nsenter into PID 1 - the host
+as SSH gives it -
 and is deleted when the script ends. Only code in Homestead calls it, with
 scripts written here, never text from a request.
 
@@ -25,6 +26,7 @@ import urllib.error
 import urllib.parse
 
 import homestead_kube as KUBE
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_names as NAMES
 import homestead_pod_exec as POD_EXEC
 
@@ -33,7 +35,7 @@ kget = ksend = None
 # server.py binds homestead_pod_exec.run, whose answer also carries exit_code.
 exec_in = None
 NS = "lab"
-IMAGE = "alpine:3.24"
+IMAGE = NAMES.HELPER_IMAGE
 # nsenter leaves the script in this pod's cgroup, so what it runs on the host -
 # apt-get refreshing its lists, mkfs, update-initramfs - shares this limit. At
 # 64Mi the kernel killed apt-get part-way through reading a host's OS.
@@ -52,10 +54,22 @@ EXEC_PAUSE = 5
 LEASE_SECONDS = 60
 RENEW_EVERY = 20
 IDENTITY = os.environ.get("HOSTNAME", "") or f"homestead-{os.getpid()}"
+_clock = time.monotonic     # how long renewals have failed; a seam for the tests
 
 
 class Busy(ValueError):
     """Another change holds the host's lease."""
+
+
+class HoldLost(ValueError):
+    """A change ran to its end after losing the host's lease, so another may
+    have run there at the same time (#1734). output is what the script gave:
+    a script is never stopped half-way for this."""
+
+    def __init__(self, node, output):
+        super().__init__(f"Homestead lost its hold on {node} during this change, so another change may have "
+                         f"run there at the same time. Check {node}.")
+        self.output = output
 
 
 def bind(_kget, _ksend, _exec_in, namespace):
@@ -89,13 +103,6 @@ def _stamp(moment):
     return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _parse(value):
-    try:
-        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
-    except ValueError:
-        return None
-
-
 def hold(node, what, seconds=LEASE_SECONDS, holder=""):
     """Take node's change lease for what, or renew it when holder has it
     already (keeping the length it was taken for). Returns the holder;
@@ -119,8 +126,8 @@ def hold(node, what, seconds=LEASE_SECONDS, holder=""):
         return holder
     spec = lease.get("spec") or {}
     current = spec.get("holderIdentity") or ""
-    renewed = _parse(spec.get("renewTime")) or _parse(spec.get("acquireTime"))
-    expired = not current or not renewed or (now - renewed).total_seconds() > int(spec.get("leaseDurationSeconds") or 0)
+    # Run out by this copy's own clock, never the holder's stamp (#1734).
+    expired = LEASE_CLOCK.expired(_lease_path(node), spec, int(spec.get("leaseDurationSeconds") or 0))
     meta = lease.setdefault("metadata", {})
     if current != holder:
         if not expired:
@@ -164,22 +171,28 @@ def body(node, lifetime=900, name=""):
                      "activeDeadlineSeconds": lifetime, "tolerations": [{"operator": "Exists"}],
                      "containers": [{"name": "host", "image": IMAGE,
                                      "command": ["sh", "-c", f"trap 'exit 0' TERM; sleep {lifetime} & wait"],
-                                     "securityContext": {"privileged": True},
+                                     "securityContext": {"privileged": True, "runAsUser": 0},
                                      "resources": {"requests": {"cpu": "5m", "memory": "8Mi"},
                                                    "limits": {"memory": MEMORY_LIMIT}}}]}}
 
 
 def _delete(path):
+    """Remove a run's helper. Never raises: it runs in _run's finally, where
+    any error would replace the script's answer or its own error. A helper
+    left behind is cleared by a later run once it has ended (_clear_ended),
+    or ends at its activeDeadlineSeconds."""
     try:
         ksend("DELETE", path, {"apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": 0})
-    except urllib.error.HTTPError:
+    except Exception:
         pass
 
 
 def _clear_ended():
     """Helpers of runs that ended without removing theirs (the run's process
     stopped, or the pod reached its deadline) are deleted - never one still
-    running, which is another run's. Housekeeping: a failed read skips it."""
+    running, which is another run's. Housekeeping: a failed read skips it,
+    and a failed delete leaves that helper for a later run; neither stops
+    the run that asked."""
     selector = urllib.parse.quote(NAMES.key("task") + "=" + TASK)
     try:
         pods = (kget(f"/api/v1/namespaces/{NS}/pods?labelSelector={selector}") or {}).get("items") or []
@@ -193,7 +206,7 @@ def _clear_ended():
                 ksend("DELETE", f"/api/v1/namespaces/{NS}/pods/{meta['name']}",
                       {"apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": 0,
                        **({"preconditions": {"uid": meta["uid"]}} if meta.get("uid") else {})})
-            except urllib.error.HTTPError:
+            except Exception:
                 pass
 
 
@@ -217,23 +230,37 @@ def run(node, script, timeout=120, wait=60, sleep=time.sleep, stdin=b"", change=
     own = not holder
     holder = hold(node, change, holder=holder)
     stop = threading.Event()
+    lost = []
+    renewed = [_clock()]
 
     def renew():
+        # The lease is lost when another change has it (Busy), or, for a lease
+        # this run took (LEASE_SECONDS long), when no renewal got through for
+        # that long: another copy may have taken it meanwhile (#1734).
         while not stop.wait(RENEW_EVERY):
             try:
                 hold(node, change, holder=holder)
+                renewed[0] = _clock()
+            except Busy:
+                lost.append(True)
+                return
             except Exception:
-                pass
+                if own and _clock() - renewed[0] >= LEASE_SECONDS:
+                    lost.append(True)
+                    return
 
     renewer = threading.Thread(target=renew, name=f"host-lease-{node}"[:40], daemon=True)
     renewer.start()
     try:
-        return _run(node, script, timeout, wait, sleep, stdin)
+        output = _run(node, script, timeout, wait, sleep, stdin)
     finally:
         stop.set()
         renewer.join()
-        if own:
+        if own and not lost:
             let_go(node, holder)
+    if lost:
+        raise HoldLost(node, output)
+    return output
 
 
 def _run(node, script, timeout, wait, sleep, stdin):

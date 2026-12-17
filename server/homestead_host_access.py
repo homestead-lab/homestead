@@ -93,6 +93,12 @@ def _allowed():
     return role() in (None, "admin")
 
 
+def require_vm_devices():
+    """Only admins change a VM's host devices or the ROMs their sidecars use."""
+    if not _allowed():
+        raise Refused("only an admin can change a VM's host devices or vBIOS ROMs")
+
+
 def cfg_grants(cfg):
     """Host access a deploy or Compose config asks for."""
     cfg = cfg or {}

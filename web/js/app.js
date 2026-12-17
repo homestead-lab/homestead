@@ -19,6 +19,9 @@ const VIEWS = {
   storage:   ["storage",   viewStorage,   true],
   images:    ["storage",   viewImages,    false],
   protect:   ["storage",   viewProtect,   true],
+  "protect-schedules": ["storage", viewProtect, true],
+  "protect-tests": ["storage", viewProtect, true],
+  "protect-settings": ["storage", viewProtect, true],
   schedules: ["system",    viewSchedules, true],
   "schedule-week": ["system", () => viewScheduleWeek(), true],
   monitoring: ["workloads", () => viewMonitoring(), true],
@@ -41,7 +44,12 @@ function routeParamsForView(v, extra = {}) {
 
 function renderBreadcrumb(v, detail = "") {
   const host = $("#crumb");
-  host.innerHTML = (window.fleetCrumb ? fleetCrumb() : "") + HomesteadRouter.breadcrumbs(v, detail).map((item, index) => {
+  // The cluster switch is shown under the brand, where it stays visible now
+  // that a computer shows no breadcrumb (design.md "One bar").
+  const slot = $("#fleetSlot");
+  const fleet = window.fleetCrumb ? fleetCrumb() : "";
+  if (slot) slot.innerHTML = fleet.replace(/<span class="crumbsep"[^>]*>\/<\/span>\s*$/, "");
+  host.innerHTML = fleet + HomesteadRouter.breadcrumbs(v, detail).map((item, index) => {
     const sep = index ? '<span class="crumbsep" aria-hidden="true">/</span>' : "";
     if (item.current) return sep + `<span aria-current="page">${esc(item.label)}</span>`;
     // A section, or a detail with no page behind it, is text rather than a link.
@@ -99,6 +107,19 @@ async function applyDeepLink(v, params) {
     renderBreadcrumb(v, params.node);
     $("#title").textContent = params.node;
     pageTitle(params.node);
+    if (params.section === "hostos" && ["package-updates", "restart", "update-policy"].includes(params.panel)) {
+      // Consume the review link once. Closing it or reloading keeps the host's OS page.
+      const url = new URL(window.location.href);
+      url.searchParams.delete("panel");
+      window.history.replaceState({ view: v }, "", url.pathname + url.search);
+      if (!can("admin")) {
+        toast("An administrator can manage host updates and restarts.", "info");
+        return;
+      }
+      if (params.panel === "package-updates") return osUpdatesReview([params.node]);
+      if (params.panel === "restart") return nodePowerReview(params.node, "reboot");
+      return osUpdates();
+    }
     // A drive named too opens in the node's Storage section.
     if (params.disk) window.smartDisk?.(params.node, params.disk);
     return;
@@ -130,6 +151,10 @@ async function applyDeepLink(v, params) {
       detail = params.workload + " console";
       open = () => wlConsole(params.ns, params.workload, true);
     }
+  } else if (v === "nodes" && params.panel === "os-updates") {
+    // A stopped OS update's alert: the OS updates dialog, where Continue is.
+    detail = "OS updates";
+    open = () => osUpdates();
   } else if (v === "workloads" && params.panel === "updates") {
     // An image update's alert: the list of updates to review, not the page.
     detail = "Image updates";
@@ -184,15 +209,22 @@ function go(v, options = {}) {
   window.HomesteadRecorder?.note("navigation", { action: v });
   if (window.setupNavigation) setupNavigation(v);
   if (!$("#modal").classList.contains("hidden")) closeModal(false);
+  // The details sidebar belongs to the page it was opened on.
+  if (window.closeDetails) closeDetails();
   // Anything still loading belongs to the page being left behind - and a
   // quiet refresh waiting on it never finishes (its reads are abandoned), so
   // it no longer counts as running. Its reads are cancelled, so they stop
   // holding the browser's connections the new page needs.
+  searchClose();
+  clearTimeout(networkFilterTimer);
   window.NAV_TOKEN++;
+  delete STATE.refreshRead;
   window.abortPageReads?.();
   // Its polls (page: true) end with it; a poll's reads do not use the page's signal alone.
   window.UI?.stopPagePolls?.();
   STATE.busy = false;
+  // The group picked on Containers belongs to that visit (views-workloads-groups.js).
+  if (v !== STATE.view) STATE.containersGroup = "";
   STATE.view = v;
   // A search narrows the page it was typed on. Going somewhere else starts
   // unfiltered - unless a search result was what led here, or the address
@@ -225,7 +257,9 @@ function go(v, options = {}) {
     }
   }
   const [, fn] = VIEWS[v], t = HomesteadRouter.ROUTES[v].label;
-  $("#title").textContent = t;
+  // A page with tabs is titled by its family (Data Protection, Containers); the
+  // highlighted tab says which part is open, and the browser's tab names it.
+  $("#title").textContent = HomesteadRouter.tabsFor(v).length ? HomesteadRouter.ROUTES[HomesteadRouter.navView(v)].label : t;
   renderBreadcrumb(v);
   pageTitle(t);
   if (options.history !== false) {
@@ -248,7 +282,8 @@ function go(v, options = {}) {
   // STATE.busy: views read STATE.busy as "a quiet refresh is running".
   const page = window.NAV_TOKEN;
   STATE.loadingFor = page; STATE.loadingSince = Date.now();
-  Promise.resolve(fn()).then(() => applyDeepLink(v, locationParams || options.params || {}))
+  staleRefreshReset(page);
+  Promise.resolve(fn()).then(() => { if (page === window.NAV_TOKEN) return applyDeepLink(v, locationParams || options.params || {}); })
     .then(() => { if (anchor && STATE.view === v) window.focusInPage?.(anchor, mark); })
     .catch(e => { resetPaint(); V().innerHTML = UI.error(e, { retry: `go(${jsArg(v)})` }); })
     .finally(() => {
@@ -269,7 +304,7 @@ function pageLoading(page) {
 window.go = go;
 
 /* quiet refresh — repaints in place, never rebuilds the view */
-async function refresh(force) {
+async function refresh(force, signal) {
   // Phone resume/visibility events also run while the sign-in gate is open.
   if (!$("#gate").classList.contains("hidden")) return false;
   const [, fn, live] = VIEWS[STATE.view];
@@ -282,11 +317,67 @@ async function refresh(force) {
   // asked for on purpose waits and runs once the load has finished.
   if (pageLoading(page)) { if (force) STATE.refreshAfterLoad = page; return false; }
   STATE.busy = true; STATE.busyFor = page;
-  try { await fn(); return true; }
-  catch (e) { if (force) toast(e.message || "This page could not be refreshed", "bad"); return false; }
-  finally { if (STATE.busyFor === page) STATE.busy = false; }
+  if (!signal && typeof AbortSignal !== "undefined") signal = AbortSignal.timeout?.(75000);
+  const owner = STATE.refreshRead = {page, signal, quiet: !force};
+  // Even a page helper waiting on something other than fetch must release
+  // the refresh lock when this tick ends. Navigation has its own guard.
+  // How it went, for the notice of old data (null: neither way).
+  let cancel, worked = null;
+  try {
+    if (signal?.aborted) return false;
+    if (!signal) { await fn(); return worked = true; }
+    const ended = new Promise(resolve => {
+      cancel = () => resolve(false);
+      signal.addEventListener("abort", cancel, {once:true});
+    });
+    const done = await Promise.race([Promise.resolve(fn()).then(() => true), ended]);
+    // Given up on as too slow is a failure; stopped on purpose is neither.
+    if (done || signal.reason?.name === "TimeoutError") { worked = done; if (!done) owner.unanswered = true; }
+    return done;
+  }
+  catch (e) { worked = false; if (force) toast(e.message || "This page could not be refreshed", "bad"); return false; }
+  finally {
+    if (cancel) signal.removeEventListener("abort", cancel);
+    if (STATE.refreshRead === owner) { STATE.busy = false; delete STATE.refreshRead; }
+    // A read the page kept to itself (Volumes keeps its last answer) fails the tick too.
+    if (worked !== null) noteRefresh(page, worked && !owner.unanswered, !!owner.unanswered);
+  }
 }
 window.refresh = refresh;
+
+/* Old data says so (#1797). A refresh that fails leaves the page as it was,
+   which looks current; the health pill only dashes. After STALE_AFTER
+   refreshes of this page in a row that failed, one band under the header says
+   since when it has not updated, and the next refresh that works takes it
+   away. A tick skipped (another running, the page loading, a dialog open)
+   counts neither way. The band is written only when its words change, so an
+   idle page is never repainted. */
+const STALE_AFTER = 3;
+const staleRefresh = { page: null, fails: 0, since: 0, unanswered: false };
+function staleRefreshReset(page) {
+  Object.assign(staleRefresh, { page, fails: 0, since: Date.now(), unanswered: false });
+  paintStaleNotice();
+}
+function noteRefresh(page, worked, unanswered) {
+  if (page !== window.NAV_TOKEN) return;
+  if (staleRefresh.page !== page) Object.assign(staleRefresh, { page, fails: 0, since: 0, unanswered: false });
+  if (worked) Object.assign(staleRefresh, { fails: 0, since: Date.now() });
+  else Object.assign(staleRefresh, { fails: staleRefresh.fails + 1, since: staleRefresh.since || Date.now(), unanswered });
+  paintStaleNotice();
+}
+function paintStaleNotice() {
+  const show = staleRefresh.fails >= STALE_AFTER;
+  // Empty in index.html from the start: a live region added with its words
+  // already in it is not read out by every screen reader.
+  const band = $("#staleNotice");
+  if (!band) return;
+  const words = !show ? "" : `${staleRefresh.unanswered ? "No answer from Homestead" : "This page could not be refreshed"} since ${fmtClock(staleRefresh.since)}`;
+  if ((band.dataset.words || "") === words) return;
+  band.dataset.words = words;
+  band.classList.toggle("hidden", !show);
+  band.innerHTML = show ? `<div class="setup-return-copy"><b>${esc(words)}</b><div>The page shows what was read then. It updates once a refresh works.</div></div>
+    <div class="row">${UI.button("Try again", "refresh(true)")}</div>` : "";
+}
 
 /* The main refresh loop is a UI.poll that is not a dialog's (closing one must
    not stop it). window.__loopTimer is its handle: .stop() ends it. A tab coming
@@ -299,7 +390,7 @@ function startLoop() {
       if (!$("#modal").classList.contains("hidden")) return; // modal open
       if (STATE.settingsDirty?.size) return;              // settings being edited
     }
-    await refresh();       // false means "skipped", which must not end the poll
+    await refresh(false, signal); // a skipped refresh must not end the poll
   }, s * 1000, { later: true, dialog: false });
 }
 
@@ -319,8 +410,11 @@ $("#hamburger").onclick = () => document.body.classList.toggle("navopen");
 $("#navscrim").onclick = closeNav;
 
 let searchTimer = null, searchHits = [], searchActive = -1;
+let searchRequest, networkFilterTimer;
 const SEARCH_ICONS = { Container: "box", VM: "vm", Node: "node", Volume: "disk", Share: "share", "App Store": "store", Page: "list", Settings: "gear" };
 function searchClose() {
+  clearTimeout(searchTimer);
+  searchRequest?.abort();
   const out = $("#searchResults"), input = $("#globalSearch");
   out?.classList.add("hidden");
   input?.setAttribute("aria-expanded", "false");
@@ -350,13 +444,16 @@ async function searchOpen(index) {
   return go(open.view, open.tab ? { params: { tab: open.tab } } : {});
 }
 async function globalSearch(q) {
+  searchRequest?.abort();
+  const request = searchRequest = typeof AbortController === "function" ? new AbortController() : null;
+  const signal = request?.signal;
   const out = $("#searchResults"), input = $("#globalSearch");
   if (!q) { out.innerHTML = ""; searchHits = []; return searchClose(); }
   out.classList.remove("hidden");
   input.setAttribute("aria-expanded", "true");
   out.innerHTML = '<div class="searchloading" role="presentation"><span class="spin2"></span> searching…</div>';
   try {
-    const cached = (key, path) => STATE.data[key] ? Promise.resolve(STATE.data[key]) : api(path);
+    const cached = (key, path) => STATE.data[key] ? Promise.resolve(STATE.data[key]) : api(path, {signal});
     // Optional parts: one that could not be read is said under the results, and
     // the rest is still searched; it is not kept as none for the pages (#620).
     const unread = [];
@@ -366,10 +463,10 @@ async function globalSearch(q) {
       part(cached("vms", "/api/vms"), "the VMs"),
       // Shares are an admin's to see: for anyone else they are not a read that failed.
       can("admin") ? part(cached("shares", "/api/shares"), "the shares") : Promise.resolve(null),
-      part(api("/api/appstore?q=" + encodeURIComponent(q)), "the App Store"),
+      part(api("/api/appstore?q=" + encodeURIComponent(q) + "&limit=5", {signal}), "the App Store"),
     ]);
+    if (signal?.aborted || q !== STATE.q) return;
     Object.assign(STATE.data, { wl: wls, nodes, vols }, vms ? { vms } : {}, shares ? { shares } : {});
-    if (q !== STATE.q) return; // a newer search has started
     const pages = Object.entries(HomesteadRouter.ROUTES).filter(([view]) => VIEWS[view])
       .map(([view, route]) => ({ view, label: route.label, section: route.section }))
       .concat(typeof NETWORK_SECTIONS !== "undefined" ? NETWORK_SECTIONS.filter(([tab]) => tab !== "overview")
@@ -386,7 +483,7 @@ async function globalSearch(q) {
       option.addEventListener("mousedown", e => e.preventDefault()); // keep focus in the search box
       option.onclick = () => searchOpen(+option.dataset.index);
     });
-  } catch (e) { out.innerHTML = `<div class="searchloading" role="presentation">Search unavailable · ${esc(e.message)}</div>`; }
+  } catch (e) { if (!signal?.aborted && q === STATE.q) out.innerHTML = `<div class="searchloading" role="presentation">Search unavailable · ${esc(e.message)}</div>`; }
 }
 $("#globalSearch").addEventListener("input", e => {
   STATE.q = e.target.value.trim();
@@ -394,11 +491,21 @@ $("#globalSearch").addEventListener("input", e => {
     const url = HomesteadRouter.urlFor(STATE.view, routeParamsForView(STATE.view));
     window.history.replaceState({ view: STATE.view }, "", url);
   }
+  searchRequest?.abort();
+  clearTimeout(networkFilterTimer);
   if (STATE.view === "workloads") renderWorkloads();
-  else if (STATE.view === "storage") viewStorage();
-  else if (STATE.view === "images") viewImages();
-  else if (STATE.view === "events") viewEvents();
-  else if (STATE.view === "network") viewNetworking();
+  else if (STATE.view === "storage") filterStorageRows();
+  else if (STATE.view === "images") renderImageCache();
+  else if (STATE.view === "events" && eventTab() !== "audit") {
+    const input = $(".evf-text");
+    if (input) input.value = STATE.q;
+    eventsRender();
+  } else if (STATE.view === "network") {
+    const visit = window.NAV_TOKEN;
+    networkFilterTimer = setTimeout(() => {
+      if (visit === window.NAV_TOKEN && STATE.view === "network") viewNetworking().catch(e => toast(e.message, "bad"));
+    }, 200);
+  }
   clearTimeout(searchTimer); searchTimer = setTimeout(() => globalSearch(STATE.q), 180);
 });
 $("#globalSearch").addEventListener("keydown", e => {
@@ -456,6 +563,18 @@ function bindOpts(id, key, after) {
 /* The controls are drawn with Settings › You; bind them each time. They
    apply at once and belong to this browser, so they are not on the save bar. */
 function bindAppearance() {
+  const example = $("#optTimeExample");
+  if (example) {
+    const preview = () => { example.textContent = fmtAt(new Date(new Date().getFullYear(), 4, 23, 15, 9), {weekday:true}); };
+    for (const [id, key] of [["optDateOrder","dateOrder"], ["optClockFormat","clockFormat"]]) {
+      const control = $("#" + id);
+      control.value = SET[key] || "auto";
+      if (!control.value) control.value = "auto";
+      control.onchange = () => { SET[key] = control.value; applySettings(); preview(); };
+    }
+    $("#optTimeZone").textContent = yourZone();
+    preview();
+  }
   bindOpts("optTheme", "theme");
   bindOpts("optBg", "bg");
   bindOpts("optMotion", "motion", () => { if (STATE.view === "flow") drawArch(); });
@@ -475,6 +594,10 @@ function bindAppearance() {
 window.bindAppearance = bindAppearance;
 window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
   if (SET.theme === "auto") applySettings();
+});
+// Motion Auto follows the device's setting as it changes, as Theme Auto does.
+window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener?.("change", () => {
+  if (SET.motion === "auto") { applySettings(); if (STATE.view === "flow") drawArch(); }
 });
 window.addEventListener("resize", () => { if (STATE.view === "flow") drawArch(); });
 

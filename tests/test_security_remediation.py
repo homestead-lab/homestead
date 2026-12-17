@@ -335,7 +335,7 @@ class InputAndStoreTests(unittest.TestCase):
 class HttpTests(unittest.TestCase):
     def setUp(self):
         self.listener = http.BoundedHTTPServer(("127.0.0.1", 0), server.H, max_connections=2)
-        self.thread = threading.Thread(target=self.listener.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.addCleanup(self.listener.server_close)
         self.addCleanup(self.listener.shutdown)

@@ -147,7 +147,7 @@ def _snapshot(item, read, actor, namespace):
                 evidence["longhorn"], observed["longhorn"] = _identity(read, LONGHORN_NODES + quote(node, safe=""), ref["lh_uid"])
                 if evidence["longhorn"] == "present":
                     blockers.append(f"Longhorn still has its record of {node} with the identity this job pinned. On the Cluster "
-                                    f'page, under Hosts coming and going, "Longhorn still lists {node}": delete it, or force it '
+                                    f'page, under Host cleanup, "Longhorn still lists {node}": delete it, or force it '
                                     "if replicas are still recorded there. Then review again.")
         except Unreadable as error:
             blockers.append(f"{node} could not be read ({error}). A failed read is not proof that the host is gone.")
@@ -192,7 +192,7 @@ def _delete_helper(helper, send, namespace):
 
 def resolve(body, ops, read, send, actor, namespace):
     ident = str(body.get("id") or "")
-    with ops.transaction() as t:
+    with ops.job_transaction(ident) as t:   # never beside the job's own step (#1734)
         items = t.items
         item = _job(items, ident)
         plan, context = _snapshot(item, read, actor, namespace)

@@ -224,5 +224,67 @@ def status(item):
     return "succeeded", 100, f"{name} is running on {node}" + (f" ({ref['pull_note']})" if ref.get("pull_note") else "")
 
 
+def stop_pulls(work):
+    """A cancel ends the pulling stage too, or the pull DaemonSets would go on
+    pulling for good: the image cache sweeps only finished ones (#1716). Only
+    those this cancel first saw: run again, a new pull of the name is someone's.
+    One that fails stops none of the others. Returns what to add to the job's
+    message: the pulls that could not be stopped, by name."""
+    import homestead_cancel_rerun as RERUN
+    import homestead_kube as KUBE
+    ref = work.get("ref") or {}
+    if not ref.get("pulls"):
+        return ""
+    paths = {name: f"/apis/apps/v1/namespaces/{_pull_namespace()}/daemonsets/{name}?propagationPolicy=Background"
+             for name in ref["pulls"]}
+    for path in paths.values():    # all saved before any goes
+        try:
+            RERUN.remember(work, KUBE.kget, path)
+        except Exception as error:
+            print(f"pull not saved: {str(error)[:160]}", flush=True)
+    left = []
+    for name, path in paths.items():
+        try:
+            RERUN.delete_saved(work, KUBE.kget, KUBE.ksend, path)
+        except Exception as error:
+            print(f"pull {name} not cleared: {str(error)[:160]}", flush=True)
+            left.append(name)
+    ref.pop("pulls")
+    if not left:
+        return ""
+    names = ", ".join(left[:-1]) + " and " + left[-1] if len(left) > 1 else left[0]
+    return f". {names} could not be stopped. Delete {'them' if len(left) > 1 else 'it'} under Image cache"
+
+
+def cancel_plan(item):
+    ref = item.get("ref") or {}
+    if ref.get("stage") != "pulling":
+        return {"mode": "forget", "keeps": ["The move is already written, so Kubernetes carries on moving the app. "
+                                            "Homestead stops following it."]}
+    node = ref.get("node") or "the host"
+    return {"mode": "stop", "action": "Stop the move",
+            "undo": [f"Pulling its image onto {node} stops", "The app is not moved, unless its move was already sent"],
+            "keeps": ["The app keeps running where it runs now"]}
+
+
+def cancel_run(work, chosen):
+    ref = work.get("ref") or {}
+    if ref.get("stage") != "pulling":
+        return ""
+    # A move sent whose reply was lost leaves the stage at pulling: the next
+    # round would have found it landed (_landed), so the cancel looks too.
+    try:
+        landed = "proposed" in ref and _landed(ref["proposed"])
+    except Gone:
+        landed = False
+    except Exception:
+        landed = None
+    said = {True: "Stopped. Its move had already been sent, so Kubernetes moves the app",
+            False: "Stopped before the move: the app was not moved",
+            None: "Stopped. Whether its move was already sent could not be read: check where the app runs"}[landed]
+    return said + stop_pulls(work)
+
+
 def register(ops):
     ops.RESOLVERS[KIND] = status
+    ops.CANCELLERS[KIND] = (cancel_plan, cancel_run)

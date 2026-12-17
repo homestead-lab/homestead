@@ -1,8 +1,11 @@
 "use strict";
 // Host actions' Maintenance: its review, Extend and End, and what a host's card and page say (#535 part 2).
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm");
+const between = require("./helpers/between");
 
 const NOW = () => Math.floor(Date.now() / 1000);
+// power: load views-lifecycle-node-power.js too, as index.html does before this file: the review draws
+// its risk tick (drainRisksAck) and sends its ids (nodePowerTickedIds) with it.
 function setup({ answers = {}, uptime = null, nodes = [], power = false } = {}) {
   const shown = { modal: [], toasts: [], sent: [] }, elements = {};
   const element = id => (elements[id] ??= { id, value: "", checked: false, disabled: false, dataset: {} });
@@ -10,8 +13,9 @@ function setup({ answers = {}, uptime = null, nodes = [], power = false } = {}) 
     document: { addEventListener() {}, getElementById: id => elements[id] || null, visibilityState: "visible" },
     STATE: { data: { nodeUptime: { nodes: { node1: uptime } }, nodes }, platform: {} },
     $: selector => { const id = selector.startsWith("#") ? selector.slice(1) : selector; return elements[id] || null; },
-    $$: selector => selector === "[data-mm-ack]" ? Object.values(elements).filter(e => e.dataset.mmAck) : [],
-    esc: v => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"), plural: (n, w) => `${n} ${w}`,
+    $$: selector => selector === "[data-mm-ack]" ? Object.values(elements).filter(e => e.dataset.mmAck)
+      : selector === "input[data-drain-ack]" ? Object.values(elements).filter(e => "drainAck" in e.dataset) : [],
+    esc: v => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
     toast: (text, tone) => shown.toasts.push([text, tone]), can: () => true,
     modal: (title, html) => shown.modal.push([title, html]), childModal: (title, html) => shown.modal.push([title, html]),
     closeModal() {}, modalBack() {}, noteNodeUptime() {}, tip: () => "", remoteRow: () => null, fmtDay: t => `day${t}`, fmtAt: t => `at${t}`,
@@ -23,7 +27,7 @@ function setup({ answers = {}, uptime = null, nodes = [], power = false } = {}) 
       if (answer === undefined) throw new Error(`no answer for ${path}`);
       return typeof answer === "function" ? answer() : answer;
     } };
-  c.window = c; vm.createContext(c);
+  c.window = c; vm.createContext(c); require("./helpers/core-text")(c);   // the real plural()
   c.jsArg = s => JSON.stringify(String(s ?? "")); c.jsq = s => c.esc(c.jsArg(s));
   for (const f of ["web/js/ui.js", "web/js/views-overview.js", "web/js/host-maintenance.js"]) vm.runInContext(fs.readFileSync(f, "utf8"), c);
   if (power) vm.runInContext(fs.readFileSync("web/js/views-lifecycle-node-power.js", "utf8"), c);
@@ -46,10 +50,10 @@ test("the review shows what a reboot's does, with a reason and a duration", asyn
 
 test("the send button stays disabled until the name is typed, a reason is given and blockers are ticked", async () => {
   const plan = review({ requires_data_ack: true, drain_blockers: [{ id: "b1", what: "A budget", why: "w", fix: "f" }] });
-  const t = setup({ answers: { [PLAN]: plan } });
+  const t = setup({ power: true, answers: { [PLAN]: plan } });
   const go = t.element("mm_execute"), reason = t.element("mm_reason"), name = t.element("mm_confirm");
   name.dataset.typedExpect = "node1";
-  const blocker = t.element("mm_blocker_0"); blocker.dataset.mmAck = "1";
+  const blocker = t.element("mm_blockers"); blocker.dataset.mmAck = "1";
   await t.c.hostMaintenanceReview("node1");
   const ready = () => { t.c.hostMaintenanceReady(); return !go.disabled; };
   assert.equal(ready(), false);
@@ -63,6 +67,32 @@ test("the send button stays disabled until the name is typed, a reason is given 
   assert.equal(ready(), true);
   reason.value = "x".repeat(121);
   assert.equal(ready(), false, "too long");
+});
+
+test("the risks are accepted beside the typed name, and the request names each one (#1705)", async () => {
+  const rows = [{ id: "b1", what: "A budget", why: "w", fix: "f" }, { id: "stuck-pod:lab/web-0", what: "A stuck pod", why: "w", fix: "f" }];
+  const t = setup({ power: true, answers: { [PLAN]: review({ drain_blockers: rows }), "/api/node/power": { operation: { id: "op" } }, "/api/operations": [] } });
+  await t.c.hostMaintenanceReview("node1");
+  const html = t.shown.modal.at(-1)[1];
+  // The area that stays in view whichever section is open holds the one tick, before the typed name.
+  const confirm = between(html, 'class="dialog-rail-notice"', null);
+  assert.match(confirm, /id="mm_blockers" data-mm-ack="1" data-drain-ack="b1 stuck-pod:lab\/web-0"[\s\S]*Accept the 2 risks[\s\S]*id="mm_confirm"/);
+  const risks = between(html, 'id="hostMaintenance-pane-drain"', 'id="hostMaintenance-pane-apps"');
+  assert.match(risks, /A budget[\s\S]*A stuck pod/);
+  assert.doesNotMatch(risks, /type="checkbox"|data-drain-ack/);
+  // On a phone the sections are a dropdown: the Summary says there are risks and opens their section.
+  const summary = between(html, 'id="hostMaintenance-pane-summary"', 'class="stepper-pane"');
+  assert.match(summary, /<button[^>]*onclick="UI\.selectSection\(&quot;hostMaintenance&quot;,&quot;drain&quot;\)"[^>]*>Review 2 risks<\/button>/);
+  // Sent: the ids the tick carries.
+  const box = t.element("mm_blockers");
+  Object.assign(box, { checked: true }); box.dataset.mmAck = "1"; box.dataset.drainAck = "b1 stuck-pod:lab/web-0";
+  Object.assign(t.element("mm_confirm"), { value: "node1" }); t.element("mm_confirm").dataset.typedExpect = "node1";
+  Object.assign(t.element("mm_reason"), { value: "Drive swap" }); Object.assign(t.element("mm_hours"), { value: "2" });
+  t.element("mm_execute");
+  await t.c.hostMaintenanceApply();
+  const sent = t.shown.sent.find(([path]) => path === "/api/node/power");
+  assert.ok(sent, t.shown.toasts.join(" "));
+  assert.deepEqual(sent[1].allow_drain_blockers, ["b1", "stuck-pod:lab/web-0"]);
 });
 
 const ORPHANS = { id: "engine-orphans:node1", kind: "engine-orphans", what: "3 orphan records for engines that now run on node2", why: "w", fix: "f",
@@ -100,7 +130,7 @@ test("a blocked review offers no way to send", async () => {
 });
 
 test("it sends the reason, the hours and the review's token", async () => {
-  const t = setup({ answers: { [PLAN]: review(), "/api/node/power": { operation: { id: "op-1" } }, "/api/operations": [{ id: "op-1", status: "succeeded", message: "In maintenance: Drive swap" }], "/api/nodes/uptime": {} } });
+  const t = setup({ power: true, answers: { [PLAN]: review(), "/api/node/power": { operation: { id: "op-1" } }, "/api/operations": [{ id: "op-1", status: "succeeded", message: "In maintenance: Drive swap" }], "/api/nodes/uptime": {} } });
   const name = t.element("mm_confirm"); name.dataset.typedExpect = "node1"; name.value = "node1";
   t.element("mm_execute"); t.element("mm_reason").value = "  Drive swap "; t.element("mm_hours").value = "4";
   t.element("mm_hold_0").value = "wait";
@@ -118,7 +148,7 @@ test("it sends the reason, the hours and the review's token", async () => {
 test("a 409 opens a fresh review", async () => {
   let reviews = 0;
   const conflict = Object.assign(new Error("host impact changed; review the plan again"), { status: 409, body: {} });
-  const t = setup({ answers: { [PLAN]: () => { reviews += 1; return review(); }, "/api/node/power": () => { throw conflict; } } });
+  const t = setup({ power: true, answers: { [PLAN]: () => { reviews += 1; return review(); }, "/api/node/power": () => { throw conflict; } } });
   const name = t.element("mm_confirm"); name.dataset.typedExpect = "node1"; name.value = "node1";
   t.element("mm_execute"); t.element("mm_reason").value = "Drive swap"; t.element("mm_hours").value = "1";
   await t.c.hostMaintenanceReview("node1");
@@ -224,7 +254,7 @@ test("End's lead says what it will do, not what has happened", () => {
   t.c.hostMaintenanceEnd("node1");
   const html = t.shown.modal.at(-1)[1];
   assert.doesNotMatch(html, /Scheduling is allowed/);
-  assert.match(html, /Ending it allows scheduling/);
+  assert.match(html, /Apps and VMs can start here again unless/);
 });
 
 function followed(op) {

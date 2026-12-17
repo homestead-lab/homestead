@@ -190,7 +190,7 @@ const SETUP_STEPS = {
     actions: s => s.done ? [] : ["kube-vip", "metallb"].includes(s.load_balancer)
       ? [s.vips ? { label: "Move Homestead to a virtual IP", run: "go('network');setTimeout(() => window.selfAddressMove && selfAddressMove(), 800)", pri: true }
         : { label: "Add a virtual IP", run: "go('network');setTimeout(() => window.vipAdd && vipAdd(), 800)", pri: true }]
-      : [{ label: "Install kube-vip", run: "settingsTab('hardware');go('settings')", pri: true }],
+      : [{ label: "Install kube-vip", run: "settingsTab('hardware',true,'addonsCard');go('settings')", pri: true }],
   },
   https: {
     title: "HTTPS and remote access", lead: s => s.done
@@ -240,7 +240,7 @@ const SETUP_STEPS = {
     body: s => (window.Diagram && s.default ? Diagram.copies(Array.from({ length: s.nodes }, (_, i) => `host ${i + 1}`), s.copies || 1) : "")
       + '<div id="setupStorageSuggestions" aria-live="polite"><p class="small dim">Loading storage suggestions…</p></div>',
     actions: () => [{ label: "Custom storage class", run: "setupStorageCustom()" },
-      { label: "Manage storage classes", run: "settingsTab('hardware');go('settings')" }],
+      { label: "Manage storage classes", run: "settingsTab('hardware',true,'storageClassesCard');go('settings')" }],
     more: "<p>The suggestions use Longhorn V1, allow resizing and keep the data when a volume is removed. Copies go on different hosts, and a single copy gives no redundancy. Review a suggestion to change its settings before creating it. The SSD and HDD suggestions choose disks by their Longhorn tags, not by detecting the drive type.</p><p>Changing the default affects only new volumes. Existing storage classes and volumes keep their settings. To move an existing volume to another class, use Volumes.</p>",
   },
   smb: {
@@ -250,7 +250,7 @@ const SETUP_STEPS = {
     body: s => s.installed ? UI.facts([["Server", s.enabled ? "Enabled" : "Off"], ["Configured shares", esc(s.shares ?? 0)],
       ["Address", s.address ? `<span class="mono">${esc(s.address)}</span>` : "Not reported"]]) : "",
     actions: () => [{ label: "Network shares", run: "go('shares')" },
-      { label: "Configure SMB", run: "settingsTab('hardware');go('settings')", pri: true }],
+      { label: "Configure SMB", run: "settingsTab('hardware',true,'addonsCard');go('settings')", pri: true }],
     more: "<p>The SMB server is managed under Settings → Hardware and storage → Add-ons. Creating the first share can also install it. Network shares is where a volume is added and SMB users or guest access are chosen. Check the address and permissions before connecting a computer.</p>",
   },
   backups: {
@@ -355,7 +355,7 @@ const SETUP_STEPS = {
   console: {
     title: "Host console", lead: s => s.done ? "The host console is enabled. Review each host's installation status in Settings." :
       "Show CPU, memory, disks, addresses and cluster status on each host's own screen. The console can be closed to reach the sign-in prompt.",
-    actions: () => [{ label: "Review the host console", run: "settingsTab('hardware');go('settings')", pri: true }],
+    actions: () => [{ label: "Review the host console", run: "settingsTab('hardware',true,'addonsCard');go('settings')", pri: true }],
   },
 };
 

@@ -10,6 +10,7 @@ import time
 import urllib.error
 import homestead_cordon as CORDON
 import homestead_names as NAMES
+import homestead_self as SELF
 import homestead_maintenance as MAINTENANCE
 import homestead_drain_blockers as BLOCKERS
 
@@ -57,10 +58,17 @@ def set_cordon(node, unschedulable, take_over=False):
     # Cordon or Uncordon on the Hosts page only: every Homestead job's cordon
     # mark goes too (homestead_cordon), so the page never shows the person's
     # cordon as a job's. A job never takes over: another job's mark stays, and
-    # that job still gives the host back at its end.
+    # that job still gives the host back at its end. A person's Cordon also
+    # records when (CORDON.PERSON_CORDON): a host already cordoned keeps its
+    # taint's time, so without it the upgrade would mark it again; any
+    # uncordon here removes the record.
     marks = (CORDON.MARK, *CORDON.OLD_MARKS) if take_over else (NAMES.key("upgrade-cordon"),)
+    annotations = {key: None for key in marks}
+    if not unschedulable or take_over:
+        annotations[CORDON.PERSON_CORDON] = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                                             if unschedulable else None)
     L.ksend("PATCH", f"/api/v1/nodes/{node}",
-          {"metadata": {"annotations": {key: None for key in marks}},
+          {"metadata": {"annotations": annotations},
            "spec": {"unschedulable": bool(unschedulable)}},
           ctype="application/merge-patch+json")
     L._bust("nodes", "ov", "node:", "impact:")
@@ -334,9 +342,12 @@ def _prepare_host(node, action, drain_first, reviewed_pods, report, hold, resume
 def _send_power(node, action, steps, rep, report):
     cmd = "systemctl reboot" if action == "reboot" else "systemctl poweroff"
     pod_name = f"homestead-{action}-{node.split('.')[0][-12:]}-{int(time.time()) % 100000}"
+    # Where Homestead itself runs, as the hand-off helper (homestead_power_jobs):
+    # an install need not have a namespace called lab.
+    ns = SELF.NS
     body = {
         "apiVersion": "v1", "kind": "Pod",
-        "metadata": {"name": pod_name, "namespace": "lab",
+        "metadata": {"name": pod_name, "namespace": ns,
                      "labels": NAMES.labels("node-power")},
         "spec": {
             "nodeName": node, "hostPID": True, "hostIPC": True, "hostNetwork": True,
@@ -344,20 +355,20 @@ def _send_power(node, action, steps, rep, report):
             "tolerations": [{"operator": "Exists"}],
             "containers": [{
                 "name": "power",
-                "image": "alpine:3.24",
+                "image": NAMES.HELPER_IMAGE,
                 "command": ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
                             "sh", "-c", f"sleep 3; {cmd}"],
-                "securityContext": {"privileged": True},
+                "securityContext": {"privileged": True, "runAsUser": 0},
             }],
         },
     }
     # Persist the helper identity BEFORE submitting. A restart observes it;
     # it never guesses whether POST succeeded and sends a second command.
     report("sending", 20, "Starting the power helper. Its outcome is watched.",
-           helper_pod=pod_name, helper_namespace="lab", started_epoch=time.time())
-    receipt = L.ksend("POST", "/api/v1/namespaces/lab/pods", body)
+           helper_pod=pod_name, helper_namespace=ns, started_epoch=time.time())
+    receipt = L.ksend("POST", f"/api/v1/namespaces/{ns}/pods", body)
     meta = (receipt or {}).get("metadata") or {}
-    if not meta.get("uid") or meta.get("name") != pod_name or meta.get("namespace") != "lab":
+    if not meta.get("uid") or meta.get("name") != pod_name or meta.get("namespace") != ns:
         raise ValueError("Starting the power helper was not confirmed. Check the recorded helper before trying again.")
     report("observing", 20, "Power helper started. Waiting for the host to restart or shut down.", helper_uid=meta["uid"])
     steps.append(f"scheduled {action} helper ({pod_name})")

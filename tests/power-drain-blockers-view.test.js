@@ -1,10 +1,11 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
-const fs = require("node:fs"), vm = require("node:vm");
+const fs = require("node:fs"), vm = require("node:vm"), between = require("./helpers/between");
 
-/* The restart review's "Before draining" section: what would keep the host
-   from draining, each with its fix and its own "drain anyway" tick. The
-   button waits for every tick, and the request names each one ticked. */
+/* The restart review's "Risks to review" section: what would keep the host
+   from draining, each with its fix. One tick beside the typed name accepts
+   them all, so everything the button waits for is in view together (#1705),
+   and the request names each risk that tick accepted. */
 function setup(plan, { role = "admin", removeFails = false } = {}) {
   let html = "";
   const state = { plan };
@@ -15,7 +16,7 @@ function setup(plan, { role = "admin", removeFails = false } = {}) {
     $$: s => s === "input[data-drain-ack]" ? Object.values(fields).filter(f => f && f.dataset && "drainAck" in f.dataset) : [],
     can: need => need !== "admin" || role === "admin",
     childModal: (title, body) => { steps.push(`open ${title}`); html = body; }, modal: (_, body) => { html = body; },
-    modalBack: () => { steps.push("back"); }, toast: m => notices.push(m), closeModal() {}, refresh() {}, setTimeout() {},
+    modalBack: () => { steps.push("back"); }, toast: m => notices.push(m), closeModal() {}, refresh() {}, setTimeout() {}, clearTimeout() {},
     api: async (path, options) => {
       if (path.startsWith("/api/node/power/plan")) { steps.push("plan"); fetched.push(path); return state.plan; }
       if (path === "/api/node/orphans/remove") {
@@ -44,19 +45,29 @@ const plan = { node: "host1", action: "reboot", review_token: "review", ready: t
 function typed(t) {
   t.fields["#pw_confirm"] = { value: "host1", dataset: { typedExpect: "host1" } };
   t.fields["#pw_execute"] = { disabled: true };
-  rows.forEach((row, i) => { t.fields[`#pw_blocker_${i}`] = { checked: false, dataset: { drainAck: row.id } }; });
+  t.fields["#pw_blockers"] = { checked: false, dataset: { drainAck: rows.map(row => row.id).join(" ") } };
 }
+// Parts of the dialog's markup: the confirmation area, and one section's pane.
+const confirmArea = html => between(html, 'class="dialog-rail-notice"', 'class="ui-actions');
+const pane = (html, key) => between(html, `id="hostPower-pane-${key}"`, 'class="stepper-pane"');
 
-test("the dialog shows one acknowledgement per drain blocker, with its fix", async () => {
+test("the risks are accepted beside the typed name, in the area that stays in view whichever section is open", async () => {
   const t = setup(plan);
   await t.c.window.nodePowerReview("host1", "reboot");
   const html = t.html();
-  assert.match(html, /Before draining · 2/);
-  assert.match(html, /id="pw_blocker_0"[\s\S]*3 orphan records for engines that now run on host2/);
-  assert.match(html, /id="pw_blocker_1"[\s\S]*Pod apps\/app-0 on host1 has been terminating for 60 min/);
-  assert.match(html, /Remove the orphan records: the engines run on host2\./);
-  assert.match(html, /Force-delete the &lt;pod&gt;\./);
-  assert.doesNotMatch(html, /id="pw_blocker_2"/);
+  assert.match(html, /Risks to review · 2/);
+  // The confirmation area: one tick for every risk, keyed by the rows it accepts, before the typed name.
+  const confirm = confirmArea(html);
+  assert.match(confirm, /id="pw_blockers" data-drain-ack="engine-orphans:host1 stuck-pod:apps\/app-0"/);
+  assert.match(confirm, /Accept the 2 risks/);
+  assert.match(confirm, /pw_blockers[\s\S]*id="pw_confirm"/);
+  // The section lists each risk with its fix, and asks for no tick of its own.
+  const risks = pane(html, "drain");
+  assert.match(risks, /3 orphan records for engines that now run on host2/);
+  assert.match(risks, /Pod apps\/app-0 on host1 has been terminating for 60 min/);
+  assert.match(risks, /Remove the orphan records: the engines run on host2\./);
+  assert.match(risks, /Force-delete the &lt;pod&gt;\./);
+  assert.doesNotMatch(risks, /type="checkbox"|data-drain-ack/);
   // The removal button of a removable row, named by its row, ready to use.
   assert.match(html, /id="pw_blocker_remove_0"[^>]*data-drain-blocker="engine-orphans:host1"/);
   assert.doesNotMatch(html.match(/<button[^>]*id="pw_blocker_remove_0"[^>]*>/)[0], /disabled/);
@@ -64,22 +75,31 @@ test("the dialog shows one acknowledgement per drain blocker, with its fix", asy
   // A forced restart sends no drain, so it asks none of this.
   const forced = setup({ ...plan, force: true, drain_blockers: [], requires_blocker_ack: false });
   await forced.c.window.nodePowerReview("host1", "reboot", true);
-  assert.doesNotMatch(forced.html(), /Before draining|pw_blocker_/);
+  assert.doesNotMatch(forced.html(), /Risks to review|pw_blocker/);
 });
 
-test("Restart stays disabled until every blocker is ticked", async () => {
+test("one risk is named in the singular, and the Summary opens Risks to review", async () => {
+  const t = setup({ ...plan, drain_blockers: [rows[1]] });
+  await t.c.window.nodePowerReview("host1", "reboot");
+  assert.match(confirmArea(t.html()), /id="pw_blockers" data-drain-ack="stuck-pod:apps\/app-0"[\s\S]*Accept the risk/);
+  // On a phone the sections are a dropdown: the Summary says there is a risk and opens its section.
+  const summary = pane(t.html(), "summary");
+  assert.match(summary, /<button[^>]*onclick="UI\.selectSection\(&quot;hostPower&quot;,&quot;drain&quot;\)"[^>]*>Review 1 risk<\/button>/);
+  const none = setup({ ...plan, drain_blockers: [] });
+  await none.c.window.nodePowerReview("host1", "reboot");
+  assert.doesNotMatch(none.html(), /pw_blockers|Review \d+ risk/);
+});
+
+test("Restart stays disabled until the risks are accepted", async () => {
   const t = setup(plan);
   await t.c.window.nodePowerReview("host1", "reboot");
   typed(t);
   t.c.window.nodePowerReady();
   assert.equal(t.fields["#pw_execute"].disabled, true, "typed, nothing ticked");
-  t.fields["#pw_blocker_0"].checked = true;
-  t.c.window.nodePowerReady();
-  assert.equal(t.fields["#pw_execute"].disabled, true, "one of two ticked");
   await t.c.window.nodePower("host1", "reboot");
   assert.equal(t.sent.length, 0, "a click that slips through still sends nothing");
-  assert.match(t.notices.join(" "), /drain anyway/i);
-  t.fields["#pw_blocker_1"].checked = true;
+  assert.match(t.notices.join(" "), /Review each risk before moving apps/i);
+  t.fields["#pw_blockers"].checked = true;
   t.c.window.nodePowerReady();
   assert.equal(t.fields["#pw_execute"].disabled, false);
   t.fields["#pw_confirm"].value = "host";
@@ -114,28 +134,26 @@ test("after removing, the restart review is fetched again", async () => {
   assert.equal(2, t.fetched.length, "the review is fetched again");
 });
 
-test("each tick is keyed by its row's id, and the request names the ticks actually checked", async () => {
+test("the tick is keyed by the rows it accepts, and the request names exactly those", async () => {
   const t = setup(plan);
   await t.c.window.nodePowerReview("host1", "reboot");
-  assert.match(t.html(), /id="pw_blocker_0" data-drain-ack="engine-orphans:host1"/);
-  assert.match(t.html(), /id="pw_blocker_1" data-drain-ack="stuck-pod:apps\/app-0"/);
   typed(t);
-  t.fields["#pw_blocker_0"].checked = t.fields["#pw_blocker_1"].checked = true;
-  // A stale review brought back by Back: its two ticks are checked, but the
-  // plan now holds a row the person never saw in place of the first one.
+  t.fields["#pw_blockers"].checked = true;
+  // A stale review brought back by Back: its tick is checked, but the plan
+  // now holds a row the person never saw in place of the first one.
   const fresh = { id: "stuck-attachment:csi-pv-9", kind: "stuck-attachment", what: "Volume pv-9 is still attached", why: "w", fix: "f", can_remove: false, records: [] };
   // A review opened again for another plan (the plan under review is the review's own).
   t.state.plan = { ...plan, drain_blockers: [fresh, rows[1]] };
   await t.c.window.nodePowerReview("host1", "reboot");
   t.c.window.nodePowerReady();
-  assert.equal(t.fields["#pw_execute"].disabled, true, "a tick next to other text acknowledges nothing");
+  assert.equal(t.fields["#pw_execute"].disabled, true, "a tick for other rows accepts nothing");
   await t.c.window.nodePower("host1", "reboot");
   assert.equal(t.sent.length, 0);
-  assert.match(t.notices.join(" "), /drain anyway/i);
+  assert.match(t.notices.join(" "), /Review each risk before moving apps/i);
   // The current review: what is posted is the ids of the ticks checked.
   t.state.plan = plan;
   await t.c.window.nodePowerReview("host1", "reboot");
-  t.fields["#pw_blocker_2"] = { checked: true, dataset: { drainAck: "stale:row" } };
+  t.fields["#pw_stale"] = { checked: true, dataset: { drainAck: "stale:row" } };
   await t.c.window.nodePower("host1", "reboot");
   assert.equal(t.sent.length, 1);
   assert.deepEqual([...t.sent[0].body.allow_drain_blockers].sort(), ["engine-orphans:host1", "stale:row", "stuck-pod:apps/app-0"],

@@ -5,11 +5,11 @@ reviewed setup, replica write/startup fencing, narrow credentials and admission.
 This engine never force-deletes writers, retries unknown writes or rolls back.
 """
 import copy
-import datetime
 import json
 import time
 import urllib.error
 
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_self_data_copy as COPY
 import homestead_self_data_anchor as A
 from homestead_self_data_fence import require_app_readiness, pin_app_image
@@ -252,14 +252,12 @@ class Coordinator:
                 continue
             if wanted is not None and (not ready or node.get("status", {}).get("nodeInfo", {}).get("bootID") != wanted):
                 raise Held("A host in the handover is unavailable, replaced or restarted. Confirm that nothing on it can still write before recovering.")
-            lease = self.read("/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/" + pinned["name"])
-            spec = lease.get("spec", {})
-            try:
-                age = self.clock() - datetime.datetime.fromisoformat(spec["renewTime"].replace("Z", "+00:00")).timestamp()
-                duration = spec["leaseDurationSeconds"]
-                fresh = type(duration) is int and 0 < duration <= 120 and -5 <= age <= duration
-            except (KeyError, ValueError, TypeError):
-                fresh = False
+            path = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/" + pinned["name"]
+            spec = self.read(path).get("spec", {})
+            duration = spec.get("leaseDurationSeconds")
+            # Renewed within its duration by this copy's clock, not by the host's stamp (#1747).
+            fresh = (type(duration) is int and 0 < duration <= 120
+                     and LEASE_CLOCK.renewing(path, spec, duration, now=self.clock()))
             if spec.get("holderIdentity") != pinned["name"] or not fresh:
                 if wanted is None:
                     down.append(pinned["name"])

@@ -8,25 +8,10 @@ auto-salvage uses only copies on a disk that takes new copies, and that disk
 was below Longhorn's free-space threshold. Auto-salvage logged "Bringing up 0
 replicas" for ever, and Homestead waited on its mount with nothing to say why.
 
-The node probe kept running through that outage: it has no Longhorn volume.
-So the watchdog runs inside it, and talks only to Longhorn's own API, which
-needs no Kubernetes permissions. It acts on one case and nothing else:
-
-- the volume is one Homestead's own pod mounts (Homestead writes their names
-  into the probe's ConfigMap, homestead.json),
-- that pod is waiting for it, and nothing but Homestead's own pods uses it (a
-  data move's copy job or a restore never runs beside a salvage),
-- the volume is detached and faulted, and every failed copy Longhorn could
-  salvage is on a disk or host that takes no new copies, so auto-salvage
-  refuses them all,
-- and all of that has held for PATIENCE, so Longhorn's own salvage goes first.
-
-It then asks Longhorn to salvage that one volume's copies, the same action
-as Salvage in Longhorn's UI, which does not apply the free-space rule. It
-changes no setting and touches no other volume. Only the probe on the host of
-the first such copy acts, and it acts at most once per boot of its host: the
-record is written to the host before the request, so a lost answer is never
-sent again. Homestead raises an alert from the record once it is back.
+The node probe can report a block while Homestead is offline. Longhorn
+requires the replica disk to be schedulable for both automatic and API
+salvage. When it reports DiskPressure, identify the affected disk and wait
+for capacity to return. Longhorn owns the choice of which replicas to use.
 
 A second case (k3s, 18 November 2026): after a restart without a drain,
 Longhorn kept Homestead's data volume attached, with its engine recorded as
@@ -56,7 +41,6 @@ import os
 import ssl
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -66,8 +50,7 @@ STATE = os.environ.get("WATCHDOG_STATE", "/state/watchdog.json")
 BOOT_ID = "/host/proc/sys/kernel/random/boot_id"
 EVERY = 30                 # seconds between looks
 AWAY = 300                 # between looks while Longhorn does not answer
-PATIENCE = 180             # how long it must stay stuck before the watchdog acts
-KEEP = 10                  # salvages kept in the record, across boots
+KEEP = 10                  # restart records kept across boots
 MINIMAL = "storage-minimal-available-percentage"
 STALE_PATIENCE = 300       # how long an attached volume with no running engine is left to Longhorn
 POD_GRACE = 60             # after scaling down, how long Homestead's pods may take to stop by themselves
@@ -98,14 +81,8 @@ def _disk(nodes, host, disk_id, path):
     return node, "", {}
 
 
-def _takes(node, disk):
-    """Whether Longhorn would place, and so salvage, a copy on this disk."""
-    return bool(node.get("allowScheduling", True) and disk.get("allowScheduling", True) and _true(disk, "Schedulable"))
-
-
 def stuck(conf, volumes, nodes):
-    """(volume, the copies to salvage) for Homestead's data volume when it is
-    stuck as described above, else (None, why not)."""
+    """Identify failed copies of Homestead's data whose disks report pressure."""
     claims = set(conf.get("claims") or [])
     namespace, deployment = conf.get("namespace") or "", conf.get("deployment") or ""
     if not claims or not namespace or not deployment:
@@ -121,19 +98,23 @@ def stuck(conf, volumes, nodes):
         if not users or not all(row.get("workloadType") == "ReplicaSet"
                                 and str(row.get("workloadName") or "").startswith(deployment + "-") for row in users):
             continue        # something besides Homestead holds it: a data move, a restore, a person
-        if not any(row.get("podStatus") == "Pending" for row in users):
+        if not any(row.get("podStatus") in ("Pending", "Running") for row in users):
             continue
         failed = [r for r in volume.get("replicas") or [] if r.get("failedAt") and r.get("diskID") and r.get("hostId")]
         candidates = []
         for replica in failed:
             node, _, disk = _disk(nodes, replica["hostId"], replica.get("diskID"), replica.get("diskPath"))
             if node is None or not _true(node, "Ready") or not disk:
-                continue    # a copy on a host that is down cannot be salvaged by anyone
-            if _takes(node, disk):
-                return None, "Longhorn can salvage Homestead's data volume by itself"
+                break
+            condition = _conditions(disk).get("Schedulable") or {}
+            if condition.get("status") == "True":
+                return None, "Longhorn can attempt recovery on a schedulable disk"
+            if condition.get("status") != "False" or condition.get("reason") != "DiskPressure":
+                break
             candidates.append((replica, node, disk))
-        if candidates:
-            return volume, candidates
+        else:
+            if candidates and len(candidates) == len(volume.get("replicas") or []):
+                return volume, candidates
     return None, "Homestead's data volume is not stuck"
 
 
@@ -195,13 +176,12 @@ def _write_json(path, value):
 
 
 class Watchdog:
-    def __init__(self, node, get=None, post=None, clock=time.time, conf=CONF, state=STATE, boot_id=BOOT_ID, kube=None):
+    def __init__(self, node, get=None, clock=time.time, conf=CONF, state=STATE, boot_id=BOOT_ID, kube=None):
         self.node, self.clock = node, clock
-        self.get, self.post = get or _get, post or _post
+        self.get = get or _get
         self.kube = kube or _kube
         self.stale_since = None      # when the volume was first seen attached with no running engine
         self.conf, self.state, self.boot_path = conf, state, boot_id
-        self.since = None            # when the volume was first seen stuck, this boot
         self.report = {"state": "starting", "detail": "", "salvaged": []}
         self.lock = threading.Lock()
 
@@ -328,8 +308,7 @@ class Watchdog:
             return json.loads(json.dumps(self.report))
 
     def step(self):
-        """One look. Returns its state: idle, watching, waiting, salvaged,
-        failed, done or unavailable."""
+        """Check Homestead’s storage and report progress on any pending restart."""
         conf = _read_json(self.conf, {})
         if not conf.get("claims"):
             return self._say("idle", "Homestead has not named its data volume to the probe yet")
@@ -337,7 +316,6 @@ class Watchdog:
             volumes = self.get("/volumes").get("data") or []
             nodes = self.get("/nodes").get("data") or []
         except Exception as error:
-            self.since = None
             return self._say("unavailable", f"Longhorn's API did not answer: {str(error)[:120]}")
         boot = self._boot()
         record = _read_json(self.state, {})
@@ -347,51 +325,26 @@ class Watchdog:
                 return under_way
         volume, found = stuck(conf, volumes, nodes)
         if volume is None:
-            self.since = None
             if boot:
                 resetting = self._reset(conf, record, volumes, boot)
                 if resetting:
                     return resetting
             return self._say("watching", found)
-        now = self.clock()
-        salvaged = [row for row in record.get("salvaged") or [] if isinstance(row, dict)]
-        if not boot:
-            return self._say("waiting", "The host's boot ID is unreadable, so the watchdog cannot keep to once per boot")
-        if any(row.get("boot_id") == boot for row in salvaged):
-            return self._say("done", "Homestead's data volume was salvaged once since this host started. "
-                                     "It is not salvaged again until the next restart.")
-        acting = min(replica["hostId"] for replica, _, _ in found)
-        if acting != self.node:
-            return self._say("watching", f"The probe on {acting} looks after this volume")
-        if self.since is None:
-            self.since = now
-        if now - self.since < PATIENCE:
-            return self._say("waiting", f"{volume['name']} is faulted and Longhorn's auto-salvage refuses its copies. "
-                                        f"The watchdog waits {PATIENCE // 60} minutes for Longhorn first.")
         try:
-            minimal = int(str(self.get(f"/settings/{MINIMAL}").get("value") or "25"))
-        except Exception:
-            minimal = None
-        replica, _, disk = found[0]
-        entry = {"boot_id": boot, "at": now, "node": self.node, "volume": volume["name"],
-                 "claim": f"{(volume.get('kubernetesStatus') or {}).get('namespace')}/{(volume.get('kubernetesStatus') or {}).get('pvcName')}",
-                 "replicas": sorted(r["name"] for r, _, _ in found), "path": replica.get("diskPath") or disk.get("path") or "",
-                 "available": int(disk.get("storageAvailable") or 0), "maximum": int(disk.get("storageMaximum") or 0),
-                 "minimal": minimal, "result": "sending"}
-        # The record first: at most once per boot holds even if the answer is lost.
-        _write_json(self.state, {**record, "salvaged": (salvaged + [entry])[-KEEP:]})
-        try:
-            self.post(f"/volumes/{urllib.parse.quote(volume['name'], safe='')}?action=salvage", {"names": entry["replicas"]})
-            entry["result"] = "accepted"
-        except urllib.error.HTTPError as error:
-            entry["result"] = f"refused (HTTP {error.code})"
-        except Exception as error:
-            entry["result"] = f"uncertain ({str(error)[:80]})"
-        _write_json(self.state, {**record, "salvaged": (salvaged + [entry])[-KEEP:]})
-        if entry["result"] == "accepted":
-            return self._say("salvaged", f"Asked Longhorn to salvage {volume['name']} ({entry['claim']}), "
-                                         f"copies {', '.join(entry['replicas'])}: its disk {entry['path']} takes no new copies")
-        return self._say("failed", f"Salvaging {volume['name']} was {entry['result']}. It is not tried again until the next restart.")
+            minimum = int(self.get(f"/settings/{MINIMAL}")["value"])
+        except (KeyError, ValueError, TypeError, OSError, RuntimeError):
+            minimum = None
+        locations = []
+        for replica, _, disk in found:
+            path = disk.get("path") or replica.get("diskPath") or replica["diskID"]
+            where = f"{path} on {replica['hostId']}"
+            if isinstance(disk.get("storageAvailable"), int):
+                where += f" ({disk['storageAvailable'] / 2**30:.1f} GiB free)"
+            if where not in locations:
+                locations.append(where)
+        floor = f" The configured free-space minimum is {minimum}%." if minimum is not None else ""
+        return self._say("waiting", f"Disk space is blocking recovery of Homestead's data on {', '.join(locations)}."
+                         + floor + " Free space on the affected disk so Longhorn can retry.")
 
     def run(self):
         while True:
@@ -402,16 +355,10 @@ class Watchdog:
             time.sleep(AWAY if state == "unavailable" else EVERY)
 
 
-def _request(method, path, body=None, timeout=10):
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(LONGHORN + path, data=data, method=method,
-                                     headers={"Accept": "application/json", "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=timeout) as answer:
-        return json.loads(answer.read(4 * 1024 * 1024) or b"{}")
-
-
 def _get(path):
-    return _request("GET", path)
+    request = urllib.request.Request(LONGHORN + path, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        return json.loads(answer.read(4 * 1024 * 1024) or b"{}")
 
 
 def _kube(method, path, body=None, ctype="application/json", timeout=15):
@@ -428,10 +375,6 @@ def _kube(method, path, body=None, ctype="application/json", timeout=15):
         "Authorization": f"Bearer {token}", "Accept": "application/json", "Content-Type": ctype})
     with urllib.request.urlopen(request, timeout=timeout, context=context) as answer:
         return json.loads(answer.read(4 * 1024 * 1024) or b"{}")
-
-
-def _post(path, body):
-    return _request("POST", path, body, timeout=30)
 
 
 def start(node):

@@ -32,7 +32,7 @@ class VolumeDeletionTests(unittest.TestCase):
 
         keep_bound(self, volumes)
         volumes.bind(get, send, lambda name: self.snapshot_rows,
-                     lambda name: self.backup_rows, self.cache,
+                     lambda name, strict=False: self.backup_rows, self.cache,
                      {"kube-system", "longhorn-system"}, "lab")
 
     def claim(self, policy="Delete", state="detached", node="", actual=0, labels=None, name="media"):
@@ -82,7 +82,7 @@ class VolumeDeletionTests(unittest.TestCase):
         self.assertEqual(2, plan["snapshots"]["count"])
         self.assertEqual(1, plan["backups"]["count"])
         self.assertEqual("/config", plan["consumers"][0]["mounts"][0]["path"])
-        self.assertTrue(any("Kubernetes object" in reason for reason in plan["blocking_reasons"]))
+        self.assertTrue(any("Remove this volume from the settings" in reason for reason in plan["blocking_reasons"]))
         self.assertTrue(any("attached" in reason for reason in plan["blocking_reasons"]))
 
     def test_permanent_delete_sets_delete_policy_and_uses_uid_precondition(self):
@@ -146,7 +146,7 @@ class VolumeDeletionTests(unittest.TestCase):
         plan = volumes.deletion_plan("lab", "media")
         self.assertTrue(plan["blocked"])
         self.assertFalse(plan["consumers"][0]["active"])
-        self.assertTrue(any("object reference" in reason for reason in plan["blocking_reasons"]))
+        self.assertTrue(any("Stopping them alone will not remove the link" in reason for reason in plan["blocking_reasons"]))
 
     def test_a_finished_import_job_does_not_block_the_volume_it_filled(self):
         """The copy job outlives the import; it must not trap the volume."""
@@ -224,7 +224,7 @@ class VolumeDeletionTests(unittest.TestCase):
         plan = volumes.deletion_plan("lab", "media")
         self.assertEqual([("CronJob", "nightly")], [(row["kind"], row["name"]) for row in plan["consumers"]])
         self.assertTrue(plan["blocked"])
-        self.assertTrue(any("object reference" in reason for reason in plan["blocking_reasons"]))
+        self.assertTrue(any("scheduled jobs" in reason for reason in plan["blocking_reasons"]))
 
     def test_a_powered_off_vms_data_volume_disk_blocks_the_delete(self):
         """A VM disk given as dataVolume names the claim without a
@@ -259,6 +259,56 @@ class VolumeDeletionTests(unittest.TestCase):
         self.objects["/apis/batch/v1/namespaces/lab/cronjobs"] = None   # unreadable
         plan = volumes.deletion_plan("lab", "media")
         self.assertIn("the app dependency list is incomplete", plan["blocking_reasons"])
+
+    def test_an_unreadable_backup_list_keeps_permanent_delete_off(self):
+        # #TBD-backup-delete-checks: a failed read of Longhorn's backups read as
+        # "0 backups are kept", with permanent deletion still enabled.
+        import homestead_longhorn as LH
+        import homestead_longhorn_backups as BACKUPS
+        from unittest import mock
+        self.claim()
+        volumes.bind(volumes.kget, volumes.ksend, lambda name: [], BACKUPS.backups, self.cache,
+                     {"kube-system", "longhorn-system"}, "lab")
+        refused = urllib.error.HTTPError("backups", 503, "unavailable", {}, None)
+        with mock.patch.object(LH, "kget", side_effect=refused):
+            plan = volumes.deletion_plan("lab", "media")
+        self.assertFalse(plan["inventory_complete"])
+        self.assertFalse(plan["actions"]["delete_data"]["enabled"])
+        self.assertTrue(any("backup inventory unavailable" in w for w in plan["warnings"]))
+        # Unknown, not "0 restorable": the review must not say no backup is kept.
+        self.assertTrue(plan["backups"]["unread"])
+        self.assertNotIn("restorable", plan["backups"])
+
+    def test_only_restorable_backups_count_as_kept(self):
+        self.claim()
+        self.backup_rows = [
+            {"name": "b-3", "state": "InProgress", "restorable": False, "created": ""},
+            {"name": "b-2", "state": "Error", "restorable": False, "created": "2026-12-02T02:30:00Z"},
+            {"name": "b-1", "state": "Completed", "restorable": True, "created": "2026-12-01T02:30:00Z"},
+        ]
+        backups = volumes.deletion_plan("lab", "media")["backups"]
+        self.assertEqual(3, backups["count"])
+        self.assertEqual(1, backups["restorable"])
+        self.assertEqual("2026-12-01T02:30:00Z", backups["newest_restorable"])
+        self.assertEqual(1, backups["running"])
+
+    def test_no_restorable_backup_says_none_and_no_date(self):
+        self.claim()
+        self.backup_rows = [{"name": "b-1", "state": "Error", "restorable": False, "created": "2026-12-01T02:30:00Z"}]
+        backups = volumes.deletion_plan("lab", "media")["backups"]
+        self.assertEqual((0, "", 0), (backups["restorable"], backups["newest_restorable"], backups["running"]))
+
+    def test_the_backup_list_route_says_it_could_not_read_rather_than_none(self):
+        # The Snapshots dialog and the volume panel say "could not be read" only
+        # when the route fails; an empty answer read as "no backups".
+        import homestead_longhorn as LH
+        from types import SimpleNamespace
+        from unittest import mock
+        route = LH.ROUTES[("GET", "/api/lh/backups")][1]
+        refused = urllib.error.HTTPError("backups", 503, "unavailable", {}, None)
+        with mock.patch.object(LH, "kget", side_effect=refused):
+            with self.assertRaises(urllib.error.HTTPError):
+                route(SimpleNamespace(query={"volume": ["lh-1"]}))
 
 
 if __name__ == "__main__":

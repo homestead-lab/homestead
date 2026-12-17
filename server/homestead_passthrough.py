@@ -40,6 +40,7 @@ import json
 import re
 import time
 
+import homestead_host_access as HOSTACCESS
 import homestead_kubevirt_cr as KUBEVIRT_CR
 import homestead_shared as SHARED
 
@@ -523,11 +524,6 @@ def _kubevirt():
     return items[0] if items else None
 
 
-def _kv_path(kv):
-    meta = kv["metadata"]
-    return f"/apis/kubevirt.io/v1/namespaces/{meta['namespace']}/kubevirts/{meta['name']}"
-
-
 def _permitted(kv=None):
     kv = kv if kv is not None else _kubevirt()
     hd = ((((kv or {}).get("spec") or {}).get("configuration") or {}).get("permittedHostDevices") or {})
@@ -790,6 +786,7 @@ def edit_vm(vm, ns, cfg, effects, current_roms=None):
     """Host devices added and removed, and ROMs set or cleared, on vm.
     Returns True when anything changed. The ROMs' ConfigMap is an effect,
     written just before the VM itself."""
+    HOSTACCESS.require_vm_devices()
     tspec = vm["spec"]["template"]["spec"]
     devices = tspec["domain"].setdefault("devices", {})
     hostdevs = list(devices.get("hostDevices") or [])

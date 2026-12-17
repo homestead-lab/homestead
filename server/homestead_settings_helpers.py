@@ -67,17 +67,42 @@ def save_app_settings(value):
     """Save the sections value sends over the stored settings; any section, or
     part of one, it leaves out is kept as it is. A value naming the revision
     it was read at (GET /api/settings) is refused if the settings have changed
-    since: APP_SETTINGS.Stale, and nothing is saved (#601)."""
+    since: APP_SETTINGS.Stale, and nothing is saved (#601).
+
+    A stored section this release does not accept is kept as stored unless
+    value changes it: sending back the defaults it was read as is no change.
+    So is anything stored this release does not know, a section or a key
+    in one, so a release that knows it finds it again. value["reset"] names
+    refused sections to set to their defaults on purpose (the notice's Use
+    the default)."""
     value = value if isinstance(value, dict) else {}
-    stored, revision = _read_settings()
+    raw, shown, refused, revision, unreadable = _read_stored()
     if value.get("revision") is not None and str(value["revision"]) != revision:
         _stale()
-    settings = APP_SETTINGS.validate(_merged(stored, value))
+    change = {k: v for k, v in value.items() if k not in ("revision", "info", "unaccepted", "reset")}
+    reset = value.get("reset", [])
+    if not isinstance(reset, list) or not all(isinstance(section, str) for section in reset):
+        raise ValueError("reset lists the names of settings sections")
+    for section in reset:
+        if section in APP_SETTINGS.DEFAULTS and section not in change:
+            change[section] = json.loads(json.dumps(APP_SETTINGS.DEFAULTS[section]))
+    kept = {}
+    for item in refused:
+        section = item["section"]
+        if section and section not in reset and (section not in change or change[section] == shown[section]):
+            change.pop(section, None)
+            kept[section] = raw[section]
+    settings = APP_SETTINGS.validate(_merged({k: v for k, v in raw.items() if k not in kept}, change))
+    document = {**_unknown_kept(raw, settings), **kept}
     name = _settings_map()
     body = {"apiVersion": "v1", "kind": "ConfigMap",
             "metadata": {"name": name, "namespace": DEFAULT_NS,
                          "labels": {NAMES.key("managed"): "true"}},
-            "data": {"settings.json": json.dumps(settings, indent=2)}}
+            "data": {"settings.json": json.dumps(document, indent=2)}}
+    if unreadable is not None:
+        # Nothing in it could be read, so nothing was kept: it stays beside,
+        # through every later save too.
+        body["data"]["settings.unreadable.json"] = unreadable
     try:
         if revision:
             # Kubernetes refuses the write if anything saved in between.
@@ -96,7 +121,8 @@ def save_app_settings(value):
     # next read sees the new one (homestead_deploy_appstore._start_refresh).
     # A renamed site is carried to the linked clusters, for their switches.
     threading.Thread(target=_fleet_rename, daemon=True).start()
-    return settings
+    still = [item for item in refused if item["section"] in kept]
+    return {**settings, "unaccepted": still} if still else settings
 
 
 def _config_restored(parts):
@@ -158,30 +184,50 @@ def enforce_update_policy(body, settings=None, now=None):
 
 
 def get_app_settings():
-    return _read_settings()[0]
+    return _read_stored()[1]
 
 
 def app_settings_with_revision():
-    """The settings, with the revision a save based on them names."""
-    settings, revision = _read_settings()
-    return {**settings, "revision": revision}
+    """The settings, with the revision a save based on them names, and any
+    stored section this release did not accept (APP_SETTINGS.read)."""
+    _, settings, refused, revision, _ = _read_stored()
+    return {**settings, "revision": revision, "unaccepted": refused}
 
 
-def _read_settings():
-    """The stored settings, and their revision: the ConfigMap's
-    resourceVersion, "" before they are first saved."""
+def _read_stored():
+    """(raw, settings, refused, revision, unreadable): the stored document as
+    it is ({} before the first save or when unreadable), as this release
+    reads it, the sections it refused, the revision, and stored text that was
+    not a settings document at all - now, or kept beside since (else None)."""
     try:
         cm = kget(f"/api/v1/namespaces/{DEFAULT_NS}/configmaps/{_settings_map()}")
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return APP_SETTINGS.validate({}), ""
+            return {}, APP_SETTINGS.validate({}), [], "", None
         raise
     revision = str((cm.get("metadata") or {}).get("resourceVersion") or "")
+    text = (cm.get("data") or {}).get("settings.json", "{}")
+    beside = (cm.get("data") or {}).get("settings.unreadable.json")
     try:
-        raw = json.loads((cm.get("data") or {}).get("settings.json", "{}"))
-        return APP_SETTINGS.validate(raw), revision
-    except (ValueError, TypeError, json.JSONDecodeError):
-        return APP_SETTINGS.validate({}), revision
+        raw = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return ({}, APP_SETTINGS.validate({}),
+                [{**APP_SETTINGS.UNREADABLE, "error": "the stored settings are not valid JSON"}], revision, text)
+    settings, refused = APP_SETTINGS.read(raw)
+    if not isinstance(raw, dict):
+        return {}, settings, refused, revision, text
+    return raw, settings, refused, revision, beside
+
+
+def _unknown_kept(raw, settings):
+    """settings, with whatever raw holds that they have no place for."""
+    out = dict(settings)
+    for key, value in raw.items():
+        if key not in out:
+            out[key] = value
+        elif isinstance(value, dict) and isinstance(out[key], dict):
+            out[key] = _unknown_kept(value, out[key])
+    return out
 
 
 def _merged(stored, change):

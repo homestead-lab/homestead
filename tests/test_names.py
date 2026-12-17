@@ -27,13 +27,6 @@ class NameTests(unittest.TestCase):
         self.assertEqual("1", names.read({"homestead.io/replicas": "1"}, "replicas"))
         self.assertEqual("", names.read({}, "replicas"))
 
-    def test_writing_and_clearing_an_annotation(self):
-        meta = {"annotations": {"keep": "me"}}
-        names.write_annotation(meta, "icon", "new")
-        self.assertEqual({"homestead.io/icon": "new", "keep": "me"}, meta["annotations"])
-        names.write_annotation(meta, "icon", None)
-        self.assertEqual({"keep": "me"}, meta["annotations"])
-
 
 class LabelSearchTests(unittest.TestCase):
     def setUp(self):
@@ -52,12 +45,13 @@ class LabelSearchTests(unittest.TestCase):
         self.assertEqual(["homestead.io/task=import"], asked)
         self.assertEqual(["job"], [item["metadata"]["name"] for item in found])
 
-    def test_a_cluster_that_will_not_answer_is_not_an_error(self):
+    def test_a_cluster_that_will_not_answer_is_an_error_not_nothing_found(self):
         def refuse(_path):
             raise urllib.error.URLError("no route to host")
 
         names.bind(refuse)
-        self.assertEqual([], names.find("/apis/batch/v1/namespaces/lab/jobs", "task"))
+        with self.assertRaises(urllib.error.URLError):
+            names.find("/apis/batch/v1/namespaces/lab/jobs", "task")
 
 
 class NoOldNameTests(unittest.TestCase):

@@ -23,8 +23,14 @@ jobs:
     # version numbers (a release bump) touches none of them. A push to main
     # is judged the same way, by what it brought since main's last commit:
     # the pull request already ran what it needed, so main does not run every
-    # slow check after every merge.
+    # slow check after every merge. A push to dev that merges a pull request
+    # whose own run passed on the very same tree runs none of them: that tree
+    # was just tested (scripts/ci_tree_tested.py; reading the runs needs
+    # actions: read, for this job only).
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       ui: ${{ steps.paths.outputs.ui }}
       installer: ${{ steps.paths.outputs.installer }}
@@ -34,10 +40,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+      # A pull request's run records the tree it tests, for the push that
+      # merges it (scripts/ci_tree_tested.py reads the name).
+      - id: tree
+        if: github.event_name == 'pull_request'
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          mkdir -p "$RUNNER_TEMP/tested-tree" && echo "$tree" > "$RUNNER_TEMP/tested-tree/tree"
+          echo "name=tested-tree-$tree" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          name: ${{ steps.tree.outputs.name }}
+          path: ${{ runner.temp }}/tested-tree/tree
+          retention-days: 30
+          overwrite: true
       - id: paths
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BEFORE: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           everything() {
             for job in ui installer self_data code; do echo "$job=true" >> "$GITHUB_OUTPUT"; done
@@ -54,6 +77,20 @@ jobs:
             everything "no earlier commit to compare with"
           fi
           git rev-parse -q --verify "$BASE^{commit}" >/dev/null || everything "cannot read $BASE"
+          # A push to dev whose tree the merged pull request's own run passed on.
+          # Anything the script cannot confirm prints false: the checks below run.
+          # A push that changes the workflows or the script is never asked about:
+          # its first run is this one, and the script must not judge itself.
+          if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/dev" ] \
+              && git diff --name-only --no-renames "$BASE" HEAD > /tmp/changed-files \
+              && ! grep -Eq '^(\.github/workflows/|scripts/ci_tree_tested\.py$)' /tmp/changed-files; then
+            tested=$(python3 -I scripts/ci_tree_tested.py --commit "$(git rev-list --parents -n1 HEAD)" \
+              --tree "$(git rev-parse 'HEAD^{tree}')" || echo false)
+            if [ "$tested" = "true" ]; then
+              for job in ui installer self_data code; do echo "$job=false" >> "$GITHUB_OUTPUT"; done
+              echo "tested=true"; exit 0
+            fi
+          fi
           touches() {
             git diff -U0 "$BASE" HEAD -- "$@" | grep -E '^[+-]' | grep -Ev '^(\+\+\+|---) ' \
               | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?/X/g' > /tmp/lines || true
@@ -68,8 +105,8 @@ jobs:
           }
           either() { [ "$1" = true ] || [ "$2" = true ] && echo true || echo false; }
           # The checks themselves count too: a PR that changes only one runs it.
-          ui=$(either "$(touches web scripts/audit_dialogs.mjs scripts/audit_pages.mjs scripts/audit_ready.mjs scripts/ci_ui_checks.sh 'scripts/check_*.mjs' 'tests/integration/*.mjs')" "$(job_changed dialogs)")
-          installer=$(either "$(touches scripts/install.sh scripts/install-console.sh scripts/host-console.py scripts/capture_tui.sh scripts/render_tui.mjs)" "$(job_changed installer-screens)")
+          ui=$(either "$(touches web scripts/audit_dialogs.mjs scripts/audit_pages.mjs scripts/audit_ready.mjs scripts/ci_ui_checks.sh scripts/ci_install_browser.sh 'scripts/check_*.mjs' 'tests/integration/*.mjs')" "$(job_changed dialogs)")
+          installer=$(either "$(touches scripts/install.sh scripts/install-console.sh scripts/host-console.py scripts/capture_tui.sh scripts/render_tui.mjs scripts/ci_install_browser.sh)" "$(job_changed installer-screens)")
           echo "ui=$ui installer=$installer"
           echo "ui=$ui" >> "$GITHUB_OUTPUT"; echo "installer=$installer" >> "$GITHUB_OUTPUT"
           # server.py is in nearly every change: only its lines that wire the
@@ -123,13 +160,13 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-1.64.1-chromium-${{ runner.os }}
-      # A stalled download fails here in minutes, not at the 6-hour job limit.
+      # A stalled download fails here in minutes, not at the 6-hour job limit. The script
+      # installs the browser alone and uses apt only if the browser cannot start (a slow
+      # Ubuntu mirror hung `--with-deps` on every job, 18-19 Nov).
       - name: Install the browser
         if: always()
         timeout-minutes: 5
-        run: |
-          npm install --no-save --no-package-lock playwright@1.64.1 >/dev/null
-          npx playwright install --with-deps chromium >/dev/null
+        run: sh scripts/ci_install_browser.sh
       - name: Draw them as the wiki shows them
         if: always()
         run: node scripts/render_tui.mjs
@@ -164,12 +201,12 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-1.64.1-chromium-${{ runner.os }}
-      # A stalled download fails here in minutes, not at the 6-hour job limit.
+      # A stalled download fails here in minutes, not at the 6-hour job limit. The script
+      # installs the browser alone and uses apt only if the browser cannot start (a slow
+      # Ubuntu mirror hung `--with-deps` on every job, 18-19 Nov).
       - name: Install the browser
         timeout-minutes: 5
-        run: |
-          npm install --no-save --no-package-lock playwright@1.64.1 >/dev/null
-          npx playwright install --with-deps chromium >/dev/null
+        run: sh scripts/ci_install_browser.sh
       - name: Check ${{ matrix.group }}
         run: |
           PORT=4173 WEBROOT=web DATA_DIR=/tmp/homestead-demo-data python server/server.py >/tmp/homestead-demo.log 2>&1 &
@@ -245,6 +282,15 @@ jobs:
             --env HOMESTEAD_TEST_SERVER_DIR=/srv \
             --mount "type=bind,source=$PWD,target=/repo,readonly" \
             --entrypoint python3 homestead:ci -m unittest discover -s /repo/tests -p 'test_self_data*.py' -v
+      - name: Give app volumes to their owner as root in the built Linux image
+        # The volume-owner init script and the restructure ownership copy chown
+        # as root, so these tests skip on the unprivileged runner (#1749).
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp \
+            --user 0:0 --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add FSETID \
+            --security-opt no-new-privileges \
+            --mount "type=bind,source=$PWD,target=/repo,readonly" --workdir /repo/tests \
+            --entrypoint python3 homestead:ci -m unittest -v test_volowner test_restructure
       - name: Verify shared-group access without rewriting existing SMB data
         run: |
           docker run --rm --network none --read-only --tmpfs /tmp \

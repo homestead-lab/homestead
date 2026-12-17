@@ -11,6 +11,7 @@
 import { chromium } from "playwright";
 import { mkdir, writeFile } from "node:fs/promises";
 import { captureDialog, openAuditPage } from "./audit_ready.mjs";
+import { hiddenConsents } from "./dialog_consents.mjs";
 
 const output = process.env.DIALOG_OUTPUT || "release-assets/dialogs";
 await mkdir(output, { recursive: true });
@@ -23,45 +24,14 @@ const DIALOG_WORDS = 120, REVIEW_WORDS = 100;
 // three for the demo's figures) so it can only get shorter: a rewrite lowers its number, and one under the budget
 // leaves this list. Every other dialog keeps to the budget.
 const WORD_CAPS = {
-  "node-if-down": 211,
-  "disks": 192,
-  "snapshot-restore-in-manager": 203,
-  "disk-v2-region-identity": 169,
-  "add-harvester-host-3": 164,
-  "host-join-storage": 159,
-  "deploy-review-yaml": 155,
-  "workload-edit-waits-for-managed": 150,
-  "jobs-host-gone-end": 149,
-  "disk-v2-region-review": 149,
-  "disk-v2-review": 149,
-  "add-host-control-plane": 149,
-  "image-update-batch": 148,
-  "node-reboot-before-draining": 145,
-  "runtime-move-review": 145,
-  "add-host": 140,
-  "add-host-tiebreaker": 140,
-  "disk-v2-region-erase": 139,
-  "disk-v2-erase": 139,
+  "snapshot-restore-in-manager": 191,
+  "deploy-review-yaml": 110,
+  "workload-edit-waits-for-managed": 129,
+  "node-reboot-before-draining": 139,
   "snapshot-files-ready": 146,
-  "runtime-move-retirement": 134,
-  "protection-plans": 133,
-  "disk-v2-blocked": 132,
-  "vm-logo": 129,
   "workload-edit-hardware": 129,
-  "workload-edit-waits-for": 128,
-  "workload-edit-placement": 127,
-  "image-update-cordoned-details": 126,
-  "vm-import-unraid": 126,
-  "workload-outage-actions": 125,
-  "log-alerts": 125,
-  "set-restart-review": 122,
-  "node-single-host-shutdown": 121,
-  "node-shutdown": 120,
-  "released-volume-reused-delete": 118,
-  "node-single-host-reboot": 116,
-  "os-update-review-several": 116,
-  "node-maintenance-review": 115,
-  "image-updates": 109
+  "node-single-host-shutdown": 117,
+  "node-single-host-reboot": 113
 };
 // design.md, Notices: a warning or an error is a summary bar of short
 // lines that opens to the rest. Its heading and short lines stay under this.
@@ -100,6 +70,7 @@ const DIALOGS = [
   // poll cannot swap its own in before the screenshot. Each entry starts with it reset (see audit()).
   ["jobs-running", "workloads", "STATE.data.operations=window.__demoOps=[{id:'run',kind:'image-update',title:'Update Immich',status:'running',message:'Waiting for the new pod',progress:45}];jobsDialog()"],
   ["jobs-host-gone-end", "dash", "STATE.data.operations=window.__demoOps=[{id:'host-gone',kind:'disk-v2-convert',title:'Prepare /dev/sdb for Longhorn V2',resource:{kind:'Node',name:'node-c'},status:'failed',message:'The erase helper is missing',dismissible:false,host_gone_endable:true}];hostGoneReview('host-gone')"],
+  ["jobs-vm-create-removal", "dash", "STATE.data.operations=window.__demoOps=[{id:'vm-create-left',kind:'vm-create',title:'Create VM web',resource:{kind:'VirtualMachine',namespace:'lab',name:'web'},status:'failed',message:'The VM save failed, or its outcome is uncertain.',dismissible:false,mutation_recovery:true}];vmCreateRemoveReview('vm-create-left')"],
   ["jobs-recovery", "workloads", "STATE.data.operations=window.__demoOps=[{id:'held',kind:'self-data-handoff',title:'Move Homestead data',status:'failed',message:'Copy stopped. Both volumes are retained.',dismissible:false,storage_recovery:true}];jobsDialog()"],
   ["jobs-empty", "workloads", "STATE.data.operations=window.__demoOps=[];jobsDialog()"],
   ["jobs-disconnected", "workloads", "STATE.data.operations=window.__demoOps=[{id:'run',title:'Update Immich',status:'running',message:'Waiting for the new pod',progress:null}];STATE.operationsStale=true;jobsDialog()"],
@@ -228,14 +199,23 @@ const DIALOGS = [
   ["update-window", "settings", "settingsTab('updates')", "updateWindowEdit()"],
   ["catalog-edit", "settings", "settingsTab('connections')", "catalogEdit()"],
   ["summary-push", "settings", "settingsTab('you')", "summaryEdit()"],
+  ["quiet-hours", "settings", "settingsTab('you')", "quietEdit()"],
   ["alert-webhook-configure", "settings", "settingsTab('connections')", "alertHookConfigure()"],
-  ["cluster-storage", "settings", "settingsTab('fleet')", "clusterReady('staging')", "clusterStorage('staging')"],
+  ["ups-configure", "settings", "settingsTab('connections')", "upsConfigure()"],
+  ["ups-rule-review", "settings", "window.__demoShutdownBlocked=false;settingsTab('connections')", "upsRuleOpen()"],
+  ["ups-rule-blocked-review", "settings", "window.__demoShutdownBlocked=true;settingsTab('connections')", "upsRuleOpen()"],
+  ["ups-practice-shutdown", "settings", "settingsTab('connections')", "upsPractiseOpen()"],
+  ["ups-practice-shutdown-result", "settings", "window.__demoShutdownBlocked=false;settingsTab('connections')", "upsPractiseOpen()", "text:Practise UPS shutdown"],
+  ["ups-practice-shutdown-blocked", "settings", "window.__demoShutdownBlocked=true;settingsTab('connections')", "upsPractiseOpen()", "text:Practise UPS shutdown"],
+  ["ups-practice-shutdown-not-leading", "settings", "window.__demoUpsNotLeading=true;settingsTab('connections')", "upsPractiseOpen()", "text:Practise UPS shutdown"],
+  ["cluster-storage", "settings", "settingsTab('fleet')", "clusterStorage('staging')"],
   ["move-review", "settings", "settingsTab('fleet')", "moveReview('branch','container','frigate')"],
   ["vm-cluster-copy", "settings", "settingsTab('fleet')", "moveReview('branch','vm','home-assistant-os','copy','default')"],
   ["vm-cluster-copy-devices", "settings", "settingsTab('fleet')", "moveReview('branch','vm','gpu-desktop','copy','default')", "const select = document.querySelector('[aria-label=\"Destination device for display\"]'); select.value = 'homestead.io/pci-10de-1e87'; select.dispatchEvent(new Event('change', { bubbles: true }));"],
   ["container-cluster-copy", "settings", "settingsTab('fleet')", "moveReview('branch','container','frigate','copy','lab')"],
   ["vm-cluster-copy-picker", "vms", "[...document.querySelectorAll('[onclick]')].find(e => e.getAttribute('onclick').includes('moveToCluster(') && e.getAttribute('onclick').includes(\"'copy'\")).click()"],
-  ["container-cluster-copy-picker", "workloads", "[...document.querySelectorAll('[onclick]')].find(e => e.getAttribute('onclick').includes('moveToCluster(') && e.getAttribute('onclick').includes(\"'copy'\")).click()"],
+  // Copy to cluster is in an app's details sidebar.
+  ["container-cluster-copy-picker", "workloads", "openDetails('app', workloadRowKey(STATE.data.wl.find(w => !w.self && !w.platform && !w.homestead && !w.managed_smb && !w.managed_nfs)));[...document.querySelectorAll('#detailsPanel [onclick]')].find(e => e.getAttribute('onclick').includes('moveToCluster(') && e.getAttribute('onclick').includes(\"'copy'\")).click()"],
   ["vip-add", "network", "vipAdd()"],
   ["host-bond", "network", "hostBondDialog('harvester-node1')"],
   ["smart-disk", "nodes", "smartDisk('harvester-node1','nvme0n1')"],
@@ -247,6 +227,8 @@ const DIALOGS = [
   ["os-update-review", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesReview(['harvester-node3'])"],
   ["os-update-review-own-host", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesReview(['harvester-node1'])"],
   ["os-update-review-several", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesReview(['harvester-node1', 'harvester-node3'])"],
+  ["os-update-review-one-copy", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesReview(['harvester-node2'])"],
+  ["os-update-continue", "nodes", "window.__demoOsRun = null; osUpdates()", "osUpdatesContinue()"],
   ["settings-host-updates", "settings", "settingsTab('updates')", "click:osUpdates()"],
   ["self-address", "network", "selfAddressMove()"],
   ["vip-change", "network", "vipChange('192.0.2.242')"],
@@ -254,11 +236,11 @@ const DIALOGS = [
   ["portal-edit", "portal", "portalEdit()"],
   ["backup-storage-setup", "protect", "objectStoreSetup()"],
   ["protect-job-new", "protect", "lhJob()"],
-  ["protect-job-edit", "protect", "click:lhJob({"],
+  ["protect-job-edit", "protect-schedules", "click:lhJob({"],
   ["protection-plans", "protect", "lhPlans()"],
   ["weekly-trim-time", "protect", "weeklyTrimTime()"],
   ["protect-group", "protect", "lhGroup()"],
-  ["protect-covered", "protect", "click:lhCovered"],
+  ["protect-covered", "protect-schedules", "click:lhCovered"],
   ["protect-assign", "protect", "click:lhAssign"],
   ["snapshots", "storage", "lhSnaps('pvc-demo-frigate','frigate-config')"],
   ["snapshot-files-v1", "storage", "window.__demoSnapshotV2=false;snapshotFiles('pvc-demo-frigate','daily-snapshot')"],
@@ -270,6 +252,7 @@ const DIALOGS = [
     "new Promise(done=>{const t=setInterval(()=>{if(FM.panes[0]?.listing){clearInterval(t);done();}},100);}).then(()=>{fmClick({},0,'config.yml');return fmRestoreReview();})"],
   ["backups", "storage", "lhBackupList('pvc-demo-frigate','frigate-config')"],
   ["backup-restore", "storage", "lhBackupList('pvc-demo-frigate','frigate-config')", "click:lhRestore"],
+  ["backup-delete", "storage", "lhBackupList('pvc-demo-frigate','frigate-config')", "click:lhBackupDel"],
   ["restore-into-app", "protect", "lhRestoreInto('backup-demo-frigate-20260919')"],
   ["restore-into-app-gitops", "protect", "window.__demoRestoreGitops=true;lhRestoreInto('backup-demo-frigate-20260919')"],
   ["restore-into-app-late-class", "protect", "window.__demoRestoreLateClass=true;lhRestoreInto('backup-demo-frigate-20260919')"],
@@ -313,7 +296,7 @@ const DIALOGS = [
   ["image-update-review", "workloads", "imageUpdateReview('lab','frigate')"],
   ["image-update-cordoned", "workloads", "window.__demoImageReviewCordoned=true;imageUpdateReview('lab','homestead')"],
   ["image-update-cordoned-details", "workloads", "window.__demoImageReviewCordoned=true;imageUpdateReview('lab','homestead')", "document.querySelector('#mbody .update-review details.ui-more').open=true"],
-  ["image-update-batch", "workloads", "imageUpdateCenter()", "text:Review selected"],
+  ["image-update-batch", "workloads", "imageUpdateCenter()", "toggleImageUpdateSelection(false)", "document.querySelector('#mbody .update-select').checked=true;syncImageUpdateSelection()"],
   ["workload-group", "workloads", "wlGroup('lab','frigate')"],
   ["workload-groups", "workloads", "manageWorkloadGroups()"],
   ["workload-groups-filtered", "workloads", "manageWorkloadGroups();document.querySelector('#wg_q').value='f';wgFilter();wgTickShown(true)"],
@@ -383,6 +366,8 @@ const DIALOGS = [
   ["config-backup", "settings", "configBackup()"],
   ["config-restore", "settings", "configRestore()"],
   ["config-restore-parts", "settings", "configRestore()", "configRestoreParts({homestead:'2.8.209',site:'Main site',created:'2026-09-26T21:40:00Z',parts:[{id:'settings',label:'Settings',detail:'Site name, health thresholds',state:'same',restorable:true,default:true},{id:'users',label:'Users and roles',detail:'Every account, its role and password',caution:'Replaces every account and password with those in the backup, and signs everyone out.',state:'differs',restorable:true,default:false},{id:'ipam',label:'IP addresses',detail:'Subnets and documented addresses',state:'differs',restorable:true,default:true},{id:'vmstore',label:'VM image store',detail:'The cloud images kept',state:'empty',restorable:false,default:true}]})"],
+  // The longest result: the first part fails with the cluster's full error and every other part waits.
+  ["config-restore-stopped", "settings", "configRestore()", "configRestoreResult({ok:false,restored:[],skipped:['VM image store'],detail:'The restore stopped at Users and roles, which may be partly restored.',parts:[{id:'users',label:'Users and roles',state:'failed',detail:'Writing this part failed, so it may be partly restored. Restore it again from the same backup. Error from homestead-auth: Operation cannot be fulfilled on secrets homestead-auth: the object has been modified; please apply your changes to the latest version and try again'},...[['settings','Settings'],['hardware','Hardware features'],['vips','Virtual IPs'],['ipam','IP addresses'],['mqtt','MQTT'],['portal','Portal'],['shares','Network shares'],['sources','Import sources']].map(([id,label])=>({id,label,state:'not_started',detail:''})),{id:'vmstore',label:'VM image store',state:'skipped',detail:''}]})"],
   ["move-to-cluster", "workloads", "moveToCluster('container','frigate')"],
   ["jobs-completed-data-moves", "dash", "STATE.data.operations=window.__demoOps=[{id:'data-done',kind:'self-data-handoff',title:'Move Homestead data',resource:{namespace:'lab',kind:'PersistentVolumeClaim'},status:'succeeded',progress:100,message:'Homestead is ready on the new volume. The original volume is retained.',dismissible:true},{id:'data-recovered',kind:'self-data-handoff',title:'Move Homestead data',resource:{namespace:'lab',kind:'PersistentVolumeClaim'},status:'cancelled',progress:100,message:'Recovered Homestead on its original volume. Both data volumes and the recovery audit are retained.',dismissible:true}];renderOperations();jobsDialog()"],
 ];
@@ -553,6 +538,8 @@ async function audit([label, width, height, mobile], items) {
           squeezed: [...new Set(squeezed)].slice(0, 6),
         };
       }, NOTICE_CHARS);
+      // What the main button waits on, hidden in one section (#1705; scripts/dialog_consents.mjs).
+      metrics.hiddenConsents = await page.locator("#mbody").evaluate(hiddenConsents);
       await captureDialog(page, `${output}/${name}-${label}.png`);
       report.push({ name, label, ...metrics });
       if (metrics.overflow.length) failures.push(`${name} (${label}): content wider than the dialog: ${metrics.overflow.join(", ")}`);
@@ -560,6 +547,7 @@ async function audit([label, width, height, mobile], items) {
       if (metrics.squeezed.length) failures.push(`${name} (${label}): text squeezed into a narrow column: ${metrics.squeezed.join(", ")}`);
       if (metrics.unnamed.length) failures.push(`${name} (${label}): fields with no name: ${metrics.unnamed.join(", ")}`);
       if (metrics.footer.length) failures.push(`${name} (${label}): footer: ${metrics.footer.join("; ")}`);
+      if (metrics.hiddenConsents.length) failures.push(`${name} (${label}): the main button waits on a tick or typed name inside one section: ${metrics.hiddenConsents.join(", ")}. Put it in the confirmation area (noticeHtml), which stays in view`);
       // design.md, Verbosity budget: what a dialog shows before Details is opened.
       const limit = Math.max(REVIEW.test(name) ? REVIEW_WORDS : DIALOG_WORDS, WORD_CAPS[name] || 0);
       if (metrics.words > limit) failures.push(`${name} (${label}): ${metrics.words} visible words, over ${limit}: move explanations, identifiers and calculations into UI.more`);

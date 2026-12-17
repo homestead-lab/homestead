@@ -82,7 +82,23 @@ The form asks, in order:
   at least the request. Leave max blank for no container memory limit. A limit
   set too low can OOM-kill and restart the app. Edit shows each container's
   current values, including sidecars. Compose imports carry `mem_limit` and
-  `deploy.resources.limits.memory` into Memory max.
+  `deploy.resources.limits.memory` into Memory max. When a container's peak
+  over the last seven days reaches 90% of Memory max, or it ran out of memory
+  at its current Memory max in that time, Edit suggests a higher one: at least
+  1.25 times the peak, never below the suggested reservation, and after an
+  out-of-memory stop at least 1.5 times the current limit, rounded up to
+  16 MiB. An out-of-memory stop needs no readings, so it is offered without
+  them; a peak alone waits for a day of readings. The suggestion is held at
+  the largest schedulable host's memory, and when Memory max is already that
+  large it offers no value. Stops come from the restart record: a record that
+  kept several restarts makes the count a lower bound ("at least"). With no
+  Memory max in the form, stops at a limit set elsewhere (a namespace default,
+  for example) are named with no value. A namespace's LimitRange maximum is
+  not read. **Use suggested** under Memory max fills that field only, and the
+  line hides once the field holds another value; nothing changes until the
+  edit is saved. For an app Flux or Argo CD applies, the review shows the
+  change as YAML to commit. Set reservations from use never changes Memory
+  max.
 - **What it uses, and what to reserve.** Homestead records each app
   container's CPU and memory every five minutes, from metrics-server (k3s and
   RKE2 have it; without it, Settings -> Homestead says so), and keeps two
@@ -99,8 +115,8 @@ The form asks, in order:
   that reserves nothing, and has no limit Kubernetes would take instead, is
   placed as if it used nothing.
 - **Network.** Which ports are reachable from your LAN, and on which address:
-  automatic (the next free VIP), a **Specific VIP** you picked out under
-  [Networking](Networking#add-default-and-choose-workload-vips), or shared with other apps on one address.
+  automatic (the next free VIP), a **Specific virtual IP** you picked out under
+  [Networking](Networking#add-default-and-choose-virtual-ips), or shared with other apps on one address.
   Ports that stay inside the cluster need nothing.
 - **Storage.** Each path the app writes to becomes a folder in a volume: a new
   one, one that exists, a folder inside another app's volume, or a RAM disk for
@@ -161,6 +177,35 @@ rename makes the app under its new name and removes the old one, and Flux then
 brings the old one back, so you would have two copies. Rename it in git
 instead. An AI agent renaming such an app has to say the same, with
 `confirm_managed: true`.
+
+#### Argo CD tracking by label
+
+Argo CD before 3.0 tracks the apps it applies by the `app.kubernetes.io/instance`
+label by default, and 3.x does when `application.resourceTrackingMethod` is
+`label`. Helm sets the same label on everything it installs, so Homestead
+cannot tell these apps from Helm's and does not detect them. Give each one an
+**Updated elsewhere** mark on **Image updates**, naming Argo CD: Homestead then
+treats it as an app Argo CD applies. Argo CD's tracking annotation (the default
+from 3.0) and its own `argocd.argoproj.io/instance` label are detected without
+a mark.
+
+#### Admin override
+
+Flux's and Argo CD's marks can stay on an app after it has left GitOps. An app
+with such marks gets no updates, tier, reservations or start order from
+Homestead. An admin can set the marks aside: **Override marks…** on the
+app's row in **Image updates** (listed while an update is available) asks
+first, then Homestead updates the app and the Edit and Move reviews no longer
+warn. The marks stay on the app, and the override is stored on it as
+`homestead.io/updates-here`. **Hand back to Flux** (or Argo CD) on the same row
+clears it. If the tool still applies the app, it puts back its own version at
+its next sync. Operators can set the **Updated elsewhere** mark but not this
+override.
+
+The override covers the app's updates, tier, reservations and start order. Two
+places still read the marks themselves and are not changed by it. Renaming a
+volume still refuses an app or volume that carries Flux's or Argo CD's marks.
+Scheduled jobs that Flux applies are still listed as Flux's.
 
 #### Is Flux applying it?
 
@@ -480,6 +525,9 @@ container and a count at the top of the page.
 
 **Update** pins the new image, watches the rollout (pulling, starting, ready),
 and keeps the previous image so **Roll back** returns to exactly it.
+Every host that still holds the old image, such as one the app moved off,
+downloads the new image too, so the app can start there again without waiting
+for a download.
 Homestead's own updates are not listed here: they are on the top bar's
 **Homestead** button and under [Settings → Updates](Settings#homestead-updates). A registry
 that cannot be checked is shown on that container only; the rest still show
@@ -578,7 +626,7 @@ the disk keeps reading from it.
 ## Monitoring
 
 Every minute Homestead asks each running app at its address whether it answers,
-as a browser would - and VMs too (see [Virtual machines](Virtual-machines#monitoring)). Three misses in a row and it is **Down**, which raises an
+as a browser would - and VMs too (see [Virtual machines](Virtual-machines#logo-monitoring-and-schedule)). Three misses in a row and it is **Down**, which raises an
 alert; its first answer brings it back up. The **Monitoring** page (Apps ›
 Monitoring) shows each app's last 24 hours hour by hour or 30 days day by day,
 problems first; the Dashboard has a Monitoring widget in four widths; and the
@@ -836,11 +884,13 @@ than break it). The editor warns when a rule cannot be met.
 ### Starts after
 
 **Starts after** (in Edit → Placement) names the apps this one needs, a
-database say. Each time a pod of the app starts, it first waits until those
-apps answer on their Service, then starts. Choose each app and, where it
-listens on more than one port, the port to wait for. **Wait up to** sets how
-long (30 seconds to 60 minutes, 5 by default), and **If it never comes up**
-whether it then starts anyway or keeps waiting.
+database say. The app it waits for can be a Deployment or a StatefulSet, as
+most databases are. The app that waits is a Deployment. Each time a pod of the
+app starts, it first waits until those apps answer on their Service, then
+starts. Choose each app and, where it listens on more than one port, the
+port to wait for. **Wait up to** sets how long (30 seconds to 60 minutes, 5 by
+default), and **If it never comes up** whether it then starts anyway or keeps
+waiting.
 
 - **What counts as a start:** every new pod of the app, whatever made it: a
   cold boot after a power cut, a host restart or drain, an update, a move, a
@@ -860,6 +910,15 @@ whether it then starts anyway or keeps waiting.
 - **Apps Flux or Argo CD applies** are never changed. Edit shows the lines to
   commit where they are applied; **Show the lines to commit** gives them for the
   apps you chose. Until they are committed, Architecture draws the link dashed.
+- **A hint:** an app that uses a database, cache or broker (found in its
+  settings and ConfigMaps) with no Starts after rule for it shows **No start
+  order** on its row (**Start order: 1 missing** when it already has rules
+  for other apps). Its status card and its details say what it uses. For an
+  operator the chip is a button that opens Edit at Placement on Starts
+  after's **＋ Add**, where that app is first in the list. Nothing is filled
+  in or changed until the app is added and Edit is saved. For an app Flux or
+  Argo CD applies, **Show the lines to commit** gives the lines. Secrets are
+  not read, so a link kept in a Secret gives no hint.
 - **While it waits,** the app's row says **Waiting** and its details say for
   what and for how long ("Waiting for app-2 (3 min of 5 min)"). If it started
   anyway, its details say when and without what, and an alert says so until it
@@ -976,34 +1035,74 @@ holds for ten minutes.
 reservation Edit would suggest for every app at once. Apps reserving nothing
 are ticked - at most 50, the most one run changes; apps whose reservation only
 differs from their use are listed unticked, since it may have been set on
-purpose. Ticking or unticking works the plan out again.
+purpose. Ticking or unticking works the plan out again. Below its summary the
+dialog shows the CPU (in cores) and memory that the containers the run
+changes reserve before and after it, once per copy; containers the run leaves
+as they are, and init containers, are not counted. A stopped app adds
+nothing, and a StatefulSet that takes the reservation when its copies next
+start is counted and said.
+
+StatefulSets are listed too, with a **StatefulSet** chip, but never ticked by
+default: a StatefulSet restarts one copy at a time and often holds a
+database, so it is ticked on purpose. The job waits up to ten minutes for each
+copy. One that waits for its copies to be deleted (`OnDelete`, or a partition
+at or above its copy count) gets the new reservation written and takes it when
+its copies next start; Homestead never deletes them. A stopped one takes it
+when it next starts.
+
+Room is weighed where a StatefulSet's copies run. Each copy is taken to stay
+on its host, as it does when its volume is local to that host, and every host
+that runs copies needs room for all of them at the new reservation. That host
+must also still take them back: ready, not cordoned, and with no taint or pin
+ruling them out. A copy not on a host yet leaves the StatefulSet as it is.
+
+The job stops early on a StatefulSet copy that cannot start: one no host
+would take for a minute (no room, or a taint or pin rules it out), or one
+not created again for a minute (a namespace quota, a limit range or a policy
+webhook may refuse a new pod, which room does not weigh). The message names
+the copy and the way back: set the old reservation back in the manifest or,
+where there was none, remove it from the StatefulSet itself, since applying a
+manifest without a reservation leaves the new one in place; then delete a
+stuck copy so it starts again (a copy never created needs no delete). A
+StatefulSet does not go on rolling by itself once a copy is stuck. A
+StatefulSet changed since the job's last check before its write is skipped,
+and so is one that a Deployment of the same name joined since the review.
 
 These are left out, with the reason:
 
 - apps Flux or Argo CD apply, since their next sync would undo the change -
-  each shows a patch to commit instead, a Deployment with only the
-  containers' `resources` set;
+  each shows a patch to commit instead, a Deployment or StatefulSet with only
+  the containers' `resources` set;
 - Homestead itself, whose reservations come from its manifest;
 - apps with less than a day of readings;
 - for an operator, apps only an admin may change - management, system,
-  service-account or host-privileged ones, as in Edit.
+  service-account or host-privileged ones, as in Edit;
+- a StatefulSet another controller runs, such as a database operator, which
+  would set the change back;
+- a StatefulSet that replaces several copies at once (`maxUnavailable` above
+  1);
+- a Deployment and a StatefulSet that share one name in one namespace, since
+  Homestead keeps one record of use for both.
 
 Starting it runs a job, **Set reservations on N apps**, that changes one app
 at a time - all its containers in one restart - and waits for it to run again
 before the next. An app is skipped, with the reason in the job, if its
 reservation was changed by hand since the review, if a limit lowered since
 would be below the new reservation, if it is paused or not running as it
-should, if no host it may run on has room for its new reservation, or if it
-is gone. Only the hosts the app may run on count - its pins, node selectors and
-required affinity, and the hosts' taints - so an app pinned to one full host
-is skipped however empty the others are. A stopped app takes its new
-reservation when it next starts. A container that reserved only through a
-limit is shown with that limit; a lower reservation means it no longer
-reserves all of it. One that does not come back within ten minutes stops the
-job; the rest are not changed, and the job says what that app reserved
-before. Follow and stop it in **Jobs**. An app scaled by a
-HorizontalPodAutoscaler on CPU or memory use scales against the new
-reservation, since its targets are a share of it.
+should, if no host it may run on has room for its new reservation, if it
+restarts all its copies at once and the hosts it may run on cannot take every
+copy between them, or if it is gone. Only the hosts the app may run on count -
+its pins, node selectors and required affinity, and the hosts' taints - so an
+app pinned to one full host is skipped however empty the others are. A
+stopped app takes its new reservation when it next starts. A container that
+reserved only through a limit is shown with that limit; a lower reservation
+means it no longer reserves all of it. One that does not come back within ten
+minutes for each turn of its restart stops the job; the rest are not changed,
+and the job says what that app reserved before. A StatefulSet restarts one
+copy a turn, and a Deployment as many copies as its rollout replaces at once.
+Follow and stop it in **Jobs**. An app scaled by a HorizontalPodAutoscaler
+on CPU or memory use scales against the new reservation, since its targets
+are a share of it.
 
 ### Priority tiers
 
@@ -1138,6 +1237,13 @@ tier count. To remove the classes, set those apps back to Normal first
 
 ## Reviewed image updates and rollback
 
+In **Image updates**, select the apps you want to update. Homestead checks
+the selected apps automatically and shows the image changes beside each name.
+Expand **Release notes and changes** for more information. If an app cannot
+update, resolve the problem or deselect it. Changing your selection clears
+approval. Approve the changes and choose **Update app** or **Update N apps**
+in the same dialog to start.
+
 Image updates and rollback show the exact immutable target images and a full-pod
 capacity review before changing anything. This includes matching init containers,
 rollout downtime, overlapping pods and storage restrictions. High or unknown RAM
@@ -1149,6 +1255,10 @@ workload, expired approval or newly insufficient capacity requires another revie
 The server rechecks capacity and update policy before applying the change.
 
 Staged updates run one at a time and wait for readiness, with Homestead last.
+When the queue reaches an app more than five minutes after the review, it
+reviews that app again first. It goes on only when the images are the same and
+there is no new warning; otherwise it stops and says what changed. A refusal of
+an expired approval says the review is too old rather than that something changed.
 Failure, lost contact or changed rollout identity stops the remaining queue.
 Closing the dialog also stops unstarted updates; submitted rollouts continue and
 can be followed in Jobs. After reconnecting or self-updating, check the active job
@@ -1185,15 +1295,21 @@ named `<container>-lan`; it goes when the container does.
 
 ## If a node fails
 
-When a node stops answering, each container does one of three things -
-**If a node fails** on Containers sets them all in one list, and each
-container's editor has it under *Placement*:
+When a host stops answering, each container does one of four things -
+**If a host fails** on Containers sets them all in one list, and each
+container's editor has it under *Placement*. The times count from when
+Kubernetes marks the host as not ready, which is about a minute after the host
+stops answering:
 
 | Choice | What happens |
 |---|---|
-| **Move to another node** | about 15 seconds later it starts on another node - for apps that should come back quickly wherever there is room. New containers start with this |
-| **Wait for its node** | it stays with that node and starts again when the node is back - for apps tied to that host's hardware (a Coral, a Zigbee stick), or better restarted where they were |
-| **Kubernetes default** | Kubernetes moves it after five minutes - what anything Homestead did not deploy has |
+| **Move after 15 seconds** | about 15 seconds later it starts on another host - for apps that should come back quickly wherever there is room. New containers start with this |
+| **Move after 90 seconds** | about 90 seconds later it starts on another host - for apps that should ride out a short network drop where they are |
+| **Wait for its host** | it stays with that host and starts again when the host is back - for apps tied to that host's hardware (a Coral, a Zigbee stick), or better restarted where they were |
+| **Kubernetes default (5 min)** | Kubernetes moves it after five minutes - what anything Homestead did not deploy has |
+
+An app given another time outside Homestead shows that time ("Moves after 45
+seconds", say) and keeps it until another choice is saved.
 
 A container whose volume can be attached to only one host at a time can move
 only if Longhorn releases that volume from the failed host. This is the
@@ -1259,6 +1375,12 @@ An app that [starts after](#starts-after) others has an arrow to each of them,
 pointing to the app it waits for, dashed while its start gate is not committed
 yet, and says "after app-2" on its
 card (on a phone, where the lines are not drawn, that is all there is).
+
+A dotted arrow marks an app that uses another: its settings, or a ConfigMap it
+reads, name that app's Service. These are the links found in settings and
+ConfigMaps. Secrets are not read, so a link kept in a Secret is not shown. A
+pair with a Starts after rule is drawn once, as Starts after. The card says
+"uses mosquitto", which is all a phone shows.
 
 A volume no container, VM or scheduled job references is **disconnected**. Those
 retained and old volumes are hidden by default; **Show disconnected** reveals a

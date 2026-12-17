@@ -31,6 +31,7 @@ import homestead_longhorn_backups as BACKUPS
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_pullwatch as PULLWATCH
+import homestead_self as SELF
 import homestead_storage_conflicts as STORAGE_CONFLICTS
 import homestead_vm_mutation_job as MUTATION
 
@@ -70,6 +71,12 @@ def tick(now=None):
     sweep(now=now)
 
 
+def _pod_namespaces(task):
+    """Host power helpers run where Homestead runs (homestead_node_actions,
+    homestead_power_jobs); older releases made the direct one in lab."""
+    return list(dict.fromkeys((NS, SELF.NS))) if task == "node-power" else [NS]
+
+
 def sweep(now=None):
     """Remove finished helpers older than their bound; the names removed.
     When the jobs cannot be read, nothing is removed: what a job follows
@@ -83,14 +90,15 @@ def sweep(now=None):
     followed = _followed(items)
     removed = []
     for task, (kept, name) in PODS.items():
-        for pod in _listed(f"/api/v1/namespaces/{NS}/pods", task):
-            meta = pod.get("metadata") or {}
-            if len(removed) >= MAX_PER_ROUND:
-                return removed
-            if (name.fullmatch(meta.get("name", "")) and (pod.get("status") or {}).get("phase") in ("Succeeded", "Failed")
-                    and now - _pod_ended(pod, now) > kept and not _is_followed(meta, followed)
-                    and _delete(f"/api/v1/namespaces/{NS}/pods/{meta['name']}", meta)):
-                removed.append(meta["name"])
+        for ns in _pod_namespaces(task):
+            for pod in _listed(f"/api/v1/namespaces/{ns}/pods", task):
+                meta = pod.get("metadata") or {}
+                if len(removed) >= MAX_PER_ROUND:
+                    return removed
+                if (name.fullmatch(meta.get("name", "")) and (pod.get("status") or {}).get("phase") in ("Succeeded", "Failed")
+                        and now - _pod_ended(pod, now) > kept and not _is_followed(meta, followed)
+                        and _delete(f"/api/v1/namespaces/{ns}/pods/{meta['name']}", meta)):
+                    removed.append(meta["name"])
     for task, (kept, name) in JOBS.items():
         for job in _listed("/apis/batch/v1/jobs", task):
             meta = job.get("metadata") or {}

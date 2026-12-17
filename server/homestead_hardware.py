@@ -112,10 +112,6 @@ def features():
     return [dict(IGPU)] + custom_features()
 
 
-def feature_map():
-    return {x["id"]: x for x in features()}
-
-
 CHANGED_ELSEWHERE = ("The hardware features were changed elsewhere since this list was opened (another admin "
                      "or tab saved first), so nothing was saved. Open the list again and make your change there.")
 

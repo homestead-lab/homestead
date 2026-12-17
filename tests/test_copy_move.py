@@ -127,9 +127,11 @@ class CopyMoveTests(unittest.TestCase):
         self.assertEqual(["nvme", "os", "ssd"], plan["choices"]["disk_tags"])
 
     def test_nothing_chosen_or_nothing_to_move_or_no_room_cannot_start(self):
-        self.assertIn("Choose the disk tags", M.plan("pvc-win")["blockers"][0])
+        self.assertIn("Select a disk or host tag", M.plan("pvc-win")["blockers"][0])
+        self.assertTrue(M.plan("pvc-win")["needs_destination"])
+        self.assertFalse(M.plan("pvc-win", ["hdd"])["needs_destination"])
         self.assertIn("already", M.plan("pvc-win", ["ssd"])["blockers"][0])
-        self.assertIn("No disk Longhorn may use carries", M.plan("pvc-win", ["hdd"])["blockers"][0])
+        self.assertIn("No available disk matches", M.plan("pvc-win", ["hdd"])["blockers"][0])
         self.lh.edit_node(lambda node: node["status"]["diskStatus"]["default"].update(storageAvailable=40 * GIB))
         self.assertIn("room", " ".join(M.plan("pvc-win", ["nvme"])["blockers"]))
 

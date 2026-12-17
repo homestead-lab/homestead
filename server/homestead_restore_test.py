@@ -33,6 +33,7 @@ import urllib.error
 import homestead_cancel_rerun as RERUN
 import homestead_cache as CACHE
 import homestead_kube as KUBE
+import homestead_lhcapacity as LHCAP
 import homestead_operations as OPS
 import homestead_value_masks as MASKS
 
@@ -132,14 +133,56 @@ def plan(ns, dep, backups_of=None):
     return rows, without
 
 
+def deployment_identity(ns, name, dep):
+    """The Deployment and generation an approved restore test may use.
+
+    Kubernetes changes resourceVersion for status and metadata writes too. A
+    missing generation must not make an older, persisted approval valid.
+    """
+    meta = (dep or {}).get("metadata") or {}
+    if ((meta.get("namespace"), meta.get("name")) != (ns, name)
+            or not isinstance(meta.get("uid"), str) or not meta["uid"]
+            or type(meta.get("generation")) is not int or meta["generation"] < 1):
+        raise ValueError("The app's Kubernetes identity/version could not be verified")
+    return {key: meta[key] for key in ("namespace", "name", "uid", "generation")}
+
+
+def approval_plan(ns, name, dep):
+    """A fresh restore plan bound to the Deployment revision that supplied it."""
+    identity = deployment_identity(ns, name, dep)
+    rows, without = plan(ns, dep)
+    return {"deployment": identity, "rows": rows, "without": without}
+
+
+def _approved_deployment(ref, dep):
+    if "approved_plan" not in ref:
+        return True
+    approved = ref["approved_plan"]
+    if not isinstance(approved, dict):
+        return False
+    try:
+        current = deployment_identity(ref["namespace"], ref["name"], dep)
+    except ValueError:
+        return False
+    return current == approved.get("deployment")
+
+
+def _tags(text):
+    return [t.strip() for t in str(text or "").split(",") if t.strip()]
+
+
 def room_for(rows, cap, classes):
-    """Whether Longhorn has room for every restored volume at its class's copies."""
+    """Whether Longhorn has room for every restored volume at its class's
+    copies, on the disks and hosts its class's tags allow (#16-4)."""
     for row in rows:
-        copies = str((classes.get(row["storage_class"]) or {}).get("numberOfReplicas") or "3")
-        if float((cap.get("largest") or {}).get(copies, 0) or 0) < float(row["size_gb"]) * 1.2:
+        params = classes.get(row["storage_class"]) or {}
+        copies = str(params.get("numberOfReplicas") or "3")
+        room = LHCAP.class_room(cap, int(copies) if copies.isdigit() else 3, _tags(params.get("diskSelector")),
+                                _tags(params.get("nodeSelector")), params.get("dataEngine") or "v1")
+        if float(room or 0) < float(row["size_gb"]) * 1.2:
             return False
     total = sum(float(r["size_gb"]) for r in rows)
-    return float((cap.get("largest") or {}).get("1", 0) or 0) >= total * 1.2
+    return float(LHCAP.class_room(cap, 1) or 0) >= total * 1.2
 
 
 def due(workload, now):
@@ -256,7 +299,7 @@ def _waiting(pod):
         waiting = (status.get("state") or {}).get("waiting") or {}
         if waiting.get("reason") in ("CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
                                      "CreateContainerError"):
-            return f"{status.get('name')}: {waiting['reason']}" + (f" - {waiting.get('message')[:140]}" if waiting.get("message") else "")
+            return f"{status.get('name')}: {waiting['reason']}" + (f" - {MASKS.cut(waiting['message'], 140)}" if waiting.get("message") else "")
     for condition in ((pod or {}).get("status") or {}).get("conditions") or []:
         if condition.get("type") == "PodScheduled" and condition.get("status") == "False":
             return condition.get("message") or "it could not be scheduled"
@@ -265,6 +308,19 @@ def _waiting(pod):
 
 def resolve(item, checkpoint, now=None):
     """Move one restore test on a step: (status, progress, message)."""
+    status, progress, message = _resolve(item, checkpoint, now)
+    return status, progress, _shown(message)
+
+
+def _shown(text):
+    """A message as it is shown and kept. It quotes Kubernetes, Longhorn and
+    the copy's own answers, which can hold an address, so any address in it
+    has its login masked, for every role, as other job messages do (_said).
+    Masking twice changes nothing."""
+    return MASKS.strip_url_secrets(str(text))
+
+
+def _resolve(item, checkpoint, now=None):
     now = now or time.time()
     ref = item["ref"]
     ns, name = ref["namespace"], ref["name"]
@@ -285,7 +341,13 @@ def resolve(item, checkpoint, now=None):
         dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
         if not dep:
             return "failed", 0, f"{name} no longer exists"
-        rows, without = plan(ns, dep)
+        approved = ref.get("approved_plan")
+        if not _approved_deployment(ref, dep):
+            return "failed", 0, f"{name} changed after its restore test was approved; nothing was restored"
+        if approved:
+            rows, without = copy.deepcopy(approved["rows"]), copy.deepcopy(approved["without"])
+        else:
+            rows, without = plan(ns, dep)
         if not rows:
             why = "; ".join(f"{w['claim']}: {w['why']}" for w in without) or "it has no volumes"
             return "succeeded", 100, f"Nothing to test on {name} ({why})"
@@ -308,7 +370,7 @@ def resolve(item, checkpoint, now=None):
                     return _finish(item, to, False, f"the backup of {row['claim']} could not be restored: {made.get('message') or 'restores are not supported here'}")
             except ValueError as error:
                 if "already exists" not in str(error):
-                    return _finish(item, to, False, f"the backup of {row['claim']} could not be restored: {str(error)[:160]}")
+                    return _finish(item, to, False, f"the backup of {row['claim']} could not be restored: {MASKS.cut(str(error), 160)}")
         # The backup too: a restore Longhorn finished on fewer copies ends only for its own backup.
         states = [restore_status({"ref": {"namespace": ns, "name": r["restored"], "backup": r["backup"]}})
                   for r in ref["rows"]]
@@ -330,6 +392,8 @@ def resolve(item, checkpoint, now=None):
         dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
         if not dep:
             return _finish(item, to, False, f"{name} was removed during the test")
+        if not _approved_deployment(ref, dep):
+            return _approval_changed(item)
         to("checking", copy_at=now, ports=_ports(dep), privileged=privileged(dep))
         why, final = _make_copy(item, ns, dep)
         if why:
@@ -341,6 +405,8 @@ def resolve(item, checkpoint, now=None):
             dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
             if not dep:
                 return _finish(item, to, False, f"{name} was removed during the test")
+            if not _approved_deployment(ref, dep):
+                return _approval_changed(item)
             why, final = _make_copy(item, ns, dep)
             if why:
                 return _not_made(item, to, why, final, now)
@@ -385,9 +451,9 @@ def _make_copy(item, ns, dep):
                 return f"Kubernetes refused the test's {what}: {_said(error)}", True
             return f"the test's {what} could not be made yet: {_said(error)}", False
         except (KeyError, TypeError) as error:      # the app's spec is not what a copy can be built from
-            return f"the test's {what} could not be built from the app ({type(error).__name__}: {error})"[:200], True
+            return MASKS.cut(f"the test's {what} could not be built from the app ({type(error).__name__}: {error})", 200), True
         except (OSError, ValueError) as error:      # no answer, a timeout, a reply that was not JSON
-            return f"the test's {what} could not be made yet: {str(error)[:160] or type(error).__name__}", False
+            return f"the test's {what} could not be made yet: {MASKS.cut(str(error), 160) or type(error).__name__}", False
     return "", False
 
 
@@ -427,8 +493,18 @@ def _remove_made(item, saved=False):
             else:
                 _send("DELETE", path)
         except Exception as error:
-            left.append(f"{path.rsplit('/', 1)[-1]} ({str(error)[:60]})")
+            left.append(_shown(f"{path.rsplit('/', 1)[-1]} ({MASKS.cut(str(error), 60)})"))
     return left
+
+
+def _approval_changed(item):
+    """Reject an approved job without writing a result onto a changed app."""
+    left = _remove_made(item)
+    forget_plans()
+    message = "The app changed after its restore test was approved, so its copy was not started"
+    if left:
+        message += ". Homestead could not remove " + ", ".join(left) + ". Remove them manually"
+    return "failed", 100, message
 
 
 def cancel_plan(item):
@@ -460,12 +536,12 @@ def _finish(item, to, ok, why):
     took = int(now - ref.get("started", now))
     said = ", ".join(f"{r['claim']} from {r['backup']}" for r in ref.get("rows") or [])
     skipped = ref.get("without") or []
-    message = (("Restore test passed: " if ok else "Restore test failed: ") + why
-               + (f". Restored {said}." if said else ".")
-               + (" Not tested: " + "; ".join(f"{w['claim']} ({w['why']})" for w in skipped) + "." if skipped else "")
-               + (" The copy ran privileged, as the app does, so it could reach the host's devices. It had no network"
-                  " and none of the app's shares or host folders." if ref.get("privileged") else "")
-               + (" Homestead could not remove " + ", ".join(left) + ". Remove them manually." if left else ""))
+    message = _shown(("Restore test passed: " if ok else "Restore test failed: ") + why
+                     + (f". Restored {said}." if said else ".")
+                     + (" Not tested: " + "; ".join(f"{w['claim']} ({w['why']})" for w in skipped) + "." if skipped else "")
+                     + (" The copy ran privileged, as the app does, so it could reach the host's devices. It had no network"
+                        " and none of the app's shares or host folders." if ref.get("privileged") else "")
+                     + (" Homestead could not remove " + ", ".join(left) + ". Remove them manually." if left else ""))
     try:
         ksend("PATCH", f"/apis/apps/v1/namespaces/{ns}/deployments/{name}",
               {"metadata": {"annotations": {names.key(RESULT): json.dumps(
@@ -480,13 +556,16 @@ def forget_plans():
     CACHE.forget_where(lambda key: key == PLANS)
 
 
-def start_test(ns, name, why="Test now"):
-    """Start one restore test as a job."""
+def start_test(ns, name, why="Test now", unless=(), approved_plan=None):
+    """Start one restore test as a job. unless: OPS.start's, checked under the job store's lock."""
     forget_plans()
+    ref = {"namespace": ns, "name": name, "phase": "plan", "why": why}
+    if approved_plan is not None:
+        ref["approved_plan"] = copy.deepcopy(approved_plan)
     return OPS.start(KIND, f"Restore test of {name}",
                      {"kind": "Deployment", "name": name, "namespace": ns},
-                     "/data-protection#restore-tests", {"namespace": ns, "name": name, "phase": "plan", "why": why},
-                     "Finding each volume's newest backup")
+                     "/data-protection/restore-tests", ref,
+                     "Finding each volume's newest backup", unless=unless)
 
 
 def _listed(w):
@@ -553,7 +632,13 @@ def run_now(b):
     ns, name = dns_name(b.get("ns"), "namespace"), dns_name(b.get("name"), "workload name")
     if any(o.get("kind") == KIND and o.get("status") in ("queued", "running") for o in OPS.snapshot()):
         raise ValueError("A restore test is already running. Only one runs at a time.")
-    return {"ok": True, "operation": start_test(ns, name)}
+    approved = b.get("approved_plan")
+    if approved is not None:
+        dep = KUBE.get_optional(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", read=kget)
+        if not dep or approval_plan(ns, name, dep) != approved:
+            raise ValueError("The app or its restore plan changed after approval; nothing was started")
+    # Again under the job store's lock as it starts: a test started since, or one still cancelling, refuses it.
+    return {"ok": True, "operation": start_test(ns, name, unless=(KIND,), approved_plan=approved)}
 
 
 # Its routes and who may use them (homestead_routes.py).

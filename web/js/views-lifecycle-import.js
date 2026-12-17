@@ -62,11 +62,14 @@ async function viewImport() {
     </tbody></table></div></div>` : ""}
 
 `);
-  // A copy under way moves faster than the page's 15-second refresh.
-  clearTimeout(window.__importFollow);
-  if (jobs.some(j => !["done", "failed", "complete", "completed", "succeeded"].includes(String(j.state || "").toLowerCase())))
-    window.__importFollow = setTimeout(() => { if (STATE.view === "imports") refresh(); }, 5000);
+  // A copy under way moves faster than the page's 15-second refresh: the page
+  // is drawn again 5 s after each draw. A page poll (#1406), so a hidden tab
+  // draws nothing and leaving the page ends it; each draw replaces the one before.
+  importFollow?.stop();
+  importFollow = jobs.some(j => !["done", "failed", "complete", "completed", "succeeded"].includes(String(j.state || "").toLowerCase()))
+    ? UI.poll(async () => { if (STATE.view !== "imports") return false; await refresh(); }, 5000, { page: true, later: true }) : null;
 }
+let importFollow = null;
 
 const SOURCE_KINDS = { unraid: "Unraid", proxmox: "Proxmox", ssh: "Docker host" };
 /* Servers are shared by both Import tabs: after a change, draw the one that is open. */
@@ -168,7 +171,8 @@ window.importRemoveNow = async (name, button, namespace = defaultNamespace()) =>
   const body = { name, namespace, remove_workload: !!$("#imr_workload")?.checked,
     remove_volume: volumes.length > 0, remove_volumes: volumes };
   if (volumes.length && !(await ask(`Delete ${volumes.length === 1 ? volumes[0] : volumes.join(" and ")} `
-      + "and everything copied into " + (volumes.length === 1 ? "it" : "them") + "?\n\nThis cannot be undone.", { title: volumes.length === 1 ? "Delete volume" : "Delete volumes", ok: "Delete", danger: true }))) return;
+      + "and everything copied into " + (volumes.length === 1 ? "it" : "them") + "?\n\nThis cannot be undone.", { title: volumes.length === 1 ? "Delete volume" : "Delete volumes", ok: "Delete", danger: true,
+        typed: volumes.length === 1 ? volumes[0] : name }))) return;
   if (button) { button.disabled = true; button.textContent = "Removing…"; }
   try {
     const result = await api("/api/imports/delete", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -401,7 +405,7 @@ function importMappingRows(cfg, src) {
       // tmpfs on the source is RAM, so there is nothing to copy and nowhere to
       // copy it from: it becomes a memory-backed scratch volume instead.
       ? { mount_path: mount.path, medium: "memory", size_mb: mount.size_mb || 1024, include: true }
-      : { remote_path: mount.source, mount_path: mount.path,
+      : { remote_path: mount.source, mount_path: mount.path, ...(mount.file ? { file: true } : {}),
           include: mount.source === cfg.remote_path || mount.source.startsWith(base + "/") });
   // cfg.remote_path is only worth adding when the host actually reported it.
   // A guessed one is a folder nobody has: it would be ticked, copied, and fail.
@@ -419,10 +423,46 @@ function importMappingRows(cfg, src) {
   if (!rows.length && cfg.remote_path && !cfg.guessed_path) {
     rows.push({ remote_path: cfg.remote_path, mount_path: cfg.mount_path || "/config", include: true });
   }
+  // One row per container path: a folder mounted at /media and at /data is two
+  // mounts of one folder, and the server copies it once.
   return rows.filter(row => {
-    const key = row.medium ? `ram:${row.mount_path}` : row.remote_path;
+    const key = row.medium ? `ram:${row.mount_path}` : `${row.remote_path}\n${row.mount_path}`;
     return !seen.has(key) && seen.add(key);
   });
+}
+
+/* What the source container ran, and as whom. Docker reports it exactly, so
+   it is carried as it was and shown here only to be read. */
+function importRunSettings(cfg = {}) {
+  const out = {};
+  if ((cfg.command || []).length) out.command = cfg.command;
+  if ((cfg.args || []).length) out.args = cfg.args;
+  if (cfg.working_dir) out.working_dir = cfg.working_dir;
+  if (cfg.run_as_user != null) out.run_as_user = cfg.run_as_user;
+  if (cfg.run_as_group != null) out.run_as_group = cfg.run_as_group;
+  return out;
+}
+
+function importRunFields(cfg = {}) {
+  const words = [...(cfg.command || []), ...(cfg.args || [])]
+    .map(word => /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${String(word).replace(/'/g, "'\\''")}'`).join(" ");
+  const numeric = cfg.run_as_user != null;
+  const user = numeric ? `${cfg.run_as_user}${cfg.run_as_group != null ? ":" + cfg.run_as_group : ""}` : "";
+  if (!words && !cfg.working_dir && !cfg.user) return "";
+  const field = (label, value) => `<div class="f"><label>${label}</label><input type="text" class="mono" value="${esc(value)}" disabled></div>`;
+  return `<div class="sec">Command and user ${tip("Copied from the source container as it ran there. An image update keeps this command.")}</div>
+    <div class="dim xs">These are copied from the source and cannot be changed here.</div>
+    ${words ? field("Command", words) : ""}
+    ${cfg.working_dir ? field("Working folder", cfg.working_dir) : ""}
+    ${numeric ? field("Runs as user", user) : ""}
+    ${cfg.user && !numeric ? `<div class="dim xs">The source runs it as ${esc(cfg.user)}, a user name. Only numeric users carry over, such as 1000:1000.</div>` : ""}`;
+}
+
+/* A folder mounted at two paths is copied once into its volume (the server
+   shares the copy), so a volume's size counts it once. Rows of one volume. */
+function importOncePerFolder(rows) {
+  const seen = new Set();
+  return rows.filter(row => !seen.has(row.remote_path) && seen.add(row.remote_path));
 }
 
 function importFolderName(remotePath, mountPath) {
@@ -443,15 +483,17 @@ function importMappingRow(row = {}) {
         ? "Shared memory, as set with <code>--shm-size</code> on the source. Without it an app gets 64 MiB, which is not enough for apps that pass video frames or buffers between processes."
         : "This was a RAM disk (tmpfs) on the source, which starts empty each time. The app gets the same here, limited to this size and counted against the host's memory."}</div></div>`;
   }
-  return `<div class="im-map" data-pvc="${esc(row.pvc || "")}">
-    <div><label>Source folder on the host</label><input class="imm-remote" type="text" value="${esc(row.remote_path || "")}" placeholder="/mnt/user/appdata/app/config" oninput="imSyncMaps()"></div>
+  // A single file is copied as itself. Mounted empty it would become a folder,
+  // so it is copied or left out.
+  return `<div class="im-map" data-pvc="${esc(row.pvc || "")}"${row.file ? ' data-file="1"' : ""}>
+    <div><label>${row.file ? "Source file on the host" : "Source folder on the host"}</label><input class="imm-remote" type="text" value="${esc(row.remote_path || "")}" placeholder="/mnt/user/appdata/app/config" oninput="imSyncMaps()"></div>
     <div><label>Goes to volume</label><select class="imm-pvc" onchange="imSyncMaps()"></select></div>
     <div><label>Subfolder</label><input class="imm-folder" type="text" value="${esc(row.folder || "")}" placeholder="${esc(importFolderName(row.remote_path, row.mount_path))}" oninput="imSyncMaps()"></div>
     <div><label>Path inside the container</label><input class="imm-mount" type="text" value="${esc(row.mount_path || "")}" placeholder="/config"></div>
     <div><label>Contents ${tip("Copy copies the folder's files into the volume. Mount empty mounts the volume at this path without copying anything, for example for new recordings when the old ones are left behind. Leave out does not mount it.")}</label>
       <select class="imm-mode" onchange="imSyncMaps()">
         <option value="copy" ${row.include === false || row.copy === false ? "" : "selected"}>Copy</option>
-        <option value="empty" ${row.copy === false && row.include !== false ? "selected" : ""}>Mount empty</option>
+        ${row.file ? "" : `<option value="empty" ${row.copy === false && row.include !== false ? "selected" : ""}>Mount empty</option>`}
         <option value="skip" ${row.include === false ? "selected" : ""}>Leave out</option></select></div>
     <button class="iconbtn row-remove" type="button" title="Remove folder" onclick="this.closest('.im-map').remove();imSyncMaps()">×</button>
     <div class="dim xs imm-size" style="grid-column:1/-1;margin-top:-4px"></div></div>`;
@@ -588,7 +630,7 @@ window.imMeasure = async source => {
     $$("#im_volumes .im-volume").forEach(row => {
       const name = $(".imv-name", row).value.trim();
       if ($(".imv-kind", row).value === "existing") return;
-      const bytes = mappings.filter(map => !map.medium && (map.pvc || name) === name)
+      const bytes = importOncePerFolder(mappings.filter(map => !map.medium && (map.pvc || name) === name))
         .reduce((sum, map) => sum + ((STATE.data.importSizes || {})[map.remote_path] || 0), 0);
       if (bytes) $(".imv-size", row).value = Math.max(1, Math.round(bytes / 1024 ** 3 * 1.25) + 1);
     });
@@ -663,6 +705,7 @@ window.importMappings = () => {
       const copy = imMode(row) === "copy";
       return { remote_path: remote, mount_path: $(".imm-mount", row).value.trim() || "/config",
         folder: $(".imm-folder", row).value.trim(), pvc: $(".imm-pvc", row)?.value || "", copy,
+        ...(row.dataset.file ? { file: true } : {}),
         exclude: copy ? all.filter(path => path.startsWith(remote + "/")).map(path => path.slice(remote.length)) : [],
         bytes: copy ? Number((STATE.data.importSizes || {})[remote]) || 0 : 0 };
     });
@@ -703,6 +746,7 @@ window.importSetup = async (source, dir, cfg = {}) => {
     <div class="f"><label>Docker image ${tip("Read from Docker on the source server. The tag can be changed before importing.")}</label>
       <input type="text" id="im_image" value="${esc(cfg.image || "")}" placeholder="lscr.io/linuxserver/${esc(name)}:latest"></div>
     <div class="f"><label>Logo URL</label><input type="url" id="im_icon" value="${esc(cfg.icon || "")}" placeholder="https://…/logo.png or https://example.com"></div>
+    ${importRunFields(cfg)}
     ${liveNodes?.unread ? UI.callout("warn", "The hosts could not be read", `${esc(liveNodes.unread)} The hardware shown is from the last reading.`) : ""}
     <div class="sec">Hardware requirements ${tip("Devices the container used in Docker are already selected. Add or remove them before importing. The app runs only on hosts that have every selected device.")}</div>
     <div class="hwchoices">${hardwareChoices("im_hw", cfg.hardware || [])}</div>
@@ -763,110 +807,10 @@ window.importSetup = async (source, dir, cfg = {}) => {
 };
 /* Another Homestead on the network. The destination pulls, so these
    credentials are this cluster reaching out, not the far one reaching in. */
-/* One cluster a move can come from: whether the two releases can move
-   workloads, what a move still needs over there, and its workloads. Shown
-   under Settings → Linked clusters. */
-function clusterCardHtml(c) {
-  return `<div class="card flat clcard">
-    <div class="clhead"><div class="ctitle">${esc(c.label || c.name)}</div>
-      <div class="csub mono clurl" title="${esc(c.url)}">${c.fleet ? "linked" : "added before linking"} · ${esc(c.url)}</div></div>
-    <div class="clver"><span class="dim xs">Version</span>
-      <span id="clver_${esc(c.name)}"><span class="dim xs"><span class="spin2"></span> checking…</span></span>
-      <button class="iconbtn clrecheck" data-tip="Check the version again" onclick="clusterCheck(${jsq(c.name)})">${icon("refresh")}</button></div>
-    <div id="clvermsg_${esc(c.name)}"></div>
-    <div class="clsteps" id="clready_${esc(c.name)}"></div>
-    <div class="row" style="margin-top:12px"><button class="btn sm" onclick="clusterBrowse(${jsq(c.name)})">Browse apps</button></div>
-    <div class="dim xs" id="cluster_${esc(c.name)}" style="margin-top:10px"></div>
-  </div>`;
-}
-window.clusterCardHtml = clusterCardHtml;
-
 /* Wherever the moves are shown, show them afresh. */
 window.movesRepaint = () => {
   if ($("#fleetMovesCard") && window.fleetMovesPaint) fleetMovesPaint();
   else watchMoves();
-};
-
-/* Whether the two Homesteads can move workloads between them, and if not,
-   which one to update. Same protocol on different releases still works. */
-const CLUSTER_VERSION_TAGS = {
-  same: ["ok", v => `v${v} · matches`],
-  differs: ["info", v => `v${v} · differs`],
-  behind: ["bad", v => `v${v || "?"} · too old`],
-  ahead: ["bad", v => `v${v || "?"} · newer`],
-  unreachable: ["warn", () => "no answer"],
-  refused: ["bad", () => "unknown"],
-};
-
-window.clusterCheck = async name => {
-  const host = $("#clver_" + name), note = $("#clvermsg_" + name);
-  if (!host) return;
-  host.innerHTML = '<span class="dim xs"><span class="spin2"></span> checking…</span>';
-  if (note) note.innerHTML = "";
-  let check;
-  try {
-    check = await api("/api/move/clusters/check", { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
-  } catch (e) { check = { state: "refused", message: e.message }; }
-  const [tone, label] = CLUSTER_VERSION_TAGS[check.state] || CLUSTER_VERSION_TAGS.refused;
-  host.innerHTML = UI.chip(label(check.version), tone, { tip: check.message || "" });
-  // A reason to act gets a note; a harmless difference gets a quiet line.
-  const trouble = check.compatible === false || ["unreachable", "refused"].includes(check.state);
-  if (!note) return;
-  if (trouble) note.innerHTML = `${UI.callout(tone === "warn" ? "warn" : "bad", "", `${esc(check.message || "")}`, { className: "clvernote" })}`;
-  else if (check.state === "differs") note.innerHTML = `<div class="dim xs clverdim">This cluster runs v${esc(HOMESTEAD_VERSION)}. Apps can be moved between the two.</div>`;
-  if (!trouble) clusterReady(name);
-};
-
-/* What a move from this cluster still needs, as steps with the fix beside
-   each: the connection, then backup storage over there that this cluster
-   can reach. */
-window.clusterReady = async name => {
-  const host = $("#clready_" + name);
-  if (!host) return;
-  host.innerHTML = '<span class="dim xs"><span class="spin2"></span> checking what a move needs…</span>';
-  let r;
-  try {
-    r = await api("/api/move/clusters/readiness", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }) });
-  } catch (e) { host.innerHTML = `<div class="dim xs">${esc(e.message)}</div>`; return; }
-  const target = r.target || {}, store = r.storage || {};
-  (window.__clusterReady ||= {})[name] = r;
-  const step = (ok, text, action = "") => `<div class="clstep ${ok ? "done" : "todo"}"><span>${ok ? "✓" : "•"}</span><div>${text}${action}</div></div>`;
-  host.innerHTML = step(true, "Connected")
-    + (["pending", "applying"].includes(store.longhorn?.state)
-      ? step(false, `Backup target on ${esc(name)} is switching`, `<div class="dim xs">${esc(store.longhorn.detail)}. Homestead tries again automatically.</div>`)
-      : store.longhorn?.state === "failed" || (store.ready && store.longhorn?.pointed === false)
-      ? step(false, `Longhorn on ${esc(name)} is not writing to its backup storage`,
-          `<div class="dim xs">${esc(store.longhorn.detail || `Current endpoint: ${store.longhorn.endpoint || "none"}`)}</div>
-           <div><button class="btn sm" data-need="admin" onclick="clusterPointTarget(${jsq(name)})">Retry target switch</button></div>`)
-      : store.stopped
-      ? step(false, `Migration from ${esc(name)} is off: its backup storage is stopped`,
-          `<div><button class="btn sm pri" data-need="admin" onclick="clusterTransfersOn(${jsq(name)})">Enable it</button></div>`)
-      : target.configured && target.reachable_off_cluster && !target.answers
-      ? step(false, `Backup storage on ${esc(name)} is at <span class="mono">${esc(target.endpoint || "")}</span>, but this cluster cannot reach it`,
-          `<div class="dim xs">It may still be starting. Otherwise, the address is used by something else or blocked by a firewall. Give it another address.</div>
-           <div><button class="btn sm" data-need="admin" onclick="clusterStorage(${jsq(name)},true)">Give it another address</button></div>`)
-      : r.update_first
-      ? step(false, `${esc(name)} runs Homestead v${esc(r.version?.version || "?")}, which sets up backup storage with MinIO - whose images can no longer be downloaded`,
-          `<div class="dim xs">Update it to 2.8.111 or later, then set it up from here. To update it, run:</div><div class="mono xs">kubectl -n lab set image deployment/homestead homestead=ghcr.io/homestead-lab/homestead:2.8.111</div>`)
-      : target.configured && target.reachable_off_cluster
-      ? step(true, `Backup storage on ${esc(name)}`, `<div class="dim xs mono">${esc(target.url || "")} · ${esc(target.endpoint || "")}</div>`)
-      : target.configured
-        ? step(false, `Backup storage on ${esc(name)} has no LAN address, so this cluster cannot read it.${target.endpoint ? ` Its address, <span class="mono">${esc(target.endpoint)}</span>, works only inside that cluster.` : ""}`,
-            `<div><button class="btn sm" data-need="admin" onclick="clusterStorage(${jsq(name)},true)">Give it an address</button></div>`)
-        : store.deployed && !store.ready
-          ? step(false, `Backup storage on ${esc(name)} is starting`, '<div class="dim xs">Its first start downloads the storage server. This is checked again every 15 seconds.</div>')
-        : store.deployed
-          ? step(false, `Backup storage is running on ${esc(name)}, but its backups are not set to use it yet`,
-              `<div><button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(name)})">Finish setting it up</button></div>`)
-        : step(false, `${esc(name)} has no backup storage yet`,
-            `<div><button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(name)})">Set it up on ${esc(name)}</button></div>`))
-    + step(r.ready, "Browse its apps and move them here");
-  if (window.applyRole) applyRole();
-  clearTimeout(window["__clready_" + name]);
-  if (store.deployed && (!store.ready || ["pending", "applying"].includes(store.longhorn?.state)))
-    window["__clready_" + name] = setTimeout(() => { if ($("#clready_" + name)) clusterReady(name); }, 15000);
 };
 
 window.clusterPointTarget = async (name, after = null) => {
@@ -874,17 +818,7 @@ window.clusterPointTarget = async (name, after = null) => {
     const r = await api("/api/move/clusters/target", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }) });
     toast(r.detail, "ok");
-    if (after) after(); else clusterReady(name);
-  } catch (e) { toast(e.message, "bad"); }
-};
-
-window.clusterTransfersOn = async name => {
-  try {
-    const r = await api("/api/move/clusters/transfers", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, allow: true }) });
-    toast(`${name}: ${r.detail}`, "ok");
-    clusterReady(name);
-    if (window.fleetTransfersPaint) fleetTransfersPaint();
+    if (after) after();
   } catch (e) { toast(e.message, "bad"); }
 };
 
@@ -932,7 +866,7 @@ window.clusterStorageGo = async name => {
     toast(r.detail, "ok");
     modalBack();
     const after = window.__clusterStorageAfter;
-    setTimeout(() => { clusterReady(name); if (after) after(); }, 1500);
+    if (after) setTimeout(after, 1500);
   } catch (e) {
     toast(e.message, "bad");
     if (button) { button.disabled = false; button.textContent = "Set up backup storage"; }
@@ -1042,12 +976,11 @@ window.moveReview = (cluster, kind, name, transferMode = "move", sourceNamespace
       and restores it here. The original stays on ${esc(cluster)} until it is removed, so nothing is lost if
       the move is undone.`
     : copy ? `Creates a stopped copy here from backups of the source's volumes. ${kind === "vm"
-      ? "The VM keeps running while its disks are backed up, if the other cluster's Homestead supports it. The review shows whether it does."
+      ? "Check below whether the source supports backups while the VM runs."
       : "The original app is paused while its volumes are backed up, then returns to how it was running."}
       Check the copy's network settings before starting it.`
-    : `Stops ${esc(name)} on ${esc(cluster)}, backs up its volumes to the shared backup
-      storage, restores them here and starts it here. The original stays on ${esc(cluster)}, stopped,
-      until it is removed, so the move can be undone until then.`}`,
+    : `Stops ${esc(name)} on ${esc(cluster)}, restores its volumes here from shared backups and starts it here.
+      Keep the stopped original to undo the move.`}`,
     body: `
   <div class="f2"><div class="f"><label>Namespace here</label><input id="mv_ns" value="${esc(defaultNamespace())}"></div>
     ${kind !== "container" ? "" : `<div class="f"><label>Address ${tip("The LAN address the app gets on this cluster. Shared uses the address this cluster's apps share. Automatic takes a free address from the IP pool.")}</label>
@@ -1223,7 +1156,7 @@ const MOVE_PLAN = UI.reviewFlow({
     host.innerHTML = `
       ${UI.notices([...(plan.blockers || []).map(b => ["bad", b]), ...(plan.warnings || []).map(w => ["warn", w])],
         plan.blockers?.length ? `This ${MOVE_TRANSFER_MODE === "copy" ? "copy" : "move"} cannot start` : "Before starting",
-        { actions: plan.blockers?.length && fix ? `<button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(cluster)},${fix.kind === "source-address"},() => movePlan(${jsq(cluster)},${jsq(kind)},${jsq(name)}))">${fix.kind === "source-address"
+        { blocked:!plan.ok, actions: plan.blockers?.length && fix ? `<button class="btn sm pri" data-need="admin" onclick="clusterStorage(${jsq(cluster)},${fix.kind === "source-address"},() => movePlan(${jsq(cluster)},${jsq(kind)},${jsq(name)}))">${fix.kind === "source-address"
           ? `Give ${esc(cluster)}'s backup storage an address` : `Set up backup storage on ${esc(cluster)}`}</button>` : "" })}
       ${plan.ok ? `${(plan.warnings?.length
         // Ready with warnings: the one notice is the warnings, and this is said plainly.
@@ -1347,16 +1280,37 @@ function movesUnreadHtml(error) {
 window.movesUnreadHtml = movesUnreadHtml;
 
 /* Only the moves section repaints while one runs, so a form half-filled
-   elsewhere on the page is left alone. */
-async function watchMoves() {
-  clearTimeout(window.__moveTimer);
-  if (!$("#movesList")) return;
-  const moves = await api("/api/move/moves").catch(e => ({ error: e.message }));
+   elsewhere on the page is left alone. One page poll follows the moves, every
+   4 s after each answer, wherever it was started (#1406): Linked clusters'
+   card (movesFollow) or an action on a move (watchMoves). A read from outside
+   the poll starts or stops it; the poll's own read gets the poll's signal and
+   says whether to go on. A failed read is shown with Retry, and a running poll
+   tries again. */
+let movesPoll = null;
+function movesFollow(on) {
+  movesPoll?.stop();
+  movesPoll = on ? UI.poll(signal => watchMoves(signal), 4000, { page: true, later: true }) : null;
+}
+window.movesFollow = movesFollow;
+async function watchMoves(signal) {
+  if (!$("#movesList")) { if (!signal) movesFollow(false); return false; }
+  const moves = await api("/api/move/moves", signal ? { signal } : undefined).catch(e => ({ error: e.message }));
+  if (UI.pollCancelled(signal)) return;
   const host = $("#movesList");
-  if (host) host.innerHTML = moves.error ? movesUnreadHtml(moves.error) : movesHtml(moves);
+  // The same failure already on show stays as it is: its alert drawn again
+  // every 4 s would be announced again, and a focused Retry would lose focus.
+  // The element remembers what it showed (as it reads back), so anything
+  // painted over it since is painted over again.
+  const shown = host?.__movesUnread;
+  if (host && !(moves.error && shown?.error === moves.error && shown.html === host.innerHTML)) {
+    host.innerHTML = moves.error ? movesUnreadHtml(moves.error) : movesHtml(moves);
+    host.__movesUnread = moves.error ? { error: moves.error, html: host.innerHTML } : null;
+  }
   if (moves.error) return;
   if (window.applyRole) window.applyRole();
-  if ((moves || []).some(m => m.status === "running" || m.resource_cleanup_pending || m.backup_target_cleanup_pending)) window.__moveTimer = setTimeout(watchMoves, 4000);
+  const follow = (moves || []).some(m => m.status === "running" || m.resource_cleanup_pending || m.backup_target_cleanup_pending);
+  if (signal) return follow;
+  movesFollow(follow);
 }
 window.watchMoves = watchMoves;
 
@@ -1434,10 +1388,10 @@ window.doImport = async source => {
     start_after_copy: true, memory: $("#im_memory").value.trim(), memory_limit: $("#im_memory_limit").value.trim(),
     ports: $$(".im-port").map(r => ({ container: +$(".ipc", r).value, host: +$(".iph", r).value || +$(".ipc", r).value, protocol: $(".ipp", r).value, expose: $(".ipe", r).checked })).filter(p => p.container),
     env, hardware: selectedHardware("im_hw"), ...(readPrivileges("im_pv") || {}), network_mode: $("#im_net").value, vip_mode: $("#im_vip").value, lb_ip: ($("#im_lb_ip")?.value || "").trim(),
-    uid: $("#im_uid").value.trim(), gid: $("#im_gid").value.trim() };
+    uid: $("#im_uid").value.trim(), gid: $("#im_gid").value.trim(), ...importRunSettings(cfg) };
   if (!body.name || !body.image) return toast("Enter the app name and image", "bad");
   for (const volume of volumes) {
-    const measured = body.mappings.filter(row => row.pvc === volume.name)
+    const measured = importOncePerFolder(body.mappings.filter(row => row.pvc === volume.name && row.copy !== false))
       .reduce((sum, row) => sum + (row.bytes || 0), 0);
     if (!measured) continue;
     const claim = volume.create ? null : (STATE.data.vols || []).find(vol => vol.pvc_name === volume.name);
@@ -1634,10 +1588,10 @@ window.imStorageAnyway = () => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  importProgressCell, viewImport, SOURCE_KINDS, importRepaint, importSourceCard, importSourceSteps,
-  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importFolderName, importMappingRow, importVolumeRow,
-  importMapPicture, importBytes, imMode, imSafetyMissing, clusterCardHtml, CLUSTER_VERSION_TAGS,
+  importProgressCell, viewImport, importFollow, SOURCE_KINDS, importRepaint, importSourceCard, importSourceSteps,
+  SOURCE_LEADS, SOURCE_KEY, importMappingRows, importRunSettings, importRunFields, importOncePerFolder, importFolderName, importMappingRow, importVolumeRow,
+  importMapPicture, importBytes, imMode, imSafetyMissing,
   clusterVolumesHtml, MOVE_PLAN_EDITS, invalidateMovePlan, MOVE_VOLUMES, MOVE_TRANSFER_MODE,
   MOVE_SOURCE_NAMESPACE, MOVE_DEVICES, MOVE_LIVE, MOVE_TARGET, moveBody, MOVE_HELD, moveHold, moveChoiceLocked, moveDevicesTable, MOVE_VOLUME_ACTIONS,
-  moveVolumesTable, moveLoading, MOVE_PLAN, MOVE_STARTING, MOVE_PHASE_WORDS, movesHtml, movesUnreadHtml, watchMoves, IMPORT_REVIEW, HOLD_KINDS, moveHoldsHtml
+  moveVolumesTable, moveLoading, MOVE_PLAN, MOVE_STARTING, MOVE_PHASE_WORDS, movesHtml, movesUnreadHtml, movesPoll, movesFollow, watchMoves, IMPORT_REVIEW, HOLD_KINDS, moveHoldsHtml
 };

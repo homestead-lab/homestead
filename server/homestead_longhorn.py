@@ -41,6 +41,7 @@ import homestead_longhorn_target as BACKUP_TARGET
 import homestead_longhorn_backups as BACKUPS
 import homestead_longhorn_restore as RESTORE
 import homestead_schedule_clashes as CLASHES
+import homestead_restart_prep as PREP
 
 kget = ksend = None
 LHNS = "longhorn-system"
@@ -226,6 +227,8 @@ def restore_reviewed(b):
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
+    ("GET", "/api/lh/restart-prep"): ("admin", PREP.preview),
+    ("POST", "/api/lh/restart-prep"): ("admin", PREP.submit),
     ("POST", "/api/lh/restore"): ("admin", lambda request: restore_reviewed(request.body)),
     ("POST", "/api/lh/job"): ("operator", lambda request: JOBS.save_job(request.body)),
     ("POST", "/api/lh/job/delete"): ("admin", lambda request: JOBS.delete_job(request.body["name"])),
@@ -233,14 +236,16 @@ ROUTES = {
     ("POST", "/api/lh/trim"): ("operator", lambda request: JOBS.trim_volume(request.body.get("volume"))),
     ("POST", "/api/lh/group"): ("operator", lambda request: VOLUMES.save_group(request.body)),
     ("POST", "/api/lh/group/delete"): ("admin", lambda request: VOLUMES.delete_group(request.body.get("name", ""))),
-    ("POST", "/api/lh/backup/delete"): ("admin", lambda request: BACKUPS.delete_backup(request.body.get("name", ""))),
+    ("POST", "/api/lh/backup/delete"): ("admin", lambda request: BACKUPS.delete_backup(
+        request.body.get("name", ""), request.body.get("uid", ""), request.body.get("confirmation", ""))),
+    ("GET", "/api/lh/backup/delete-plan"): ("viewer", lambda request: BACKUPS.delete_plan((request.query.get("name") or [""])[0])),
     ("GET", "/api/lh/overview"): ("viewer", lambda request: homestead_routes.cached(
         "lhov", homestead_routes.PAGE_SECONDS, overview)),
     ("GET", "/api/lh/backupvolumes"): ("viewer", lambda request: homestead_routes.cached("lhbackupvols", 15, BACKUPS.backup_volumes)),
     ("POST", "/api/lh/assign"): ("operator", lambda request: VOLUMES.bulk_assign(request.body["volumes"], request.body["name"], request.body.get("kind", "group"), request.body.get("enabled", True))),
     ("POST", "/api/lh/target"): ("admin", lambda request: BACKUP_TARGET.set_backup_target(request.body["url"], request.body.get("secret", ""), request.body.get("poll", "5m"), request.body.get("keys"))),
     ("GET", "/api/lh/snapshots"): ("viewer", lambda request: VOLUMES.snapshots((request.query.get("volume") or [None])[0])),
-    ("GET", "/api/lh/backups"): ("viewer", lambda request: BACKUPS.backups((request.query.get("volume") or [None])[0])),
+    ("GET", "/api/lh/backups"): ("viewer", lambda request: BACKUPS.backups((request.query.get("volume") or [None])[0], strict=True)),
     ("GET", "/api/lh/restore/plan"): ("viewer", lambda request: RESTORE.restore_plan(
         (request.query.get("backup") or [""])[0], (request.query.get("ns") or [DEFAULT_NS])[0],
         (request.query.get("name") or [""])[0])),
@@ -252,6 +257,7 @@ ROUTES = {
 def register(ops):
     """The job store's entry for a protection run (#622)."""
     ops.RESOLVERS["protect-run"] = JOBS.run_status
+    ops.RESOLVERS[PREP.KIND] = PREP.resolve
 
 
 # What the move source and the move engine read through this module, which

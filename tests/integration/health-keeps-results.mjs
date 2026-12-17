@@ -99,6 +99,9 @@ try {
 
   // (b) A refresh that rebuilds the element under a resting pointer hides its tooltip.
   const ack = page.locator('[data-insight="full"] [data-tip]').first();
+  // The first alert with an acknowledgement may be under "Show more".
+  const group = ack.locator('xpath=ancestor::details[not(@open)]');
+  if (await group.count()) await group.locator('summary').first().click();
   await ack.hover();
   assert.ok((await tip(page)).visible, "hovering Acknowledge shows its tooltip");
   await page.evaluate(() => refresh(true));

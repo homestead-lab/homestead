@@ -43,6 +43,8 @@ class Store(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         VALIDATED.DATA_DIR = folder.name
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", PUBLIC))
+        VALIDATED._VERIFIED.clear()
+        self.addCleanup(VALIDATED._VERIFIED.clear)
         self.fetched = []
         self.answer = None
 
@@ -83,6 +85,18 @@ class ShapeTests(unittest.TestCase):
 
 
 class FetchTests(Store):
+    def test_settings_browse_only_lists_eligible_combinations_with_valid_signatures(self):
+        row = {"topology": "single-node", "homestead": "2.9.1", "parts":{"k3s":"v1.37.3+k3s1"},
+               "host":{"os":"ubuntu", "release":"26.04","arch":"amd64","kernel":"7.0.0-44-generic",
+                       "sysctls":{"kernel.apparmor_restrict_unprivileged_unconfined":"0"}},
+               "tested":"2026-12-11","install_run":"https://github.com/homestead-lab/homestead/actions/runs/42",
+               "upgrades_from":[]}
+        row["id"] = VALIDATED.COMBINATIONS.identity(row)
+        for wrapped, accepted in ((signed(newer(combinations=[row])), [row]), (newer(combinations=[row]), []),
+                                  (signed(newer(combinations=[{**row,"withdrawn":True}])), [])):
+            with mock.patch.object(VALIDATED, "current", return_value=(wrapped,"built-in")):
+                self.assertEqual(accepted, VALIDATED.summary()["combinations"])
+
     def test_a_newer_signed_list_is_kept_and_used(self):
         self.answer = signed(newer(platform={"k3s": [{"version": "v1.37.1+k3s1", "status": "validated"}]}))
         self.assertIn("downloaded", VALIDATED.tick(now=T))
@@ -109,6 +123,31 @@ class FetchTests(Store):
         self.assertEqual("built-in", VALIDATED.current()[1], "older than the built-in list")
         self.assertEqual("", VALIDATED.summary()["error"])
 
+    def test_new_addon_catalog_preserves_old_component_keys_and_signed_lookups(self):
+        entries = [{"version": "4.3.214", "status": "validated"}]
+        document = newer(platform={"cdi": [{"version": "v1.64.0", "status": "validated"}]},
+                         platform_addons={"multus": entries})
+        self.assertEqual({"cdi"}, set(document["platform"]))
+        self.answer = signed(document)
+        VALIDATED.tick(now=T)
+        self.assertEqual("validated", VALIDATED.status("platform", "multus", "4.3.214")["status"])
+        self.assertEqual("validated", VALIDATED.status("platform", "cdi", "v1.64.0")["status"])
+        self.assertEqual("validated", VALIDATED.status("platform", "multus", "4.3.214")["status"])
+        self.assertEqual(entries, VALIDATED.summary()["platform_results"]["Multus"])
+        self.answer["platform_addons"]["multus"][0]["version"] = "4.3.215"
+        self.assertFalse(VALIDATED.verify(self.answer))
+        with self.assertRaises(ValueError):
+            VALIDATED.check(newer(platform={"multus": entries}))
+
+    def test_an_older_client_keeps_known_entries_when_a_new_publisher_adds_a_component(self):
+        entries = [{"version": "v1.2.3", "status": "validated"}]
+        self.answer = signed(newer(platform={"cdi": entries}, platform_addons={"future-component": entries}))
+        self.assertIn("downloaded", VALIDATED.tick(now=T))
+        self.assertEqual("validated", VALIDATED.status("platform", "cdi", "1.2.3")["status"])
+        self.assertNotIn("future-component", VALIDATED.summary()["platform_results"])
+        with self.assertRaisesRegex(ValueError, "future-component"):
+            VALIDATED.check(self.answer, signing=True)
+
     def test_a_cached_copy_that_no_longer_verifies_is_dropped(self):
         self.answer = signed(newer())
         VALIDATED.tick(now=T)
@@ -133,6 +172,40 @@ class FetchTests(Store):
         self.assertTrue(VALIDATED.summary(now=generated + 31 * 86400)["stale"])
 
 
+class CheckedOnceTests(Store):
+    """The list is checked against its signature once, not on every use (#1743):
+    the check is pure-Python Ed25519, and every host's row, every OS updates poll
+    and every Hosts page build asked for it again."""
+    def setUp(self):
+        super().setUp()
+        self.checks = self.enterContext(mock.patch.object(ED25519, "verify", wraps=ED25519.verify))
+
+    def test_a_downloaded_list_is_checked_once_however_often_it_is_used(self):
+        self.answer = signed(newer(platform={"k3s": [{"version": "v1.37.1+k3s1", "status": "validated"}]}))
+        VALIDATED.tick(now=T)
+        VALIDATED._VERIFIED.clear()    # as on a new replica: the first use checks it
+        self.checks.reset_mock()
+        for _ in range(5):
+            self.assertEqual("downloaded", VALIDATED.current()[1])
+            VALIDATED.combination_catalog()
+            VALIDATED.status("platform", "k3s", "v1.37.1+k3s1")
+        self.assertEqual(1, self.checks.call_count)
+
+    def test_a_list_changed_on_disk_is_checked_again_and_refused(self):
+        self.answer = signed(newer(platform={"k3s": [{"version": "v1.37.1+k3s1", "status": "validated"}]}))
+        VALIDATED.tick(now=T)
+        self.assertEqual("downloaded", VALIDATED.current()[1])
+        tampered = VALIDATED.SHARED.read_json(VALIDATED._cache_path(), {})
+        tampered["platform"]["k3s"][0]["version"] = "v1.37.2+k3s1"
+        VALIDATED.SHARED.write_json(VALIDATED._cache_path(), tampered)
+        self.assertEqual("built-in", VALIDATED.current()[1], "its signature no longer matches")
+
+    def test_another_key_checks_again(self):
+        document = signed(newer())
+        self.assertTrue(VALIDATED.verify(document))
+        self.assertFalse(VALIDATED.verify(document, public_key=ED25519.public_key(bytes(32)).hex()))
+
+
 class StatusTests(Store):
     def test_a_version_the_list_does_not_name_is_untested_never_validated(self):
         with mock.patch.object(VALIDATED.RELEASE_VERSION, "VERSION", "2.8.334"):
@@ -146,21 +219,35 @@ class StatusTests(Store):
 
 
 class SettingsTests(Store):
-    def test_a_new_install_starts_on_validated_versions_and_an_earlier_one_keeps_any(self):
+    def test_old_installation_history_does_not_enable_custom_updates(self):
         self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         VALIDATED.DATA_DIR = folder.name
         Path(folder.name, "history.json").write_text("{}")
-        self.assertEqual({"platform": "any", "host": "any"}, VALIDATED.settings())
+        self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
         Path(folder.name, "history.json").unlink()
-        self.assertEqual({"platform": "any", "host": "any"}, VALIDATED.settings(), "recorded on first read, so it holds")
+        self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
 
     def test_saved_choices_are_checked(self):
-        VALIDATED.save_settings({"platform": "any", "host": "validated"})
-        self.assertEqual({"platform": "any", "host": "validated"}, VALIDATED.settings())
-        with self.assertRaisesRegex(ValueError, "validated or any"):
-            VALIDATED.save_settings({"platform": "newest", "host": "any"})
+        VALIDATED.save_settings({"policy": "custom"})
+        self.assertEqual({"platform": "custom", "host": "any"}, VALIDATED.settings())
+        for body in ({"platform": "custom", "host": "validated"}, {"policy": "newest"}, {"policy": []},
+                     {"policy": "custom", "host": "validated"}, None):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "one update policy"):
+                VALIDATED.save_settings(body)
+        VALIDATED.save_settings({"policy": "validated"})
+        self.assertEqual({"platform": "validated", "host": "validated"}, VALIDATED.settings())
+
+    def test_saved_legacy_any_is_not_an_explicit_custom_opt_out(self):
+        for old in ({"platform":"any","host":"any"}, {"platform":"validated","host":"any"},
+                    {"platform":"custom","host":"validated"}, {"host":"any"}):
+            with self.subTest(old=old):
+                Path(VALIDATED.DATA_DIR, "validated-versions-settings.json").write_text(json.dumps(old))
+                self.assertEqual({"platform":"validated","host":"validated"}, VALIDATED.settings())
+                self.assertEqual(VALIDATED.POLICIES["validated"], json.loads(Path(VALIDATED._settings_path()).read_text()))
+        Path(VALIDATED.DATA_DIR, "validated-versions-settings.json").write_text('{"platform":"custom","host":"any"}')
+        self.assertEqual({"platform":"custom","host":"any"}, VALIDATED.settings())
 
 
 def _parse(version):
@@ -180,35 +267,26 @@ class PlatformOfferTests(Store):
         self.answer = signed(newer(platform=platform))
         VALIDATED.tick(now=T)
 
-    def test_validated_only_offers_the_newest_validated_step_and_names_the_rest(self):
-        self.listing(kubevirt=[{"version": "v1.9.2", "status": "validated"},
-                               {"version": "v1.9.3", "status": "bad", "reason": "VMs do not start"}])
+    def test_individual_component_pass_without_a_signed_upgrade_is_held(self):
+        self.listing(kubevirt=[{"version": "v1.9.2", "status": "validated"}])
         target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
-        self.assertEqual("v1.9.2", target)
-        self.assertEqual({"v1.9.3": "bad", "v1.10.1": "untested", "v1.10.2": "untested"}, {h["version"]: h["status"] for h in held})
-        self.assertIn("3 newer versions not yet validated", note)
+        self.assertIsNone(target)
+        self.assertIn("v1.9.2", [e["version"] for e in held])
+        self.assertIn("No signed tested combination", note)
 
-    def test_a_part_the_list_has_not_covered_is_offered_as_before_with_a_note(self):
+    def test_uncovered_part_is_held(self):
         self.listing(kubevirt=[])
         target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
-        self.assertEqual(("v1.9.3", []), (target, held))
-        self.assertIn("has not validated any version", note)
+        self.assertIsNone(target)
+        self.assertTrue(held)
+        self.assertIn("No signed tested combination", note)
 
-    def test_any_version_offers_the_next_step_but_says_when_it_is_bad(self):
-        self.listing(kubevirt=[{"version": "v1.9.2", "status": "validated"},
-                               {"version": "v1.9.3", "status": "bad", "reason": "VMs do not start"}])
-        VALIDATED.save_settings({"platform": "any", "host": "any"})
-        target, held, note = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
-        self.assertEqual("v1.9.3", target)
-        self.assertEqual(["v1.9.3"], [h["version"] for h in held])
-        self.assertIn("known to break something: VMs do not start", note)
-
-    def test_the_components_report_offers_only_what_the_list_allows(self):
-        import homestead_components as COMPONENTS
-        self.listing(longhorn=[{"version": "v1.12.1", "status": "validated"}])
-        with mock.patch.object(COMPONENTS, "releases", lambda kind, force=False: (["v1.12.2", "v1.12.1"], "")):
-            row = COMPONENTS._row("longhorn", "Longhorn", "v1.12.0", "longhorn", "helmchart")
-        self.assertEqual(("v1.12.1", ["v1.12.2"]), (row["next"], [h["version"] for h in row["held"]]))
+    def test_custom_skips_a_known_bad_release_but_retains_the_minor_step_rule(self):
+        self.listing(kubevirt=[{"version": "v1.9.3", "status": "bad", "reason": "VMs do not start"}])
+        VALIDATED.save_settings({"platform": "custom", "host": "any"})
+        target, held, _ = VALIDATED.platform_offer("kubevirt", "v1.9.1", self.AVAILABLE, _next, _parse)
+        self.assertEqual("v1.9.2", target)
+        self.assertEqual([{"version":"v1.9.3", "status":"bad", "reason":"VMs do not start"}], held)
 
 
 class KernelTests(Store):
@@ -235,7 +313,8 @@ class KernelTests(Store):
         import homestead_host_os as HOST_OS
         facts = HOST_OS.parse("OSID ubuntu 26.04\nKERNEL 7.0.0-43-generic\nARCH x86_64\nPKG apt\nKPKG 7.0.0-43.43\nEND\n")
         self.assertEqual(("x86_64", "7.0.0-43.43"), (facts["arch"], facts["kernel_package_version"]))
-        self.assertIn("""dpkg-query -W -f='${Version}' "linux-image-$(uname -r)\"""", HOST_OS.SCRIPT)
+        self.assertIn("""dpkg-query -W -f='${db:Status-Status} ${Version}' "linux-image-$(uname -r)\"""", HOST_OS.SCRIPT)
+        self.assertIn("sed -n 's/^installed //p'", HOST_OS.SCRIPT)
         facts = HOST_OS.parse("SYSCTL kernel.apparmor_restrict_unprivileged_unconfined=0\nSYSCTL kernel.other=\nEND\n")
         self.assertEqual({"kernel.apparmor_restrict_unprivileged_unconfined": "0"}, facts["sysctl"], "an unread setting is left out")
 

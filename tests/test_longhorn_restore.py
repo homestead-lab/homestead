@@ -179,6 +179,34 @@ class LonghornRestoreTests(unittest.TestCase):
             self.restore(size_gb=4)
         self.assertEqual([], self.sent)
 
+    def fixed_class_and_half_gib_backup(self):
+        self.objects["/apis/storage.k8s.io/v1/storageclasses/longhorn-r2"]["allowVolumeExpansion"] = False
+        self.objects["/apis/longhorn.io/v1beta2/namespaces/longhorn-system/backups/backup-123"]["status"]["volumeSize"] = str(500 * 1024 ** 2)
+
+    def test_the_default_size_restores_a_part_gib_backup_exactly_on_a_class_that_cannot_grow(self):
+        # #TBD-backup-delete-checks: the dialog sends the size rounded up to a
+        # whole GiB, and that was refused as "a larger restore".
+        self.fixed_class_and_half_gib_backup()
+        cfg = {"backup": "backup-123", "namespace": "lab", "name": "restored-data", "size_gb": 1}
+        result = RESTORE.restore_backup(cfg)
+        self.assertEqual(str(500 * 1024 ** 2), self.sent[-1][2]["spec"]["resources"]["requests"]["storage"])
+        bound = {"metadata": {"namespace": "lab", "name": "restored-data", "resourceVersion": "1"},
+                 "spec": {"resources": {"requests": {"storage": str(500 * 1024 ** 2)}}}}
+        self.assertIsNone(CSI_RESTORE.finish_resize(bound, {**cfg, "source_size_bytes": result["source_size_bytes"]}))
+
+    def test_a_size_above_the_default_is_still_refused_on_a_class_that_cannot_grow(self):
+        self.fixed_class_and_half_gib_backup()
+        with self.assertRaisesRegex(ValueError, "allows volume expansion"):
+            self.restore(size_gb=2)
+        self.assertEqual([], self.sent)
+
+    def test_the_default_size_on_a_class_that_can_grow_still_grows_to_the_whole_gib(self):
+        self.objects["/apis/longhorn.io/v1beta2/namespaces/longhorn-system/backups/backup-123"]["status"]["volumeSize"] = str(500 * 1024 ** 2)
+        cfg = {"backup": "backup-123", "namespace": "lab", "name": "restored-data", "size_gb": 1}
+        result = RESTORE.restore_backup(cfg)
+        self.assertEqual(1, cfg["size_gb"])
+        self.assertEqual(1, result["size_gb"])
+
     def test_chosen_configured_class_is_used_without_copying_or_changing_it(self):
         original = {"metadata": {"name": "fast"}, "provisioner": "driver.longhorn.io",
             "parameters": {"numberOfReplicas": "3", "diskSelector": "ssd", "nodeSelector": "storage", "fsType": "xfs"},

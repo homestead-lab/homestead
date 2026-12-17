@@ -15,6 +15,7 @@ import homestead_vm_power_receipts as POWER_RECEIPTS
 import homestead_storage_conflicts as STORAGE_CONFLICTS
 import homestead_cancel_rerun as CANCEL_RERUN
 import homestead_cdi_cleanup as CDI_CLEANUP
+import homestead_counters as COUNTERS
 import homestead_storage_journal as STORAGE_JOURNAL
 import homestead_job_steps as STEPS
 import homestead_value_masks as MASKS
@@ -22,6 +23,7 @@ import json
 import re
 import contextlib
 import copy
+import functools
 import os
 import pickle
 import secrets
@@ -68,7 +70,7 @@ CANCEL_REVIEW_KEEPS = 3600
 # data volume, before the job goes back to what it was.
 CANCEL_SLOW_AFTER = 600
 # Shared with any other Homestead replica on the same data volume.
-_lock = SHARED.SharedLock("operations", strict=True, directory=lambda: DATA_DIR)
+_lock = SHARED.SharedLock("operations", strict=True, directory=lambda: DATA_DIR, bounded=True)
 
 
 def bind(_kget, data_dir, _deployment_progress, _smart_progress=None):
@@ -123,7 +125,9 @@ def _read_store(store, marker):
         raise ValueError("Homestead could not read the job history safely. Restore access or recover the store before starting or changing jobs. Existing records were not replaced.") from error
     held = _memo.get(path)
     if held and held[0] == raw:
-        return pickle.loads(held[1])
+        value = pickle.loads(held[1])
+        _statuses[path] = {item["id"]: item["status"] for item in value}
+        return value
     try:
         value = json.loads(raw.decode("utf-8"))
     except (ValueError, TypeError) as error:
@@ -133,7 +137,27 @@ def _read_store(store, marker):
             for item in value) or len({item["id"] for item in value}) != len(value)):
         raise ValueError("The job history has invalid records. Recover the store before starting or changing jobs. Existing records were not replaced.")
     _memo[path] = (raw, pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
+    _statuses[path] = {item["id"]: item["status"] for item in value}
     return value
+
+
+# Each job's status as this copy last read or wrote it, per store file: a
+# write that is the first to record a job as failed counts it (homestead_counters),
+# once, on the copy that wrote it. Only a write whose jobs were read under the
+# same hold of the lock counts (read=True): one that was handed a list it did
+# not read, or a store this copy never read, would compare with an old
+# reading and count another copy's failures as its own, so it counts nothing.
+_statuses = {}
+
+
+def _count_failed(path, rows, read):
+    before = _statuses.get(path)
+    if read and before is not None:
+        for item in rows:
+            if item.get("status") == "failed" and before.get(item.get("id")) != "failed":
+                COUNTERS.job_failed(item.get("kind"))
+    _statuses[path] = {item.get("id"): item.get("status") for item in rows}
+    COUNTERS.known(COUNTERS.FAILED_JOBS, {item.get("kind") for item in rows})   # at 0 before a first failure
 
 
 def _read():
@@ -148,7 +172,23 @@ def _read():
     return [{**item, "_legacy_store": True} for item in legacy] + current
 
 
-def _write(items):
+def _pending_move_updates(items):
+    """Keep each component result until its move records the health check or ends.
+
+    A component job can finish before the move even saves its child ID. Match
+    the same durable step identity used by the move's restart recovery.
+    """
+    active = {(j["id"], j["ref"]["idx"]) for j in items if j.get("kind") == "combination-move"
+              and j.get("status") not in TERMINAL and j.get("ref", {}).get("approved")}
+    # Recovery needs the completed first restart as proof throughout monitoring,
+    # including while an administrator reviews an alert.
+    active.update((j["id"], 0) for j in items if (j["id"], 1) in active
+                  and j["ref"].get("stage") in ("observing", "paused") and j["ref"].get("observation"))
+    return {j["id"] for j in items if j.get("kind") in ("platform-upgrade", "os-rollout", "restart-prep")
+            and (j.get("ref", {}).get("move_id"), j.get("ref", {}).get("move_step")) in active}
+
+
+def _write(items, read=True):
     require_write()
     initialized = _initialized()
     # Record consumption before writing/pruning visible history. A clock jump,
@@ -158,14 +198,16 @@ def _write(items):
     path = _store_path()
     # A busy history must not evict an in-flight dispatch intent or a failed
     # batch's recovery record. Bound ordinary terminal history, not active work.
+    pending = _pending_move_updates(items)
     protected = {i for i, item in enumerate(items) if item.get("status") not in TERMINAL or
-                 _recovery_needed(item) or _receipt_needed(item)}
+                 item.get("id") in pending or _recovery_needed(item) or _receipt_needed(item)}
     recent = [i for i in range(len(items)) if i not in protected][-MAX_OPERATIONS:] if MAX_OPERATIONS > 0 else []
     kept = protected | set(recent)
     current = [item for i, item in enumerate(items) if i in kept and not item.get("_legacy_store")]
     legacy = [{key: value for key, value in item.items() if key != "_legacy_store"}
               for i, item in enumerate(items) if i in kept and item.get("_legacy_store")]
     SHARED.write_json(path, current, durable=True, separators=(",", ":"))
+    _count_failed(path, current, read)
     # A later missing file is not a new installation. Publish the marker before
     # returning permission to perform the mutation the journal precedes.
     if not initialized:
@@ -174,6 +216,7 @@ def _write(items):
     # not a cross-file transaction: each store contains disjoint job identities.
     if legacy != _read_store(LEGACY_STORE, LEGACY_MARKER):
         SHARED.write_json(os.path.join(DATA_DIR, LEGACY_STORE), legacy, durable=True, separators=(",", ":"))
+        _count_failed(os.path.join(DATA_DIR, LEGACY_STORE), legacy, read)
         if not _initialized(LEGACY_MARKER):
             SHARED.write_json(os.path.join(DATA_DIR, LEGACY_MARKER), {"version": 1}, durable=True)
 
@@ -192,17 +235,20 @@ class Transaction:
     """The jobs, read on first use, while the lock is held; written only by save()."""
     def __init__(self):
         self._items = None
+        self._read = False
 
     @property
     def items(self):
         if self._items is None:
             self._items = _read()
+            self._read = True
         return self._items
 
     def save(self, items=None):
         if items is not None:
             self._items = items
-        _write(self.items)
+        # Handed jobs it never read, it cannot tell which failed now (_count_failed).
+        _write(self.items, read=self._read)
 
 
 @contextlib.contextmanager
@@ -215,12 +261,96 @@ def transaction():
         yield Transaction()
 
 
+# A job's message and the steps of its Log are shown in the job tray, the
+# API and alerts. Text from outside Homestead in them (a disk import's status,
+# a status check's error) is shown as /api/vm-disks shows a disk import's
+# status (MASKS.strip_url_secrets) and as alerts show an error
+# (homestead_alerts' rules for values named like a password, key or token);
+# names, addresses and the reason stay. Both are best effort. Whitespace is
+# squeezed first, as the rules read words; only the first MESSAGE_READ
+# characters are read, so a long text costs no more than a short one, and a
+# text read again is looked up, not read again.
+MESSAGE_CUT = 500
+MESSAGE_READ = 4 * MESSAGE_CUT
+
+
+@functools.lru_cache(maxsize=1024)
+def _plain(text):
+    import homestead_alerts as ALERTS
+    return ALERTS._hidden_more(MASKS.strip_url_secrets(text))
+
+
+def plain_message(message):
+    """message as a job may say it: made plain (above) and cut to MESSAGE_CUT.
+    Making the result plain again never shows more of it."""
+    return _plain(MASKS.cut(MASKS.squeeze(message), MESSAGE_READ))[:MESSAGE_CUT]
+
+
+# A line that ends with a name and its separator (password:, TOKEN=, key: |):
+# its value is on the next line, so the two are one step and are made plain together.
+_NAME_ENDS = re.compile(r"[:=](?:\s*[|>][-+]?)?$")
+
+
+def output_lines(lines, keep=None):
+    """What a host or pod printed, as the lines a job's Log shows: each on one
+    line, blank ones left out, a line ending in a name and its separator joined
+    to the next; the last keep of them."""
+    out, carry = [], ""
+    for line in (part for given in lines or () for part in str(given or "").splitlines()):
+        line = " ".join(line.split())
+        if not line:
+            continue
+        line = f"{carry} {line}" if carry else line
+        carry = line if _NAME_ENDS.search(line) else ""
+        if not carry:
+            out.append(line)
+    if carry:
+        out.append(carry)
+    return out[-keep:] if keep else out
+
+
+class HostOutput(ValueError):
+    """An error of Homestead's own words (str) that came with what a host
+    printed (output: its lines). A job notes the output in its Log
+    (said_with_output); whole is the old single text, for an answer to the
+    person who asked, outside the job list."""
+    def __init__(self, sentence, output=""):
+        super().__init__(sentence)
+        self.output = output_lines(output if isinstance(output, (list, tuple)) else [output], keep=8)
+        self.whole = sentence + (": " + " ".join(self.output) if self.output else "")
+
+
+def with_output(sentence, error):
+    """A job's message that quotes error: sentence (which may hold str(error),
+    Homestead's words), carrying the output error came with, if any, for the
+    write points to put in the job's Log."""
+    lines, sentence = getattr(error, "output", None), str(sentence).rstrip(". ")
+    return HostOutput(sentence, lines) if lines else sentence + "."
+
+
+def _said(item, message):
+    """A message as a job's write points take it: an error that came with a
+    host's output (HostOutput) is its sentence, and the output goes to the Log."""
+    return said_with_output(item, message) if isinstance(message, HostOutput) else message
+
+
+def said_with_output(item, error):
+    """str(error), and where it came with a host's output, that output noted in
+    item's Log and the message saying so."""
+    lines = getattr(error, "output", None)
+    if not lines:
+        return str(error)
+    note_output(item, lines)
+    return f"{error}. The host's output is in the job's Log."
+
+
 def start(kind, title, resource, href, ref, message="Waiting for Kubernetes", unless=()):
     """Persist a newly started operation and return its public representation.
     unless: kinds of job that, while one is not finished, refuse this one -
     checked under the same lock as the start, so two loops starting in the
     same minute cannot both pass the check."""
     now = _now()
+    message = plain_message(message)
     item = {
         "id": secrets.token_hex(12), "kind": kind, "title": str(title)[:180],
         "resource": {
@@ -229,9 +359,9 @@ def start(kind, title, resource, href, ref, message="Waiting for Kubernetes", un
             "namespace": str((resource or {}).get("namespace", ""))[:253],
         },
         "href": str(href or "/")[:500], "ref": dict(ref or {}),
-        "status": "queued", "progress": 0, "message": str(message)[:500],
+        "status": "queued", "progress": 0, "message": message,
         "started_at": now, "updated_at": now, "finished_at": "",
-        "history": [{"t": now, "s": "queued", "p": 0, "m": str(message)[:240]}],
+        "history": [{"t": now, "s": "queued", "p": 0, "m": message[:240]}],
     }
     with _lock:
         items = _read()
@@ -330,8 +460,11 @@ def _conflict_k3s_cluster(items, kind, ref, resource):
 
 
 def _conflict_snapshot(items, kind, ref, resource):
-    if any(i.get("kind") in ("snapshot-delete", "snapshot-revert") and i.get("status") not in TERMINAL
-           and i.get("ref", {}).get("volume") == ref.get("volume") for i in items):
+    def volumes(saved):
+        return {saved.get("volume"), *(r["volume"] for r in saved.get("pending", []))}
+    wanted = volumes(ref)
+    if any(i.get("kind") in ("snapshot-delete", "snapshot-revert", "restart-prep") and i.get("status") not in TERMINAL
+           and volumes(i.get("ref", {})) & wanted for i in items):
         return "A snapshot task is already running on this volume. Check its job first."
     return ""
 
@@ -361,6 +494,7 @@ CONFLICTS = {
     "set-restart": _conflict_set_restart,
     "k3s-cluster": _conflict_k3s_cluster,
     "snapshot-delete": _conflict_snapshot,
+    "restart-prep": _conflict_snapshot,
     "snapshot-revert": _conflict_snapshot,
     "reclass": _conflict_reclass,
 }
@@ -368,6 +502,15 @@ CONFLICTS = {
 
 class Superseded(ValueError):
     """Another replica has taken this job over; this one must stop quietly."""
+
+
+class CancelAsked(ValueError):
+    """A person cancelled this job: its worker goes no further (STOP_ON_CANCEL)."""
+
+
+# Kinds whose work runs on a thread of its own, which a cancel stops at its
+# next recorded step: the canceller waits for it (answer_cancel), then puts back.
+STOP_ON_CANCEL = set()
 
 
 def record_phase(operation_id, phase, progress, message, owner=None, expect_worker=None, expect_phase=None, **ref_updates):
@@ -390,10 +533,26 @@ def record_phase(operation_id, phase, progress, message, owner=None, expect_work
             raise Superseded("this job has gone past the step it was taken over at")
         if item.get("status") in TERMINAL or (POWER_RECEIPTS.protected(item.get("kind"), item.get("ref") or {}) and item.get("status") == CANCELLING):
             raise ValueError("This maintenance job has ended, so no further actions are taken")
+        if item.get("status") == CANCELLING and item.get("kind") in STOP_ON_CANCEL:
+            raise CancelAsked("This job is being cancelled, so it takes no further step")
         item["ref"].update(ref_updates, phase=phase, phase_at=time.time())
         _finish(item, "failed" if phase == "failed" else "running", progress, message)
         _write(items)
         return _public(item)
+
+
+def answer_cancel(operation_id, **ref_updates):
+    """A job's worker, stopped by its cancel (CancelAsked): what it did is kept
+    on the job, and the canceller waiting for it goes on. False when the job is
+    no longer being cancelled."""
+    with _lock:
+        items = _read()
+        item = next(i for i in items if i["id"] == operation_id)
+        if item.get("status") != CANCELLING:
+            return False
+        item["ref"].update(ref_updates, worker_stopped=time.time())
+        _write(items)
+        return True
 
 
 def dispatch_guard():
@@ -401,17 +560,49 @@ def dispatch_guard():
     return _lock
 
 
-def checkpoint(item):
+# Kinds whose failed job a person may check again and so settle or carry on
+# (a disk allocation's recheck and finish, Longhorn runtime maintenance's
+# check of its saved state): their requests save with checkpoint(item, recovery).
+RECOVERABLE = set()
+
+
+def ended_refusal(stored, recovery=None):
+    """Why a save of the job stored now is refused, or "": an ended job takes
+    no further actions, except a person's recovery of a failed job of a
+    RECOVERABLE kind that still has something to settle (#1748)."""
+    if stored["status"] not in TERMINAL and stored["status"] != CANCELLING:
+        return ""
+    if recovery and stored["status"] == "failed" and stored.get("kind") in RECOVERABLE \
+            and not STORAGE_CONFLICTS.settled(stored) and not stored.get("cancel_request"):
+        return ""
+    return "This job has ended, so no further actions are taken"
+
+
+def _recovered(item, stored, recovery):
+    """item, a failed job a person has checked again: who did it and the
+    outcome are noted in its Log, and it is open again unless the outcome ended it."""
+    note = f"{recovery.get('why') or 'Checked again'} by {recovery.get('by') or 'an administrator'}"
+    _note(item, stored["status"], stored.get("progress", 0), note)
+    _note(item, item["status"], item.get("progress", 0), item.get("message"))
+    item.update(updated_at=_now(), finished_at=_now() if item["status"] in TERMINAL else "")
+
+
+def checkpoint(item, recovery=None):
     """Durably save a resolver's intent before its single upstream write.
 
     Resolvers run under the shared operations lock. Re-read disk so earlier
     checkpoints survive even if a later resolver or final history write fails.
+    recovery ({"by", "why"}): a person's request recovering a failed job of a
+    RECOVERABLE kind, which may save it although it has ended (ended_refusal).
     """
     with _lock:
         items = _read()
         index = next(i for i, row in enumerate(items) if row["id"] == item["id"])
-        if items[index]["status"] in TERMINAL or items[index]["status"] == CANCELLING:
-            raise ValueError("This job has ended, so no further actions are taken")
+        refused = ended_refusal(items[index], recovery)
+        if refused:
+            raise ValueError(refused)
+        if items[index]["status"] in TERMINAL:
+            _recovered(item, items[index], recovery)
         # A resolver outside the store lock (list_operations): refuse, before its
         # upstream write, if someone else changed the job since its step began;
         # its own earlier checkpoints are its own change, not someone else's.
@@ -429,6 +620,8 @@ def _public(item):
     out = {key: value for key, value in item.items()
            if key not in ("ref", "cancel_started", "previous_status", "history", "_legacy_store", "cancel_request", "cancel_record",
                           CADENCE.KEY, ERRORS.KEY)}
+    if "message" in out:            # one saved before messages were made plain, or written directly
+        out["message"] = plain_message(out["message"])
     # Every job still going can be cancelled unless its kind refuses (the same
     # refusals _plan_for gives; they read only the job). What cancelling does
     # is asked for separately, as it reads Kubernetes and the tray is polled often.
@@ -477,7 +670,10 @@ def _view_k3s_cluster(item, out):
 def _view_auto_update(item, out):
     ref = item.get("ref") or {}
     out["auto_update"] = {"namespace": ref.get("namespace", ""), "name": ref.get("name", ""),
-                          "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or []}
+                          "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or [],
+                          # What it was to install and when its window closes: a cancelled one is not
+                          # started again in that window (homestead_autoupdate.pick, #1716).
+                          "offered": ref.get("offered") or [], "window_closes": ref.get("window_closes") or 0}
 
 
 def _view_node_power(item, out):
@@ -535,8 +731,10 @@ def _view_copy(item, out):
 
 def _view_reclass(item, out):
     if "storage_protocol" in item.get("ref", {}):
+        ref = item["ref"]
+        supported = ref["storage_protocol"] == 1 or (ref["storage_protocol"] == 2 and bool(ref.get("recovery_targets")))
         out.update(cancellable=False, cleanable=False, resumable=False,
-                   storage_recovery=item["ref"]["storage_protocol"] == 1 and item["ref"].get("handoff_phase") not in ("done", "rolled-back"))
+                   storage_recovery=supported and ref.get("handoff_phase") not in ("done", "rolled-back"))
 
 
 # What each kind adds to the shared part of the tray's view: kind ->
@@ -556,6 +754,7 @@ VIEWS = {
     "host-console": _view_not_cancellable,
     "cluster-shutdown": _view_not_cancellable,
     "longhorn-v2-prepare": _view_not_cancellable,
+    "volume-rename": _view_not_cancellable,
     "workload-rename": _view_rename,
     "workload-copy": _view_copy,
     "restructure": _view_copy,
@@ -594,19 +793,40 @@ def _recovery_needed(item):
 HISTORY_KEEP = 40
 
 
-def _note(item, status, progress, message):
+def _note(item, status, progress, message, limit=240):
+    message = plain_message(_said(item, message))
     history = item.setdefault("history", [])
-    if history and (history[-1].get("m"), history[-1].get("s")) == (message, status):
+    said = next((step for step in reversed(history) if not step.get("output")), None)   # output noted since is no new step
+    if said and (said.get("m"), said.get("s")) == (message, status):
         return
-    history.append({"t": _now(), "s": status, "p": progress, "m": str(message or "")[:240]})
+    history.append({"t": _now(), "s": status, "p": progress, "m": str(message or "")[:limit]})
     del history[:-HISTORY_KEEP]
 
 
+def note_output(item, lines):
+    """Lines the work of a job printed (a pod's or a host's), as steps of its
+    Log marked "output", each made plain and noted once. Its message stays a
+    sentence of Homestead's own that says where they are: what a host or pod
+    printed goes to the Log, not to the message. Returns whether any line was new."""
+    history = item.setdefault("history", [])
+    seen = {step.get("m") for step in history if isinstance(step, dict)}
+    added = False
+    for line in output_lines(lines):
+        text = plain_message(line)[:240]
+        if text and text not in seen:
+            history.append({"t": _now(), "s": item.get("status") or "running", "p": item.get("progress", 0),
+                            "m": text, "output": True})
+            seen.add(text)
+            added = True
+    del history[:-HISTORY_KEEP]
+    return added
+
+
 def _finish(item, status, progress, message):
+    message = plain_message(_said(item, message))
     changed = (item.get("status"), item.get("progress"), item.get("message")) != (
         status, progress, message)
-    item.update(status=status, progress=max(0, min(100, int(progress or 0))),
-                message=str(message or "")[:500])
+    item.update(status=status, progress=max(0, min(100, int(progress or 0))), message=message)
     _note(item, item["status"], item["progress"], item["message"])
     if status in TERMINAL and not item.get("finished_at"):
         item["finished_at"] = _now()
@@ -748,6 +968,59 @@ def _vm_disk_import(item):
     return "running", progress, message
 
 
+# A backup Longhorn has not started (no state yet, Pending, or in progress at
+# 0 %) is marked as needing attention after this long with no progress: a
+# queue behind Longhorn's concurrent-backup limit fits, and a stuck one is seen
+# the same day. It keeps running, and so its guards and its Cancel.
+BACKUP_START_LIMIT = 12 * 3600
+_NOT_STARTED = ("", "pending", "inprogress")
+# What Longhorn's Backup status shows of an upload in motion. progress is a
+# whole percent, so a large first backup can sit at 0 for a long time; the
+# sizes are counted too in case Longhorn fills them in as it goes.
+_MOVING = ("progress", "newlyUploadDataSize", "reUploadedDataSize")
+_clock = time.time   # a seam for the tests
+
+
+def _backup_waited(ref, seen):
+    """How long this backup has waited with no sign of movement, counting only
+    the time the jobs loop was looking. A gap in looking (Homestead down, the
+    clock stepped) pauses the wait: it says nothing about Longhorn, and a
+    Homestead that restarts often must still reach the limit. The look is
+    folded in at most once per LAST_EVERY, so the job is not written every round."""
+    now = _clock()
+    wait = ref.get("backup_wait") if isinstance(ref.get("backup_wait"), dict) else {}
+    watched, last = wait.get("watched"), wait.get("last")
+    if wait.get("seen") != seen or not isinstance(watched, (int, float)) or not isinstance(last, (int, float)):
+        watched, last = 0, now
+    elif last > now or now - last > ERRORS.GAP:
+        last = now
+    elif now - last >= ERRORS.LAST_EVERY:
+        watched, last = watched + now - last, now
+    ref["backup_wait"] = {"watched": watched, "last": last, "seen": seen}
+    return watched + (now - last)
+
+
+def _backup_not_started(ref, state, progress, status):
+    """The needs-attention answer for a backup that has not moved in time, or
+    None. It stays running: a backup may still be reading its snapshot, and
+    Cancel (homestead_cancel.backup_cancel) is the reviewed way to remove the
+    waiting Backup and its snapshot. Nothing is written to Longhorn here."""
+    if state not in _NOT_STARTED or (state == "inprogress" and progress > 0):
+        ref.pop("backup_wait", None)
+        return None
+    seen = [state, *(str(status.get(key, "") or "") for key in _MOVING)]
+    if _backup_waited(ref, seen) < BACKUP_START_LIMIT:
+        return None
+    messages = status.get("messages") if isinstance(status.get("messages"), dict) else {}
+    said = ". ".join(" ".join(str(text).split()).rstrip(".") for text in messages.values() if str(text).strip())[:240]
+    cause = (f"Longhorn says: {said.rstrip('.')}." if said else
+             "Longhorn gives no reason. This happens when the volume cannot be attached for the backup.")
+    return ("running", progress,
+            f"Needs attention: the backup has made no progress for {BACKUP_START_LIMIT // 3600} hours. {cause} "
+            "The job stays open because Longhorn may still start the backup and read its snapshot. "
+            "Cancel removes the waiting backup and its snapshot. Back up again once the cause has cleared.")
+
+
 def _backup(item):
     ref = item["ref"]
     obj = kget(f"/apis/longhorn.io/v1beta2/namespaces/{ref['namespace']}/backups/{ref['name']}")
@@ -765,7 +1038,7 @@ def _backup(item):
         return "succeeded", 100, "Backup complete"
     if state in ("error", "failed", "unknown"):
         return "failed", progress, status.get("error") or f"Longhorn reports this backup as {state} and gave no detail"
-    return "running", progress, f"Backup {state or 'pending'}"
+    return _backup_not_started(ref, state, progress, status) or ("running", progress, f"Backup {state or 'pending'}")
 
 
 def _volume_restore(item):
@@ -1015,7 +1288,7 @@ def _refresh(item):
         return _resolver_failed(item, f"HTTP {error.code}", f"Status temporarily unavailable (HTTP {error.code})",
                                 before)
     except Exception as error:
-        return _resolver_failed(item, error, f"Status temporarily unavailable: {error}", before)
+        return _resolver_failed(item, error, f"Status temporarily unavailable: {_said(item, error)}", before)
     ERRORS.clear(item)
     return changed or json.dumps(item, sort_keys=True, default=str) != before
 
@@ -1045,10 +1318,10 @@ def _attention_action(item):
     if why_not:
         return f"Fix what the error names. {why_not}"
     if item.get("kind") in CANCELLERS:
-        return "Fix what the error names, or cancel it: the cancel review says what it puts back."
-    # _plan_for's default for a kind with no canceller: Cancel only stops tracking it.
-    return ("Fix what the error names, or stop tracking it here with Cancel. "
-            "What it started continues in Kubernetes.")
+        return "Fix what the error names, or cancel it: the cancel review says what cancelling does."
+    # _plan_for's default for a kind with no canceller (FOLLOW_ONLY).
+    return ("Fix what the error names, or stop following it with Cancel. What it has already started "
+            "carries on, and steps Homestead had still to take are not taken.")
 
 
 def _archived_preparation(item):
@@ -1066,6 +1339,9 @@ def _settled_data_move(item):
 
 
 def _history_hidden(item):
+    # A saved, unapproved preview is only a draft. It can expire without ever starting a job.
+    if item.get("kind") == "combination-move" and not item.get("ref", {}).get("approved"):
+        return True
     return _archived_preparation(item) or (
         _settled_data_move(item) and bool(item.get("history_dismissed_at")))
 
@@ -1081,6 +1357,15 @@ def _hide_data_move(item):
     item.setdefault("history_dismissed_at", _now())
 
 
+def _visible_jobs(items):
+    pending = _pending_move_updates(items)
+    listed = [_public(item) for item in items if not _history_hidden(item)]
+    for job in listed:
+        if job.get("id") in pending:
+            job["dismissible"] = False
+    return listed
+
+
 def snapshot():
     """Inspect atomic saved files without creating locks or advancing jobs,
     newest first. GET /api/operations and every request read this (#622).
@@ -1089,7 +1374,7 @@ def snapshot():
     are not a transaction; inconsistent/unavailable reads remain an error.
     """
     items = sorted(_read(), key=lambda item: item.get("started_at", ""), reverse=True)
-    return [_public(item) for item in items if not _history_hidden(item)]
+    return _visible_jobs(items)
 
 
 # Only the leader advances jobs, in one loop (#622): every ACTIVE_SECONDS while a
@@ -1231,12 +1516,28 @@ def _tidy_job_locks(now):
 # only if nobody changed the job meanwhile. Every other kind is resolved under
 # the store's lock, as before; more kinds move here once their requests that
 # change a running job are checked.
-# The weekly trim (homestead_weekly_trim) waits up to 60 s on Longhorn per step.
+# The weekly trim (homestead_weekly_trim) waits up to 60 s on Longhorn per step,
+# or up to 260 s for a section of a shared volume's trim on its host.
 # A host console job (homestead_host_console) runs a script on its host for up
 # to 240 s. It has no canceller or resume: a cancel only stops tracking it, once
 # its step has ended. A step whose result is dropped runs the script again,
 # which is safe: installing or removing the console twice ends the same way.
-OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console"}
+# A V2 disk conversion's evacuation look, Longhorn runtime maintenance, a disk
+# allocation's inspection and a V2 clean-up's host look each run a host script
+# for up to 60-120 s (#1734). Their requests that run a host script on a job
+# (prepare, recheck, finish, retirement review, retire) hold only the job's own
+# lock across it (job_held) and save with checkpoint(), so a request never runs
+# beside the job's step and the store's lock is not held across the script.
+# A host-gone end (homestead_host_gone) runs no script and uses job_transaction.
+OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep",
+                "disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
+# How long such a request waits for the job's step to end before it says so.
+REQUEST_WAIT = 10
+STEPPING = "This job is taking a step right now. Try again in a moment."
+# Of those, the kinds whose cancel runs at once, as it did while they were
+# resolved under the store's lock (it waits for a step in flight, as their
+# other requests do), rather than being recorded for the loop to apply.
+STEP_THEN_REQUEST = {"disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
 _resolving = threading.local()
 
 
@@ -1247,13 +1548,44 @@ def _job_lock_name(operation_id):
         f"crc{zlib.crc32(str(operation_id).encode()):08x}"
 
 
-def _job_lock(operation_id):
+def _job_lock(operation_id, wait=0):
     """The lock one job's resolver and its cancel share, on every replica. One
     per job, so a slow step holds up only its own job."""
     # The loop and cancel() take it, and only try. A job busy elsewhere (an old leader's
     # step, or a cancel running on any replica) is left for the next round, or refused.
+    # A request on a job of STEP_THEN_REQUEST waits up to wait seconds for its step.
     return SHARED.SharedLock(f"operations-job-{_job_lock_name(operation_id)}", strict=True,
-                             directory=lambda: DATA_DIR, timeout=0)
+                             directory=lambda: DATA_DIR, timeout=wait)
+
+
+@contextlib.contextmanager
+def job_held(operation_id):
+    """The job's own lock, and not the store's: for a request that runs a host
+    script on a job resolved outside the store's lock (STEP_THEN_REQUEST). It
+    never runs beside that job's step or another such request, on any copy,
+    and starting or cancelling other jobs does not wait for its host script
+    (#1734). It reads the job with stored() and saves it with checkpoint(),
+    which takes the store's lock for that write only."""
+    lock = _job_lock(operation_id, REQUEST_WAIT)
+    try:
+        lock.__enter__()
+    except TimeoutError:
+        raise ValueError(STEPPING) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+@contextlib.contextmanager
+def job_transaction(operation_id):
+    """transaction(), holding the job's own lock first (in the order its step
+    takes them): for a request that changes a job resolved outside the store's
+    lock, which must not run beside that job's step on any copy, and that runs
+    no host script (job_held is for those)."""
+    with job_held(operation_id):
+        with transaction() as tx:
+            yield tx
 
 
 def _same(a, b):
@@ -1306,13 +1638,24 @@ def _resolve_outside(operation_id):
                     return False
                 items[index] = _keep_request(work, items[index])
                 _write(items)
-                return True
+            # Only after the successful result is durable, outside the jobs
+            # store lock. A notification failure must never retry an upgrade.
+            if (work["status"] == "succeeded" and work["kind"] in ("combination-move", "platform-upgrade")
+                    and not work.get("ref", {}).get("move_id")):
+                import homestead_alerts as alerts
+                try:
+                    alerts.retire_cluster_update()
+                except Exception as error:
+                    print(f"Could not retire the cluster update notice: {str(error)[:160]}", flush=True)
+            return True
     except TimeoutError:
         print(f"job {operation_id} is busy elsewhere; left for the next round", flush=True)
         return False
 
 
 _HOST_KINDS = {"host-os", "host-bond", "host-bridge", "host-console"}
+# Storage jobs on one host's disks; a V2 clean-up spans hosts, so it steps alone.
+_ONE_HOST_STORAGE = {"disk-v2-convert", "longhorn-runtime", "disk-allocation"}
 
 
 def step_claims(item):
@@ -1321,13 +1664,19 @@ def step_claims(item):
     data move its workload and volumes; the weekly trim every volume. A kind
     not named here claims everything, so it steps alone, as every job did."""
     kind, ref = item.get("kind"), item.get("ref") or {}
-    if kind in _HOST_KINDS:
+    if kind in _HOST_KINDS or kind in _ONE_HOST_STORAGE:
         node = ref.get("node") or (item.get("resource") or {}).get("name")
         return {("host", node)} if node else {("all",)}
     if kind == "workload-copy":
         return {("object", ns, name) for ns, name in _vm_targets(kind, ref)} or {("all",)}
-    if kind == "weekly-trim":
+    if kind == "longhorn-v2-cleanup":
+        # Each host it releases memory on, and Longhorn's V2 setting it may turn off.
+        rows = ref.get("nodes") if isinstance(ref.get("nodes"), list) else []
+        return {("cluster", "longhorn-v2")} | {("host", row.get("node")) for row in rows if isinstance(row, dict) and row.get("node")}
+    if kind in ("weekly-trim", "restart-prep"):
         return {("object", "*")}
+    if kind in ("combination-move", "platform-upgrade"):
+        return {("cluster", "platform-updates")}
     return {("all",)}
 
 
@@ -1338,8 +1687,14 @@ def _cancel_left_behind(item):
             and not (item.get("cancel_record") or {}).get("parked"))
 
 
+def _outside_resolver(item):
+    # Platform resolution must take the update-policy lock before the journal
+    # lock. Keep its synchronous cancellation under the same per-job lock.
+    return item.get("kind") == "platform-upgrade" or item.get("kind") in OUTSIDE_LOCK
+
+
 def _steppable(item):
-    return _cancel_left_behind(item) or (item.get("kind") in OUTSIDE_LOCK and bool(item.get("cancel_request") or (
+    return _cancel_left_behind(item) or (_outside_resolver(item) and bool(item.get("cancel_request") or (
         item.get("status") not in TERMINAL and item.get("status") != CANCELLING)))
 
 
@@ -1366,7 +1721,7 @@ def list_operations(wait=True):
             item = pending[job_id]
             # A cancel run again claims only what its kind's steps do: it ran on a
             # request's thread, beside the other jobs, the first time.
-            claims = step_claims(item) if item.get("kind") in OUTSIDE_LOCK else set()
+            claims = step_claims(item) if _outside_resolver(item) else set()
             work = _resume_cancel if _cancel_left_behind(item) else _resolve_outside
             step = lambda job_id=job_id, work=work: work(job_id)
             started = STEPS.submit(job_id, claims, step, label=item.get("title") or item.get("kind"),
@@ -1386,12 +1741,12 @@ def list_operations(wait=True):
         items = _read()
         changed = False
         for item in items:
-            if item.get("kind") not in OUTSIDE_LOCK:
+            if not _outside_resolver(item):
                 changed = _refresh(item) or changed
         if changed:
             _write(items)
         items.sort(key=lambda item: item.get("started_at", ""), reverse=True)
-        listed = [_public(item) for item in items if not _history_hidden(item)]
+        listed = _visible_jobs(items)
     if not wait:
         return listed
     while pending:
@@ -1413,8 +1768,9 @@ def dismiss_finished():
     with _lock:
         items = _read()
         keep, removed = [], 0
+        pending = _pending_move_updates(items)
         for item in items:
-            if _history_hidden(item) or not _dismissible(item):
+            if item.get("id") in pending or _history_hidden(item) or not _dismissible(item):
                 keep.append(item)
                 continue
             removed += 1
@@ -1477,6 +1833,8 @@ def dismiss(operation_id):
             raise ValueError("operation not found")
         if match.get("status") not in TERMINAL:
             raise ValueError("an active operation cannot be dismissed")
+        if operation_id in _pending_move_updates(items):
+            raise ValueError("The move to a tested set still needs this update result. Check the move in Jobs.")
         if _settled_data_move(match):
             _hide_data_move(match)
             _write(items)
@@ -1560,6 +1918,7 @@ def _block_snapshot_delete(item):
 # must not raise. These were branches of _plan_for; they move to the modules
 # that own each kind later (#622).
 CANCEL_BLOCKS = {
+    "volume-rename": lambda item: "This claim handover owns the retained disk and workload restarts until it finishes.",
     "self-data-handoff": _block_self_data_handoff,
     "reclass": _block_reclass,
     "longhorn-v2-prepare": _block_longhorn_v2_prepare,
@@ -1567,10 +1926,27 @@ CANCEL_BLOCKS = {
 }
 
 
+# What cancelling a kind with no canceller does. True of every such kind: one
+# that only follows Kubernetes, and one whose resolver takes steps of its own
+# (a weekly trim, restart preparation), which a cancel ends (#1716).
+FOLLOW_ONLY = ("Homestead stops following this job. What it has already started carries on in Kubernetes, "
+               "and steps Homestead had still to take are not taken.")
+
+
+# Extra lines a kind adds to what a cancel keeps, from function(item) -> line or "".
+# Restart preparation that a reviewed upgrade started: cancelling it pauses that upgrade.
+def _note_restart_prep(item):
+    if (item.get("ref") or {}).get("move_id"):
+        return "Cancelling this pauses the whole upgrade. No host is updated until you cancel its remaining steps and review it again."
+    return ""
+
+
+CANCEL_NOTES = {"restart-prep": _note_restart_prep}
+
+
 def _plan_for(item):
     plan = {"mode": "forget", "can": True, "why_not": "", "undo": [], "severity": "low",
-            "keeps": ["Homestead has no way to stop this kind of job: it carries on in Kubernetes "
-                      "and only stops showing here."],
+            "keeps": [FOLLOW_ONLY],
             "confirm": "", "needs": "operator", "options": []}
     entry = CANCELLERS.get(item.get("kind"))
     if item.get("ref", {}).get("cdi_cleanup") and item.get("kind") not in CDI_CANCELLABLE:
@@ -1587,6 +1963,10 @@ def _plan_for(item):
     plan.setdefault("action", MODES[plan["mode"]])
     plan["undo"] = [str(line) for line in plan.get("undo") or []]
     plan["keeps"] = [str(line) for line in plan.get("keeps") or []]
+    note = CANCEL_NOTES.get(item.get("kind"))
+    line = note(item) if note else ""
+    if line:
+        plan["keeps"].append(line)
     return plan
 
 
@@ -1635,13 +2015,17 @@ def cancel(operation_id, options=None, confirm="", allowed=None, by=""):
             raise ValueError("operation not found")
         # A first cancel of a kind the loop applies is only recorded. Asking again
         # after one was cut off takes the lock, to tell one still running from one gone.
-        deferred = match.get("kind") in OUTSIDE_LOCK and match.get("status") != CANCELLING
+        deferred = (match.get("kind") in OUTSIDE_LOCK and match.get("kind") not in STEP_THEN_REQUEST
+                    and match.get("status") != CANCELLING)
+        waits = match.get("kind") in STEP_THEN_REQUEST and match.get("status") != CANCELLING
     if deferred:
         return _cancel_marked(operation_id, options, confirm, allowed, by)
-    lock = _job_lock(operation_id)
+    lock = _job_lock(operation_id, REQUEST_WAIT if waits else 0)
     try:
         lock.__enter__()
     except TimeoutError:
+        if waits:
+            raise ValueError(STEPPING) from None
         raise ValueError(f"it is being cancelled already: {_still_running(match)}") from None
     try:
         return _cancel_marked(operation_id, options, confirm, allowed, by)
@@ -1701,7 +2085,7 @@ def _cancel_marked(operation_id, options, confirm, allowed, by):
         match = next((item for item in items if item.get("id") == operation_id), None)
         if not match:
             raise ValueError("operation not found")
-        deferred = match.get("kind") in OUTSIDE_LOCK
+        deferred = match.get("kind") in OUTSIDE_LOCK and match.get("kind") not in STEP_THEN_REQUEST
         if deferred and match.get("cancel_request"):
             raise ValueError("a cancel is waiting for this job's current step already")
         try:
@@ -1807,7 +2191,15 @@ def _apply_cancel(operation_id):
                 _write(items)
                 advance_soon()
                 return True
-            match.update(updated_at=_now(), message=f"Cancel not applied: {error}"[:500])
+            refused = f"Cancel not applied: {error}"[:500]
+            if match.get("status") in TERMINAL:
+                # The step it waited for ended the job: its message is the job's
+                # result and stays. The refusal goes in the job's log.
+                # Whole, as the message would have had it: the log is the only place it is said.
+                _note(match, match["status"], match.get("progress", 0), refused, limit=500)
+                match["updated_at"] = _now()
+            else:
+                match.update(updated_at=_now(), message=refused)
             _write(items)
             return True
         before = _mark_cancelling(match, plan, chosen, request.get("by", ""))
@@ -2011,8 +2403,16 @@ LOGGERS = {}
 def diagnostic_summaries(operation_ids):
     """Read saved job evidence without polling resolvers or opening consoles."""
     with _lock:
-        return [{key: copy.deepcopy(row.get(key)) for key in ("id", "kind", "title", "status", "message", "history")}
+        return [{key: copy.deepcopy(row.get(key)) for key in ("id", "kind", "title", "status")}
+                | {"message": None if row.get("message") is None else plain_message(row["message"]),
+                   "history": None if row.get("history") is None else _plain_steps(row)}
                 for row in _read() if row.get("id") in operation_ids][:10]
+
+
+def _plain_steps(item):
+    """The steps of a job's log, each message plain (one saved before they were made so)."""
+    return [{**step, "m": plain_message(step["m"])} if isinstance(step, dict) and "m" in step else copy.deepcopy(step)
+            for step in item.get("history") or []]
 
 
 def log(operation_id, see_values=True):
@@ -2034,7 +2434,7 @@ def log(operation_id, see_values=True):
         if (source.pop("helm_values", False) or item.get("kind") == "helm") and not see_values and source.get("text"):
             source.update(text="", note=f"Helm's output can show the chart's values, so it needs the "
                                         f"{MASKS.reveal_role()} role.")
-    return {**_public(item), "history": item.get("history") or [], "sources": sources}
+    return {**_public(item), "history": _plain_steps(item), "sources": sources}
 
 
 # The recovery reviews of a stopped job, asked from the job tray: server.py's
@@ -2053,7 +2453,7 @@ def _recover(kind, step):
         import homestead_vm_mutation_recovery as VM_MUTATION_RECOVERY
         import homestead_vm_power_recovery as VM_POWER_RECOVERY
         ops = sys.modules[__name__]
-        what = request.body.get("id", "") if step == "preview" else request.body
+        what = request.body.get("id", "") if step in ("preview", "removal_preview") else request.body
         if kind == "storage":
             return getattr(STORAGE_RECOVERY, step)(what, ops, _recovery["read"], request.user, _recovery["helper"],
                                                    _recovery["restart"], runtime_check=_recovery["runtime"])
@@ -2086,6 +2486,8 @@ ROUTES = {
     ("POST", "/api/operations/power-recovery/resolve"): ("admin", _recover("power", "resolve")),
     ("POST", "/api/operations/vm-recovery/preview"): ("admin", _recover("vm", "preview")),
     ("POST", "/api/operations/vm-recovery/resolve"): ("admin", _recover("vm", "resolve")),
+    ("POST", "/api/operations/vm-recovery/removal-preview"): ("admin", _recover("vm", "removal_preview")),
+    ("POST", "/api/operations/vm-recovery/remove"): ("admin", _recover("vm", "remove")),
     ("POST", "/api/operations/storage-recovery/preview"): ("admin", _recover("storage", "preview")),
     ("POST", "/api/operations/storage-recovery/act"): ("admin", _recover("storage", "act")),
     ("GET", "/api/operations"): ("viewer", lambda request: snapshot()),

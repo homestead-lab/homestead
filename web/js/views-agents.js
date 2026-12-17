@@ -113,14 +113,16 @@ function agentCard(r, target) {
       <span class="row">${r.escalated ? UI.chip("admin only", "warn") : ""}${agentStatusChip(r.status)}</span></div>
     ${UI.facts([
       ["Key", `${esc(r.key)}${r.owner ? `<div class="dim xs">made by ${esc(r.owner)}</div>` : ""}`],
-      ["The agent says", r.reason ? esc(r.reason) : '<span class="dim">no reason given</span>'],
+      // A request for a higher role carries Homestead's reason, not the agent's.
+      [r.escalated ? "Why it needs approval" : "The agent says", r.reason ? esc(r.reason) : '<span class="dim">no reason given</span>'],
       ["Asked from", r.addr ? `<span class="mono">${esc(r.addr)}</span>` : '<span class="dim">unknown</span>'],
       pending ? ["Expires", esc(agentLeft(r.expires))] : ["Ended", esc(agentWhen(r.ended || r.created))],
+      r.app ? ["App", `<span class="mono">${esc(r.app)}</span>`] : null,
       r.decided_by ? ["Decided by", esc(UI.who(r.decided_by))] : null])}
-    ${agentPlanHtml(r.summary)}
+    ${r.details_hidden ? '<p class="small dim agent-req-detail">Details are shown to people who can approve this request.</p>' : agentPlanHtml(r.summary)}
     ${!pending && r.detail ? `<p class="small agent-req-detail">${esc(r.detail)}</p>` : ""}
     ${agentOutputHtml(r)}
-    ${UI.more("Raw details", `<pre class="mono small agent-raw">${esc(rawDetails)}</pre>`, false, `agent-raw-${r.id}`)}
+    ${r.details_hidden ? "" : UI.more("Raw details", `<pre class="mono small agent-raw">${esc(rawDetails)}</pre>`, false, `agent-raw-${r.id}`)}
     ${pending ? `<div class="agent-req-actions">${why ? `<span class="dim small">${esc(why)}</span>` : ""}${actionBar([
       { label: "Deny", run: `agentDeny(${jsq(r.id)})`, disabled: !r.can_decide, tip: why },
       { label: "Approve", run: `agentApprove(${jsq(r.id)})`, pri: !agentResult(r).risky, danger: agentResult(r).risky, disabled: !r.can_decide, tip: why }], { shown: 2 })}</div>` : ""}
@@ -262,7 +264,7 @@ window.mcpCardPaint = async () => {
     ${UI.more("Connect Claude Code", `<pre class="mono small agent-raw">${esc(window.__mcpText.code)}</pre><div class="row">${copy("code")}</div>`, false, "mcp-claude-code")}
     ${UI.more("Connect Claude Desktop", `<p class="small">Add this to claude_desktop_config.json, with the key in place of hsk_...</p><pre class="mono small agent-raw">${esc(window.__mcpText.desktop)}</pre><div class="row">${copy("desktop")}</div>`, false, "mcp-claude-desktop")}
     <p class="small">Reading and routine changes run at once. Anything that deletes or restores data waits for a person to approve it on
-      <a href="${esc(HomesteadRouter.urlFor("agents"))}" onclick="event.preventDefault();go('agents')">AI agent requests</a>${waiting ? ` ${UI.chip(waiting + " waiting", "warn")}` : ""}${requests.unread ? ` <span class="badtext">The number waiting could not be read. ${esc(requests.unread)}</span>` : ""}.</p>
+      <a href="${esc(HomesteadRouter.urlFor("agents"))}" onclick="event.preventDefault();go('agents')">AI agent requests</a>${waiting ? ` ${UI.chip(waiting + " waiting", "warn")}` : ""}${requests.unread ? ` <span class="badtext">The number waiting could not be read. ${esc(requests.unread)}</span>` : ""}, unless its key is set to act without approval.</p>
     ${UI.section("Recent calls", audit.error ? `<div class="dim small">${esc(audit.error)}</div>` : UI.table(
       [{ label: "When" }, { label: "Key" }, { label: "Tool or action" }, { label: "Outcome" }],
       (audit.calls || []).map(c => [esc(agentWhen(c.at)), esc(c.name || c.key), `<span class="mono xs">${esc(c.action)}</span>${c.via === "api" ? ' <span class="dim xs">API</span>' : c.via === "mqtt" ? ' <span class="dim xs">MQTT</span>' : ""}`,

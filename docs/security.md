@@ -84,6 +84,37 @@ linked cluster, which applies its own rules to them.
   drops each page at once. It keeps and shows kind, namespace, name, expiry and
   state only; never a key, and nothing from inside the certificate. API keys
   and their owners are listed there for admins only.
+- **Who can reach what**: the map reads Services, Ingresses, NetworkPolicies,
+  the apps' own settings (host ports, host network, LAN addresses) and the
+  list of APIs the cluster serves. Where Traefik or Gateway API routes are
+  served, it reads which kinds each version serves and asks for at most one
+  object of each route kind, only to know whether any exist; it does not read
+  them into the map. The same goes for Contour, Istio, Kong, OpenShift and
+  APISIX route kinds. It changes nothing, never reads a Secret or a pod's log,
+  and makes no request outside the cluster. Viewers can see it, as they can
+  see Networking. `GET /api/network/exposure` tells a viewer, cluster-wide:
+  every Deployment, StatefulSet, DaemonSet and VM, with its namespace, kind
+  and whether it is stopped; the names of the Services in front of them, and
+  Services that match no app; load balancer addresses, external IPs, cluster
+  IPs, NodePort numbers, host ports and their host addresses, which apps use
+  the host network, LAN addresses and network names; Ingress names, host
+  names, paths and addresses; the NetworkPolicies that select each app, and
+  which of them allow everything; which route groups hold any route or could
+  not be counted; and tunnel connectors by name, kind and tunnel type.
+  A read that failed is named with a fixed sentence, the error's type and,
+  for an HTTP error, its status code; no error text from the cluster reaches
+  a viewer or the log.
+- **Links between apps**: to draw which app uses which, Homestead reads apps'
+  environment values and the ConfigMaps they take environment from, each by
+  name and at most 100 at a time. From each link it keeps only names and a
+  port: the environment variable's name, the ConfigMap's name, the Service,
+  the app behind it, and a port of that Service. Architecture, the Apps list,
+  an app's details and Edit's Starts after form get only the two apps, and
+  whether the one used is a database, cache or broker. These answers are
+  viewer routes, so what a viewer newly learns is which database, cache or
+  broker an app uses. No value, environment variable's name or ConfigMap's
+  name is sent to the browser, no value is kept or logged, and no Secret is
+  read for this.
 - **Linked clusters**: every request between them is HMAC-signed with a shared
   key over its sender, time, a single-use nonce, method, path, person, role
   and body. See `docs/multi-cluster.md`.
@@ -207,7 +238,10 @@ Every pull request and every push to `dev` and `main` runs CI
 (`.github/workflows/ci.yml`). A first job reads what the change touches, and
 the slow checks run only when their part of the code changed; a change to the
 docs alone runs none of them, and a release commit that only moves version
-numbers counts as no change.
+numbers counts as no change. A push to `dev` that merges a pull request whose
+own CI run passed on exactly the same files runs none of them again
+(`scripts/ci_tree_tested.py`); when that cannot be confirmed, the push is
+checked as before.
 
 | Check | Runs when | What it holds |
 |---|---|---|
@@ -218,10 +252,21 @@ numbers counts as no change.
 | Source copy | Any code changes | SSH trust and interrupted copies rehearsed in an isolated container with no network |
 
 A release (`.github/workflows/release.yml`) waits for that CI run on its
-commit, or runs the tests itself when there was none, and publishes nothing
-until the candidate image and its base and helper images pass the security
-scan for amd64 and arm64 (`scripts/security_scan.sh`). Releases go to the dev
-channel first (`2.8.N-dev.1`) and reach `main` as the same code.
+commit, or runs the tests itself when there was none. It then pushes the image
+under its digest only, scans that image for amd64 and arm64
+(`scripts/security_scan.sh`), signs it, and only then gives it the release's
+tags, so a release tag always names the image that was scanned. A failed scan
+leaves an untagged image that nothing installs. Releases go to the dev channel
+first (`2.8.N-dev.1`) and reach `main` as the same code.
+
+Images are signed with cosign, keyless: the signature's certificate names the
+release workflow and the tag it ran for. To check an image:
+
+```sh
+cosign verify ghcr.io/homestead-lab/homestead:<version> \
+  --certificate-identity-regexp '^https://github\.com/homestead-lab/homestead/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## The 2.8.215 audit
 

@@ -1,6 +1,6 @@
 """The app shell is cached and compressed (#705): a versioned file is kept by the
 browser for good, everything else is revalidated with an ETag, text is sent
-gzipped when the browser accepts it, and demo.js reaches only a demo visit."""
+gzipped when the browser accepts it, and the demo files reach only a demo visit."""
 import gzip
 import hashlib
 import os
@@ -25,6 +25,8 @@ INDEX = """<!DOCTYPE html>
 <html><head><title>Homestead</title></head><body>
 <script src="/js/router.js?v=9.9.9"></script>
 <script src="/js/demo.js?v=9.9.9"></script>
+<script src="/js/demo-hosts.js?v=9.9.9"></script>
+<script src="/js/demo-scenarios.js?v=9.9.9"></script>
 <script src="/js/core.js?v=9.9.9"></script>
 </body></html>
 """
@@ -48,7 +50,7 @@ class Served(unittest.TestCase):
         STATIC.forget()
         self.addCleanup(STATIC.forget)
         listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)
         self.address = listener.server_address
@@ -145,12 +147,15 @@ class StaticFileTests(Served):
 
     def test_demo_js_is_left_out_of_a_plain_visit(self):
         _, _, body = self.get("/")
-        self.assertNotIn(b"demo.js", body)
+        self.assertNotIn(b"/js/demo", body, "no demo file, demo.js or a demo-<area>.js part")
+        self.assertIn(b"/js/router.js?v=9.9.9", body)
         self.assertIn(b"/js/core.js?v=9.9.9", body)
 
     def test_demo_js_is_kept_for_a_demo_visit(self):
         _, _, body = self.get("/?demo=1")
-        self.assertIn(b'<script src="/js/demo.js?v=9.9.9"></script>', body)
+        self.assertIn(b'<script src="/js/demo.js?v=9.9.9"></script>\n'
+                      b'<script src="/js/demo-hosts.js?v=9.9.9"></script>\n'
+                      b'<script src="/js/demo-scenarios.js?v=9.9.9"></script>\n', body)
 
     def test_the_demo_and_plain_page_have_different_etags(self):
         _, plain, _ = self.get("/")
@@ -168,7 +173,7 @@ if __name__ == "__main__":
 
 # Only a script or stylesheet naming the running version is kept for good; the
 # page never is, and a weak or repeated validator still counts.
-class VersionedCacheTests(StaticFileTests):
+class VersionedCacheTests(Served):
 
     def test_the_page_is_never_kept_for_good_whatever_its_query(self):
         for path in ("/?v=9.9.9", "/?v=1", "/storage?v=x"):
@@ -368,14 +373,55 @@ class SourceCheckoutIsTheUnsetVariable(unittest.TestCase):
 
 
 class RealPageTests(unittest.TestCase):
-    """The shipped index.html: its demo.js line is the one taken out."""
+    """The shipped index.html: its demo script lines are the ones taken out."""
 
-    def test_the_real_page_loses_exactly_its_demo_script_line(self):
+    def test_the_real_page_loses_exactly_its_demo_script_lines(self):
         page = (ROOT / "web" / "index.html").read_bytes()
         plain = STATIC._without_demo(page)
-        self.assertIn(b"/js/demo.js", page)
-        self.assertNotIn(b"/js/demo.js", plain)
-        self.assertEqual(len(page.splitlines()) - 1, len(plain.splitlines()))
+        tags = re.findall(rb'<script src="/js/(demo(?:-[a-z-]+)?\.js)\?', page)
+        demo_files = sorted(p.name.encode() for p in (ROOT / "web" / "js").glob("demo*.js"))
+        self.assertEqual(demo_files, sorted(tags), "every demo file is tagged, and nothing else is a demo tag")
+        self.assertGreater(len(tags), 1)
+        self.assertNotIn(b"/js/demo", plain)
+        self.assertEqual(len(page.splitlines()) - len(tags), len(plain.splitlines()))
+
+
+class ShippedPageServed(Served):
+    """The shipped index.html names its files by one placeholder (?v=page); the server
+    always serves it under the running build's name, so no browser it serves sees it."""
+
+    def setUp(self):
+        super().setUp()
+        self.page = (ROOT / "web" / "index.html").read_bytes()
+        Path(server.WEBROOT, "index.html").write_bytes(self.page)
+        STATIC.forget()
+
+    def served(self, version, source_checkout, path="/"):
+        with mock.patch.object(server, "HOMESTEAD_VERSION", version), \
+                mock.patch.object(STATIC, "SOURCE_CHECKOUT", source_checkout):
+            STATIC.forget()
+            status, headers, body = self.get(path)
+        self.assertEqual(200, status)
+        return headers["x-homestead-version"], body
+
+    def test_every_build_serves_the_page_under_its_own_name_never_the_placeholder(self):
+        builds = {"release image": ("9.9.9", False), "CI image": ("ci", False),
+                  "variable set empty": ("", True), "source checkout": ("9.9.9", True)}
+        for label, (version, source_checkout) in builds.items():
+            with self.subTest(label):
+                header, body = self.served(version, source_checkout)
+                name = re.search(rb"/js/core\.js\?v=([^\"]+)", body).group(1)
+                self.assertTrue(name)
+                self.assertNotEqual(b"page", name)
+                if label != "source checkout":
+                    self.assertEqual(header.encode(), name)
+                self.assertEqual({name}, set(re.findall(rb"\?v=([^\"]+)", body)))
+                expected = STATIC._without_demo(self.page).replace(b"?v=page", b"?v=" + name)
+                self.assertEqual(expected, body)
+
+    def test_a_demo_visit_gets_the_same_page_with_its_demo_script(self):
+        _, body = self.served("9.9.9", False, "/?demo=1")
+        self.assertEqual(self.page.replace(b"?v=page", b"?v=9.9.9"), body)
 
 
 class RealVendorTests(unittest.TestCase):

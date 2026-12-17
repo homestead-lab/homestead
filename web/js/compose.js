@@ -71,7 +71,7 @@ async function composeMountEditor() {
     COMPOSE.editor.focus();
   } catch (e) {
     // No Monaco (offline, stripped image): a plain box still does the job.
-    host.innerHTML = `<textarea id="composeText" class="compose-fallback" spellcheck="false">${esc(COMPOSE.text)}</textarea>`;
+    host.innerHTML = `<textarea id="composeText" aria-label="Compose file" class="compose-fallback" spellcheck="false">${esc(COMPOSE.text)}</textarea>`;
     $("#composeText").addEventListener("input", () => composeChanged());
   }
 }

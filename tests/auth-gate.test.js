@@ -111,7 +111,7 @@ test("a visibility or manual refresh does not load the page behind sign-in", asy
     $: () => ({ classList: { contains: () => false } }), toast() {} };
   vm.createContext(ctx);
   const app = fs.readFileSync("web/js/app.js", "utf8");
-  vm.runInContext(between(app, "async function refresh(force)", "window.refresh = refresh;"), ctx);
+  vm.runInContext(between(app, "async function refresh(force,", "window.refresh = refresh;"), ctx);
   assert.equal(await ctx.refresh(true), false);
   assert.equal(calls, 0);
 });

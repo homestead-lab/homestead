@@ -1,3 +1,5 @@
+import contextlib
+import os
 import pathlib
 import sys
 import tempfile
@@ -6,6 +8,29 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import run_tests as RUN
+sys.path.insert(0, str(RUN.TESTS))
+import network_guard as NETWORK
+
+
+@contextlib.contextmanager
+def own_guard():
+    """A run inside this test process (RUN.run) with a network record of its own.
+    run() ends with the guard's report, and the guard keeps one record for the whole
+    process: without this, a thread another file's test left behind that reached the
+    network failed the nested run (seen twice in a row in one shard), and the nested
+    report used up the process's one wait for left-over threads before its own final
+    check. Marked as waited here: the nested run's tests start no threads to wait for.
+    What was refused meanwhile goes back into the process's record on the way out, so
+    another thread's call in that time still reaches the final check."""
+    outer, own = NETWORK.seen, {}
+    try:
+        with mock.patch.object(NETWORK, "seen", own), mock.patch.object(NETWORK, "_settled", [True]), \
+                mock.patch.object(NETWORK, "_waited", {}):
+            yield
+    finally:
+        with NETWORK._lock:
+            for test, calls in own.items():
+                outer.setdefault(test, []).extend(calls)
 
 
 class ShardTests(unittest.TestCase):
@@ -38,10 +63,22 @@ class NoClusterSummaryTests(unittest.TestCase):
                 K.kget("/api/v1/nodes")
         one = unittest.TestSuite([unittest.FunctionTestCase(reads_the_cluster)])
         out = io.StringIO()
-        with mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
-                mock.patch.dict(RUN.os.environ), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            self.assertTrue(RUN.run([]))
+        # Another file's test in this process reached the network (a thread it left
+        # behind): the nested run reports its own tests, not that one.
+        elsewhere = "test_elsewhere.T.test_it"
+        calls = [("connect to ('192.0.2.1', 9100)", "server/elsewhere.py:1 (read)")]
+        late = ("connect to ('192.0.2.2', 9100)", "server/elsewhere.py:2 (read)")
+        settled = list(NETWORK._settled)
+        with mock.patch.object(NETWORK, "seen", {elsewhere: list(calls)}):
+            with mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
+                    mock.patch.dict(RUN.os.environ), own_guard(), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertTrue(RUN.run([]))
+                # A left-over thread refused while the nested record is in place.
+                NETWORK.seen.setdefault("test_elsewhere.T.test_late", []).append(late)
+            self.assertEqual({elsewhere: calls, "test_elsewhere.T.test_late": [late]}, NETWORK.seen,
+                             "the process's own record keeps what it had and what was refused meanwhile")
+        self.assertEqual(settled, NETWORK._settled, "the process's final wait for left-over threads is still to come")
         self.assertRegex(out.getvalue(), r"(?m)^no_cluster: \d+ requests from \d+ tests turned away \(top: ")
 
 
@@ -58,11 +95,56 @@ class PodNameTests(unittest.TestCase):
             one = unittest.TestSuite([unittest.FunctionTestCase(lambda: seen.append(RUN.os.environ.get("HOSTNAME")))])
             with self.subTest(machine=machine), mock.patch.dict(RUN.os.environ, machine), \
                     mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    own_guard(), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 if not machine:
                     RUN.os.environ.pop("HOSTNAME", None)
                 RUN.run([])
                 self.assertEqual([RUN.POD_NAME], seen)
+
+
+class DataDirTests(unittest.TestCase):
+    """Homestead keeps its data under DATA_DIR (/data when unset). On CI's runner /data
+    cannot be made, so a test that writes to the shared store without a folder of its own
+    fails there. A run gives every machine the same: a DATA_DIR that cannot be made, so such
+    a test fails everywhere and never writes into a real Homestead's data (#1749)."""
+
+    def run_one(self, machine, test):
+        import io
+        one = unittest.TestSuite([unittest.FunctionTestCase(test)])
+        with mock.patch.dict(RUN.os.environ, machine), \
+                mock.patch.object(RUN.unittest.defaultTestLoader, "loadTestsFromNames", lambda names: one), \
+                own_guard(), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            if "DATA_DIR" not in machine:
+                RUN.os.environ.pop("DATA_DIR", None)
+            passed = RUN.run([])
+            after = RUN.os.environ.get("DATA_DIR")
+        return passed, after
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes past folder permissions")
+    def test_a_test_that_writes_to_the_data_folder_fails_whatever_the_machine_has(self):
+        with tempfile.TemporaryDirectory() as real:
+            pathlib.Path(real, "settings.json").write_text("{}")
+            for machine in ({}, {"DATA_DIR": real}):
+                seen = []
+                with self.subTest(machine=machine):
+                    def write():
+                        folder = RUN.os.environ["DATA_DIR"]
+                        seen.append(folder)
+                        RUN.os.makedirs(folder, exist_ok=True)
+                        pathlib.Path(folder, "leak.json").write_text("{}")
+                    passed, after = self.run_one(machine, write)
+                    self.assertFalse(passed, "the write fails, as it does on CI")
+                    [folder] = seen
+                    self.assertNotIn(folder, ("/data", real))
+                    self.assertFalse(pathlib.Path(folder).parent.exists(), "the run's folder is removed at its end")
+                    self.assertEqual(machine.get("DATA_DIR"), after, "the machine's own setting comes back")
+            self.assertEqual(["settings.json"], RUN.os.listdir(real))
+
+    def test_a_test_with_its_own_folder_is_unaffected(self):
+        def own():
+            with tempfile.TemporaryDirectory() as folder:
+                pathlib.Path(folder, "usage.json").write_text("{}")
+        self.assertEqual((True, None), self.run_one({}, own))
 
 
 class GuardInEveryRunTests(unittest.TestCase):
@@ -83,6 +165,15 @@ class GuardInEveryRunTests(unittest.TestCase):
                 self.assertEqual(RUN.GUARD, files[-1], (k, count))
                 self.assertEqual(1, files.count(RUN.GUARD), (k, count))
 
+    def test_shared_guards_do_not_displace_tests_from_one_share(self):
+        a, b = RUN.test_files()[:2]
+        times = {a.name: 1, b.name: 1, RUN.LEAK_GUARD.name: 1, RUN.BOUND_GUARD.name: 10, RUN.GUARD.name: 0}
+        with mock.patch.object(RUN, "test_files", return_value=[a, b, RUN.LEAK_GUARD, RUN.BOUND_GUARD, RUN.GUARD]), \
+                mock.patch.object(RUN, "load_durations", return_value=times):
+            shares = [self.planned(["--shard", f"{k}/2"]) for k in (1, 2)]
+        guards = [RUN.LEAK_GUARD, RUN.BOUND_GUARD, RUN.GUARD]
+        self.assertEqual([[a, *guards], [b, *guards]], shares)
+
     def test_a_changed_run_ends_with_the_guard_once(self):
         files = self.planned(["--changed", "dev"])
         self.assertEqual(RUN.GUARD, files[-1])
@@ -99,6 +190,14 @@ class GuardInEveryRunTests(unittest.TestCase):
             files = self.planned(argv)
             self.assertEqual([RUN.BOUND_GUARD, RUN.GUARD], files[-2:], argv)
             self.assertEqual(1, files.count(RUN.BOUND_GUARD), argv)
+
+    def test_the_leak_count_guard_runs_once_before_the_other_two(self):
+        """test_zz_leak_counts counts what the whole run left, so it comes after every other file."""
+        self.assertIn(RUN.LEAK_GUARD, RUN.test_files())
+        for argv in (["--shard", "1/4"], ["--shard", "4/4"], ["--shard", "3/8"], ["--changed", "dev"]):
+            files = self.planned(argv)
+            self.assertEqual([RUN.LEAK_GUARD, RUN.BOUND_GUARD, RUN.GUARD], files[-3:], argv)
+            self.assertEqual(1, files.count(RUN.LEAK_GUARD), argv)
 
 
 class TimedShardTests(unittest.TestCase):
@@ -137,6 +236,13 @@ class TimedShardTests(unittest.TestCase):
     def test_with_no_recorded_times_the_shares_go_by_size(self):
         files = self.make({"test_a.py": 900, "test_b.py": 500, "test_c.py": 400})
         self.assertEqual([["test_a.py"], ["test_b.py", "test_c.py"]], self.shares(files, 2, {}))
+
+    def test_files_rounded_to_zero_are_spread_across_shares(self):
+        files = self.make({f"test_{n}.py": 100 for n in range(40)})
+        durations = {path.name: 0.0 for path in files}
+        shares = self.shares(files, 4, durations)
+        self.assertEqual([10] * 4, [len(share) for share in shares])
+        self.assertEqual(shares, self.shares(list(reversed(files)), 4, durations))
 
     def test_unknown_and_stale_names_still_land_in_exactly_one_share(self):
         files = self.make({f"test_{n}.py": 100 + n for n in range(12)})

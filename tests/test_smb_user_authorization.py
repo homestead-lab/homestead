@@ -9,8 +9,6 @@ class SMBUserAuthorizationTests(unittest.TestCase):
         source = SS.tree(SS.SERVER_PY)
         wanted = []
         for node in source.body:
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('ADMIN_ROUTES', 'SELF_ROUTES') for t in node.targets):
-                wanted.append(node)
             if isinstance(node, ast.FunctionDef) and node.name == 'needed_role':
                 wanted.append(node)
         import sys

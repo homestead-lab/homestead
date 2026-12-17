@@ -7,6 +7,7 @@ const fs = require("node:fs"), vm = require("node:vm");
 const between = require("./helpers/between");
 
 const core = require("./helpers/core-source")();
+const { isDemoFile } = require("./helpers/demo-source");
 const ctx = { Date, Intl, esc: x => String(x ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;") };
 vm.createContext(ctx);
 vm.runInContext(between(core, "const fmtUp", "const upChip"), ctx);
@@ -35,6 +36,13 @@ test("a future time is said in the same format, with its weekday and without ago
   assert.match(next, /Mon|Tue|Wed|Thu|Fri|Sat|Sun/);
 });
 
+test("a time in a named zone is that zone's, on a 24-hour clock; an unknown zone gives the reader's", () => {
+  // 08:09 UTC is 17:09 in Tokyo and 09:09 in Berlin (the reader's zone here).
+  assert.match(run(`fmtAt("${year}-03-04T08:09:10Z", { zone: "Asia/Tokyo" })`), /17:09/);
+  assert.match(run(`fmtAt("${year}-03-04T08:09:10Z", { zone: "Mars/Olympus" })`), /09:09/);
+  assert.equal(run(`fmtAt("${year}-03-04T08:09:10Z", { zone: "" })`), run(`fmtAt("${year}-03-04T08:09:10Z")`));
+});
+
 test("a date alone and a clock time alone come from the same helpers", () => {
   assert.doesNotMatch(run(`fmtDay("${year}-03-04T08:09:10Z")`), /09:09/);
   assert.match(run(`fmtDay("2019-03-04T08:09:10Z")`), /2019/);
@@ -52,14 +60,14 @@ test("the zone line names the reader's own zone", () => {
   assert.equal(run("zoneLine()"), "Times use this browser's time zone (Europe/Berlin)");
 });
 
-// Log lines keep their seconds, and a forecast's day key is a calendar day,
-// not a moment; everything else formats a time through core-format.js.
-const ALLOWED = new Set(["logsearch.js", "operations.js"]);
+// Log lines keep their seconds (fmtLogClock, fmtLogAt) and a forecast day key is a calendar day (fmtDayKey);
+// all of them are written in core-format.js, in English (#1799).
+const ALLOWED = new Set();
 test("no view formats a time itself", () => {
   const left = [];
-  for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !["core-format.js", "demo.js"].includes(f) && !ALLOWED.has(f))) {
+  for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "core-format.js" && !isDemoFile(f) && !ALLOWED.has(f))) {
     fs.readFileSync(`web/js/${file}`, "utf8").split("\n").forEach((line, i) => {
-      if (/\.toLocale(Date|Time)?String\(/.test(line) && !/forecastDate/.test(line)) left.push(`${file}:${i + 1}`);
+      if (/\.toLocale(Date|Time)?String\(/.test(line)) left.push(`${file}:${i + 1}`);
     });
   }
   assert.deepEqual(left, [], "use fmtWhen, fmtAt, fmtNext, fmtDay or fmtClock from core-format.js");
@@ -77,4 +85,36 @@ test("Schedules names the reader's zone for its next runs, not just \"your time\
   const src = require("./helpers/lifecycle-source")();
   assert.doesNotMatch(src, /next runs in your time`/);
   assert.match(src, /next runs in this browser's time zone \(\$\{esc\(yourZone\(\)\)\}\)/);
+});
+
+/* Under a minute (deep sweep 20-6): not "0m ago", and a time a little ahead
+   of this browser's clock is not "— ago". A missing time, or 0 (what the
+   server sends for "not known"), keeps its dash. */
+test("ages under a minute read just now, durations under a minute say so", () => {
+  assert.equal(run("fmtAgo(1)"), "just now");
+  assert.equal(run("fmtAgo(59)"), "just now");
+  assert.equal(run("fmtAgo(-3)"), "just now", "a clock a little behind the server's");
+  assert.equal(run("fmtAgo(-3600)"), "—", "a clock an hour behind says no age");
+  assert.equal(run("fmtAgo(60)"), "1m ago");
+  assert.equal(run("fmtAgo(0)"), "—");
+  assert.equal(run("fmtAgo(undefined)"), "—");
+  assert.equal(run("fmtUp(30)"), "under a minute");
+  assert.equal(run("fmtUp(90)"), "1m");
+  assert.equal(run("fmtUp(0)"), "—");
+  const chip = between(core, "const upChip", "const svcUrl");
+  vm.runInContext(chip, ctx);
+  assert.match(run("upChip(20)"), /<\/span>&lt;1m<\/span>$/);
+  assert.match(run("upChip(3700)"), /1h 1m<\/span>$/);
+});
+
+/* Start on another host (deep sweep 13-13) said "14:05 UTC" with no day. */
+test("Start on another host shows its times in this browser's zone, with the day", () => {
+  const src = fs.readFileSync("web/js/set-restart.js", "utf8");
+  const local = vm.createContext({ fmtAt: (v, o) => vm.runInContext("fmtAt", ctx)(v, o), String, Number, Math, Date });
+  vm.runInContext(between(src, "const setRestartClock", "function setRestartBody("), local);
+  const shown = vm.runInContext(`setRestartClock("${year}-03-04T08:09:10Z")`, local);
+  assert.doesNotMatch(shown, /UTC/);
+  assert.match(shown, /4 Mar|Mar 4/);
+  assert.match(shown, /09:09/, "08:09 UTC is 09:09 in Berlin");
+  assert.equal(vm.runInContext(`setRestartClock("")`, local), "unknown");
 });

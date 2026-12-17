@@ -9,14 +9,17 @@ and watch ports stay there and call in here.
 """
 import calendar
 import json
+import re
 import time
 import urllib.parse
 
 import homestead_cordon as CORDON
 import homestead_disks as DISKS
 import homestead_hardware as HW
+import homestead_history as HISTORY
 import homestead_kube_metrics as KUBE_METRICS
 import homestead_host_os as HOST_OS
+import homestead_host_rows as HOST_ROWS
 import homestead_impact as IMPACT
 import homestead_kube as KUBE
 import homestead_kubelet_stats as KSTATS
@@ -188,14 +191,34 @@ def smart_disk_issues(report, settings=None):
     media = int(report.get("media_errors") or 0)
     if reallocated >= cfg["reallocated_warning"]:
         issues.append({"severity": "degraded", "reason": f"{reallocated} reallocated sector{'s' if reallocated != 1 else ''}", "metric": "reallocated", "value": reallocated})
-    if pending >= cfg["pending_critical"]:
-        issues.append({"severity": "critical", "reason": f"{pending} pending sector{'s' if pending != 1 else ''}", "metric": "pending", "value": pending})
+    # A pending sector is one the drive could not read and will retry: it often
+    # clears or is remapped when written again. One is watched; the drive needs
+    # replacing when the count reaches the policy's figure, or its newest
+    # self-test failed (below).
+    if pending:
+        replace = pending >= cfg["pending_replace"]
+        issues.append({"severity": "critical" if replace else "degraded",
+                       "reason": f"{pending} pending sector{'s' if pending != 1 else ''}", "metric": "pending", "value": pending})
     if uncorrectable >= cfg["uncorrectable_critical"]:
         issues.append({"severity": "critical",
                        "reason": f"{uncorrectable} uncorrectable sector{'s' if uncorrectable != 1 else ''}", "metric": "uncorrectable", "value": uncorrectable})
     if media:
         issues.append({"severity": "critical", "reason": f"{media} NVMe media error{'s' if media != 1 else ''}", "metric": "media", "value": media})
+    # The newest entry of the drive's self-test log (newest first). A test
+    # stopped by the host ("Aborted by host", "Interrupted") is not a failure.
+    newest = (report.get("self_tests") or [None])[0]
+    status = str((newest or {}).get("status") or "") if isinstance(newest, dict) else ""
+    if re.search(r"fail", status, re.I):
+        issues.append({"severity": "critical", "reason": f"The last self-test failed ({status[:80]})",
+                       "metric": "self_test", "value": 1})
     return issues
+
+
+def current_disk_warnings():
+    """Current SMART reasons by host and disk, without building the Hosts page."""
+    settings = get_app_settings().get("smart") or DEFAULT_APP_SETTINGS["smart"]
+    return {(node, disk["name"]): [issue["reason"] for issue in smart_disk_health(disk.get("smart"), settings)["issues"]]
+            for node, probe in node_temps(wait=False).items() for disk in probe.get("disks") or [] if disk.get("name")}
 
 
 def smart_disk_health(report, settings=None):
@@ -349,7 +372,9 @@ def cordon_holder(node, jobs):
     """Which Homestead job holds this host's cordon, from the marks the jobs
     write (homestead_cordon.holders): {"job", "kind", "title", "running"}, a
     running holder first; job "" when its job is no longer in the list, title
-    "" when the job has none (never its raw kind). None when the
+    "" when the job has none (never its raw kind). A maintenance's job that
+    ended when its maintenance opened is left out while that maintenance is
+    open: the page shows the maintenance. None when the
     host is not cordoned, carries no Homestead mark (a person's own cordon, or
     another tool's), or the job list (jobs None) could not be read."""
     if jobs is None or not (node.get("spec") or {}).get("unschedulable"):
@@ -362,10 +387,26 @@ def cordon_holder(node, jobs):
         item = next((j for j in jobs if (kind == CORDON.PERSON_KIND or j.get("kind") == kind) and (
             str(j.get("id")) == ident or kind == "cluster-shutdown" and str((j.get("ref") or {}).get("run")) == ident)), None)
         running = bool(item) and kind != CORDON.PERSON_KIND and item.get("status") not in OPS.TERMINAL
+        if not running and _maintenance_job(kind, ident, item, node):
+            continue    # the host shows its maintenance, which End gives back
         found.append({"job": str(item["id"]) if item else "", "kind": (item or {}).get("kind") or kind,
                       "title": (item or {}).get("title") or "", "running": running})
     running, known = [f for f in found if f["running"]], [f for f in found if f["job"]]
     return (running or known or found or [None])[0]
+
+
+def _maintenance_job(kind, ident, item, node):
+    """Whether this ended (or pruned) job is the maintenance still open on the
+    host: its job ends when the maintenance opens, and its cordon is held
+    until End. A history that cannot be read counts as open, so the page
+    never says to uncordon a host that may still be in maintenance."""
+    if kind != "node-power" or (item and (item.get("ref") or {}).get("action") != "maintenance"):
+        return False
+    try:
+        event = HISTORY.declared_for((node.get("metadata") or {}).get("name"), strict=True)
+    except Exception:
+        return True
+    return bool(event) and str(event.get("op")) == ident
 
 
 def get_nodes(pods=None, vols=None):
@@ -720,7 +761,8 @@ def _drain(request):
 
 
 ROUTES = {
-    ("GET", "/api/nodes"): ("viewer", lambda request: ROUTER.page("nodes", get_nodes)),
+    # Without the detail no list shows (#1211); /api/node keeps it.
+    ("GET", "/api/nodes"): ("viewer", lambda request: HOST_ROWS.list_rows(ROUTER.page("nodes", get_nodes))),
     ("GET", "/api/node"): ("viewer", _node),
     ("GET", "/api/nodes/ports"): ("viewer", _ports),
     ("GET", "/api/node/smart"): ("viewer", _smart),

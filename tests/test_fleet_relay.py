@@ -68,7 +68,7 @@ class RelayOverHttpTests(unittest.TestCase):
         for patch in cls.patches:
             patch.start()
         cls.near = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
-        threading.Thread(target=cls.near.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.near.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):

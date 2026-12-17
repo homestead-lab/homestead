@@ -134,6 +134,12 @@ try {
     }
     // Short pages do not create a phantom scroll below the app chrome.
     await page.setViewportSize({width:412,height:839});
+    // The reload in checkMobileRefresh started a fresh refresh loop, and the page
+    // left open (Networking) is live: a tick between the swap and the measurement
+    // paints the whole page back into #views. Stop it, and let a refresh already
+    // running finish its paint first.
+    await page.evaluate(()=>window.__loopTimer?.stop());
+    await page.waitForFunction(()=>!STATE.busy);
     await page.evaluate(()=>{document.querySelector("#views").innerHTML='<div class="phead"><h2>Short page</h2></div>';scrollPageTop();});
     assert.equal(await page.locator(".main").evaluate(el=>el.scrollHeight===el.clientHeight),true);
     await page.evaluate(()=>go("dash"));

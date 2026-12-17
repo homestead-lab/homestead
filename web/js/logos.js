@@ -49,7 +49,7 @@ function logoTilesHtml(tiles, chosen, onpick) {
   if (!tiles.length) return '<div class="empty">Nothing in the app store matches. Try another name, or paste a URL.</div>';
   return `<div class="logo-tiles" role="listbox" aria-label="Logos">${tiles.map((t, i) => `<button type="button" role="option"
     class="logo-tile${i === chosen ? " on" : ""}" aria-selected="${i === chosen}"${logoMatchOf(t.match)[2] ? ` title="${esc(logoMatchOf(t.match)[2])}"` : ""} onclick="${onpick}(${i})">
-    ${appAvatar(t.name, t.icon, t.os ? "av-logo os-logo" : "av-logo")}<span class="logo-name">${esc(t.name)}</span>${logoMatchTag(t.match, { tipped: false })}</button>`).join("")}</div>`;
+    ${appAvatar(t.name, t.icon, t.os ? "av-logo os-logo" : "av-logo", { remote: true })}<span class="logo-name">${esc(t.name)}</span>${t.match === "os" ? "" : logoMatchTag(t.match, { tipped: false })}</button>`).join("")}</div>`;
 }
 
 async function logoLoad(q, paintTo, onpick) {
@@ -72,12 +72,17 @@ function logoSyncSave() {
   if (go) go.disabled = LOGO.chosen < 0 && !($("#lg_url")?.value || "").trim();
 }
 
+/* Remove is offered for a logo that is shown or on its way: one being copied into the cache, or whose
+   file is being fetched back, shows initials for now but is still set (#1211). A logo that could not be
+   copied reports has_logo false and is offered under Find logos instead, where a new one replaces it. */
+window.logoRemovable = w => !!(w.icon || w.has_logo);
+
 /* One app: the picker as its own dialog. back reopens what sent you here. */
 window.wlLogo = (ns, name, back = null) => {
   const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) || {};
   Object.assign(LOGO, { kind: "workload", ns, name, tiles: [], chosen: -1, back, os: "" });
   logoDialog(name, "Pick a logo from the app store. Homestead keeps a copy. Nothing restarts.",
-    w.icon ? UI.button("Remove logo", "logoSave(true)", { attrs: 'data-need="operator"' }) : "");
+    logoRemovable(w) ? UI.button("Remove logo", "logoSave(true)", { attrs: 'data-need="operator"' }) : "");
 };
 
 /* One VM: its OS's logo, another OS's, or one from the app store. */
@@ -165,8 +170,6 @@ window.logoPickInline = i => {
 
 /* Every app with no logo, with a best guess beside each. Image matches are
    ticked; name matches are offered unticked; the rest are chosen one by one. */
-window.logoCanHave = w => !w.icon && !w.has_logo && !w.logo_skipped && !w.platform && !w.self && !w.homestead
-  && !w.managed_smb && !w.managed_nfs && !w.site;
 
 window.logoFixup = async () => {
   modal("Apps without a logo", '<div class="empty"><span class="spin2"></span> Matching apps with the app store…</div>');
@@ -192,7 +195,7 @@ window.logoFixup = async () => {
       return `<div class="logo-fix-row">
         <label class="logo-fix-pick">${s ? `<input type="checkbox" data-i="${i}" ${sure(r) ? "checked" : ""} onchange="logoFixCount()">` : '<span class="logo-fix-nobox" aria-hidden="true"></span>'}
           ${appAvatar(r.name, "")}<span class="logo-fix-name"><b>${esc(r.name)}</b><span class="dim xs mono">${esc(r.images[0] || r.ns)}</span></span></label>
-        <span class="logo-fix-guess">${s ? `${appAvatar(s.name, s.icon)}<span class="logo-fix-name"><b>${esc(s.name)}</b>${logoMatchTag(s.match)}</span>` : '<span class="dim small">No match</span>'}</span>
+        <span class="logo-fix-guess">${s ? `${appAvatar(s.name, s.icon, "", { remote: true })}<span class="logo-fix-name"><b>${esc(s.name)}</b>${logoMatchTag(s.match)}</span>` : '<span class="dim small">No match</span>'}</span>
         <span class="logo-fix-acts">${UI.button("Choose…", `wlLogo(${jsArg(r.ns)},${jsArg(r.name)},logoFixup)`, { attrs: 'data-need="operator"' })}
           ${UI.button("No logo", `logoSkip(${i})`, { attrs: `data-need="operator" title="Leave ${esc(r.name)} without a logo and stop counting it"` })}</span></div>`;
     }).join("")}</div>

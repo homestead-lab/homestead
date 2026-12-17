@@ -12,7 +12,7 @@ const source = fs.readFileSync("web/js/views-network.js", "utf8");
 const helpers = between(source, "function networkAttention(data)", "window.networkShow =");
 const ctx = { CSS: { escape: s => String(s) } };
 vm.createContext(ctx);
-vm.runInContext(helpers + "\nthis.networkAttention = networkAttention; this.networkAttentionCounts = networkAttentionCounts;", ctx);
+vm.runInContext(helpers + "\nthis.networkAttention = networkAttention;", ctx);
 
 const data = {
   addresses: { addresses: [{ ip: "192.0.2.250", state: "unrouted", reason: "k3s-3 answers, lab/n8n does not carry it" },
@@ -30,11 +30,6 @@ test("each item says what, why and where; a conflicted Service is counted once, 
   assert.equal(items[1].what, "192.0.2.242:3100/TCP · lab/loki and monitoring/loki");
   assert.equal(items[1].where, 'tr[data-svc="lab/loki"]');
   assert.equal(items[2].why, "No ready endpoints");
-});
-
-test("one count, broken down by kind", () => {
-  assert.equal(ctx.networkAttentionCounts(ctx.networkAttention(data)), "1 service unhealthy · 1 listener conflict · 1 address not reachable");
-  assert.equal(ctx.networkAttentionCounts([]), "nothing needs attention");
 });
 
 test("the Overview counts what it lists, and every Services row can be found", () => {

@@ -48,6 +48,13 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual("Safari on iOS", signins.device("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Mobile/15E148 Safari/604.1"))
         self.assertEqual("curl", signins.device("curl/8.4.0"))
 
+    def test_chrome_firefox_and_edge_on_an_iphone_are_named(self):
+        # They carry Safari/ and none of the desktop markers (#1732).
+        ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+        self.assertEqual("Chrome on iOS", signins.device(ios + "CriOS/120.0.6099.119 Mobile/15E148 Safari/604.1"))
+        self.assertEqual("Firefox on iOS", signins.device(ios + "FxiOS/121.0 Mobile/15E148 Safari/605.1.15"))
+        self.assertEqual("Edge on iOS", signins.device(ios + "EdgiOS/120.0.2210.126 Version/17.0 Mobile/15E148 Safari/604.1"))
+
     def test_a_history_that_cannot_be_read_is_an_error_not_no_sign_ins(self):
         """Sweep unknown-as-fine, row 15: not "No sign-ins recorded yet"."""
         self.assertEqual([], signins.history(), "no file yet is no sign-ins")
@@ -62,7 +69,7 @@ class HistoryTests(unittest.TestCase):
         signins.record("signin", "robin")     # no exception
 
 
-class LoginRouteTests(unittest.TestCase):
+class LoginRouteFixture(unittest.TestCase):
     def setUp(self):
         import server
         self.server = server
@@ -84,6 +91,8 @@ class LoginRouteTests(unittest.TestCase):
             h.do_POST()
         return h
 
+
+class LoginRouteTests(LoginRouteFixture):
     def test_a_failed_sign_in_records_the_name_tried_not_the_password(self):
         def refuse(*a, **k):
             raise PermissionError("incorrect username or password")
@@ -107,7 +116,7 @@ class LoginRouteTests(unittest.TestCase):
         self.assertEqual(("signin", "robin", True, "kept signed in"), (row["event"], row["user"], row["ok"], row["detail"]))
 
 
-class UserAdminHistoryTests(LoginRouteTests):
+class UserAdminHistoryTests(LoginRouteFixture):
     """Who added, changed or removed an account reads in words, also when it was
     an administrator using this Homestead from a linked one."""
 

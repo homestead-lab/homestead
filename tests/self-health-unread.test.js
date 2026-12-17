@@ -20,7 +20,8 @@ async function card(health) {
     api: () => Promise.resolve({ ...BASE, ...health }),
     esc: s => String(s ?? ""), can: () => true, fmtAgo: s => `${s} s`, agoText: s => `${s} s`,
     UI: { moduleHeader: title => `<h3>${title}</h3>`, callout: (tone, title, text) => `<p>${title}: ${text}</p>`,
-      chip: (label, tone) => `<span class="tag ${tone}">${label}</span>` },
+      chip: (label, tone) => `<span class="tag ${tone}">${label}</span>`,
+      poll: () => ({ stopped: false }), pollCancelled: () => false },
     setTimeout: () => 0, clearTimeout: () => { }, settingsTab: () => "other",
   };
   ctx.window = ctx;
@@ -48,6 +49,18 @@ test("MQTT that could not be read keeps its row, as unknown", async () => {
   const row = rowOf(await card({ backups: {}, mqtt: { state: "unknown", error: "MQTT's state could not be read: lock" } }), "MQTT");
   assert.match(row, />unknown</);
   assert.match(row, /could not be read: lock/);
+});
+
+test("probe readiness is separate from recent readings while a host probe restarts", async () => {
+  const probe = { installed:true, desired:3, ready:2, reporting:3, smart:3, state:"current", detail:"running this release's scripts" };
+  const row = rowOf(await card({probe}), "Node probe");
+  assert.match(row, /tag warn">2\/3 probes ready</);
+  assert.match(row, /Recent readings from 3 hosts.*Drive health available on 3 hosts.*last reading/);
+  assert.doesNotMatch(row, /2\/3 hosts|running this release/);
+  const late = rowOf(await card({probe:{...probe,ready:3,reporting:2}}), "Node probe");
+  assert.match(late, /tag warn">3\/3 probes ready</);
+  assert.match(late, /have not sent recent readings/);
+  assert.match(rowOf(await card({probe:{...probe,ready:3}}), "Node probe"), /tag ok">3\/3 probes ready</);
 });
 
 test("a node probe that could not be read is unknown, not not installed", async () => {

@@ -16,6 +16,7 @@ import homestead_host_access as HOSTACCESS
 import homestead_operations as OPS
 import homestead_restore_test as RT
 from fakes.kube import Kube
+from fakes.lhcap import hosts
 from rebind import keep_bound
 
 DEPLOYMENT = "/apis/apps/v1/namespaces/lab/deployments/paperless"
@@ -24,7 +25,7 @@ DEPLOYMENT = "/apis/apps/v1/namespaces/lab/deployments/paperless"
 def deployment():
     return {"apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": {"name": "paperless", "namespace": "lab", "labels": {"app": "paperless"},
-                         "annotations": {}},
+                         "annotations": {}, "generation": 1},
             "spec": {"template": {"metadata": {"labels": {"app": "paperless"},
                                                "annotations": {"k8s.v1.cni.cncf.io/networks": "default/lan"}},
                                   "spec": {
@@ -85,6 +86,16 @@ class Cluster:
     def change_deployment(self, change):
         found = self.kube.object(DEPLOYMENT)
         change(found)
+        found["metadata"]["generation"] += 1
+        # Kube.add preserves an object's resourceVersion when one is supplied.
+        # A real Deployment spec update receives a new version and generation.
+        found["metadata"].pop("resourceVersion", None)
+        self.kube.add(found)
+
+    def update_deployment_without_spec_change(self, change):
+        found = self.kube.object(DEPLOYMENT)
+        change(found)
+        found["metadata"].pop("resourceVersion", None)
         self.kube.add(found)
 
 
@@ -105,7 +116,7 @@ class Base(unittest.TestCase):
         keep_bound(self, RT)   # put back what RT.bind() sets
         RT.bind(K.kget, K.ksend, NAMES, lambda volume: backups.get(volume, []), restore,
                 lambda item: (self.c.restore_state, 100 if self.c.restore_state == "succeeded" else 40, "restoring"),
-                lambda: [], lambda: {"largest": {"1": 500, "2": 300, "3": 200}}, lambda target: self.c.answer, lambda: "lab")
+                lambda: [], lambda: hosts(500, 300, 200), lambda target: self.c.answer, lambda: "lab")
         self.item = {"id": "abcdef0123456789abcdef", "progress": 0,
                      "ref": {"namespace": "lab", "name": "paperless", "phase": "plan"}}
         self.saves = 0
@@ -150,9 +161,20 @@ class PlanTests(Base):
     def test_room_at_each_volumes_copies(self):
         rows = [{"size_gb": 100, "storage_class": "longhorn"}]
         classes = {"longhorn": {"numberOfReplicas": "3"}}
-        self.assertTrue(RT.room_for(rows, {"largest": {"1": 500, "3": 150}}, classes))
-        self.assertFalse(RT.room_for(rows, {"largest": {"1": 500, "3": 100}}, classes), "120 GB needed at three copies")
-        self.assertFalse(RT.room_for(rows * 5, {"largest": {"1": 500, "3": 150}}, classes), "and the whole test must fit")
+        self.assertTrue(RT.room_for(rows, hosts(500, 150, 150), classes))
+        self.assertFalse(RT.room_for(rows, hosts(500, 150, 100), classes), "120 GB needed at three copies")
+        self.assertFalse(RT.room_for(rows * 5, hosts(500, 150, 150), classes), "and the whole test must fit")
+
+    def test_room_only_on_the_disks_and_hosts_a_class_s_tags_allow(self):
+        # #16-4: the restore goes to its class, so only its tagged disks count.
+        rows = [{"size_gb": 100, "storage_class": "fast"}]
+        cap = hosts(2000)
+        cap["nodes"].append(hosts(50, disk_tags=["ssd"])["nodes"][0] | {"name": "node2"})
+        self.assertFalse(RT.room_for(rows, cap, {"fast": {"numberOfReplicas": "1", "diskSelector": "ssd"}}))
+        self.assertTrue(RT.room_for(rows, cap, {"fast": {"numberOfReplicas": "1"}}))
+        self.assertFalse(RT.room_for(rows, cap, {"fast": {"numberOfReplicas": "1", "nodeSelector": "gpu"}}))
+        self.assertFalse(RT.room_for(rows, hosts(500, 500, 500), {"fast": {"numberOfReplicas": "4"}}),
+                         "four copies need four hosts")
 
 
 class PickTests(Base):
@@ -228,6 +250,57 @@ class CopyTests(Base):
 
 
 class JobTests(Base):
+    def approve_current_plan(self):
+        dep = K.kget(DEPLOYMENT)
+        self.item["ref"]["approved_plan"] = RT.approval_plan("lab", "paperless", dep)
+
+    def test_status_and_label_writes_do_not_expire_an_approved_job(self):
+        for change in (lambda dep: dep.setdefault("status", {}).update(readyReplicas=1),
+                       lambda dep: dep["metadata"]["labels"].update(team="docs")):
+            with self.subTest(change=change):
+                self.approve_current_plan()
+                before = self.c.kube.object(DEPLOYMENT)["metadata"]
+                self.c.update_deployment_without_spec_change(change)
+                after = self.c.kube.object(DEPLOYMENT)["metadata"]
+                self.assertNotEqual(before["resourceVersion"], after["resourceVersion"])
+                self.assertEqual(before["generation"], after["generation"])
+                self.assertEqual("running", self.step(1000)[0])
+                self.assertEqual(["backup-data-2"], [r["backup"] for r in self.c.restored])
+                self.c.restored.clear()
+                self.item["ref"] = {"namespace": "lab", "name": "paperless", "phase": "plan"}
+
+    def test_legacy_resource_version_approval_is_rejected_before_restore(self):
+        self.approve_current_plan()
+        approved = self.item["ref"]["approved_plan"]["deployment"]
+        approved["resourceVersion"] = self.c.kube.object(DEPLOYMENT)["metadata"]["resourceVersion"]
+        approved.pop("generation")
+        status, _, message = self.step(1000)
+        self.assertEqual("failed", status)
+        self.assertIn("changed after", message)
+        self.assertEqual([], self.c.restored)
+
+    def test_an_approved_job_refuses_a_changed_deployment_before_restoring(self):
+        self.approve_current_plan()
+        self.c.change_deployment(lambda dep: dep["spec"]["template"]["spec"]["containers"][0].update(
+            image="example/changed:1"))
+        status, _, message = self.step(1000)
+        self.assertEqual("failed", status)
+        self.assertIn("changed after", message)
+        self.assertEqual([], self.c.restored)
+
+    def test_an_approved_job_refuses_a_changed_deployment_before_copying(self):
+        self.approve_current_plan()
+        self.assertEqual("running", self.step(1000)[0])
+        self.c.change_deployment(lambda dep: dep["spec"]["template"]["spec"]["containers"][0].update(
+            image="example/changed:1"))
+        status, _, message = self.step(1100)
+        self.assertEqual("failed", status)
+        self.assertIn("copy was not started", message)
+        self.assertNotIn("/apis/apps/v1/namespaces/lab/deployments",
+                         [p for m, p, _ in self.c.sent if m == "POST"])
+        self.assertIn(("DELETE", "/api/v1/namespaces/lab/persistentvolumeclaims/restore-test-abcdef0123-0", None),
+                      self.c.sent)
+
     def test_a_passing_test_cleans_up_and_records_on_the_app(self):
         self.assertEqual("running", self.step(1000)[0])
         self.assertEqual(["backup-data-2"], [r["backup"] for r in self.c.restored])
@@ -406,6 +479,183 @@ class SettingTests(unittest.TestCase):
         self.assertEqual({"enabled": True}, server.APP_SETTINGS.validate({"restore_tests": {"enabled": True}})["restore_tests"])
         with self.assertRaises(ValueError):
             server.APP_SETTINGS.validate({"restore_tests": {"enabled": "yes"}})
+
+
+# A password inside an address that outside text quotes, built in pieces.
+WORD = "hun" + "ter2"
+ADDRESS = "postgres://app:" + WORD + "@db.example.com/x"
+
+
+class MessagesMasked(Base):
+    """Every outside text a restore test copies into its job message or the
+    app's result has any address login masked, for every role."""
+
+    def result(self):
+        patches = [b for m, p, b in self.c.sent if m == "PATCH" and p == DEPLOYMENT]
+        return patches[-1]["metadata"]["annotations"]["homestead.io/restore-tested"] if patches else ""
+
+    def assertMasked(self, *texts):
+        for text in texts:
+            self.assertNotIn(WORD, text)
+        self.assertTrue(any("postgres://•••@db.example.com" in text for text in texts), texts)
+
+    def to_checking(self):
+        self.step(1000)
+        self.assertEqual("running", self.step(1100)[0])
+
+    def test_a_waiting_copys_message(self):
+        self.to_checking()
+        self.c.set_pod(self.item, {"containerStatuses": [{"name": "app", "state": {"waiting": {
+            "reason": "CreateContainerConfigError", "message": f"env DB_URL={ADDRESS} could not be read"}}}]})
+        status, _, waiting = self.step(1200)
+        self.assertEqual("running", status)
+        self.assertIn("CreateContainerConfigError", waiting)
+        status, _, message = self.step(1100 + RT.READY_WAIT + 10)
+        self.assertEqual("failed", status)
+        self.assertMasked(waiting)
+        self.assertMasked(message, self.result())
+
+    def test_a_long_waiting_message_is_cut_without_showing_part_of_a_login(self):
+        self.to_checking()
+        self.c.set_pod(self.item, {"containerStatuses": [{"name": "app", "state": {"waiting": {
+            "reason": "CreateContainerError", "message": "x" * 120 + " " + ADDRESS}}}]})
+        _, _, waiting = self.step(1200)
+        self.assertNotIn("postgres://app", waiting)
+        self.assertNotIn("hun", waiting)
+
+    def test_a_copy_that_cannot_be_scheduled(self):
+        self.to_checking()
+        self.c.set_pod(self.item, {"conditions": [{"type": "PodScheduled", "status": "False",
+                                                   "message": f"0/3 nodes: mount {ADDRESS} failed"}]})
+        _, _, waiting = self.step(1200)
+        _, _, message = self.step(1100 + RT.READY_WAIT + 10)
+        self.assertMasked(waiting)
+        self.assertMasked(message, self.result())
+
+    def test_a_restore_that_is_refused(self):
+        def refused(cfg):
+            raise ValueError(f"the backup target {ADDRESS} did not answer")
+        with mock.patch.object(RT, "restore", refused):
+            status, _, message = self.step(1000)
+        self.assertEqual("failed", status)
+        self.assertMasked(message, self.result())
+
+    def test_a_restore_that_says_it_was_not_created(self):
+        with mock.patch.object(RT, "restore", lambda cfg: {"created": False, "message": f"target {ADDRESS} is read-only"}):
+            status, _, message = self.step(1000)
+        self.assertEqual("failed", status)
+        self.assertMasked(message, self.result())
+
+    def test_a_restore_that_fails_or_is_still_going(self):
+        with mock.patch.object(RT, "restore_status", lambda item: ("running", 40, f"reading {ADDRESS}")):
+            status, _, going = self.step(1000)
+        self.assertEqual("running", status)
+        self.assertMasked(going)
+        with mock.patch.object(RT, "restore_status", lambda item: ("failed", 40, f"could not read {ADDRESS}")):
+            status, _, message = self.step(1010)
+        self.assertEqual("failed", status)
+        self.assertMasked(message, self.result())
+
+    def test_a_copy_that_does_not_answer(self):
+        self.to_checking()
+        self.ready_pod()
+        self.c.answer = {"ok": False, "error": f"redirected to {ADDRESS}"}
+        self.assertEqual("running", self.step(1200)[0])
+        status, _, message = self.step(1200 + RT.ANSWER_WAIT + 10)
+        self.assertEqual("failed", status)
+        self.assertMasked(message, self.result())
+
+    def test_a_copy_that_cannot_be_made_yet(self):
+        self.step(1000)
+        self.c.kube.fail("/apis/apps/v1/namespaces/lab/deployments", OSError(f"proxy {ADDRESS} refused"), times=99, method="POST")
+        status, _, message = self.step(1100)
+        self.assertEqual("running", status)
+        self.assertMasked(message)
+
+    def test_what_could_not_be_removed(self):
+        self.to_checking()
+        copy_path = "/apis/apps/v1/namespaces/lab/deployments/" + RT._copy_name(self.item)
+        self.c.kube.fail(copy_path, OSError(f"proxy {ADDRESS} refused"), times=99, method="DELETE")
+        status, _, message = self.step(1100 + RT.READY_WAIT + 10)
+        self.assertEqual("failed", status)
+        self.assertIn("Remove them manually", message)
+        self.assertMasked(message, self.result())
+        self.item["ref"].pop("cancelled", None)
+        with self.assertRaises(ValueError) as caught:
+            RT.cancel_run(self.item, [])
+        self.assertMasked(str(caught.exception))
+
+    # A login whose secret starts with digits: a cut inside it, before masking, leaves a host and port.
+    LONG = "postgres://zqxuser:" + "1234" + "5678pw@db.example.com/x"
+
+    def assertNoLoginPart(self, text):
+        self.assertNotRegex(text, r"postgres://(?!•••)")
+        self.assertNotIn("1234", text)
+
+    def fresh(self, n):
+        self.item = {"id": f"{n:04x}ef0123456789abcdef", "progress": 0,
+                     "ref": {"namespace": "lab", "name": "paperless", "phase": "plan"}}
+
+    def cuts(self, limit, before=0):
+        """Padding that puts the cut at each place from the address's start to past its login."""
+        return [limit - before - place for place in range(len(self.LONG.split("@")[0]) + 2)]
+
+    def test_a_refused_restore_is_cut_without_showing_part_of_a_login(self):
+        for n, pad in enumerate(self.cuts(160)):
+            with self.subTest(pad=pad):
+                self.fresh(n)
+                with mock.patch.object(RT, "restore", mock.Mock(side_effect=ValueError("p" * (pad - 1) + " " + self.LONG))):
+                    status, _, message = self.step(1000)
+                self.assertEqual("failed", status)
+                self.assertNoLoginPart(message)
+                self.assertNoLoginPart(self.result())
+
+    def test_a_copy_not_made_in_time_is_cut_without_showing_part_of_a_login(self):
+        error = []
+        # The fence is made first on every round, so each round meets this error.
+        self.c.kube.react("POST", "/apis/networking.k8s.io/v1/namespaces/lab/networkpolicies",
+                          lambda m, p, b: (_ for _ in ()).throw(OSError(error[-1])))
+        for n, pad in enumerate(self.cuts(160)):
+            with self.subTest(pad=pad):
+                self.fresh(n)
+                error.append("p" * (pad - 1) + " " + self.LONG)
+                self.step(1000)
+                self.assertEqual("running", self.step(1100)[0])
+                status, _, message = self.step(1100 + RT.READY_WAIT + 10)
+                self.assertEqual("failed", status)
+                self.assertIn("could not be made yet", message)
+                self.assertNoLoginPart(message)
+                self.assertNoLoginPart(self.result())
+
+    def test_a_copy_that_cannot_be_built_is_cut_without_showing_part_of_a_login(self):
+        before = len("the test's copy of the app could not be built from the app (KeyError: '")
+        for n, pad in enumerate(self.cuts(200, before)):
+            with self.subTest(pad=pad):
+                self.fresh(n)
+                self.step(1000)
+                with mock.patch.object(RT, "copy_of", mock.Mock(side_effect=KeyError("p" * (pad - 1) + " " + self.LONG))):
+                    status, _, message = self.step(1100)
+                self.assertEqual("failed", status)
+                self.assertIn("could not be built from the app", message)
+                self.assertNoLoginPart(message)
+                self.assertNoLoginPart(self.result())
+
+    def test_a_waiting_message_is_cut_without_showing_part_of_a_login(self):
+        self.to_checking()
+        for n, pad in enumerate(self.cuts(140)):
+            with self.subTest(pad=pad):
+                self.c.set_pod(self.item, {"containerStatuses": [{"name": "app", "state": {"waiting": {
+                    "reason": "CreateContainerError", "message": "p" * (pad - 1) + " " + self.LONG}}}]})
+                status, _, waiting = self.step(1200 + n)
+                self.assertEqual("running", status)
+                self.assertNoLoginPart(waiting)
+
+    def test_a_message_without_an_address_is_unchanged(self):
+        self.to_checking()
+        self.c.set_pod(self.item, {"conditions": [{"type": "PodScheduled", "status": "False",
+                                                   "message": "0/3 nodes are available: 3 Insufficient memory."}]})
+        self.assertEqual("Waiting for the copy to be ready: 0/3 nodes are available: 3 Insufficient memory.",
+                         self.step(1200)[2])
 
 
 if __name__ == "__main__":

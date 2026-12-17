@@ -32,6 +32,7 @@ FILE = "agent-requests.json"
 TTL = 30 * 60
 MAX_PENDING = 10
 KEEP = 7 * 86400
+FAILED_HIDDEN = "It failed. The reason is shown to people who can approve this request."
 # Every copy of Homestead reads and saves the same file, so they share the lock.
 _lock = SHARED.SharedLock("agent-requests", directory=lambda: DATA_DIR)
 
@@ -62,6 +63,9 @@ def _settle(rows, now):
         if row["status"] == "pending" and row["expires"] <= now:
             row.update(status="expired", ended=now, detail="Nobody approved it in time; the agent can ask again")
             AUDIT.record(row["key"], "mcp", row["tool"], row["args"], "expired", addr=row.get("addr", ""))
+            changed = True
+        if row["status"] not in ("pending", "running") and "args" in row:
+            _ended(row)      # also a row ended before arguments were dropped at the end
             changed = True
         if row["status"] not in ("pending", "running") and row.get("ended", now) + KEEP < now:
             rows.pop(rid)
@@ -126,6 +130,27 @@ def pending_count():
         return sum(1 for r in _settle(_load(), time.time()).values() if r["status"] == "pending")
 
 
+_PLAIN_NAME = re.compile(r"[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?")
+
+
+def _app(args):
+    """Which app a request is about, from plain names in its arguments
+    (namespace/name, or inside settings); "" when it names none."""
+    plain = lambda v: isinstance(v, str) and _PLAIN_NAME.fullmatch(v)
+    for where in (args, args.get("settings")):
+        if isinstance(where, dict):
+            name, ns = where.get("name"), where.get("namespace") or ""
+            if plain(name) and (ns == "" or plain(ns)):
+                return f"{ns}/{name}" if ns else name
+    return ""
+
+
+def _needs(row):
+    """Why a request waits for a higher role, in fixed words: its own reason
+    is the refusal, which can name what the settings ask for."""
+    return f"This needs the {row['role']} role."
+
+
 def listing(role):
     """Waiting first, then the latest ended, for the bell and the page."""
     with _lock:
@@ -133,13 +158,26 @@ def listing(role):
     ordered = sorted(rows.values(), key=lambda r: (r["status"] != "pending", -r["created"]))
     def visible(row):
         details = public(row, full=True)
+        can_decide = AUTH.allows(role, row["role"])
         # A reviewed command may read credentials that ordinary log viewers
         # cannot access. Only its requesting key and administrators get that
         # output or the exact arguments, not everyone viewing the requests page.
-        if row.get("tool") == "run_container_command" and not AUTH.allows(role, "admin"):
+        # Any other request's settings, plan and result go only to the people
+        # who can decide it; the rest see that it exists and what it is about.
+        if not can_decide or (row.get("tool") == "run_container_command" and not AUTH.allows(role, "admin")):
             for field in ("summary", "args", "result"):
                 details.pop(field, None)
-        return {**details, "can_decide": AUTH.allows(role, row["role"])}
+        if not can_decide:
+            details.update(app=row["app"] if "app" in row else _app(row.get("args") or {}), details_hidden=True)
+            # The headline, an escalation's reason and a failure's error can
+            # be built from the settings (host folders, capabilities): they
+            # get the kind of action and fixed words instead.
+            details["action"] = row.get("title")
+            if row.get("escalated"):
+                details["reason"] = _needs(row)
+            if row.get("status") == "failed":
+                details["detail"] = FAILED_HIDDEN
+        return {**details, "can_decide": can_decide}
     return {"requests": [visible(r) for r in ordered[:100]],
             "pending": sum(1 for r in rows.values() if r["status"] == "pending")}
 
@@ -179,11 +217,19 @@ def _take(rid, user, role, status):
     return row
 
 
+def _ended(row):
+    """An ended request keeps what the list shows - its headline, plan,
+    state, who and when, and the app's plain name - but not the agent's own
+    arguments: nothing runs from them again, and the audit keeps its record."""
+    row["app"] = _app(row.pop("args", None) or {})
+    return row
+
+
 def _end(rid, **changes):
     with _lock:
         rows = _load()
         if rid in rows:
-            rows[rid].update(ended=time.time(), **changes)
+            _ended(rows[rid]).update(ended=time.time(), **changes)
             _save(rows)
             return rows[rid]
     return changes
@@ -196,8 +242,10 @@ def deny(rid, user, role):
     return public(_end(rid, detail=f"Denied by {FLEET.words(user)}"))
 
 
-def approve(rid, user, role):
-    """Plan it again as user; run it only if that plan is the one reviewed."""
+def approve(rid, user, role, unattended=False):
+    """Plan it again as user; run it only if that plan is the one reviewed.
+    unattended: approved by its key's own setting, as the key's maker, the
+    moment it was filed (homestead_mcp.call_tool); the record says so."""
     row = _take(rid, user, role, "running")
     tool = TOOLS.BY_NAME.get(row["tool"])
     # In a form no account can have (a username cannot contain ':'). A key's
@@ -224,10 +272,11 @@ def approve(rid, user, role):
     clipped, _ = TOOLS.clip(result)
     # Which stored values an approved edit deleted: names only, as the save answers them.
     deleted = result.get("secret_removed") if isinstance(result, dict) else None
+    who = (f"run without approval: the key acts for {FLEET.words(user)}" if unattended
+           else f"approved by {FLEET.words(user)}")
     AUDIT.record(row["key"], "mcp", row["tool"], row["args"], "approved", addr=row.get("addr", ""), approved_by=user,
-                 detail=f"approved by {FLEET.words(user)}" + (f"; deleted stored values: {', '.join(map(str, deleted))}"
-                                                              if deleted else ""))
-    return public(_end(rid, status="done", result=clipped, detail=f"Approved by {FLEET.words(user)}"))
+                 detail=who + (f"; deleted stored values: {', '.join(map(str, deleted))}" if deleted else ""))
+    return public(_end(rid, status="done", result=clipped, detail=who[0].upper() + who[1:]))
 
 
 def alert_facts():
@@ -235,8 +284,11 @@ def alert_facts():
     with _lock:
         rows = _settle(_load(), time.time())
     return [{"key": f"agents:{r['id']}", "category": "agents", "severity": "info",
-             "title": f"An AI agent asks to {(r.get('summary') or {}).get('action', r['title']).lower()}"[:200],
-             "body": (f"Key {r['key'].get('name')}" + (f": {r['reason']}" if r.get("reason") else "") +
+             # Every viewer reads the bell and the alert log: the kind of
+             # action, not the plan's headline; the card has the full wording.
+             "title": f"An AI agent asks to {r['title'].lower()}"[:200],
+             "body": (f"Key {r['key'].get('name')}" + (f": {_needs(r)[:-1]}" if r.get("escalated") else
+                                                       f": {r['reason']}" if r.get("reason") else "") +
                       ". Review it before it expires."),
              "resolved": "Answered", "href": f"/agents?request={r['id']}", "urgent": True}
             for r in rows.values() if r["status"] == "pending"]

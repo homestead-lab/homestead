@@ -21,6 +21,7 @@ test('continue requires one acknowledgement, escapes facts and sends once',async
   const t=setup();await t.ctx.storageRecoveryReview('job');
   const html=t.fields['#storageRecoveryContent'].innerHTML;
   assert.match(html,/&lt;data>/);assert.match(html,/&lt;copy>/);assert.match(html,/Continue move/);
+  assert.match(html, /data-label="App or VM"/); assert.match(html, /data-label="Resource"/);
   assert.equal((html.match(/type="checkbox"/g)||[]).length,1);
   await t.ctx.storageRecoveryApply();assert.equal(t.calls.length,1);
   t.fields['#storageRecoveryAck'].checked=true;await t.ctx.storageRecoveryApply();await t.ctx.storageRecoveryApply();

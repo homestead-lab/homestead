@@ -4,10 +4,10 @@ const test = require("node:test"), assert = require("node:assert/strict"), fs = 
 function setup(answer) {
   let html = "", slot = "";
   const c = { console, Set, Map, Promise, URLSearchParams, location: { search: "" }, document: { addEventListener() {} },
-    STATE: { data: {} }, localStorage: { getItem: () => null, setItem() {} },
+    STATE: { data: {} }, paintPart(el, html) { el.innerHTML = html; }, localStorage: { getItem: () => null, setItem() {} },
     // The rest of the page, beside the point here.
     loadHardwareFeatures: async () => [], viewLayout: () => "cards", paint: v => { html = v; }, metricsNotice: () => "",
-    layoutSwitch: () => "", moreMenu: () => "", icon: () => "", nodeComparison: () => "",
+    moreMenu: () => "", icon: () => "", nodeComparison: () => "",
     $: sel => sel === "#restartReady" ? (html.includes('id="restartReady"') ? { set innerHTML(v) { slot = v; }, get innerHTML() { return slot; } } : null)
       : ({ set innerHTML(v) { html = v; }, get innerHTML() { return html; } }), $$: () => [],
     esc: v => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"), toast() {},
@@ -15,7 +15,7 @@ function setup(answer) {
       : path === "/api/nodes" ? [] : path === "/api/nodes/uptime" ? { nodes: {} } : [] };
   c.window = c; vm.createContext(c);
   c.jsArg = s => JSON.stringify(String(s ?? "")); c.jsq = s => (c.esc || String)(c.jsArg(s));
-  for (const f of ["web/js/ui.js", "web/js/views-overview.js"]) vm.runInContext(fs.readFileSync(f, "utf8"), c);
+  for (const f of ["web/js/ui.js", "web/js/views-overview.js", "web/js/views-hosts.js"]) vm.runInContext(fs.readFileSync(f, "utf8"), c);
   return { c, html: () => html, slot: () => slot };
 }
 const settling = { node: "node-a", ready: false, not_running: ["lab/db", "lab/web"], short_of_copies: ["lab/data"] };
@@ -32,6 +32,12 @@ test("once it has settled, Hosts says it is ready", () => {
   const notice = setup().c.restartReadyNotice({ node: "node-a", ready: true, not_running: [], short_of_copies: [] });
   assert.match(notice, /Ready for the next host restart/);
   assert.doesNotMatch(notice, /Not ready/);
+});
+
+test("the restart warning leads with the full disk holding affected copies", () => {
+  const notice = setup().c.restartReadyNotice({ ...settling,
+    full_disks: [{ node: "node-a", path: "/mnt/data", volumes: ["lab/data"] }] });
+  assert.match(notice, /Storage disk full on node-a · \/mnt\/data[\s\S]*0 GiB available[\s\S]*Review volumes[\s\S]*short of copies/);
 });
 
 test("with no recent restart, or an answer that could not be read, nothing is shown", () => {
@@ -58,6 +64,8 @@ test("the Hosts page is drawn first, and the notice fills in when its answer arr
   answer(settling);
   await settle();
   assert.match(t.slot(), /Not ready for the next host restart/);
+  await t.c.viewNodes();
+  assert.match(t.html(), /Not ready for the next host restart/, "refresh keeps the notice in place");
   const failed = setup(new Error("unreadable"));
   await failed.c.viewNodes();
   await settle();

@@ -1,5 +1,6 @@
 import base64
 import copy
+import datetime
 import json
 import tempfile
 import unittest
@@ -8,11 +9,24 @@ from unittest import mock
 from test_guest_readiness import NOW, condition, lease, obj
 import homestead_k3s_health as health
 import homestead_k3scluster as cluster
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_operations as ops
+
+HOST_LEASE = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/host1"
+
+
+def stamp(seconds):
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).isoformat()
 
 
 class HostGuestVerificationTests(unittest.TestCase):
     def setUp(self):
+        LEASE_CLOCK.forget()
+        self.addCleanup(LEASE_CLOCK.forget)
+        self.seen_at = [5000.0]     # this copy's monotonic clock
+        patcher = mock.patch.object(LEASE_CLOCK, "_clock", lambda: self.seen_at[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.cfg = {"name": "check", "namespace": "lab", "servers": 1, "agents": 1,
                     "network": "default/lan", "addresses": ["192.0.2.20", "192.0.2.21"],
                     "setup": "k3s", "password": "a-test-password", "review_id": "f" * 32}
@@ -125,9 +139,31 @@ class HostGuestVerificationTests(unittest.TestCase):
             self.assertTrue(self.ref["retain_resources"])
 
     def test_stale_or_missing_host_heartbeat_cannot_reuse_stale_guest_ready(self):
-        self.assertEqual("running", self.status(now=NOW + 91)[0])
+        self.assertEqual("running", self.status(now=NOW + 391)[0], "a heartbeat from before a shutdown")
         self.objects.pop("/api/v1/nodes/host1")
         self.assertEqual("running", self.status()[0])
+
+    def test_a_host_whose_clock_is_off_counts_while_its_kubelet_renews(self):
+        for offset in (300, -200):      # its clock five minutes ahead, or 200 s behind
+            with self.subTest(offset=offset):
+                self.setUp()
+                self.objects[HOST_LEASE]["spec"]["renewTime"] = stamp(NOW + offset)
+                self.assertEqual("succeeded", self.status()[0])
+
+    def test_a_host_that_stopped_renewing_is_stale_whatever_its_clock(self):
+        # Its clock is 60 s ahead and its last renewal reads 40 s old by now,
+        # but this copy has seen the Lease unchanged for 95 s.
+        self.objects[HOST_LEASE]["spec"]["renewTime"] = stamp(NOW - 40)
+        conditions = self.instances[0]["status"]["conditions"]
+        self.instances[0]["status"]["conditions"] = []
+        self.assertEqual("running", self.status(now=NOW - 95)[0])
+        self.instances[0]["status"]["conditions"] = conditions
+        self.seen_at[0] += 95
+        status = self.status()
+        self.assertEqual("running", status[0])
+        self.assertIn("fresh host heartbeat", status[2])
+        self.objects[HOST_LEASE]["spec"]["renewTime"] = stamp(NOW - 35)     # it renews again
+        self.assertEqual("succeeded", self.status()[0])
 
     def test_timeout_and_api_failure_are_safe_without_raw_seed_errors(self):
         self.instances[0]["status"]["conditions"] = []

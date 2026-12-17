@@ -21,10 +21,10 @@ import base64
 import copy
 import homestead_names as NAMES
 import homestead_read_deadline as DEADLINE
+import homestead_env as ENV
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import threading
 import time
@@ -46,9 +46,9 @@ COOKIE = "homestead_session"
 # absolute window is how long a session may live at all, however busy, and it
 # does not restart: a cookie copied off a machine stops working eventually
 # whatever the thief does with it.
-SESSION_TTL = int(os.environ.get("SESSION_TTL_HOURS", "12")) * 3600
-REMEMBER_TTL = int(os.environ.get("SESSION_REMEMBER_DAYS", "30")) * 86400
-ABSOLUTE_TTL = int(os.environ.get("SESSION_MAX_DAYS", "90")) * 86400
+SESSION_TTL = ENV.number("SESSION_TTL_HOURS", 12, "hours") * 3600
+REMEMBER_TTL = ENV.number("SESSION_REMEMBER_DAYS", 30, "days") * 86400
+ABSOLUTE_TTL = ENV.number("SESSION_MAX_DAYS", 90, "days") * 86400
 # Refreshed halfway through rather than on every request, so an active browser
 # is not handed a new cookie several times a second.
 REFRESH_AFTER = 0.5
@@ -299,11 +299,6 @@ def _signing_key(data=None):
     return data["signing_key"].encode()
 
 
-def internal_signing_key():
-    """Key shared only with trusted in-cluster helpers; never returned by HTTP."""
-    return _signing_key()
-
-
 def smart_signing_key():
     return hmac.new(_signing_key(), b"homestead-smart-helper-v1", hashlib.sha256).digest()
 
@@ -322,10 +317,6 @@ def review_signing_key():
 
 def needs_setup():
     return not _load(force=True).get("users")
-
-
-def user_count():
-    return len(_load().get("users", {}))
 
 
 def list_users():

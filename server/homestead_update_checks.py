@@ -14,6 +14,7 @@ import time
 import urllib.error
 
 import homestead_forced as FORCED
+import homestead_topology as TOPOLOGY
 
 
 def _pod_digest(pods, container):
@@ -30,9 +31,9 @@ def _pod_digest(pods, container):
     return ""
 def _matching_pods(dep, pods):
     ns = dep["metadata"]["namespace"]
-    labels = dep["spec"].get("selector", {}).get("matchLabels", {})
+    selector = dep["spec"].get("selector") or {}
     return [p for p in pods if p["metadata"].get("namespace") == ns and
-            all(p["metadata"].get("labels", {}).get(k) == v for k, v in labels.items())]
+            TOPOLOGY.owns(selector, p["metadata"].get("labels") or {})]
 def _last_known(ns, name, container):
     """What the last scan found for this container, kept while the registry
     asks Homestead to slow down."""
@@ -70,6 +71,11 @@ def followed(recorded, deployed):
     return recorded if own_pin else deployed
 
 
+def _timed_out(error):
+    return (isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+            or isinstance(error, urllib.error.HTTPError) and error.code in (408, 504))
+
+
 def _check_deployment(dep, pods, force=False, persist=True, channel=None):
     ns, name = dep["metadata"]["namespace"], dep["metadata"]["name"]
     tracked = U._annotation_json(dep, U.TRACKED)
@@ -101,7 +107,7 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
             # can be behind, and read as a "new build" that is not (#380).
             current = (parse_image(deployed).get("digest") or running_digest
                        or ("" if wanted else ran.get(container["name"], "")))
-            candidate_tag = None
+            candidate_tag, tags_error = None, ""
             if own:
                 # What is installed: the newer of the tag recorded for this
                 # image and the version running. An update made outside this
@@ -113,10 +119,31 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 candidate_tag = channel_release(version, tags, channel)
                 item["channel_behind"] = channel_behind(version, tags, channel)
             else:
+                if not followed_shape(parsed["tag"]):
+                    # A numbered tag no rule can order (2023-12-01): only new
+                    # builds of it are checked, and the row says so, so "up to
+                    # date" is not read as "no newer version".
+                    item["not_followed"] = True
                 try:
-                    candidate_tag = newer_semver(parsed["tag"], REGISTRY.registry_tags(source, auths, force))
-                except Exception:
-                    candidate_tag = None
+                    # Only a version has newer tags to find. A rolling tag
+                    # (latest, stable, 16) or one no rule follows is checked
+                    # by its new builds alone, so its tag list is not read:
+                    # its failure or rate limit would be one that changed nothing.
+                    candidate_tag = (newer_version(parsed["tag"], REGISTRY.registry_tags(source, auths, force))
+                                     if REGISTRY.version(parsed["tag"]) else None)
+                except urllib.error.HTTPError as error:
+                    if error.code == 429:
+                        raise           # put off, as a rate-limited manifest is (below)
+                    if _timed_out(error):
+                        item["registry_timeout"] = True
+                    tags_error = ("The registry refused to list this image's tags" if error.code in (401, 403)
+                                  else f"The registry could not list this image's tags (HTTP {error.code})")
+                except Exception as error:
+                    if _timed_out(error):
+                        item["registry_timeout"] = True
+                    said = str(error)[:160]
+                    # The tag list's own reasons are sentences already; anything else is named.
+                    tags_error = said if said[:1].isupper() else f"This image's tags could not be read: {said}"
             if candidate_tag:
                 candidate = parsed["base"] + ":" + candidate_tag
             elif not own and parsed["digest"] and _names_tag(source) and not semver(parsed["tag"]):
@@ -151,8 +178,14 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 # nothing here reads as "up to date", which is not what it means.
                 item["error"] = ("no release tag recorded for this image, so newer "
                                  "versions cannot be found — redeploy it from a tag")
+            if tags_error and not item["error"]:
+                # The tag list failed: a new build of this same tag was still
+                # looked for, but newer versions were not. Not "up to date".
+                item["error"] = tags_error.rstrip(". ") + ". Only new builds of this tag were checked."
         except urllib.error.HTTPError as error:
-            if error.code == 429:
+            if _timed_out(error):
+                item.update(registry_timeout=True, error="The image registry timed out.")
+            elif error.code == 429:
                 # Rate limited: a check still to come, not a broken image. What
                 # the last scan found stands meanwhile, marked as such.
                 item.update(unchecked=True, rate_limited=True, **_last_known(ns, name, container["name"]))
@@ -160,7 +193,10 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
                 item["error"] = ("registry authentication required" if error.code in (401, 403)
                                  else f"registry returned HTTP {error.code}")
         except Exception as error:
-            item["error"] = str(error)[:180]
+            if _timed_out(error):
+                item.update(registry_timeout=True, error="The image registry timed out.")
+            else:
+                item["error"] = str(error)[:180] or "The image registry could not be checked."
         images.append(item)
     if persist and ran_now != ran:
         try:
@@ -173,6 +209,7 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
             "unchecked": any(x.get("unchecked") for x in images),
             "available": any(x["available"] for x in images),
             "managed": U.managed_by(dep),
+            "overridden": U.overridden(dep),
             # Flux or Argo CD applies it: the bump is made in git, and this is it (#735).
             "yaml": GITOPS.image_yaml(dep, {x["container"]: GITOPS.git_image(x) for x in images if x["available"]})
                     if U.managed_by(dep) and any(x["available"] for x in images) else "",
@@ -221,7 +258,8 @@ def scan(force=False, homestead_only=False):
                                       "images": [{"container": "", "available": False,
                                                   "error": str(error)[:180]}]})
                 _scan_note(done=len(workloads), current=dep["metadata"]["name"],
-                           updates=sum(1 for x in workloads if x["available"] and not x.get("homestead")))
+                           updates=sum(1 for x in workloads if x["available"] and not x.get("homestead")
+                                       and not x.get("managed")))
     finally:
         _scan_note(running=False, current="", finished_at=time.time())
     for item in workloads:
@@ -233,7 +271,11 @@ def _summary(workloads, checked_at=None, channel=None):
     own = [x for x in workloads if x["homestead"]]
     return {"channel": channel or U.CHANNEL(),
             "checked_at": checked_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "updates": sum(1 for x in apps if x["available"]),
+            # Updates Homestead offers. An app Flux, Argo CD or a mark says is
+            # updated elsewhere is counted apart, so the badge and Check images
+            # agree (the row keeps its "update in Flux" chip).
+            "updates": sum(1 for x in apps if x["available"] and not x.get("managed")),
+            "managed_updates": sum(1 for x in apps if x["available"] and x.get("managed")),
             # Checks a registry put off: the next quiet request tries again soon.
             "rate_limited": sum(1 for x in workloads for image in x["images"] if image.get("rate_limited")),
             "errors": sum(1 for x in apps for image in x["images"] if image.get("error")),
@@ -428,7 +470,7 @@ def report(force=False):
 
 # Imported last, so this module can be imported before or after homestead_updates:
 # both only look these names up when a function runs.
-from homestead_update_registry import channel_behind, channel_release, newer_semver, parse_image, release_key, semver  # noqa: E402
+from homestead_update_registry import channel_behind, channel_release, followed_shape, newer_version, parse_image, release_key, semver  # noqa: E402
 import homestead_updates as U  # noqa: E402
 import homestead_update_registry as REGISTRY  # noqa: E402
 import homestead_gitops as GITOPS  # noqa: E402

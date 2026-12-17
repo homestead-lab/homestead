@@ -90,6 +90,19 @@ class Settling:
 
 
 class RestartReadyTests(unittest.TestCase):
+    def test_disk_diagnosis_matches_replica_disk_and_requires_a_measured_zero(self):
+        import homestead_restart_ready as ready
+        replica = {"spec": {"volumeName": "pvc-a", "diskID": "uuid", "nodeID": "node-a"}}
+        disk = {"diskUUID": "uuid", "diskPath": "/mnt/data", "storageMaximum": 100,
+                "storageAvailable": 0, "conditions": [{"type": "Ready", "status": "True"}]}
+        node_row = {"metadata": {"name": "node-a"}, "status": {"diskStatus": {"disk-1": disk}}}
+        read = lambda path: {"items": [replica] if path.endswith("/replicas") else [node_row]}
+        self.assertEqual([{"node": "node-a", "path": "/mnt/data", "volumes": ["lab/data"]}],
+                         ready._full_disks(read, {"pvc-a": "lab/data"}))
+        self.assertEqual([], ready._full_disks(read, {"pvc-b": "lab/other"}))
+        del disk["storageAvailable"]
+        self.assertEqual([], ready._full_disks(read, {"pvc-a": "lab/data"}))
+
     def setUp(self):
         self.kube = self.enterContext(Kube(node("node-a"), node("node-b")))
         self.enterContext(mock.patch.object(NODES, "kget", K.kget))

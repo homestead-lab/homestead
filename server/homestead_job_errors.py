@@ -81,6 +81,7 @@ FAILS = {
 # kind -> what is still in motion, so its guards stay (said in the message).
 KEEPS_GUARDS = {
     "auto-update": "it may still roll an app back to its snapshot",
+    "combination-move": "an approved platform update may still be running",
     "backup": "a backup may still be reading its snapshot",
     "cluster-shutdown": "apps and hosts are being stopped",
     "container-rebalance": "apps are being moved between hosts",
@@ -111,6 +112,7 @@ KEEPS_GUARDS = {
     "set-restart": "a pod and its volume are being moved to another host",
     "share-remove": "a share and its data are being removed",
     "snapshot-delete": "a snapshot is being removed",
+    "restart-prep": "volume copies are being prepared for a restart",
     "snapshot-revert": "a volume is being put back to a snapshot",
     "unraid-vm-import": "data is being copied into a disk",
     "vm-create": "a VM and its disks are being made",
@@ -122,6 +124,7 @@ KEEPS_GUARDS = {
     "volume-rebalance": "volume replicas are being moved",
     "volume-restore": "a volume is being restored",
     "workload-copy": "volume data is being copied",
+    "volume-rename": "a claim name and its workload mounts are being switched",
     "workload-rename": "an app is being renamed with its volumes",
 }
 
@@ -129,6 +132,8 @@ KEEPS_GUARDS = {
 # (module, function, seconds) for a number written in that function. A
 # comment names a wait the number does not cover.
 DEADLINES = {
+    "combination-move": ("homestead_combination_move", "RUN_SECONDS"),
+    "volume-rename": ("homestead_volume_rename","PHASE_TIMEOUT"),
     "addon-remove": ("homestead_addon_removal", "WAIT_LIMIT"),  # each step's wait; counted while Homestead looks (GAP)
     "auto-update": ("homestead_autoupdate", "ROLLOUT_WAIT"),  # then ANSWER_WAIT
     "cluster-shutdown": ("homestead_cluster_shutdown", "LIFETIME"),
@@ -157,16 +162,17 @@ DEADLINES = {
     "platform-upgrade": ("homestead_components", "NODE_WAIT"),  # and CONTROLLER_WAIT, JOB_FINISH_WAIT
     "reclass": ("homestead_reclass_handoff", "WAITS"),  # each wait's limit; a move from before: reclass START_LIMIT
     "restore-swap": ("homestead_restore_swap", "STOP_WAIT"),  # then autoupdate ROLLOUT_WAIT, ANSWER_WAIT
-    "restore-test": ("homestead_restore_test", "resolve", 1800),  # the restore, plus 120 s a GiB; then READY_WAIT
+    "restore-test": ("homestead_restore_test", "_resolve", 1800),  # the restore, plus 120 s a GiB; then READY_WAIT
     # A host that is down: until the start request; after it, no limit by design.
     "self-data-handoff": ("homestead_self_data_worker", "HOST_LIMIT"),
     "self-data-prepare": ("homestead_self_data_prepare", "manifests", 3600),  # the binding pod's activeDeadlineSeconds
     "set-priority": ("homestead_priority", "PER_POD"),
-    "set-requests": ("homestead_requests", "status", 600),
+    "set-requests": ("homestead_requests", "PER_COPY"),  # a turn: a StatefulSet's copy, a Deployment's (_waves)
     "set-restart": ("homestead_set_restart", "LIMIT"),
     "share-remove": ("homestead_shares", "removal_progress", 1200),
     "smart-test": ("homestead_smart", "_progress", 600),  # once the drive no longer says the test runs
     "snapshot-delete": ("homestead_snapshot_delete", "TIMEOUT"),
+    "restart-prep": ("homestead_restart_prep", "TIMEOUT"),
     "snapshot-revert": ("homestead_revert", "WAIT"),  # one limit per phase
     "unraid-vm-import": ("homestead_unraid_vms", "FINISH_LIMIT"),  # and READY_LIMIT
     "volume-copy-move": ("homestead_copy_move", "status", 3600),  # plus 120 s a GiB

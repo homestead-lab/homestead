@@ -12,6 +12,7 @@ import homestead_alerts as ALERTS
 import homestead_api_keys as API_KEYS
 import homestead_auth as AUTH
 import homestead_fleet as FLEET
+import homestead_quiet_hours as QUIET
 import homestead_routes as MODULE_ROUTES
 import homestead_setup_code as SETUP_CODE
 import homestead_signins as SIGNINS
@@ -149,7 +150,13 @@ def remove_user(request):
     AUTH.delete_user(b.get("username"), request.user)
     ALERTS.forget_user(str(b.get("username") or "").strip().lower())
     SUMMARY.forget_user(str(b.get("username") or "").strip().lower())
-    signin(request, "user-removed", b.get("username"), detail=f"by {FLEET.words(request.user)}")
+    left = ""
+    try:
+        QUIET.forget_user(str(b.get("username") or "").strip().lower())
+    except Exception as error:      # the account is gone either way: what is left is said
+        print(f"quiet hours: {str(error)[:160]}", flush=True)
+        left = f"; its quiet hours setting was not removed: {str(error)[:120]}"
+    signin(request, "user-removed", b.get("username"), detail=f"by {FLEET.words(request.user)}{left}")
     return {"ok": True, "users": AUTH.list_users()}
 
 

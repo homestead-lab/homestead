@@ -17,7 +17,7 @@ existing ones cannot meet, and then becomes a component itself.
 
 **One name for each thing.** What runs from an image is an **app**, with
 "container" for the process inside it; "workload" is Kubernetes' word, kept
-only for the networking features that serve VMs too (workload VIPs and
+only for the networking features that serve VMs too (virtual IPs and
 Services, firewall policies). A machine in the cluster is a **host**; "node"
 appears only where Kubernetes' or Longhorn's own term is shown (node labels,
 selectors and tags, Longhorn nodes, the RWO access mode). The first page is
@@ -74,17 +74,27 @@ column headings are the one small upper-case label.
 
 ### The shape of a page
 
-1. **Header** (`UI.pageHeader`) - on the left, the page family's tabs when it has
-   them (added by `paint()`), then a one-line subtitle; on the right, on the
-   same line as the tabs, the actions: the cards/rows switch if the page has
-   one, `moreMenu()` for everything secondary, and one main button (`pri`) -
-   or `menuButton()` when the main action is a choice (＋ Import). Filters
-   that belong to the list, such as Containers' group chips, share the
-   subtitle's line.
-   On a phone, Containers and Virtual machines keep their page tabs above one
-   compact toolbar. Containers has a group picker, Options and Deploy; Virtual
-   machines has an All VMs scope label, Options and New VM. The count and
-   image-update or running state share one line below.
+1. **Header** (`UI.pageHeader`) - **one bar.** On a computer, `paint()`
+   lifts the page family's tabs and the header's buttons - `moreMenu()` for
+   everything secondary and one main button (`pri`), or `menuButton()` when
+   the main action is a choice (＋ Import) - into the top bar beside the
+   page's title (`liftPageBar`). There is no breadcrumb; the sidebar shows the
+   place, and the cluster switch is shown under the brand. What filters the list
+   stays on the page: the subtitle becomes the page's one toolbar line, with
+   the list's controls on its right - Containers' group picker ("Group: All
+   groups · 6"), a count pill, a search field. Containers' cards or rows is a
+   choice in ⋯ rather than a switch on that line.
+   **A phone** has its own one bar (`syncPhoneBar`): the menu, the page's
+   title, then search, ＋, the bell and the account. A page with tabs is
+   titled by its family's name over a picker of its pages ("Containers" over
+   "Running ▾"), which replaces the tab strip. ＋ does the page's main button
+   (Deploy, Create volume, New VM) for whoever may use it, and the page's own
+   copy of that button is hidden. The cluster switch is in the menu.
+   Refresh is not in the bar, because pulling the page down refreshes it.
+   The setup guide's button stays, and a long title ends in "…".
+   On the page, the summary
+   line keeps the list's controls on its right: Containers' group picker and
+   Options, Virtual machines' All VMs scope and Options, ⋯ elsewhere.
    `listOptions()` puts sorting, layout and platform visibility inside the
    standard action menu; preferences never add permanent toolbar rows. With
    no groups, a plain scope label replaces the picker.
@@ -119,10 +129,12 @@ column headings are the one small upper-case label.
   Running now, each with its progress - then Needs you: a new Homestead,
   container updates, failed image checks and failed jobs. All jobs opens every
   job with its log. Nothing floats over the page.
-- **On a phone**, refresh replaces the gear in the top bar; Settings stays in
-  the drawer and on the account button. Installed apps also refresh by pulling
-  down at the top of the content pane. Refresh updates the current page;
-  **Reload app** in the drawer reloads the whole app. Neither refresh action
+- **On a phone** (560 px and narrower), the page refreshes by pulling it down:
+  the installed app refreshes the current page from the top of the content
+  pane, and a browser tab uses the browser's own pull. The top bar has no
+  refresh button, for room. A tablet keeps the button in place of the gear.
+  Settings stays in the drawer and on the account button. **Reload app** in the
+  drawer reloads the whole app. Neither refresh action
   replaces unsaved settings, form pages, open dialogs or editors.
 
 ### Detail pages
@@ -195,6 +207,49 @@ after reloading the page. Returning rechecks the facts.
   Store catalogue are a service row or a setting row on the page, their fields
   in a standard dialog with its own Save.
 
+### Details sidebar
+
+A click on a row of things that have more to say - an app, a VM, a volume, a
+network share - opens the **details sidebar** at the right, over the list,
+which stays where it was so a person can go from row to row. It leads with the
+item's name and a line saying where it runs and what uses it ("lab · used by
+nextcloud, which is stopped"; an app's group, Ungrouped when it has none),
+then its main actions: words alone, the first one the main action (`pri`),
+three as buttons unless the kind says otherwise (`shown`), the rest in ⋯ at
+the right. Then a bar of tabs across the sidebar - Overview, then what the
+item has: Snapshots or Logs, Activity and Settings.
+
+- **Overview** is what needs attention, then a few short sections under
+  headings (`UI.section`) of tiles without icons (`UI.facts(pairs, { icons:
+  false })`): a volume's Space (a meter with its warning mark), Copies (a
+  tile per copy, its host and disk or Missing) and Protection (the last
+  snapshot and backup); an app's last lines of its log when it is in trouble
+  (`UI.logTail`), then its address in words ("192.0.2.20 port 8000"), host,
+  memory and uptime.
+- **Snapshots** and **Logs** show the item's own records - the snapshot
+  timeline and a compact backup list (`UI.list`), the last 200 lines of the log - with
+  the buttons for more.
+- **Activity** is what happened to it, newest first (`UI.activity`): the
+  cluster's recent events about it, an app's changes, a volume's snapshots
+  and backups, and an app's web check above them.
+- **Settings** is what the item is, as facts with their icons, and the
+  changes that can be made to it.
+
+A tab that needs the server - snapshots, a log, the events - reads it when it
+is first drawn: `detailsData(name, read)` asks for it and `detailsSlot(state,
+render)` draws a line while it is read, a notice if it could not be, then
+the result. What was read is kept for 30 seconds per item and read again on
+the page's next refresh; `detailsForget(name)` reads it again after a change,
+such as Take snapshot. A phone shows the sidebar as a sheet from the bottom.
+The page registers the kind once, `DETAIL_KINDS[kind] = { head(key),
+actions(key), shown?, tabs: [{ id, label, when?, html(key) }] }`, and opens
+it with `openDetails(kind, key)`; every paint of the page redraws an open
+sidebar with the new data, keeping its tab and scroll, and closes it when
+its item is gone. Escape, a click on the dimmed page or ✕ closes it and gives
+focus back. An item on a linked cluster names it (`head(key).cluster`), so
+the panel carries `data-cluster` as its row does and its actions go to that
+cluster. A host keeps its own page.
+
 ### Collections
 
 | Showing | Use | On a phone |
@@ -204,6 +259,44 @@ after reloading the page. Returning rechecks the facts.
 | Short, uniform tiles - services, links | A grid of small tiles | Two to a row, never one tall tile each |
 | A set of values - an endpoint, a bucket, a size | `.about-grid` on a page, `UI.facts` in a dialog | Two to a row, one panel |
 | Headline figures | `UI.stats` | Two to a row |
+
+**Every fact has an icon**, except the few tiles under a details sidebar's
+section heading, where the heading says what they are. A facts panel
+(`UI.facts`, `.about-grid`) shows an icon beside each label, so a panel is scanned by shape: an address, a
+size, memory, a host. The icon comes from the label (`UI.factIcon`, the first
+pattern in `FACT_ICONS` that matches); a third item in a pair names one
+instead. `.about-grid` markup gets the same icons in `paint()` and
+`modal()`, so pages and dialogs never draw them by hand. A new kind of fact
+adds a pattern to `FACT_ICONS` and a line to `tests/fact-icons.test.js`
+rather than falling back to the generic icon.
+
+**What needs a person is in the summary line**, not a card of its own. A list
+page's summary line leads with how things stand ("5 of 6 apps are running
+normally.", "906 GiB of 1,392 GiB is free.") and then names each item that
+needs a person as a link to its details, set apart by a dot. `UI.summary({
+head, parts, narrow })` builds it, each part a link (`run`), quiet words
+(`note`) or words in a tone, so no page writes the markup itself:
+"nextcloud-data is missing a copy · frigate-config is full in about 11 days".
+The row then says it again in place - a coloured edge, a short note - with the
+button that deals with it. A phone says the short form (`.sum-narrow`): "906
+GiB free. 2 volumes need attention". Sizes are written with thousands
+separators (`gibText()`).
+
+**Hover cards.** A status, a figure or a name that has more to say than a
+tooltip shows a card: a title and its chip, three or four facts with their
+icons, a small chart (`UI.spark`) or uptime strip (`UI.strip`) where the trend
+matters, and one link to the next step (`UI.card`). The element is marked
+`data-card="kind|key"` and the page registers `HOVER_CARDS[kind] = (key,
+element) => UI.card(...)`, so the card is built when the pointer arrives,
+never for every row. It opens after a short pause, at once on keyboard focus,
+and stays while the pointer is over it. A phone has no hover: a tap on an
+element that does nothing else opens its card at once, and a tap on a name or
+row that opens something still opens it, so there a press and hold opens the
+card. A card or tooltip opened by a tap stays until the next tap elsewhere. A
+tap on a button never shows the tooltip that names it. A card never holds the
+only way to act: its link leads somewhere the page or the details sidebar
+also reaches. With no card to build, the element's plain tooltip
+(`data-tip`) stands.
 
 A table marked `stack` needs nothing else: its cells are labelled from its
 headings, and long ones are laid across the card automatically. Keep the
@@ -219,11 +312,81 @@ sideways. A single host uses a card. Uptime bars and pod dots stay visible.
 Only short metrics remain in the phone matrix; selecting a host shows its
 storage and facts beneath it. Full host names remain in accessible labels and in the selected host heading.
 
-Compact container rows use `collectionDisclosure()` for their title. This
-native button expands facts and runtime objects directly under the row;
-`actionBar()` still holds the app actions. Sorting moves the detail with
-its parent, and refreshing keeps the disclosure state. A disclosure is a
-view control, separate from a row's app actions.
+**A row of a resource list** - the Containers page first, then the others -
+holds what a person scans for and nothing they look up: the name, with what
+it runs on beneath it; its state; the figures that change; its address; and
+its actions. A healthy item's state reads in quiet words (Running, Running, 3
+copies, with Update ready beside it when one waits); a problem is a chip, a
+short plain reason beside it (`UI.reason`: "Responses take 2.4 seconds.",
+"The web check fails."), and a coloured edge on the row (`wl-problem bad` or `warn`), so
+problems are found by scanning the edge. The check's own figures (HTTP 200 ·
+2840 ms) are for the hover card. The actions are one labelled button that
+fits the item's state - the update when one is waiting, the logs when it is
+in trouble, Start when it is stopped, otherwise opening the app - then ⋯ with
+the actions people reach for, under group headings (an item's `group` in
+`actionBar()`: Use, Change, Remove). The labelled button is words alone
+(`plain`, so `enhanceActions()` adds no icon); a table too narrow for words
+shows its icon instead. Where nothing needs doing and no action fits every
+item, as on Volumes, a row has ⋯ alone and a labelled button only when one is
+needed: Rebuild copy when a copy is missing, Expand volume when it fills up.
+Volumes' columns are Volume, Attached to, Copies (dots, and under them what is
+missing or how far a rebuild is, `UI.reason(…, { under: true })`), Usage (files against the file system, and a
+Full in … chip under it), Last used and actions.
+Virtual machines' columns are VM, Status ("Running", "Shut down", or a chip
+and its reason), Address, CPU, Memory and actions; the labelled action is
+Open console while a VM runs, Start VM when it is shut down, and Edit settings
+when it cannot start. The summary names the VMs that are shut down. Its
+sidebar's tabs are Overview (address, size, memory, disk activity, host),
+Disks, Activity and Settings; the VM page keeps every other detail.
+Data protection is four sections, each a tab in the top bar: Volumes,
+Schedules, Restore tests and Settings. Volumes' summary says how recent the
+backups are ("No volume has a backup from the last day.") and links each
+volume whose protection needs a person; its columns are Volume, Protection
+in words ("Snapshot every hour, 24 kept"), Last snapshot, Last backup,
+Restore test and actions (Back up now, or Protect volume when nothing
+protects it), then one line for what was kept after a restore or a deletion,
+and where backups are stored. A volume's sidebar shows its problem with the
+fix, the schedules that protect it by group and every restore point, with
+Snapshots, Backups and Restore tests tabs. Schedules is one table - what each
+does, when, which groups and volumes, its last and next run - under the clash
+that needs fixing. Settings holds the backup target, backup storage, the
+groups, housekeeping, previous volumes and consistent snapshots.
+Network shares' summary says how many shares are served and where Windows
+finds them; the SMB and NFS servers are a line each in one card, with what
+their cards used to explain in ⋯; a row's action is Edit share. A share's
+sidebar says plainly when guests can change files, with Change access, then
+its Windows path, NFS path, storage and users, with Access and Activity tabs.
+Hosts are cards on a computer and the comparison on a phone, unless a layout
+was chosen in ⋯. The summary says how many hosts are ready and which can
+restart without stopping an app; each card shows its uptime, CPU, memory and
+disks, what runs on it, whether a restart is safe ("A restart stops frigate:
+No other host has a Google Coral USB."), and Restart host… and Start
+maintenance…. Its temperature shows only when the probe is waiting or a
+sensor runs warm; the disks' hover card and the host's page have the rest.
+Portal's summary names each link that answers slowly or not at all, in its
+colour, once the links are checked; a tile's hover card gives its answer,
+address, how it is checked and Open.
+Networking's Overview says in one line how many items need attention and
+what works ("3 virtual IPs and 3 services are working."), in place of the
+three figure cards; the load balancer is named there when it is short of agents.
+Cluster's summary says how the platform is, how many hosts are ready, how many
+voting hosts can fail, and the versions. Suggestions come first; the hosts are
+one line that links to Hosts; the platform services are a row of status items
+whose copies show on hover; the control plane and its votes are folded below.
+Settings' summary says whether Homestead is up to date and how many of its
+background checks need attention; Homestead's health lists only those checks,
+with the rest behind Show all.
+The Dashboard's summary names the items that need attention, as links to
+Health (a long reason is the link's tip). Host health shows each host's CPU
+and memory, and its temperature only when the probe waits, its reading is old
+or a sensor runs warm; the host's state opens a card with the rest. The default
+layout has one Busiest apps card in place of Top CPU and Top memory, which a
+saved layout keeps.
+The rest, and the facts the row leaves out, such as the image and how long it
+has run, are in the details sidebar, which a click on the name opens; a
+pause on the name or the state shows a hover card. The page's summary line
+says how many items work normally and links each one that does not to its
+details.
 
 The form exception: a button that edits a form laid out as a table - the ✕
 that removes a row being typed - is a plain button marked `data-form-row`.
@@ -295,7 +458,7 @@ Homestead is a working tool: show more at once, pad less.
   `details.actionmenu` where a card builds its own). Delete always lives in
   `…`, never as a full button in a row. Container and VM cards share one
   shape: name and state, a row of facts, what it runs, then the buttons. An
-  open `…` menu is lifted to the page (`ui.js`), so a card's blur or overflow
+  open `…` menu is lifted to the page (`ui.js`), so a card's overflow
   never clips it; items close it with `this.closest('details').open=false`,
   which still works there.
 - **A list is shorter than its cards.** A table a page offers as the
@@ -425,6 +588,19 @@ thing everywhere; say what happens to the person's apps and data before how
 it works.
 
 ### Dialog shapes
+
+Start with the decision. When an action cannot proceed, give the reason
+and the next useful step first. Keep risks that a person can accept
+separate from required changes. Keep downtime, data loss and the affected
+apps visible. Use `UI.facts(pairs, {rows:true})` for a short description
+of each effect. Put supporting calculations and sources under a named
+`UI.more` disclosure.
+
+The shared header builds a **Sections** menu for long dialogs with multiple
+destinations, including older forms. Use meaningful headings and disclosure
+names. Dialogs with their own section navigation keep it. On a disabled
+action, the footer can link to an invalid field, outstanding confirmation
+or blocking issue. Following that link never grants consent or submits.
 
 Every dialog is one of five shapes, built by `UI.dialog(spec)` so they read
 the same way: **review** (before something happens), **form** (a change to
@@ -565,8 +741,10 @@ and one that fits leaves the list. Never add a dialog to it.
 
 **Explanations read short on their own.** In any dialog, a paragraph or small
 print of more than about 100 characters - a lead, help under a field, a note -
-shows its first sentence and an inline **More** for the rest
-(`condenseDialogProse`). Write the first sentence to stand alone; put the why
+shows its first sentence and an inline **More** for the rest.
+With several explanations, the header offers one **More detail** switch.
+Each explanation stays beside the field it describes.
+Write the first sentence to stand alone. Put the reason
 and the caveats after it. When a dialog nears its budget, cut what it says
 twice, move identifiers and arithmetic into `UI.more`, or split it into
 sections - never raise the budget for one screen.
@@ -765,8 +943,9 @@ without backdrop blur, which in software rendering made a long dialog take
 seconds to draw, so judge the glass effect in the app, not from the captures.
 
 A new page is added to `scripts/audit_pages.mjs` and a new dialog to
-`scripts/audit_dialogs.mjs`, with demo data in `web/js/demo.js` if it needs
-any, so CI checks it from then on.
+`scripts/audit_dialogs.mjs`, with demo data in the demo file for its API area
+(`web/js/demo-<area>.js`, listed in CONTRIBUTING.md) if it needs any, so CI
+checks it from then on.
 
 
 ### Dialog contact sheets
@@ -897,8 +1076,8 @@ Keyboard reordering continues to use the normal card and live announcements.
 - `UI.insightList` is the compact shared row for observations: status dot, title, one brief explanation, status text and a review action. `UI.statusDot` also marks Jobs list entries and cards. Keep color accompanied by words.
 - Dashboard additions are optional account widgets. Do not insert them into existing saved layouts. Fetch only sources required by mounted widgets, share requests and reuse the existing Jobs refresh loop. Platform/host checks complement image checks in the Updates widget.
 - Backup freshness shows recorded external-backup ages and missing copies. A schedule, replica or snapshot is not proof of a successful external backup. Do not assume a daily recovery target for a weekly schedule.
-- Image selection ends with **Review selected** in `UI.actions`; checking registries is secondary. Review and acknowledgement still precede mutation. Keep policy and exact image/capacity detail in disclosures.
-- `rolloutProgress` uses `UI.progress` and `UI.checklist` for download, replacement pods and readiness. Show download percentages only with byte totals; old-pod readiness is not overall update progress. Finished queues count successfully updated apps. Preserve last-known progress under a disconnect notice.
+- Image updates use one dialog. Show the exact changes beside the selected apps, refresh the review when the selection changes and require fresh approval before updating. Keep policy, image and capacity details in disclosures. Checking registries is secondary.
+- `rolloutMarkup` uses `UI.progress` and `UI.checklist` for download, replacement pods and readiness. Show download percentages only with byte totals; old-pod readiness is not overall update progress. Finished queues count successfully updated apps. Preserve last-known progress under a disconnect notice.
 - SMART defaults stay **1 reallocated → warning; 1 pending / uncorrectable → critical**. Explain historical counts in tooltips and preserve user thresholds. The [smartmontools manual](https://github.com/smartmontools/smartmontools/blob/main/src/smartd.conf.5.in) reports nonzero pending and offline uncorrectable counts by default; severity mapping is Homestead's conservative policy, not a prediction of remaining drive life. [K3s embedded-etcd guidance](https://docs.k3s.io/datastore/ha-embedded) recommends an odd number of servers and at least three for high availability.
 
 

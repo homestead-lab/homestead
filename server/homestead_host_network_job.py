@@ -505,8 +505,9 @@ def kubelet_back(read, node, ref):
     return any(t > after for t in heard) or (renewed is not None and renewed > after)
 
 
-def _applied(spec, ref, node, elapsed, now):
+def _applied(spec, item, node, elapsed, now):
     """The change is applied: look, and confirm only on a full answer."""
+    ref = item["ref"]
     if elapsed < 15:
         return "running", 20, f"Applying on {node}"
     hostrun = spec.bound()[0]
@@ -519,13 +520,22 @@ def _applied(spec, ref, node, elapsed, now):
     if gave_up:
         return gave_up
     needs, also = spec.needs(ref), spec.also_waiting(ref, lines)
-    if {*needs, "ARMED"} <= words and not also:
-        wait = spec.before_confirm(ref, words, elapsed, now)
-        if wait:
-            return wait
-        out, _ = hostrun.run(node, spec.confirm_script, timeout=45, **held(spec, ref))
-        if "CONFIRMED" not in out:
-            return "running", spec.confirming_at, spec.confirming(ref)
+    # A confirm sent in an earlier round whose answer was lost: its timer is
+    # stopped, the host is up on the new network, and the rollback never ran.
+    # That is a confirm, not a host that never came up (#1703).
+    lost = "confirm_asked" in ref and set(needs) <= words and not also and not {"ARMED", "ROLLEDBACK"} & words
+    if lost or {*needs, "ARMED"} <= words and not also:
+        if not lost:
+            wait = spec.before_confirm(ref, words, elapsed, now)
+            if wait:
+                return wait
+            # Saved before it is sent: once the timer is stopped, a later round
+            # no longer sees it armed, even when this answer is lost.
+            ref["confirm_asked"] = now
+            _save(item)
+            out, _ = hostrun.run(node, spec.confirm_script, timeout=45, **held(spec, ref))
+            if "CONFIRMED" not in out:
+                return "running", spec.confirming_at, spec.confirming(ref)
         ref.update(stage="confirmed", since=now)
         return "running", spec.confirmed_at, spec.confirmed(ref, lines)
     if elapsed > spec.rollback_seconds + 60:
@@ -585,7 +595,9 @@ def _confirmed(spec, item, node, elapsed, now):
                 if code is None:
                     unsure = True
                 else:
-                    refused = (err or out or f"exit code {code}")[-160:]
+                    # What the host printed goes to the job's Log; the message names the exit code.
+                    OPS.note_output(item, [(err or out)[-160:]])
+                    refused = f"exit code {code}" + (", its output is in the job's Log" if (err or out).strip() else "")
                     ref.pop("restart_asked")
                     _save(item)
     if "restart_asked" in ref:
@@ -634,7 +646,7 @@ def _step(spec, item, now):
     if ref["stage"] == "unconfirmed":
         return _still_unconfirmed(spec, ref, now)
     if ref["stage"] == "applied":
-        return _applied(spec, ref, node, elapsed, now)
+        return _applied(spec, item, node, elapsed, now)
     if ref["stage"] == "confirmed":
         return _confirmed(spec, item, node, elapsed, now)
     if ref["stage"] == "restarting":

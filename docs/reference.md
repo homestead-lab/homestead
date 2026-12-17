@@ -74,7 +74,7 @@ changes nothing. An install can be unattended with its answers given ahead
 and `HS_VERSION`; `--help` lists them.
 Underneath, k3s and RKE2 installs come from
 [`scripts/bootstrap-k3s.sh`](../scripts/bootstrap-k3s.sh) (`--rke2` for RKE2),
-which can also be run directly. The
+whose direct server and add-ons modes require `HS_VERSION_POLICY=custom`. Direct joins require the exact running distribution release. The
 [k3s guide](https://github.com/homestead-lab/homestead/wiki/Installing-on-k3s) and the
 [RKE2 guide](https://github.com/homestead-lab/homestead/wiki/Installing-on-RKE2) walk
 through all of it.
@@ -296,7 +296,7 @@ Node detail shows drive identity, capacity, temperature, SMART health, error
 counters, power-on hours, and per-disk read/write MB/s. Administrators can run
 short or extended self-tests after an explicit confirmation; tests and their
 progress remain in Activity through browser refreshes and Homestead restarts.
-Settings → Monitoring thresholds controls temperature and media-error warnings.
+Settings → Monitoring controls temperature and media-error warnings.
 USB/SATA bridges and virtual disks that do not expose SMART are labelled as
 unsupported instead of being treated as failed drives.
 
@@ -395,7 +395,7 @@ profiles.
 
 ### Choosing the catalogue
 
-**Settings → App Store catalogue** points the App Store at any feed in the
+**Settings → Connections → App Store catalogue** points the App Store at any feed in the
 Community Applications format - a mirror, or your own list of templates - and
 **Use Community Applications** goes back to the public one. The App Store says
 which feed it is reading. `COMMUNITY_CATALOG_URL` sets the default for a whole
@@ -474,11 +474,19 @@ that node holds (per Service, the shared `kube-vip.io/leaseName` lease, or
 its Services carry it in `status.loadBalancer.ingress`, which kube-proxy builds
 its rules from. States: working, not reachable (announced, not carried), no
 node answers (endpoints ready, not announced), nothing running, port taken
-(ServiceLB). kube-vip 1.2.3 can announce a shared address without recording
-it; the leader checks every 30 seconds and patches the missing status where a
-live lease shows a node answering, logs it, and shows it on the page. An
-address still unreachable after a minute raises an alert. Node cards and the
-Architecture view show the same placement.
+(ServiceLB). On k3s 1.26.2 and later, where ServiceLB runs beside kube-vip
+(and on RKE2 with ServiceLB on), ServiceLB empties the status of the kube-vip
+Services too, although they carry kube-vip's `loadBalancerClass`: on every
+change to a Service's EndpointSlices (a pod restart, a rollout) and on every
+resync, every 10 hours, each time with an `UnAvailableLoadBalancer` event.
+kube-vip (read up to 1.2.4) writes a Service's status only when it takes the
+Service or wins its lease, so it does not write it back. The leader looks every
+5 seconds, with a full pass every 30, and writes the missing status back where
+a live lease shows a node answering, logs it, and shows it on the page.
+Meanwhile new connections to some ports of the address can fail: about 2
+seconds, measured at one resync. An address still unreachable after five
+minutes raises an alert. Node cards and the Architecture view show the same
+placement.
 
 **Expose workload** creates either a cluster-only Service or a LAN-facing
 LoadBalancer Service. Automatic allocation chooses an unused IPv4 address from
@@ -495,14 +503,14 @@ pools. Service creation uses the existing Service permission and copies the
 selected Deployment's selector from the server rather than trusting browser
 input.
 
-### Workload VIPs
+### Virtual IPs
 
 kube-vip announces whatever address a Service asks for, and a plain Harvester
-install has nothing handing addresses out. **Networking → Workload VIPs →
-＋ Add VIPs** keeps addresses for Homestead to give to Services - one, or a
+install has nothing handing addresses out. **Networking → Virtual IPs →
+＋ Add virtual IP** keeps addresses for Homestead to give to Services - one, or a
 range of up to 64, with a label saying what they are for. Keep them outside
 your router's DHCP range. Automatic VIPs come from these first, then from any
-Harvester IP pool, and the **Specific VIP** picker on Deploy, Import and
+Harvester IP pool, and the **Specific virtual IP** picker on Deploy, Import and
 elsewhere lists them by label. Node addresses and addresses already recorded
 as a device under IP addresses are refused, and a VIP can be let go only while
 nothing uses it. They appear under IP addresses as VIPs too.
@@ -738,7 +746,7 @@ a plain-HTTP LAN address; Settings says so there instead.
    Settings; on iPhone and iPad (iOS 16.4 or later), tap Share → **Add to Home
    Screen** and open Homestead from the Home Screen, since iOS delivers
    notifications only to installed web apps.
-2. In **Settings → Notifications on this device**, choose **Turn on
+2. In **Settings → Personal → Notifications on this device**, choose **Turn on
    notifications** and pick what this device hears about:
 
 | Kind | What it covers |
@@ -773,7 +781,7 @@ install the app; if installation still fails, add an Access **Bypass** policy fo
 
 Homestead has an MCP server at `POST /mcp` (Streamable HTTP, stateless JSON-RPC)
 so agents such as Claude Code can manage the cluster. It is off by default: an
-administrator turns on **AI agents (MCP)** in Settings → Access, and `/mcp`
+administrator turns on **AI agents (MCP)** in Settings → Users and access, and `/mcp`
 answers `404` while it is off.
 
 It is reached only with an [API key](wiki/API.md) made with **Allow AI agents
@@ -798,7 +806,15 @@ Kubernetes API answers, each copy of Homestead and which one leads, every
 background task (live charts, alerts, long-term stats, app usage history,
 rebalance after a host returns, hardware detection, cluster moves) with when it last did its work and its last error, the node
 probe (nodes running it, reporting, and with drive health), SMB status, the
-permissions check, backup storage and MQTT. SMB can be switched off from Settings → Hardware and storage → Add-ons -
+permissions check, backup storage and MQTT. A background task that keeps
+failing (three rounds in a row, two for a task that runs every half hour or
+less often, for at least 5 minutes) or stops also raises
+an alert (**Homestead tasks**, in [notifications](notifications.md)), critical
+for Jobs and Alerts; a hung Alerts task cannot raise its own, and is handed
+over instead (see Redundancy). At
+start-up the permissions check, the node probe upgrade and the update
+strategy are tried again, from 30 seconds apart up to 10 minutes apart, until
+the Kubernetes API answers. SMB can be switched off from Settings → Hardware and storage → Add-ons -
 shares stop being served, and their volumes, settings and passwords are kept -
 and on again, which installs it if the cluster has none.
 
@@ -817,13 +833,21 @@ alerts and sending push notifications, advancing moves between clusters - is
 done by a leader, elected with a Kubernetes Lease (`homestead-leader`) the
 way Kubernetes' own controllers elect theirs; if the leader's node dies the
 lease runs out and another copy takes over within about fifteen seconds, and
-a copy shutting down hands it over at once. Files on the data volume that are
+a copy shutting down hands it over at once. A leader whose Alerts or Jobs
+task hangs - has not finished a round, failed or not, for ten of its periods
+and at least 5 minutes - hands it over too; with one copy it takes it back
+about fifteen seconds later. A task that finishes its rounds but fails them
+keeps the lease, since another copy would fail the same way; its alert says so. Files on the data volume that are
 read and written back - job records, alert history, push subscriptions,
 moves - are changed under a lock every copy honours (an `flock` on the shared
 volume, which Longhorn's NFS-backed RWX volumes carry between pods), and
 written through temporary files of their own. Sign-ins are signed tokens, so
 any copy accepts them. Updates roll one copy at a time, so an update no
-longer takes Homestead away either.
+longer takes Homestead away either: a copy that is stopping leaves the Service
+first, answering for 5 more seconds while a new copy takes over, then takes no
+new request and finishes the ones in flight (up to 20 seconds) before it exits,
+all inside the pod's 30 seconds. With one copy that is replaced rather than
+rolled (the Recreate strategy), it does not wait the 5 seconds.
 
 Job-history writes require a working shared filesystem lock; lock failures do
 not fall back to a process-local lock. On Linux, Homestead flushes the file and
@@ -1208,7 +1232,7 @@ have yet. Grant it once, wherever you use `kubectl` (a Rancher
 **Kubectl Shell** will do):
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.9.0/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.9.1-dev.50/deploy/rbac.yaml
 ```
 
 `deploy/rbac.yaml` holds only the permissions - the ServiceAccount, roles and
@@ -1219,7 +1243,7 @@ it cannot update its role.
 Command-line deployment is also available:
 
 ```bash
-TAG=2.9.0 HOST=rancher@your-harvester-node ./scripts/deploy.sh
+TAG=2.9.1-dev.50 HOST=rancher@your-harvester-node ./scripts/deploy.sh
 ```
 
 ## Image update behaviour
@@ -1359,7 +1383,12 @@ now, back up now, or restore.
 The weekly trim is Homestead's own: once a week, Saturday at 04:00 UTC unless
 moved, a `weekly-trim` job trims every attached Longhorn volume through
 Longhorn's `trimFilesystem` action, one at a time, and skips detached volumes
-and VM disks (Block volumes), naming them. **Housekeeping** shows the last
+and VM disks (Block volumes), naming them. A shared (ReadWriteMany) volume is
+trimmed on its host instead: Longhorn stops a shared volume's trim after one
+minute, which is too short for a large volume on hard disks, so Homestead runs
+`fstrim` through the volume's share-manager mount itself, in 4 GiB sections,
+over as many job steps as it takes. **Trim now** on a shared volume starts the
+same job for that one volume. **Housekeeping** shows the last
 result, **Run now**, **Change time** and the switch (`GET /api/weekly-trim`,
 `POST /api/weekly-trim/run` for operators, `POST /api/weekly-trim/settings`
 with `enabled`, or `weekday` 0-6 from Monday and `hour` 0-23 in UTC, for
@@ -1884,7 +1913,7 @@ treated as the platform's by name (`kube-*`, `cattle-*`, `harvester-*`,
 `u-xxxxx`, `user-xxxxx`), or by the annotation Rancher sets on the namespaces it
 considers its own.
 
-**Settings → Namespaces** lists yours with what each holds - apps, stateful
+**Settings → Hardware and storage → Namespaces** lists yours with what each holds - apps, stateful
 sets, volumes and VMs - and how many platform namespaces are hidden. An admin
 can create a namespace there, and delete one only when it is empty and its name
 is typed; `default`, the namespace new workloads go to (`DEFAULT_NS`), and the
@@ -1980,11 +2009,13 @@ menu - usually its web UI - and its card links to that one first.
 
 ## When a node fails
 
-Each container chooses what happens when its node stops answering: move to
-another node after about 15 seconds (new containers' default), wait for its
-node to come back (for hardware-bound apps), or Kubernetes' five-minute
-default. **If a node fails** on Containers sets every container in one list;
-each editor has it under *Placement*. The choice is the pod's tolerations
+Each container chooses what happens when its host stops answering: move to
+another host 15 seconds (new containers' default) or 90 seconds after
+Kubernetes marks the host not ready, which takes about a minute; wait for its
+host to come back (for hardware-bound apps); or Kubernetes' default, five
+minutes after that mark. A time set outside Homestead is shown and kept.
+**If a host fails** on Containers sets every container in one list; each
+editor has it under *Placement*. The choice is the pod's tolerations
 for the unreachable and not-ready taints, so it shows for containers made
 elsewhere too. A moved container's single-host volume follows it only if Longhorn releases
 it from the failed host: its *Pod Deletion Policy When Node is Down* set to
@@ -2054,7 +2085,7 @@ Homestead wrote and leaves any added by hand or by a chart.
 
 An app can **start after** other apps: a database before the app that uses
 it, say. The setting is the `homestead.io/starts-after` annotation on its
-Deployment. From it Homestead renders a start gate, a small init container
+Deployment. The apps it names can be Deployments or StatefulSets. From it Homestead renders a start gate, a small init container
 (`homestead-start-gate`) that is always first in the pod. It waits until each
 app it names answers on its Service's TCP port, then exits, and only then do
 the app's own containers start. A Service routes only to pods that are ready,
@@ -2086,8 +2117,11 @@ several apps by hand) is left to the gate, which does the waiting.
 - **What changes:** saving, changing or clearing it restarts the app once;
   saving the same setting again restarts nothing. An unrelated edit keeps it as
   it is, even when an app it waits for has since been removed (an alert names
-  that app). The first gate saved pre-pulls its pinned `alpine` image to every
-  host, so a cold boot without internet can still start a rescheduled app.
+  that app). The gate runs Homestead's own image, of the release that wrote it,
+  and keeps that image until its setting changes, so upgrading Homestead
+  restarts no gated app. The first gate saved pre-pulls the image to every host
+  that does not have it, so a cold boot without internet can still start a
+  rescheduled app.
 - **Flux and Argo CD:** an app they apply is never written. Edit shows the
   annotation and the gate as lines to commit (for a HelmRelease, as chart
   values, or a post-renderer patch when the chart takes no extra init
@@ -2096,7 +2130,10 @@ several apps by hand) is left to the gate, which does the waiting.
   rolled back. They get the gate's timeout on top of the usual 10 minutes;
   after that the job fails, and says so, without rolling back.
 - **API:** `GET /api/workloads/starts-after?ns=&name=` (viewer) gives the
-  setting, the gate's state, who applies the app and the apps to choose from.
+  setting, the gate's state, who applies the app and the apps to choose from
+  (`candidates`: `{ns, app, kind, stopped, services}`, Deployments and
+  StatefulSets), and `hint`: the rules worth adding (below), each
+  `{ns, app, service, port, provides}`.
   `POST /api/workloads/starts-after` (operator) saves `{ns, name, after:
   [{ns, app, service, port}], timeout, on_timeout}`, with Edit's checks;
   with `"lines": true` it saves nothing and answers `{git}`, the lines to
@@ -2104,8 +2141,22 @@ several apps by hand) is left to the gate, which does the waiting.
   object as `starts_after`. Both take `"restore_gate": true` to render a gate
   changed outside Homestead from the setting again: the same setting saved
   again without it is no change. The Apps list's rows carry
-  `starts_after`, `start_gate` and `start_wait`; a start plan carries
-  `waits_for`, and `waits_for_error` when that could not be read.
+  `starts_after`, `start_gate`, `start_wait` and `start_hint`
+  (`{ns, app, provides}` only); a start plan carries `waits_for`, and
+  `waits_for_error` when that could not be read.
+- **Hints:** an app whose settings or ConfigMaps name a database, cache or
+  broker it has no rule for (the links Architecture draws, see "Links
+  between apps" in `docs/security.md`) gets a hint on its row, in its status
+  card and in its details. It is offered only for a Deployment that can
+  wait, a target that is the only app behind its Service, is not stopped and
+  does not use the app in turn, and a rule that passes every check above on
+  a fresh read and fits under the 10-app limit. None is offered while the
+  links, the StatefulSets or the Services cannot be read, or when the links
+  were last read more than two minutes ago. Edit's form uses only links
+  already read, never a new reading. For an operator the row's button opens
+  Edit at Placement, where the hinted app comes first in Starts after's
+  list; nothing is filled in, and only Edit's save writes, after its
+  review.
 
 ## Workload logos
 
@@ -2122,6 +2173,9 @@ authenticated.
 
 ## Configuration
 
+With the Helm chart, a setting that has no chart value of its own is set in
+`extraEnv`, for example `--set 'extraEnv[0].name=SESSION_TTL_HOURS' --set-string 'extraEnv[0].value=24'` (quoted, so zsh leaves the brackets alone).
+
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
@@ -2129,6 +2183,7 @@ authenticated.
 | `DATA_DIR` | `/data` | persistent operation history, audit, and workload-icon cache directory |
 | `DEFAULT_NS` | `lab` | namespace for new workloads |
 | `SMB_NAMESPACE` | `lab` | namespace containing the managed Samba deployment |
+| `SAMBA_UID`, `SAMBA_GID` | `100`, `101` | the user and group Samba uses on shared volumes (the chart's `samba.uid` and `samba.gid`) |
 | `SAMBA_IMAGE` | `dperson/samba:latest` | image Samba is installed from when the first share is created |
 | `NFS_IMAGE` | `pedroetb/nfs-server:v2.4.0` | image used by the optional NFSv4 server |
 | `STORAGE_CLASS` | `longhorn-r2` | default StorageClass for new volumes, VM disks, moves and the object store while it exists and is usable; else the class the cluster marks as default, else the first of `longhorn-r2`, `harvester-longhorn`, `longhorn` (the manifest sets `longhorn`; the chart leaves it empty) |
@@ -2138,9 +2193,13 @@ authenticated.
 | `SESSION_MAX_DAYS` | `90` | hard limit on a session's age, however active |
 | `ENABLE_NODE_POWER` | `true` | Guarded, admin-only reboot/shutdown; set `false` to disable |
 | `COMMUNITY_CATALOG_URL` | AppFeed | the App Store's default catalogue feed; Settings can override it |
-| `FILES_IMAGE` | `alpine:3.20` | image of the helper pod that browses and edits files on a volume |
-| `FILES_SESSION_SECONDS` | `1800` | how long that helper pod may live |
+| `FILES_IMAGE` | Homestead's own image | image of the helper pod that browses and edits files on a volume |
+| `FILES_SESSION_SECONDS` | `14400` | how long that helper pod may live (4 hours) |
+| `FILES_IDLE_SECONDS` | `60` | how long that helper pod stays after the last action in the file manager |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | empty | require Cloudflare Access's signature on requests through a tunnel |
+| `HOMESTEAD_HELM_RELEASE` | empty | the Helm release Homestead was installed as; the chart sets it, so Settings gives the release's `helm upgrade` for permissions instead of `deploy/rbac.yaml` |
+| `HOMESTEAD_NODEPROBE_AUTO_INSTALL` | `true` | install the node probe at start; `false` leaves it to Cluster → Add-ons (the chart's `nodeprobe.enabled`) |
+| `REGISTRY_AUTH_HOSTS` | empty | comma-separated sign-in servers trusted with registry credentials, for a registry whose sign-in server is on another host |
 | `PUSH_CONTACT` | project URL | the `mailto:` or `https:` contact push services see in Homestead's VAPID token |
 
 ## Local verification
@@ -2213,8 +2272,7 @@ account; request bodies over 8 MB are refused.
 ### Drive health
 
 Each drive carries a verdict — healthy, needs attention, critical, or not
-reported — drawn from its SMART counters against the thresholds in **Settings →
-Drive health policy**, not from the drive's own overall-health bit, which reads
+reported — drawn from its SMART counters against the thresholds in **Settings → Monitoring → Drive health**, not from the drive's own overall-health bit, which reads
 PASSED until failure is imminent. Where a drive reports a measure of remaining
 life it is shown as a percentage: NVMe endurance used, a SATA SSD's life-left
 attribute, or failing both, how close the worst pre-failure attribute sits to
@@ -2326,10 +2384,10 @@ docs/wiki/                    the wiki's pages, published by .github/workflows/w
 
 Every `vMAJOR.MINOR.PATCH` tag runs the full test suite and publishes an
 `amd64`/`arm64` image to GitHub Container Registry with SBOM and provenance.
-For a release such as `v2.9.0`, the workflow publishes:
+For a release such as `v2.9.1-dev.50`, the workflow publishes:
 
 ```text
-ghcr.io/homestead-lab/homestead:2.9.0
+ghcr.io/homestead-lab/homestead:2.9.1-dev.50
 ghcr.io/homestead-lab/homestead:2.8
 ghcr.io/homestead-lab/homestead:2
 ghcr.io/homestead-lab/homestead:latest
@@ -2340,8 +2398,8 @@ The workflow authenticates with its short-lived `GITHUB_TOKEN`; no registry
 password is stored in the repository. Create and publish a release with:
 
 ```bash
-git tag v2.9.0
-git push origin v2.9.0
+git tag v2.9.1-dev.50
+git push origin v2.9.1-dev.50
 ```
 
 The official Homestead package is public and can be pulled without registry credentials.

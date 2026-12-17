@@ -9,16 +9,19 @@ function diskRowsHtml(node, disks, harvester) {
   return disks.map(d => {
     const [word, tone] = DISK_ROLE[d.role] || [d.role, "neutral"];
     const lh = d.longhorn.map(x => {
-      const pct = x.size_gb ? Math.round(x.used_gb / x.size_gb * 100) : 0;
+      // The filesystem's whole use against its whole capacity, as df shows it: Longhorn's
+      // reserve is not taken off, so the bar cannot pass 100 percent.
+      const whole = x.capacity_gb || x.size_gb;
+      const pct = whole ? Math.min(100, Math.round(x.used_gb / whole * 100)) : 0;
       return `<div class="disk-lh">
         <div class="between"><span class="mono xs">${esc(x.path)}${x.type === "block" ? ` ${UI.chip("V2", "info")}` : ""}</span>
-          <span class="mono xs">${esc(sizePair(x.used_gb, x.size_gb))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${x.replicas} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
+          <span class="mono xs">${esc(sizePair(x.used_gb, whole))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${x.replicas} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
         ${meter(pct, "", "disk")}
         ${x.reserved_gb > 0 ? UI.more('Capacity breakdown',UI.facts([
           [x.type==='block'?'Store capacity':'Filesystem capacity',esc(sizeText(x.capacity_gb))],
           ['Reserved by Longhorn',esc(sizeText(x.reserved_gb))],
           ['Capacity after reserve',esc(sizeText(x.size_gb))]
-        ])+`<p class="ui-help">The usage bar does not include Longhorn’s reserve.${x.type==='block'?'':' The filesystem capacity is smaller than the device because the filesystem uses some space itself.'} Making the system partition larger does not make this store larger.</p>`) : ''}
+        ])+`<p class="ui-help">The usage bar is the whole ${x.type==='block'?'store':'filesystem'} against its full capacity${x.type==='block'?'':', including the host’s own files when Longhorn shares it'}. Longhorn does not place new copies in its reserve.${x.type==='block'?'':' The filesystem capacity is smaller than the device because the filesystem uses some space itself.'} Making the system partition larger does not make this store larger.</p>`) : ''}
         ${!x.ready ? `<div class="badtext xs disk-why">${esc(x.missing || x.problem || "Longhorn reports that this disk is not ready")}</div>` : ""}
         <div class="row disk-tags">${(x.tags || []).map(t => UI.chip(t, "info")).join("")
           || '<span class="dim xs">No tags</span>'}
@@ -126,21 +129,30 @@ window.nodeDisksPaint = async node => {
 /* Every node's disks in one place, from Volumes or Settings. */
 window.lhDisks = async () => {
   modal("Disks", '<div class="empty"><span class="spin2"></span>Reading every host</div>', true);
+  const revision = window.dialogRevision;
   try {
     const inv = await loadDisks(true);
-    $("#mbody").innerHTML = `<p class="dim small" style="margin-top:0">${inv.harvester
-      ? "Harvester lists each host's disks. Adding a disk lets Harvester format it and give it to Longhorn, as its own dashboard does."
-      : "Longhorn stores data in folders where a disk is mounted, or on a raw device for the V2 engine."}</p>
-      ${Object.entries(inv.nodes).map(([node, disks]) => `<div class="sec">${esc(node)}</div>${nodeTagsLine(node, inv)}${diskRowsHtml(node, disks, inv.harvester)}`).join("")
-        || '<div class="empty small">No host has reported its disks yet.</div>'}`;
+    if (revision !== window.dialogRevision) return;
+    const entries = Object.entries(inv.nodes);
+    const attention = disks => disks.filter(d => d.v2_preparation || d.longhorn.some(x => !x.ready || x.evicting || x.problem || x.missing)).length;
+    const anyProblems = entries.some(([,disks]) => attention(disks));
+    const hosts = entries.map(([node, disks], index) => {
+      const problems = attention(disks);
+      const summary = node + " · " + disks.length + (disks.length === 1 ? " disk" : " disks")
+        + (problems ? " · " + problems + (problems === 1 ? " needs attention" : " need attention") : "");
+      return UI.more(summary, nodeTagsLine(node, inv) + diskRowsHtml(node, disks, inv.harvester),
+        problems > 0 || (!anyProblems && index === 0), "disks-" + node);
+    }).join("");
+    $("#mbody").innerHTML = '<div id="diskInventory">' + (inv.harvester ? UI.lead("Adding a disk lets Harvester format it for Longhorn.") : "")
+      + (hosts || '<div class="empty small">No host has reported its disks yet.</div>') + '</div>';
     window.__disksModal = true;
     if (window.applyRole) applyRole();
-  } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: "lhDisks()", dialog: true }); }
+  } catch (e) { if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.error(e, { retry: "lhDisks()", dialog: true }); }
 };
 
 function disksRepaint(node) {
   if ($("#nodeDisks")) nodeDisksPaint(node);
-  else if (window.__disksModal && !$("#modal").classList.contains("hidden")) lhDisks();
+  else if ($("#diskInventory") && !$("#modal").classList.contains("hidden")) lhDisks();
 }
 
 window.diskAction = async (action, node, disk, value) => {
@@ -155,21 +167,34 @@ window.diskAction = async (action, node, disk, value) => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
-window.diskAdd = (node, blockdevice = "", path = "", needsWipe = false) => {
-  const v2 = STATE.data.lhcap?.v2?.enabled;
+/* Whether Longhorn's V2 engine is on, for the dialogs that offer it: read when
+   one opens (#1211), not on every refresh of Volumes, and with the dialog open,
+   so a linked cluster's host asks its own cluster. Unread is said, and only V1
+   is offered: it is not shown as off (#620). */
+const diskV2Read = () => api("/api/storage/v2").then(v2 => ({ on: !!v2?.enabled }), e => ({ unread: e.message }));
+// A dialog closed, or replaced by another, while its reads were out: the answer is not drawn.
+const diskDialogGone = title => !!$("#modal")?.classList.contains("hidden") || !!($("#mtitle") && $("#mtitle").textContent !== title);
+const diskV2Unread = v2 => v2.unread
+  ? `<div class="xs badtext">Homestead could not read whether the V2 engine is on, so only V1 is offered (${esc(v2.unread)}).</div>` : "";
+
+window.diskAdd = async (node, blockdevice = "", path = "", needsWipe = false) => {
+  const title = `Add a disk · ${node}`;
   const back = $("#nodeDisks") ? null : true;
-  childModal(`Add a disk · ${node}`, `
+  childModal(title, '<div class="empty"><span class="spin2"></span> Checking whether the V2 engine is on…</div>');
+  const read = await diskV2Read(), v2 = read.on;
+  if (diskDialogGone(title)) return;
+  childModal(title, `
     ${blockdevice ? `<p>Harvester formats <b class="mono">${esc(path)}</b> and gives it to Longhorn, which starts placing volume copies on it.</p>`
       : `${diskMountGuide(path)}
-        <div class="f"><label>Disk location ${tip("For the V1 engine, the folder where a formatted disk is mounted on the host, such as /mnt/disk2. For V2, the raw device, such as /dev/sdb.")}</label>
+        <div class="f"><label>Disk location ${tip("For the V1 engine, the folder where a formatted disk is mounted on the host, such as /mnt/disk2. For V2, the raw device by its stable name, such as /dev/disk/by-id/wwn-0x5000c500a1b2c3d4. A name such as /dev/sdb is refused, because it can move to another drive.")}</label>
         <input id="da_path" class="mono" placeholder="/mnt/disk2" value="${path ? `/mnt/${esc(path.replace("/dev/", ""))}` : ""}"></div>`}
     <div class="f"><label>Engine</label><select id="da_engine">
       <option value="v1">V1 — ${blockdevice ? "formatted and mounted" : "a mounted folder"}</option>
       ${v2 ? `<option value="v2">V2 (SPDK) — the raw device</option>` : ""}</select>
-      ${v2 ? "" : '<div class="dim xs">The V2 engine is off. Turn it on under Settings › Hardware and storage to add a V2 disk.</div>'}</div>
+      ${v2 ? "" : read.unread ? diskV2Unread(read) : '<div class="dim xs">The V2 engine is off. Turn it on under Settings › Hardware and storage to add a V2 disk.</div>'}</div>
     ${blockdevice ? `<label class="switch"><input type="checkbox" id="da_wipe" ${needsWipe ? "" : "disabled"}> Erase it first
       ${needsWipe ? '<span class="badtext xs">· It already has a filesystem or partitions, which are destroyed.</span>' : '<span class="dim xs">· It is blank.</span>'}</label>` : ""}
-    ${UI.actions(`<button class="btn pri" onclick="diskAddGo(${jsq(node)},${jsq(blockdevice)})">Add disk</button>
+    ${UI.actions(`<button class="btn pri" onclick="diskAddGo(${jsq(node)},${jsq(blockdevice)},${jsq(path)})">Add disk</button>
       <button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Cancel</button>`)}`);
 };
 /* Off Harvester: set a whole disk up for Longhorn from here. Homestead looks
@@ -177,13 +202,16 @@ window.diskAdd = (node, blockdevice = "", path = "", needsWipe = false) => {
    safe for what it found: format a blank disk, keep one that already holds
    Longhorn data, or - typed to confirm - erase one holding something else.
    The system disk, and a mounted one, are refused. */
-window.diskSetup = async (node, device) => {
-  const v2 = STATE.data.lhcap?.v2?.enabled;
-  childModal(`Add ${device} · ${node}`, '<div class="empty"><span class="spin2"></span> Checking the disk on its host…</div>');
+window.diskSetup = async (node, device, failed = "") => {
+  const title = `Add ${device} · ${node}`;
+  childModal(title, '<div class="empty"><span class="spin2"></span> Checking the disk on its host…</div>');
+  const reading = diskV2Read();
   let f;
   try {
     f = await api("/api/disks/inspect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node, device }) });
   } catch (e) { $("#mbody").innerHTML = UI.callout("bad", "The disk could not be checked.", esc(e.message)) + UI.actions(UI.button("Back", "modalBack()", { attrs: 'data-dialog-dismiss="true"' })); return; }
+  const read = await reading, v2 = read.on;
+  if (diskDialogGone(title)) return;
   STATE.data.diskFacts = f;
   const what = {
     blank: "It is blank.",
@@ -203,11 +231,12 @@ window.diskSetup = async (node, device) => {
     <span><b>${label}</b><small>${detail}</small></span></label>`;
   const modes = f.choices || [];
   $("#mbody").innerHTML = `<div class="ui-stack">
+    ${failed ? `<p class="badtext small"><b>The disk was not set up.</b> ${esc(failed)}</p>` : ""}
     ${UI.callout(["system", "mounted", "missing", "held", "longhorn-v2"].includes(f.state) ? "bad" : "info",
       { html: `<span class="mono">${esc(device)}</span> · ${f.size_gb} GiB${f.by_id ? ` · <span class="mono dim xs">${esc(f.by_id.replace("/dev/disk/by-id/", ""))}</span>` : ""}` },
       `${/<ul/.test(what) ? `<div>${what}</div>` : `<p>${what}</p>`}${(f.multipath || []).length ? `<p class="small">multipathd is using it (${esc(f.multipath.map(m => m.name).join(", "))}). Setting it up releases it and adds its WWID to the blacklist in /etc/multipath.conf, so that multipathd ignores this disk. Nothing else changes.</p>` : ""}`)}
     ${modes.length ? `
-      ${v2 ? `<div class="f"><label>Engine</label><select id="ds_engine" onchange="diskSetupChanged()"><option value="v1">V1 · formatted and mounted</option><option value="v2">V2 (SPDK) · the raw device</option></select></div>` : ""}
+      ${v2 ? `<div class="f"><label>Engine</label><select id="ds_engine" onchange="diskSetupChanged()"><option value="v1">V1 · formatted and mounted</option><option value="v2">V2 (SPDK) · the raw device</option></select></div>` : diskV2Unread(read)}
       <div class="disk-choices" id="ds_modes">
         ${modes.includes("format") ? choice("format", "Format the disk", `As a filesystem mounted at <span class="mono">${esc(f.mount_point)}</span>, for Longhorn.`, true) : ""}
         ${modes.includes("import") ? choice("import", "Keep its Longhorn data", `Mounted unchanged at <span class="mono">${esc(f.mount_point)}</span>. Volume copies from another cluster appear in Longhorn as orphaned data. Volumes are restored from their backups.`, true) : ""}
@@ -230,13 +259,16 @@ window.diskSetup = async (node, device) => {
    disk's unallocated space - made live, the table saved first. V1 gets a
    filesystem of its own; V2 the raw volume or partition. */
 window.diskOsSpace = async node => {
-  childModal(`Free space · ${node}`, '<div class="empty"><span class="spin2"></span> Checking the host\'s disks…</div>');
+  const title = `Free space · ${node}`;
+  childModal(title, '<div class="empty"><span class="spin2"></span> Checking the host\'s disks…</div>');
+  const reading = diskV2Read();
   let f;
   try {
     f = await api("/api/disks/os-space", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node }) });
   } catch (e) { $("#mbody").innerHTML = UI.callout("bad", "The disks could not be checked.", esc(e.message)) + UI.actions(UI.button("Back", "modalBack()", { attrs: 'data-dialog-dismiss="true"' })); return; }
+  const read = await reading, v2 = read.on;
+  if (diskDialogGone(title)) return;
   STATE.data.osSpace = f;
-  const v2 = !!STATE.data.lhcap?.v2?.enabled;
   const lvmFree = f.vg && !f.error && f.usable_gb >= 5;
   const sources = [
     ...(lvmFree && (!f.taken?.v1 || (v2 && !f.taken?.v2))
@@ -246,6 +278,7 @@ window.diskOsSpace = async node => {
   if (f.problem || !sources.length) {
     $("#mbody").innerHTML = `<div class="ui-stack">${UI.callout("warn", "No free space to use",
       `${esc(((f.problem || f.lvm_problems?.v1 || "no free space") + "").replace(/^./, c => c.toUpperCase()))}.`)}
+      ${diskV2Unread(read)}
       ${UI.more("What Homestead does and does not do", `<p class="small">It uses only space that nothing else uses: free space in the
         system's LVM volume group, or space after the last partition of a GPT disk. It never shrinks or moves a partition or
         filesystem of a running system. ext4 cannot shrink while mounted, and XFS cannot shrink at all. That needs a rescue start-up.</p>`)}
@@ -257,7 +290,7 @@ window.diskOsSpace = async node => {
     <div class="f"><label>Space</label><select id="os_source" onchange="diskOsSpaceChanged(true)">${sources.map(([value, label]) =>
       `<option value="${esc(value)}">${esc(label)}</option>`).join("")}</select></div>
     ${v2 ? `<div class="f"><label>Engine</label><select id="os_engine" onchange="diskOsSpaceChanged()">
-      <option value="v1">V1 · its own filesystem, mounted</option><option value="v2">V2 (SPDK) · the raw volume or partition</option></select></div>` : ""}
+      <option value="v1">V1 · its own filesystem, mounted</option><option value="v2">V2 (SPDK) · the raw volume or partition</option></select></div>` : diskV2Unread(read)}
     <div class="f"><label>Size (GiB)</label><input id="os_size" type="number" min="5"></div>
     <p class="small" id="os_what"></p>
     <div id="os_confirm_row" hidden></div>
@@ -320,7 +353,9 @@ window.diskSetupChanged = () => {
 window.diskSetupGo = async (node, device) => {
   const v2 = $("#ds_engine")?.value === "v2";
   const body = { node, device, engine: v2 ? "v2" : "v1", mode: $("input[name=ds_mode]:checked")?.value || "",
-    fstype: $("#ds_fs")?.value || "ext4", confirm: ($("#ds_confirm")?.value || "").trim() };
+    fstype: $("#ds_fs")?.value || "ext4", confirm: ($("#ds_confirm")?.value || "").trim(),
+    // The disk as it was reviewed: the server refuses if another disk has this name now.
+    reviewed: STATE.data.diskFacts?.identity };
   if (!$("#ds_confirm_row")?.hidden && !typedConfirmMatches("ds_confirm")) return;
   const go = $("#ds_go");
   if (go) { go.disabled = true; go.textContent = "Setting up…"; }
@@ -330,6 +365,10 @@ window.diskSetupGo = async (node, device) => {
   } catch (e) {
     toast(e.message, "bad");
     if (go) { go.disabled = false; go.textContent = "Set up disk"; }
+    // A failed attempt may have changed the disk (erased it, released its
+    // multipath map), and the server refuses a disk that no longer matches the
+    // review: look at it again, so the next attempt is reviewed as it is now.
+    if (!diskDialogGone(`Add ${device} · ${node}`)) await diskSetup(node, device, e.message);
   }
 };
 
@@ -398,11 +437,11 @@ window.diskRetireGo = async (node, disk) => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
-window.diskAddGo = async (node, blockdevice) => {
+window.diskAddGo = async (node, blockdevice, device = "") => {
   const body = { node, engine: $("#da_engine").value };
   if (blockdevice) {
     body.blockdevice = blockdevice; body.wipe = !!$("#da_wipe")?.checked;
-    if (body.wipe && !(await ask("Erase everything on this disk? This cannot be undone.", { title: "Erase disk", ok: "Erase disk", danger: true }))) return;
+    if (body.wipe && !(await ask("Erase everything on this disk? This cannot be undone.", { title: "Erase disk", ok: "Erase disk", danger: true, typed: device || blockdevice }))) return;
   } else body.path = $("#da_path").value.trim();
   try {
     const r = await api("/api/disks/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -412,5 +451,5 @@ window.diskAddGo = async (node, blockdevice) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  DISK_ROLE, diskRowsHtml, nodeTagsLine, TAG_IDEAS, tagEditor, tagsSave, loadDisks, disksRepaint, diskMountGuide
+  DISK_ROLE, diskRowsHtml, nodeTagsLine, TAG_IDEAS, tagEditor, tagsSave, loadDisks, disksRepaint, diskV2Read, diskDialogGone, diskV2Unread, diskMountGuide
 };

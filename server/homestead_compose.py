@@ -74,71 +74,200 @@ class _Report:
 
 
 # ------------------------------------------------------------- variables
-def parse_variables(text):
-    """KEY=VALUE lines, as a .env file writes them."""
-    values = {}
-    for raw in str(text or "").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_OPERATORS = (":-", ":+", ":?", "-", "+", "?")
+
+
+def substitute(text, values, used=None, missing=None, errors=None):
+    """Fill ${VAR}, ${VAR:-default}, $VAR and the rest into one value, the way
+    Compose does: $$ is a literal $, and a default, alternative or message may
+    hold variables of its own, read only when it is used.
+
+    Names used go into `used`, names with no value into `missing` and the
+    messages of ${VAR:?message} into `errors`, each once per use.
+    """
+    used = [] if used is None else used
+    missing = [] if missing is None else missing
+    errors = [] if errors is None else errors
+    out, i = [], 0
+    while i < len(text):
+        if text.startswith("$$", i):
+            out.append("$")
+            i += 2
             continue
-        if line.startswith("export "):
-            line = line[7:].strip()
+        if text.startswith("${", i):
+            end = YAML.variable_end(text, i)
+            name = _NAME.match(text, i + 2, end) if end > 0 else None
+            operator = next((op for op in _OPERATORS if name and text.startswith(op, name.end())), "")
+            if not name or (name.end() + len(operator) != end and not operator):
+                out.append(text[i])          # not a variable: left as written, as before
+                i += 1
+                continue
+            out.append(_fill(name.group(0), operator, text[name.end() + len(operator):end],
+                             values, used, missing, errors))
+            i = end + 1
+            continue
+        name = _NAME.match(text, i + 1) if text[i] == "$" else None
+        if name:
+            out.append(_fill(name.group(0), "", "", values, used, missing, errors))
+            i = name.end()
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _fill(name, operator, word, values, used, missing, errors):
+    if name not in used:
+        used.append(name)
+    value = values.get(name)
+    empty = value is None or (operator.startswith(":") and value == "")
+    unset = empty if operator.startswith(":") else value is None
+    word_value = lambda: substitute(word, values, used, missing, errors)  # noqa: E731
+    if operator in (":-", "-"):
+        return word_value() if unset else value
+    if operator in (":+", "+"):
+        return word_value() if not unset else ""
+    if operator in (":?", "?"):
+        if unset:
+            errors.append(f"${{{name}}} is required: {word_value() or 'it has no value'}")
+            return ""
+        return value
+    if value is None:
+        missing.append(name)
+        return ""
+    return value
+
+
+def fill_values(doc, values):
+    """Fill variables into every string value of a parsed Compose file, in place.
+
+    Keys are left as written, as Compose leaves them. A mapping or list that an
+    alias puts in two places is filled once. Returns the variables used, the
+    missing ones with the line of each use, and the errors with theirs.
+    """
+    used, missing, errors, seen = [], [], [], set()
+
+    def walk(node):
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        slots = node.items() if isinstance(node, dict) else enumerate(node)
+        for key, value in list(slots):
+            if isinstance(value, (dict, list)):
+                walk(value)
+            elif isinstance(value, str) and "$" in value:
+                gone, wrong = [], []
+                node[key] = substitute(value, values, used, gone, wrong)
+                line = YAML.line_of(node, key)
+                missing.extend({"name": name, "line": line} for name in gone)
+                errors.extend({"line": line, "message": message} for message in wrong)
+
+    if isinstance(doc, (dict, list)):
+        walk(doc)
+    return used, missing, errors
+
+
+def _yes(value, what):
+    """A yes/no setting, given as YAML's true or false or as text a variable
+    filled in. Text takes what compose-go's toBoolean takes; anything else is
+    refused, as Compose refuses it."""
+    if not isinstance(value, str):
+        return bool(value)
+    word = value.strip().lower()
+    if word in ("true", "y", "yes", "on"):
+        return True
+    if word in ("", "false", "n", "no", "off"):
+        return False
+    raise ValueError(f"{what} \"{value}\" is not true or false")
+
+
+def read_variables(text):
+    """KEY=VALUE lines, read the way Compose reads a .env file: a quoted value
+    ends at its closing quote and may run over lines, a comment after it is
+    dropped, double quotes turn escapes such as \\n into their characters, and
+    ${VAR} in an unquoted or double-quoted value is filled from the lines above.
+    Single quotes keep everything as written.
+
+    Returns the values and messages (line 0: they are about the Variables box,
+    not the file), each saying its Variables line.
+    """
+    values, warnings, errors = {}, [], []
+    lines = str(text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        # Only the start is trimmed: a quoted value may end its first line in spaces.
+        number, line = i + 1, lines[i].lstrip()
+        i += 1
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line.startswith("export ") or line.startswith("export\t"):
+            line = line[7:].lstrip()
         key, sep, value = line.partition("=")
         key = key.strip()
-        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        if not sep or not _NAME.fullmatch(key):
             continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        elif " #" in value:
+        value = value.lstrip()
+        quote = value[:1] if value[:1] in ("'", '"') else ""
+        if quote:
+            chars, escaped, body, closed = [], False, value[1:], False
+            while not closed:
+                for ch in body:
+                    if ch != quote or escaped:
+                        if ch == "\\" and not escaped:
+                            escaped = True
+                            continue
+                        if escaped and ch != quote:
+                            chars.append("\\")
+                        escaped = False
+                        chars.append(ch)
+                        continue
+                    closed = True
+                    break
+                if closed or i >= len(lines):
+                    break
+                chars.append("\n")
+                body, i = lines[i], i + 1
+            if not closed:
+                errors.append({"line": 0, "message": f"Variables line {number}: the value of {key} has no "
+                                                     f"closing {quote}"})
+                break
+            value = "".join(chars)
+            if quote == "'":
+                values[key] = value
+                continue
+            value = _escapes(value)
+        else:
             value = value.split(" #", 1)[0].rstrip()
-        values[key] = value
-    return values
+        gone, wrong = [], []
+        values[key] = substitute(value, values, [], gone, wrong)
+        for name in dict.fromkeys(gone):
+            warnings.append({"line": 0, "message": f"Variables line {number}: ${{{name}}} has no value above it, "
+                                                   f"so it is empty"})
+        errors.extend({"line": 0, "message": f"Variables line {number}: {message}"} for message in wrong)
+    return values, warnings, errors
 
 
-_VARIABLE = re.compile(r"\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+def parse_variables(text):
+    """KEY=VALUE lines, as a .env file writes them (see read_variables)."""
+    return read_variables(text)[0]
 
 
-def interpolate(source, values):
-    """Fill ${VAR}, ${VAR:-default} and the rest the way Compose does.
+_DOTENV_ESCAPES = {"a": "\a", "b": "\b", "c": None, "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+                   "\\": "\\", '"': '"', "$": "$$"}
 
-    Returns the new text, the variables used, and messages for any that are
-    missing. A comment line is left alone, so a commented-out example with an
-    unset variable is not an error.
-    """
-    used, missing, errors = [], [], []
-    out = []
-    for number, line in enumerate(str(source or "").splitlines(), 1):
-        if line.lstrip().startswith("#"):
-            out.append(line)
-            continue
 
-        def fill(match, number=number):
-            if match.group(0) == "$$":
-                return "$"
-            name = match.group(1) or match.group(4)
-            operator, word = match.group(2) or "", match.group(3) or ""
-            if name not in used:
-                used.append(name)
-            value = values.get(name)
-            empty = value is None or (operator.startswith(":") and value == "")
-            if operator in (":-", "-"):
-                return word if (empty if operator == ":-" else value is None) else value
-            if operator in (":+", "+"):
-                return word if not (empty if operator == ":+" else value is None) else ""
-            if operator in (":?", "?"):
-                if empty if operator == ":?" else value is None:
-                    errors.append({"line": number, "message":
-                                   f"${{{name}}} is required: {word or 'it has no value'}"})
-                    return ""
-                return value
-            if value is None:
-                missing.append({"name": name, "line": number})    # every use, for its line
-                return ""
-            return value
-
-        out.append(_VARIABLE.sub(fill, line))
-    return "\n".join(out) + ("\n" if str(source or "").endswith("\n") else ""), used, missing, errors
+def _escapes(text):
+    """Compose's .env escapes inside double quotes. \\$ stays a literal $ (as
+    $$), and an escape Compose does not know is kept as written."""
+    def one(match):
+        code = match.group(1)
+        if code[0] == "0":
+            # Three octal digits up to one byte (\0377), as Go reads them.
+            ok = re.fullmatch(r"0[0-7]{3}", code) and int(code[1:], 8) <= 0o377
+            return chr(int(code[1:], 8)) if ok else match.group(0)
+        return _DOTENV_ESCAPES.get(code) or match.group(0)
+    return re.sub(r"\\([abcfnrtv$\"\\]|0\d{0,3})", one, text)
 
 
 # ---------------------------------------------------------------- helpers
@@ -245,12 +374,11 @@ def _image_base(image):
     return str(image or "").rsplit("/", 1)[-1].split(":", 1)[0].split("@", 1)[0].lower()
 
 
-def _env(value, variables, report, line, emptied=()):
+def _env(value, variables, report, line):
     """The container's environment, from either the map or the KEY=VALUE list.
 
-    `emptied` holds the lines where a ${VAR} with no value was filled in, so
-    "KEY: ${UNSET}" is an empty value (already warned about) rather than a
-    KEY: with nothing after it, which Compose takes from its own shell.
+    "KEY: ${UNSET}" is filled in as an empty value (already warned about); a
+    KEY: with nothing after it is what Compose takes from its own shell.
     """
     env = {}
     if value is None:
@@ -267,9 +395,7 @@ def _env(value, variables, report, line, emptied=()):
         if not key:
             continue
         if val is None:
-            if where in emptied:
-                env[key] = ""
-            elif key in variables:
+            if key in variables:
                 env[key] = variables[key]
             else:
                 report.warn(f"{key} takes its value from the shell running Compose. Give it one "
@@ -289,10 +415,14 @@ def _split_volume(item):
         kind = str(item.get("type") or ("volume" if item.get("source") else "volume"))
         source = item.get("source")
         target = item.get("target")
-        read_only = bool(item.get("read_only"))
+        read_only = _yes(item.get("read_only"), "read_only")
         extra = item.get("tmpfs") or {}
-        if kind == "bind" and source is None:
+        if kind == "bind" and source in (None, ""):
+            # "" is what an unset ${VAR} fills in: refused as Compose refuses it.
             raise ValueError("a bind mount needs a source")
+        if kind == "volume" and source in (None, ""):
+            # Like "- /cache" in the short form: a volume with no name.
+            return "anonymous", None, target, read_only, {}
         return kind, None if source is None else str(source), target, read_only, extra
     text = str(item).strip()
     parts = text.split(":")
@@ -304,6 +434,8 @@ def _split_volume(item):
     if len(parts) != 2:
         raise ValueError(f"\"{text}\" is not source:target[:mode]")
     source, target = parts
+    if not source:
+        raise ValueError(f"\"{text}\" has nothing before the colon, where the source goes")
     kind = "bind" if source.startswith(("/", ".", "~")) else "volume"
     return kind, source, target, "ro" in mode.split(","), {}
 
@@ -313,6 +445,56 @@ _DROPPED_BINDS = {
     "/etc/timezone": "the host's time zone does not carry into a pod. Set TZ in environment instead.",
 }
 _RUNTIME_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock", "/run/containerd/containerd.sock")
+
+
+def _folder(source):
+    """One spelling of a host folder, so ./data and ./data/ are the same one."""
+    return posixpath.normpath(str(source).rstrip("/") or "/")
+
+
+def _named_claim(source, top_volumes):
+    """The claim a named volume becomes: its declared or external name, else its own."""
+    declared = top_volumes.get(source) if isinstance(top_volumes, dict) else None
+    declared = declared if isinstance(declared, dict) else {}
+    external = declared.get("external")
+    return dns_name(declared.get("name") or (external.get("name") if isinstance(external, dict) else "")
+                    or source)
+
+
+def _bind_claims(services, top_volumes, project=""):
+    """The claim each host folder becomes, keyed by _folder.
+
+    A folder one service binds keeps the name it always had, service plus
+    folder name. A folder several services bind is one claim they share,
+    named after the stack and the folder (arr-data): the file's name:, or
+    else the first service that binds it, so two stacks do not meet in one
+    generic name and a re-import of the same stack finds its volume again.
+    Two different folders that would get the same name, or a name a named
+    volume has, take -2, -3 and so on.
+    """
+    users, taken = {}, set()
+    for key, svc in (services or {}).items():
+        for item in _as_list(svc.get("volumes") if isinstance(svc, dict) else None):
+            try:
+                kind, source, _, _, _ = _split_volume(item)
+            except (TypeError, ValueError):
+                continue
+            if kind == "bind":
+                users.setdefault(_folder(source), []).append(dns_name(key))
+            elif kind == "volume":
+                taken.add(_named_claim(source, top_volumes))
+    claims = {}
+    for folder, names in users.items():
+        base = posixpath.basename(folder.rstrip("/")) or "root"
+        shared = len(set(names)) > 1
+        name = dns_name(f"{(dns_name(project) if shared else '') or names[0]}-{base}")
+        claim, number = name, 2
+        while claim in taken:
+            suffix = f"-{number}"
+            claim, number = name[:63 - len(suffix)].rstrip("-") + suffix, number + 1
+        taken.add(claim)
+        claims[folder] = claim
+    return claims
 
 
 def _looks_like_file(path):
@@ -332,8 +514,8 @@ class _Context:
         self.top_volumes = doc.get("volumes") if isinstance(doc.get("volumes"), dict) else {}
         # Which services use each claim, so one used twice becomes shared storage.
         self.claim_users = {}
-        # Lines where an unset ${VAR} was filled in as nothing.
-        self.emptied = set()
+        # The claim each host folder becomes, chosen with every service in view.
+        self.bind_claims = _bind_claims(doc.get("services"), self.top_volumes, str(doc.get("name") or ""))
 
 
 def _feature_for(device, features):
@@ -437,7 +619,12 @@ def _service(key, svc, ctx, variables):
                 cfg["run_as_group"] = int(match.group(2))
         else:
             report.warn(f"user {user} is a name. Only numeric users carry over, such as 1000:1000.", at("user"))
-    if svc.get("privileged"):
+    try:
+        privileged = _yes(svc.get("privileged"), "privileged")
+    except ValueError as error:
+        report.error(str(error), at("privileged"))
+        privileged = False
+    if privileged:
         cfg["privileged"] = True
         report.note("runs privileged, as the file asks", at("privileged"))
     if svc.get("cap_add"):
@@ -484,11 +671,13 @@ def _service(key, svc, ctx, variables):
         if replicas is None:
             replicas = svc.get("scale")
         if replicas is not None:
+            if not re.fullmatch(r"[0-9]+", str(replicas).strip()):
+                raise ValueError(f"replicas \"{replicas}\" is not a whole number")
             cfg["replicas"] = int(replicas)
     except (TypeError, ValueError) as error:
         report.error(str(error), at("deploy"))
 
-    cfg["env"] = _env(svc.get("environment"), variables, report, at("environment"), ctx.emptied)
+    cfg["env"] = _env(svc.get("environment"), variables, report, at("environment"))
 
     # Ports.
     published = svc.get("ports")
@@ -574,23 +763,29 @@ def _service(key, svc, ctx, variables):
             if clean.startswith(("/proc", "/sys")):
                 report.warn(f"{clean} is a view of the Docker host's kernel and is left out", where)
                 continue
-            claim = dns_name(f"{name}-{posixpath.basename(clean.rstrip('/')) or 'root'}")
+            claim = ctx.bind_claims[_folder(clean)]
             if _looks_like_file(clean) and _looks_like_file(target):
                 report.warn(f"{source} looks like a single file. It becomes a folder on a new volume, so the "
                             f"app does not find its file until the file is put on the volume", where)
             cfg["volumes"].append(_claim_row(claim, target, read_only, ctx, name, template_source=source))
-            report.note(f"{source} becomes the new volume {claim}. Its current contents are not copied. "
-                        f"Import › Container source can bring them across", where)
+            if claim in ctx.existing_claims:
+                report.warn(f"{source} uses the existing volume {claim} and what is already on it.", where)
+            else:
+                report.note(f"{source} becomes the new volume {claim}. Its current contents are not copied. "
+                            f"Import › Container source can bring them across", where)
             continue
         # A named volume.
         declared = ctx.top_volumes.get(source) if isinstance(ctx.top_volumes, dict) else None
-        declared = declared if isinstance(declared, dict) else {}
-        external = declared.get("external")
-        claim = dns_name(declared.get("name") or (external.get("name") if isinstance(external, dict) else "")
-                         or source)
+        external = (declared if isinstance(declared, dict) else {}).get("external")
+        claim = _named_claim(source, ctx.top_volumes)
         if source not in (ctx.top_volumes or {}):
             report.warn(f"volume {source} is not declared under the top-level volumes:, but it is created anyway",
                         where)
+        try:
+            external = _yes(external, "external")
+        except ValueError as error:
+            report.error(f"volume {source}: {error}", where)
+            continue
         if external:
             if claim not in ctx.existing_claims:
                 report.error(f"external volume {claim} does not exist in {ctx.namespace}", where)
@@ -682,20 +877,22 @@ def convert(source, variables_text="", namespace="lab", existing_workloads=(), e
     Returns a report: file-level errors and warnings, each service with its
     configuration and its own messages, and the order to create them in.
     """
-    variables = parse_variables(variables_text)
-    result = {"ok": False, "errors": [], "warnings": [], "notes": [], "services": [], "order": [],
-              "variables": {"used": [], "missing": []}, "project": ""}
-    text, used, missing, errors = interpolate(source, variables)
+    variables, variable_warnings, variable_errors = read_variables(variables_text)
+    result = {"ok": False, "errors": list(variable_errors), "warnings": list(variable_warnings), "notes": [],
+              "services": [], "order": [], "variables": {"used": [], "missing": []}, "project": ""}
+    # Read first, then fill variables into the values read, as Compose does:
+    # a value is never read as YAML, so "a #b", "a\b" or "!x" reach the app as written.
+    try:
+        doc, untabbed = YAML.loads_untabbed(str(source or ""))
+    except YAML.YamlError as error:
+        result["errors"].append({"line": error.line, "message": error.message})
+        return result
+    used, missing, errors = fill_values(doc, variables)
     result["variables"] = {"used": used, "missing": list(dict.fromkeys(m["name"] for m in missing))}
     result["errors"].extend(errors)
     for item in missing:
         result["warnings"].append({"line": item["line"], "message":
                                    f"${{{item['name']}}} has no value, so it is empty. Set it under Variables."})
-    try:
-        doc, untabbed = YAML.loads_untabbed(text)
-    except YAML.YamlError as error:
-        result["errors"].append({"line": error.line, "message": error.message})
-        return result
     if untabbed:
         _, width, changed = untabbed
         result["untab"] = {"width": width, "lines": len(changed)}
@@ -717,7 +914,6 @@ def convert(source, variables_text="", namespace="lab", existing_workloads=(), e
                                    "the others by name."})
 
     ctx = _Context(doc, namespace, existing_workloads, existing_claims, features, vip_mode)
-    ctx.emptied = {item["line"] for item in missing}
     rows, configs = [], {}
     for key, svc in doc["services"].items():
         row, report, cfg = _service(str(key), svc, ctx, variables)
@@ -753,11 +949,19 @@ def _check_together(rows, configs, ctx):
         if len(users) < 2:
             continue
         for name in users:
+            others = ", ".join(sorted(users - {name}))
+            if claim in ctx.existing_claims:
+                # Not created here, so its access mode is whatever it already has.
+                by_row[name]["warnings"].append({"line": by_row[name]["line"], "message":
+                                                 f"{claim} already exists and is shared with {others}. It must "
+                                                 f"already be shared (RWX) storage, or only one of them can "
+                                                 f"use it at a time"})
+                continue
             for volume in configs[name]["volumes"]:
                 if volume.get("source") == claim and volume.get("create"):
                     volume.update({"kind": "new-rwx", "access_mode": "ReadWriteMany"})
             by_row[name]["notes"].append({"line": by_row[name]["line"], "message":
-                                          f"{claim} is shared with {', '.join(sorted(users - {name}))}, "
+                                          f"{claim} is shared with {others}, "
                                           f"so it is created as shared (RWX) storage"})
 
     # The same port on the shared address cannot be two services.

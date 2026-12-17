@@ -13,6 +13,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import time
 import urllib.error
 
@@ -30,6 +31,15 @@ BRAND = NAMES.BRAND
 HERE = os.path.dirname(os.path.abspath(__file__))
 MANIFESTS = (os.path.join(HERE, "deploy.yaml"), os.path.join(HERE, "..", "deploy", "deploy.yaml"))
 RBAC_URL = "https://raw.githubusercontent.com/homestead-lab/homestead/{ref}/deploy/rbac.yaml"
+RBAC_NS = "lab"           # the namespace deploy/rbac.yaml names
+CHART = "oci://ghcr.io/homestead-lab/charts/homestead"
+# The Helm release Homestead was installed as: the chart sets it, so it is
+# known even when Homestead can read nothing of its own.
+HELM_RELEASE_ENV = "HOMESTEAD_HELM_RELEASE"
+# What may go into a command a person copies into a shell.
+NAME = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")      # a DNS-1123 label
+RELEASE_MAX, NAMESPACE_MAX = 53, 63
+CHART_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?", re.ASCII)
 LAST = {"state": "pending", "detail": "Homestead has not checked its permissions yet"}
 
 
@@ -45,13 +55,64 @@ def _note(result):
 
 
 def status():
-    return dict(LAST, command=command())
+    fix = permissions_fix()
+    result = dict(LAST, command=fix.get("command", ""))
+    if fix.get("note"):
+        result["command_note"] = fix["note"]
+    return result
 
 
 def command():
-    """The one command that lets Homestead look after its own permissions."""
-    ref = f"v{VERSION}" if re.fullmatch(r"\d+\.\d+\.\d+", VERSION or "") else "main"
-    return f"kubectl apply -f {RBAC_URL.format(ref=ref)}"
+    """The one command that lets Homestead look after its own permissions, or ""."""
+    return permissions_fix().get("command", "")
+
+
+def plain_name(value, limit):
+    return isinstance(value, str) and len(value) <= limit and bool(NAME.fullmatch(value))
+
+
+def helm_upgrade(release, namespace, version):
+    """Upgrade the release to this version's chart, keeping the values set at install.
+
+    Not --reuse-values: that renders the new chart with the old chart's
+    values.yaml, so a value the chart gained since is missing (2.8.301's samba
+    fails the template) and the old default repository comes back. The tag is
+    set empty: the documented upgrade stored a pinned one, and an empty tag is
+    the chart's own appVersion (_helpers.tpl), so the pin is cleared and later
+    upgrades follow the chart."""
+    return shlex.join(["helm", "upgrade", release, CHART, "-n", namespace, "--version", version,
+                       "--reset-then-reuse-values", "--set-string", "image.tag=", "--wait", "--timeout", "5m"])
+
+
+def permissions_fix(version=None, ref=None):
+    """What grants Homestead its permissions on this install: {"command", "note"}.
+
+    deploy/rbac.yaml names lab/homestead. Applied to an install elsewhere it
+    rebinds Homestead's role to an account Homestead does not run as, and
+    Homestead cannot undo that, because the right to do so came from the role.
+    A Helm install gets its permissions from the chart; any other install
+    outside lab has to change the file's namespaces first."""
+    version = VERSION if version is None else version
+    release = os.environ.get(HELM_RELEASE_ENV, "")
+    if release:
+        note = ("Homestead was installed with Helm, and its permissions come with the chart. "
+                "Upgrade the release to this version's chart; run once, wherever you use Helm. Needs Helm 3.14 or later.")
+        if not plain_name(release, RELEASE_MAX) or not plain_name(NS, NAMESPACE_MAX) \
+                or not CHART_VERSION.fullmatch(version or ""):
+            return {"note": "Homestead was installed with Helm, and its permissions come with the chart: "
+                            "upgrade the Helm release to this version's chart. "
+                            "The command cannot be given, because the release, its namespace or this version is not a plain name."}
+        return {"command": helm_upgrade(release, NS, version), "note": note}
+    if ref is None:
+        ref = f"v{version}" if re.fullmatch(r"\d+\.\d+\.\d+", version or "") else "main"
+    url = RBAC_URL.format(ref=ref)
+    if NS == RBAC_NS:
+        return {"command": f"kubectl apply -f {url}"}
+    where = NS if plain_name(NS, NAMESPACE_MAX) else "another namespace"
+    return {"note": f"Homestead runs in {where}, and deploy/rbac.yaml names {RBAC_NS}: "
+                    f"applied as it is, it would take Homestead's permissions away. Download {url}, "
+                    "change its namespaces to the ones Homestead and your apps use, then apply it with kubectl. "
+                    "If Homestead was installed with Helm, upgrade the release to this version's chart instead."}
 
 
 def _get(path):
@@ -132,10 +193,14 @@ def _subject(account):
 
 
 def bound_role(account):
-    """The ClusterRole Homestead's binding gives this account, if it does."""
+    """The ClusterRole Homestead's binding gives this account, if it does.
+    Only a refusal (403) or no binding (404) is an answer; any other error is
+    raised, so it is not mistaken for missing permissions (#1733)."""
     try:
         binding = _get(_binding_path())
-    except urllib.error.HTTPError:
+    except urllib.error.HTTPError as error:     # _get already answers None for a 404
+        if error.code != 403:
+            raise
         return ""
     if not binding or (binding.get("roleRef") or {}).get("kind") != "ClusterRole":
         return ""
@@ -175,15 +240,25 @@ def reconcile():
         me = identity()
     except Exception as error:
         return _note({"state": "unknown", "detail": f"Homestead could not tell what it runs as: {str(error)[:120]}"})
-    role = bound_role(me["account"])
+    try:
+        role = bound_role(me["account"])
+    except Exception as error:
+        return _note({"state": "unknown", "detail": f"Homestead could not read its role binding: {str(error)[:120]}"})
     if not role:
         return _note({"state": "manual", "account": me["account"],
                       "detail": "Homestead cannot see its own permissions. Run the command once."})
+    why = "it is not there"
     try:
-        live = kget(_role_path(role))
+        live = _get(_role_path(role))       # None: the role is not there
+    except urllib.error.HTTPError as error:
+        if error.code != 403:               # only a refusal is an answer (#1733)
+            return _note({"state": "unknown", "detail": f"Homestead could not read its role {role}: {str(error)[:120]}"})
+        live, why = None, str(error)[:100]
     except Exception as error:
+        return _note({"state": "unknown", "detail": f"Homestead could not read its role {role}: {str(error)[:120]}"})
+    if live is None:
         return _note({"state": "manual", "account": me["account"], "role": role,
-                      "detail": f"Homestead cannot read its role {role}: {str(error)[:100]}"})
+                      "detail": f"Homestead cannot read its role {role}: {why}"})
     rules = live.get("rules") or []
     gaps, surplus = missing(rules, wanted), missing(wanted, rules)
     # Rules the manifest does not list, even ones a broader rule already

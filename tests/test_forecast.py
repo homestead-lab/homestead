@@ -87,6 +87,20 @@ class ObserveTests(unittest.TestCase):
             F.observe(self.vols(45 * GB), self.cap(), NOW + 86400)
             self.assertEqual(3, write.call_count, "a new day gets its own sample")
 
+    def test_saved_date_belongs_to_the_bytes_and_binding_that_were_measured(self):
+        def observe(used, at, binding):
+            volumes = self.vols(used)
+            volumes[0]["filesystem"].update(sample_at=at, binding=binding)
+            F.observe(volumes, {}, at)
+            return F.recorded_volumes()["volume:pvc-1"]
+        first = observe(40 * GB, NOW, "a")
+        self.assertEqual(NOW, first["sample_at"])
+        self.assertEqual(first, observe(40 * GB + 1, NOW + 30, "a"))
+        second = observe(40 * GB + 1, NOW + 60, "b")
+        self.assertEqual("b", second["binding"])
+        self.assertEqual(NOW + 60, second["sample_at"])
+        self.assertEqual(40 * GB + 1, second["days"][F._day(NOW)])
+
     def test_old_days_and_gone_volumes_are_forgotten(self):
         F.observe(self.vols(40 * GB), self.cap(), NOW)
         series = F.observe([], self.cap(), NOW + (F.KEEP_DAYS + 1) * 86400)

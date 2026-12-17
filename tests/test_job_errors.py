@@ -265,7 +265,38 @@ class AttentionTests(StoreTest):
             self.assertNotIn("share-remove", OPS.CANCELLERS)
             self.assertEqual("forget", OPS._plan_for(item)["mode"], "Cancel offers to stop tracking it")
         self.assertIn("Fix what the error names", item["message"])
-        self.assertIn("stop tracking it", item["message"])
+        self.assertIn("stop following it with Cancel", item["message"])
+        # #1716: true of a kind whose own steps a cancel ends too.
+        self.assertIn("steps Homestead had still to take are not taken", item["message"])
+
+    def test_a_stuck_automatic_update_can_be_let_go(self):
+        # #1716: Cancel is blocked while an automatic update installs and watches,
+        # as a cancel would stop its roll-back. One that gets no status for good
+        # must not be left with no way out, holding up every other automatic update.
+        import homestead_autoupdate as AU
+        for registry in (OPS.RESOLVERS, OPS.CANCEL_BLOCKS, OPS.CANCELLERS):
+            self.enterContext(mock.patch.dict(registry))
+        AU.register(OPS)
+        OPS.RESOLVERS[AU.KIND] = mock.Mock(side_effect=RuntimeError("deployment read failed"))
+        job = OPS.start(AU.KIND, "Update web automatically", {"kind": "Deployment", "name": "web", "namespace": "lab"},
+                        "/", {"namespace": "lab", "name": "web", "phase": "watch", "updated_at": 1, "rolled_at": 2})["id"]
+        self.assertFalse(OPS.cancel_plan(job)["can"], "while it still answers, the roll-back is its own")
+        self.rounds(ERRORS.limit(AU.KIND) / MINUTE + 1, every=30)
+        item = self.job(job)
+        self.assertTrue(item["message"].startswith("Needs attention"), item["message"])
+        self.assertIn("cancel it", item["message"])
+        self.assertNotIn("puts back", item["message"])
+        listed = next(row for row in OPS.snapshot() if row["id"] == job)
+        self.assertTrue(listed["cancellable"])
+        plan = OPS.cancel_plan(job)
+        self.assertTrue(plan["can"])
+        self.assertEqual("forget", plan["mode"])
+        keeps = " ".join(plan["keeps"])
+        self.assertIn("does not roll the app back", keeps)
+        self.assertIn("may or may not be installed", keeps)
+        self.assertIn("Data Protection", keeps)
+        OPS.cancel(job, by="alice")
+        self.assertEqual("cancelled", self.job(job)["status"])
 
     def test_one_with_a_canceller_names_cancelling(self):
         plan = (lambda item: {"mode": "stop"}, lambda item, options: None)

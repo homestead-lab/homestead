@@ -470,16 +470,57 @@ def _load():
     return SHARED.read_json(_path(), {})
 
 
+# The file as last parsed, for reads that change nothing (Edit opens one per
+# app): parsed again only when it was replaced or changed.
+_cache = {"stamp": None, "data": None}
+
+
+def _snapshot():
+    path = _path()
+    try:
+        with open(path, "rb") as handle:    # an open, not stat(): NFS answers stat() from its cache (#1320)
+            info = os.fstat(handle.fileno())
+    except OSError:
+        return _load()      # missing: none yet; anything else: read_json says why
+    stamp = (path, info.st_ino, info.st_size, info.st_mtime_ns)
+    if _cache["stamp"] != stamp:
+        data = _load()
+        _cache.update(stamp=stamp, data=data)
+    return _cache["data"]
+
+
 def for_app(ns, name, kind="Deployment", uid=""):
     """The app's restart records, newest first, and since when Homestead has
     looked (None before its first look): those of this workload - kind and
-    uid - only, so an app made again under a name starts with none. Raises
-    SHARED.Unreadable."""
-    state = _load()
+    uid - only, so an app made again under a name starts with none. Copies,
+    as the parsed file is kept between reads. Raises SHARED.Unreadable."""
+    state = _snapshot()
     cutoff = time.time() - KEEP_DAYS * 86400
-    records = [r for r in ((state.get("apps") or {}).get(app_key(ns, kind, name, uid)) or {}).get("records") or []
+    records = [dict(r) for r in ((state.get("apps") or {}).get(app_key(ns, kind, name, uid)) or {}).get("records") or []
                if (_at(r.get("at")) or 0) >= cutoff]
     return {"since": state.get("since"), "records": records}
+
+
+ANY_LIMIT = "*"
+
+
+def memory_stops(records, container, limit, since):
+    """The container's out-of-memory stops among for_app()'s records, at or
+    after since (epoch): at the limit it has now (limit, a quantity such as
+    512Mi), or at any limit (ANY_LIMIT), for a limit set outside Edit.
+    kills counts records, not their count: a record of several restarts kept
+    the reason of its last one only, so then the count is a lower bound
+    (at_least). limit is the newest stop's limit as a person reads it. Stops
+    at an older limit are not counted, so a raised limit ends Edit's advice."""
+    if limit != ANY_LIMIT and not str(limit or "").strip():
+        return {"kills": 0, "at_least": False, "limit": ""}
+    wanted = None if limit == ANY_LIMIT else f"limit {memory(limit)}"
+    found = [r for r in records or []
+             if r.get("kind") == "restart" and r.get("reason") == "Ran out of memory"
+             and r.get("container") == container and str(r.get("detail") or "").startswith("limit ")
+             and (wanted is None or r.get("detail") == wanted) and (_at(r.get("at")) or 0) >= since]
+    return {"kills": len(found), "at_least": any(int(r.get("count") or 1) > 1 for r in found),
+            "limit": found[0]["detail"][len("limit "):] if found else ""}
 
 
 def recent(since):

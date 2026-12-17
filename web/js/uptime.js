@@ -62,7 +62,7 @@ function answerStrip(strip, cls = "", range = "day") {
 /* The card's line: state, the day's strip, and 30 days. */
 function answerCardRow(w, vm = false) {
   const a = answerOf(w, vm);
-  if (!a || (a.state === "off" && ["not an app of yours", "on another cluster"].includes(a.why))) return "";
+  if (!a || (a.state === "off" && ["not an app that Homestead can check", "not an app of yours", "on another cluster"].includes(a.why))) return "";
   return `<button type="button" class="wanswer ${esc(a.state)}" onclick="${monitorOpen(w, vm)}"
       aria-label="${esc(`${ANSWER_WORDS[a.state] || a.state}: ${answerDetail(a)}`)}">
     <span class="dim xs">MONITORING</span>
@@ -81,7 +81,6 @@ function monitorParts(value) {
   if (value === "off" || value === "tcp") return { mode: value, port: "", path: "/" };
   return { mode: "http", port: "", path: value };
 }
-const answerModeOf = value => monitorParts(value).mode;
 
 /* The TCP ports an app publishes, each number once, lowest first. */
 function monitorPorts(ports) {

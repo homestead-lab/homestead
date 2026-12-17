@@ -66,6 +66,25 @@ class ChartTests(unittest.TestCase):
         self.assertIn('image: {{ include "homestead.image" . }}', daemonset)
         self.assertIn("checksum/scripts", daemonset)
 
+    def test_homestead_is_told_its_helm_release(self):
+        """Settings gives a Helm install the release's upgrade, not deploy/rbac.yaml,
+        which names lab/homestead and would rebind Homestead's role away from it."""
+        deployment = render_chart.files(render_chart.version())["templates/homestead.yaml"]
+        self.assertIn("- name: HOMESTEAD_HELM_RELEASE\n              value: {{ .Release.Name | quote }}", deployment)
+
+    def test_an_upgrade_keeps_what_homestead_changed_on_itself(self):
+        """Redundancy sets replicas and strategy, a data move switches the claim;
+        Helm would set every rendered field back at the next upgrade. The chart
+        reads the running Deployment and renders its values instead. helm is not
+        in the test image: the upgrade itself was checked on a throwaway k3s."""
+        deployment = render_chart.files(render_chart.version())["templates/homestead.yaml"]
+        self.assertIn('(lookup "apps/v1" "Deployment" .Release.Namespace "homestead")', deployment)
+        self.assertIn("  replicas: {{ $replicas }}\n", deployment)
+        self.assertNotIn("  replicas: 1\n", deployment)
+        self.assertIn("toYaml $strategy", deployment)
+        self.assertIn("claimName: {{ $claim }}", deployment)
+        self.assertNotIn('claimName: {{ .Values.persistence.existingClaim | default "homestead-data" }}', deployment)
+
 
 if __name__ == "__main__":
     unittest.main()

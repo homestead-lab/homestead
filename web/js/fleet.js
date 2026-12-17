@@ -234,7 +234,6 @@ window.fleetOpenSettings = () => {
   }
   else { settingsTab("fleet"); go("settings"); }
 };
-window.fleetManage = window.fleetOpenSettings;
 
 // One line each: the cluster, where it is and what it runs, and its button.
 function fleetMembersHtml(view) {
@@ -449,6 +448,7 @@ window.fleetSettingsPaint = async () => {
   const mode = (value, label) => `<button type="button" class="${(value === "all") === all ? "on" : ""}" aria-pressed="${(value === "all") === all}"
     onclick="fleetSetMode(${jsq(value)})">${label}</button>`;
   host.innerHTML = `${UI.moduleHeader(`Linked clusters`, `Other Homesteads managed from this one, even when only this one can be reached from outside.`, `${UI.button("Link a cluster", "fleetLink()", { kind: "pri", attrs: 'data-need="admin"' })}`)}
+    ${view?.notice ? UI.callout("warn", view.notice.title, `<p>${esc(view.notice.detail)}</p>`) : ""}
     ${view ? `<ul class="fleet-list">${fleetMembersHtml(view)}</ul>` : UI.callout("bad", "The linked clusters could not be read", esc(read.unread))
       + UI.button("Try again", "fleetSettingsPaint()")}
     ${view?.linked ? UI.section("Display", `<div class="seg fleet-mode" role="group" aria-label="How linked clusters are shown">
@@ -493,8 +493,8 @@ window.fleetMovesPaint = async () => {
   if (window.applyRole) applyRole();
   // Each check waits on the other Homestead answering, so after the card is up.
   clusters.forEach(moveSourceCheck);
-  clearTimeout(window.__moveTimer);
-  if (moves.some(m => m.status === "running")) window.__moveTimer = setTimeout(watchMoves, 4000);
+  // A move running is followed from 4 s on, by the moves' page poll (views-lifecycle-import.js).
+  movesFollow(moves.some(m => m.status === "running"));
   fleetPendingMove();
 };
 

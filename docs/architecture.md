@@ -40,8 +40,11 @@ fails instead of reading through the real client.
 `homestead_kube.kget` sets the timeout and asks again, a few times, when the
 API server answers 429. During a GET request all its reads share one
 deadline (`homestead_read_deadline`, started by `homestead_request_scope`).
-A route whose reads ran out answers 503 (`homestead_routes.call`) rather than
-a page with parts missing. Background loops have no deadline.
+A POST route that only reads (a preview or plan) has it too when it is listed
+in `homestead_request_scope.READ_ONLY_POSTS`, and so do the MCP read and
+preview tools (`homestead_mcp.PREVIEW_TOOLS`). A route whose reads ran out
+answers 503 (`homestead_routes.call`) rather than a page with parts missing.
+Background loops and changes have no deadline.
 
 ### Writes
 
@@ -311,3 +314,86 @@ New code that cordons a host or stops an app uses the shared helpers
 `homestead_cordon` and `homestead_app_hold`. The jobs written before them do
 not use them yet. `tests/test_job_safety_ratchets.py` lists those, and its
 counts may only go down.
+
+## API answers and route names
+
+This is a convention for new and touched routes, written down on 14 Dec 2026
+from what the routes mostly do. It was counted on `dev` then: about 600 routes
+declared in modules' `ROUTES` tables, `homestead_route_policy` and
+`server/server.py`. Nothing is renamed to match it and no old answer changes
+only to fit it: a module follows it when a change touches the module's route
+anyway. Where code differs it says so below, so a reader sees a difference as
+history, not as a second rule.
+
+### Refusals
+
+A refusal is an error status with `{"error": "<what is wrong and what to do>"}`.
+The text is for a person (see "Errors reach a person" in CONTRIBUTING). Today
+`Reply(409, ...)` is the most used (58 places), then 502, 404, 503 and 403.
+
+| Status | When |
+|---|---|
+| 400 | The request is wrong in a way its sender can fix. A route raises `ValueError` and `server/server.py` answers 400. |
+| 403 | The signed-in role may not do it. `PermissionError` is answered 403. |
+| 404 | The thing named is not there. |
+| 409 | The thing is there but its state forbids the change now: a running job, a changed plan, a held host. May carry what the person needs, such as `plan` or `operation`. |
+| 429 | A rate limit, with the wait in the text. |
+| 502 | A reply from the cluster or a linked Homestead could not be used. |
+| 503 | Homestead cannot answer now (store, cluster, start-up). `unavailable: true` for a page that should show "try again"; `Retry-After` where a caller may retry soon. |
+
+Differs: a few routes refuse with status 200 and `"ok": false` (for example the
+copies and the deploy answers in `homestead_app_copies` and `homestead_deploy_server`),
+and `homestead_host_bridge` and `homestead_host_bonds` answer `"ok": false` with an
+`operation` for a job that needs attention. They stay until touched. A new route
+does not do this.
+
+### Success and `ok`
+
+An action that changes something answers 200 with `"ok": true` plus what it
+made or did (353 answers do so). A read answers its data without `ok`. Inside a
+list of per-item results, `"ok": false` marks the item that failed, with
+`detail`; the call itself is still 200 when the rest ran. `"ok": false` is not
+how a whole request is refused.
+
+### Work that continues as a job
+
+A route that starts a job (see "Jobs" above) answers with the key
+`operation`, holding the job's id or record. `operation` is used about twice as
+often as `job` (192 places against 108), and `homestead_operations.start` is
+where the records come from. The status is 200. About 26 job answers carry
+`"ok": true` and about 11 return a bare `{"operation": ...}`; a new route
+includes `"ok": true`, as any action does.
+
+Differs: ten routes answer `Reply(202, ...)`, a few use `job` for a Helm
+install name or a copy job, and some answers have no `ok`. A new route uses
+200 and `operation`. The web treats any 2xx as success
+(`web/js/core-api.js`), so an older route is not changed for this alone.
+
+### Route names
+
+Paths are `/api/<area>/<what>`, lower case, words joined by a hyphen.
+
+- **Collections are plural, one thing is singular.** `GET /api/nodes` lists;
+  `POST /api/node/drain` acts on one node. An area that only has the collection
+  stays plural (`/api/disks`, `/api/volumes`, `/api/images`, `/api/shares`). A
+  new area picks one of the two forms and keeps to it. The pairs `node` and
+  `nodes`, and `vm` and `vms`, exist today for this reason; they are not a
+  reason to add a third form such as `/api/node-list`.
+- **`delete` removes something a person made, and its data goes with it**
+  (24 routes today: files, firewall rules, schedules, volumes, shares, VMs).
+  **`remove` takes something out of a place and leaves what it was made of**:
+  an add-on, a host from the cluster, a linked Homestead, a probe (15 routes,
+  such as `addons/nfs/remove` and `cluster/remove-node`). Differs: a few
+  `remove` routes discard data (`volumes/old-copies/remove` deletes a stale copy).
+  A new route follows the rule; the old ones keep their names.
+- **Looking before changing:** `/preview` takes the same body as the change and
+  says what it would do (27 routes, mostly POST); `/plan` returns the plan for
+  a named operation, mostly a GET (23 routes); a change that was reviewed
+  carries its review back. Other words (`check`, `inspect`, `review`) are used
+  for something else, such as a probe or a read-only report, and are not
+  used for a dry run.
+- A route's verb is not a method in disguise: a read is a GET, never a POST
+  named `get` or `list`. Differs: `POST /api/push/status`.
+
+New routes also get a role in their module's `ROUTES` (see CONTRIBUTING), and a
+new API call gets a `web/js/demo-<area>.js` entry.

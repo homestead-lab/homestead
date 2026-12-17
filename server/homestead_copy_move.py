@@ -74,6 +74,11 @@ def _room(disk, size, actual):
     decides: within over-provisioning, and leaving its minimum free."""
     over = int(REBALANCE._setting(OVERPROVISION, "100") or 100)
     minimal = int(REBALANCE._setting(MINIMAL_FREE, "25") or 25)
+    return disk_room(disk, size, actual, over, minimal)
+
+
+def disk_room(disk, size, actual, over, minimal):
+    """Check one logical allocation and physical copy against the Longhorn limits."""
     schedulable = (disk["maximum"] - disk["reserved"]) * over / 100 - disk["scheduled"]
     left = disk["available"] - actual - disk["maximum"] * minimal / 100
     return schedulable >= size and left >= 0, round(min(schedulable, disk["available"]) / GIB, 1)
@@ -130,9 +135,10 @@ def plan(name, disk_tags=(), node_tags=()):
     moving = [row for row in rows if row["moves"]]
     if disk_tags or node_tags:
         if not targets:
-            blockers.append("No disk Longhorn may use carries " + " and ".join(
+            blockers.append("No available disk matches " + " and ".join(
                 part for part in (f"disk tags {', '.join(disk_tags)}" if disk_tags else "",
-                                  f"host tags {', '.join(node_tags)}" if node_tags else "") if part))
+                                  f"host tags {', '.join(node_tags)}" if node_tags else "") if part)
+                            + ". Select different tags or check the disk settings.")
         elif moving and not any(t["fits"] for t in targets):
             blockers.append(f"No disk with those tags has room for a {round(size / GIB, 1)} GiB copy, as Longhorn counts it")
         if not moving and not blockers:
@@ -142,7 +148,7 @@ def plan(name, disk_tags=(), node_tags=()):
             warnings.append(f"{wanted} copies cannot all be on different hosts. Disks with those tags are on "
                             f"{len(hosts)} host{'' if len(hosts) == 1 else 's'}")
     else:
-        blockers.append("Choose the disk tags (or host tags) its copies should be on")
+        blockers.append("Select a disk or host tag to check possible destinations.")
     if status.get("state") == "detached" and moving:
         warnings.append("Longhorn attaches it briefly to build each copy. It is detached now, and an app "
                         "started meanwhile waits for that")
@@ -156,6 +162,7 @@ def plan(name, disk_tags=(), node_tags=()):
             "choices": {"disk_tags": sorted({t for d in disks.values() if d["takes"] for t in d["tags"]}),
                         "node_tags": sorted({t for d in disks.values() if d["takes"] for t in d["host_tags"]})},
             "targets": [{k: t[k] for k in ("host", "disk", "path", "tags", "fits", "room_gb")} for t in targets],
+            "needs_destination": not disk_tags and not node_tags and len(blockers) == 1,
             "moves": len(moving), "blockers": blockers, "warnings": warnings, "ok": not blockers, "review_token": token}
 
 

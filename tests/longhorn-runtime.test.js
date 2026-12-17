@@ -20,7 +20,7 @@ function setup(){
 test('runtime review retains source and OS while displaying accurate logical allocation',async()=>{
   const t=setup();await t.c.runtimeMoveOpen('host-1','store-1');const html=t.fields['#runtimeReview'].innerHTML;
   assert.match(html,/Move runtime/);assert.match(html,/Host OS/);assert.match(html,/not their position on it/);
-  assert.match(html,/The LV and its files stay/);assert.doesNotMatch(html,/Erase contents/);
+  assert.match(html,/The original volume and files stay in place/);assert.doesNotMatch(html,/Erase contents/);
   assert.equal(t.fields['#runtimeStart'].disabled,true);await t.c.runtimeMoveStart();assert.equal(t.sent.length,1);
 });
 test('runtime staging consumes approval once and does not reopen a closed dialog',async()=>{

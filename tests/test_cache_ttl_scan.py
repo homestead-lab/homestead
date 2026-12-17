@@ -38,6 +38,7 @@ SHORT = {
     "cluster": "page route left short on purpose (#978 leftovers: E skipped)",
     "baseline": "the page's own comparison point for its rates",
     "lhbackupvols": "page route left short on purpose (#978 leftovers: E skipped)",
+    "alert-look-nodes": "one host list shared by the readers of one alert look (#1734); each look reads it anew",
 }
 
 CALLEES = ("cached", "CACHE.cached", "homestead_routes.cached", "routes.cached", "ROUTES.cached")

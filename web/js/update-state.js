@@ -21,6 +21,27 @@
     return (report?.workloads || []).filter(workload => workload?.available && !workload.homestead && !workload.managed?.by);
   }
 
+  // Apps with an update that Flux, Argo CD or a mark says is made elsewhere.
+  function managedWorkloads(report) {
+    return (report?.workloads || []).filter(workload => workload?.available && !workload.homestead && workload.managed?.by);
+  }
+
+  // What Check images says when it is done. It counts as the top badge does:
+  // updates made here, then any made elsewhere, named, so a Flux update is
+  // never read as "every image is up to date".
+  function checkImagesMessage(report) {
+    const updates = availableWorkloads(report).length, errors = report?.errors || 0;
+    const elsewhere = managedWorkloads(report), owners = [...new Set(elsewhere.map(w => w.managed.by))].join(" or ");
+    const failed = `${errors} image${errors === 1 ? "" : "s"} could not be checked`;
+    let text;
+    if (updates) text = `${updates} update${updates === 1 ? "" : "s"} available`
+      + (elsewhere.length ? `, and ${elsewhere.length} more updated in ${owners}` : "") + (errors ? `. ${failed}.` : "");
+    else if (elsewhere.length) text = `no updates to make here. ${elsewhere.length} ${elsewhere.length === 1 ? "is" : "are"} updated in ${owners}`
+      + (errors ? `. ${failed}.` : "");
+    else text = errors ? `no updates found; ${failed}` : "every image is up to date";
+    return { text, tone: updates ? "ok" : errors ? "warn" : "ok" };
+  }
+
   // Homestead and its helpers, Homestead first: what each runs and whether a
   // newer release or image is waiting.
   function homesteadWorkloads(report) {
@@ -41,5 +62,5 @@
       || Number(homestead(left)) - Number(homestead(right)));
   }
 
-  return { isStale, availableWorkloads, homesteadWorkloads, orderApply };
+  return { isStale, availableWorkloads, managedWorkloads, checkImagesMessage, homesteadWorkloads, orderApply };
 });

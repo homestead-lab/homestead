@@ -12,6 +12,7 @@ services browsers actually use are accepted: anything else would let a signed-in
 user point Homestead at an address inside the network.
 """
 import base64
+import homestead_counters as COUNTERS
 import homestead_shared as SHARED
 import hashlib
 import json
@@ -187,11 +188,6 @@ def devices(user):
             for r in _read() if r["user"] == user]
 
 
-def wanted_by(categories):
-    """Whether any device at all asks for one of these kinds of alert."""
-    return any(set(r["categories"]) & set(categories) for r in _read())
-
-
 def advance(user, endpoint, cursor):
     """Remembers what a device has been shown, so the next push asks from there."""
     with _lock:
@@ -227,6 +223,8 @@ def send(wants, urgency="normal", poster=None):
         except Exception:
             status = 0
         statuses.append(status)
+        if status not in (200, 201, 202, 204, 404, 410):
+            COUNTERS.notification_failed("push")      # a device that has gone (404, 410) is let go, not a failure
         with _lock:
             rows = _read()
             for r in rows:
@@ -245,21 +243,43 @@ def send(wants, urgency="normal", poster=None):
     return {"sent": sent, "removed": gone, "statuses": statuses}
 
 
-def pending(user, endpoint, confirm_delivery=False):
-    """What a device has not been shown yet, for its service worker after a push."""
+def wake(fresh, users):
+    """Wakes the devices of these people that want one of these alerts, as the
+    alert loop does: each person's acknowledgements, then their quiet hours,
+    which hold what is not critical. For alerts raised outside the alert loop
+    for some people only (a UPS shutdown practice, for admins)."""
+    import homestead_quiet_hours as QUIET
+    users = set(users)
+    visible = QUIET.hold({user: ALERTS.for_user(fresh, user) for user in users}, QUIET.kinds, time.time())
+    urgent = any(e["severity"] == "critical" and e["phase"] in ("raised", "worsened") for e in fresh)
+    return send(lambda row: row["user"] in users and any(
+                    e["category"] in row["categories"] for e in visible.get(row["user"]) or []),
+                urgency="high" if urgent else "normal")
+
+
+def pending(user, endpoint, confirm_delivery=False, admins=False):
+    """What a device has not been shown yet, for its service worker after a push.
+    admins: its person is an admin, so lines for admins only are handed too."""
     row = mine(user, endpoint) if endpoint else None
     wanted = set(row["categories"]) if row else set()
-    active = len([a for a in ALERTS.active(user=user) if a.get("announced", 0) > 0 and not a["acknowledged"]])
+    active = len([a for a in ALERTS.active(user=user, admins=admins)
+                  if a.get("announced", 0) > 0 and not a["acknowledged"]])
     if not row:
         return {"alerts": [], "active": active, "known": False}
-    got = ALERTS.log(after=row.get("cursor", 0), categories=wanted | set(ALERTS.PRIVATE), limit=300)
+    got = ALERTS.log(after=row.get("cursor", 0), categories=wanted | set(ALERTS.PRIVATE), limit=300, admins=admins)
     own = tag(endpoint)
-    # A test is this device's own; a summary (#921) goes to every device of its person.
-    alerts = [a for a in got["alerts"] if a["category"] not in ALERTS.PRIVATE
-              or a["category"] == "test" and a.get("to") == own or a["category"] == "summary" and a.get("for") == user]
+    # What quiet hours held for this person is never handed out one by one:
+    # it is in the one push that ends them.
+    hide = HIDE[0](user, got["latest"])
+    # A test is this device's own; a summary (#921) goes to every device of its
+    # person, the end of quiet hours to each that wants a kind it tells of.
+    alerts = [a for a in got["alerts"] if not hide(a) and (
+              a["category"] not in ALERTS.PRIVATE or a["category"] == "test" and a.get("to") == own
+              or a["category"] in ALERTS.PER_PERSON and a.get("for") == user
+              and (not a.get("kinds") or bool(wanted & set(a["kinds"]))))]
     # Replace old raises with their latest outcome before displaying a backlog.
     latest = {a["key"]: a for a in alerts}
-    current = {a["key"]: a for a in ALERTS.active()}
+    current = {a["key"]: a for a in ALERTS.active(admins=admins)}
     alerts = ALERTS.for_user([a for a in latest.values() if a.get("event") or a["category"] == "test"
                              or a["phase"] == "resolved" or a["id"] == current.get(a["key"], {}).get("announced")], user)
     if not confirm_delivery:  # Compatibility with already installed workers.
@@ -279,9 +299,13 @@ def status(user, endpoint):
 # Its routes and who may use them (homestead_routes.py). The bell's own list
 # is homestead_alerts'; it is told this person's devices from here.
 ALERTS.DEVICES[0] = devices
+# Which log lines a person's devices are not handed, as a test of a line:
+# homestead_quiet_hours sets it.
+HIDE = [lambda user, latest=None: (lambda entry: False)]
 ROUTES = {
     ("POST", "/api/alerts/pending"): ("viewer", lambda request: pending(
-        request.user, str(request.body.get("endpoint") or ""), request.body.get("confirm_delivery") is True)),
+        request.user, str(request.body.get("endpoint") or ""), request.body.get("confirm_delivery") is True,
+        admins=ALERTS.is_admin(request))),
     # A new device starts from the latest alert: it is not sent the backlog.
     ("POST", "/api/push/subscribe"): ("viewer", lambda request: subscribe(
         request.user, request.body.get("subscription"), request.body.get("categories"), request.body.get("device", ""),

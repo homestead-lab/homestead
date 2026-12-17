@@ -1,4 +1,5 @@
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -11,6 +12,28 @@ import homestead_host_os as HOST_OS
 import homestead_hostrun as HOSTRUN
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rebind import keep_bound
+
+
+class BootChoiceTests(unittest.TestCase):
+    def test_pending_kernel_reads_the_actual_grub_choice_and_rejects_ambiguous_defaults(self):
+        # Run only the read-only selection fragment against a temporary menu.
+        command = HOST_OS.SCRIPT.split("  G=/boot/grub/grub.cfg\n", 1)[1].split("\nfi\n", 1)[0]
+        menu = "gnulinux-advanced-disk>gnulinux-7.0.0-48-generic-advanced-disk"
+        other = menu.replace("-48-", "-50-")
+        with tempfile.TemporaryDirectory() as tmp:
+            grub = Path(tmp, "grub.cfg")
+            entries = "".join(f"menuentry 'Linux' '{item.split('>')[1]}' {{\n" for item in (menu,other))
+            def observe(defaults, override=""):
+                grub.write_text(entries + "".join(f'  set default="{entry}"\n' for entry in defaults))
+                script = 'G="$1"; grub_editenv() { printf "%s\\n" "$TEST_ENV"; }\n' + command.replace("grub-editenv", "grub_editenv")
+                read = subprocess.run(["sh","-c",script,"test",str(grub)], text=True, check=True,
+                                      capture_output=True, env={"TEST_ENV":"next_entry="+override,"PATH":"/usr/bin:/bin"})
+                return HOST_OS.parse("KERNEL_PENDING\n" + read.stdout).get("boot_kernel")
+            self.assertEqual("7.0.0-48-generic", observe([menu]))
+            self.assertEqual("7.0.0-50-generic", observe([menu],other))
+            self.assertIsNone(observe([menu,other]))
+            self.assertIsNone(observe([menu],"missing-entry"))
+            self.assertIsNone(observe([]))
 
 UBUNTU = """OS Ubuntu 24.04.3 LTS
 OSID ubuntu 24.04
@@ -116,6 +139,8 @@ class StateTests(unittest.TestCase):
     def setUp(self):
         keep_bound(self, HOST_OS)
         self.data = tempfile.mkdtemp()
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
+        self.enterContext(mock.patch.object(HOST_OS.VALIDATED, "DATA_DIR", self.data))
         self.nodes = {"items": [{"metadata": {"name": "node-1"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}
 
     def bind(self, host, platform=None):
@@ -129,6 +154,21 @@ class StateTests(unittest.TestCase):
         self.assertIn("REFRESH=0", host.scripts[0], "a scheduled read leaves the package lists alone")
         self.assertEqual("2 security updates, restart needed, 1 failed service, root 92% full",
                          HOST_OS.report("node-1")["hosts"]["node-1"]["summary"]["text"])
+
+    def test_held_security_kernel_is_only_actionable_after_a_signed_offer(self):
+        self.bind(Host("OSID ubuntu 26.04\nPKG apt\nUPD linux-generic|security\nUPD linux-image-7.0.0-55-generic|security\nEND\n"))
+        offer = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49"}
+        with mock.patch.object(HOST_OS.VALIDATED, "settings", return_value={"host": "validated"}):
+            self.assertEqual([], HOST_OS.read("node-1")["updates"])
+            self.assertEqual(0, HOST_OS.stored("node-1")["security"])
+            self.assertFalse(any(a["key"].endswith(":security") for a in HOST_OS.alert_facts()))
+            with mock.patch.object(HOST_OS.KERNEL_COMBINATION, "updates", return_value={"node-1": offer}):
+                reported = HOST_OS.report("node-1")["hosts"]["node-1"]
+                self.assertEqual([{"name": "linux-image-7.0.0-49-generic", "version": "7.0.0-49.49", "security": False}],
+                                 reported["updates"])
+                self.assertEqual("1 update", reported["summary"]["text"])
+        with mock.patch.object(HOST_OS.VALIDATED, "settings", return_value={"host": "any"}):
+            self.assertEqual(2, HOST_OS.stored("node-1")["security"], "changing policy reuses original observations")
 
     def test_check_every_host_now_reads_each_ready_host_with_fresh_lists(self):
         # #371: what Refresh promised - each host read again, not the card.
@@ -210,14 +250,15 @@ class StateTests(unittest.TestCase):
         import shlex
         host = Host(lambda script: "STARTED\n" if "systemd-run" in script else UBUNTU)
         self.bind(host)
-        command = "apt-get -o 'APT::Get::Assume-Yes=true' upgrade"
-        with mock.patch.dict(HOST_OS.UPGRADE, {"apt": command}):
+        command = "apt-get -o 'APT::Get::Assume-Yes=true' upgrade && echo \"${host_local}\""
+        with mock.patch.object(HOST_OS.PACKAGE_POLICY, "upgrade_command", return_value=command):
             ref = {}
             HOST_OS.upgrade_begin("node-1", ref=ref)
         launch = next(s for s in host.scripts if "systemd-run" in s)
-        inner = launch.split(" --quiet sh -c ", 1)[1].rsplit(" && echo STARTED", 1)[0]
-        self.assertEqual([f"( {command} ) > {HOST_OS.LOG} 2>&1; echo {ref['run']} $? > {HOST_OS.STATUS}"],
+        inner = launch.split("printf '%s\\n' ", 1)[1].split(' > "$job" && ', 1)[0]
+        self.assertEqual(['trap \'rm -f -- "$0"\' EXIT\n' + f"( {command} ) > {HOST_OS.LOG} 2>&1; echo {ref['run']} $? > {HOST_OS.STATUS}"],
                          shlex.split(inner))
+        self.assertIn('--quiet sh "$job"', launch)
 
     def test_updates_hold_the_host_until_the_job_ends(self):
         host = Host(lambda script: "STARTED\n" if "systemd-run" in script else UBUNTU)
@@ -314,8 +355,12 @@ class StateTests(unittest.TestCase):
     def test_an_unconfirmed_launch_seen_running_says_so_and_still_needs_its_own_result(self):
         host, ref, _ = self.start_timed_out()
         host.out = lambda script: "RUNNING\nunpacking\n" if 'echo "CODE' in script else UBUNTU
-        state = HOST_OS.status({"ref": ref}, now=ref["since"] + 60)
-        self.assertEqual(("running", "Installing on node-1: unpacking"), (state[0], state[2]))
+        item = {"ref": ref}
+        state = HOST_OS.status(item, now=ref["since"] + 60)
+        self.assertEqual(("running", "Installing updates on node-1. Its latest output is in the job's Log."),
+                         (state[0], state[2]))
+        self.assertEqual(["unpacking"], [step["m"] for step in item["history"] if step.get("output")],
+                         "the host's line goes to the job's Log, not to the job list")
         self.assertIn("unconfirmed", ref, "only a result with this launch's id proves it")
 
     def test_cancelling_an_unconfirmed_launch_claims_nothing_about_the_install(self):

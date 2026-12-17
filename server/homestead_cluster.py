@@ -9,7 +9,9 @@ import urllib.error
 import urllib.parse
 from datetime import datetime, timezone
 import homestead_alerts as ALERTS
+import homestead_host_rows as HOST_ROWS
 import homestead_roles as ROLES
+import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_routes
 
 
@@ -32,6 +34,8 @@ SERVICE_DEFS = (
     ("kubevip", "kube-vip", r"kube-vip", False),
     ("kubevirt", "KubeVirt", r"virt-api|virt-controller|virt-operator|virt-handler", False),
     ("cdi", "Containerized Data Importer", r"cdi-apiserver|cdi-deployment|cdi-operator", False),
+    ("multus", "Multus", r"^(?:kube-|rke2-)?multus(?:-ds)?-[a-z0-9]{5} ", False),
+    ("macvtap", "macvtap", r"^macvtap-cni-[a-z0-9]{5} ", False),
 )
 
 
@@ -93,25 +97,34 @@ def _pod_ready(pod):
     return status.get("phase") == "Running" and bool(states) and all(x.get("ready") for x in states)
 
 
-def _service_rows(pods):
+def _service_rows(pods, *, k3s=False, harvester=False):
     groups = {key: [] for key, _, _, _ in SERVICE_DEFS}
     for pod in pods:
         meta = pod.get("metadata") or {}
         phase = (pod.get("status") or {}).get("phase")
         # Replaced static pods and completed system jobs can remain visible in
         # the API briefly. They are history, not part of current availability.
-        if meta.get("deletionTimestamp") or phase in ("Succeeded", "Failed"):
+        if (meta.get("deletionTimestamp") or phase in ("Succeeded", "Failed")
+                or meta.get("name", "").startswith(("helm-install-", "helm-delete-"))):
             continue
         labels = meta.get("labels") or {}
         haystack = " ".join((meta.get("name", ""), labels.get("app", ""),
                              labels.get("k8s-app", ""), labels.get("component", ""))).lower()
         for key, _, pattern, _ in SERVICE_DEFS:
+            if key in ("multus", "macvtap") and meta.get("namespace") not in ("kube-system", "kube-multus"):
+                continue
             if re.search(pattern, haystack):
                 groups[key].append(pod)
                 break
     out = []
     for key, label, _, required in SERVICE_DEFS:
         members = groups[key]
+        # A k3s server runs these inside its own process. Keep an observed
+        # pod visible, including any unhealthy ones, even on a mixed cluster.
+        if not members and k3s and key in ("api", "controller", "scheduler", "etcd"):
+            continue
+        if key in ("harvester", "longhorn"):
+            required = harvester or bool(members)
         ready = sum(1 for pod in members if _pod_ready(pod))
         if not members:
             state = "unknown"
@@ -185,7 +198,9 @@ def _harvester_version(explicit, nodes):
 def build_report(kubernetes_version, raw_nodes, node_summaries, pods, events, csrs,
                  harvester_version="", now=None, unavailable=None):
     nodes = _node_rows(raw_nodes, node_summaries)
-    services = _service_rows(pods)
+    harvester_version = _harvester_version(harvester_version, nodes)
+    k3s = "+k3s" in (kubernetes_version or "") or any("+k3s" in (row["version"] or "") for row in nodes)
+    services = _service_rows(pods, k3s=k3s and not harvester_version, harvester=bool(harvester_version))
     certificates = _certificate_report(csrs, now)
     warnings = _warning_rows(events, now)
     control = [row for row in nodes if "control-plane" in row["roles"] or "master" in row["roles"]]
@@ -227,7 +242,7 @@ def build_report(kubernetes_version, raw_nodes, node_summaries, pods, events, cs
     return {
         "generated_at": int(now or time.time()), "state": state, "summary": summary,
         "versions": {"kubernetes": str(kubernetes_version or "").lstrip("v"),
-                     "harvester": _harvester_version(harvester_version, nodes)},
+                     "harvester": harvester_version},
         "control_plane": {"total": len(control), "ready": sum(1 for row in control if row["ready"]),
                           "etcd_total": len(etcd), "etcd_ready": etcd_ready,
                           "quorum_needed": quorum_needed, "quorum_margin": quorum_margin, "members": members,
@@ -329,6 +344,10 @@ ACTIVITY_ORDER = ("maintenance", "repairing", "updating", "starting")
 
 def _span(seconds):
     seconds = max(0, int(seconds))
+    if seconds >= 86400:
+        return f"{seconds // 86400}d {seconds % 86400 // 3600}h"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h {seconds % 3600 // 60}m"
     return f"{seconds}s" if seconds < 60 else f"{seconds // 60}m"
 
 
@@ -369,6 +388,35 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
         if robustness == "faulted":
             issues.append({"severity": "critical", "kind": "Volume", "name": label,
                            "reason": "Longhorn reports the volume faulted"})
+        elif volume.get("rebuild_pause"):
+            pause = volume["rebuild_pause"]
+            reason = ("The saved rebuild pause needs inspection." if pause.get("invalid") else
+                      f"Rebuild retries are paused. Longhorn is set to {volume.get('replicas')} of the {pause['desired']} requested copies.")
+            if pause.get("pending"):
+                reason = "A rebuild pause is pending. Homestead will check the complete copies between retries."
+            issues.append({"severity": "degraded", "kind": "Volume", "name": label,
+                           "reason": reason + " Review this volume to resume retries or recover its files."})
+        elif robustness == "degraded" and volume.get("rebuild_failure"):
+            failure = volume["rebuild_failure"]
+            count = failure["count"]
+            retry = volume.get("rebuild") or {}
+            if "history" not in failure:  # Older volume snapshots lack the current diagnosis.
+                warnings = {}
+                for node in nodes:
+                    for disk in node.get("disk_issues") or []:
+                        if disk.get("reason"):
+                            warnings.setdefault((node.get("name"), disk.get("disk")), []).append(disk["reason"])
+                failure = REBUILD_FAILURES.diagnosis(label, failure, volume.get("copies"), warnings,
+                                                     retry, volume.get("rebuild_waiting"))
+            title = failure["headline"]
+            detail = " ".join(filter(None, (failure["progress"], failure["history"])))
+            pct = retry.get("pct") if not retry.get("error") else None
+            issue = {"severity": "degraded", "kind": "Volume", "name": label, "rebuild_failed": True,
+                     "rebuild_progress": failure["progress"], "rebuild_history": failure["history"],
+                     "headline": title, "detail": detail, "reason": f"{title} {detail}", "retry_pct": pct}
+            if count >= 2 and sum(bool(copy.get("whole")) for copy in volume.get("copies") or []) == 1:
+                issue.update(severity="critical", urgent=True)
+            issues.append(issue)
         elif robustness == "degraded" and volume.get("name") in short_of_hosts:
             copies = int(volume.get("replicas") or 0)
             issues.append({"severity": "degraded", "kind": "Volume", "name": label, "one_host": True,
@@ -384,12 +432,15 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
                                    "reason": f"rebuilding a copy, {int(rebuild.get('pct') or 0)}% done"})
             elif repairing:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
-                               "reason": f"still rebuilding a copy after {_span(now - since)} "
-                                         f"({int(rebuild.get('pct') or 0)}% done)",
+                               "reason": f"Degraded for {_span(now - since)}. Current rebuild {int(rebuild.get('pct') or 0)}%.",
                                "for_s": int(now - since - REPAIR_GRACE)})
+            elif volume.get("rebuild_waiting") and not rebuild:
+                issues.append({"severity": "degraded", "kind": "Volume", "name": label,
+                               "reason": f"Waiting to rebuild on {', '.join(volume['rebuild_waiting'])}. Keep the other hosts online."})
             else:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
-                               "reason": "Longhorn is rebuilding or missing a replica"})
+                               "reason": f"Rebuild failed. {rebuild['error']}" if rebuild.get("error") else
+                                         "Longhorn is rebuilding or missing a replica"})
     for workload in workloads:
         desired = int(workload.get("desired", 0) or 0)
         ready = int(workload.get("ready", 0) or 0)
@@ -605,6 +656,7 @@ def events():
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
     ("GET", "/api/cluster"): ("viewer", lambda request: homestead_routes.cached("cluster", 15, inventory)),
-    ("GET", "/api/overview"): ("viewer", lambda request: homestead_routes.page_aged("ov", overview)),
+    # Its host rows as /api/nodes sends them (#1211).
+    ("GET", "/api/overview"): ("viewer", lambda request: HOST_ROWS.overview(homestead_routes.page_aged("ov", overview))),
     ("GET", "/api/events"): ("viewer", lambda request: homestead_routes.cached("ev", 10, events)),
 }

@@ -65,3 +65,11 @@ test('shutdown review explains observer removal and escapes helper names', async
   assert.doesNotMatch(t.html(), /<watch>/);
   assert.equal(t.sent.length, 0);
 });
+
+test('progress says when the UPS rule started the shutdown, and nothing when a person did', () => {
+  const t = setup();
+  t.c.clusterShutdownProgress({...t.state, origin: {by: 'ups', outage: 'cut-1'}});
+  assert.match(t.fields['#shutdownLive'].innerHTML, /Started by the UPS rule\./);
+  t.c.clusterShutdownProgress(t.state);
+  assert.doesNotMatch(t.fields['#shutdownLive'].innerHTML, /UPS rule/);
+});

@@ -1,6 +1,4 @@
-"""The node probe's watchdog salvages Homestead's data volume, and nothing
-else, when Longhorn's auto-salvage will not (2026-11-10: an undrained restart,
-and the only copy on a disk below Longhorn's free-space threshold)."""
+"""The probe explains pressure blocks offline and resets a stale Homestead engine."""
 import copy
 import json
 import sys
@@ -66,64 +64,20 @@ class WatchdogTests(unittest.TestCase):
         self.dog = self.make("node1")
 
     def make(self, me):
-        return W.Watchdog(me, get=self.lh.get, post=self.lh.post, clock=lambda: self.now,
+        return W.Watchdog(me, get=self.lh.get, clock=lambda: self.now,
                           conf=str(self.dir / "conf.json"), state=str(self.dir / "state.json"), boot_id=str(self.dir / "boot_id"))
 
-    def wait_out(self, dog=None):
-        dog = dog or self.dog
-        self.assertEqual("waiting", dog.step())
-        self.now += W.PATIENCE
-        return dog.step()
-
-    def record(self):
-        return json.loads((self.dir / "state.json").read_text())["salvaged"]
-
-    def test_the_stuck_volume_is_salvaged_after_longhorn_had_its_turn_and_recorded(self):
-        self.assertEqual("salvaged", self.wait_out())
-        self.assertEqual([("/volumes/pvc-data?action=salvage", {"names": ["pvc-data-r-1"]})], self.lh.posts)
-        (entry,) = self.record()
-        self.assertEqual(("boot-1", "node1", "pvc-data", "lab/homestead-data", "/mnt/sata", 20 * GiB, 100 * GiB, 25, "accepted"),
-                         tuple(entry[k] for k in ("boot_id", "node", "volume", "claim", "path", "available", "maximum", "minimal", "result")))
-        self.assertEqual("salvaged", self.dog.snapshot()["state"])
-        self.assertEqual(1, len(self.dog.snapshot()["salvaged"]))
-
-    def test_once_per_boot_even_if_it_faults_again_and_again_after_a_restart(self):
-        self.wait_out()
-        self.now += 3600
-        self.assertEqual("done", self.dog.step())
-        self.assertEqual("done", self.make("node1").step(), "a restarted probe reads the record on the host")
-        self.assertEqual(1, len(self.lh.posts))
-        (self.dir / "boot_id").write_text("boot-2\n")
-        dog = self.make("node1")
-        self.assertEqual("salvaged", self.wait_out(dog))
-        self.assertEqual(2, len(self.lh.posts))
-
-    def test_a_lost_answer_is_never_sent_again_and_a_refusal_is_said(self):
-        self.lh.refuse = TimeoutError("timed out")
-        self.assertEqual("failed", self.wait_out())
-        self.assertTrue(self.record()[0]["result"].startswith("uncertain"))
-        self.now += 600
-        self.assertEqual("done", self.dog.step())
-        self.assertEqual(1, len(self.lh.posts))
-        (self.dir / "boot_id").write_text("boot-2\n")
-        self.lh.refuse = urllib.error.HTTPError("/volumes", 409, "conflict", {}, None)
-        self.assertEqual("failed", self.wait_out(self.make("node1")))
-        self.assertEqual("refused (HTTP 409)", self.record()[-1]["result"])
-
-    def test_no_record_folder_means_no_salvage(self):
-        self.dog.state = str(self.dir / "missing" / "state.json")
-        self.dog.step()
-        self.now += W.PATIENCE
-        with self.assertRaises(OSError):
-            self.dog.step()
-        self.assertEqual([], self.lh.posts)
-
-    def test_only_the_probe_on_the_copys_host_acts(self):
-        self.lh.nodes.append(node("node0"))
-        other = self.make("node0")
-        self.assertEqual("watching", other.step())
-        self.now += W.PATIENCE
-        self.assertEqual("watching", other.step())
+    def test_disk_pressure_waits_without_any_write_and_native_recovery_can_resume(self):
+        for _ in range(3):
+            self.now += 600
+            self.assertEqual("waiting", self.dog.step())
+            why = self.dog.snapshot()["detail"]
+            for text in ("/mnt/sata on node1", "20.0 GiB free", "25%", "Free space"):
+                self.assertIn(text, why)
+            self.assertFalse((self.dir / "state.json").exists())
+        self.lh.nodes[0]["disks"]["sata"]["conditions"]["Schedulable"]["status"] = "True"
+        self.assertEqual("watching", self.dog.step())
+        self.assertIn("Longhorn can attempt recovery", self.dog.snapshot()["detail"])
         self.assertEqual([], self.lh.posts)
 
     def test_it_waits_while_any_condition_is_missing(self):
@@ -132,7 +86,6 @@ class WatchdogTests(unittest.TestCase):
                 {"name": "r-2", "hostId": "node1", "diskID": "u-nvme", "failedAt": "x"}),
             "attached": lambda: self.lh.volumes[0].update(state="attached"),
             "healthy": lambda: self.lh.volumes[0].update(robustness="healthy"),
-            "homestead is running": lambda: self.lh.volumes[0]["kubernetesStatus"]["workloadsStatus"][0].update(podStatus="Running"),
             "a data move's copy job uses it": lambda: self.lh.volumes[0]["kubernetesStatus"]["workloadsStatus"].append(
                 {"podName": "homestead-data-copy-1", "podStatus": "Pending", "workloadName": "homestead-data-copy-1", "workloadType": "Job"}),
             "nothing uses it": lambda: self.lh.volumes[0]["kubernetesStatus"].update(workloadsStatus=[]),
@@ -147,7 +100,7 @@ class WatchdogTests(unittest.TestCase):
                 change()
                 dog = self.make("node1")
                 dog.step()
-                self.now += W.PATIENCE
+                self.now += 600
                 self.assertIn(dog.step(), ("watching", "idle"))
                 self.assertEqual([], self.lh.posts)
 
@@ -155,7 +108,7 @@ class WatchdogTests(unittest.TestCase):
         self.lh.nodes = [node(allow=False, disks={"sata": {"path": "/mnt/sata", "diskUUID": "u-sata", "allowScheduling": True,
                                                             "conditions": [{"type": "Schedulable", "status": "True"}]}})]
         self.lh.nodes[0]["conditions"] = [{"type": "Ready", "status": "True"}]
-        self.assertEqual("salvaged", self.wait_out())
+        self.assertEqual("watching", self.dog.step())
 
     def test_longhorn_not_answering_is_said_and_resets_the_wait(self):
         self.assertEqual("waiting", self.dog.step())
@@ -163,9 +116,8 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual("unavailable", self.dog.step())
         self.assertIn("no route", self.dog.snapshot()["detail"])
         self.lh = Longhorn()
-        self.dog.get, self.dog.post = self.lh.get, self.lh.post
-        self.now += W.PATIENCE
-        self.assertEqual("waiting", self.dog.step(), "the wait starts again")
+        self.dog.get = self.lh.get
+        self.assertEqual("waiting", self.dog.step())
 
 
 class AlertTests(unittest.TestCase):
@@ -248,7 +200,7 @@ class StaleAttachTests(unittest.TestCase):
         self.dog = self.make("node1")
 
     def make(self, me):
-        return W.Watchdog(me, get=self.lh.get, post=self.lh.post, clock=lambda: self.now, kube=self.kube,
+        return W.Watchdog(me, get=self.lh.get, clock=lambda: self.now, kube=self.kube,
                           conf=str(self.dir / "conf.json"), state=str(self.dir / "state.json"), boot_id=str(self.dir / "boot_id"))
 
     def record(self):

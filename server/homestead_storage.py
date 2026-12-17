@@ -14,11 +14,19 @@ import time
 import urllib.error
 import urllib.parse
 
+import homestead_copy_holds as COPY_HOLDS
+import homestead_forecast as FORECAST
 import homestead_kube as KUBE
-import homestead_lhrebuild as LHREBUILD
+import homestead_lhcapacity as LHCAP
+import homestead_whole_copy as WHOLE
+import homestead_nodes as NODES
+import homestead_rebuild_failures as REBUILD_FAILURES
+import homestead_rebuild_pause as REBUILD_PAUSE
+import homestead_shared as SHARED
 import homestead_operations as OPS
 import homestead_rebalance as REBALANCE
 import homestead_routes
+import homestead_snapshot_delete as SNAPSHOT_DELETE
 import homestead_cache as CACHE
 import homestead_storage_classes as STORAGE_CLASSES
 import homestead_storage_resize as STORAGE_RESIZE
@@ -111,12 +119,15 @@ def _engine_progress(engines):
     replica address. The slowest replica is the one the volume waits on.
     """
     out = {}
+    purging = {}
     for engine in engines:
         volume = (engine.get("spec", {}) or {}).get("volumeName") or \
             (engine.get("metadata", {}).get("labels", {}) or {}).get("longhornvolume", "")
         if not volume:
             continue
         status = engine.get("status", {}) or {}
+        if status.get("purgeStatus"):
+            purging.setdefault(volume, []).append(engine)
         entry = out.setdefault(volume, {})
         rebuilding = [row for row in (status.get("rebuildStatus") or {}).values()
                       if row and (row.get("isRebuilding") or row.get("error"))]
@@ -133,7 +144,41 @@ def _engine_progress(engines):
                 "pct": min(int(row.get("progress") or 0) for row in restoring),
                 "error": next((str(row["error"])[:300] for row in restoring if row.get("error")), ""),
             }
+    for volume, rows in purging.items():
+        cleanup = SNAPSHOT_DELETE.engine_progress(volume, rows)
+        if cleanup["active"] or cleanup["errors"]:
+            out[volume]["snapshot_cleanup"] = cleanup
     return {name: entry for name, entry in out.items() if entry}
+
+
+def _ready_snapshot_counts(snapshots):
+    """Count usable timeline entries once, using the same list as cleanup progress."""
+    counts = {}
+    for snap in snapshots:
+        volume = (snap.get("spec") or {}).get("volume")
+        status = snap.get("status") or {}
+        if (volume and status.get("readyToUse") is True and not status.get("error")
+                and not status.get("markRemoved") and not (snap.get("metadata") or {}).get("deletionTimestamp")):
+            counts[volume] = counts.get(volume, 0) + 1
+    return counts
+
+
+def _pending_snapshots(snapshots):
+    """Work requested through Longhorn, before an engine can report merge progress."""
+    pending = {}
+    for snap in snapshots:
+        spec, status = snap.get("spec") or {}, snap.get("status") or {}
+        if not spec.get("volume") or status.get("error"):
+            continue
+        if (snap.get("metadata") or {}).get("deletionTimestamp"):
+            operation = "cleanup"
+        elif spec.get("createSnapshot") and not status.get("creationTime") and not status.get("readyToUse"):
+            operation = "create"
+        else:
+            continue
+        counts = pending.setdefault(spec["volume"], {})
+        counts[operation] = counts.get(operation, 0) + 1
+    return pending
 
 
 def claim_references(pods=None):
@@ -148,7 +193,7 @@ def claim_references(pods=None):
     counted as unused; only KubeVirt being absent means no VMs. The kinds
     that were read still name what uses a claim.
     """
-    refs, unread = {}, []
+    refs, unread, held_apps = {}, [], []
 
     def note(ns, claims, what):
         for claim in claims:
@@ -191,6 +236,8 @@ def claim_references(pods=None):
         def read(obj):
             name, ns = obj["metadata"]["name"], obj["metadata"]["namespace"]
             note(ns, claims_of(spec_of(obj)), f"{kind}/{name}")
+            if kind == "Deployment" and COPY_HOLDS.marked(obj):
+                held_apps.append(obj)
             if kind == "StatefulSet":
                 # A StatefulSet's own claims are made from its template, named
                 # <template>-<set>-<n>; they belong to it too.
@@ -236,6 +283,15 @@ def claim_references(pods=None):
         fetched["/api/v1/pods"] = pods
     for kind, path, spec_of in kinds:
         each(kind, listed(kind, path), workload(kind, spec_of))
+    # The volume a storage copy copies from, which the app no longer names
+    # until the copy is confirmed (#1525). A record that cannot be read leaves
+    # its namespace's volumes not known to be unused.
+    held, held_unread = COPY_HOLDS.needed(held_apps, kget)
+    for (ns, claim), apps in held.items():
+        for app in apps:
+            note(ns, [claim], f"Storage copy/{app}")
+    for ns, _, _ in held_unread:
+        refs[UNREAD + (ns,)] = ["Storage copy"]
     each("VM", listed("VM", vms, absent_ok=True), vm)
 
     def owned_claim(obj):
@@ -359,7 +415,7 @@ def _references_for(refs, ns, claim):
     for key, owners in refs.items():
         if key[0] == "__prefix__" and key[1] == ns and claim.startswith(key[2]):
             found.extend(owners)
-    if not found and refs.get(UNREAD):
+    if not found and (refs.get(UNREAD) or refs.get(UNREAD + (ns,))):
         return None
     return sorted(set(found))
 
@@ -401,42 +457,68 @@ def other_volumes():
     return sorted(out, key=lambda row: (row["phase"] == "Bound", row["namespace"], row["name"]))
 
 
-def volume_copies():
+def volume_copies(faulted=(), recovery=None, *, volumes=(), engines=()):
     """Longhorn volume -> where each copy of it is: host, disk folder, and the
     disk's name as Homestead set it up (/mnt/<device>), the OS disk said so."""
     base = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
     replicas = kget(f"{base}/replicas").get("items", [])
     tags = {}
     try:
-        for node in kget(f"{base}/nodes").get("items", []):
+        nodes = kget(f"{base}/nodes").get("items", [])
+        if faulted and recovery is not None:
+            try:
+                minimum = int(kget(f"{base}/settings/{LHCAP.MINIMAL}")["value"])
+            except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+                minimum = None
+            recovery.update(LHCAP.pressure_recovery(faulted, replicas, nodes, minimum))
+        for node in nodes:
             for name, disk in ((node.get("spec") or {}).get("disks") or {}).items():
                 uuid = (((node.get("status") or {}).get("diskStatus") or {}).get(name) or {}).get("diskUUID")
                 if uuid:
                     tags[uuid] = disk.get("tags") or []
     except Exception:
         pass
+    # A retry can leave a running process that the active engine no longer
+    # uses. Apply the restart review's copy check whenever we have an engine.
+    states = {(v.get("metadata") or {}).get("name"): (v.get("status") or {}).get("state") for v in volumes}
+    active = {}
+    for e in engines:
+        if ((e.get("status") or {}).get("currentState") == "running"
+                and not (e.get("metadata") or {}).get("deletionTimestamp")):
+            active.setdefault((e.get("spec") or {}).get("volumeName"), []).append(e)
     out = {}
-    # A volume with no running copy is detached. Its copies are stopped, not
-    # lost: Longhorn counts one that was healthy and has not failed as whole,
-    # and so does the reboot review (homestead_power) - so here too (#379).
+    # Stopped replicas alone cannot distinguish an outage from a detached volume.
     attached = {(r.get("spec") or {}).get("volumeName") for r in replicas
                 if (r.get("status") or {}).get("currentState") == "running"}
     for r in replicas:
         spec, status = r.get("spec") or {}, r.get("status") or {}
         if not spec.get("volumeName"):
             continue
-        detached = spec["volumeName"] not in attached
+        live = active.get(spec["volumeName"], [])
+        detached = states.get(spec["volumeName"]) == "detached" and not live and spec["volumeName"] not in attached
         path = (spec.get("diskPath") or "").rstrip("/")
         disk_tags = tags.get(spec.get("diskID"), [])
         os_disk = "os" in disk_tags or path in ("/var/lib/longhorn", "/var/lib/harvester/defaultdisk")
         label = ("OS disk" if os_disk else path.rsplit("/", 1)[-1] if path.startswith("/mnt/") else path) or "?"
+        name = (r.get("metadata") or {}).get("name")
+        whole = WHOLE.whole_copy(r, live, detached_ok=detached, volume_state=states.get(spec["volumeName"]))
+        unknown = not live and not detached and not spec.get("failedAt") and status.get("currentState") != "error"
+        rebuilding = not whole and any((e["status"].get("replicaModeMap") or {}).get(name) == "WO" for e in live)
+        running = status.get("currentState") == "running"
+        unused = bool(live) and running and not whole and not rebuilding
+        pending = (len(live) == 1 and states.get(spec["volumeName"]) == "attached" and not rebuilding
+                   and status.get("currentState") == "stopped" and spec.get("desireState") == "running"
+                   and spec.get("active") and not spec.get("healthyAt") and not spec.get("failedAt")
+                   and not spec.get("evictionRequested") and not r.get("metadata", {}).get("deletionTimestamp"))
         out.setdefault(spec["volumeName"], []).append({
             "node": spec.get("nodeID", ""), "path": path, "disk": label, "os": os_disk,
-            "healthy": not spec.get("failedAt") and (status.get("currentState") == "running"
-                                                     or detached and bool(spec.get("healthyAt"))),
+            "healthy": whole and (running or detached),
             "detached": detached,
-            "whole": LHREBUILD.whole(r),
-            "state": status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
+            "whole": whole,
+            "rebuilding": rebuilding,
+            **({"pending_rebuild": True} if pending else {}),
+            "state": "unknown" if unknown else "rebuilding" if rebuilding else "not in use by Longhorn" if unused else
+                     status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
     for rows in out.values():
         rows.sort(key=lambda c: (c["node"], c["disk"]))
     return out
@@ -448,7 +530,8 @@ FILESYSTEMS_KEY = "volume-filesystems"
 def _filesystems(active_claims):
     """VOLUME_USAGE.collect for these claims, kept 20 s under one key. A kept
     reading for another set of claims is read again, never reused."""
-    identity = repr(sorted((k, p.get("metadata", {}).get("uid"), p.get("spec", {}).get("volumeName"))
+    identity = repr(sorted((k, p.get("metadata", {}).get("uid"), p.get("spec", {}).get("volumeName"),
+                            p.get("spec", {}).get("volumeMode"))
                            for k, p in active_claims.items()))
 
     def read():
@@ -471,19 +554,39 @@ def get_volumes(pods=None):
         vols = KUBE.items("/apis/longhorn.io/v1beta2/volumes", optional_group="longhorn.io", read=kget)
     except Exception as error:
         raise RuntimeError(f"Longhorn's volumes could not be read: {str(error)[:160] or type(error).__name__}") from error
-    try:
-        copies = volume_copies()
-    except Exception:
-        copies = None
+    recovery = {}
+    faulted = [v for v in vols if (v.get("status") or {}).get("robustness") == "faulted"]
     try:
         refs = claim_references(pods)
     except Exception:
         refs = None
+    engines = []
     try:
-        progress = _engine_progress(
-            kget("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/engines").get("items", []))
+        engines = KUBE.items(f"{SNAPSHOT_DELETE.API}/engines", read=kget)
+        progress = _engine_progress(engines)
     except Exception:
         progress = {}
+    # Share the same engine inventory between copy health and rebuild progress.
+    try:
+        copies = volume_copies(faulted, recovery, volumes=vols, engines=engines)
+    except Exception:
+        copies = None
+    degraded = {v["metadata"]["name"]: since for v in vols
+                if (since := _degraded_since(v.get("status") or {})) is not None}
+    try:
+        failures = REBUILD_FAILURES.by_volume(engines, degraded)
+    except SHARED.Unreadable:
+        failures = {}
+    try:
+        warnings = NODES.current_disk_warnings() if failures else {}
+    except Exception:
+        warnings = {}   # The rebuild history still stands when SMART is unavailable.
+    try:
+        snapshots = KUBE.items(f"{SNAPSHOT_DELETE.API}/snapshots", read=kget)
+        pending = _pending_snapshots(snapshots)
+        ready_counts = _ready_snapshot_counts(snapshots)
+    except Exception:
+        snapshots, pending, ready_counts = None, {}, None
     try:
         pvcs = {(p["metadata"]["namespace"], p["metadata"]["name"]): p
                 for p in kget("/api/v1/persistentvolumeclaims").get("items", [])}
@@ -505,6 +608,7 @@ def get_volumes(pods=None):
     # A cached observation must also expire if telemetry stops arriving.
     filesystems = {key: sample for key, sample in filesystems.items()
                    if -5 <= time.time() - sample["sample_at"] <= 120}
+    history = None
     out = []
     for v in vols:
         st = v.get("status", {})
@@ -526,9 +630,34 @@ def get_volumes(pods=None):
         if unclaimed or ks.get("lastPodRefAt"):
             wls = []
         filesystem = filesystems.get((ks.get("namespace", ""), ks.get("pvcName", ""))) if not unclaimed and st.get("state") == "attached" else None
+        last_filesystem = None
+        if not unclaimed and (filesystem or st.get("state") == "detached"):
+            binding = VOLUME_USAGE.binding(v, pvc_obj)
+            if binding and filesystem:
+                filesystem = {**filesystem, "binding": binding}
+                VOLUME_USAGE.remember(filesystem)
+            elif binding:
+                if history is None:
+                    history = FORECAST.recorded_volumes()
+                last_filesystem = VOLUME_USAGE.last_measurement(v, pvc_obj, binding, history)
         mine = None if copies is None else copies.get(v["metadata"]["name"], [])
-        whole = None if mine is None else len({c["node"] for c in mine if c.get("whole")})
-        moving = _moving_copy(v, whole)
+        uncertain = any(c.get("state") == "unknown" for c in mine or [])
+        whole = None if mine is None or uncertain else len({c["node"] for c in mine if c.get("whole")})
+        moving = 0 if uncertain else _moving_copy(v, whole)
+        failure = None if moving else failures.get(v["metadata"]["name"])
+        rebuild = progress.get(v["metadata"]["name"], {}).get("rebuild")
+        pause = REBUILD_PAUSE.summary(v)
+        waiting = []
+        if (whole and st.get("robustness") == "degraded" and not (pause or moving or rebuild or scheduling_error)
+                and not any(c.get("rebuilding") for c in mine)
+                and not any(c["type"] == "Scheduled" and c["status"] == "False" for c in conditions)):
+            waiting = sorted({c["node"] for c in mine if c.get("pending_rebuild") and c.get("node")})
+        if waiting:
+            health_reason = f"Waiting to rebuild on {', '.join(waiting)}. Keep the other hosts online."
+        if failure:
+            label = ks.get("pvcName") or v["metadata"]["name"]
+            failure = REBUILD_FAILURES.diagnosis(label, failure, mine, warnings, rebuild, waiting)
+            health_reason = " ".join(filter(None, (failure["headline"], failure["progress"], failure["history"])))
         if moving:
             health_reason = (f"moving a copy to another host: the new one is built first, and the volume keeps its "
                              f"{moving} whole cop{'y' if moving == 1 else 'ies'} meanwhile")
@@ -562,8 +691,10 @@ def get_volumes(pods=None):
             "engine": str(sp.get("dataEngine") or "v1").lower(),
             "actual_gb": round(int(st.get("actualSize", 0) or 0) / 1024**3, 2),
             "filesystem": filesystem,
+            "last_filesystem": last_filesystem,
             "used_pct": (filesystem or {}).get("used_pct"),
             "access_modes": pvc_spec.get("accessModes", []) or [],
+            "volume_mode": pvc_spec.get("volumeMode", "Filesystem"),
             "storage_class": pvc_spec.get("storageClassName", ""),
             "health_reason": health_reason,
             "conditions": [row for row in conditions if row["status"] == "False"],
@@ -573,7 +704,15 @@ def get_volumes(pods=None):
             "used_by": (_references_for(refs, ks.get("namespace", ""), ks.get("pvcName", ""))
                         if refs is not None and ks.get("pvcName") and pvc_obj and not unclaimed else None),
             "unclaimed": unclaimed,
-            "rebuild": progress.get(v["metadata"]["name"], {}).get("rebuild"),
+            "recovery_block": recovery.get(v["metadata"]["name"]),
+            "rebuild_failure": failure,
+            "rebuild_pause": pause,
+            "rebuild": rebuild,
+            "rebuild_waiting": waiting,
+            "snapshot_cleanup": progress.get(v["metadata"]["name"], {}).get("snapshot_cleanup"),
+            "snapshot_queue": SNAPSHOT_DELETE.cleanup_queue(v, snapshots, engines),
+            "pending_snapshots": pending.get(v["metadata"]["name"]),
+            "ready_snapshot_count": ready_counts.get(v["metadata"]["name"], 0) if ready_counts is not None else None,
             # A restored volume keeps restoreRequired until its data is all
             # in, even between engine updates that carry no restore rows. A
             # disaster-recovery standby keeps it for good, so is left out.
@@ -616,18 +755,21 @@ def get_storage(vols=None):
         "volumes": len(vols),
         "healthy": len([v for v in vols if v["state"] == "attached" and v["robustness"] == "healthy"]),
         "degraded": len([v for v in vols if v["state"] == "attached" and v["robustness"] == "degraded"]),
-        "faulted": len([v for v in vols if v["state"] == "attached" and v["robustness"] == "faulted"]),
+        # Faulted in any state: Longhorn detaches a volume once every copy has
+        # failed, so a faulted volume is usually a detached one.
+        "faulted": len([v for v in vols if v["robustness"] == "faulted"]),
         # Detached is a resting state, not a mystery: nothing is mounting the
         # volume, so there is no live replica health to report.
-        "detached": len([v for v in vols if v["state"] != "attached"]),
-        "unknown": len([v for v in vols if v["state"] != "attached"]),
+        "detached": len([v for v in vols if v["state"] != "attached" and v["robustness"] != "faulted"]),
+        "unknown": len([v for v in vols if v["state"] != "attached" and v["robustness"] != "faulted"]),
         "attached": len([v for v in vols if v["state"] == "attached"]),
         "reasons": [{"name": v.get("pvc_name") or v["name"], "robustness": v["robustness"],
                      "reason": v["health_reason"]}
                     # Only volumes something is actually using: a detached one
-                    # has no live health, so it has nothing to explain.
+                    # has no live health, so it has nothing to explain - unless
+                    # it is faulted, which is why it was detached.
                     for v in vols if v.get("health_reason") and v["robustness"] != "healthy"
-                    and v["state"] == "attached"][:8],
+                    and (v["state"] == "attached" or v["robustness"] == "faulted")][:8],
         "disks": disks,
     }
 
@@ -720,18 +862,6 @@ def edit_volume(cfg):
     return {"ok": True, "name": name, "detail": (f"{name}: " + ", ".join(done)) if done else f"{name} is unchanged"}
 
 
-def claims(namespace):
-    """A namespace's claims, for the pickers that choose one."""
-    items = kget(f"/api/v1/namespaces/{namespace}/persistentvolumeclaims")["items"]
-    return [{"name": i["metadata"]["name"],
-             "size": (i.get("status", {}).get("capacity", {}) or {}).get("storage") or
-                     i["spec"]["resources"]["requests"]["storage"],
-             "status": i.get("status", {}).get("phase", "Unknown"),
-             "access_modes": i.get("spec", {}).get("accessModes", []),
-             "storage_class": i.get("spec", {}).get("storageClassName", "")}
-            for i in items]
-
-
 def _reclass(request, step):
     """A storage class change, reviewed or started, through the journalled
     workflow; each step checks every Homestead copy can follow it."""
@@ -754,7 +884,6 @@ ROUTES = {
     ("GET", "/api/volumes/edit-options"): ("viewer", lambda request: volume_edit_options(
         _q(request, "ns", DEFAULT_NS), _q(request, "name"))),
     ("GET", "/api/storage"): ("viewer", lambda request: homestead_routes.page("stor", get_storage)),
-    ("GET", "/api/pvcs"): ("viewer", lambda request: claims(_q(request, "ns", DEFAULT_NS))),
     ("POST", "/api/volumes/create"): ("operator", lambda request: create_volume(request.body)),
     ("POST", "/api/volumes/edit"): ("operator", lambda request: edit_volume(request.body)),
     ("POST", "/api/volumes/reclass/plan"): ("operator", lambda request: _reclass(request, "plan")),

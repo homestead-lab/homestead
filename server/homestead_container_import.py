@@ -133,6 +133,33 @@ def _ownership(cfg):
     return uid, gid
 
 
+def _run_settings(cfg):
+    """The source container's command, working folder and user, as the form sent them.
+
+    They are copied from the source as they were, so an image update later
+    keeps this command rather than taking the new image's own.
+    """
+    settings = {}
+    for key in ("command", "args"):
+        value = cfg.get(key)
+        if value in (None, []):
+            continue
+        if not isinstance(value, list) or not all(isinstance(word, str) for word in value):
+            raise ValueError(f"{key} must be a list of words")
+        settings[key] = list(value)
+    if cfg.get("working_dir"):
+        settings["working_dir"] = str(cfg["working_dir"])
+    for key in ("run_as_user", "run_as_group"):
+        value = cfg.get(key)
+        if value in (None, ""):
+            continue
+        text = str(value).strip()
+        if not text.isdigit() or int(text) > I.RUN_AS_MAX:
+            raise ValueError("the user and group to run as must be whole numbers between 0 and 2147483647")
+        settings[key] = int(text)
+    return settings
+
+
 def _numeric(value):
     text = str(value if value is not None else "").strip()
     return int(text) if text.isdigit() and 0 <= int(text) <= 65535 else None
@@ -219,8 +246,8 @@ def chown_claim(namespace, pvc, uid, gid):
         "spec": {"backoffLimit": 1, "ttlSecondsAfterFinished": 600,
                  "template": {"metadata": {"labels": NAMES.labels("chown")},
                               "spec": {"restartPolicy": "Never",
-                                       "containers": [{"name": "chown", "image": "alpine:3.24",
-                                                       "command": ["sh", "-c", script],
+                                       "containers": [{"name": "chown", "image": NAMES.HELPER_IMAGE,
+                                                       "command": ["sh", "-c", script], "securityContext": {"runAsUser": 0},
                                                        "volumeMounts": [{"name": "data", "mountPath": "/data"}]}],
                                        "volumes": [{"name": "data",
                                                     "persistentVolumeClaim": {"claimName": pvc}}]}}},
@@ -343,8 +370,21 @@ def import_mappings(cfg, volumes=None):
         if mount in paths:
             raise ValueError(f"{mount} is mapped twice")
         paths.add(mount)
+        single_file = bool(item.get("file"))
+        if single_file and not copy:
+            # Kubernetes makes a missing subPath a directory, so the app would
+            # find a folder where its file was.
+            raise ValueError(f"{mount} is a single file on the source. Copy it or leave it out.")
         target = str(item.get("pvc") or "").strip() or names[0]
         folder = str(item.get("folder") or "").strip("/")
+        # One host folder at two container paths (/media and /data for an
+        # arr app) is one folder: copied once, mounted at both.
+        first = next((row for row in rows if copy and row.get("copy") and not row.get("same_as")
+                      and row["remote_path"] == remote and row["pvc"] == target), None)
+        if first:
+            rows.append({**first, "mount_path": mount, "bytes": 0, "exclude": [],
+                         "same_as": first["mount_path"]})
+            continue
         if folder:
             if not re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", folder):
                 raise ValueError(f"folder {folder} must be a plain relative path")
@@ -367,14 +407,24 @@ def import_mappings(cfg, volumes=None):
             raise ValueError(f"{mount} points at volume {claim}, which this import does not create")
         rows.append({"remote_path": remote, "mount_path": mount, "folder": folder,
                      "bytes": size if copy else 0, "pvc": claim, "medium": "", "size_mb": 0, "copy": copy,
-                     "exclude": _excludes(remote, requested, item.get("exclude")) if copy else []})
-    destinations = [(row["pvc"], row["folder"]) for row in rows if not row.get("medium") and row.get("copy", True)]
+                     "exclude": _excludes(remote, requested, item.get("exclude")) if copy and not single_file else [],
+                     **({"file": True} if single_file else {})})
+    destinations = [(row["pvc"], row["folder"]) for row in rows
+                    if not row.get("medium") and row.get("copy", True) and not row.get("same_as")]
     for index, (claim, folder) in enumerate(destinations):
         if any(claim == other and (not folder or not target or folder == target or
                folder.startswith(target + "/") or target.startswith(folder + "/"))
                for other, target in destinations[index + 1:]):
             raise ValueError("The copy destinations overlap. Choose separate folders.")
     return rows
+
+
+def _sub_path(mapping):
+    """Where in the volume this mount points: its folder, or the file in it."""
+    if not mapping.get("file"):
+        return mapping["folder"]
+    name = mapping["remote_path"].rsplit("/", 1)[-1]
+    return f"{mapping['folder']}/{name}" if mapping["folder"] else name
 
 
 def _excludes(remote, requested, asked):
@@ -429,7 +479,7 @@ def prepare_import(cfg):
     volumes = import_volumes(cfg)
     mappings = import_mappings(cfg, volumes)  # the same volumes: the classes are read once
     # What the job copies; a mapping mounted empty is only the workload's.
-    copied = [row for row in mappings if not row.get("medium") and row.get("copy", True)]
+    copied = [row for row in mappings if not row.get("medium") and row.get("copy", True) and not row.get("same_as")]
     if copied:
         SOURCE_SSH.verified(src)
     pvc = volumes[0]["name"] if volumes else ""
@@ -489,6 +539,13 @@ def prepare_import(cfg):
         steps.append("echo '==> checking the source folders exist'")
         steps.append("missing=$(" + I._ssh_script(src, remote_check) + ")")
         steps.append('if [ -n "$missing" ]; then echo "==> missing $missing"; exit 4; fi')
+        # A folder copied as a file, or a file as a folder, fails halfway
+        # through, after the volumes exist: check each is what was read.
+        kind_check = "; ".join(f"[ {'-f' if mapping.get('file') else '-d'} {shlex.quote(mapping['remote_path'])} ] "
+                               f"|| echo {shlex.quote(mapping['remote_path'])}" for mapping in copied)
+        steps.append("changed=$(" + I._ssh_script(src, kind_check) + ")")
+        steps.append('if [ -n "$changed" ]; then echo "==> error: A source is not the folder or file the import '
+                     'expected: $changed. Read the container again."; exit 4; fi')
     total = len(copied)
     # Measured up front, the copy can report bytes rather than folder counts.
     copied_rows = copied
@@ -513,7 +570,9 @@ def prepare_import(cfg):
         base = mount_of[mapping["pvc"]]
         target = (base + "/" + mapping["folder"]) if mapping["folder"] else base
         host = f"[{src['host']}]" if ":" in src["host"] else src["host"]
-        spec = shlex.quote(f"{src['user']}@{host}:{mapping['remote_path']}/")
+        # A folder's contents go into the target folder; a single file goes in
+        # as itself, so the app is given the file it had.
+        spec = shlex.quote(f"{src['user']}@{host}:{mapping['remote_path']}{'' if mapping.get('file') else '/'}")
         label = mapping["folder"] or (mapping["pvc"] if len(volumes) > 1 else "appdata")
         steps.append(f"mkdir -p {shlex.quote(target)}")
         weight = f" ({mapping['bytes']}B)" if mapping.get("bytes") else ""
@@ -573,7 +632,7 @@ def prepare_import(cfg):
                  "template": {"metadata": {"labels": NAMES.labels("import")},
                               "spec": {"restartPolicy": "Never", "automountServiceAccountToken": False,
                                        "containers": [{
-                                           "name": "copy", "image": "alpine:3.24",
+                                           "name": "copy", "image": NAMES.HELPER_IMAGE, "securityContext": {"runAsUser": 0},
                                            "resources": {"requests": {"cpu": "100m", "memory": "128Mi"},
                                                          "limits": {"memory": "512Mi"}},
                                            "command": ["sh", "-c", script],
@@ -606,7 +665,7 @@ def prepare_import(cfg):
                  "size_limit": f"{mapping['size_mb']}Mi"}
                 if mapping.get("medium") else
                 {"path": mapping["mount_path"], "source": mapping["pvc"], "type": "pvc",
-                 "sub_path": mapping["folder"]}
+                 "sub_path": _sub_path(mapping)}
                 for mapping in mappings],
             "fs_group": owner_gid,
             "gpu": bool(cfg.get("gpu")),
@@ -616,6 +675,7 @@ def prepare_import(cfg):
             "vip_mode": cfg.get("vip_mode", "shared"), "lb_ip": cfg.get("lb_ip", ""),
             "privileged": bool(cfg.get("privileged")), "cap_add": cfg.get("cap_add") or [],
             "tun": bool(cfg.get("tun")),
+            **_run_settings(cfg),
         }
         dep, svc = I.build_deployment(dcfg)
         if copied:
@@ -772,6 +832,11 @@ def import_progress(log):
         if line.startswith("==> error: "):
             error = "copy preflight failed"
             error_detail = line[len("==> error: "):][:220]
+            continue
+        # rsync's own per-file errors share words with SSH's: a file the
+        # sign-in may not read is not a refused sign-in.
+        if line.startswith("rsync:") and "permission denied" in line.lower():
+            error, error_detail = "some files on the source could not be read", line[:220]
             continue
         for needle, explanation in TROUBLE:
             if needle.lower() in line.lower():

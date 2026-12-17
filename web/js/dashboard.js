@@ -6,8 +6,11 @@ const Dashboard = (() => {
     throughput: {title:"Throughput", description:"Network traffic and local disk", width:4, widths:[4,6,8,12]},
     storage: {title:"Storage", description:"Capacity and the health of volume copies", width:4, widths:[4,6,8,12]},
     nodes: {title:"Host health", description:"Host metrics and drive warnings", width:12, widths:[4,6,8,12]},
-    cpu: {title:"Top CPU", description:"The busiest apps", width:6, widths:[4,6,8,12]},
-    memory: {title:"Top memory", description:"Apps using the most RAM", width:6, widths:[4,6,8,12]},
+    // Busiest apps (Nov 2026 mockup) is in the default layout; Top CPU and Top memory stay for layouts that have them.
+    // They draw their own card (own), as before: an optional card without it is a health insight.
+    busy: {title:"Busiest apps", description:"The apps using the most CPU, with their memory", width:12, widths:[6,8,12]},
+    cpu: {title:"Top CPU", description:"The busiest apps", width:6, widths:[4,6,8,12], optional:true, own:true},
+    memory: {title:"Top memory", description:"Apps using the most RAM", width:6, widths:[4,6,8,12], optional:true, own:true},
     history: {title:"Over time", description:"Recorded cluster metrics", width:12, widths:[8,12]},
     ...Object.fromEntries([
       ["health","Health suggestions","Checks and next steps, most important first"],
@@ -131,7 +134,7 @@ const Dashboard = (() => {
       <div id="dashboardMonitoring" class="dashboard-resource-scroll" data-width="${item.width || 6}">${monitorWidget(item)}</div></div>`;
     if (id === "timeline") return `<div class="card flat dashboard-resource-widget" style="--resource-list-height:${item.height || 360}px">${UI.moduleHeader("Since the last visit", "", '<button class="btn sm" onclick="go(\'timeline\')">Open</button>')}
       <div id="dashboardTimeline" class="dashboard-resource-scroll">${Timeline.widget(item)}</div></div>`;
-    if (widgets[id]?.optional) return HealthInsights.widget(id,item);
+    if (widgets[id]?.optional && !widgets[id].own) return HealthInsights.widget(id,item);
     if (id === "portal") return `<div class="card flat dashboard-portal dashboard-resource-widget" style="--resource-list-height:${item.height || 360}px">${UI.moduleHeader("Portal links", "", '<button class="btn sm" onclick="go(\'portal\')">Open Portal</button>')}
       <div id="dashboardPortal" class="dashboard-resource-scroll">${portalBody(item)}</div></div>`;
     if (id === "history") return `<section class="card flat history-card" id="historyCard">${STATE.data.historyHtml || '<div class="empty small">History is loading…</div>'}</section>`;
@@ -147,29 +150,33 @@ const Dashboard = (() => {
   async function loadMonitoring() {
     if (!(draft || read()).some(item=>item.id==="monitoring")) return;
     try { await loadMonitorLists(); } catch (e) { /* the widget says it is loading */ }
-    const host=document.getElementById("dashboardMonitoring");if(host)host.innerHTML=monitorWidget(settings("monitoring"));
+    const host=document.getElementById("dashboardMonitoring");if(host)paintPart(host,monitorWidget(settings("monitoring")));
   }
   async function loadTimeline() {
     if (!(draft || read()).some(item=>item.id==="timeline")) return;
-    await Timeline.load();
-    const host=document.getElementById("dashboardTimeline");if(host)host.innerHTML=Timeline.widget(settings("timeline"));
+    await Timeline.load("last", {quiet:STATE.refreshRead?.quiet});
+    const host=document.getElementById("dashboardTimeline");if(host)paintPart(host,Timeline.widget(settings("timeline")));
   }
   async function loadPortal(force=false) {
     if (!(draft || read()).some(item=>item.id==="portal")) return;
-    if(portalRequest) return portalRequest;
+    // A page read abandoned on navigation never resolves. Only share work
+    // from this visit, so coming back can always load the links again.
+    const visit = window.NAV_TOKEN;
+    if(portalRequest && portalRequest.visit === visit) return portalRequest.promise;
     const requestedSession=session;
-    portalRequest=(async()=>{
+    const request = portalRequest = {visit};
+    request.promise=(async()=>{
       try {
-        const data=await api("/api/portal");if(requestedSession!==session)return;STATE.data.portal=data;STATE.data.dashboardPortalError=false;
-        const host=document.getElementById("dashboardPortal");if(host)host.innerHTML=portalBody();
+        const data=await api("/api/portal", {timeout:30000});if(requestedSession!==session)return;STATE.data.portal=data;STATE.data.dashboardPortalError=false;
+        const host=document.getElementById("dashboardPortal");if(host)paintPart(host,portalBody());
         // Links not checked say so on their dots (portalDots), never an older answer (#620).
-        const status=await api(`/api/portal/status${force?"?force=1":""}`).catch(e=>{STATE.data.portalUnread=e.message;return null;});
+        const status=await api(`/api/portal/status${force?"?force=1":""}`, {timeout:30000}).catch(e=>{STATE.data.portalUnread=e.message;return null;});
         if(requestedSession!==session)return;STATE.data.portalStatus=status;
         portalDots();refreshOptions();
-      } catch {if(requestedSession!==session)return;STATE.data.dashboardPortalError=true;const host=document.getElementById("dashboardPortal");if(host)host.innerHTML=portalBody();}
-      finally {if(requestedSession===session)portalRequest=null;}
+      } catch {if(requestedSession!==session)return;STATE.data.dashboardPortalError=true;const host=document.getElementById("dashboardPortal");if(host)paintPart(host,portalBody());}
+      finally {if(portalRequest===request)portalRequest=null;}
     })();
-    return portalRequest;
+    return request.promise;
   }
   function controls(item) {
     const w={...widgets[item.id],title:widgets[item.id].custom && item.title?item.title:widgets[item.id].title};
@@ -303,7 +310,7 @@ const Dashboard = (() => {
     saving=false;clearGesture();draft=null;resetPaint();await viewDash();toast("Dashboard layout saved to the account","ok");
     document.querySelector('[onclick="Dashboard.start()"]')?.focus();
   }
-  const apiObject={widgets, defaults, normalize, positions, settings, refreshOptions, content:{}, render, loadPortal, loadMonitoring, loadTimeline, load, notice:()=>loadError?{title:"Dashboard layout unavailable",text:"The saved layout could not be refreshed. Editing is unavailable until the connection returns."}:null, editing:()=>draft!==null, dirty, start, save, cancel, leave, select, move,
+  const apiObject={widgets, defaults, normalize, positions, settings, refreshOptions, content:{}, widgetContent, render, loadPortal, loadMonitoring, loadTimeline, load, notice:()=>loadError?{title:"Dashboard layout unavailable",text:"The saved layout could not be refreshed. Editing is unavailable until the connection returns."}:null, editing:()=>draft!==null, dirty, start, save, cancel, leave, select, move,
     invalidate(){window.HealthInsights?.reset();session++;layout=null;revision=null;loadedUser=null;loadError="";layoutRequest=null;saving=false;clearGesture();draft=null;undo=[];redo=[];portalRequest=null;apiObject.content={};},
     add(id){if(!Object.hasOwn(widgets,id)||draft===null||draft.some(item=>item.id===id))return;selected=id;change(()=>draft.push({id,width:widgets[id].width,height:0}),`${widgets[id].title} added.`);if(id==="portal")loadPortal();if(id==="monitoring")loadMonitoring();if(id==="timeline")loadTimeline();if(widgets[id]?.optional && !widgets[id].custom && !widgets[id].own)HealthInsights.load();},
     remove(id){if(!Object.hasOwn(widgets,id))return;change(()=>{draft=draft.filter(item=>item.id!==id);if(selected===id)selected=draft[0]?.id || "";},`${widgets[id].title} removed. Use Undo to restore it.`);},

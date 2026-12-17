@@ -5,10 +5,16 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const updateState = require("../web/js/update-state.js");
 
-function setup({blocked = false, fail = "", missing = false, capacity = null} = {}) {
+function setup({blocked = false, fail = "", missing = false, capacity = null, advance = 0, again = null, failApply = null} = {}) {
+  // advance: ms the clock moves on at each progress read, as a long rollout does.
+  // again(body, preview): what a second review of the same app answers instead.
+  // failApply(body): an error to answer an apply with, or nothing.
+  const clock = {now: 1_800_000_000_000};
+  class FakeDate extends Date { static now() { return clock.now; } }
+  const reviewed = new Map();
   const sent = [], fields = {"#imageCapacityApprove": {checked:false}, "#imageCapacityApply": {},
     "#modal": {classList:{contains:()=>false}}};
-  const ctx = {console, URLSearchParams, Map, Date, Promise, encodeURIComponent,
+  const ctx = {console, URLSearchParams, Map, Date: FakeDate, Promise, encodeURIComponent,
     document:{addEventListener(){},getElementById:id=>fields["#"+id]||null}, STATE:{data:{}}, HomesteadUpdateState:updateState,
     $:id=>fields[id], $$:()=>[], esc:s=>String(s).replaceAll("<","&lt;"),
     toast:()=>{}, setTimeout:cb=>cb(),
@@ -21,9 +27,15 @@ function setup({blocked = false, fail = "", missing = false, capacity = null} = 
     api:async (path, options)=>{
       const body = options?.body ? JSON.parse(options.body) : null;
       sent.push({path,body});
-      if(path.endsWith("/preview")) return {capacity: missing ? null : capacity || {blocked, warnings:["High RAM"], candidates:[]},
-        capacity_token:"signed-"+body.name,images:[{container:"app",before:"old",after:"new@digest",rollback:"old@digest"}]};
+      if(path.endsWith("/preview")) {
+        const count = (reviewed.get(body.name) || 0) + 1;
+        reviewed.set(body.name, count);
+        const preview = {capacity: missing ? null : capacity || {blocked, warnings:["High RAM"], candidates:[]},
+          capacity_token:"signed-"+body.name+(count > 1 ? "-"+count : ""),images:[{container:"app",before:"old",after:"new@digest",rollback:"old@digest"}]};
+        return count > 1 && again ? again(body, preview) : preview;
+      }
       if(path.includes("/progress")) {
+        clock.now += advance;
         if(fail==="contact") throw new Error("connection lost");
         // A dropped connection twice (no answer, so no status), then answers.
         if(fail==="blip" && sent.filter(s=>s.path.includes("/progress")).length<=2) throw new TypeError("Failed to fetch");
@@ -31,6 +43,8 @@ function setup({blocked = false, fail = "", missing = false, capacity = null} = 
         return {uid: fail==="replacement" ? "different" : "workload-uid",generation:4,phase:fail==="rollout" ? "failed" : "ready",ready:1,desired:1};
       }
       if(fail==="apply") throw new Error("changed target");
+      const refused = failApply?.(body);
+      if(refused) throw new Error(refused);
       return {uid:"workload-uid",generation:4,phase:"starting",ready:0,desired:1};
     }};
   ctx.window=ctx;
@@ -39,8 +53,99 @@ function setup({blocked = false, fail = "", missing = false, capacity = null} = 
   ctx.jsArg = s => JSON.stringify(String(s ?? "")); ctx.jsq = s => (ctx.esc || String)(ctx.jsArg(s));
   vm.runInContext(fs.readFileSync("web/js/ui.js", "utf8"), ctx);
   vm.runInContext(require("./helpers/workloads-source")(),ctx);
-  return {ctx,fields,sent};
+  return {ctx,fields,sent,clock};
 }
+
+// Model only the part replaced on each selection. The app list stays mounted.
+function inlineReview(options) {
+  const t = setup(options), {ctx, fields} = t;
+  const picks = ["web", "db"].map(name => {
+    const actual = {replaceChildren() { this.innerHTML = ""; }}, candidate = {};
+    const row = {querySelector: key => key === ".update-exact" ? actual : candidate};
+    return {checked:true, dataset:{ns:"lab", name}, closest:()=>row, actual};
+  });
+  let html = "";
+  fields["#imageInlineReview"] = {
+    dataset:{policy:"Manual"},
+    set innerHTML(body) {
+      html = body;
+      for (const id of ["imageReviewLoading", "imageCapacityApprove", "imageCapacityApply"]) {
+        if (body.includes(`id="${id}"`)) fields["#"+id] = {checked:false};
+        else delete fields["#"+id];
+      }
+    }
+  };
+  fields["#mbody"] = {innerHTML:"Keep the choices"};
+  ctx.document.querySelectorAll = () => picks;
+  ctx.$$ = () => picks.filter(b => b.checked);
+  return {...t, picks, html:()=>html};
+}
+
+test("inline image selection resets approval and sends only the final reviewed app once", async () => {
+  const {ctx,fields,picks,sent,html} = inlineReview();
+  await ctx.syncImageUpdateSelection();
+  assert.match(html(), /Update 2 apps/);
+  assert.match(html(), /High RAM/);
+  assert.match(picks[0].actual.innerHTML, /upd-change/);
+  assert.equal(fields["#mbody"].innerHTML, "Keep the choices");
+  fields["#imageCapacityApprove"].checked = true;
+  picks[0].checked = false;
+  assert.equal(ctx.imageReviewReady(), false, "even before the event handler the selection must match");
+  const changed = ctx.syncImageUpdateSelection();
+  assert.equal(ctx.imageReviewReady(), false);
+  await changed;
+  assert.equal(picks[0].actual.innerHTML, "");
+  assert.equal(fields["#imageCapacityApprove"].checked, false);
+  await ctx.imageReviewedApply();
+  assert.equal(sent.filter(r => r.path.endsWith("/apply")).length, 0);
+  fields["#imageCapacityApprove"].checked = true;
+  await Promise.all([ctx.imageReviewedApply(), ctx.imageReviewedApply()]);
+  assert.deepEqual(sent.filter(r => r.path.endsWith("/apply")).map(r => r.body.capacity_token), ["signed-db-2"]);
+});
+
+test("an old inline review cannot replace a newer selection or resurrect a cleared one", async () => {
+  const {ctx,picks,html,fields} = inlineReview();
+  const api = ctx.api;
+  let release;
+  ctx.api = (...args) => new Promise(resolve => { release = () => resolve(api(...args)); });
+  const slow = ctx.syncImageUpdateSelection(true);
+  ctx.api = api;
+  picks[0].checked = false;
+  await ctx.syncImageUpdateSelection(true);
+  const shown = html();
+  release();
+  await slow;
+  assert.equal(html(), shown);
+  assert.equal(picks[0].actual.innerHTML, "");
+  ctx.api = () => new Promise(resolve => { release = resolve; });
+  const other = ctx.syncImageUpdateSelection(true);
+  await ctx.toggleImageUpdateSelection(false);
+  release({});
+  await other;
+  assert.match(html(), /Select an app/);
+  assert.equal(fields["#imageCapacityApply"], undefined);
+  assert.equal(ctx.imageReviewReady(), false);
+});
+
+test("an inline timeout leaves the app list intact and allows deselection without approving anything", async () => {
+  const {ctx,picks,fields,html,sent} = inlineReview();
+  const api = ctx.api;
+  ctx.api = async (path, options) => {
+    if (JSON.parse(options.body).name === "db") throw Object.assign(new Error("Registry timed out"), {body:{image_check_failed:true}});
+    return api(path, options);
+  };
+  await ctx.syncImageUpdateSelection(true);
+  assert.match(html(), /lab\/db/);
+  assert.match(html(), /Retry check/);
+  assert.equal(fields["#imageCapacityApply"], undefined);
+  assert.equal(fields["#mbody"].innerHTML, "Keep the choices");
+  picks[1].checked = false;
+  await ctx.syncImageUpdateSelection();
+  assert.match(html(), /Update app/);
+  assert.equal(ctx.imageReviewReady(), false);
+  assert.equal(sent.some(r => r.path.endsWith("/apply")), false);
+});
+
 test("single update requires preview and acknowledgement; exact token is submitted",async()=>{
   const t=setup();
   await t.ctx.imageUpdateReview("lab","app");
@@ -112,7 +217,7 @@ test("rollback uses the same reviewed token flow",async()=>{
   await t.ctx.imageRollback("lab","app");
   assert.equal(t.sent[0].body.action,"rollback");
   t.fields["#imageCapacityApprove"].checked=true;
-  await t.ctx.imageRollbackApply();
+  await t.ctx.imageReviewedApply();
   assert.equal(t.sent.find(s=>s.path.endsWith("/rollback")).body.capacity_token,"signed-app");
 });
 test("batch waits for readiness, updates Homestead last and stops on any uncertainty",async()=>{
@@ -211,11 +316,27 @@ test("cordon summaries distinguish all-host, mixed-host and healthy-host cases",
 
 test("download percentages represent known bytes; old ready pods cannot claim completion",()=>{
  const {ctx}=setup(), s={phase:"updating",generation:5,observed_generation:5,ready:1,desired:1,updated:0};
- const waiting=ctx.rolloutProgress(s);assert.doesNotMatch(waiting,/aria-valuenow=/);
- const downloading=ctx.rolloutProgress({...s,pull:{state:"pulling",percent:42,total_bytes:1024,seconds:2}});
+ const waiting=ctx.rolloutMarkup(s);assert.doesNotMatch(waiting,/aria-valuenow=/);
+ const downloading=ctx.rolloutMarkup({...s,pull:{state:"pulling",percent:42,total_bytes:1024,seconds:2}});
  assert.match(downloading,/aria-valuenow="42"/);assert.match(downloading,/Downloading image/);
- const done=ctx.rolloutProgress({...s,phase:"ready",updated:1});assert.match(done,/aria-valuenow="100"/);
- const failed=ctx.rolloutProgress({...s,phase:"failed"});assert.match(failed,/Update needs attention/);assert.doesNotMatch(failed,/role="progressbar"/);
+ const done=ctx.rolloutMarkup({...s,phase:"ready",updated:1});assert.match(done,/aria-valuenow="100"/);
+ const failed=ctx.rolloutMarkup({...s,phase:"failed"});assert.match(failed,/Update needs attention/);assert.doesNotMatch(failed,/role="progressbar"/);
+});
+
+test("readiness describes what Kubernetes is waiting for throughout the rollout", () => {
+  const {ctx} = setup();
+  const base = {phase:"progressing", generation:4, observed_generation:4, desired:2, updated:2, replicas:2, ready:1};
+  const words = change => ctx.rolloutStages({...base, ...change}).list[2].detailHtml;
+  assert.match(words({observed_generation:3}), /start the rollout/);
+  assert.match(words({updated:0, ready:2}), /new copies to start/);
+  assert.match(words({replicas:3, ready:2}), /new version to become ready/);
+  assert.match(words({replicas:3, ready:3}), /old copies to stop/);
+  assert.equal(words({}), "1 of 2 updated copies ready.");
+  assert.match(words({ready:2}), /confirm the new version is available/);
+  assert.equal(words({phase:"ready", ready:2}), "The updated version is ready.");
+  assert.match(words({phase:"failed"}), /problem with the rollout/);
+  assert.match(words({desired:0}), /all copies to stop/);
+  assert.match(words({desired:0, phase:"ready"}), /scaled to zero/);
 });
 
 test("the review shows what is in the update beside it, and a rollback does not", async () => {
@@ -227,4 +348,65 @@ test("the review shows what is in the update beside it, and a rollback does not"
   await t.ctx.imageRollback("lab", "app");
   assert.equal(asked.length, 1);
   assert.doesNotMatch(t.fields["#mbody"].innerHTML, /updNotes/);
+});
+
+test("an app the queue reaches more than 5 minutes after the review is checked again and uses the fresh token", async () => {
+  const t = setup({advance: 6 * 60 * 1000});
+  await t.ctx.reviewImageActions([{ns:"lab",name:"app"},{ns:"lab",name:"other"}]);
+  t.fields["#imageCapacityApprove"].checked = true;
+  await t.ctx.imageReviewedApply();
+  const applies = t.sent.filter(s => s.path.endsWith("/apply"));
+  assert.deepEqual(applies.map(s => s.body.capacity_token), ["signed-app", "signed-other-2"]);
+  // The first app went straight on: its review was new.
+  assert.equal(t.sent.filter(s => s.path.endsWith("/preview") && s.body.name === "app").length, 1);
+  assert.doesNotMatch(t.fields["#imageQueue"].innerHTML, /failed|not started/);
+});
+
+test("an app whose fresh review differs stops the queue and says what changed", async () => {
+  const cases = [
+    [(body, p) => ({...p, images:[{container:"app",before:"old",after:"newer@sha256:0123456789abcdef",rollback:"old@digest"}]}), /changed since the review\. Its new image is now newer/],
+    [(body, p) => ({...p, capacity:{blocked:false, warnings:["High RAM", "projected RAM reaches 97% (warning at 88%)"], candidates:[]}}), /changed since the review\. A new warning: /],
+    [(body, p) => ({...p, capacity:{blocked:true, warnings:[], candidates:[]}}), /changed since the review\. No host can take this update/],
+  ];
+  for (const [again, said] of cases) {
+    const t = setup({advance: 6 * 60 * 1000, again});
+    await t.ctx.reviewImageActions([{ns:"lab",name:"app"},{ns:"lab",name:"other"}]);
+    t.fields["#imageCapacityApprove"].checked = true;
+    await t.ctx.imageReviewedApply();
+    assert.deepEqual(t.sent.filter(s => s.path.endsWith("/apply")).map(s => s.body.name), ["app"]);
+    assert.match(t.fields["#imageQueue"].innerHTML, said);
+  }
+});
+
+test("reviewChanged names only what the person did not see", () => {
+  const t = setup();
+  const base = {capacity_token:"x", capacity:{blocked:false, warnings:["High RAM"], candidates:[]}, images:[{container:"app", after:"a@d"}]};
+  assert.equal(t.ctx.reviewChanged(base, {...base, capacity_token:"y"}), "");
+  assert.match(t.ctx.reviewChanged(base, {...base, capacity_token:""}), /could not be checked again/);
+});
+
+test("a warning whose live figures moved is not a new warning (immich-stack, Nov 2026)", () => {
+  const t = setup();
+  const review = (...warnings) => ({capacity_token:"x", capacity:{blocked:false, warnings, candidates:[]},
+    images:[{container:"redis", after:"r@d"}, {container:"immich-db", after:"p@d"}]});
+  const before = review("projected RAM reaches 89.2% (warning at 88%)");
+  assert.equal(t.ctx.reviewChanged(before, review("projected RAM reaches 89.4% (warning at 88%)")), "");
+  assert.match(t.ctx.reviewChanged(before, review("projected RAM reaches 89.4% (warning at 88%)", "less than 6.3 GiB host reserve remains")),
+    /^A new warning: less than 6\.3 GiB host reserve remains\.$/);
+});
+
+test("a stopped queue counts each app once and offers Skip only on the failure that stopped it", async () => {
+  const t = setup({failApply: body => ["app", "other"].includes(body.name) ? "Placement or memory needs a fresh review" : ""});
+  await t.ctx.reviewImageActions([{ns:"lab",name:"app"},{ns:"lab",name:"other"},{ns:"lab",name:"third"}]);
+  t.fields["#imageCapacityApprove"].checked = true;
+  await t.ctx.imageReviewedApply();
+  let html = t.fields["#imageQueue"].innerHTML;
+  assert.match(html, /3 apps · 1 failed · 2 not started/);
+  assert.equal((html.match(/Skip and continue/g) || []).length, 1);
+  await t.ctx.imageQueueSkip();
+  html = t.fields["#imageQueue"].innerHTML;
+  assert.match(html, /3 apps · 2 failed · 1 not started/);
+  assert.equal((html.match(/Skip and continue with 1 more/g) || []).length, 1, "only the newest failure can be skipped");
+  // An app the queue never started has no ready count of its own to show.
+  assert.doesNotMatch(html, /0\/1 ready/);
 });

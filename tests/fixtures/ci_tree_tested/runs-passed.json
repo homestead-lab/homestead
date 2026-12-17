@@ -1,0 +1,19 @@
+{
+ "total_count": 1,
+ "workflow_runs": [
+  {
+   "id": 49376457080,
+   "name": "CI",
+   "event": "pull_request",
+   "status": "completed",
+   "conclusion": "success",
+   "path": ".github/workflows/ci.yml",
+   "head_branch": "fix/refresh-open-pages",
+   "head_sha": "389bad35e05ecb58ad025a1b4e100ce14d77d251",
+   "run_number": 3506,
+   "run_attempt": 1,
+   "created_at": "2026-12-14T19:45:38Z",
+   "pull_requests": []
+  }
+ ]
+}

@@ -32,18 +32,22 @@ import urllib.error
 import urllib.parse
 
 import homestead_kube as KUBE
+import homestead_lhcapacity as LHCAP
+import homestead_memory as MEMORY
+import homestead_longhorn_volumes as LHVOL
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_routes
 import homestead_capacity_review as REVIEW
 import homestead_storage_journal as JOURNAL
 import homestead_storage_conflicts as CONFLICTS
+import homestead_volume_recovery as RECOVER
 
 kget = ksend = ktext = None
 storage_classes = lambda: []
 capacity = None                      # Longhorn's per-node room, when there is Longhorn
 OWN_NS = ""
-IMAGE = "alpine:3.24"
+IMAGE = NAMES.HELPER_IMAGE
 OLD_COPY = NAMES.key("reclass-old")  # on a released original: namespace/claim it was
 TEMP_SUFFIX = "-reclass"
 # A copy that has not begun by then never will: the new volume could not be
@@ -59,7 +63,7 @@ _clock = time.time   # a seam for the tests
 GiB = 1024 ** 3
 STEPS = [("stop", "Stop what uses it"), ("create", "Make the new volume"), ("copy", "Copy the data"),
          ("verify", "Check the copy"), ("swap", "Swap the new volume in"), ("start", "Start everything again")]
-RSYNC = re.compile(r"([\d,]+)\s+(\d+)%\s+(\S+/s)")
+RSYNC = re.compile(r"([\d,]+)B?\s+(\d+)%\s+(\S+/s)")
 DD = re.compile(r"(\d+) bytes .*? copied, [\d.]+ s, ([\d.,]+ \S+/s)")
 
 
@@ -88,12 +92,8 @@ def _pin(fences, path, obj):
     fences[path] = {"uid": meta["uid"], "resourceVersion": meta["resourceVersion"]}
 
 
-def _bytes(quantity):
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|K|M|G|T)?", str(quantity or "").strip())
-    if not match:
-        return 0
-    scale = {"Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40, "K": 10**3, "M": 10**6, "G": 10**9, "T": 10**12}
-    return int(float(match.group(1)) * scale.get(match.group(2) or "", 1))
+# A size as Kubernetes stores it, in bytes; 0 when unreadable (#20-8).
+_bytes = MEMORY.quantity_bytes
 
 
 def _gb(value):
@@ -273,7 +273,7 @@ def live_move(source, target):
     return {"disk_tags": disk_tags, "node_tags": node_tags}
 
 
-def plan(ns, claim, target, *, capture=False):
+def plan(ns, claim, target, *, capture=False, recovery=False, seeded=False):
     """Everything that would stop the move or surprise someone, and the room it takes."""
     pvc = KUBE.get_optional(f"/api/v1/namespaces/{ns}/persistentvolumeclaims/{claim}", read=kget)
     if not pvc:
@@ -287,7 +287,7 @@ def plan(ns, claim, target, *, capture=False):
     row = classes.get(target)
     if not row:
         raise ValueError(f"storage class {target} does not exist")
-    if target == current:
+    if target == current and not recovery:
         raise ValueError(f"{claim} is already on {target}")
     if capture:
         target_obj = kget(f"/apis/storage.k8s.io/v1/storageclasses/{target}")
@@ -369,9 +369,10 @@ def plan(ns, claim, target, *, capture=False):
     if space["longhorn"] and capacity:
         try:
             cap = capacity()
-            room = (cap.get("largest") or {}).get(str(min(replicas, 3)))
+            # Only the disks and hosts the class's tags allow, one host per copy (#16-4).
+            room = LHCAP.class_room(cap, replicas, row.get("disk_tags"), row.get("node_tags"), row.get("engine"))
             space["room_gb"] = room
-            if room is not None and room < space["size_gb"]:
+            if not seeded and room is not None and room < space["size_gb"]:
                 blockers.append(f"{target} has room for a {room} GiB volume, and this one is {space['size_gb']} GiB. "
                                 f"That is with {replicas} cop{'y' if replicas == 1 else 'ies'}. Free some space or add a disk first.")
         except Exception:
@@ -382,13 +383,43 @@ def plan(ns, claim, target, *, capture=False):
         warnings.append("The destination storage capacity is unavailable, so the free space is unknown")
     elif not space["longhorn"]:
         warnings.append(f"{target} is not Longhorn, so Homestead cannot check it has room for {space['size_gb']} GiB")
+    recovery_plan = {}
+    if recovery:
+        if not capture or mode != "Filesystem" or "ReadWriteMany" not in modes:
+            blockers.append("Online file recovery requires a shared filesystem volume")
+        if not capture or target_obj.get("volumeBindingMode", "Immediate") != "Immediate":
+            blockers.append("Choose an immediate-binding class so replica placement can be checked before copying")
+        if not seeded and space["room_gb"] is None:
+            blockers.append("Destination capacity is unknown. Check the destination disks before starting recovery.")
+        disks, targets = RECOVER.review(kget, source_binding, row, blockers,
+                                     size=size, required_bytes=0 if seeded else min(size, actual or size))
+        recovery_plan = {"recovery": True, "source_disks": disks, "eligible_disks": targets}
     moving = space["used_gb"] if space["used_gb"] is not None else space["size_gb"]
-    return {**({"_fences": fences, "_source_binding": source_binding} if capture else {}), "ok": not blockers, "blockers": blockers, "warnings": warnings, "namespace": ns, "claim": claim,
+    return {**recovery_plan, **({"_fences": fences, "_source_binding": source_binding} if capture else {}), "ok": not blockers, "blockers": blockers, "warnings": warnings, "namespace": ns, "claim": claim,
             "from_class": current, "to_class": target, "volume_mode": mode, "access_modes": modes,
             "consumers": used, "space": space, "live": live_move(classes.get(current), row),
             # Roughly: a LAN-speed disk copy, and as long again to check it.
             "minutes": max(1, round(moving * 1024 / 100 / 60 * 2)),
             "downtime": any(c.get("running") for c in used)}
+
+
+def _longhorn_volume(pv_name):
+    pv = KUBE.get_optional(f"/api/v1/persistentvolumes/{pv_name}", read=kget) if pv_name else None
+    csi = ((pv or {}).get("spec") or {}).get("csi") or {}
+    return csi.get("volumeHandle", "") if csi.get("driver") == "driver.longhorn.io" else ""
+
+
+def carry_schedules(ns, claim, old_pv, new_pv):
+    """The volume keeps its backup schedules (#09-5): the new volume is put in
+    exactly the groups and jobs of the old copy, which keeps its own. What the
+    job's result says about it; "" when either is not a Longhorn volume. A
+    failure is said, and the move goes on."""
+    try:
+        said = LHVOL.carry_schedules(_longhorn_volume(old_pv), _longhorn_volume(new_pv), kget, ksend, claim=(ns, claim))
+    except Exception as error:
+        return (f"The backup schedules of the old copy could not be copied to the new volume ({error}). "
+                f"Put {claim} in them on the Data protection page.")
+    return f"{claim} keeps its backup schedules: {', '.join(said)}." if said else ""
 
 
 def stopped_attempt(ns, claim, ops):
@@ -400,8 +431,17 @@ def stopped_attempt(ns, claim, ops):
     return None
 
 
+def portable_metadata(pvc):
+    metadata = pvc.get("metadata") or {}
+    annotations = {k: v for k, v in (metadata.get("annotations") or {}).items()
+                   if not k.startswith(("pv.kubernetes.io/", "volume.beta.kubernetes.io/",
+                                        "volume.kubernetes.io/", "kubectl.kubernetes.io/"))}
+    return {"labels": metadata.get("labels") or {}, "annotations": annotations}
+
+
 def start(ns, claim, target, ops, *, expected=None, handoff_review=None):
-    review = plan(ns, claim, target, capture=expected is not None)
+    recovery = bool((expected or {}).get("recovery"))
+    review = plan(ns, claim, target, capture=expected is not None, **({"recovery": True} if recovery else {}))
     if not review["ok"]:
         raise ValueError("; ".join(review["blockers"]))
     if expected is not None and _binding(review) != _binding(expected):
@@ -426,10 +466,7 @@ def start(ns, claim, target, ops, *, expected=None, handoff_review=None):
            "job_name": f"{claim[:34].rstrip('-')}-reclass-{secrets.token_hex(3)}",
            "claim_spec": {"accessModes": pvc["spec"].get("accessModes") or ["ReadWriteOnce"],
                           "volumeMode": review["volume_mode"]},
-           "labels": (pvc.get("metadata") or {}).get("labels") or {},
-           "annotations": {k: v for k, v in ((pvc.get("metadata") or {}).get("annotations") or {}).items()
-                           if not k.startswith(("pv.kubernetes.io/", "volume.beta.kubernetes.io/",
-                                                "volume.kubernetes.io/", "kubectl.kubernetes.io/"))},
+           **portable_metadata(pvc),
            "started": time.time()}
     if expected is not None:
         ref["review_fences"] = expected["_fences"]
@@ -442,10 +479,16 @@ def start(ns, claim, target, ops, *, expected=None, handoff_review=None):
         ref.update(storage_protocol=1, storage_approval_protocol=1, handoff_phase="stop", phase="handoff",
                    retain_resources=True, review_digest=handoff_review["digest"],
                    review_expires=handoff_review["expires"])
-    return ops.start("reclass", f"Move {claim} to {target}",
+    if recovery:
+        if not handoff_review:
+            raise ValueError("File recovery requires a reviewed durable operation")
+        ref.update(storage_protocol=2, recovery_disks=review["source_disks"],
+                   recovery_copies=review["space"]["replicas"], recovery_targets=review["eligible_disks"], handoff_phase="seed")
+    title = f"Recover {claim}" if recovery else f"Move {claim} to {target}"
+    return ops.start("reclass", title,
                      {"kind": "PersistentVolumeClaim", "name": claim, "namespace": ns},
                      "/volumes?" + urllib.parse.urlencode({"find": claim}), ref,
-                     f"Stopping what uses {claim}")
+                     f"Making an online recovery copy of {claim}" if recovery else f"Stopping what uses {claim}")
 
 
 def _config(body):
@@ -455,12 +498,14 @@ def _config(body):
         pattern = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?" if key == "namespace" else r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?"
         if len(value) > maximum or not re.fullmatch(pattern, value):
             raise ValueError(f"Choose a valid {key}")
+    if body.get("recovery") is True:
+        config["recovery"] = True
     return config
 
 
 def _review(body, actor, ops):
     cfg = _config(body)
-    result = plan(cfg["namespace"], cfg["claim"], cfg["target"], capture=True)
+    result = plan(cfg["namespace"], cfg["claim"], cfg["target"], capture=True, **({"recovery": True} if cfg.get("recovery") else {}))
     with ops.transaction():
         conflicts = CONFLICTS.conflicts(ops.stored(), "reclass", {
             "namespace": cfg["namespace"], "claim": cfg["claim"],
@@ -503,10 +548,16 @@ def start_reviewed(body, actor, ops):
 # ---- the steps -------------------------------------------------------------------
 
 def _steps(item, phase, copy=None):
-    order = [s for s, _ in STEPS]
+    steps = STEPS
+    if "recovery_disks" in item.get("ref", {}):
+        steps = [("seed", "Copy readable files online"), ("review", "Review the write pause"), ("stop", "Pause writers"),
+                 ("copy", "Sync final changes"), ("verify", "Verify file checksums"), ("swap", "Switch the volume"), ("start", "Restart apps")]
+        if phase == "create":
+            phase = "copy"
+    order = [s for s, _ in steps]
     at = order.index(phase) if phase in order else len(order)
     item["steps"] = [{"id": s, "label": label, "state": "done" if i < at else "active" if i == at else "todo"}
-                     for i, (s, label) in enumerate(STEPS)]
+                     for i, (s, label) in enumerate(steps)]
     if copy is not None:
         item["copy"] = copy
 
@@ -649,7 +700,7 @@ def _started(ns, ref):
     return waiting
 
 
-def job_body(ns, ref):
+def job_body(ns, ref, *, online=False):
     """The copy, then the check. Both claims are mounted with nothing else
     using them: the originals were stopped first."""
     block = ref["mode"] == "Block"
@@ -674,11 +725,15 @@ def job_body(ns, ref):
             "diff=$(rsync -aHAXn --checksum --numeric-ids --delete --out-format='%n' /src/ /dst/ | head -20)",
             'if [ -n "$diff" ]; then echo "==> differs: $diff"; exit 3; fi',
             "sync; echo '==> verified'"])
+        if "recovery_disks" in ref:
+            script = RECOVER.file_script(online)
         mounts = {"volumeMounts": [{"name": "src", "mountPath": "/src", "readOnly": True},
                                    {"name": "dst", "mountPath": "/dst"}]}
     # Each attempt its own: an earlier attempt's finished job lingers for a
     # day, and sharing its name read that job's result as this one's.
     name = ref.get("job_name") or f"{ref['claim'][:40].rstrip('-')}-reclass-copy"
+    if online:
+        name += "-seed"
     return name, {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"name": name, "namespace": ns, "labels": NAMES.labels("reclass", ref["claim"])},
@@ -1209,7 +1264,7 @@ def _resolve(item):
         item["old_pv"] = ref["old_pv"]
         tail = (f" {', '.join(waiting)} has not started yet. See its page." if waiting else "")
         return ("succeeded", 100, f"{claim} is on {ref['target']} now. The old copy is kept as {ref['old_pv']} "
-                "until it is removed on the Volumes page." + tail)
+                "until it is removed on the Volumes page." + tail + (f" {ref['schedules']}" if ref.get("schedules") else ""))
     return item.get("status", "succeeded"), item.get("progress", 100), item.get("message", "")
 
 
@@ -1280,6 +1335,8 @@ def _swap(item, ns, ref):
     policy = next((r.get("reclaim", "Delete") for r in storage_classes() if r["name"] == ref["target"]), "Delete")
     ksend("PATCH", f"/api/v1/persistentvolumes/{new_pv}", {"spec": {"persistentVolumeReclaimPolicy": policy}},
           ctype="application/merge-patch+json")
+    if "schedules" not in ref:
+        ref["schedules"] = carry_schedules(ns, claim, old_pv, new_pv)
     ref["phase"] = "start"
     return "running", 90, f"{claim} is on {ref['target']}"
 
@@ -1344,7 +1401,8 @@ def old_copies():
         was = (meta.get("annotations") or {}).get(OLD_COPY)
         if not was or (pv.get("status") or {}).get("phase") != "Released":
             continue
-        out.append({"pv": meta["name"], "was": was, "storage_class": (pv.get("spec") or {}).get("storageClassName", ""),
+        csi = pv.get("spec", {}).get("csi") or {}
+        out.append({"pv": meta["name"], "was": was, **({"volume":csi["volumeHandle"]} if csi.get("driver") == "driver.longhorn.io" and csi.get("volumeHandle") else {}), "storage_class": (pv.get("spec") or {}).get("storageClassName", ""),
                     "size": ((pv.get("spec") or {}).get("capacity") or {}).get("storage", ""),
                     "since": meta.get("creationTimestamp", "")})
     return out

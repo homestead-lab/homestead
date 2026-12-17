@@ -11,19 +11,23 @@ server.py binds the cluster reads and writes and Homestead's own pod; its
 background loop asks the job tray, whose resolver resumes a job here.
 """
 import os
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 
+import homestead_cordon as CORDON
 import homestead_history as HISTORY
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_leader as LEADER
+import homestead_maintenance as MAINTENANCE
 import homestead_node_actions as NODE_ACTIONS
 import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_power as POWER
 import homestead_power_hold as HOLD
+import homestead_restart_downtime as DOWNTIME
 import homestead_routes as ROUTER
 import homestead_self as SELF
 
@@ -83,6 +87,9 @@ def run_power_job(operation_id, power_plan, force=False, resumed=False):
         _POWER_RESUMING.add(operation_id)
     try:
         return _run_power_job(operation_id, power_plan, force, resumed)
+    except OPS.CancelAsked as e:
+        # Cancelled as it was ending by itself: its cancel says what it put back.
+        raise PowerNotSent("Cancelled. Nothing was sent", {"id": operation_id}) from e
     finally:
         if mine:
             with _POWER_RESUME_LOCK:
@@ -97,8 +104,17 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
     phase_state = {"phase": "reviewed"}
 
     def power_progress(phase, percent, message, **details):
-        details.update(_cordon_found(operation_id, power_plan, phase))
-        updated = OPS.record_phase(operation_id, phase, percent, message, owner=POD_NAME or None, **details)
+        found = _cordon_found(operation_id, power_plan, phase)
+        details.update(found)
+        try:
+            updated = OPS.record_phase(operation_id, phase, percent, message, owner=POD_NAME or None, **details)
+        except OPS.CancelAsked:
+            # Cancelled before power was sent (#1736): this step is not taken. Its cordon,
+            # if it put one on, is kept for the cancel, which waits for this and puts the
+            # host back (cancel_run); a job that had stopped already says what it put back.
+            ended = {**details, "ended_phase": phase, "said": message} if phase in _ENDED else {}
+            OPS.answer_cancel(operation_id, **(ended or found))
+            raise
         phase_state["phase"] = phase
         if phase == "sending":
             # From here the host's downtime is maintenance this job caused (#535).
@@ -111,7 +127,19 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
         return updated
 
     def hold():
-        return hold_for_power(operation_id, power_plan, power_progress)
+        held = hold_for_power(operation_id, power_plan, power_progress)
+        if power_plan.get("downtime"):
+            power_progress("holding", 9, "Verifying that the reviewed disks have detached before draining the host.")
+            DOWNTIME.allow_stopped(kget, ksend, power_plan, operation_id)
+        return held
+
+    def verify():
+        if power_plan.get("downtime"):
+            DOWNTIME.restore(kget, ksend, power_plan, operation_id, before_send=True)
+        POWER.recheck_after_drain(power_plan)
+        if power_plan.get("downtime"):
+            # The normal recheck can wait several minutes for other volumes.
+            DOWNTIME.check_stopped(kget, power_plan, operation_id)
 
     def handoff(node, action, steps, rep, report):
         return send_handoff(operation_id, power_plan, steps, rep, report)
@@ -119,7 +147,7 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
         result = NODE_ACTIONS.node_power(node, action, True,
                                before_send=(lambda: POWER.recheck_planned_outage(power_plan)) if planned_outage else
                                (lambda: POWER.recheck_forced(power_plan)) if force
-                               else (lambda: POWER.recheck_after_drain(power_plan)),
+                               else verify,
                                reviewed_pods=power_plan["drain_pods"], progress=power_progress, force=force, planned_outage=planned_outage,
                                resumed=resumed, hold=None if force else hold,
                                send=handoff if planned_outage else None)
@@ -127,8 +155,18 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
         return result
     except OPS.Superseded:
         raise  # another replica owns the job; nothing to record or send here
+    except OPS.CancelAsked as e:
+        raise PowerNotSent("Cancelled. Nothing was sent", {"id": operation_id}) from e   # its cancel puts back
     except Exception as e:
         uncertain = phase_state["phase"] in ("sending", "observing")
+        if power_plan.get("downtime") and not uncertain:
+            try:
+                DOWNTIME.restore(kget, ksend, power_plan, operation_id)
+            except Exception as error:
+                # Keep the job resolvable, even if the API is down. A terminal
+                # failure here would leave the cluster with the relaxed rule.
+                power_progress("restoring-policy", 10, f"Retrying restoration of Longhorn’s restart policy. {error}")
+                raise PowerNotSent("Longhorn restart policy needs recovery. Check Jobs.", {"id": operation_id}) from error
         if uncertain:
             message = "Whether the restart or shutdown was sent is uncertain. Check the existing job and helper before trying again."
             power_progress("observing", 20, message)
@@ -146,25 +184,102 @@ def _job_ref(operation_id):
     return next(((i.get("ref") or {}) for i in OPS.stored() if i.get("id") == operation_id), {})
 
 
+# The job kind whose mark a host job's cordon carries (homestead_cordon).
+CORDON_KIND = "node-power"
+
+
 def _cordon_found(operation_id, power_plan, phase):
     """At the job's cordon step, just before it cordons: whether the host has
-    no cordon yet, so that the cordon there after it is this job's own (#1289).
-    Recorded once: a resumed job finds its own cordon from its first run and
-    keeps that first answer. A host that cannot be read, or is not the reviewed
-    host, counts as cordoned already, so its cordon is never taken off."""
+    no cordon yet, so that the cordon there after it is this job's own (#1289),
+    and then that cordon, with this job's mark on the Node (homestead_cordon).
+    A person's Cordon or Uncordon on the Hosts page clears the mark, and the
+    job's end then leaves the host as they set it (cordon_held, or its mark
+    could not be written: the host stays cordoned at the end).
+    own_cordon is recorded once: a resumed job keeps its first answer, and
+    one that died before recording it finds its own mark on the host. A
+    resumed job whose cordon was its own marks again what its cordon step
+    cordons again (a person may have uncordoned the host since). A host that
+    is not the reviewed host counts as cordoned already, so its cordon is
+    never taken off. One that cannot be read is still marked: cordon() reads
+    it again and tells a person's cordon apart; if that fails too, the host
+    stays cordoned at the end, saying so."""
     if phase != "cordoning":
         return {}
     try:
-        if "own_cordon" in _job_ref(operation_id):
-            return {}
+        ref = _job_ref(operation_id)
+        if "own_cordon" in ref:
+            return _mark(power_plan, operation_id) if ref.get("cordon_held") else {}
         own = False
         if power_plan.get("node_uid"):
             found = kget(f"/api/v1/nodes/{urllib.parse.quote(power_plan['node'], safe='')}")
             own = ((found.get("metadata") or {}).get("uid") == power_plan["node_uid"]
-                   and not (found.get("spec") or {}).get("unschedulable"))
+                   and (not (found.get("spec") or {}).get("unschedulable")
+                        or f"{CORDON_KIND}:{operation_id}" in CORDON.holders(found)))
+        return {"own_cordon": own, **(_mark(power_plan, operation_id) if own else {"cordon_held": False})}
     except Exception:
-        own = False
-    return {"own_cordon": own}
+        pass
+    try:
+        marked = _mark(power_plan, operation_id)
+    except Exception:
+        marked = {"cordon_held": False}
+    # Not its own only when cordon() found someone else's cordon.
+    return {"own_cordon": not marked.get("cordon_taken"), **marked}
+
+
+def _mark(power_plan, operation_id):
+    """Cordon the host with this job's mark. A host a person cordoned since
+    stays theirs (cordon_taken). Any other failure may follow a write whose
+    reply was lost, so the mark is released (homestead_cordon's rule) and the
+    host stays cordoned at the end, as the job then says."""
+    node = power_plan["node"]
+    outcome = CORDON.cordon(node, CORDON_KIND, operation_id)
+    if outcome.done:
+        return {"cordon_held": True}
+    if outcome.reason in CORDON.BEFORE:
+        return {"cordon_held": False, "cordon_taken": True}
+    CORDON.release(node, CORDON_KIND, operation_id, power_plan.get("node_uid") or "")
+    return {"cordon_held": False}
+
+
+# What a job tells a person to do with a host it leaves cordoned.
+READY_AGAIN = "Uncordon it on the Hosts page when it is ready for work again"
+
+
+def _title(holder):
+    """A cordon holder as the Hosts page names it: release() gives a mark
+    (<kind>:<job id>) or a job's title, or its kind when it has none. A mark
+    names its job's title; a kind, or a job not listed, is "another job"."""
+    kind, colon, ident = holder.partition(":")
+    if colon and re.fullmatch(r"[a-z0-9-]+", kind) and re.fullmatch(r"[A-Za-z0-9._-]+", ident):
+        try:
+            item = next((i for i in OPS.stored() if str(i.get("id")) == ident), None)
+        except Exception:
+            item = None
+        return (item or {}).get("title") or "another job"
+    return "another job" if re.fullmatch(r"[a-z0-9-]+", holder) else holder
+
+
+def give_back(node, operation_id, uid):
+    """Release a host job's marked cordon (homestead_cordon.release) and say
+    what became of it: (what, words, the helper's reason). what is "uncordoned";
+    "free" (it was not cordoned); "gone" (another host by now); "changed" (a
+    person's Cordon or Uncordon took the cordon over: left as they set it);
+    "kept" (held for another job or left for a person); "retry" (it could not
+    be read or written: it stays cordoned for now). words: for "kept" and
+    "retry", what follows "The host" or "It"."""
+    outcome = CORDON.release(node, CORDON_KIND, operation_id, uid or "")
+    reason = outcome.reason
+    what = {"uncordoned": "uncordoned", "released": "free", CORDON.GONE: "gone",
+            "not held by this job": "changed"}.get(reason)
+    if what:
+        return what, "", reason
+    if reason == CORDON.FOR_PERSON:
+        return "kept", ("stays cordoned, because a job left it cordoned for a person to check. "
+                        "Uncordon it on the Hosts page once it has been checked"), reason
+    if reason.startswith("still held by "):
+        return "kept", (f"stays cordoned while {_title(reason[len('still held by '):])} holds it. "
+                        "If it is still cordoned once that has ended, uncordon it on the Hosts page"), reason
+    return "retry", f"stays cordoned, because uncordoning it failed: {reason}. {READY_AGAIN}", reason
 
 
 # The drain's and the recheck's own words for the cordon, which the job says
@@ -182,12 +297,23 @@ def _after_stop(operation_id, power_plan, opening, cause):
     the host as it is and says so as before."""
     ref = _job_ref(operation_id)
     if "own_cordon" not in ref or ref.get("planned_outage") or ref.get("forced"):
-        return f"{opening}. Check whether the host is still cordoned: {cause}", {}
+        return f"{opening}. Check whether the host is still cordoned" + (f": {cause}" if cause else ""), {}
     for old, new in _CORDON_WORDS:
         cause = cause.replace(old, new)
     cause = (cause[:1].upper() + cause[1:]).rstrip(" .")    # what follows starts with ". "
-    if ref.get("cordoned_before") is not False or not ref["own_cordon"]:
+    if ref.get("cordoned_before") is not False:
         return f"{opening}. The host stays cordoned, as it was before this job. {cause}", {}
+    if not ref["own_cordon"]:
+        return f"{opening}. The host stays cordoned, as it was before this job's cordon step. {cause}", {}
+    if "cordon_held" in ref:
+        if not ref["cordon_held"]:
+            if not ref.get("cordon_taken") and _cordoned(power_plan["node"], power_plan.get("node_uid")) is False:
+                # Its lost mark was released and its own cordon step then failed.
+                return f"{opening}. The host is not cordoned. {cause}", {}
+            return f"{opening}. The host {_unheld(ref, 'this job')}. {cause}", {}
+        what, words, _ = give_back(power_plan["node"], operation_id, power_plan.get("node_uid"))
+        return (f"{opening}. {_STOP_WORDS.get(what) or f'The host {words}.'} {cause}",
+                {"uncordoned": True} if what == "uncordoned" else {})
     try:
         found = kget(f"/api/v1/nodes/{urllib.parse.quote(power_plan['node'], safe='')}")
     except Exception as error:
@@ -201,6 +327,53 @@ def _after_stop(operation_id, power_plan, opening, cause):
     except Exception as error:
         return f"{opening}. The host stays cordoned, because uncordoning it failed: {error}. {cause}", {}
     return f"{opening}. The host was uncordoned, because this job had cordoned it. {cause}", {"uncordoned": True}
+
+
+# What a stopped job says of its marked cordon, by what give_back() found.
+_STOP_WORDS = {"uncordoned": "The host was uncordoned, because this job had cordoned it.",
+               "free": "The host is not cordoned.",
+               "gone": "The host was replaced during this job, so its cordon was left alone.",
+               "changed": "The host was left as someone set it during this job."}
+# What a job that ran says of a marked cordon it did not take off.
+_KEPT_WORDS = {"gone": "The host was replaced, so its cordon was left alone",
+               "changed": "It was left as someone set it during this job"}
+
+
+def _cordoned(node, uid):
+    """Whether the host (by uid) is cordoned now; None when that is not known."""
+    try:
+        found = kget(f"/api/v1/nodes/{urllib.parse.quote(node, safe='')}")
+    except Exception:
+        return None
+    if (found.get("metadata") or {}).get("uid") != uid:
+        return None
+    return bool((found.get("spec") or {}).get("unschedulable"))
+
+
+def _unheld(ref, who):
+    """Words, after "The host" or "It", for a cordon whose mark is not this
+    job's: one a person put on, or one it could not mark."""
+    if ref.get("cordon_taken"):
+        return f"was left as someone set it during {who}"
+    return f"stays cordoned, because {who} could not mark its cordon as its own. {READY_AGAIN}"
+
+
+def _give_back_job(item):
+    """A job whose cordon carries its mark, its host back: take its cordon
+    off, or record on the job why it stays. False while it could not be done."""
+    ref = item.get("ref") or {}
+    if not ref.get("cordon_held"):
+        ref["cordon_kept"] = ("It stays cordoned, as it was before this job's cordon step" if not ref.get("own_cordon")
+                              else "It " + _unheld(ref, "this job"))
+        return True
+    what, words, _ = give_back(ref["node"], item["id"], ref.get("node_uid"))
+    if what == "retry":
+        return False
+    if what in ("uncordoned", "free"):
+        ref["uncordoned"] = True
+    else:
+        ref["cordon_kept"] = _KEPT_WORDS.get(what) or "It " + words
+    return True
 
 
 def _key(item):
@@ -226,6 +399,89 @@ def _start_what_was_held(operation_id, message):
         except Exception as error:
             message += f". What was stopped could not be started again ({str(error)[:120]}). Start it manually"
     return message + ".", restored
+
+
+# A job's own last words: a cancel that stopped it there says what it put back.
+_ENDED = ("failed", "restoring-policy")
+# How often a cancel looks whether the job's worker has stopped.
+CANCEL_POLL = 1
+# A worker that recorded nothing for this long has stopped (as homestead_power._status counts it).
+WORKER_SILENT = 1800
+
+
+def _job(operation_id):
+    return next(i for i in OPS.stored() if i.get("id") == operation_id)
+
+
+def _worker_runs(item):
+    """Whether the copy of Homestead running this job's steps may still take one:
+    it has not answered this cancel, and it is alive. The job names it and its
+    restart count; in this copy, its thread is listed while it runs."""
+    ref = item.get("ref") or {}
+    # It answered, and took no step since (a copy carrying it on records one first).
+    if float(ref.get("worker_stopped") or 0) >= float(ref.get("phase_at") or 0):
+        return False
+    with _POWER_RESUME_LOCK:
+        if item["id"] in _POWER_RESUMING:
+            return True
+    if not ref.get("worker") or ref["worker"] == POD_NAME:
+        return False
+    if time.time() - float(ref.get("phase_at") or 0) > WORKER_SILENT:
+        return False
+    # A copy being deleted, or on a host gone NotReady, counts as gone, as for carrying the job on.
+    return not (POWER.WORKER_GONE and POWER.WORKER_GONE(ref["worker"], ref.get("worker_restarts")))
+
+
+def cancel_run(work, options):
+    """Cancel a restart or shutdown before it is sent (#1736). The job is marked
+    cancelling, so its worker - here, or the copy that carried it on - takes no
+    further step: the drain stops at its next round, and the send's own step
+    (sending) is refused, or, recorded first, has already made the cancel
+    refused. Once the worker has stopped (or is gone), what the job did is put
+    back as when it fails before power: Longhorn's restart policy first, then its
+    own cordon off, then what waited for the host started again. Safe to run
+    again: the cordon and the apps go back only while they carry this job's mark."""
+    if POWER.cancel_block(work):
+        return ""
+    operation_id = work["id"]
+    item = _job(operation_id)
+    while _worker_runs(item):
+        time.sleep(CANCEL_POLL)
+        item = _job(operation_id)
+    # Read again now that the worker takes no further step: it may have put back,
+    # answered and ended after the read above was taken.
+    item = _job(operation_id)
+    ref = work["ref"] = item["ref"]
+    if ref.get("ended_phase") == "restoring-policy":
+        # The job stopped by itself as it was cancelled and is putting Longhorn's rule back:
+        # its resolver finishes that, then the rest. Never cut short.
+        ref["phase"] = "restoring-policy"
+        raise ValueError("Homestead is putting Longhorn's restart policy back. The job ends by itself once that is done")
+    if ref.get("said"):
+        return "Cancelled. " + ref["said"]   # it was stopping by itself, and put back what it did
+    plan = ref.get("plan") or {}
+    if plan.get("downtime"):
+        import homestead_restart_downtime as DOWNTIME
+        try:
+            DOWNTIME.restore(kget, ksend, plan, operation_id)
+        except Exception as error:
+            # Its resolver retries, then takes off the cordon and starts what waited.
+            ref["phase"] = "restoring-policy"
+            raise ValueError(f"Longhorn's restart policy could not be put back yet ({str(error)[:160]}). "
+                             "Homestead keeps trying, then takes off the cordon and starts what waited") from error
+    if "own_cordon" not in ref and ref.get("phase") == "reviewed":
+        message = "Cancelled before the host was cordoned. Nothing was sent"
+    elif ref.get("uncordoned"):     # a run of this cancel before this one
+        message = "Cancelled. Nothing was sent. The host was uncordoned, because this job had cordoned it"
+    else:
+        message, cordon = _after_stop(operation_id, plan, "Cancelled. Nothing was sent", "")
+        ref.update(cordon)
+        OPS.keep_cancel_ref(work)
+    if ref.get("restored") is None:
+        message, restored = _start_what_was_held(operation_id, message)
+        ref.update(restored)
+        return message
+    return message + POWER._started(ref) + "."
 
 
 # The words of the steps it shares with a reboot, for a job that sends no power.
@@ -313,13 +569,18 @@ def _open_maintenance(operation_id, power_plan, declared, planned_outage):
     drain doesn't eat the time asked for."""
     now = int(time.time())
     apps = _moved_apps(power_plan)
-    started = next(((i.get("ref") or {}).get("started_epoch") for i in OPS.stored() if i.get("id") == operation_id), None)
+    ref = _job_ref(operation_id)
+    started = ref.get("started_epoch")
+    # Whether End finds the cordon still this job's by its mark; an event without it is from before.
+    mark = {"cordon_held": ref["cordon_held"]} if "cordon_held" in ref else {}
     try:
         return HISTORY.maintenance_declare(
             power_plan["node"], declared["reason"], operation_id, now + declared["hours"] * 3600,
             # Nothing was cordoned on a single host, so End has nothing to take off.
-            cordoned_before=bool(power_plan.get("cordoned")) or planned_outage, node_uid=power_plan["node_uid"],
-            held=_held_by(operation_id), apps=apps, started=started, now=now)
+            # A host cordoned before the job's cordon step (own_cordon False) stays so too.
+            cordoned_before=bool(power_plan.get("cordoned")) or planned_outage or ref.get("own_cordon") is False,
+            node_uid=power_plan["node_uid"],
+            held=_held_by(operation_id), apps=apps, started=started, now=now, **mark)
     except OPS.Superseded:
         raise
     except Exception as error:
@@ -440,8 +701,15 @@ def restore_held(item, uncordon=True):
     ref = item.get("ref") or {}
     if not LEADER.is_leader() or ref.get("restored") is not None:
         return ref.get("restored") is not None
-    if uncordon and not ref.get("planned_outage") and not ref.get("cordoned_before"):
+    if uncordon and not ref.get("planned_outage") and not ref.get("cordoned_before") and "cordon_held" in ref:
         # What waited is for this host; it cannot start here while cordoned.
+        if not ref.get("uncordoned") and not ref.get("cordon_kept"):
+            if not _give_back_job(item):
+                return False
+            if ref.get("cordon_kept") and _cordoned(ref["node"], ref.get("node_uid")):
+                ref["cordon_kept"] += ". What waited is started; what can run only on this host starts once it is uncordoned"
+    elif uncordon and not ref.get("planned_outage") and not ref.get("cordoned_before"):
+        # A job from before its cordon carried its mark.
         node = kget(f"/api/v1/nodes/{urllib.parse.quote(ref['node'], safe='')}")
         if ref.get("node_uid") and (node.get("metadata") or {}).get("uid") == ref["node_uid"]:
             NODE_ACTIONS.set_cordon(ref["node"], False)
@@ -453,12 +721,16 @@ def restore_held(item, uncordon=True):
 
 def allow_scheduling(item):
     """Uncordon a host its power job cordoned, now it is back. Leader only,
-    once; only the host the job was for, by identity."""
+    once; only the host the job was for, by identity, and only while the
+    cordon is still the job's own (its mark)."""
     ref = item.get("ref") or {}
     if not LEADER.is_leader():
         return False
-    if ref.get("uncordoned"):
+    if ref.get("uncordoned") or ref.get("cordon_kept"):
         return True
+    if "cordon_held" in ref:
+        return _give_back_job(item)
+    # A job from before its cordon carried its mark.
     node = kget(f"/api/v1/nodes/{urllib.parse.quote(ref['node'], safe='')}")
     if ref.get("node_uid") and (node.get("metadata") or {}).get("uid") != ref["node_uid"]:
         return False
@@ -466,6 +738,19 @@ def allow_scheduling(item):
         NODE_ACTIONS.set_cordon(ref["node"], False)
     ref["uncordoned"] = True
     return True
+
+
+def leave_for_person(item):
+    """A power job that ended with its host left cordoned for a person to check
+    (POWER.LEFT_FOR_PERSON): its mark becomes person:<job id> (homestead_cordon),
+    so no later job's release uncordons the host; only a person does, on the
+    Hosts page. Only a cordon still carrying this job's mark: one a person took
+    over, or on a Node replaced since, is left as it is. Leader only; safe to
+    run twice. -> its Outcome, or None when there was nothing of its own to leave."""
+    ref = item.get("ref") or {}
+    if not LEADER.is_leader() or not ref.get("cordon_held") or ref.get("uncordoned") or ref.get("cordon_kept"):
+        return None
+    return CORDON.leave_for_person(ref["node"], CORDON_KIND, item["id"])
 
 
 def release_held_power(operation_id):
@@ -489,8 +774,8 @@ def _power_in_background(operation_id, power_plan, force, resumed=False):
     def run():
         try:
             run_power_job(operation_id, power_plan, force, resumed)
-        except (PowerNotSent, OPS.Superseded):
-            pass  # recorded on the job, or carried on by another replica
+        except (PowerNotSent, OPS.Superseded, OPS.CancelAsked):
+            pass  # recorded on the job, carried on by another replica, or put back by its cancel
         except Exception as error:  # never leave the job looking busy
             try:
                 OPS.record_phase(operation_id, "failed", 10, f"Host power job stopped: {error}"[:400])
@@ -631,11 +916,18 @@ def _system_host_path(row):
     return any(path == p or path.startswith(p + "/") for p in SYSTEM_HOST_PATHS)
 
 
-def rollout_reboot(node, allow_single_copy=False):
+def rollout_reboot(node, allow_one_copy=False, allow_host_data=False, *, reviewed_copies=None, reviewed_downtime=None):
     """A restart for an OS update: the same review Host actions shows, with
     nobody to accept its warnings - so what a person would have to accept
-    stops it, except a volume's only copy when the settings accept that."""
-    power_plan = _unattended_plan(node, allow_single_copy)
+    stops it, except volumes left on one healthy copy elsewhere when the
+    setting or this run allows that, and apps' data kept on the host when its
+    own setting does (#1696). The one fix the review offers is made first
+    (remove_leftovers)."""
+    if reviewed_downtime:
+        DOWNTIME.require_permission(ksend)
+    remove_leftovers(node)
+    power_plan = _unattended_plan(node, allow_one_copy, allow_host_data, reviewed_copies=reviewed_copies,
+                                 reviewed_downtime=reviewed_downtime)
     power_plan["reason"] = "OS update"
     try:
         return send_reviewed_power(power_plan)["operation"]["id"]
@@ -643,63 +935,372 @@ def rollout_reboot(node, allow_single_copy=False):
         raise ValueError(str(e)) from e
 
 
-def rollout_check(node, allow_single_copy=False):
-    """What rollout_reboot would refuse with today, or "", and whether that may
-    clear by itself (the rollout then waits first). Read only. A read that fails
-    raises: it is not an answer either way."""
+def remove_leftovers(node):
+    """Before an OS update restarts node, remove the engine orphan records that
+    the Restart host… review offers to remove, so nobody has to: each one's
+    engine is confirmed running on another host, and each removal is fenced on
+    the record's uid and resourceVersion (homestead_drain_blockers). Longhorn
+    then stops the leftover processes, and until it has, the review says it is
+    removing them, which clears by itself. The names removed; a read or a
+    removal that fails leaves the record for the review to say."""
     try:
-        _unattended_plan(node, allow_single_copy)
+        rows = DRAIN_BLOCKERS.for_host(node)
+    except Exception:
+        return []
+    records = [{key: record[key] for key in ("name", "uid", "resourceVersion")}
+               for row in rows if row.get("kind") == "engine-orphans" and row.get("can_remove")
+               for record in row.get("records") or []][:DRAIN_BLOCKERS.REMOVE_AT_ONCE]
+    if not records:
+        return []
+    removed = DRAIN_BLOCKERS.remove_engine_orphans(node, records)["removed"]
+    if removed:
+        print(f"OS update: removed {len(removed)} Longhorn orphan record(s) on {node} before its restart: "
+              + ", ".join(removed), flush=True)
+    return removed
+
+
+def rollout_check(node, allow_one_copy=False, allow_host_data=False):
+    """What rollout_reboot would refuse with today, or "", whether that may
+    clear by itself (the rollout then waits first), and the same reasons as
+    parts, one each. Read only. A read that fails raises: it is not an answer
+    either way. A refusal whose only parts are "one-copy-left" is the one a
+    person can allow (AsksOneCopy)."""
+    try:
+        _unattended_plan(node, allow_one_copy, allow_host_data)
     except DRAIN_BLOCKERS.MayClear as error:
-        return str(error), True
+        return str(error), True, getattr(error, "reasons", [])
     except ValueError as error:
-        return str(error), False
-    return "", False
+        return str(error), False, getattr(error, "reasons", [])
+    return "", False, []
 
 
-def _unattended_plan(node, allow_single_copy):
+# What a person reviewing an update reads, one line per reason (#1494): each
+# reason as {kind, text, count, names, clears}. The refusal's own words stay as
+# they were: the rollout's notes and its wait are said in them.
+# The OS update setting for one-copy restarts (#1696), and where it is.
+ONE_COPY_SETTING = '"Restart a host when every volume keeps a healthy copy on another host"'
+ONE_COPY_WHERE = "under Settings on the OS updates card"
+HOST_DATA_SETTING = '"Restart hosts with apps that keep data on the host"'
+IN_REVIEW = "Only a person can accept that, in this host's Restart host… review."
+BY_ITSELF = "This may clear by itself within minutes."
+DRAIN_TICKED = "Tick or remove them in this host's Restart host… review. An automatic restart cannot."
+# The drain blockers an OS update removes itself before a restart (remove_leftovers).
+REMOVED_FIRST = ("An OS update removes these before it restarts the host. Longhorn then stops the leftover "
+                 "processes, and the volumes keep running on their other hosts.")
+ROLLOUT_REMOVES = ("engine-orphans",)
+# The drain blockers, per kind of row: what is said, given how many rows (None:
+# not counted by rows). Engine orphans are counted by their records instead.
+DRAIN_SAID = {
+    "other-orphans": lambda n: "Other Longhorn orphan records keep this host from draining.",
+    "removing-orphans": lambda n: "Longhorn is still removing orphan records on this host.",
+    "engines-elsewhere": lambda n: "Longhorn on this host still lists volumes that have moved to another host.",
+    "stuck-pod": lambda n: f"{_counted(n, 'pod is', 'pods are')} still stopping long after {'it' if n == 1 else 'they'} should have, "
+                           "which keeps this host from draining.",
+    "stuck-attachment": lambda n: f"{_counted(n, 'volume is', 'volumes are')} still attached to this host with no pod using "
+                                  f"{'it' if n == 1 else 'them'}.",
+    "unread": lambda n: f"{n} of the drain checks could not be read.",
+}
+COUNTED_BY_ROWS = ("stuck-pod", "stuck-attachment", "unread")
+
+
+def _counted(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def _part(kind, text, clears, names=(), count=None):
+    return {"kind": kind, "text": text, "count": count, "names": list(names), "clears": clears}
+
+
+def _drain_parts(rows):
+    """One part per kind of drain blocker row, in the order the rows come, with
+    each row as the review's token says it."""
+    said = dict(DRAIN_BLOCKERS.review(rows))
+    kinds = {}
+    for row in rows:
+        kinds.setdefault(row["kind"], []).append(row)
+    parts = []
+    for kind, these in kinds.items():
+        count = len(these) if kind in COUNTED_BY_ROWS else None
+        if kind == "other-orphans":
+            count = sum(row.get("replica_data", 0) for row in these)
+            if count:
+                part = _part("drain-replica-data", f"{_counted(count, 'old copy needs', 'old copies need')} review.",
+                             "Review cleanup before upgrading. Keep anything Homestead cannot verify.", count=count)
+                parts.append(part)
+                if not any(row.get("other_count") for row in these):
+                    continue
+            parts.append(_part("drain-other-orphans", "Longhorn has unresolved storage records.",
+                               "Inspect the remaining orphan records in Longhorn, then check again.",
+                               [said[row["id"]] for row in these]))
+            continue
+        if kind == "engine-orphans":
+            count = sum(len(row.get("records") or []) for row in these)
+            text = f"{_counted(count, 'Longhorn orphan record keeps', 'Longhorn orphan records keep')} this host from draining."
+        else:
+            text = DRAIN_SAID.get(kind, lambda n: "Something would keep this host from draining.")(count)
+        clears = (BY_ITSELF if kind in DRAIN_BLOCKERS.CLEARS_BY_ITSELF else REMOVED_FIRST if kind in ROLLOUT_REMOVES
+                  else DRAIN_TICKED)
+        parts.append(_part("drain-" + kind, text, clears,
+                           [said[row["id"]] for row in these], count))
+    return parts
+
+
+# How homestead_power.plan starts its stops for Longhorn's drain rule, after the claim.
+LONGHORN_HOLDS = (": this host holds its only complete copy", " is detached with its only copy on this host",
+                  " keeps one copy, on this host")
+
+
+def _copy_parts(power_plan, blockers, allow_one_copy):
+    """What the volumes say about a restart with nobody there (#1696), as
+    (stay, wait, ask): parts and their sentences each. Three cases, said apart:
+    - a copy rebuilding, or a volume with fewer healthy copies than it wants
+      (attached: Longhorn rebuilds it), waits, showing the progress;
+    - the host holding a volume's only healthy copy, or a volume that keeps one
+      copy, is never restarted unattended: the volume would go offline;
+    - one healthy copy left on another host while the host restarts asks a
+      person, unless the setting or this run allows it (allow_one_copy).
+    A volume a review stop names already (Longhorn's drain rule: neither the
+    setting nor waiting clears that) is said there only. Only Longhorn's own
+    phrasings for a claim count: a maintenance stop for a pod of the same name
+    ("<ns>/<pod>: ...") is no word on the volume."""
+    def held(v):
+        claim = v["claim"]
+        return v.get("last_copy_here") and any(str(b).startswith(tuple(claim + said for said in LONGHORN_HOLDS)) for b in blockers)
+    stay, wait, ask = ([], []), ([], []), ([], [])
+    rebuilding, missing, here, one, left = [], [], [], [], []
+    for v in power_plan.get("volumes") or []:
+        if v.get("risk") not in ("unavailable", "single-copy") or held(v):
+            continue
+        wanted = int(v.get("copies_wanted") or 0)
+        if "rebuilding_pct" in v:
+            rebuilding.append(f"{v['claim']} ({int(v['rebuilding_pct'] or 0)}%)")
+        elif _rebuild_ahead(power_plan, v):
+            missing.append(v["claim"])
+        elif v["risk"] == "unavailable":
+            here.append(v["claim"])
+        elif wanted < 2:
+            one.append(v["claim"])
+        elif not allow_one_copy:
+            left.append(v["claim"])
+
+    def add(into, kind, names, text, clears, reason):
+        if names:
+            into[0].append(_part(kind, text, clears, names[:4], len(names)))
+            into[1].append(f"{reason}: " + ", ".join(names[:4]))
+    add(wait, "rebuilding", rebuilding, _counted(len(rebuilding), "volume has a copy", "volumes have copies") + " rebuilding.",
+        "Homestead waits until the rebuild has finished, then checks again.", "a copy is rebuilding")
+    add(wait, "copies-missing", missing, _counted(len(missing), "volume has", "volumes have") + " fewer healthy copies than "
+        + ("it wants." if len(missing) == 1 else "they want."),
+        "Longhorn rebuilds missing copies by itself, so Homestead waits up to 15 minutes for that.",
+        "a volume has fewer healthy copies than it wants")
+    add(stay, "single-copy", here, _counted(len(here), "volume has its", "volumes have their") + " only healthy copy on this host.",
+        "It would be offline while the host restarts, so an update never does that. Restart the host from Host actions.",
+        "a volume has its only healthy copy on this host")
+    add(stay, "one-copy-wanted", one, _counted(len(one), "volume keeps", "volumes keep") + " only one copy.",
+        "An update never restarts a host for a volume that keeps one copy. Restart the host from Host actions.",
+        "a volume keeps only one copy")
+    add(ask, "one-copy-left", left, _counted(len(left), "volume", "volumes") + " would have one healthy copy left, on another host, "
+        "until this host is back.",
+        f"{'It stays' if len(left) == 1 else 'They stay'} available. Allow this time, or turn on {ONE_COPY_SETTING} {ONE_COPY_WHERE}.",
+        "restarting leaves a volume with one healthy copy until the host is back")
+    return stay, wait, ask
+
+
+# Longhorn's drain rule for a volume whose only complete copy is on the host, said
+# by homestead_power.plan; a rebuild ends it, or one Longhorn will start.
+ONLY_COMPLETE = ": this host holds its only complete copy"
+
+
+def _waits_for_a_copy(power_plan, blockers):
+    """The review stops that only wait for a copy to be rebuilt elsewhere: a
+    rebuild running, or an attached volume Longhorn can still give its missing
+    copies (_rebuild_ahead). The others stay as they are."""
+    volumes = {v.get("claim"): v for v in power_plan.get("volumes") or []}
+    found = []
+    for b in blockers:
+        claim = str(b).split(ONLY_COMPLETE, 1)[0] if ONLY_COMPLETE in str(b) else None
+        v = volumes.get(claim)
+        if v and v.get("last_copy_here") and ("rebuilding_pct" in v or _rebuild_ahead(power_plan, v)):
+            found.append(b)
+    return found
+
+
+def _never_rebuilt(power_plan, blockers):
+    """Longhorn's drain-rule stops for a volume that wants more copies than there
+    are hosts to store them (#1696, decision 7): no rebuild is coming, so their
+    words, which say to review again once one is, are replaced. A volume whose
+    only healthy copy is here is then refused by _copy_parts in its own words;
+    any other keeps a stop that promises nothing. (stops to drop, stops to add)"""
+    volumes = {v.get("claim"): v for v in power_plan.get("volumes") or []}
+    hosts = power_plan.get("storage_hosts")
+    dropped, added = [], []
+    for b in blockers:
+        claim = str(b).split(ONLY_COMPLETE, 1)[0] if ONLY_COMPLETE in str(b) else None
+        v = volumes.get(claim)
+        if not (v and v.get("last_copy_here") and "rebuilding_pct" not in v and hosts
+                and int(v.get("copies_wanted") or 0) > hosts):
+            continue
+        dropped.append(b)
+        if v.get("risk") != "unavailable":
+            added.append(f"{claim}: this host holds its only complete copy, so Longhorn will not let the host drain")
+    return dropped, added
+
+
+def _rebuild_ahead(power_plan, v):
+    """An attached volume with fewer healthy copies than it wants, which Longhorn
+    can still rebuild: no more copies wanted than hosts that store volumes, when
+    that count is known (storage_hosts)."""
+    wanted = int(v.get("copies_wanted") or 0)
+    healthy = int(v.get("healthy_elsewhere") or 0) + (1 if v.get("healthy_here") or v.get("last_copy_here") else 0)
+    hosts = power_plan.get("storage_hosts")
+    return wanted >= 2 and healthy < wanted and not v.get("detached") and not (hosts and wanted > hosts)
+
+
+def _sentence(text):
+    text = str(text).strip()
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
+def _remaining_copies(volumes):
+    """Identify only reviewed volumes with a surviving copy on a different Ready host."""
+    return {v["name"]: v["claim"] for v in volumes if v.get("name") and v.get("claim")
+            and v.get("risk") == "single-copy" and v.get("healthy_elsewhere") == 1
+            and v.get("copies_wanted", 0) >= 2 and not v.get("last_copy_here")}
+
+
+def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_copies=None, reviewed_downtime=None):
     """The plan a restart with nobody there may send; ValueError says what stops
-    it, all of it. MayClear only when nothing in it stays until a person acts."""
+    it, all of it, and carries each reason as a part (reasons). MayClear only
+    when nothing in it stays until a person acts; AsksOneCopy only when all
+    that stops it is volumes left on one healthy copy elsewhere (#1696)."""
     power_plan = POWER.plan(node, "reboot")
     if power_plan.get("planned_outage"):
-        raise ValueError("A single-host cluster outage needs a manual review and acknowledgement in Host actions")
-    stays, may_clear = list(power_plan["blockers"]) if not power_plan["ready"] else [], []
+        error = ValueError("A single-host cluster outage needs a manual review and acknowledgement in Host actions")
+        error.reasons = [_part("planned-outage", "This is the only host, so restarting it stops the whole cluster.", IN_REVIEW)]
+        raise error
+    blockers = list(power_plan["blockers"]) if not power_plan["ready"] else []
+    # Longhorn's drain rule for a volume whose only complete copy is here while
+    # another can be rebuilt (#1696): the copies decide it below, as a wait.
+    rebuilt = _waits_for_a_copy(power_plan, blockers)
+    # Nor a wait or a rebuild promised for copies no host could hold (decision 7).
+    never, instead = _never_rebuilt(power_plan, blockers)
+    blockers = [b for b in blockers if b not in rebuilt and b not in never] + instead
+    stays, may_clear = list(blockers), []
+    stay_parts = [_part("not-ready", _sentence(b), "This has to be dealt with before any restart. The Restart host… review shows it too.")
+                  for b in blockers]
+    # Supply the actual disk and attachment state to the upgrade review. These
+    # are still hard stops, distinct from a surviving copy on another host.
+    eligible = {}
+    for part, blocker in zip(stay_parts, blockers):
+        for volume in power_plan.get("volumes") or []:
+            claim = volume.get("claim")
+            if claim and volume.get("last_copy_here") and str(blocker).startswith(
+                    tuple(claim + suffix for suffix in LONGHORN_HOLDS)):
+                part["storage"] = {k: volume[k] for k in ("name", "claim", "copies_wanted", "detached",
+                                                          "state", "rebuilding_pct") if k in volume}
+                if volume.get("copies_wanted") == 1 and volume.get("name") and "/" in claim:
+                    try:
+                        entry = DOWNTIME.review(kget, power_plan, volume)
+                    except ValueError as error:
+                        part["downtime_error"] = str(error)
+                    except Exception:
+                        part["downtime_error"] = "Homestead could not verify that this disk can go offline safely."
+                    else:
+                        eligible[volume["name"]] = part["downtime"] = entry
+                break
+    if reviewed_downtime:
+        if eligible != reviewed_downtime or not power_plan.get("requires_data_ack"):
+            raise ValueError("The disks or apps affected by downtime changed. Review the move again.")
+        power_plan["downtime"] = eligible
+        stays = [b for b, part in zip(stays, stay_parts) if not part.get("downtime")]
+        stay_parts = [part for part in stay_parts if not part.get("downtime")]
+        power_plan["blockers"] = stays.copy()
+        power_plan["ready"] = not stays
+    clear_parts = []
     if power_plan.get("requires_blocker_ack"):
         # A person ticks each of these; with nobody there the drain would stall on
         # them, so the host waits. Without the time a pod has been stuck: the same
         # pod later is the same answer.
         rows = power_plan["drain_blockers"]
         said = "Something would keep this host from draining: " + "; ".join(what for _, what in DRAIN_BLOCKERS.review(rows))
-        (may_clear if all(row["kind"] in DRAIN_BLOCKERS.CLEARS_BY_ITSELF for row in rows) else stays).append(said)
+        clears = all(row["kind"] in DRAIN_BLOCKERS.CLEARS_BY_ITSELF + ROLLOUT_REMOVES for row in rows)
+        (may_clear if clears else stays).append(said)
+        (clear_parts if clears else stay_parts).extend(_drain_parts(rows))
     if power_plan.get("stranded"):
         stays.append("some workloads have no other host to run on")
+        stranded = power_plan["stranded"]
+        stay_parts.append(_part("stranded", _counted(len(stranded), "workload has", "workloads have") + " no other host to run on.",
+                                f"Only a person can accept stopping {'it' if len(stranded) == 1 else 'them'}, "
+                                "in this host's Restart host… review.",
+                                [f"{w.get('ns', '')}/{w.get('name', '')}" for w in stranded[:6]], len(stranded)))
     hold = power_plan.get("hold") or []
-    if any(i["kind"] == "VirtualMachine" for i in hold):
+    vms = [i for i in hold if i["kind"] == "VirtualMachine"]
+    if vms:
         stays.append("Running VMs are on this host. Migrate or stop them and review again.")
+        stay_parts.append(_part("vms", _counted(len(vms), "virtual machine is", "virtual machines are") + " running on this host.",
+                                f"Migrate or stop {'it' if len(vms) == 1 else 'them'} first.", [f"{i['ns']}/{i['name']}" for i in vms[:6]], len(vms)))
     waits = [f"{i['ns']}/{i['name']}" for i in hold if i["default"] != "move"]
     if waits:
         stays.append("These would have to stop and wait for the host: " + ", ".join(waits[:6]))
-    if power_plan.get("requires_data_ack") and not allow_single_copy:
-        # What a person would have to accept, said as it is. A pod's emptyDir
-        # is scratch space every drain deletes - on a k3s host metrics-server
-        # and Traefik have one - and is no reason to leave a host unrestarted.
-        reasons = []
-        single = [v["claim"] for v in power_plan.get("volumes") or [] if v.get("risk") in ("unavailable", "single-copy")]
-        if single:
-            reasons.append("a volume has its only healthy copy on this host: " + ", ".join(single[:4]))
-        # Nor are the host's own sockets and devices data: Longhorn's CSI
-        # attacher mounts /var/lib/kubelet/plugins/driver.longhorn.io.
+        stay_parts.append(_part("would-wait", _counted(len(waits), "workload", "workloads") + " would have to stop and wait for this host.",
+                                IN_REVIEW, waits[:6], len(waits)))
+    asks, ask_parts = [], []
+    if power_plan.get("requires_data_ack"):
+        # What a person would have to accept, said as it is. The setting covers
+        # one case only, one healthy copy left elsewhere (_copy_parts); the
+        # rest is never accepted unattended (#1696).
+        volumes = power_plan.get("volumes") or []
+        single = [v["claim"] for v in volumes if v.get("risk") in ("unavailable", "single-copy")]
+        remaining = _remaining_copies(volumes)
+        if reviewed_copies or reviewed_downtime:
+            # A reviewed kernel move accepts exactly the copies it pinned, nothing else.
+            if len(single) != len(remaining) + len(reviewed_downtime or {}) or remaining != (reviewed_copies or {}):
+                raise ValueError("The volumes affected by this restart changed. Review the move again.")
+            stay, wait, ask = ([], []), ([], []), ([], [])
+        else:
+            stay, wait, ask = _copy_parts(power_plan, blockers, allow_one_copy)
+            if ask[0] and not stay[0] and not wait[0] and len(single) == len(remaining) + len(eligible):
+                ask[0][0]["remaining"] = remaining
+        stays += stay[1]
+        stay_parts += stay[0]
+        may_clear += wait[1]
+        clear_parts += wait[0]
+        asks, ask_parts = ask[1], ask[0]
+        # A pod's emptyDir is scratch space every drain deletes - on a k3s host
+        # metrics-server and Traefik have one - and is no reason to leave a host
+        # unrestarted. Nor are the host's own sockets and devices data:
+        # Longhorn's CSI attacher mounts /var/lib/kubelet/plugins/driver.longhorn.io.
         kept = [f"{row['pod']} ({row['source']})" for row in (power_plan.get("maintenance") or {}).get("local_storage") or []
-                if not str(row.get("kind", "")).startswith("emptyDir") and not _system_host_path(row)]
-        if kept:
-            reasons.append("pods keep data on this host itself: " + ", ".join(kept[:4]))
-        if power_plan.get("storage_unknown"):
-            reasons.append("Longhorn's volumes could not be read")
-        if reasons:
-            # Copies can rebuild and a read can answer; data kept on the host won't go by itself.
-            (stays if kept else may_clear).append("; ".join(reasons) + " (the settings do not accept that)")
-    if stays or may_clear:
-        raise (ValueError if stays else DRAIN_BLOCKERS.MayClear)("; ".join(stays + may_clear))
-    power_plan["choices"] = HOLD.choose(hold, None)
+                if MAINTENANCE.on_host(row) and not str(row.get("kind", "")).startswith("emptyDir") and not _system_host_path(row)]
+        # Its own setting (#1696, decision 6): such an app is away while the host restarts.
+        if kept and not allow_host_data:
+            stays.append(f"pods keep data on this host itself, which {HOST_DATA_SETTING} {ONE_COPY_WHERE} allows: "
+                         + ", ".join(kept[:4]))
+            stay_parts.append(_part("host-data", _counted(len(kept), "pod keeps", "pods keep") + " data on this host itself.",
+                                    f"Turn on {HOST_DATA_SETTING} {ONE_COPY_WHERE}, or restart the host from Host actions.",
+                                    kept[:4], len(kept)))
+        # The review already stops on this (homestead_power.plan: "The list of
+        # volume copies is unavailable"), whatever the settings: said once, there.
+        if power_plan.get("storage_unknown") and not any("volume copies is unavailable" in str(b) for b in blockers):
+            stays.append("Longhorn's volumes could not be read")
+            stay_parts.append(_part("storage-unread", "Longhorn's volumes could not be read.",
+                                    "Nothing says where the copies are, so the host is not restarted."))
+    if rebuilt and not may_clear and not stays:
+        # Never sent past a drain rule of Longhorn's: _copy_parts waits on these.
+        stays += rebuilt
+        stay_parts += [_part("not-ready", _sentence(b), "Longhorn does not let the host drain yet.") for b in rebuilt]
+    if stays or may_clear or asks:
+        kind = ValueError if stays else DRAIN_BLOCKERS.MayClear if may_clear else DRAIN_BLOCKERS.AsksOneCopy
+        error = kind("; ".join(stays + may_clear + asks))
+        error.reasons = stay_parts + clear_parts + ask_parts
+        raise error
+    choices = {}
+    for approval in (reviewed_downtime or {}).values():
+        if approval.get("workload"):
+            app = next(h for h in hold if h["id"] == approval["workload"])
+            app["downtime"] = approval
+            choices[app["id"]] = "wait"
+    power_plan["choices"] = HOLD.choose(hold, choices or None)
     return power_plan
 
 

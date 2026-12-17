@@ -445,6 +445,76 @@ class RestartRecordTests(RestartBase):
         self.assertNotIn("node", rec, "a new template is the app's, not one host's")
 
 
+class MemoryKillTests(unittest.TestCase):
+    """How often a container ran out of memory at the Memory max it has now, for
+    the advice Edit gives under that field."""
+
+    def test_stops_count_records_at_this_limit_in_the_window(self):
+        now = 1_760_000_000
+
+        def rec(days_ago, container="app", detail="limit 512 MiB", reason="Ran out of memory", kind="restart"):
+            return {"at": R._iso(now - days_ago * 86400), "kind": kind, "reason": reason,
+                    "container": container, "detail": detail, "count": 3}
+        records = [rec(1), rec(2), rec(8), rec(1, container="sidecar"), rec(1, detail="limit 256 MiB"),
+                   rec(1, reason="Crashed (segmentation fault)", detail=""), rec(1, kind="rollout")]
+        # Records, not their count: a record of 3 kept the reason of its last restart only.
+        self.assertEqual(2, R.memory_stops(records, "app", "512Mi", since=now - 7 * 86400)["kills"])
+        self.assertEqual(0, R.memory_stops(records, "app", "1Gi", since=now - 7 * 86400)["kills"])
+
+    def test_a_raised_limit_stops_counting_the_old_stops_at_once(self):
+        now = 1_760_000_000
+        records = [{"at": R._iso(now - 3600), "kind": "restart", "reason": "Ran out of memory",
+                    "container": "app", "detail": "limit 512 MiB"}]
+        self.assertEqual(1, R.memory_stops(records, "app", "512Mi", since=now - 7 * 86400)["kills"])
+        self.assertEqual(0, R.memory_stops(records, "app", "768Mi", since=now - 7 * 86400)["kills"])
+
+    def test_no_limit_counts_nothing(self):
+        records = [{"at": R._iso(1_760_000_000), "kind": "restart", "reason": "Ran out of memory",
+                    "container": "app", "detail": ""}]
+        self.assertEqual({"kills": 0, "at_least": False, "limit": ""}, R.memory_stops(records, "app", "", since=0))
+
+    def stop(self, detail, count=1, container="app"):
+        return {"at": R._iso(1_760_000_000), "kind": "restart", "reason": "Ran out of memory",
+                "container": container, "detail": detail, "count": count}
+
+    def test_a_limit_in_gibibytes_or_bytes_matches_its_record(self):
+        self.assertEqual(1, R.memory_stops([self.stop("limit 1 GiB")], "app", "1Gi", since=0)["kills"])
+        self.assertEqual(1, R.memory_stops([self.stop("limit 512 MiB")], "app", "536870912", since=0)["kills"])
+
+    def test_a_record_of_several_restarts_makes_the_count_a_lower_bound(self):
+        stops = R.memory_stops([self.stop("limit 512 MiB"), self.stop("limit 512 MiB", count=3)], "app", "512Mi", since=0)
+        self.assertEqual({"kills": 2, "at_least": True, "limit": "512 MiB"}, stops)
+        self.assertEqual({"kills": 1, "at_least": False, "limit": "512 MiB"},
+                         R.memory_stops([self.stop("limit 512 MiB")], "app", "512Mi", since=0))
+
+    def test_stops_at_any_limit_name_the_newest_limit(self):
+        records = [self.stop("limit 1 GiB"), self.stop("limit 512 MiB"), self.stop(""), self.stop("limit 2 GiB", container="db")]
+        self.assertEqual({"kills": 2, "at_least": False, "limit": "1 GiB"},
+                         R.memory_stops(records, "app", R.ANY_LIMIT, since=0))
+
+
+class RestartReadTests(RestartBase):
+    def test_an_unchanged_record_is_parsed_once(self):
+        path = os.path.join(self.dir, R.FILE)
+        key = R.app_key("lab", "Deployment", "web", "u1")
+        record = {"at": R._iso(T0), "kind": "restart", "reason": "Ran out of memory", "container": "app", "detail": "limit 512 MiB"}
+        SHARED.write_json(path, {"apps": {key: {"records": [record]}}})
+        with mock.patch.object(R, "_load", wraps=R._load) as load:
+            self.assertEqual(1, len(R.for_app("lab", "web", "Deployment", "u1")["records"]))
+            R.for_app("lab", "web", "Deployment", "u1")["records"][0]["reason"] = "changed by a caller"
+            self.assertEqual("Ran out of memory", R.for_app("lab", "web", "Deployment", "u1")["records"][0]["reason"])
+            self.assertEqual(1, load.call_count)
+            SHARED.write_json(path, {"apps": {key: {"records": [record, {**record, "container": "side"}]}}})
+            self.assertEqual(2, len(R.for_app("lab", "web", "Deployment", "u1")["records"]))
+            self.assertEqual(2, load.call_count)
+
+    def test_an_unreadable_record_still_raises(self):
+        with open(os.path.join(self.dir, R.FILE), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        with self.assertRaises(SHARED.Unreadable):
+            R.for_app("lab", "web", "Deployment", "u1")
+
+
 class LaterTests(unittest.TestCase):
     def test_the_pages_never_wait_for_the_record_and_one_look_runs_at_a_time(self):
         import threading

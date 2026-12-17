@@ -30,7 +30,7 @@ const RECREATE = "Recreate stops all old pods before replacements start; all con
 test("several warnings are counted in a bar that opens to each in full", () => {
   assert.deepEqual([...UI.splitIssue(RECREATE)], ["Recreate stops all old pods before replacements start.", "All containers in this workload will be unavailable during the restart"]);
   const html = UI.callout("warn", "Check first", `<ul class="ui-list"><li>${RECREATE}</li><li>Short and whole</li></ul>`);
-  assert.match(html, /<details class="ui-notice" data-disclosure="notice:2 things to check"><summary><span class="ui-notice-line"><b class="ui-notice-head">2 things to check<\/b><span class="ui-notice-first">Recreate stops all old pods before replacements start\.<\/span>/,
+  assert.match(html, /<details class="ui-notice" data-disclosure="notice:2 warnings"><summary><span class="ui-notice-line"><b class="ui-notice-head">2 warnings<\/b><span class="ui-notice-first">Recreate stops all old pods before replacements start\.<\/span>/,
     "the generic title becomes a count, and its state survives a repaint");
   assert.match(html, /<li class="ui-issue"><span class="ui-issue-short">Recreate stops all old pods before replacements start\.<\/span><span class="ui-issue-more"> All containers/);
   assert.match(html, /ui-issue-short">Short and whole<\/span><\/li>/);
@@ -77,8 +77,8 @@ test("a body with controls of its own is left whole, with nothing hidden", () =>
 
 test("notices take a short line and its detail from the server as they are", () => {
   const html = UI.notices([["warn", { short: "Restarts the app", more: "Recreate stops the old pod first <b>" }]], "Check first");
-  assert.match(html, /<b class="ui-notice-head">1 thing to check<\/b><span class="ui-notice-first">Restarts the app<\/span>/);
-  assert.match(html, /ui-issue-short">Restarts the app<\/span><span class="ui-issue-more"> Recreate stops the old pod first &lt;b&gt;/);
+  assert.match(html, /<b class="ui-notice-head">Restarts the app<\/b>/);
+  assert.match(html, /ui-issue">Recreate stops the old pod first &lt;b&gt;/);
 });
 
 test("table cells carry their column's label for the phone layout", () => {

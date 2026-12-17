@@ -1,6 +1,7 @@
 """The Architecture page's picture: which nodes hold each volume's copies,
 which workloads and VMs use those volumes, and the ports and VIPs that reach
 them - read from the cluster as it is now."""
+import homestead_app_links as APP_LINKS
 import homestead_kube_metrics as KUBE_METRICS
 import homestead_hardware as HW
 import homestead_longhorn_jobs as JOBS
@@ -117,6 +118,8 @@ def get_flow2():
     except Exception:
         deps = {}
     dep_meta = {key: d["metadata"].get("annotations", {}) or {} for key, d in deps.items()}
+    # Which app uses which, from names found in settings and ConfigMaps (no values).
+    links = APP_LINKS.cached_links(kget)
 
     # --- volumes, keyed by their PVC name where possible
     vols, vol_by_pvc = [], {}
@@ -156,7 +159,7 @@ def get_flow2():
                     {"vol": v["name"], "vid": v["id"], "running": True})
 
     # --- ports & VIPs per app. The address a Service asks for, not only the
-    # one it carries: a VIP kube-vip answers for but never recorded is where
+    # one it carries: a VIP kube-vip answers for but the Service lost is where
     # the app is meant to be, and the page says why it is not reachable there.
     try:
         network = homestead_routes.cached("network", 5, INV.inventory)
@@ -264,6 +267,7 @@ def get_flow2():
             "claims": claims, "ports": app_ports(ns, labels),
             # Starts after (#746): the apps it starts after, drawn as arrows.
             "after": START_ORDER.flow_after(deps.get((ns, name))),
+            "uses": APP_LINKS.flow_uses(links, ns, name),
         })
     # --- virtual machines, running or not: a stopped VM's disks are still here
     vmi_by = {(v["metadata"]["namespace"], v["metadata"]["name"]): v for v in vmis}
@@ -300,7 +304,7 @@ def get_flow2():
             "image": "", "icon": "", "gpu": False, "hardware": [],
             "claims": [{"pvc": d["claim"], "vid": vol_by_pvc[d["claim"]]["id"] if d["claim"] in vol_by_pvc else ""}
                        for d in row.get("disks") or [] if d.get("claim")],
-            "ports": vm_ports(ns, nm, pod_labels),
+            "ports": vm_ports(ns, nm, pod_labels), "uses": [],
         })
 
     # Every node, with its own addresses and the VIPs it answers for - a node
@@ -322,6 +326,7 @@ def get_flow2():
                      (place.get(item[0]) or {}).get("kind") != "node",
                      tuple(int(x) if x.isdigit() else 999 for x in item[0].split("."))))],
         "metrics": metrics_state,
+        "uses_state": APP_LINKS.uses_state(links),
     }
 
 
@@ -332,7 +337,8 @@ def _network_forgotten(keys):
 
 def _network_popped(key, when):
     # On the popping thread, maybe under the cache's lock (the VIP loop):
-    # a plain pop, which takes no lock.
+    # the pop takes that lock again, which is safe: it is re-entrant and
+    # this is the thread that holds it (#1734).
     if key == "network":
         CACHE._cache.pop("flow2", None)
 

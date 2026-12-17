@@ -36,6 +36,8 @@ import homestead_cancel as CANCEL
 import homestead_disks as DISKS
 import homestead_longhorn_runtime as RUNTIME
 import homestead_storage_conflicts as CONFLICTS
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_scan as SS
 
 # name: why it may write without the guards
 EXEMPT = {
@@ -98,7 +100,7 @@ class DiskWritesGuardedTests(unittest.TestCase):
     def test_every_longhorn_disk_write_is_guarded_or_named_exempt(self):
         found = []
         for module in ("homestead_disks", "homestead_cancel"):
-            tree = ast.parse((ROOT / "server" / f"{module}.py").read_text())
+            tree = SS.tree(ROOT / "server" / f"{module}.py")
             functions = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
             callers = {name: {other for other, f in functions.items() for n in ast.walk(f)
                               if isinstance(n, ast.Call) and getattr(n.func, "id", "") == name}
@@ -119,7 +121,7 @@ class DiskWritesGuardedTests(unittest.TestCase):
             module = path.stem
             if module in ("homestead_disks",):
                 continue                     # the first test: under @_guarded, or a guarded helper
-            tree = ast.parse(path.read_text())
+            tree = SS.tree(path)
             for fn in tree.body:
                 if isinstance(fn, ast.FunctionDef) and (module, fn.name) not in EXEMPT and _writes_disks(fn):
                     found.append(f"{module}.{fn.name}")
@@ -129,7 +131,7 @@ class DiskWritesGuardedTests(unittest.TestCase):
     def test_the_exempt_writes_are_still_there(self):
         # A name that no longer exists, or no longer writes, is dropped from EXEMPT.
         for module, name in EXEMPT:
-            tree = ast.parse((ROOT / "server" / f"{module}.py").read_text())
+            tree = SS.tree(ROOT / "server" / f"{module}.py")
             fn = next((f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == name), None)
             self.assertIsNotNone(fn, name)
             self.assertTrue(_writes(fn) or _writes_disks(fn), name)

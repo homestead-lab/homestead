@@ -47,7 +47,7 @@ counts and the five lines that matter most.
 every disk on it - the system disk, the disks Longhorn stores data on (with
 how full each is), and any disk nothing uses yet. **Addresses** lists the
 node's own IP and each VIP it currently answers for; those VIPs move to
-another node if it goes down. [Networking](Networking#nodes--addresses) shows
+another node if it goes down. [Networking](Networking#address-map) shows
 the same addresses with the ports and apps on each.
 
 ![Nodes](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-nodes.jpg)
@@ -99,16 +99,44 @@ through disruption budgets, restarted, and uncordoned once it is Ready and its
 Longhorn volumes are healthy. Only then is the next host touched.
 
 - A restart the review refuses - running VMs, the cluster's only etcd member,
-  a volume whose only healthy copy is on that host (unless the settings accept
-  that), or anything that would keep the host from draining - is skipped: the
+  a volume whose only healthy copy is on that host, a volume that keeps one
+  copy, apps that keep data on the host, or anything that would keep the host from
+  draining - is skipped: the
   host keeps its updates and is listed as needing a restart, with the reason,
-  and the run goes on. The review's **Before draining** ticks are a person's
+  and the run goes on. An update never restarts a host that holds a volume's
+  only healthy copy, as that volume would be offline until the host is back.
+  The review's **Before draining** ticks are a person's
   to make, so a host with one waits, in **Update every host** and the weekly
   window too. Its row then offers **Restart…**, which opens the Host actions
   review.
-- What may clear by itself gets up to 15 minutes first, as copies rebuilding do:
-  a check that could not read, engines Longhorn still lists on a host they have
-  left, and orphan records being removed.
+- **One-copy restarts.** On a cluster whose volumes keep two copies, restarting
+  a host leaves each of its volumes on one healthy copy, on another host, until
+  the host is back and Longhorn rebuilds the other. The volumes stay available.
+  With the setting **Restart a host when every volume keeps a healthy copy on
+  another host** off, the review of an update asks first: **Allow this time**,
+  or **Always allow**, which turns the setting on. The setting is under
+  **Settings** on the OS updates card. A run with nobody there, such as the
+  weekly window, installs that host's updates, skips its restart and goes on to
+  the other hosts. The first host of a run is no exception: it counts as done,
+  and the other hosts follow without the wait. The run ends with "*host* needs a restart: allow one-copy restarts
+  under Settings on the OS updates card, or restart it from Host actions", and
+  raises an alert that links to OS updates. There, **Allow this time…** and
+  **Always allow…** open the review of those hosts with that answer chosen.
+- **Apps that keep data on the host.** Such an app is away while its host
+  restarts. The setting **Restart hosts with apps that keep data on the host**,
+  under **Settings** on the OS updates card, lets an update restart that host.
+  With it off, the run skips the restart and its note names the setting.
+- A copy rebuilding is waited for until it has finished, up to 4 hours, and
+  the run says which volume and how far it has got. The hosts restarted before
+  leave their copies rebuilding, so the next host waits for them. A volume with
+  fewer healthy copies than it wants gets up to 15 minutes for Longhorn to start
+  rebuilding. A volume that wants more copies than there are hosts to store
+  them never gets them, so that is not waited for: it is judged by the healthy
+  copies a restart leaves on other hosts, like any other volume. Nothing else
+  about copies is waited for: when nothing can change, the run decides at once.
+- What may clear by itself gets up to 15 minutes first: a check that could not
+  read, engines Longhorn still lists on a host they have left, and orphan
+  records being removed.
 - A failed install stops the run before the next host.
 - **Stop after this host** finishes the host in hand first. A host waiting for its
   restart isn't restarted: the run ends at once, and that host keeps what it
@@ -246,15 +274,23 @@ From a node you can:
   shutdown or a Longhorn V2 clean-up names that job on its page, and says
   whether the job is still running or has ended. When an upgrade or a V2
   clean-up has ended, check the job, then uncordon the host. When a cluster
-  shutdown has ended, use **Uncordon hosts** in the job. Other jobs (a restart,
-  maintenance, an OS update, making a host a server) and a V2 clean-up that
-  finished leave no mark, so the page shows plain "cordoned" for them.
+  shutdown has ended, use **Uncordon hosts** in the job. A restart, shutdown or
+  maintenance marks its cordon too, and an OS update holds the host through its
+  restart. A restart, shutdown or cluster upgrade that ends asking you to check
+  a host leaves it cordoned for you: it stays cordoned even when another job
+  that also held it ends, until you press **Uncordon host**. Making a host a
+  server, and a V2 clean-up that finished, leave no mark, so the page shows
+  plain "cordoned" for them.
   **Cordon host**, **Uncordon host**, **Move apps off**, **Drain host** and the
   host page's **Move everything off** clear the marks of a cluster upgrade, a
   cluster shutdown and a Longhorn V2 clean-up on the host. So when a cluster
   shutdown or a V2 clean-up ends, it leaves the host as the person set it. A
-  cluster upgrade that has not ended can still take the host back and uncordon
-  it at its end, when the cordon was made while its upgrade ran on that host;
+  cluster upgrade that fails, is stopped or runs out of time leaves a host
+  cordoned, and names it, once a person has pressed **Cordon host** on it;
+  when that host's own upgrade succeeds, the system upgrade controller
+  uncordons it, as before. After the other actions, a cluster upgrade that has
+  not ended can still take the host back and uncordon it at its end, when the
+  cordon was made while its upgrade ran on that host.
 - open its **Disks** and give a new disk to Longhorn - see [Storage](Storage#disks);
 - run a **SMART self-test** on a drive (short or extended), followed in the job
   tray;
@@ -289,8 +325,9 @@ pod on another host while the old one might still run, so it:
   not on Longhorn. When Longhorn is installed and every volume is on
   Longhorn, the line links to the setting (**Settings → Hardware and
   storage → Longhorn storage**);
-- **moves** after its failover setting's delay - about 15 seconds, or
-  Kubernetes' default of about 5 minutes - when that setting does delete them and every volume it uses is on Longhorn, with a
+- **moves** after its failover setting's delay - 15 or 90 seconds, or
+  Kubernetes' default of 5 minutes, counted from when Kubernetes marks the host
+  as not ready, about a minute after it stops answering - when that setting does delete them and every volume it uses is on Longhorn, with a
   healthy copy elsewhere.
 
 A line that **couldn't be checked** means Homestead couldn't read where its
@@ -359,9 +396,28 @@ finishing, before anything is cordoned:
   instance-manager, so Longhorn won't let it go. **Remove orphan records**
   (admins) lists each one with its engine and where the engine runs; each is
   checked again before it is removed, and the review then runs again. Records
-  for a volume's data copy are only explained: removing one deletes that copy.
+  for leftover volume data require a separate check. In the cluster upgrade
+  review, choose **Review cleanup** to see the volumes and select old copies.
+  Deleting a directory permanently removes its contents. If the original
+  volume cannot be verified, keep the directory for recovery.
+
+  Under **Settings → Hardware and storage**, admins can enable **Automatically
+  clean up unused copies**. This defaults to off. Homestead waits at least an
+  hour after discovery, then requires 15 minutes of healthy checks. It checks
+  that the original claim still owns the disk, no replica uses the directory,
+  and all requested copies are healthy on separate hosts (at least two).
+  Detached volumes, single copies, paused repairs and incomplete checks are
+  skipped. The leader requests at most one deletion per minute and records
+  each request in the audit log. This leaves Longhorn's own policy unchanged.
+
   A removed record stays, shown as being removed, until Longhorn has cleaned
-  up after it; review again a minute later.
+  up after it; review again a minute later. Each row also says whether
+  Longhorn removes such records by itself on this cluster, read from Longhorn's
+  `orphan-resource-auto-deletion` setting (`orphan-auto-deletion` before
+  Longhorn 1.9). Homestead shows the setting, also under Settings, Hardware and
+  storage, and does not change it. When the setting cannot be read, the row
+  says Homestead cannot tell. An OS update removes the engine records itself
+  before it restarts a host, with the same checks.
 - Engines the host's instance-manager still lists that run elsewhere, or have
   no engine record.
 - Pods stuck terminating more than 15 minutes past their grace period, and
@@ -370,6 +426,42 @@ finishing, before anything is cordoned:
 
 Tick one to drain anyway: the normal cordon and drain still run.
 A forced restart sends no drain and doesn't ask.
+
+**Reduce copying after a restart.** Apps on other hosts can keep changing files
+while a host is offline. Checking copies before the restart can help the returning
+host reuse data that still matches. A snapshot records data at a point in time
+so Longhorn can compare copies while apps keep running. The optional checks can
+take hours and slow other work. The estimate shows how much data each copy
+needs to read. Actual space used depends on how much data changes.
+
+**During a managed cluster upgrade**, choose how to check storage in the upgrade
+review. Homestead prepares eligible volumes once before the first restart.
+Once checks pass, the upgrade continues automatically. Skipping preparation
+leaves the normal health checks in place. After the final checks pass, open
+**Jobs → completed upgrade → Review snapshot cleanup** to review any new snapshots.
+
+**For a standalone restart**, choose **Prepare for restart** from the normal
+restart review. An admin can also prepare several hosts together from Host
+updates. The check leaves the hosts running. You start the restart separately.
+
+- **Check existing snapshots** checks saved data without creating a new snapshot.
+- **Include recent changes** is offered when at least 1 GiB has changed and each
+  disk has room above its reserve. It freezes those changes for checking.
+  As writes continue, older blocks still take up space. Volumes in the
+  `no-scheduled-snapshots` group are excluded.
+- Follow **Jobs** until the checks finish, then review the host again.
+  New writes, snapshot merges and a missing or replaced copy can still
+  require a long rebuild. A completed check cannot guarantee a fast restart.
+- Keep a one-time snapshot through all planned restarts. Once all copies
+  are healthy, open **Prepare for restart** again and select **Review cleanup**.
+  Removal is a separate confirmation. An interrupted job leaves the snapshot
+  on the volume for review.
+
+Shared volumes appear once. Checks run one volume at a time, even if you close
+the dialog. A change to the reviewed copies stops the queue. Longhorn V1 fast
+rebuilding and snapshot integrity checks must be enabled for the volume.
+Homestead respects the volume override or, if it inherits its setting, the
+cluster policy.
 
 **During the drain.** When a disruption budget refuses an eviction because its
 other copies are not yet healthy, or because Kubernetes hasn't yet counted an
@@ -413,8 +505,7 @@ the persisted job after Homestead returns before retrying. Disposable-host
 rehearsal remains necessary before relying on unattended maintenance.
 
 The updated ClusterRole includes read-only `policy/poddisruptionbudgets` access.
-Homestead normally reconciles this automatically on startup. If **Settings →
-About this installation → Permissions** reports that it cannot update its role,
+Homestead normally reconciles this automatically on startup. If **Settings → Homestead → About this installation → Permissions** reports that it cannot update its role,
 apply the release's `deploy/rbac.yaml` or perform a Helm upgrade. Power review
 blocks safely until the permission is available; see [updating](Installing-Homestead#updating-homestead).
 
@@ -446,7 +537,7 @@ counted over the last hour. A picture draws the ports as they connect: each
 port's cable, green with its speed or red with none, the bond it is in
 (violet, the active member solid and a backup dashed), the bridge, and what
 it all carries - the host's address, its VIPs and any LAN networks.
-**Networking → Host ports** (on Harvester, **Ports and uplinks**) lists every host's uplink and ports together.
+**Networking → Ports and uplinks** lists every host's uplink and ports together.
 
 A port matters by what it carries: a spare with no cable raises nothing.
 These raise an alert:
@@ -484,16 +575,21 @@ on a host that has it. See [Containers](Containers#hardware).
 
 ## Cluster
 
-**System → Cluster** is the platform's health rather than your apps': versions,
-control plane and etcd (and how many servers can fail before it stops), node
-pressure, core services, and platform warnings from the last day.
+Open **System → Cluster → Health** to see recommendations, with critical
+issues first. Expand a row under **System checks** to see individual hosts,
+service copies, voting hosts, certificate requests or the last day's warnings.
+**Unknown** means Homestead could not verify the result.
+
+If a host has gone offline, open **Voting hosts** before restarting another.
+The cluster needs a majority of votes to save changes. **Host cleanup**
+lists offline hosts and resources left behind after a removal.
 
 ![Cluster](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-cluster.jpg)
 
 - **Add a host** walks through adding a machine, for the cluster you have:
   Harvester's installer screens, or k3s/RKE2's join command, and shows the new
   host arriving.
-- **Remove a host** (beside **Add a host**) takes out a host that has failed
+- **More → Remove a host** takes out a host that has failed
   or is being retired - on Harvester, k3s, RKE2 or plain Kubernetes. It lists
   the hosts, failed ones first, and checks before anything changes: etcd
   quorum, volumes whose only copy it held (named by claim and the apps using
@@ -522,8 +618,10 @@ pressure, core services, and platform warnings from the last day.
 
 ### Platform versions
 
-**Platform versions**, on the Cluster page and under **Settings > Updates**,
-lists what runs under your apps: the cluster itself
+On k3s and RKE2, choose **Updates** beside **System checks** to open
+**Settings → Updates**. This page uses your selected update strategy.
+On Harvester, platform versions remain on the Cluster page.
+The version list includes the cluster itself
 (k3s or RKE2), Longhorn, KubeVirt, CDI, and the network components kube-vip
 and Multus. For each it shows the version
 running and the newest release, with a link to the release notes. Homestead
@@ -544,9 +642,13 @@ step is offered once that one is done.
   (`homestead.io/upgrade-cordon`) only when its cordon was made while that
   host's upgrade job ran, and uncordons only a host that still carries the
   mark, is Ready, and has no other host job on it. A host cordoned before
-  the upgrade, or by anyone else, stays as it is; **Cordon host** or **Uncordon host**
-  on the Hosts page clears the mark, but until the upgrade ends it can take back a
-  host cordoned while its upgrade ran there. A host not yet safe is waited
+  the upgrade, or by anyone else, stays as it is. **Cordon host** on the Hosts
+  page makes the cordon a person's: an upgrade that fails, is stopped or runs
+  out of time leaves that host cordoned and names it (when the host's own
+  upgrade succeeds, the system upgrade controller uncordons it, as before).
+  **Uncordon host**, **Move apps off**, **Drain host** and **Move everything
+  off** clear the mark, but until the upgrade ends it can take back a host
+  cordoned while its upgrade ran there. A host not yet safe is waited
   for up to 15 minutes; then the job ends, naming each host left cordoned and
   why. Inspect it and use **Uncordon** once it is safe.
 - **Longhorn, KubeVirt and CDI** that Homestead installed (Settings > Hardware and storage >

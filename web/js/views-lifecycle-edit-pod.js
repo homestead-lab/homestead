@@ -61,6 +61,7 @@ const editContainerPanel = (container, index, section, mode = "edit") => {
       </div>
       ${editUsageSuggestion(container.usage, index)}
       <div class="f"><label>Memory max (optional) ${tip('The most memory this container may use. Above it, the container is stopped and restarted. Leave it empty for no limit. It cannot be lower than Memory reserved.')}</label>${UI.quantity("memory", `e_mem_limit_${index}`, container.memory_limit || "", { placeholder: "No limit", label: "Memory max", reserved: `e_mem_${index}` })}</div>
+      ${editLimitAdvice(container.limit_advice, index)}
       <div class="subsec">Hardware passed to this container</div>
       <div class="hwchoices">${hardwareChoices(`e_hw_${index}`, container.hardware || [])}</div>
       <div class="subsec">Privileges</div>
@@ -106,7 +107,9 @@ function editUsageWords(usage, kind) {
   if (!usage?.samples || usage.cpu_p95_m === undefined) return "";
   const [usual, peak] = kind === "cpu" ? [editCpuWords(usage.cpu_p95_m), editCpuWords(usage.cpu_max_m)]
     : [reservedMemory(usage.mem_p95_mi), reservedMemory(usage.mem_max_mi)];
-  return `<span data-tip="95% of readings over ${esc(editSpan(usage))} were at or under ${esc(usual)}">usually at or under ${esc(usual)} · peak ${esc(peak)} over ${esc(editSpan(usage))}</span>`;
+  // Said briefly (the hardware step's word budget): the span is in the tooltip
+  // and in the suggestion line under these fields.
+  return `<span data-tip="95% of readings over ${esc(editSpan(usage))} were at or under ${esc(usual)}. The highest was ${esc(peak)}.">usually up to ${esc(usual)}, peak ${esc(peak)}</span>`;
 }
 /* Each resource on its own, since one can go up while the other comes down. */
 function editSuggestionChange(name, change, to, now) {
@@ -125,7 +128,7 @@ function editUsageSuggestion(usage, index) {
   const cpu = editSuggestionChange("CPU", s.cpu_change, editCpuWords(parseInt(s.cpu, 10)), s.cpu_now_m ? editCpuWords(s.cpu_now_m) : "");
   const memory = editSuggestionChange("memory", s.memory_change, reservedMemory(parseInt(s.memory, 10)),
     s.memory_now_mi ? reservedMemory(s.memory_now_mi) : "");
-  return `<div class="usage-suggest between"><span class="ui-help">Based on ${esc(editSpan(usage))} of use: ${cpu}, ${memory}.${esc(capped)}
+  return `<div class="usage-suggest between"><span class="ui-help">From ${esc(editSpan(usage))} of use: ${cpu}, ${memory}.${esc(capped)}
       Saving restarts the app.</span>
     <button class="btn sm" type="button" onclick="editUseSuggested(${index},${jsq(s.cpu)},${jsq(s.memory)})">Use suggested</button></div>`;
 }
@@ -138,6 +141,65 @@ window.editUseSuggested = (index, cpu, memory) => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("focusout", { bubbles: true }));
   });
+};
+/* A higher Memory max, for a container whose week peaked near it or that ran
+   out of memory at it: advice only. Use suggested fills that one field, and
+   nothing changes until the edit is saved (a Flux or Argo CD app's review then
+   shows the change as YAML to commit). The value leads, so the first sentence
+   carries it wherever a long line is cut short. It is held at the largest
+   host's memory: Edit reads the hosts when it opens, and a maximum no host
+   has is no use (EDIT_HOST_MIB; 0 when no host says). */
+let EDIT_HOST_MIB = 0;
+/* A Kubernetes quantity in MiB: 16264708Ki, 8Gi, 8G, 536870912; null if not one. */
+function editQuantityMiB(text) {
+  const m = String(text ?? "").trim().match(/^(\d+(?:\.\d+)?)(?:e(\d+))?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$/);
+  if (!m) return null;
+  const unit = { Ki: 1 / 1024, Mi: 1, Gi: 1024, Ti: 1024 ** 2, Pi: 1024 ** 3, Ei: 1024 ** 4,
+    k: 1e3 / 2 ** 20, M: 1e6 / 2 ** 20, G: 1e9 / 2 ** 20, T: 1e12 / 2 ** 20, P: 1e15 / 2 ** 20, E: 1e18 / 2 ** 20 }[m[3]] ?? 1 / 2 ** 20;
+  return Number(m[1]) * 10 ** Number(m[2] || 0) * unit;
+}
+/* The largest memory a schedulable host can give its pods, in whole steps of 16 MiB. */
+function editLargestHostMiB(nodes) {
+  const sizes = (nodes || []).filter(n => n.schedulable !== false).map(n => editQuantityMiB(n.allocatable?.memory)).filter(Boolean);
+  return sizes.length ? Math.floor(Math.max(...sizes) / 16) * 16 : 0;
+}
+function editLimitAdvice(advice, index, hostMiB = EDIT_HOST_MIB) {
+  if (!advice) return "";
+  const days = plural(advice.days, "day"), least = advice.at_least ? "at least " : "";
+  const follow = ` data-advice-for="e_mem_limit_${index}" data-limit-mi="${esc(advice.limit_mi ?? "")}"`;
+  const unread = advice.kills === null ? " The restart record could not be read." : "";
+  const stopped = advice.kills ? `It ran out of memory ${least}${plural(advice.kills, "time")} in ${days}` : "";
+  if (advice.outside) {
+    // True both for a limit set elsewhere and for a Memory max cleared in Edit since.
+    return `<div class="ui-help usage-suggest"${follow}>${esc(stopped)}, at a limit of ${esc(advice.outside)}. Memory max sets none now.</div>`;
+  }
+  const cap = Math.floor((hostMiB || 0) / 16) * 16, held = cap > 0 && advice.memory_mi > cap;
+  const value = held ? cap : advice.memory_mi;
+  if (held && value <= advice.limit_mi) {
+    const said = stopped || `It peaked at ${reservedMemory(advice.peak_mi)} in ${days}`;
+    return `<div class="ui-help usage-suggest"${follow}>${esc(said)}. Memory max is already at least the largest host's memory.${unread}</div>`;
+  }
+  // Short, as the hardware step is at its word cap: the value, then why. The
+  // button beside it says "Use suggested" (aria-label "Use suggested Memory max").
+  const why = advice.kills ? `${least}${plural(advice.kills, "out-of-memory stop")} in ${days}` : `peak ${reservedMemory(advice.peak_mi)} in ${days}`;
+  return `<div class="usage-suggest between"${follow}><span class="ui-help"><b>${esc(reservedMemory(value))}</b>: ${esc(why)}.${held ? " Held at the largest host's memory." : ""}${unread}</span>
+    <button class="btn sm" type="button" aria-label="Use suggested Memory max" onclick="editUseSuggestedLimit(${index},${jsq(`${value}Mi`)})">Use suggested</button></div>`;
+}
+/* The advice is for the limit the form opened with: once Memory max holds
+   another (typed, or filled by Use suggested), the line is hidden. */
+function editLimitAdviceFollow(input) {
+  if (!/^e_mem_limit_\d+$/.test(input?.id || "")) return;
+  const line = document.querySelector(`[data-advice-for="${CSS.escape(input.id)}"]`);
+  if (!line) return;
+  line.hidden = Math.round(UI.parseMemory(input.value, "Mi").mib || 0) !== Number(line.dataset.limitMi);
+}
+document.addEventListener("input", event => editLimitAdviceFollow(event.target));
+window.editUseSuggestedLimit = (index, memory) => {
+  const input = document.querySelector(`.qty[data-target="${CSS.escape(`e_mem_limit_${index}`)}"]`)?.querySelector(".qty-text");
+  if (!input) return;
+  input.value = memory;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("focusout", { bubbles: true }));
 };
 
 /* Placement's rules, rows and notes are app-form.js's, shared with Deploy (#844). */
@@ -188,10 +250,10 @@ window.editLanToggle = async () => {
 /* What a container does when the node it runs on stops answering. */
 const FAILOVER_WORDS = { move: "Move after 15 seconds", slow: "Move after 90 seconds", wait: "Wait for its host", default: "Kubernetes default (5 min)" };
 const FAILOVER_HELP = {
-  move: "Starts on another host about 15 seconds after its host stops answering.",
-  slow: "Starts on another host about 90 seconds after its host stops answering, so a short network drop does not move it.",
-  wait: "Waits for its host to come back. For apps tied to that host's hardware.",
-  default: "Kubernetes moves it after five minutes.",
+  move: "Moves 15 seconds after Kubernetes marks its host not ready, which takes about a minute.",
+  slow: "Moves 90 seconds after Kubernetes marks its host not ready, which takes about a minute. A short network drop does not move it. This choice does not keep shared volumes on the host. Longhorn takes them off once the host is marked not ready.",
+  wait: "Waits for its host to come back. For apps tied to that host's hardware. This choice does not keep shared volumes on the host. Longhorn takes them off once the host is marked not ready.",
+  default: "Five minutes after Kubernetes marks its host not ready.",
   custom: "A time set outside Homestead. It is kept until another choice is saved.",
 };
 // A time Homestead does not offer (#1308), as the app has it: "custom", kept.
@@ -245,7 +307,9 @@ const STARTS_HELP = "Each time this app starts, for example after a power cut, a
 let EDIT_STARTS = { form: null, ctx: {}, dirty: false };
 const startsKey = a => `${a.ns}/${a.app}`;
 function startsAfterRow(row = {}, form = EDIT_STARTS.form, ctx = EDIT_STARTS.ctx) {
-  const candidates = form?.candidates || [], key = row.app ? startsKey(row) : "";
+  const key = row.app ? startsKey(row) : "", hinted = new Set((form?.hint || []).map(startsKey));
+  // A hinted app first (form.hint): what the row's start order button leads to. No visible word, as Placement is at its budget.
+  const candidates = [...(form?.candidates || [])].sort((a, b) => hinted.has(startsKey(b)) - hinted.has(startsKey(a)));
   const found = candidates.find(c => startsKey(c) === key);
   const apps = candidates.map(c => {
     const value = startsKey(c), none = !(c.services || []).length;
@@ -276,16 +340,16 @@ function startsAfterBlock(form, ctx = {}) {
     ${UI.button("Retry", "startsAfterRetry()", { kind: "sm" })}`);
   if (ctx.fixed) return wrap(`<div class="dim small">Homestead and its helpers cannot wait for other apps. Other apps can start after Homestead.</div>`);
   const by = form.managed_by;
-  return wrap(`${by ? `<div class="dim small">${esc(by)} manages this app, so Homestead does not change it. Commit the lines below to ${esc(by)}.</div>` : ""}
+  return wrap(`${by ? `<div class="dim small">Commit the lines below to ${esc(by)}. Homestead cannot save them here.</div>` : ""}
     ${form.unreadable ? `<div class="dim small" id="e_starts_unread">Its Starts after setting cannot be read, because it was changed outside Homestead. Set it again below, or ${UI.button("Clear it", "startsAfterClear()", { kind: "sm" })}</div>` : ""}
     <div class="place-grid two">
-      <div class="f"><label id="e_starts_apps">Apps it waits for</label><div id="e_starts_rows" role="group" aria-labelledby="e_starts_apps">${(form.after || []).map(row => startsAfterRow(row, form, ctx)).join("")}</div>
-        <button class="btn sm" type="button" onclick="startsAfterAdd()">＋ Add</button></div>
+      <div class="f"><label id="e_starts_apps">Wait for</label><div id="e_starts_rows" role="group" aria-labelledby="e_starts_apps">${(form.after || []).map(row => startsAfterRow(row, form, ctx)).join("")}</div>
+        <button class="btn sm" type="button" id="e_starts_add" onclick="startsAfterAdd()">＋ Add</button></div>
       <div class="starts-when"><div class="f"><label for="e_starts_min">Wait up to (minutes)</label><input type="number" id="e_starts_min" min="0.5" max="60" step="0.5" value="${esc((form.timeout || 300) / 60)}"></div>
-      <div class="f"><label for="e_starts_on">If it never comes up</label><select id="e_starts_on">${[["start", "Start anyway"], ["wait", "Keep waiting"]].map(([value, label]) =>
+      <div class="f"><label for="e_starts_on">On timeout</label><select id="e_starts_on">${[["start", "Start anyway"], ["wait", "Keep waiting"]].map(([value, label]) =>
         `<option value="${value}"${(form.on_timeout || "start") === value ? " selected" : ""}>${label}</option>`).join("")}</select></div></div></div>
-    ${by ? `<pre class="mono small starts-git" id="e_starts_git"${form.git && (form.after || []).length ? "" : " hidden"}>${esc(form.git || "")}</pre>
-      ${UI.button("Show the lines to commit", "startsAfterLines()", { kind: "sm", attrs: 'data-need="operator"' })}` : ""}
+    ${by ? UI.more("Configuration for " + by, `<pre class="mono small starts-git" id="e_starts_git"${form.git && (form.after || []).length ? "" : " hidden"}>${esc(form.git || "")}</pre>
+      ${UI.button("Show the lines to commit", "startsAfterLines()", { kind: "sm", attrs: 'data-need="operator"' })}`) : ""}
     <div class="dim small" id="e_starts_note" aria-live="polite"></div>
     ${!by && !form.unreadable && (form.after || []).length && ["differs", "missing"].includes(form.gate)
       ? UI.button("Put the start gate back", "startsAfterRestore()", { kind: "sm", attrs: 'id="e_starts_restore"' }) : ""}
@@ -324,9 +388,13 @@ function startsAfterProblem(value) {
 function startsAfterManagedNote(form, dirty) {
   return form?.managed_by && dirty ? `Starts after is not saved here, because ${form.managed_by} manages this app. Commit the lines shown under Placement.` : "";
 }
-/* The picked apps that are stopped or gone: a start would wait for them. */
-function startsAfterStopped(after, others) {
-  return (after || []).filter(a => !(others || []).some(o => o.ns === a.ns && o.name === a.app && o.desired)).map(a => a.app);
+/* The picked apps that are stopped or gone: a start would wait for them. The form's
+   candidate says it for each app it offers (a StatefulSet is not on the Apps list). */
+function startsAfterStopped(after, others, candidates = []) {
+  return (after || []).filter(a => {
+    const cand = (candidates || []).find(c => c.ns === a.ns && c.app === a.app && typeof c.stopped === "boolean");
+    return cand ? cand.stopped : !(others || []).some(o => o.ns === a.ns && o.name === a.app && o.desired);
+  }).map(a => a.app);
 }
 function startsAfterReviewLine(name, value) {
   if (!value) return "";
@@ -348,7 +416,7 @@ function startsAfterNote() {
   const note = $("#e_starts_note"), form = EDIT_STARTS.form;
   if (!note || !form || form.error) return;
   const rows = startsAfterRows(), name = EDIT_STARTS.ctx.name, seconds = Math.round((+$("#e_starts_min")?.value || 0) * 60), lines = [];
-  const stopped = startsAfterStopped(rows, APP_FORM_PLACEMENT.e.others);
+  const stopped = startsAfterStopped(rows, APP_FORM_PLACEMENT.e.others, form.candidates);
   if (stopped.length) lines.push(`${startsWords(stopped)} ${stopped.length > 1 ? "are" : "is"} stopped: ${name}'s pods will wait for ${stopped.length > 1 ? "them" : "it"} ${$("#e_starts_on")?.value === "wait" ? `until ${stopped.length > 1 ? "they are" : "it is"} up` : `up to ${startsSpan(seconds)}`} each time they start.`);
   if (new Set(rows.map(startsKey)).size !== rows.length) lines.push("An app is listed twice. It is waited for once.");
   if (rows.length && seconds > 600) lines.push("A wait over 10 min can show an update as not progressing in Kubernetes; it carries on once the app is up.");
@@ -442,6 +510,7 @@ window.wlEdit = async (ns, name, fromRoute = false) => {
     appFormPlacementContext("e", { ns, name, others: (others || []).filter(x => !(x.ns === ns && x.name === name)),
       nodes: nodes0(liveNodes).length, volumes: () => readVolumeRows($("#e_containers")), pvcs: () => EDIT_STORAGE.pvcs || [] });
     if (liveNodes.length) STATE.data.nodes = liveNodes;
+    EDIT_HOST_MIB = editLargestHostMiB(liveNodes);
     // Its own host stays on the list when cordoned, so Save does not unpin it.
     const nodes = (liveNodes.length ? liveNodes : (STATE.data.ov ? STATE.data.ov.nodes : [])).filter(n => n.schedulable !== false || n.name === w.node);
     const seeds = w.seed_configs || [];
@@ -814,29 +883,11 @@ window.confirmEdit = async () => {
   await EDIT_REVIEW.apply();
 };
 
-/* ---------------- move a container ---------------- */
-window.wlMoveLegacy = async (ns, name) => {
-  const nodes = (STATE.data.ov ? STATE.data.ov.nodes : []);
-  modal("Move · " + name, `
-    <p class="muted small">Choose the host this app should run on. Homestead ties the app to that
-    host and restarts it.</p>
-    <div class="f" style="margin-top:14px"><label>Target host</label><select id="mv_node">
-      <option value="">Any host</option>
-      ${nodes.map(n => `<option value="${esc(n.name)}">${esc(n.name)} · ${n.cpu_pct}% cpu, ${n.mem_pct}% ram${n.igpu ? " · iGPU" : ""}</option>`).join("")}
-    </select></div>
-    ${UI.actions(`<button class="btn pri" onclick="doMove(${jsq(ns)},${jsq(name)})">Move app</button>
-      <button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>`)}
-    <div class="note" style="margin-top:14px">The app stops and then starts on the new host, because a
-    single-host volume can be attached to only one host at a time.</div>`);
-};
-window.doMove = async (ns, name) => {
-  await window.hostMoveReview({ ns, name, node: $("#mv_node").value || null, pin: true });
-};
-
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   editEnvRow, editPortRow, EDIT_STORAGE, editVolumeRow, editVolumePicker, editContainerPanel, editCpuWords,
-  editSpan, editUsageWords, editSuggestionChange, editUsageSuggestion, EDIT_CONTAINER_NEXT, EDIT_REMOVED_PANELS,
+  editSpan, editUsageWords, editSuggestionChange, editUsageSuggestion, EDIT_HOST_MIB, editQuantityMiB, editLargestHostMiB, editLimitAdvice,
+  editLimitAdviceFollow, EDIT_CONTAINER_NEXT, EDIT_REMOVED_PANELS,
   EDIT_SAVE_UNCERTAIN, nodes0, editAddressNow, FAILOVER_WORDS, FAILOVER_HELP, failoverAfter, failoverSelect, PRIORITY_HELP,
   prioritySelect, priorityGroupLabel, priorityGroupHelp, priorityFixed, STARTS_HELP, EDIT_STARTS, startsKey,
   startsAfterRow, startsAfterPorts, startsAfterBlock, startsAfterValue, startsAfterRows, readStartsAfter,

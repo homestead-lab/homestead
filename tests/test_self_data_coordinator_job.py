@@ -2206,7 +2206,7 @@ class WhatAPersonSeesTests(MoveTest):
         answers = []
         for pod in (self.m.first_pod, self.m.start_pod("node-b")):
             server = W.status_server(("127.0.0.1", 0), self.m.runner(pod), hashlib.sha256(token.encode()).hexdigest())
-            thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True); thread.start()
             try:
                 connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
                 connection.request("GET", "/identity", headers={"Authorization": "Bearer " + token})

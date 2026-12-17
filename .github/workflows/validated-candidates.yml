@@ -1,15 +1,33 @@
 name: Validate new versions
 
-# GitHub schedules workflows from the default branch. The reviewed runner,
-# test dependencies and catalogue proposals live on dev.
+# main dispatches this workflow on dev. A release pair can propose a change.
+# Only reviewed catalogue changes enter the separate signing workflow.
+run-name: ${{ github.ref == 'refs/heads/main' && 'Start version checks on dev' || inputs.individual && 'Individual version diagnostics' || 'Latest versions on three hosts' }}
+
 on:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: Test even if the latest set already passed
+        type: boolean
+        default: false
+      individual:
+        description: Diagnose individual versions on single hosts instead
+        type: boolean
+        default: false
 
-permissions: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'dispatch-validated-candidates' || 'validated-candidates' }}
+  cancel-in-progress: false
 
 jobs:
+  # Scheduled runs start on the default branch. Only a dispatch on dev
+  # can propose a result that the catalogue signer will accept.
   dispatch:
     if: github.repository == 'homestead-lab/homestead' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -19,4 +37,231 @@ jobs:
       - name: Start the reviewed validation workflow on dev
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run validated-candidates.yml --repo "$GITHUB_REPOSITORY" --ref dev
+          FORCE: ${{ inputs.force || 'false' }}
+          INDIVIDUAL: ${{ inputs.individual || 'false' }}
+        run: gh workflow run validated-candidates.yml --repo "$GITHUB_REPOSITORY" --ref dev -f force="$FORCE" -f individual="$INDIVIDUAL"
+
+  latest:
+    if: github.ref != 'refs/heads/main' && !inputs.individual
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      trials: ${{ steps.plan.outputs.trials }}
+      key: ${{ steps.plan.outputs.key }}
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: python3 scripts/latest_validation.py discover
+      - name: Reuse previous three-host checks
+        if: steps.plan.outputs.skip == 'true'
+        run: echo 'The full set is unchanged.'
+      - name: Save the exact daily plan for independent verification
+        if: steps.plan.outputs.skip == 'false'
+        env:
+          TRIALS: ${{ steps.plan.outputs.trials }}
+        run: |
+          jq -n --arg revision "$GITHUB_SHA" --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson trials "$TRIALS" \
+            '{revision: $revision, run: $run, attempt: $attempt, trials: $trials}' > "$RUNNER_TEMP/plan.json"
+      - if: steps.plan.outputs.skip == 'false'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: daily-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+
+  cluster:
+    needs: latest
+    if: needs.latest.outputs.skip == 'false'
+    name: Three hosts / ${{ matrix.phase }} / ${{ needs.latest.outputs.key }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the disposable three-host runner
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h "$RUNNER_TEMP"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          HA=true bash scripts/validation_kvm.sh
+      - name: Verify workloads, host packages and original files
+        env:
+          TRIALS: ${{ needs.latest.outputs.trials }}
+          PLAN_KEY: ${{ needs.latest.outputs.key }}
+          TEST_REVISION: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PHASE: ${{ matrix.phase }}
+        run: python3 -u scripts/latest_validation.py "$PHASE" "$RUNNER_TEMP/rehearsal"
+      - name: Keep only the release receipt for catalogue review
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: daily-receipt-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: ${{ runner.temp }}/rehearsal/combination-receipt.json
+          if-no-files-found: error
+      - name: Show workload results and recovery times
+        if: always()
+        run: python3 scripts/rehearsal_diagnostic.py "$RUNNER_TEMP/rehearsal/combination-receipt.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: latest-${{ github.run_attempt }}-${{ matrix.phase }}
+          path: |
+            ${{ runner.temp }}/rehearsal/combination-receipt.json
+            ${{ runner.temp }}/rehearsal/*-recovery.txt
+            ${{ runner.temp }}/rehearsal/*console.log
+          if-no-files-found: error
+
+  propose:
+    needs: [latest, cluster]
+    if: >-
+      github.repository == 'homestead-lab/homestead' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/dev' && needs.latest.outputs.skip == 'false' && needs.cluster.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          path: review
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: daily-receipt-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/receipts
+      - name: Verify the daily pair and prepare a catalogue change for review
+        env:
+          TRIALS: ${{ needs.latest.outputs.trials }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/latest_validation.py propose "$RUNNER_TEMP/receipts" review/data/validated-versions.json
+          cd review
+          git diff --quiet data/validated-versions.json && exit 0
+          branch="validated/latest-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/validated-versions.json
+          git commit -s -m "Record three-host validation from $RUN_URL"
+          git push origin "$branch"
+          echo "[Review the daily result and open a pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+
+  find:
+    if: github.ref != 'refs/heads/main' && inputs.individual
+    runs-on: ubuntu-latest
+    outputs:
+      candidates: ${{ steps.find.outputs.candidates }}
+      revision: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: source
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          found=$(python3 scripts/validated_candidates.py find --token "$GH_TOKEN")
+          echo "$found"
+          echo "candidates=$found" >> "$GITHUB_OUTPUT"
+
+  validate:
+    needs: find
+    if: needs.find.outputs.candidates != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        candidate: ${{ fromJSON(needs.find.outputs.candidates) }}
+    name: validate ${{ matrix.candidate.title }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.find.outputs.revision }}
+      - name: KVM and QEMU on the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          bash scripts/validation_kvm.sh
+      - name: Install and smoke checks
+        env:
+          CANDIDATE: ${{ toJSON(matrix.candidate) }}
+          KERNEL: ${{ matrix.candidate.kernel }}
+          HOST_PACKAGE: ${{ matrix.candidate.host_package }}
+          PLATFORM: ${{ matrix.candidate.part && format('{0}={1}', matrix.candidate.part, matrix.candidate.version) || '' }}
+        run: |
+          python3 -u tests/integration/validation_vm.py --work "$RUNNER_TEMP/validation" --candidate "$CANDIDATE" \
+            ${KERNEL:+--kernel "$KERNEL"} ${HOST_PACKAGE:+--host-package "$HOST_PACKAGE"} ${PLATFORM:+--platform "$PLATFORM"} || true
+          test -f "$RUNNER_TEMP/validation/results.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: result-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/validation/results.json
+            ${{ runner.temp }}/validation/*console.log
+            ${{ runner.temp }}/validation/*-recovery.txt
+          if-no-files-found: ignore
+
+  record:
+    needs: [find, validate]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && github.ref == 'refs/heads/dev' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.find.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          path: review
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: ${{ runner.temp }}/results
+      - name: Record results for maintainer review
+        env:
+          EXPECTED_RESULTS: ${{ needs.find.outputs.candidates }}
+        run: |
+          files=$(find "$RUNNER_TEMP/results" -name results.json)
+          summary=$(python3 scripts/validated_candidates.py record --data review/data/validated-versions.json --expected "$EXPECTED_RESULTS" $files)
+          cd review
+          echo "$summary"
+          echo "$summary" | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+          git diff --quiet data/validated-versions.json && { echo "Nothing changed."; exit 0; }
+          branch="validated/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add data/validated-versions.json
+          git commit -q -s -m "Validated versions: $(echo "$summary" | tr '\n' ';' | sed 's/;$//')"
+          git push -q origin "$branch"
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1"
+          {
+            echo "[Open the results pull request against dev]($compare)"
+            echo
+            echo "Review the test evidence before merging. Merging publishes the signed list."
+          } >> "$GITHUB_STEP_SUMMARY"

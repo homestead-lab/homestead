@@ -56,15 +56,24 @@ const Timeline = (() => {
 
   /* range "last" (the card's, and the page's first), a page range, or "from":
      the start a summary push linked to (/timeline?since=…, #921). */
-  async function load(range = "last", { page = false } = {}) {
+  const reads = {};
+  async function load(range = "last", { page = false, quiet = false } = {}) {
     const seconds = RANGES[range]?.[1] || 0;
     const query = range === "from" && state.from ? `?since=${state.from}`
       : seconds ? `?since=${Math.floor(Date.now() / 1000) - seconds}` : "";
     const [data, error] = page ? ["data", "error"] : ["card", "cardError"];
+    const key = [typeof window !== "undefined" && window.NAV_TOKEN, range, state.from].join("/");
+    const last = reads[data];
+    if (quiet && last?.key === key && Date.now() - last.at < 60000) return state[data];
+    const read = reads[data] = {key, at:Date.now()};
     try {
-      state[data] = await api(`/api/timeline${query}`);
+      const result = await api(`/api/timeline${query}`);
+      if (reads[data] !== read) return state[data];
+      state[data] = result;
       state[error] = "";
     } catch (e) {
+      if (reads[data] !== read) return state[data];
+      delete reads[data];
       state[error] = e?.message || String(e);
     }
     return state[data];
@@ -138,7 +147,7 @@ const Timeline = (() => {
       else if (state.range === "from") state.range = "last";
     }
     page();
-    await load(state.range, { page: true });
+    await load(state.range, { page: true, quiet: typeof STATE !== "undefined" && STATE.refreshRead?.quiet });
     page();
   }
 
@@ -161,7 +170,7 @@ const Timeline = (() => {
 
   function summaryCard() {
     return UI.settingsCard(`${UI.moduleHeader("Summary push", "What the Timeline recorded, sent to devices once a day or once a week",
-      UI.button("Change summary", "summaryEdit()", { id: "summaryChange" }))}
+      UI.button("Change summary", "summaryEdit()", { id: "summaryChange", disabled: true }))}
       <div class="srows" id="summaryRows"><div class="empty small"><span class="spin2"></span></div></div>`, { tab: "device", id: "summaryCard" });
   }
 
@@ -188,6 +197,7 @@ const Timeline = (() => {
   }
 
   function summaryEdit() {
+    if (!state.summary || state.summaryError) return; // not read: a dialog would offer Off and overwrite it
     const s = state.summary && state.summary.every ? state.summary : { every: "off" };
     const zone = s.tz || browserZone();
     let zones = [];
