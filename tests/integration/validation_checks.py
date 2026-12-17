@@ -36,10 +36,29 @@ def claim(name, mode="ReadWriteOnce"):
     return {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": name}, "spec": spec}
 
 
+READER_IMAGE = "busybox:1.36"
+
+
+def prepare_readers(guest, nodes):
+    """Finish unpacking and running the reader image before creating any test data."""
+    names = []
+    for index, node in enumerate(nodes):
+        name = f"prepare-reader-{index}"
+        names.append(name)
+        resource(guest, {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name},
+                         "spec": {"nodeName": node["name"], "restartPolicy": "Never",
+                                  "automountServiceAccountToken": False,
+                                  "containers": [{"name": "check", "image": READER_IMAGE,
+                                                  "command": ["sh", "-ec", "sleep 1; sync"]}]}})
+    for name in names:
+        wait_for(guest, "pod/" + name, "status.phase", "Succeeded", seconds=300)
+    guest.kubectl("delete pod " + " ".join(names) + " --wait=true")
+
+
 def mount(guest, name, claims, command, readonly=True, deployment=False):
     mounts = [{"name": "disk-" + str(i), "mountPath": "/mnt/" + str(i), "readOnly": readonly}
               for i in range(len(claims))]
-    spec = {"restartPolicy": "Always" if deployment else "Never", "containers": [{"name": "check", "image": "busybox:1.36",
+    spec = {"restartPolicy": "Always" if deployment else "Never", "containers": [{"name": "check", "image": READER_IMAGE,
                               "command": ["sh", "-ec", command], "volumeMounts": mounts}],
             "volumes": [{"name": m["name"], "persistentVolumeClaim": {"claimName": pvc}}
                         for m, pvc in zip(mounts, claims)]}
@@ -197,6 +216,8 @@ def recovery_diagnostics(guest, prefix, evidence):
         pvc = f"{prefix}-{mode}"
         pv = diagnostic(f"get pvc {pvc} -o jsonpath='{{.spec.volumeName}}'").strip()
         commands = [f"get pvc {pvc} -o wide", f"describe pods -l app={pvc}-reader"]
+        if not evidence.get(mode, {}).get("verified"):
+            commands.append(f"logs -l app={pvc}-reader -c check --previous --tail=15 --limit-bytes=2048")
         if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", pv):
             commands.extend([
                 f"{ns} get volumes.longhorn.io {pv} -o yaml",
