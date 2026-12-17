@@ -12,6 +12,12 @@ import homestead_update_registry as REGISTRY
 
 
 class ChannelTests(unittest.TestCase):
+    def test_two_digit_minor_follows_previous_stable_and_preview_on_prod(self):
+        tags = ["2.9.0", "2.9.1-dev.50", "2.10.0"]
+        for installed in ("2.9.0", "2.9.1-dev.50"):
+            self.assertEqual("2.10.0", REGISTRY.channel_release(installed, tags, "prod"))
+        self.assertEqual("2.10.0", REGISTRY.channel_release("2.10.0", tags, "dev"))
+
     def test_prod_excludes_previews_and_sorts_versions_numerically(self):
         self.assertEqual("2.8.100", REGISTRY.channel_release("2.8.9", ["2.8.10", "2.8.100", "2.8.101-dev.1", "3.0.0"], "prod"))
 

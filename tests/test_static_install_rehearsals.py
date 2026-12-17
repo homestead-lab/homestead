@@ -50,7 +50,8 @@ class StaticRehearsals(unittest.TestCase):
         versions["rke2"] = ["v1.37.3+rke2r1"]
         def environments(_fetch, _token, packages):
             packages["linux-image-" + self.target["host"]["kernel"]] = PACKAGE_REVISION
-            return [(v, self.target["host"]) for v in ("3.0.0", self.source["homestead"])]
+            # The checkout itself can be a stable release. Exercise both channels on every build.
+            return [(v, self.target["host"]) for v in ("3.0.0", "3.0.1-dev.1")]
         with patch.object(ci, "environments", side_effect=environments), patch.object(
                 ci.candidates, "releases", side_effect=lambda part, *_: versions[part]):
             trials = [ci.discover(history, day=d) for d in range(24)]
