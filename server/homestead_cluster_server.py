@@ -359,6 +359,7 @@ def _os_updates_loop():
             try:
                 with self_data_activity():
                     moved = OS_ROLLOUT.tick()
+                    OS_ROLLOUT.AUTO.tick()
                     # The validated-versions list, twice a day (homestead_validated).
                     note = VALIDATED.tick()
                     # Kernel packages held, or let go, as Settings > Updates says.

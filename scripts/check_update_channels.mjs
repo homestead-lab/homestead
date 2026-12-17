@@ -17,6 +17,20 @@ try {
     }, theme);
     await page.goto((process.env.HOMESTEAD_URL || "http://127.0.0.1:4173") + "/?demo=1", { waitUntil: "networkidle" });
     await page.evaluate(() => { settingsTab("updates"); go("settings"); });
+    const automatic = page.locator("#automaticUpdates");
+    await automatic.waitFor({state:"visible"});
+    for (const [key, summary] of [["","Automatic updates are off"], ["security","Security updates only"],
+      ["cluster","Security first, then cluster updates"], ["security","Tested cluster updates only"],
+      ["security","Security first, then cluster updates"]]) {
+      if (key) await automatic.locator(`label.toggle:has(#automatic_${key})`).click();
+      assert.ok((await automatic.innerText()).includes(summary));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false);
+    }
+    await automatic.screenshot({ path: `${output}/automatic-updates-${width}-${theme}.png` });
+    await automatic.locator("#saveAutomatic").click();
+    await page.getByRole("button", {name:"Save schedule", exact:true}).last().click();
+    await page.waitForFunction(() => window.__demoAutomatic?.security && window.__demoAutomatic?.cluster);
+    await automatic.locator("#automaticSave").waitFor({state:"hidden"});
     const picker = page.locator("#homesteadUpdateCard select[aria-label='Homestead release channel']");
     await picker.waitFor();
     assert.equal(await picker.inputValue(), "prod");

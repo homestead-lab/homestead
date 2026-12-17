@@ -112,6 +112,34 @@ Networking, installs it. Their chart versions are listed and upgraded under
 A page or form that needs one offers the same install. Harvester has the
 storage, VM and network add-ons built in, so its card shows only the node probe.
 
+## Automatic updates
+
+In **Settings → Updates → Automatic updates**, choose either option or both.
+Both start off. **Save schedule** shows the window and restart policy for confirmation.
+
+- **Security updates** installs security fixes on Ubuntu and Debian hosts with
+  APT and Python APT bindings. Homestead pauses unattended upgrades while this
+  option is on. Kernel and Kubernetes packages stay separate. A package that
+  needs other changes waits for manual review.
+- **Cluster updates** requires **Validated only**. Each component step needs
+  a tested combination. Kernel changes need a signed rolling test for the
+  installed versions. Storage upgrades, temporary downtime, reduced redundancy
+  and untested steps need your review.
+
+If both are on, security updates go first. Homestead uses the existing UTC
+maintenance window for new steps. Work in progress, including a necessary
+restart and health checks, can finish after it closes. Hosts update one at a
+time. Monitoring continues between windows. With a weekly window and 24 hours
+of monitoring, the next host may wait a week. Choose a daily window to finish
+sooner.
+
+**Jobs** shows progress. Review a stopped update before continuing. Turning
+off a schedule prevents new steps and leaves work already started to finish.
+The previous host update policy applies again when you turn off security
+updates. To replace an existing weekly OS schedule, first turn it off in
+**Manage host updates**. The first-host monitoring time is also used for
+manually started host updates.
+
 ## Host updates
 
 **Settings → Updates → Host updates** lists each host's pending packages,

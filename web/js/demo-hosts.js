@@ -171,6 +171,11 @@
     // waiting on another and a security fix on the third. window.__demoOsRun is
     // a run under way: POST /start makes one, and it ends after 40 s; the dialog
     // audit sets one with a time ahead, so that it stays running for its shot.
+    "/api/os-updates/automatic": (url, init) => {
+      const {security, cluster, soak_h} = JSON.parse(init.body);
+      window.__demoAutomatic = {security, cluster, soak_h, revision:"demo"};
+      return {ok:true, automatic:window.__demoAutomatic};
+    },
     "/api/os-updates": () => {
       const run = window.__demoOsRun, now = Math.floor(Date.now() / 1000);
       const ended = run && Date.now() - run.at > 40000;
@@ -187,8 +192,9 @@
       const monitoring = run && run.nodes.length > 1 && !run.skipped && Date.now() - run.at > 10000;
       return { applies: true, every_s: 21600, checking: { running: false, hosts: [], done: [], failed: {} },
         hosts: Object.fromEntries(Object.keys(DEMO_OS_WAITING).map(name => [name, host(name)])),
-        settings: { schedule: { enabled: true, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", one_copy: false, host_data: false, manage: "ubuntu",
-          canary: "", soak_h: 24 },
+        automatic: window.__demoAutomatic || {security:false, cluster:false, revision:""},
+        settings: { schedule: { enabled: false, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", one_copy: false, host_data: false, manage: "ubuntu",
+          canary: "", soak_h: window.__demoAutomatic?.soak_h || 24 },
         // The hosts the first-host setting offers: not the leader's (harvester-node1).
         canary_choices: ["harvester-node2", "harvester-node3"],
         rollout: !run ? lastRun : ended

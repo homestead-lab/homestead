@@ -176,6 +176,8 @@ def authorize(rollout, name, *, restarting=False):
     child = children[0]["id"]
     ref, step = move.authorized_step(link["move_id"], pending_child_id=child)
     plan = ref["plan"]
+    if plan.get("automatic") and not restarting:
+        move.AUTO.require_window("cluster", plan["automatic"])
     policy = POLICY.POLICIES["custom" if "custom" in plan else "validated"]
     if POLICY.settings() != policy or rollout.get("kernel_policy") != policy["host"]:
         raise ValueError("The update policy changed. Review the move again.")
