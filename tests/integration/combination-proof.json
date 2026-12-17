@@ -1,0 +1,24 @@
+{
+  "parts": {
+    "k3s": "v1.37.3+k3s1",
+    "longhorn": "v1.13.0",
+    "kubevirt": "v1.10.0",
+    "cdi": "v1.66.1",
+    "kube-vip": "0.11.1",
+    "multus": "v4.3.118",
+    "macvtap": "v0.13.2"
+  },
+  "host": {
+    "os": "ubuntu",
+    "release": "26.04",
+    "arch": "amd64",
+    "kernel": "7.0.0-44-generic",
+    "sysctls": {
+      "kernel.apparmor_restrict_unprivileged_unconfined": "0"
+    }
+  },
+  "topology": "single-node",
+  "update": {
+    "cdi": "v1.67.0"
+  }
+}

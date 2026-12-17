@@ -16,6 +16,8 @@ import homestead_kube as KUBE
 
 # kind -> why running it twice is safe.
 SAFE = {
+    "auto-update": "No cluster write: offered only before the update is installed, and it only ends the job.",
+    "combination-move": "Cancelling marks the remaining plan stopped. A submitted component update retains its own job.",
     "backup": "Saves the snapshot's name and both uids before the Backup that names it goes; deletes by those uids.",
     "container-rebalance": "Deletes its pulls by saved uids, ignoring errors; the rest is the job's own record.",
     "deployment": "Saves uids before deleting; a rollback marks its write, and parks if its reviewed target moved.",
@@ -23,6 +25,7 @@ SAFE = {
     "helm": "Deletes the Job and chart by saved uids; an upgrade's rollback is refused once the chart it wrote has moved, and parks if its review no longer holds.",
     "host-bond": "Gives the host's lease back only if this job still holds it; no other write.",
     "host-bridge": "Gives the host's lease back only if this job still holds it; no other write.",
+    "host-move": "Deletes its pulls by saved uids, ignoring errors; once its move is written it only stops tracking.",
     "host-os": "Gives the host's lease back only if this job still holds it; no other write.",
     "image-cleanup": "Deletes the pods not finished by saved uids.",
     "image-pull": "Deletes the pull DaemonSet by its saved uid.",
@@ -33,7 +36,8 @@ SAFE = {
     "k3s-cluster": "No cluster write: it only stops tracking, and refuses while VMs are being created.",
     "move": "Built to be retried: its record keeps how far it got, and release is fenced by owner and uid.",
     "network-service": "Saves the Service's uid before deleting it and leaves another of that name.",
-    "node-power": "Never marked: its plan always refuses.",
+    "node-power": ("Only before power is sent, once its worker has stopped: the cordon and the apps go back only "
+                   "while they carry this job's mark, and Longhorn's rule only while this job owns it."),
     "platform-upgrade": "Plans by saved uids; cordon marks live on nodes; V2 pause sent once, and says if it reads on.",
     "protect-run": "Deletes the Job by its saved uid.",
     "restore-test": "Deletes its copy, fence and claims by saved uids.",

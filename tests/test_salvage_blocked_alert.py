@@ -73,6 +73,50 @@ class SalvageBlockedTests(unittest.TestCase):
             self.assertEqual("/volumes", fact["href"])
             self.assertTrue(fact["body"].endswith("."))
 
+    def test_faulted_original_copy_reports_pressure_until_the_disk_can_schedule(self):
+        item = volume("pvc-app", "apps", "app")
+        item["status"].update(state="detached", robustness="faulted")
+        self.nodes[0]["status"]["conditions"] = [{"type": "Ready", "status": "True"}]
+        self.nodes[0]["status"]["diskStatus"]["sata"]["conditions"].append({"type": "Ready", "status": "True"})
+        rep = replica("pvc-app", "node1", "u-sata", failed=True)
+        def check(replicas):
+            return LHCAP.pressure_recovery([item], replicas, self.nodes, 25)
+        blocked = check([rep])["pvc-app"]
+        self.assertIn("20.0 GiB free of 100.0 GiB", blocked["detail"])
+        self.assertIn("/mnt/sata", blocked["detail"])
+        self.assertIn("25%", blocked["detail"])
+        self.assertIn("5.1 GiB more", blocked["detail"])
+        row = {"volume": "pvc-app", "claim": "apps/app", "own": False, "pressure_recovery": blocked}
+        fact, = LHCAP.salvage_alert_facts({"rows": [row]})
+        self.assertEqual(("critical", "/volumes?find=app"), (fact["severity"], fact["href"]))
+        self.assertEqual({}, check([rep, replica("pvc-app", "node1", "u-nvme", failed=True)]))
+        self.assertEqual({}, check([rep, replica("pvc-app", "node1", "unread", failed=True)]))
+        self.assertEqual({}, check([replica("pvc-app", "node1", "u-sata", healthy=False, failed=True)]))
+        self.nodes[0]["status"]["diskStatus"]["sata"]["conditions"][0].update(status="True", reason="")
+        self.assertEqual({}, check([rep]))
+
+    def test_two_whole_copies_can_both_be_blocked_after_a_power_cut(self):
+        self.nodes.append(lhnode("node3", {"hdd": ("u-hdd", False, "DiskPressure", 12, 100)}))
+        self.replicas = [replica("pvc-two", "node1", "u-sata"), replica("pvc-two", "node3", "u-hdd")]
+        rows = self.rows()
+        fact, = LHCAP.salvage_alert_facts({"rows": rows, "minimal": 25})
+        self.assertEqual("/volumes?find=two-copies", fact["href"])
+        self.assertIn("Low disk space", fact["title"])
+        self.assertIn("both copies", fact["body"])
+        for word in ("25%", "node1 /mnt/sata", "node3 /mnt/hdd", "12.0 GiB free"):
+            self.assertIn(word, fact["body"])
+        for host in ("node1", "node3"):
+            warning = LHCAP.unclean_restart_warning(rows, host)
+            self.assertIn("all copies go offline together", warning)
+            self.assertNotIn("only copy", warning)
+        self.assertFalse(LHCAP.unclean_restart_warning(rows, "node2"))
+        self.volumes[2]["status"]["robustness"] = "faulted"
+        self.assertEqual([], self.rows(), "do not duplicate the recovery alert")
+        del self.volumes[2]["status"]["robustness"]
+        for node, disk in (("node1", "u-nvme"), ("node2", "u-d"), ("node3", "unknown"), ("node3", "")):
+            self.replicas[-1] = replica("pvc-two", node, disk)
+            self.assertEqual([], self.rows(), "a healthy, disabled or unread disk is not proof of pressure")
+
     def test_room_again_clears_it(self):
         self.nodes[0]["status"]["diskStatus"]["sata"]["conditions"][0].update(status="True", reason="")
         self.nodes[1]["spec"]["allowScheduling"] = True

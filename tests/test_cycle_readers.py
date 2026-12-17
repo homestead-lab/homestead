@@ -5,6 +5,7 @@ alerts loop reads the Harvester version alone, not a whole Cluster inventory;
 the restart record lists ReplicaSets only when a pod names one it has not
 seen; and the Cluster page asks the API server for Warnings only."""
 import copy
+from collections import Counter
 import sys
 import tempfile
 import unittest
@@ -194,6 +195,50 @@ class ShortReadersTests(unittest.TestCase):
                                "metadata": {"name": "server-version"}, "value": "v1.4.1"})
         self.assertEqual(CLUSTER.inventory()["versions"]["harvester"], CLUSTER.harvester_version())
         self.assertEqual("1.4.1", CLUSTER.harvester_version())
+
+
+# The alert look shares its reads (#1734): it listed every host about 19 times
+# a minute with no sharing, every volume and attachment for the held-volumes
+# alert on every look, and the Harvester version missed its 15-second cache.
+LISTS = ("/api/v1/nodes", "/apis/storage.k8s.io/v1/volumeattachments", "/api/v1/persistentvolumes",
+         "/apis/harvesterhci.io/v1beta1/settings/server-version")
+
+
+class AlertLookReadsTests(unittest.TestCase):
+    def setUp(self):
+        clean_cache(self)
+        self.clock = Clock(self)
+        self.cluster = Cluster(self)
+        self.PAGES = clean_snapshot(self)
+        self.OV = self.cluster.server.OVERVIEW_ROUTES
+        self.enterContext(mock.patch.object(self.OV, "_last_update_scan", [self.clock.now]))
+
+    def looks(self, count, every=20):
+        """GETs of the lists above over count alert looks, every seconds apart."""
+        before = len(self.cluster.calls)
+        for _ in range(count):
+            self.OV._alert_sources()
+            self.clock.now += every
+        return Counter(path.split("?")[0] for method, path in self.cluster.calls[before:]
+                       if method == "GET" and path.split("?")[0] in LISTS)
+
+    def test_three_looks_read_the_platform_version_held_volumes_and_hosts_less(self):
+        self.looks(1)                       # the first look fills what it keeps
+        reads = self.looks(3)               # a minute of looks
+        self.assertEqual(0, reads["/apis/harvesterhci.io/v1beta1/settings/server-version"],
+                         "the platform version is kept across looks")
+        self.assertLessEqual(reads["/apis/storage.k8s.io/v1/volumeattachments"], 2, "held volumes: kept 30 s")
+        self.assertLessEqual(reads["/api/v1/persistentvolumes"], 2, "held volumes: kept 30 s")
+        # Was 25 on this fake cluster (13 Dec): the joins and held-volume readers now
+        # share one list, and the platform version lists none.
+        self.assertLessEqual(reads["/api/v1/nodes"], 20)
+
+    def test_a_failed_host_list_is_unknown_to_the_joins_not_an_old_copy(self):
+        self.looks(1)
+        self.cluster.kube.fail("/api/v1/nodes", 503, times=100)
+        self.clock.now += 20
+        results = self.OV._alert_sources()
+        self.assertIsNone(results["joins"])
 
 
 class ClusterPageReadsTests(unittest.TestCase):
@@ -561,7 +606,7 @@ class WhatDropsTheKeptPagesTests(unittest.TestCase):
                                    (ALLOCATION, "start", "/api/disks/allocation/start"),
                                    (ALLOCATION, "finish", "/api/disks/allocation/finish")):
             self.keep("disks")
-            with mock.patch.object(module, name, lambda body: {"ok": True}):
+            with mock.patch.object(module, name, lambda body, *actor: {"ok": True}):
                 self.table[("POST", path)].handler(mock.Mock(body={}))
             self.assertTrue(self.dropped("disks"), path)
 
@@ -601,11 +646,13 @@ class WhatDropsTheKeptPagesTests(unittest.TestCase):
         self.assertTrue(self.dropped("helm"))
 
     def test_a_pop_of_the_addresses_under_the_cache_s_lock_does_not_hang(self):
-        # The VIP loop pops "network" holding the cache's lock (a plain Lock):
-        # a pop listener must not take it again. A lock of the test's own, so
-        # a hang here leaves the real one free.
+        # The VIP loop pops "network" holding the cache's lock: a pop listener
+        # must not take it again. The pop itself takes it (a write moves the
+        # key's generation on, #1734), so the lock is re-entrant. A lock of the
+        # test's own, of the same kind, so a hang here leaves the real one free.
         import threading
-        self.enterContext(mock.patch.object(CACHE, "_lock", threading.Lock()))
+        self.assertIsInstance(CACHE._lock, type(threading.RLock()))
+        self.enterContext(mock.patch.object(CACHE, "_lock", threading.RLock()))
         self.keep("network", "flow2")
 
         def vip_loop():

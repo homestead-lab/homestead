@@ -1,5 +1,6 @@
 """Each module registers its own kinds of job with register(ops), and
 server.py only calls it (#622 step 3)."""
+import copy
 import inspect
 import os
 import sys
@@ -46,7 +47,7 @@ from unittest import mock
 # module, the kinds it resolves, the kinds it cancels
 HOSTS = [
     (HOST_OS, {"host-os": HOST_OS.status}, {"host-os"}),
-    (OS_ROLLOUT, {"os-rollout": OS_ROLLOUT.status}, {}),
+    (OS_ROLLOUT, {"os-rollout": OS_ROLLOUT.job_status}, {}),
     (HOST_BRIDGE, {"host-bridge": HOST_BRIDGE.status}, {"host-bridge"}),
     (HOST_BONDS, {HOST_BONDS.KIND: HOST_BONDS.status}, {HOST_BONDS.KIND}),
     (UPLINKS, {UPLINKS.KIND: UPLINKS.status}, {}),
@@ -58,11 +59,11 @@ HOSTS = [
 STORAGE_APPS = [
     (REBALANCE, {REBALANCE.KIND: REBALANCE.status}, {REBALANCE.KIND}),
     (COPY_MOVE, {COPY_MOVE.KIND: COPY_MOVE.status}, {COPY_MOVE.KIND}),
-    (HOST_MOVE, {HOST_MOVE.KIND: HOST_MOVE.status}, set()),
+    (HOST_MOVE, {HOST_MOVE.KIND: HOST_MOVE.status}, {HOST_MOVE.KIND}),
     (CREBALANCE, {CREBALANCE.KIND: CREBALANCE.status}, {CREBALANCE.KIND}),
     (COMPONENTS, {"platform-upgrade": COMPONENTS.status}, {"platform-upgrade"}),
     (VM_MUTATION_JOB, {"vm-create": VM_MUTATION_JOB.status, "vm-edit": VM_MUTATION_JOB.status}, {"vm-create", "vm-edit"}),
-    (LH, {"protect-run": JOBS.run_status}, {}),
+    (LH, {"protect-run": JOBS.run_status, LH.PREP.KIND: LH.PREP.resolve}, {}),
     (MOVE_ENGINE, {"move": PLAN.op_state}, {}),
     (LHV2_SETUP, {"longhorn-v2-prepare": LHV2_SETUP.progress, "longhorn-v2-cleanup": LHV2_SETUP.CLEANUP.progress}, {}),
     (SHARES, {"share-remove": SHARES.removal_progress}, {}),
@@ -79,7 +80,7 @@ REST = [
     (DISKS, {"disk-retire"}, set()),
     (HELM, {"helm"}, set()),
     (ADDONS, {"multus", "addon-remove"}, {"addon-remove"}),
-    (AUTOUPDATE, {AUTOUPDATE.KIND}, set()),
+    (AUTOUPDATE, {AUTOUPDATE.KIND}, {AUTOUPDATE.KIND}),
     (RESTORE_TEST, {RESTORE_TEST.KIND}, {RESTORE_TEST.KIND}),
     (WEEKLY_TRIM, {WEEKLY_TRIM.KIND}, set()),
 ]
@@ -96,7 +97,8 @@ ALIASES = {"homestead_host_os": "HOST_OS", "homestead_os_rollout": "OS_ROLLOUT",
 
 
 def fake_ops():
-    return SimpleNamespace(RESOLVERS={}, CANCELLERS={}, CANCEL_BLOCKS={}, RESUMABLE={}, RESUMING={}, LOGGERS={}, CLEANUPS=set(), CDI_CANCELLABLE=set())
+    return SimpleNamespace(RESOLVERS={}, CANCELLERS={}, CANCEL_BLOCKS={}, RESUMABLE={}, RESUMING={}, LOGGERS={}, CLEANUPS=set(),
+                           CDI_CANCELLABLE=set(), STOP_ON_CANCEL=set())
 
 
 class HostKindTests(unittest.TestCase):
@@ -118,8 +120,24 @@ class HostKindTests(unittest.TestCase):
         ops = fake_ops()
         POWER.register(ops)
         plan, run = ops.CANCELLERS["node-power"]
-        self.assertEqual({"can": False, "why_not": "A host power command cannot be cancelled after it has been sent"}, plan({}))
+        sent = {"ref": {"phase": "observing"}}
+        self.assertEqual({"can": False, "why_not": "A host power command cannot be cancelled after it has been sent"}, plan(sent))
+        self.assertEqual(plan(sent)["why_not"], ops.CANCEL_BLOCKS["node-power"](sent))
         self.assertEqual("", run({}, {}))
+
+    def test_a_power_job_putting_the_restart_rule_back_is_refused_with_what_is_true(self):
+        # Nothing was sent in this phase: the job ends by itself once Longhorn's restart policy is back.
+        ops = fake_ops()
+        POWER.register(ops)
+        plan, run = ops.CANCELLERS["node-power"]
+        restoring = {"ref": {"phase": "restoring-policy"}}
+        before = copy.deepcopy(restoring)
+        why = ("Nothing was sent. Homestead is putting Longhorn's restart policy back, "
+               "and the job ends by itself once that is done.")
+        self.assertEqual({"can": False, "why_not": why}, plan(restoring))
+        self.assertEqual(why, ops.CANCEL_BLOCKS["node-power"](restoring))
+        self.assertEqual("", run(restoring, {}))
+        self.assertEqual(before, restoring)
 
     def test_the_server_has_them_registered(self):
         import server
@@ -232,8 +250,8 @@ class LastKindTests(unittest.TestCase):
         copy = self.server.COPY_JOB.KIND
         prepare, execute = self.server.SELF_DATA_PREPARE.KIND, self.server.SELF_DATA_EXECUTE.KIND
         for name, resolves, cancels, resumable in [
-                ("storage", {"volume-restore", "restructure", copy, "reclass", "snapshot-revert", "snapshot-delete", "restore-swap"},
-                 {copy, "reclass", "snapshot-revert", "restore-swap"}, {"volume-restore", "reclass", "snapshot-delete"}),
+                ("storage", {"volume-restore", "restructure", copy, "reclass", "snapshot-revert", "snapshot-delete", "restore-swap", "volume-rename"},
+                 {copy, "reclass", "snapshot-revert", "restore-swap"}, {"volume-restore", "reclass", "snapshot-delete", "volume-rename"}),
                 ("cluster", {"cluster-shutdown", "harvester-upgrade", "onboard", "cluster-cleanup"}, set(), set()),
                 ("self-data", {prepare, execute, "self-data-move"}, {prepare}, set())]:
             with self.subTest(module=name):
@@ -260,6 +278,33 @@ class LastKindTests(unittest.TestCase):
         restore = ops.RESUMABLE["volume-restore"]
         self.assertTrue(restore({"ref": {}}))
         self.assertFalse(restore({"ref": {"restore_config": {"x": 1}}}))
+
+    def test_a_volume_restore_that_cannot_carry_on_says_why(self):
+        # resume() raises what the check returns, so it is a sentence, never True.
+        import tempfile
+        import homestead_operations as OPS
+        from fakes.job_store import put
+        restore = self.registered("storage").RESUMABLE["volume-restore"]
+        self.assertEqual("", restore({"ref": {"restore_config": {"x": 1}}}))
+        with tempfile.TemporaryDirectory() as folder:
+            saved = OPS.DATA_DIR, dict(OPS.RESUMABLE)
+            OPS.DATA_DIR = folder
+            OPS.RESUMABLE["volume-restore"] = restore
+            try:
+                op = OPS.start("volume-restore", "Restore example-data", {"kind": "PersistentVolumeClaim",
+                               "name": "example-data", "namespace": "lab"}, "/volumes", {})
+                items = OPS.stored()
+                items[-1].update(status="failed", finished_at=OPS._now())
+                put(OPS, items)
+                listed = next(o for o in OPS.list_operations() if o["id"] == op["id"])
+                self.assertFalse(listed["resumable"])
+                with self.assertRaises(ValueError) as refused:
+                    OPS.resume(op["id"])
+                self.assertEqual("This restore started before Homestead kept its settings, so it cannot carry on. "
+                                 "Restore the volume again.", str(refused.exception))
+            finally:
+                OPS.DATA_DIR = saved[0]
+                OPS.RESUMABLE.clear(); OPS.RESUMABLE.update(saved[1])
 
     def test_they_pass_what_server_py_passed(self):
         s, ops = self.server, self.registered("storage", "cluster", "self-data")

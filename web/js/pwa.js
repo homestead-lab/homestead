@@ -217,13 +217,6 @@ function pwaRecent(alerts) {
         a.phase === "resolved" ? "ok" : a.severity === "critical" ? "bad" : a.severity === "degraded" ? "warn" : "neutral")}<span class="dim xs">${esc(fmtAgo(Math.max(1, Date.now() / 1000 - a.at)))}</span></div></div>`).join("")}</div>`;
 }
 
-function pwaCard() {
-  return `${UI.settingsCard(`
-    ${UI.moduleHeader(`Notifications on this device`, `Choose what this device receives when Homestead is closed.`, `<span id="pwaInstallSlot"></span>`)}
-    <div class="pwa-body"><div class="empty small"><span class="spin2"></span></div></div>
-    <div id="pwaAlerts"></div>
-  `, {tab:`device`, id:`pwaCard`})}`;
-}
 const PWA_ALERTS={report:null,at:0,request:null,user:null,timer:null,epoch:0,unread:"",health:null};
 /* Grouped by severity, critical first, and newest first within each group;
    the group's heading names the severity, so a row is its title, its detail
@@ -233,7 +226,9 @@ const alertLevel=a=>ALERT_LEVELS.some(([level])=>level===a.severity)?a.severity:
 function pwaAlertsHtml(report) {
   const active=report?.active || [], pending=active.filter(a=>!a.acknowledged), acknowledged=active.filter(a=>a.acknowledged);
   const newest=items=>[...items].sort((a,b)=>(Number(b.since)||0)-(Number(a.since)||0));
+  // An alert's full words (more) are behind Details, under its short body.
   const rows=items=>UI.insightList(newest(items).map(a=>({title:a.title,detail:a.body,
+    moreHtml:a.more?UI.more("Details",`<p class="small">${esc(a.more)}</p>`):"",
     tone:a.acknowledged?"info":(ALERT_LEVELS.find(([level])=>level===alertLevel(a))||[])[2],label:"",
     actionsHtml:UI.button("Review",`closeModal();openOperation(${jsArg(a.href || '/')})`)+UI.button(a.acknowledged?"Undo":"Acknowledge",`pwaAcknowledge(${jsArg(a.key)},${jsArg(a.version)},${!!a.acknowledged})`)
   })));
@@ -306,7 +301,6 @@ window.startAlertChecks=()=>{
 };
 window.refreshPwaAlerts=refreshPwaAlerts;
 window.PWA_ALERTS=PWA_ALERTS;
-window.pwaCard = pwaCard;
 window.pwaPaint = pwaPaint;
 
 pwaRegister();

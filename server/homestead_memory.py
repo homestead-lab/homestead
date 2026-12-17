@@ -1,5 +1,5 @@
 """Validate Kubernetes memory requests and optional per-container limits."""
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 import re
 
 
@@ -11,6 +11,28 @@ for _power, _letter in enumerate("kMGTPE", 1):
 _SUFFIXES["Ki"] = Decimal(1024)
 _SUFFIXES["K"] = Decimal(1000)  # Accept the familiar spelling as well as Kubernetes' k.
 _QUANTITY = re.compile(r"^(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei|[kKMGTPE]|[num])?$")
+
+
+def quantity_bytes(value):
+    """Any Kubernetes quantity as whole bytes, rounded up as Kubernetes rounds
+    a quantity's value; 0 when it is not one. Every suffix, including the k and
+    m forms the API server stores some sizes in (1.1Gi as 1181116006400m, 1.5M
+    as 1500k) (#20-8). K is read as 1000, as bytes_for does."""
+    match = _QUANTITY.fullmatch(str(value or "").strip())
+    if not match:
+        return 0
+    try:
+        number = Decimal(match.group(1))
+        # Past 2**63 - 1 bytes, as bytes_for: a huge exponent is refused before
+        # the arithmetic, which would otherwise take seconds or overflow.
+        if number.adjusted() > 30:
+            return 0
+        amount = number * _SUFFIXES[match.group(2) or ""]
+        if amount > 2**63 - 1:
+            return 0
+        return int(amount.to_integral_value(rounding=ROUND_CEILING))
+    except (ArithmeticError, KeyError):
+        return 0
 
 
 def bytes_for(value, label="memory"):

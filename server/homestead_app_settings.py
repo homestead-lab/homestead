@@ -49,7 +49,8 @@ DEFAULTS = {
     "smart": {
         "temperature": {"warning": 55, "critical": 65},
         "reallocated_warning": 1,
-        "pending_critical": 1,
+        # One pending sector is watched; this many is a drive to replace.
+        "pending_replace": 2,
         "uncorrectable_critical": 1,
         "notify_failures": True,
     },
@@ -61,7 +62,7 @@ DEFAULTS = {
     "catalog_url": "",
     # Rebuild missing copies of detached volumes. Longhorn's own setting where
     # it has one; this drives Homestead's stand-in where it has not.
-    "longhorn": {"offline_rebuilding": True},
+    "longhorn": {"offline_rebuilding": True, "cleanup_verified_replicas": False},
     # How hosts share the work (homestead_placement_mode): "" until chosen,
     # default, spread, or standby with the hosts kept in reserve - and what
     # happens when a host comes back: off, suggest (an alert to review
@@ -107,7 +108,12 @@ def validate(value):
     if temp_warning < 1 or temp_critical > 120 or temp_warning >= temp_critical:
         raise ValueError("drive temperature thresholds must be ordered between 1 and 120°C")
     out["smart"]["temperature"] = {"warning": temp_warning, "critical": temp_critical}
-    for key in ("reallocated_warning", "pending_critical", "uncorrectable_critical"):
+    # pending_critical was the old name, when one pending sector was critical by
+    # default. Its old default is not carried over (a stored 1 is that default);
+    # a figure someone raised is.
+    if "pending_replace" not in smart_in and int(smart_in.get("pending_critical") or 0) > 1:
+        smart_in = {**smart_in, "pending_replace": smart_in["pending_critical"]}
+    for key in ("reallocated_warning", "pending_replace", "uncorrectable_critical"):
         count = int(smart_in.get(key, out["smart"][key]))
         if count < 1 or count > 1_000_000:
             raise ValueError(f"{key} must be between 1 and 1000000")
@@ -150,7 +156,10 @@ def validate(value):
     rebuild = ((value or {}).get("longhorn") or {}).get("offline_rebuilding", True)
     if not isinstance(rebuild, bool):
         raise ValueError("offline rebuilding must be true or false")
-    out["longhorn"] = {"offline_rebuilding": rebuild}
+    cleanup = ((value or {}).get("longhorn") or {}).get("cleanup_verified_replicas", False)
+    if not isinstance(cleanup, bool):
+        raise ValueError("automatic replica cleanup must be true or false")
+    out["longhorn"] = {"offline_rebuilding": rebuild, "cleanup_verified_replicas": cleanup}
     rebalance = ((value or {}).get("placement") or {}).get("rebalance", out["placement"]["rebalance"])
     if rebalance not in RECOVERY.MODES:
         raise ValueError("after a host comes back must be off, suggest or window")
@@ -206,6 +215,42 @@ def validate(value):
             raise ValueError("the catalogue address must be a plain http:// or https:// URL")
     out["catalog_url"] = url
     return out
+
+
+# What Settings calls each section, for a notice that names one.
+SECTION_LABELS = {
+    "thresholds": "Health thresholds", "smart": "Drive health", "updates": "Updates",
+    "site_name": "Site name", "catalog_url": "App Store feed", "longhorn": "Offline rebuilding",
+    "placement": "Host placement", "restore_tests": "Restore tests", "mcp": "MCP server",
+    "metrics": "Metrics", "image_cleanup": "Image clean-up", "restore_swap": "Previous volumes",
+    "audit": "Audit log file",
+}
+UNREADABLE = {"section": "", "label": "All settings"}
+
+
+def read(raw):
+    """The stored settings as this release reads them, and what it refused.
+
+    Each section is checked on its own, so one this release does not accept
+    (a value from a newer release after a rollback, a typo in a hand edit)
+    falls back to its defaults by itself and is named in refused, as
+    {"section", "label", "error"}; every other section is used as stored."""
+    if not isinstance(raw, dict):
+        return validate({}), [{**UNREADABLE, "error": "the stored settings are not a settings document"}]
+    try:
+        return validate(raw), []
+    except (ValueError, TypeError, AttributeError):
+        pass
+    out, refused = validate({}), []
+    for section in DEFAULTS:
+        if section not in raw:
+            continue
+        try:
+            out[section] = validate({section: raw[section]})[section]
+        except (ValueError, TypeError, AttributeError) as error:
+            refused.append({"section": section, "label": SECTION_LABELS.get(section, section),
+                            "error": str(error) or "this value is not accepted"})
+    return out, refused
 
 
 ROUTES = {

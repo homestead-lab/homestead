@@ -36,12 +36,12 @@
     const name = many ? `<div class="un-container">${esc(n.container)}</div>` : "";
     if (n.error || !n.changes) return `<div class="un-image">${name}<p class="un-quiet">${esc(asSentence(n.error || "No details for this image"))}</p></div>`;
     const c = n.changes, lines = changeLines(c), head = links(n), own = c.env?.set_by_app || [];
-    const build = c.build_env_changed ? `<p class="un-quiet">${c.build_env_changed} build detail${c.build_env_changed === 1 ? "" : "s"} changed too (versions and checksums the image was built from).</p>` : "";
+    const build = c.build_env_changed ? `<p class="un-quiet">${c.build_env_changed} build detail${c.build_env_changed === 1 ? "" : "s"} changed too.</p>` : "";
     return `<div class="un-image">${name}
-      ${head ? `<div class="un-links">${head}</div>` : `<p class="un-quiet">This image does not say where its source or release notes are.</p>`}
+      ${head ? `<div class="un-links">${head}</div>` : `<p class="un-quiet">No source or release notes provided.</p>`}
       ${lines.length ? `<ul class="un-lines">${lines.join("")}</ul>`
-        : `<p class="un-same">${icon("check")} Same ports, volumes and settings as the version running now.</p>`}
-      ${own.length ? `<p class="un-quiet">The app sets ${codes(own)} itself, so its own values still apply.</p>` : ""}${build}</div>`;
+        : `<p class="un-same">${icon("check")} Ports, volumes and settings unchanged.</p>`}
+      ${own.length ? `<p class="un-quiet">App overrides kept for ${codes(own)}.</p>` : ""}${build}</div>`;
   };
 
   const render = results => {

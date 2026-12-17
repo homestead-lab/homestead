@@ -27,7 +27,7 @@ function toasts() {
       remove() { box.children = box.children.filter(n => n !== this); } }), documentElement: { style: { setProperty() {} } } } };
   c.window = c; vm.createContext(c);
   vm.runInContext(between(core, "function toast(", "if (window.ResizeObserver && $(\"#jobTray\"))"), c);
-  const act = (type, target) => (listeners[type] || []).slice().forEach(fn => fn({ type, target }));
+  const act = (type, target, key) => (listeners[type] || []).slice().forEach(fn => fn({ type, target, key }));
   return { c, box, timers, act };
 }
 
@@ -65,8 +65,10 @@ test("a staying error leaves at the person's next action, unless that action is 
   act("pointerdown", { tag: "button" });
   assert.ok(!box.children.includes(error), "a click elsewhere clears it");
   c.toast("Could not save", "bad");
-  act("keydown", { tag: "input" });
-  assert.equal(box.children.length, 0, "a key press clears it too");
+  act("keydown", { tag: "input" }, "a");
+  assert.equal(box.children.length, 1, "typing to fix the cause leaves it (toast-keys.test.js)");
+  act("keydown", { tag: "input" }, "Enter");
+  assert.equal(box.children.length, 0, "Enter, the next action, clears it");
 });
 
 test("a toast never takes a click meant for what is under it; only its × does", () => {

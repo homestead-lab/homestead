@@ -391,7 +391,7 @@ class KeysAndAccounts(Routes):
                 mock.patch.object(API_KEYS, "edit", return_value=changed) as edit:
             token = self.signed_in(role="admin")
             a = self.send("POST", "/api/auth/keys", {"name": "ha", "scopes": ["read", "metrics"]}, token=token)
-            create.assert_called_once_with("ha", ["read", "metrics"], None, None, "ada", False)
+            create.assert_called_once_with("ha", ["read", "metrics"], None, None, "ada", False, False)
             self.assertEqual((200, {"ok": True, **made}, []), (a.status, a.body, a.cookies))
             self.assertEqual(self.row("key-added", "ada", detail="ha: read, metrics"), self.history()[0])
             a = self.send("POST", "/api/auth/keys/edit", {"id": "k1", "scopes": ["read"], "other": 1}, token=token)
@@ -468,7 +468,8 @@ class KeysAndAccounts(Routes):
         self.assertEqual((403, {"error": "you cannot demote yourself"}), (a.status, a.body))
         with mock.patch.object(AUTH, "set_role") as role:
             a = self.send("POST", "/api/auth/role", {"role": "viewer"}, token=token)
-        self.assertEqual((500, {"error": "'username'"}), (a.status, a.body))
+        # A field the request lacks is the request's fault (#1733).
+        self.assertEqual((400, {"error": "username is required"}), (a.status, a.body))
         role.assert_not_called()
         with mock.patch.object(AUTH, "delete_user", side_effect=ValueError("no such user")), \
                 mock.patch.object(ALERTS, "forget_user") as forget:
@@ -552,7 +553,7 @@ class Home(unittest.TestCase):
                      "/api/auth/role", "/api/auth/users/delete"):
             with self.subTest(path=path):
                 self.assertEqual("homestead_auth_routes", getattr(ROUTES.find("POST", path), "module", None))
-                self.assertIn(path, server.ADMIN_ROUTES)        # listed from the module's role, not by hand
+                self.assertEqual("admin", server.needed_role(path, "POST"))
 
     def test_an_in_process_account_change_without_a_connection_changes_nothing(self):
         import homestead_routes as ROUTES

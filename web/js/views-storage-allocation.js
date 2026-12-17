@@ -22,19 +22,6 @@ function lhLargest(cap) {
     { tip: `The largest allocation for ${c} empty cop${c === 1 ? "y" : "ies"} on different hosts. This is not space for rebuilds and does not guarantee placement, because existing data and snapshots also need physical space.` })).join("");
 }
 
-/* The Volumes page's per-node card. */
-function lhCapacityCard(cap, st) {
-  if (!cap) return `<div class="card flat statwide"><div class="ctitle">Per-node disks</div><div class="csub">free of total</div>
-      ${(st?.disks || []).map(d => `<div class="drow"><div class="dl">${esc(lhShort(d.node))}</div>
-        <div class="dv mono nowrap">${esc(sizePair(d.avail_gb, d.cap_gb))}</div></div>`).join("") || '<div class="csub" style="margin-top:8px">Longhorn has not reported any host disks yet.</div>'}</div>`;
-  return `<div class="card flat statwide lh-card"><div class="between"><div class="ctitle">Allocated per host</div>
-      <span class="row" style="gap:10px"><a class="dim xs" data-need="admin" onclick="lhDisks()" data-tip="Every disk on every host. Disks can be added to Longhorn here.">Disks</a>
-        <a class="dim xs" onclick="go('settings');settingsTab('cluster')" data-tip="Over-provisioning is ${cap.over_provisioning}%">Longhorn settings</a></span></div>
-    ${lhNodeRows(cap) || '<div class="csub" style="margin-top:8px">Longhorn has not reported any host disks yet.</div>'}
-    <div class="dim xs" style="margin-top:8px">Largest empty volume</div><div class="row lh-largest">${lhLargest(cap)}</div></div>`;
-}
-window.lhCapacityCard = lhCapacityCard;
-
 /* Settings > Hardware and storage: over-provisioning, minimal free space, the V2 engine. */
 async function lhSettingsPaint() {
   const host = $("#lhSettingsCard");
@@ -48,47 +35,71 @@ async function lhSettingsPaint() {
   catch (e) { host.innerHTML = `<div class="ctitle">Longhorn storage</div>${UI.error(e, { retry: "lhSettingsPaint()" })}`; return; }
   // Unread, the setting is named rather than left out, and offers no toggle to save a guess (#620).
   if (offline?.unread) { offlineUnread = offline.unread; offline = null; }
+  if ($("#lhSettingsCard") !== host) return;
   STATE.data.lhcap = cap;
-  STATE.data.lhOffline = offline;
   const admin = can("admin"), v2 = cap.v2 || {};
-  host.innerHTML = `${UI.moduleHeader(`Longhorn storage`, `How much space Longhorn may allocate on each disk, and its V2 data engine`, `<button class="btn sm" onclick="lhDisks()">Disks</button>
-      ${admin ? "" : UI.chip("admin managed", "neutral")}`)}
-    <div class="f2">
-      <div class="f"><label>Over-provisioning ${tip("Longhorn reserves a volume's full size on a disk when it places a copy there, however little data it holds. At 100%, a disk can be allocated its own size. At 200%, twice that, on the assumption that volumes never fill up. If they do, the disk runs out of space and its volume copies fail.")}</label>
-        <div class="row" style="flex-wrap:nowrap"><input id="lh_over" type="number" min="100" max="1000" step="10" value="${cap.over_provisioning}" ${admin ? "" : "disabled"} oninput="lhPreview()"><span class="dim">%</span></div></div>
-      <div class="f"><label>Minimal free space ${tip("A disk with less than this share of free space takes no new volume copies, whatever is allocated. Longhorn's default is 25%.")}</label>
-        <div class="row" style="flex-wrap:nowrap"><input id="lh_min" type="number" min="0" max="100" value="${cap.minimal_available}" ${admin ? "" : "disabled"}><span class="dim">%</span></div></div></div>
-    <div class="f" style="margin-top:10px"><label>Copies rebuilt at once, per host ${tip("When a host or disk comes back, or a volume is missing a copy, Longhorn rebuilds copies from a healthy one. More at once restores volumes sooner. Fewer leaves more disk and network capacity for everything else. Longhorn's default is 5.")}</label>
-      <input id="lh_rebuild" type="number" min="1" max="10" value="${cap.rebuild_limit ?? 5}" ${admin ? "" : "disabled"}></div>
-    ${offline ? `<div class="srows" style="margin-top:10px">${settingRow(`Rebuild copies of detached volumes ${tip("Longhorn repairs a missing copy only while its volume is attached. With this on, Homestead attaches a detached volume that is missing a copy, with nothing able to use it, until the copy is rebuilt. It releases the volume as soon as an app asks for it, so an app never waits for a rebuild.")}`, "",
-      `<label class="toggle"><input type="checkbox" id="lh_offline" ${offline.enabled ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`)}</div>
-      ${(offline.short || []).length ? `<div class="dim xs">${offline.short.length} detached volume${offline.short.length === 1 ? " is" : "s are"} short of copies now.</div>` : ""}`
-      : offlineUnread ? `<div class="dim small" style="margin-top:10px">Homestead could not read whether Longhorn rebuilds copies of detached volumes. ${esc(offlineUnread)}</div>` : ""}
-    <div class="srows" style="margin-top:10px">${settingRow(`Allow apps with storage to move off a failed host ${tip("When a host fails, Longhorn keeps its storage attached to it, so apps that use that storage cannot start on another host. With this on, Longhorn deletes the failed host's pods and releases their storage.")}`,
-      ["do-nothing", "delete-both-statefulset-and-deployment-pod"].includes(cap.node_down) ? "" : `Currently set outside Homestead to ${esc(cap.node_down)}. Turning this on applies it to all apps.`,
-      `<label class="toggle"><input type="checkbox" id="lh_nodedown" data-was="${esc(cap.node_down)}" ${cap.node_down === "delete-both-statefulset-and-deployment-pod" ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`)}</div>
-    ${UI.more("Effects and risks", `<p><b>On:</b> if a host fails, apps set to move restart on another host within a few minutes, with their storage.</p>
-      <p><b>Off:</b> those apps stay stopped until the failed host is back online.</p>
-      <p><b>Storage:</b> either way, any volume with a copy on the failed host is left with one copy fewer. After ${esc(lhWaitWords(cap.replenish_wait ?? 600))}, Longhorn creates a new copy on another host if one has enough space. If none does, the volume runs with fewer copies until the failed host is back. A volume whose only copy is on the failed host is unavailable until then.</p>
-      <p><b>Risk of turning it on:</b> Homestead cannot tell a host that has failed from one that has only lost its network connection. If the host is still running, its copy of an app may keep running too, and any data that copy writes after the switch-over is lost. Leave this off if the hosts sometimes lose their network connection while still running, or if an app must never run twice.</p>`, false, "lh-nodedown-why")}
-    ${"rwx_fast_failover" in cap ? `<div class="srows" style="margin-top:10px">${settingRow(`Restart network shares quickly after a host failure ${tip("Each network share (SMB or NFS) is served from one host. With this on, Longhorn moves it to another host within about a minute of a failure. When this is off, it moves only after Kubernetes stops waiting for the host, which takes several minutes.")}`, "",
-      `<label class="toggle"><input type="checkbox" id="lh_rwxfast" ${cap.rwx_fast_failover ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`)}</div>` : ""}
-    ${cap.replenish_choices ? `<div class="f" style="margin-top:10px"><label for="lh_replenish">Wait for a failed host before copying its data again</label>
-      <select id="lh_replenish" ${admin ? "" : "disabled"}>${[...new Set([...cap.replenish_choices, cap.replenish_wait])].sort((a, b) => a - b)
-        .map(w => `<option value="${w}" ${w === cap.replenish_wait ? "selected" : ""}>${esc(lhWaitWords(w))}</option>`).join("")}</select>
-      <div class="ui-help">If the host is back within this time, only the changes are copied to it. After that, Longhorn copies its data to other hosts in full. A longer wait means less copying after a reboot or power cut, but volumes have one copy fewer for longer if a host has failed for good.</div></div>` : ""}
-    <div id="lh_nodes" class="lh-nodes">${lhNodeRows(cap)}</div>
-    <div class="dim xs" style="margin-top:10px">Largest new volume ${tip("Above a host's limit, new volumes start with a copy missing, rebuilds wait and expansions are refused. Nothing already placed is moved.")}</div><div class="row lh-largest" id="lh_largest">${lhLargest(cap)}</div>
-    <div class="dim xs" style="margin-top:8px">Only data actually written fills a disk: ${esc(sizeText((cap.nodes || []).reduce((s, n) => s + n.used_gb, 0)))} across all hosts now.</div>
-    <div class="lh-v2">
-      <div class="between"><b>V2 data engine · ${v2.enabled ? 'on' : 'off'}</b>${admin ? actionBar([
-        {label:v2.enabled?'V2 setup and status':'Set up Longhorn V2',run:'lhV2Setup()'},
-        ...(v2.enabled || v2.harvester_setting == null ? [{label:v2.enabled?'Turn off V2':'Review V2 resource cleanup',run:'lhV2Disable()',danger:!!v2.enabled}] : [])
-      ],{shown:1}) : ''}</div>
-      <div class="dim xs">Faster volumes, with requirements. Each host needs a disk given to Longhorn as a block device, and usually 2 GiB of hugepages (setup checks the requirement). V2 volumes use a separate storage class.
-        ${v2.harvester_setting !== null && v2.harvester_setting !== undefined ? "On Harvester, this changes Harvester's own setting, which sets up hugepages and the kernel modules on each host." : ""}
-        It cannot be turned off while V2 volumes exist. <a class="linkish" onclick="v2Details(true)">What each host needs</a></div>
-      ${(v2.nodes || []).length ? `<div class="lh-v2-nodes">${v2.nodes.map(n => UI.chip(`${lhShort(n.name)} · ${n.ready ? "ready" : "not ready"}`, n.ready ? "ok" : "neutral", { tip: n.missing.length ? `Needs ${n.missing.join(" and ")}` : "" })).join("")}</div>` : ""}</div>`;
+  const number = (id, label, value, min, max, help, unit = "") =>
+    `<div class="lh-limit"><label for="${id}">${label} ${tip(help)}</label>
+      <div><input id="${id}" type="number" inputmode="numeric" min="${min}" max="${max}" required value="${esc(value)}"
+        ${admin ? "" : "disabled"} ${id === "lh_over" ? 'oninput="lhPreview()"' : ""}>${unit}</div></div>`;
+  const capacity = `<div id="lh_nodes" class="lh-nodes">${lhNodeRows(cap)}</div>
+    <div class="dim small">Largest new volume ${tip("A larger volume may start with a missing copy. Existing volumes stay where they are.")}</div>
+    <div class="row lh-largest" id="lh_largest">${lhLargest(cap)}</div>
+    <p class="dim small">${esc(sizeText((cap.nodes || []).reduce((s,n) => s + n.used_gb, 0)))} in use across all hosts now.</p>`;
+  const failoverRisk = `<p>If a host loses its network connection but keeps running, the same app could run twice.
+    Changes made on the disconnected host can be lost. Leave this off for apps that must never run twice.</p>
+    <p>A volume with its only copy on the failed host stays unavailable until that host returns.</p>`;
+  const engine = `<div class="lh-engine">
+    <p>V2 volumes use a separate storage class and require a dedicated block device on each host. Setup checks memory and driver requirements.</p>
+    ${v2.harvester_setting != null ? "<p>Harvester prepares the hosts and may restart them.</p>" : ""}
+    <p>Move or remove all V2 volumes before disabling V2. <button type="button" class="linkish" onclick="v2Details(true)">Host requirements</button></p>
+    ${(v2.nodes || []).length ? `<div class="lh-v2-nodes">${v2.nodes.map(n => UI.chip(`${lhShort(n.name)} · ${n.ready ? "ready" : "not ready"}`, n.ready ? "ok" : "neutral", {tip:n.missing.length ? `Needs ${n.missing.join(" and ")}` : ""})).join("")}</div>` : ""}
+    ${admin ? actionBar([
+      {label:v2.enabled ? "V2 setup and status" : "Set up Longhorn V2",run:"lhV2Setup()"},
+      ...(v2.enabled || v2.harvester_setting == null ? [{label:v2.enabled ? "Turn off V2" : "Review V2 resource cleanup",run:"lhV2Disable()",danger:!!v2.enabled}] : [])
+    ],{shown:1}) : ""}</div>`;
+  host.innerHTML = `${UI.moduleHeader("Longhorn storage", "Settings for all storage hosts", UI.button("Disks","lhDisks()",{kind:"sm"})
+      + (admin ? "" : UI.chip("Admin managed","neutral")))}
+    <div class="lh-group">
+      <h3>Disk space</h3>
+      <div class="lh-limits">
+        ${number("lh_over","Over-provisioning",cap.over_provisioning,100,1000,"At 100%, Longhorn can allocate the size of the disk. Higher values risk running out of space if volumes fill up.","%")}
+        ${number("lh_min","Minimum free space",cap.minimal_available,0,100,"Longhorn stops placing new copies on a disk below this reserve.","%")}
+      </div>
+      ${UI.more("Capacity by host",capacity,false,"lh-capacity")}
+    </div>
+    <div class="lh-group">
+      <h3>Rebuilds and cleanup</h3>
+      ${number("lh_rebuild","Simultaneous rebuilds per host",cap.rebuild_limit ?? 2,1,10,"New Homestead installations start at 2. A lower limit reduces disk and network load but can leave copies waiting longer.")}
+      ${cap.replenish_choices ? settingRow("Wait before replacing a copy",
+        "A longer wait avoids unnecessary copying during short restarts. A failed host leaves fewer copies for longer.",
+        `<select id="lh_replenish" ${admin ? "" : "disabled"}>${[...new Set([...cap.replenish_choices, cap.replenish_wait])].sort((a,b) => a-b)
+          .map(w => `<option value="${w}" ${w === cap.replenish_wait ? "selected" : ""}>${esc(lhWaitWords(w))}</option>`).join("")}</select>`) : ""}
+      ${offline ? settingRow("Rebuild copies of detached volumes",
+        "Repair missing copies even when no app is using the volume." + ((offline.short || []).length ? ` ${offline.short.length} detached volume${offline.short.length === 1 ? " is" : "s are"} short of copies now.` : ""),
+        `<label class="toggle"><input type="checkbox" id="lh_offline" ${offline.enabled ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`)
+        : offlineUnread ? `<div class="dim small">Homestead could not read whether Longhorn rebuilds copies of detached volumes. ${esc(offlineUnread)}</div>` : ""}
+      ${typeof offline?.cleanup_verified_replicas === "boolean" ? settingRow("Automatically clean up unused copies",
+        "Permanently delete leftover data only after all requested copies are healthy on separate hosts. At least two copies must remain.",
+        `<label class="toggle"><input type="checkbox" id="lh_cleanup" ${offline.cleanup_verified_replicas ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`) : ""}
+      ${offline?.cleanup_verified_replicas != null || cap.orphan_auto_removal ? UI.more("How cleanup works", (typeof offline?.cleanup_verified_replicas === "boolean"
+        ? "<p>Homestead waits one hour after discovery, then checks healthy copies for 15 minutes. Detached volumes are skipped.</p>" : "")
+        + (cap.orphan_auto_removal ? `<p id="lh_orphan_auto"><b>Longhorn’s separate policy</b><br>${esc(cap.orphan_auto_removal.said)} Changing Homestead cleanup leaves this policy unchanged.</p>` : ""), false, "lh-cleanup") : ""}
+    </div>
+    <div class="lh-group">
+      <h3>Host failure</h3>
+      ${settingRow("Move apps with storage off a failed host",
+        (["do-nothing","delete-both-statefulset-and-deployment-pod"].includes(cap.node_down) ? "" : `Current policy: ${esc(cap.node_down)}. `) +
+        "Restart eligible apps elsewhere. A network outage can leave two instances running and cause data loss.",
+        `<label class="toggle"><input type="checkbox" id="lh_nodedown" data-was="${esc(cap.node_down)}" ${cap.node_down === "delete-both-statefulset-and-deployment-pod" ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`)}
+      ${"rwx_fast_failover" in cap ? settingRow(`Restart network shares quickly after a host failure ${tip("On a cluster with multiple hosts, Longhorn moves shares within about a minute of a failure. With this off, recovery starts once Kubernetes marks the host as not ready, about a minute after the host stops answering. Shares usually return two or three minutes after the host stops answering.")}`, cap.nodes?.length === 1
+        ? "Leave this off on a single host so shares can restart after a power cut."
+        : "Move SMB and NFS shares to another host sooner.",
+        `<label class="toggle"><input type="checkbox" id="lh_rwxfast" ${cap.rwx_fast_failover ? "checked" : ""} ${admin ? "" : "disabled"}><span></span></label>`) : ""}
+      ${UI.more("Effects and risks",failoverRisk,false,"lh-nodedown-why")}
+    </div>
+    <div class="lh-group">${UI.more(`V2 data engine · ${v2.enabled ? "On" : "Off"}`,engine,false,"lh-v2")}</div>`;
+  for (const el of host.querySelectorAll("input, select")) el.dataset.saved = lhInputValue(el);
 }
 window.lhSettingsPaint = lhSettingsPaint;
 
@@ -118,21 +129,60 @@ function lhNodeDownChoice() {
   const was = box.dataset.was === "delete-both-statefulset-and-deployment-pod";
   return box.checked === was ? "" : box.checked ? "delete-both-statefulset-and-deployment-pod" : "do-nothing";
 }
+const lhInputValue = el => String(el.type === "checkbox" ? el.checked : el.value);
+
 window.lhSettingsSave = async () => {
-  const body = { over_provisioning: +$("#lh_over").value, minimal_available: +$("#lh_min").value,
-    node_down: lhNodeDownChoice(), ...($("#lh_rebuild") ? { rebuild_limit: +$("#lh_rebuild").value } : {}),
-    ...($("#lh_rwxfast") ? { rwx_fast_failover: $("#lh_rwxfast").checked } : {}),
-    ...($("#lh_replenish") ? { replenish_wait: +$("#lh_replenish").value } : {}) };
+  const host = $("#lhSettingsCard");
+  if (!host) throw new Error("Reopen storage settings before saving.");
+  const edits = [...host.querySelectorAll("input, select")].filter(el =>
+    !el.disabled && el.dataset.saved !== undefined && el.dataset.saved !== lhInputValue(el));
+  for (const el of edits) {
+    if (el.validity && !el.validity.valid) window.hardwarePanel?.("lhSettingsCard");
+    if (!el.reportValidity()) throw new Error("Check the highlighted storage setting.");
+  }
+  const keys = {lh_over:"over_provisioning",lh_min:"minimal_available",lh_rebuild:"rebuild_limit",
+    lh_replenish:"replenish_wait",lh_rwxfast:"rwx_fast_failover",lh_nodedown:"node_down"};
+  const values = {};
+  for (const el of edits) {
+    if (keys[el.id]) values[keys[el.id]] = el.id === "lh_nodedown" ? lhNodeDownChoice()
+      : el.type === "checkbox" ? el.checked : Number(el.value);
+  }
+  const writes = [];
+  if (Object.keys(values).length) writes.push(["settings",values,edits.filter(el => keys[el.id])]);
+  for (const [id,endpoint] of [["lh_offline","offline-rebuilding"],["lh_cleanup","replica-cleanup/setting"]]) {
+    const field = edits.find(el => el.id === id);
+    if (field) writes.push([endpoint,{enabled:field.checked},[field]]);
+  }
+  let saved = 0;
+  const controls = [...host.querySelectorAll("input:enabled,select:enabled")];
+  controls.forEach(el => { el.disabled = true; });
   try {
-    const r = await api("/api/longhorn/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const offline = $("#lh_offline"), was = STATE.data.lhOffline;
-    if (offline && was && offline.checked !== !!was.enabled)
-      await api("/api/longhorn/offline-rebuilding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: offline.checked }) });
-    toast(r.detail, "ok"); lhSettingsPaint();
-  } catch (e) { toast(e.message, "bad"); throw e; }
+    for (const [endpoint,body,fields] of writes) {
+      const result = await api("/api/longhorn/" + endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      if (!result || result.ok === false || ("enabled" in body ? result.enabled !== body.enabled : result.ok !== true))
+        throw new Error("Storage could not confirm the change. Check the setting and try again.");
+      for (const el of fields) {
+        el.dataset.saved = lhInputValue(el);
+        if (el.id === "lh_nodedown") el.dataset.was = body.node_down;
+        STATE.settingsDirty?.delete("lh:" + el.id);
+        saved++;
+      }
+    }
+  } catch (error) {
+    if (saved) {
+      settingsDirtyPaint();
+      throw new Error(`${saved} storage ${saved === 1 ? "change saved" : "changes saved"}. Check the remaining settings. ${error.message}`);
+    }
+    throw error;
+  } finally {
+    controls.forEach(el => { el.disabled = false; });
+  }
+  if (edits.length === 1 && edits[0].id === "lh_cleanup")
+    return edits[0].checked ? "Automatic cleanup enabled" : "Automatic cleanup disabled";
+  return "Storage settings saved";
 };
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  lhLevel, lhShort, lhNodeRows, lhLargest, lhCapacityCard, lhSettingsPaint, lhWaitWords, lhNodeDownChoice
+  lhLevel, lhShort, lhNodeRows, lhLargest, lhSettingsPaint, lhWaitWords, lhNodeDownChoice, lhInputValue
 };

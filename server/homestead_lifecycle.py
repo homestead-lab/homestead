@@ -58,30 +58,6 @@ def _bust(*keys):
     CACHE.drop_where(_cache, lambda k: not keys or k.startswith(keys))
 
 
-# --------------------------------------------------------------- move
-def move_workload(ns, name, node):
-    """Pin a Deployment to a node (or unpin) and force it to reschedule.
-
-    RWO volumes mean the pod must fully terminate before it can attach on the
-    target, so this is Recreate + a rollout, not a live move.
-    """
-    dep = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
-    spec = dep["spec"]["template"]["spec"]
-    sel = spec.setdefault("nodeSelector", {})
-    if node:
-        sel["kubernetes.io/hostname"] = node
-    else:
-        sel.pop("kubernetes.io/hostname", None)
-    if not sel:
-        spec.pop("nodeSelector", None)
-    dep["spec"].setdefault("strategy", {})["type"] = "Recreate"
-    dep["spec"]["template"].setdefault("metadata", {}).setdefault("annotations", {})[
-        NAMES.key("movedAt")] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    ksend("PUT", f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", dep)
-    _bust("wl", "ov", "flow")
-    return {"ok": True, "moved": name, "to": node or "any node"}
-
-
 # --------------------------------------------------------------- VM actions
 def vm_migrate(ns, name, target=None):
     """Live-migrate a running VM. KubeVirt picks the target unless one is given."""

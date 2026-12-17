@@ -441,6 +441,19 @@ class JobTests(unittest.TestCase):
         self.assertEqual("failed", state)
         self.assertIn("lab/frigate restarted on k2, not k1", message)
 
+    def test_one_removed_while_it_restarts_is_skipped_and_the_run_goes_on(self):
+        # #1716: the move stage skipped a removed app; the starting stage failed the whole run.
+        C.status(self.item)
+        self.assertEqual("starting", self.item["ref"]["stage"])
+        self.c.kube.discard("/apis/apps/v1/namespaces/lab/deployments/frigate")
+        state, _, message = C.status(self.item)
+        self.assertEqual("running", state)
+        self.assertIn("it was removed", message)
+        self.assertEqual(("move", 1), (self.item["ref"]["stage"], self.item["ref"]["index"]))
+        state, _, message = C.status(self.item)
+        self.assertEqual("succeeded", state)
+        self.assertIn("lab/frigate: it was removed", message)
+
     def test_a_null_budget_list_moves_nothing(self):
         """Budgets are checked again before each move: an answer of null is
         not "no budgets"."""
@@ -722,7 +735,7 @@ class PickedTests(unittest.TestCase):
         self.assertEqual("viewer", C.ROUTES[("POST", "/api/workloads/rebalance/review")][0])
 
 
-class PickedJobTests(unittest.TestCase):
+class PickedJobFixture(unittest.TestCase):
     def setUp(self):
         self.c = Hosts(self)
         for name in ("frigate", "ha", "tiny"):
@@ -740,6 +753,12 @@ class PickedJobTests(unittest.TestCase):
             reply = C.start_run(ROUTES.Request("POST", "/api/workloads/rebalance", {}, body, "op", "admin"))
         return reply, start
 
+    def item(self, picks):
+        _, start = self.started(picks)
+        return {"id": "op1", "ref": start.call_args[0][4]}
+
+
+class PickedJobTests(PickedJobFixture):
     def test_picks_start_a_job_that_stops_on_failure(self):
         reply, start = self.started([{"id": "lab/ha", "to": "k1"}])
         self.assertEqual(202, reply.code)
@@ -755,10 +774,6 @@ class PickedJobTests(unittest.TestCase):
         self.assertEqual(409, reply.code)
         self.assertIn("rows", reply.body["plan"])
 
-    def item(self, picks):
-        _, start = self.started(picks)
-        return {"id": "op1", "ref": start.call_args[0][4]}
-
     def test_a_change_before_a_move_fails_the_job_and_leaves_the_rest(self):
         item = self.item([{"id": "lab/ha", "to": "k1"}, {"id": "lab/tiny", "to": "k3"}])
         self.c.edit_dep("ha", lambda dep: dep["metadata"].update(generation=2))
@@ -768,6 +783,16 @@ class PickedJobTests(unittest.TestCase):
         self.assertIn("lab/ha", message)
         self.assertIn("not reached", message)
         self.assertEqual([], self.c.moved)
+
+    def test_a_pick_removed_while_it_restarts_stops_with_the_summary(self):
+        item = self.item([{"id": "lab/ha", "to": "k1"}, {"id": "lab/tiny", "to": "k3"}])
+        self.assertEqual("running", C.status(item)[0])            # moved, now starting
+        self.c.kube.discard("/apis/apps/v1/namespaces/lab/deployments/ha")
+        state, _, message = C.status(item)
+        self.assertEqual("failed", state)
+        self.assertEqual(["failed", "not reached"], [r["result"] for r in item["ref"]["results"]])
+        self.assertIn("it was removed", message)
+        self.assertIn("not reached", message)
 
     def test_balance_still_skips_and_carries_on(self):
         moves = C.reviewed(C.plan()["moves"], [], C.plan()["review_token"])
@@ -787,7 +812,7 @@ class PickedJobTests(unittest.TestCase):
         self.assertEqual("moved", item["ref"]["results"][0]["result"])
 
 
-class ReviewFixTests(PickedJobTests):
+class ReviewFixTests(PickedJobFixture):
     """The final review's findings (#366)."""
     def test_a_budget_tightened_after_the_start_stops_a_chosen_move(self):
         item = self.item([{"id": "lab/ha", "to": "k1"}])

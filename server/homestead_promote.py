@@ -302,9 +302,14 @@ def plan(node):
                     ("two members need both: add a third soon" if after == 2 else
                      "losing any one keeps the cluster up" if after % 2 else "an even count adds no failure margin"))
     pods = [x for x in kget("/api/v1/pods").get("items", []) if (x.get("spec") or {}).get("nodeName") == node]
-    local = MAINTENANCE.inventory(kget, pods).get("local_storage") or []
+    stored = MAINTENANCE.inventory(kget, pods).get("local_storage") or []
+    local = [r for r in stored if MAINTENANCE.on_host(r)]
     if local:
         warnings.append("Kept on this host, waiting for it: " + ", ".join(str(r.get("pod") or r) for r in local[:6]))
+    shares = [f"{r.get('pod')} ({r.get('source')})" for r in stored if not MAINTENANCE.on_host(r)]
+    if shares:
+        warnings.append("These apps use a shared folder on a file server. Each must be able to reach it when it starts again: "
+                        + ", ".join(shares[:6]))
     warnings.append(f"{node} is out of service for several minutes while k3s reinstalls")
     facts = {"uid": (host.get("metadata") or {}).get("uid", ""), "version": version,
              "server": (p.get("control_plane") or [""])[0], "settings": shared, "host_settings": host_settings,
@@ -380,12 +385,31 @@ def start(node, review_token):
     return item
 
 
+def _worker_gone(item):
+    """Whether no other copy of Homestead still works on the job: none named,
+    this one, or the named one gone: its pod, or its container restarted
+    since it claimed the job (as a power job's takeover asks). A new leader
+    that relaunched while the old worker still drained would drain the host
+    twice (#1734)."""
+    ref = item.get("ref") or {}
+    worker = ref.get("worker")
+    if not worker or worker == POD:
+        return True
+    import homestead_power_jobs as POWER_JOBS   # it imports most of what this module does
+    return POWER_JOBS.power_worker_gone(worker, ref.get("worker_restarts"))
+
+
 def _launch(op_id, ref):
     with _ACTIVE_LOCK:
         if op_id in _ACTIVE:
             return
         _ACTIVE.add(op_id)
     _thread(lambda: _prepare(op_id, ref))
+
+
+def _still_mine(op_id):
+    job = next((i for i in OPS_READ() if i.get("id") == op_id), None)
+    return bool(job) and (job.get("ref") or {}).get("worker") in (None, POD)
 
 
 class _Stopped(Exception):
@@ -419,7 +443,11 @@ def _prepare(op_id, ref):
         job = next((i for i in OPS_READ() if i.get("id") == op_id), None)
         if not job or job.get("status") != "running":
             raise _Stopped()
-        OPS_RECORD(op_id, ref.get("phase", "draining"), 15, f"Preparing {node}", worker=POD)
+        # Only from the worker this copy saw gone: two new leaders never both claim it.
+        before = (job.get("ref") or {}).get("worker")
+        import homestead_power_jobs as POWER_JOBS
+        OPS_RECORD(op_id, ref.get("phase", "draining"), 15, f"Preparing {node}", worker=POD,
+                   worker_restarts=POWER_JOBS.own_restarts(), **({"expect_worker": before} if before else {}))
         if ref.get("phase", "draining") == "draining":
             # Another change on the host refuses now, with its reason, rather
             # than after a drain for nothing. The reinstall takes the lease
@@ -444,7 +472,7 @@ def _prepare(op_id, ref):
             launching = False    # refused before anything ran there
             raise
         if "STARTED" not in out:
-            raise ValueError(f"the reinstall on {node} did not confirm it started: {(err or out)[-200:]}")
+            raise OPS.HostOutput(f"the reinstall on {node} did not confirm it started", err or out)
         record("running", 45, f"Reinstalling k3s on {node} as a server", running_since=time.time())
     except (_Stopped, OPS.Superseded):
         pass
@@ -452,11 +480,13 @@ def _prepare(op_id, ref):
         try:
             if launching:
                 # It may have started: the host's marker and status file decide.
-                record("launching", 45, f"Homestead could not confirm that the reinstall on {node} started ({str(error)[:160]}). "
-                                        "Watching the host.", running_since=time.time())
-            else:
+                record("launching", 45, OPS.with_output(f"Homestead could not confirm that the reinstall on {node} started "
+                                                        f"({str(error)[:160]}). Watching the host", error),
+                       running_since=time.time())
+            elif _still_mine(op_id):
+                # Never the host another worker carries on draining (#1734).
                 NODE_ACTIONS.set_cordon(node, False)
-                record("failed", 100, f"{node} was not changed: {_drain_text(str(error))}"[:400])
+                record("failed", 100, OPS.with_output(f"{node} was not changed: {_drain_text(str(error))}"[:400], error))
         except Exception:
             pass
     finally:
@@ -504,7 +534,7 @@ def status(item, now=None):
     ref, now = item["ref"], now or time.time()
     node, phase = ref["node"], ref.get("phase", "draining")
     if phase in ("draining", "writing"):
-        if is_leader():
+        if is_leader() and _worker_gone(item):
             _launch(item["id"], ref)
         return "running", item.get("progress") or 10, item.get("message") or f"Moving apps off {node}"
     if phase in ("launching", "running"):
@@ -526,7 +556,10 @@ def status(item, now=None):
             if now - since > RUN_LIMIT:
                 return "failed", 100, f"No result from {node} after {RUN_LIMIT // 60} minutes. See {LOG} there."
             ref["phase"] = "running"
-            return "running", 55, f"Reinstalling k3s on {node}" + (f": {state['last']}" if state and state["last"] else "")
+            if state and state["last"]:
+                OPS.note_output(item, [state["last"]])
+                return "running", 55, f"Reinstalling k3s on {node}. Its latest output is in the job's Log."
+            return "running", 55, f"Reinstalling k3s on {node}"
         if state["code"] == "20":
             NODE_ACTIONS.set_cordon(node, False)
             return "failed", 100, (f"{node} could not download the k3s installer, so nothing was removed: it is still an app "
@@ -541,7 +574,10 @@ def status(item, now=None):
             except ValueError:
                 joined = None
             if joined is None:
-                return "failed", 100, (f"The reinstall on {node} stopped with code {state['code']}: {state['last']}. "
+                if state["last"]:
+                    OPS.note_output(item, [state["last"]])
+                said = ". Its last output is in the job's Log" if state["last"] else ""
+                return "failed", 100, (f"The reinstall on {node} stopped with code {state['code']}{said}. "
                                        f"The agent has been removed, and k3s is as the installer left it. See {LOG} there. Check "
                                        f"Cluster for {node} among the etcd members. To bring it back as an app host, run this "
                                        f"there: {_rejoin()}")

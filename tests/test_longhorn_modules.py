@@ -107,7 +107,7 @@ class LonghornModuleTests(unittest.TestCase):
                 self.assertNotIn(name, seen, f"{name} is defined twice")
                 self.assertNotIn(name, OWN, f"{part.__name__}.{name} is homestead_longhorn's")
                 seen.add(name)
-        self.assertEqual(65, len(seen))  # refusal: Longhorn's error answer as summary and full (#749)
+        self.assertEqual(70, len(seen))  # carry_schedules and _schedule_labels (#09-5); a backup's delete review
         self.assertIn("TRIM_JOB", seen)
         self.assertIn("K8S_LABEL", seen)
 
@@ -136,7 +136,9 @@ class LonghornModuleTests(unittest.TestCase):
             self.assertEqual(0, done.returncode, f"importing {name} first: {done.stderr}")
 
     def test_the_routes_and_the_job_store_entry_stay_on_homestead_longhorn(self):
-        self.assertEqual(17, len(LH.ROUTES))
+        self.assertEqual(20, len(LH.ROUTES))
+        for method in ("GET", "POST"):
+            self.assertEqual("admin", LH.ROUTES[method, "/api/lh/restart-prep"][0])
         self.assertTrue(all(path.startswith("/api/lh/") for _, path in LH.ROUTES))
         for part in PARTS:
             self.assertFalse(hasattr(part, "ROUTES"), part.__name__)
@@ -144,6 +146,7 @@ class LonghornModuleTests(unittest.TestCase):
         ops = SimpleNamespace(RESOLVERS={})
         LH.register(ops)
         self.assertIs(JOBS.run_status, ops.RESOLVERS["protect-run"])
+        self.assertIs(LH.PREP.resolve, ops.RESOLVERS["restart-prep"])
 
     def test_what_bind_sets_reaches_the_moved_code(self):
         saved = {name: getattr(LH, name) for name in BOUND}
@@ -222,20 +225,20 @@ class LonghornModuleTests(unittest.TestCase):
         }
         found = []
         trees = {path: SS.tree(path) for path in SS.test_files()}
-        imported = {path.stem: SS.import_aliases(tree, "homestead_longhorn") for path, tree in trees.items()}
+        imported = {path.stem: SS.import_aliases(path, "homestead_longhorn") for path in trees}
         # Which attribute of a server module is homestead_longhorn.
         holds = {path.stem: SS.import_aliases(path, "homestead_longhorn") for path in SS.server_files()}
         for stem in bound_holders():
             holds[stem].add("LH")
         strings = ("homestead_longhorn.",) + tuple(f"{stem}.{alias}." for stem, aliases in holds.items()
                                                    for alias in aliases)
-        for path, tree in trees.items():
-            aliases = imported[path.stem] | {a.asname or a.name for node in ast.walk(tree)
+        for path in trees:
+            aliases = imported[path.stem] | {a.asname or a.name for node in SS.imports(path)
                                              if isinstance(node, ast.ImportFrom) and node.module in imported
                                              for a in node.names if a.name in imported[node.module]}
-            modules = {a.asname or a.name: holds[a.name] for node in ast.walk(tree) if isinstance(node, ast.Import)
+            modules = {a.asname or a.name: holds[a.name] for node in SS.imports(path) if isinstance(node, ast.Import)
                        for a in node.names if holds.get(a.name)}
-            parts = {a.asname or a.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+            parts = {a.asname or a.name for node in SS.imports(path) if isinstance(node, ast.Import)
                      for a in node.names if a.name in NAMES[:-1]}
 
             def longhorn(node):
@@ -243,7 +246,7 @@ class LonghornModuleTests(unittest.TestCase):
                     (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                      and node.attr in modules.get(node.value.id, ()))
 
-            for node in ast.walk(tree):
+            for node in SS.nodes(path):
                 name = None
                 if isinstance(node, (ast.Assign, ast.AugAssign)):
                     for target in getattr(node, "targets", [getattr(node, "target", None)]):

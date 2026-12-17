@@ -113,7 +113,7 @@ rules:
     verbs: [get, list, watch]
   - apiGroups: ["longhorn.io"]
     resources: [settings]
-    resourceNames: [allow-instance-manager-automatic-upgrade, instance-manager-upgrade-timeout]
+    resourceNames: [allow-instance-manager-automatic-upgrade, instance-manager-upgrade-timeout, node-drain-policy]
     verbs: [get, patch]
   # Image cache: which nodes hold a copy of each VM image.
   - apiGroups: ["longhorn.io"]
@@ -244,6 +244,32 @@ rules:
   - apiGroups: ["helm.cattle.io"]
     resources: [helmcharts]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Who can reach what: counts the routes of Traefik, Gateway API and other
+  # ingress controllers, one object of each kind at most, only to know
+  # whether a route Homestead does not read may publish an app (none is read
+  # into the map). Read only; named here so it does not rest on the
+  # Resources rule below.
+  - apiGroups: ["traefik.io", "traefik.containo.us"]
+    resources: [ingressroutes, ingressroutetcps, ingressrouteudps]
+    verbs: [get, list]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: [httproutes, grpcroutes, tlsroutes, tcproutes, udproutes]
+    verbs: [get, list]
+  - apiGroups: ["projectcontour.io"]
+    resources: [httpproxies]
+    verbs: [get, list]
+  - apiGroups: ["networking.istio.io"]
+    resources: [gateways]
+    verbs: [get, list]
+  - apiGroups: ["configuration.konghq.com"]
+    resources: [tcpingresses, udpingresses]
+    verbs: [get, list]
+  - apiGroups: ["route.openshift.io"]
+    resources: [routes]
+    verbs: [get, list]
+  - apiGroups: ["apisix.apache.org"]
+    resources: [apisixroutes]
+    verbs: [get, list]
   # Reconcile now (#742): an admin asks Flux to apply an app again, as
   # `flux reconcile` does, by setting one annotation on the Kustomization or
   # HelmRelease that applies it. Named here, patch only, so it does not rest
@@ -421,7 +447,7 @@ metadata:
   labels:
     app: homestead
   annotations:
-    homestead.io/update-sources: '{"homestead":"ghcr.io/homestead-lab/homestead:2.9.0"}'
+    homestead.io/update-sources: '{"homestead":"ghcr.io/homestead-lab/homestead:2.10.0"}'
 spec:
   replicas: 1
   strategy:
@@ -444,7 +470,9 @@ spec:
       securityContext:
         fsGroup: 10001
         fsGroupChangePolicy: OnRootMismatch
-      terminationGracePeriodSeconds: 10
+      # Long enough for a stopping copy to leave the Service and finish what is
+      # in flight (server/homestead_shutdown.py).
+      terminationGracePeriodSeconds: 30
       tolerations:
         - key: node.kubernetes.io/unreachable
           operator: Exists
@@ -456,7 +484,7 @@ spec:
           tolerationSeconds: 15
       initContainers:
         - name: data-permissions
-          image: ghcr.io/homestead-lab/homestead:2.9.0
+          image: ghcr.io/homestead-lab/homestead:2.10.0
           imagePullPolicy: IfNotPresent
           command: ["sh", "-c", "chown 10001:10001 /data && chmod 0770 /data"]
           securityContext:
@@ -473,7 +501,7 @@ spec:
               mountPath: /data
       containers:
         - name: homestead
-          image: ghcr.io/homestead-lab/homestead:2.9.0
+          image: ghcr.io/homestead-lab/homestead:2.10.0
           imagePullPolicy: IfNotPresent
           env:
             - name: PORT

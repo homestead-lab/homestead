@@ -5,6 +5,7 @@ import tempfile
 import time
 import threading
 import unittest
+import urllib.error
 from unittest import mock
 from pathlib import Path
 
@@ -63,6 +64,30 @@ class ImageUpdateTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_failed_preview_is_distinct_from_a_current_image_and_retries_fresh(self):
+        current = "sha256:" + "a" * 64
+        self.dep["spec"]["template"]["spec"]["containers"][0]["image"] = "nginx@" + current
+        self.dep["metadata"]["annotations"][updates.TRACKED] = json.dumps({"demo":"nginx:latest"})
+        with mock.patch.object(REGISTRY, "manifest_info") as read:
+            for failure in (TimeoutError(), urllib.error.URLError(TimeoutError("timed out")),
+                            urllib.error.HTTPError("https://registry", 504, "timeout", {}, None)):
+                read.side_effect = failure
+                with self.assertRaisesRegex(ROLLOUTS.ImageCheckFailed, "timed out.*lab/demo"):
+                    ROLLOUTS.prepare_update("lab", "demo")
+            read.side_effect = urllib.error.HTTPError("https://registry", 429, "limited", {}, None)
+            with mock.patch.object(checks, "_last_known", return_value=dict(stale=True, available=True)):
+                with self.assertRaisesRegex(ROLLOUTS.ImageCheckFailed, "wait.*lab/demo"):
+                    ROLLOUTS.prepare_update("lab", "demo")
+            read.side_effect = None
+            read.return_value = {"digest":current, "children":[]}
+            with self.assertRaisesRegex(ValueError, "no image update is currently available"):
+                ROLLOUTS.prepare_update("lab", "demo")
+            new = "sha256:" + "b" * 64
+            read.return_value = {"digest":new, "children":[]}
+            result = ROLLOUTS.prepare_update("lab", "demo")
+            self.assertIn(new, result["proposed"]["spec"]["template"]["spec"]["containers"][0]["image"])
+        self.assertEqual([], self.sent)
 
     def test_review_discovery_does_not_persist_running_digest(self):
         pod = {"metadata": {"namespace": "lab", "labels": {"app": "demo"}},
@@ -235,8 +260,8 @@ class ImageUpdateTests(unittest.TestCase):
 
     def test_semver_stays_in_current_major(self):
         tags = ["1.9.1", "1.10.0", "2.0.0", "edge", "1.10.0-rc1"]
-        self.assertEqual("1.10.0", REGISTRY.newer_semver("1.9.0", tags))
-        self.assertIsNone(REGISTRY.newer_semver("latest", tags))
+        self.assertEqual("1.10.0", REGISTRY.newer_version("1.9.0", tags))
+        self.assertIsNone(REGISTRY.newer_version("latest", tags))
 
     def test_multiarch_child_digest_is_not_a_false_update(self):
         child = "sha256:" + "a" * 64
@@ -317,7 +342,7 @@ class ImageUpdateTests(unittest.TestCase):
                             "current_digest": "sha256:" + "d" * 64,
                             "candidate": "docker.io/library/nginx:1.28.0",
                             "remote_digest": digest}]}
-            result = ROLLOUTS.apply_update("lab", "demo")
+            result = ROLLOUTS.commit_prepared(ROLLOUTS.prepare_update("lab", "demo"))
         finally:
             checks._check_deployment = original
         image = self.dep["spec"]["template"]["spec"]["containers"][0]["image"]
@@ -358,7 +383,7 @@ class ImageUpdateTests(unittest.TestCase):
                             "current_digest": old_digest,
                             "candidate": "ghcr.io/homestead-lab/homestead:2.8.37",
                             "remote_digest": new_digest}]}
-            ROLLOUTS.apply_update("lab", "demo")
+            ROLLOUTS.commit_prepared(ROLLOUTS.prepare_update("lab", "demo"))
         finally:
             checks._check_deployment = original
 

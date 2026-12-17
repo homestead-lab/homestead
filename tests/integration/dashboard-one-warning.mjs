@@ -36,5 +36,31 @@ try{for(const width of [1440,390]){
  await page.screenshot({path:`${out}/dashboard-warning-${width}.png`});
  await callout.getByRole('button',{name:'Review'}).click();await page.locator('#clusterHealth').waitFor();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ // The disk holding the last copy belongs in the visible headline, including on a phone.
+ const headline='archive rebuild failed 33 times. Its only complete copy is on source/sda, which reports 1 pending sector.';
+ await page.evaluate(async title=>{
+   const read=window.api;
+   const failure={headline:title,count:33,advice:'Preserve the snapshot chain.',reason:'read error'};
+   const detail='Current attempt 51%. Preserve the snapshot chain. Latest error: read error';
+   window.api=async(path,opts)=>{
+     const data=await read(path,opts);
+     if(path==='/api/overview')return {...data,health:'critical',health_issues:[{kind:'Volume',name:'archive',severity:'critical',rebuild_failed:true,headline:title,detail,reason:title+' '+detail,retry_pct:51}]};
+     if(path==='/api/volumes')return [{...data[0],pvc_name:'archive',rebuild_failure:failure,rebuild:{pct:51,replicas:1},restore:null}];
+     if(path==='/api/alerts')return {...data,active:[{key:'health:Volume:archive',title,body:detail,severity:'critical'}]};
+     return data;
+   };
+   await go('dash');
+ },headline);
+ await callout.getByText(headline,{exact:true}).waitFor();
+ await callout.getByText('Current attempt 51%',{exact:true}).waitFor();
+ await page.evaluate(()=>go('storage'));
+ const copies=page.locator('.voltable .volcopies');
+ await copies.getByText(headline,{exact:false}).first().waitFor();
+ assert.match(await copies.innerText(),/Current attempt 51%/);
+ await page.getByRole('button',{name:'Open details for archive'}).click();
+ await page.getByRole('alert').getByText(headline,{exact:true}).waitFor();
+ await page.evaluate(()=>pwaAlertsDialog());
+ await page.locator('#pwaAlertsDialog').getByText(headline,{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  assert.deepEqual(errors,[]);await page.close();console.log(`Dashboard one warning passed at ${width}px`);
 }}finally{await browser.close();}

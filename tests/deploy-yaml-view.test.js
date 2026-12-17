@@ -44,7 +44,7 @@ test("A new app's review shows the whole app as YAML for git, with Copy and Down
   const html = t.html();
   assert.match(html, /YAML for git/);
   assert.match(html, /kind: PersistentVolumeClaim/);
-  assert.match(html, /The whole app in one file: its Deployment, Service and new volume claims/);
+  assert.match(html, /Includes the Deployment, Service and new volume claims/);
   assert.doesNotMatch(html, /Services and volumes are not in it/);
   assert.match(html, /Secret <span class="mono">demo-env<\/span> \(keys <span class="mono">demo\.DB_PASSWORD<\/span>\)/);
   assert.doesNotMatch(html, /JSON\.stringify|&quot;deployment&quot;/);
@@ -105,7 +105,7 @@ test("An app with neither has no deploy-time line", async () => {
 // The demo answers as the server does (#920 review): a non-root user the deploy names is
 // a sure init container, root none, an owner only the image would name a "may".
 test("The demo's deploy-time additions follow run_as_user as the server's do", () => {
-  const source = require("./helpers/between")(fs.readFileSync("web/js/demo.js", "utf8"), "function demoDeployYaml(", "function demoPorts(");
+  const source = require("./helpers/between")(require("./helpers/demo-source")(), "function demoDeployYaml(", "let portalLinks");
   const demo = vm.runInNewContext(`(${source.trim()})`);
   const volume = [{ type: "pvc", create: true, path: "/config", source: "demo-config" }];
   const plain = value => JSON.parse(JSON.stringify(value));      // out of the vm's own realm

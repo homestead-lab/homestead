@@ -70,6 +70,33 @@ class PickTests(unittest.TestCase):
         self.assertIsNone(self.pick([workload()], [entry()], ops=[{"kind": AU.KIND, "status": "running"}]))
         self.assertIsNotNone(self.pick([workload()], [entry()], ops=[{"kind": AU.KIND, "status": "failed"}]))
 
+    def cancelled(self, closes=2000.0, offered=None, name="sonarr"):
+        """A person's cancel of this app's automatic update, as the job list shows it."""
+        return {"kind": AU.KIND, "status": "cancelled", "auto_update": {
+            "namespace": "lab", "name": name, "window_closes": closes,
+            "offered": offered if offered is not None else AU.offered({"workloads": [entry()]}, "lab", "sonarr")}}
+
+    def test_a_cancelled_update_is_not_started_again_in_the_same_window(self):
+        # #1716: a cancel before install said the update was not installed; the next tick installed it.
+        picked = AU.pick([workload()], {"workloads": [entry()]}, {}, [self.cancelled()], True, "maintenance_window", now=1000.0)
+        self.assertIsNone(picked)
+
+    def test_another_app_still_goes(self):
+        picked = AU.pick([workload(), workload("radarr")], {"workloads": [entry(), entry("radarr")]}, {},
+                         [self.cancelled()], True, "maintenance_window", now=1000.0)
+        self.assertEqual("radarr", picked["name"])
+
+    def test_it_goes_again_once_the_window_has_closed(self):
+        picked = AU.pick([workload()], {"workloads": [entry()]}, {}, [self.cancelled(closes=900.0)], True,
+                         "maintenance_window", now=1000.0)
+        self.assertEqual("sonarr", picked["name"])
+
+    def test_a_newer_update_goes_in_the_same_window(self):
+        newer = entry()
+        newer["images"][0]["remote_digest"] = "sha256:" + "b" * 64
+        picked = AU.pick([workload()], {"workloads": [newer]}, {}, [self.cancelled()], True, "maintenance_window", now=1000.0)
+        self.assertEqual("sonarr", picked["name"])
+
     def test_an_image_error_holds_it_back(self):
         bad = entry()
         bad["images"].append({"container": "side", "available": False, "error": "registry authentication required"})

@@ -58,6 +58,7 @@ import homestead_storage_guard as STORAGE_GUARD
 import homestead_storage_pending as STORAGE_PENDING
 import homestead_storage_runtime as STORAGE_RUNTIME
 import homestead_storage_workflow as STORAGE_WORKFLOW
+import homestead_volume_rename as VOLUME_RENAME
 import homestead_weekly_trim as WEEKLY_TRIM
 import homestead_workloads as WORKLOADS
 
@@ -420,13 +421,22 @@ def _host_fix_loop():
     limits a busy node outgrows (homestead_host_limits.py), what a node that
     joined later needs to match the others (homestead_node_parity.py), the installer's
     auto-deploy files (homestead_manifests.py), and a second default storage
-    class; and VMs still holding an ISO read-only. Checked a minute after
-    starting, then every ten minutes."""
+    class; and VMs still holding an ISO read-only; and a linked clusters' key
+    change that was not finished. Checked a minute after starting, then every
+    ten minutes."""
     time.sleep(60)
     while True:
         if LEADER.is_leader():
             try:
                 with self_data_activity():
+                    # A key change made here whose key was not stored, finished.
+                    # First, so a tick below that fails cannot keep it from running.
+                    try:
+                        finished = FLEET.finish_key_change()
+                        if finished:
+                            print(f"linked clusters: {finished}", flush=True)
+                    except Exception as error:
+                        print(f"linked clusters: key change not finished: {str(error)[:160]}", flush=True)
                     for node, change in HOST_LIMITS.tick().items():
                         print(f"platform: {node}: inotify limits raised ({change})", flush=True)
                     # VMs start on kernels that stack AppArmor profiles (homestead_apparmor_fix).
@@ -548,7 +558,6 @@ def _pvc_rows(namespace):
 
 
 # Which classes are Harvester's own, made for one thing, or usable: homestead_storage_classes.
-INTERNAL_STORAGE_CLASSES = STORAGE_CLASSES.INTERNAL_STORAGE_CLASSES
 _internal_class, _class_made_for = STORAGE_CLASSES._internal_class, STORAGE_CLASSES._class_made_for
 class_selectable = STORAGE_CLASSES.class_selectable
 
@@ -599,6 +608,8 @@ def _remove_nfs(request):
 
 
 ROUTES = {
+    ("POST", "/api/volumes/rename-plan"): ("admin", lambda request: VOLUME_RENAME.start(request.body, request.user, kget, OPS, is_self)),
+    ("POST", "/api/volumes/rename"): ("admin", lambda request: VOLUME_RENAME.start(request.body, request.user, kget, OPS, is_self, apply=True)),
     ("GET", "/api/snapshot-files/plan"): ("admin", _snapshot_files_plan),
     ("GET", "/api/snapshot-files/status"): ("admin", _snapshot_files_session),
     ("GET", "/api/snapshot-files/list"): ("admin", _snapshot_files_session),
@@ -666,6 +677,14 @@ def storage_helper_admission(item, manifest):
     return copy_admission(manifest)
 
 
+def _restore_resumable(item):
+    """Why a failed volume restore cannot carry on, or "" (RESUMABLE's contract)."""
+    if item.get("ref", {}).get("restore_config"):
+        return ""
+    return ("This restore started before Homestead kept its settings, so it cannot carry on. "
+            "Restore the volume again.")
+
+
 def register(ops):
     """The storage jobs whose resolvers live here (#622); cancelling a failed
     copy tidies up after it. The Kubernetes client and the copy admission are
@@ -673,7 +692,7 @@ def register(ops):
     patches one is the one used. The reclass canceller replaces the one
     homestead_cancel registers, so this runs after it."""
     ops.RESOLVERS["volume-restore"] = _restore_then_tidy
-    ops.RESUMABLE["volume-restore"] = lambda item: not bool(item.get("ref", {}).get("restore_config"))
+    ops.RESUMABLE["volume-restore"] = _restore_resumable
     ops.RESOLVERS["restructure"] = COPY_JOB.legacy_status
     ops.CLEANUPS.update((COPY_JOB.KIND, "restructure"))
     ops.RESOLVERS[COPY_JOB.KIND] = lambda item: COPY_JOB.resolve(item, KUBE.kget, KUBE.ksend, ops, copy_admission)
@@ -687,7 +706,12 @@ def register(ops):
     ops.RESOLVERS["snapshot-revert"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: REVERT.resolve(item))
     ops.CANCELLERS["snapshot-revert"] = (REVERT.cancel_plan,
         lambda item, options: storage_volume_action(item["ref"]["volume"], lambda: REVERT.cancel_run(item, options)))
-    ops.RESOLVERS["snapshot-delete"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: SNAPSHOT_DELETE.resume_resolve(item))
+    ops.RESOLVERS["snapshot-delete"] = lambda item: storage_volume_action(item["ref"]["volume"], lambda: SNAPSHOT_DELETE.resolve(item))
     ops.RESUMABLE["snapshot-delete"] = SNAPSHOT_DELETE.resumable
+    ops.RESUMING["snapshot-delete"] = SNAPSHOT_DELETE.resuming
     # Restore into this app (#743) registers here, so server.py gets no line.
+    ops.RESUMABLE[VOLUME_RENAME.KIND] = lambda item: ""
+    ops.RESUMING[VOLUME_RENAME.KIND] = lambda item: item["ref"].update(phase_started=time.time())
+    ops.RESOLVERS[VOLUME_RENAME.KIND] = homestead_routes.drops_when_ended(
+        lambda item: VOLUME_RENAME.resolve(item, kget, KUBE.ksend, ops, is_self), "volumes", "vol", "shares")
     RESTORE_SWAP.register(ops)

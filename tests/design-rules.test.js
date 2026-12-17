@@ -5,10 +5,11 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const between = require("./helpers/between");
+const { isDemoFile } = require("./helpers/demo-source");
 
 const WEB = path.join(__dirname, "..", "web", "js");
-// demo.js is made-up data, not markup; ui.js defines the components.
-const FILES = fs.readdirSync(WEB).filter(f => f.endsWith(".js") && !["demo.js", "ui.js"].includes(f))
+// The demo files are made-up data, not markup; ui.js defines the components.
+const FILES = fs.readdirSync(WEB).filter(f => f.endsWith(".js") && !isDemoFile(f) && f !== "ui.js")
   .map(f => ({ name: `web/js/${f}`, text: fs.readFileSync(path.join(WEB, f), "utf8") }));
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
 
@@ -46,9 +47,11 @@ test("lists' rows put their buttons in an actionBar, not loose in the row (#506)
   // design.md, Collections: a table's last column is "always an actionBar()".
   // What is left is the list's own heading, note or footer buttons.
   const lists = [
-    ["web/js/views-storage-volumes.js", /function volumeShortCell\(/, []],
-    ["web/js/views-lifecycle-images.js", /async function viewImages\(/, ["Scan every host", "Stop download"]],
-    ["web/js/views-vms.js", /window\.vmStore = /, ["Check for newer builds"]],
+    ["web/js/views-storage-volumes.js", /function storagePaint\(/, ["＋ Create volume"]],
+    ["web/js/views-lifecycle-images.js", /function renderImageCache\(/, ["Scan every host", "Stop download"]],
+    // The image store: the dialog around the lists (to the end of vmStore), then the lists alone.
+    ["web/js/views-vms.js", /const vmStoreFrame = /, ["Check for newer builds"]],
+    ["web/js/views-vms.js", /function vmStoreList\(/, []],
     ["web/js/vm-hardware.js", /window\.vmIsoLibrary = /, ["＋ Add folder", "Save setting", "↻ Refresh"]],
     ["web/js/views-helm.js", /function renderHelm\(/, ["＋ Install chart"]],
   ];

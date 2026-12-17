@@ -16,9 +16,9 @@ const HealthInsights = (() => {
       else if (cp.etcd_total === 1)
         rows.push(item("quorum","low","One voting host","This cluster's state is stored on one host, so there is no failover. If that host fails, the cluster can be restored only from an etcd snapshot. This is normal for a single-host cluster. Keep snapshots (k3s takes one every 12 hours, and the host doctor can take one now) and copy them to another machine. Three server hosts would survive the loss of one.","cluster"));
       else if (cp.etcd_total === 2)
-        rows.push(item("quorum","medium","Two voting hosts, so neither can fail","Add a third server, or a small machine as a tiebreaker, which votes and runs no apps (Cluster → Add a host). Both current voting hosts are needed for the cluster to work.","cluster"));
+        rows.push(item("quorum","medium","Two voting hosts must stay online","Add a third voting host so the cluster can keep working when one goes offline.","cluster"));
       else if (cp.quorum_margin === 0)
-        rows.push(item("quorum","medium","No voting host can fail",`${cp.etcd_ready} of ${cp.etcd_total} voting hosts are ready, the fewest that keep the cluster working. Losing one more stops the control plane. Bring the others back before changing hosts.`,"cluster"));
+        rows.push(item("quorum","medium","Keep the remaining voting hosts online",`${cp.etcd_ready} of ${cp.etcd_total} voting hosts are ready. Bring the others back before restarting another host.`,"cluster"));
     }
     if (data.cluster?.unavailable?.length) rows.push(item("cluster-partial","low","Some platform checks are unavailable","Open Cluster to see what could not be checked.","cluster"));
     for (const n of data.cluster?.nodes || []) {
@@ -64,7 +64,7 @@ const HealthInsights = (() => {
       const existing=rows.findIndex(row=>row.id===id), severity=issue.severity==="critical"?"critical":"medium";
       // A volume only short of hosts (#841) opens the offer to match its copies.
       const route=issue.one_host?"one-host-copies":["Disk","Node"].includes(issue.kind)?id:({Volume:"storage",Backup:"protect",Trim:"protect",Workload:"workloads"})[issue.kind] || "cluster";
-      const finding=item(id,severity,`${({Node:"Host",Workload:"App",Trim:"Weekly trim failed:"})[issue.kind] || issue.kind} ${issue.name}`,issue.reason || "Check this condition.",route);
+      const finding=item(id,severity,issue.headline || `${({Node:"Host",Workload:"App",Trim:"Weekly trim failed:"})[issue.kind] || issue.kind} ${issue.name}`,issue.detail || issue.reason || "Check this condition.",route);
       if(existing<0)rows.push(finding);
       else if(rank[severity]<rank[rows[existing].severity])rows[existing]=finding;
     }
@@ -127,8 +127,8 @@ const HealthInsights = (() => {
     if (id.startsWith("condition:")) return "health:"+id.slice(10);
     return "";
   }
-  // The version pairs running now (homestead_upgrade_check): one outside its
-  // support matrix, or on a Kubernetes past its end of life, is worth a review.
+  // The version pairs running now (homestead_upgrade_check): one that KubeVirt
+  // does not test, or on a Kubernetes past its end of life, is worth a review.
   // Supported and not-checked pairs show on Platform versions only.
   function pairRows(components) {
     const severity={outside:"medium",eol:"low"};
@@ -185,11 +185,15 @@ const HealthInsights = (() => {
     if(route.startsWith("iscsi:"))return staleSessionsReview(route.slice(6));
     if(route.startsWith("network:"))return go("network",{params:{tab:route.slice(8)}});
     return go(route); };
-  const list = (rows,limit=Infinity) => UI.insightList(rows.slice(0,limit).map(r=>{
-    const acked=r.alert?.acknowledged, review=`HealthInsights.open(${jsArg(r.route)})`;
-    const actionsHtml=r.alert ? UI.button("Review",review)+UI.button(acked?"Undo":"Acknowledge",`HealthInsights.acknowledge(${jsArg(r.alert.key)},${jsArg(r.alert.version)},${acked})`,
+  const list = (rows,limit=Infinity,full=false) => UI.insightList(rows.slice(0,limit).map(r=>{
+    const acked=r.alert?.acknowledged, votes=full && r.id==="quorum", partial=full && r.id==="cluster-partial";
+    const review=votes?"clusterReviewVotes()":partial?"focusInPage('cluster-missing')":`HealthInsights.open(${jsArg(r.route)})`;
+    const action=votes?"View votes":partial?"View checks":full && r.id==="self-loops"?"View health":
+      full && r.route?.startsWith("node:")?"View host":full && r.route==="storage"?"View volumes":"Review";
+    const actionsHtml=r.alert ? UI.button(action,review)+UI.button(acked?"Undo":"Acknowledge",`HealthInsights.acknowledge(${jsArg(r.alert.key)},${jsArg(r.alert.version)},${acked})`,
       {attrs:`data-tip="${acked?"Show this finding as active again":"Mark as reviewed until it gets worse"}"`}) : "";
-    return {...r,tone:acked?"":r.tone || tone(r.severity),label:acked?"Acknowledged":r.label || r.severity,action:"Review",onclick:review,actionsHtml};
+    const label=full?({critical:"Critical",medium:"Warning",low:"Info"})[r.severity]:r.severity;
+    return {...r,tone:acked?"":r.tone || tone(r.severity),label:acked?"Acknowledged":r.label || label,action,onclick:review,actionsHtml};
   }));
   async function acknowledge(key,version,undo=false) {
     try{await api("/api/alerts/acknowledge",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key,version,undo})});
@@ -205,6 +209,19 @@ const HealthInsights = (() => {
     // Where the hottest reading is: which host, and which of its sensors.
     const hottest=current.find(n=>n.temps?.max_c===max), where=hottest?[hottest.name,hottest.temps?.max_source].filter(Boolean).join(" · "):"";
     const open=rows.filter(r=>!r.alert?.acknowledged), acked=rows.length-open.length;
+    if(!compact){
+      const critical=open.filter(r=>r.severity==="critical").length;
+      const visible=Math.max(3,critical);
+      const title=open.length ? `${open.length} recommendation${open.length===1?"":"s"}` : "No open recommendations";
+      // A Health review can refer to any open recommendation. Keep the
+      // ordinary Cluster overview compact, even when a review lists more.
+      const reviewing=window.location?.search && new URLSearchParams(window.location.search).get("section")==="health";
+      const group=(id,label,entries)=>`<details id="cluster-${id}" class="cluster-more"${reviewing && id==="remaining"?" open":""}><summary>${esc(label)}</summary>${list(entries,Infinity,true)}</details>`;
+      return `<div class="cluster-review-title insight-summary"><h3>${esc(title)}</h3>${Number.isFinite(max)?`<span class="cluster-temperature">Highest temperature ${esc(max)}°C${where?` (${esc(where)})`:""}</span>`:""}</div>`
+        + (open.length?list(open,visible,true):"")
+        + (open.length>visible?group("remaining",reviewing?`Other recommendations (${open.length-visible})`:`Show ${open.length-visible} more`,open.slice(visible)):"")
+        + (acked?group("acknowledged",`Acknowledged (${acked})`,rows.slice(-acked)):"");
+    }
     const counts=["critical","medium","low"].map(level=>`${open.filter(r=>r.severity===level).length} ${level}`).join(" · ")+(acked?` · ${acked} acknowledged`:"");
     return `<div class="insight-summary">${esc(counts)}${Number.isFinite(max)?`<span>Highest temperature ${esc(max)}°C${where?` (${esc(where)})`:""}</span>`:""}</div>`+
       (rows.length?list(rows,compact?3:Infinity):'<div class="empty small">No suggestions from the available checks.</div>')+
@@ -222,7 +239,7 @@ const HealthInsights = (() => {
     if(id==="workloads") {const s=workloadSummary(data.workloads,data.vms);return `<div class="insight-summary">${s.ready} of ${s.active} apps ready<span>${s.stopped} stopped</span></div>`+(s.rows.length?list(s.rows,4):'<div class="empty small">No active apps need attention.</div>');}
     if(id==="updates") {
       const r=data.updates, rows=(r?.workloads || []).filter(w=>w.available || w.images?.some(i=>i.error)).map(w=>item(w.ns+"/"+w.name,w.available?"low":"medium",w.name,w.available?"Image update available":"Registry check failed",w.homestead?"settings:updates#homesteadUpdateCard":"images"));
-      for(const c of data.components?.components || [])if(c.next)rows.push(item("component:"+c.id,"low",c.name,`${c.installed} → ${c.next}`,"settings:updates#settingsComponents"));
+      for(const c of data.components?.components || [])if(c.next && (data.components.strategy!=="latest" || c.id==="longhorn"))rows.push(item("component:"+c.id,"low",c.name,`${c.installed} → ${c.next}`,"settings:updates#settingsComponents"));
       rows.push(...pairRows(data.components));
       for(const [name,h] of Object.entries(data.hosts?.hosts || {}))if(h.updates?.length || h.reboot)rows.push(item("host:"+name,h.security?"medium":"low",name,`${h.updates?.length || 0} package updates${h.reboot?" · restart needed":""}`,"settings:updates#settingsHostUpdates:"+name));
       const incomplete=needs.updates.some(k=>data[k]===null) || r?.partial || (Array.isArray(r?.errors)?r.errors.length:r?.errors) || (data.hosts?.applies && !Object.keys(data.hosts.hosts || {}).length);
@@ -273,7 +290,7 @@ const HealthInsights = (() => {
       data={...data,...Object.fromEntries(results)};checkedAt=Date.now();paint();
     })().finally(()=>{if(request===mine)request=null;});return mine;
   }
-  function liveJobs(jobs,stale=false) {data.jobs=stale?null:jobs;for(const el of document.querySelectorAll('[data-insight="jobs"]'))el.innerHTML=body("jobs");window.dropOrphanTooltip?.();}
+  function liveJobs(jobs,stale=false) {data.jobs=stale?null:jobs;for(const el of document.querySelectorAll('[data-insight="jobs"]'))paintPart(el,body("jobs"));window.dropOrphanTooltip?.();}
   return {titles,advice,acknowledge,alertKey,backupRows,pairRows,workloadSummary,resourceRows,filteredRows,groups:()=>data.workloads?.filter(w=>!w.platform).map(w=>w.group || ""),widget,load,open,liveJobs,seed,reset(){generation++;data={};seeded={};checkedAt=0;},healthBody,fullBody};
 })();
 if(typeof window!=="undefined")window.HealthInsights=HealthInsights;

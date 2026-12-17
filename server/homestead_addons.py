@@ -30,6 +30,7 @@ import homestead_routes
 import homestead_multus as MULTUS
 import homestead_pod_resources as RESOURCES
 import homestead_roles as ROLES
+import homestead_validated as VALIDATED
 
 kget = ksend = None
 platform = None          # what the cluster has, from homestead_platform
@@ -50,10 +51,8 @@ MULTUS_VERSION = "v4.3.102"
 # The kube-vip chart Homestead installs and has tested: 0.11.1 is kube-vip
 # v1.2.3. Newer ones are offered under System > Cluster > Platform versions.
 KUBE_VIP_CHART = "0.11.1"
-KUBE_VIP_APP = "v1.2.3"
 VERSION_WORD = re.compile(r"v?\d+\.\d+\.\d+")
 MULTUS_CRD_VERSION = "4.3.102"
-NAD_API = "/apis/k8s.cni.cncf.io/v1"
 KUBEVIRT_CR = "/apis/kubevirt.io/v1/namespaces/kubevirt/kubevirts/kubevirt"
 
 
@@ -282,15 +281,16 @@ def _post_chart(name, spec):
 # and each volume attached there loses its disk mid-write: Homestead's own
 # data among them. At system-node-critical nothing a chart starts outranks it.
 LONGHORN_PRIORITY = "system-node-critical"
+# Leave disk bandwidth for live volumes when a storage host comes back.
+LONGHORN_REBUILD_LIMIT = 2
 
 
-def longhorn_values(copies, priority=True):
-    """The chart values Homestead writes for Longhorn - here, in the
-    installer (bootstrap-k3s.sh) and as nodes join (homestead_node_parity)."""
+def longhorn_values(copies):
+    """Fresh installation defaults shared with bootstrap-k3s.sh."""
     lines = ["persistence:", f"  defaultClassReplicaCount: {copies}",
-             "defaultSettings:", f"  defaultReplicaCount: {copies}"]
-    if priority:
-        lines.append(f"  priorityClass: {LONGHORN_PRIORITY}")
+             "defaultSettings:", f"  defaultReplicaCount: {copies}",
+             f"  priorityClass: {LONGHORN_PRIORITY}",
+             f"  concurrentReplicaRebuildPerNodeLimit: {LONGHORN_REBUILD_LIMIT}"]
     return "\n".join(lines + [""])
 
 
@@ -648,16 +648,17 @@ def _install(what, repair=False):
     """Install an add-on (or repair Multus) and follow it in the job tray."""
     def route(request):
         import homestead_operations as OPS
-        result = {"longhorn": install_longhorn, "kubevirt": install_kubevirt,
-                  "multus": repair_multus if repair else install_multus,
-                  "kube-vip": install_kube_vip}[what](request.body)
-        homestead_routes.forget("helm", "platform")
-        title = {"longhorn": "Longhorn", "kubevirt": "KubeVirt", "kube-vip": "kube-vip"}.get(what, "Multus")
-        result["operation"] = OPS.start("multus" if what == "multus" else "helm", f"{'Repair' if repair else 'Install'} {title}",
-                                        {"kind": "HelmChart", "name": result["name"], "namespace": CONTROLLER_NS},
-                                        "/settings", {"namespace": CONTROLLER_NS, "name": result["job"],
-                                                      "action": "install"},
-                                        "Waiting for the Helm controller")
+        with VALIDATED.addon_change(OPS, repair=repair):
+            result = {"longhorn": install_longhorn, "kubevirt": install_kubevirt,
+                      "multus": repair_multus if repair else install_multus,
+                      "kube-vip": install_kube_vip}[what](request.body)
+            homestead_routes.forget("helm", "platform")
+            title = {"longhorn": "Longhorn", "kubevirt": "KubeVirt", "kube-vip": "kube-vip"}.get(what, "Multus")
+            result["operation"] = OPS.start("multus" if what == "multus" else "helm", f"{'Repair' if repair else 'Install'} {title}",
+                                            {"kind": "HelmChart", "name": result["name"], "namespace": CONTROLLER_NS},
+                                            "/settings", {"namespace": CONTROLLER_NS, "name": result["job"],
+                                                          "action": "install", "platform_addon": what},
+                                            "Waiting for the Helm controller")
         return result
     return route
 
@@ -675,7 +676,7 @@ ROUTES = {
     ("POST", "/api/addons/multus/repair"): ("admin", _install("multus", repair=True)),
     ("POST", "/api/addons/kube-vip"): ("admin", _install("kube-vip")),
     ("POST", "/api/addons/kubevirt/emulation"): ("admin", _emulation),
-    ("GET", "/api/addons"): ("viewer", lambda request: status()),
+    ("GET", "/api/addons"): ("viewer", lambda request: {**status(), "install_blocked": VALIDATED.addon_install_blocked()}),
     # Removing virtual machines (#1336): its review and its job.
     **REMOVAL.REMOVAL_ROUTES,
 }

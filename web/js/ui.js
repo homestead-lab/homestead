@@ -122,11 +122,6 @@ const UI = (() => {
   const issueParts = item => item && typeof item === "object"
     ? [text(item.short), text(item.more || "")]
     : splitIssue(item);
-  /* One concern as HTML: the short line, and the rest hidden until More. */
-  const issueHtml = (html, tag = "p") => {
-    const [short, more] = issueParts(html);
-    return `<${tag} class="ui-issue"><span class="ui-issue-short">${short}</span>${more ? `<span class="ui-issue-more"> ${more}</span>` : ""}</${tag}>`;
-  };
   /* A body that is only text, paragraphs or one plain list becomes concerns;
      anything with controls or structure of its own is left as written. */
   const BLOCK = /<(?:div|table|ol|button|input|select|textarea|details|pre|section|form|label|dl|figure|h\d)\b/i;
@@ -155,9 +150,9 @@ const UI = (() => {
   let NOTICE_KEYS = 0;
   const titleHtml = title => title && typeof title === "object" ? String(title.html ?? "") : text(title);
   const GENERIC = new Set(["", "Check first"]);
-  const count = (n, tone) => tone === "bad" ? `${n} problems` : n === 1 ? "1 thing to check" : `${n} things to check`;
+  const count = (n, tone) => tone === "bad" ? `${n} problem${n === 1 ? "" : "s"}` : `${n} warning${n === 1 ? "" : "s"}`;
   const lineHtml = ([short, more], tag) => `<${tag} class="ui-issue"><span class="ui-issue-short">${short}</span>${more ? `<span class="ui-issue-more"> ${more}</span>` : ""}</${tag}>`;
-  const noticeInner = (t, title, parts, bodyHtml) => {
+  const noticeInner = (t, title, parts, bodyHtml, groups) => {
     const heading = titleHtml(title);
     if (t !== "warn" && t !== "bad") {
       const body = parts ? (parts.length > 1 ? `<ul class="ui-list">${parts.map(p => lineHtml(p, "li")).join("")}</ul>` : lineHtml(parts[0], "p")) : bodyHtml;
@@ -166,27 +161,30 @@ const UI = (() => {
     if (!parts) return `${heading ? `<b>${heading}</b>` : ""}${bodyHtml ? `<div class="ui-callout-body">${bodyHtml}</div>` : ""}`;
     let [head, headMore] = issueParts(heading), lines = parts;
     // No title of its own: one concern is its own heading; several are counted.
-    if (!visible(head)) {
+    if (!visible(head) || (t === "warn" && GENERIC.has(visible(head)) && lines.length)) {
       if (lines.length === 1) { [head, headMore] = lines[0]; lines = []; }
       else head = count(lines.length, t);
-    } else if (t === "warn" && GENERIC.has(visible(head)) && lines.length) head = count(lines.length, t);
+    }
     // A title of its own over several concerns says how many are inside.
-    const counted = /^\d+ (things? to check|problems)$/.test(visible(head));
-    const tally = lines.length > 1 && !counted ? `<span class="ui-notice-count" aria-label="${lines.length} concerns">${lines.length}</span>` : "";
+    const counted = /^\d+ (warnings?|problems?)$/.test(visible(head));
+    const tally = groups ? `<span class="ui-issue-counts">${groups.map(g => `<span class="${g.tone}">${text(g.count)}</span>`).join("")}</span>`
+      : lines.length > 1 && !counted ? `<span class="ui-notice-count" aria-label="${lines.length} concerns">${lines.length}</span>` : "";
     const opens = !!headMore || lines.length > 1 || lines.some(([, more]) => more);
     // Nothing to open: the same bar, its one line read whole beside the heading.
     if (!opens) return `<div class="ui-notice-line ui-notice-whole"><b class="ui-notice-head">${head}</b>${lines.length ? `<span class="ui-notice-first ui-issue-short">${lines[0][0]}</span>` : ""}</div>`;
     const key = `notice:${visible(head).slice(0, 60) || ++NOTICE_KEYS}`;
-    const list = lines.length > 1 ? `<ul class="ui-list ui-issues">${lines.map(p => lineHtml(p, "li")).join("")}</ul>` : lines.length ? lineHtml(lines[0], "p") : "";
+    const list = groups ? groups.map(g => `<div class="ui-issue-group ${g.tone}"><strong>${text(g.label)}</strong>
+      <ul class="ui-list ui-issues">${g.parts.map(p => lineHtml(p, "li")).join("")}</ul></div>`).join("")
+      : lines.length > 1 ? `<ul class="ui-list ui-issues">${lines.map(p => lineHtml(p, "li")).join("")}</ul>` : lines.length ? lineHtml(lines[0], "p") : "";
     return `<details class="ui-notice" data-disclosure="${text(key)}"><summary><span class="ui-notice-line"><b class="ui-notice-head">${head}</b>${tally}`
       + `${lines.length ? `<span class="ui-notice-first">${lines[0][0]}</span>` : ""}</span><span class="ui-notice-chev" aria-hidden="true"></span></summary>`
       + `<div class="ui-callout-body">${headMore ? `<p class="ui-issue">${headMore}</p>` : ""}${list}</div></details>`;
   };
-  const noticeBox = (kind, title, parts, bodyHtml, { className = "", id = "", attrs = "", actions = "" } = {}) => {
+  const noticeBox = (kind, title, parts, bodyHtml, { className = "", id = "", attrs = "", actions = "", groups = null } = {}) => {
     const t = tone(kind);
     return `<div class="ui-callout ${t}${className ? ` ${text(className)}` : ""}"${id ? ` id="${text(id)}"` : ""} role="${t === "bad" || t === "warn" ? "alert" : "note"}"${attrs ? ` ${attrs}` : ""}>
       <span class="ui-callout-icon">${svg(TONE_ICON[t])}</span>
-      <div>${noticeInner(t, title, parts, bodyHtml)}${actions ? `<div class="ui-callout-actions">${actions}</div>` : ""}</div>
+      <div>${noticeInner(t, title, parts, bodyHtml, groups)}${actions ? `<div class="ui-callout-actions">${actions}</div>` : ""}</div>
     </div>`;
   };
 
@@ -210,17 +208,184 @@ const UI = (() => {
   const notices = (items, title = "", options = {}) => {
     const rows = (items || []).filter(([, said]) => said && (typeof said !== "object" || said.short));
     if (!rows.length) return "";
-    const worst = ["bad", "warn", "info"].find(t => rows.some(([tone]) => tone === t)) || "info";
-    return noticeBox(worst, title, rows.map(([, said]) => issueParts(typeof said === "object" ? said : text(said))), "", options);
+    // A failure reported in a status view need not prevent an action. Only
+    // the review that owns the decision can identify a required change.
+    const seen = new Set(), groups = [];
+    for (const tone of ["bad", "warn", "info"]) {
+      const parts = [];
+      for (const [level, said] of rows) {
+        if ((level === "bad" || level === "warn" ? level : "info") !== tone) continue;
+        const pair = issueParts(typeof said === "object" ? said : text(said));
+        const key = JSON.stringify(pair);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        parts.push(pair);
+      }
+      if (!parts.length) continue;
+      const label = tone === "bad" ? (options.blocked ? "Required changes" : "Errors") : tone === "warn" ? "Warnings" : "Information";
+      const unit = tone === "bad" ? (options.blocked ? "required" : "error") : tone === "warn" ? "warning" : "note";
+      groups.push({ tone, parts, label, count: `${parts.length} ${unit}${parts.length === 1 || unit === "required" ? "" : "s"}` });
+    }
+    const mixed = groups.length > 1;
+    const heading = mixed && GENERIC.has(title) ? (options.blocked ? "Action blocked" : "Review findings") : title;
+    return noticeBox(groups[0].tone, heading, groups.flatMap(g => g.parts), "", {...options, groups:mixed ? groups : null});
   };
 
   const section = (title, bodyHtml, asideHtml = "") => `<section class="ui-section">
     ${title || asideHtml ? `<header><h4>${text(title)}</h4>${asideHtml ? `<div class="ui-section-aside">${asideHtml}</div>` : ""}</header>` : ""}
     ${bodyHtml}</section>`;
 
-  /* [[label, valueHtml], ...] - values are HTML so they can carry chips. */
-  const facts = pairs => `<dl class="ui-facts">${pairs.filter(Boolean).map(([label, valueHtml]) =>
-    `<div><dt>${text(label)}</dt><dd>${valueHtml}</dd></div>`).join("")}</dl>`;
+  /* Every fact carries an icon for what it is, so a panel of values can be
+     scanned by shape: an address, a size, memory, a host. The icon comes from
+     the label, the first pattern that matches; a third item in a pair names
+     one instead. The order matters: "Host failure" is a risk before it is a
+     host, "Last backup" a backup before it is a time. */
+  const FACT_ICONS = [
+    [/temperature|temp\b|°/i, "thermo"],
+    [/memory|\bram\b/i, "memory"],
+    [/fail|risk|error|problem|warning|blocked/i, "alert"],
+    [/snapshot/i, "snapshot"],
+    [/migration|\bmove/i, "move"],
+    [/guest os|operating system|\bos\b/i, "vm"],
+    [/strategy|restart|autostart/i, "power"],
+    [/kernel|driver|firmware/i, "layers"],
+    [/^access\b|access mode/i, "link"],
+    [/backup|protect|restore|kept|retention|recycle/i, "shield"],
+    [/\bcpu|vcpu|cores?\b/i, "chip"],
+    [/hardware|gpu|device|usb|passthrough/i, "chip"],
+    [/path|url|link|endpoint|nfs|smb|windows/i, "link"],
+    [/address|\bip\b|virtual ip|\bvip|network|interface|subnet|gateway|dns|mac\b|route|vlan|bridge/i, "network"],
+    [/\bports?\b|answers on/i, "port"],
+    [/disk|volume|storage|space|capacity|free|filesystem|cop(y|ies)|replica|class\b|footprint/i, "disk"],
+    [/^size$|^sizes?\b|each vm/i, "box"],
+    [/\bvms?\b|machine/i, "vm"],
+    [/host|node|server|placement/i, "node"],
+    [/image|version|release|chart|kubernetes|harvester|homestead/i, "layers"],
+    [/uptime|state|status|health|ready|running|\bcheck\b|probe|monitor/i, "pulse"],
+    [/schedule|when|time|last|next|ago|date|created|expires|since|updated|taken|tried|checked/i, "clock"],
+    [/user|owner|account|role|\bby\b|guests?/i, "user"],
+    [/apps?\b|workload|container|pod|service/i, "box"],
+    [/log|event|activity/i, "log"],
+    [/update/i, "update"],
+    [/power/i, "power"],
+    [/source|from|import|migration/i, "import"],
+    [/namespace|group|scope|site|name/i, "list"],
+  ];
+  const factIcon = (label, chosen = "") => chosen || (FACT_ICONS.find(([re]) => re.test(String(label || ""))) || [0, "info"])[1];
+  const factIconSvg = (label, chosen = "") => `<svg class="ui-fact-icon" aria-hidden="true"><use href="#i-${factIcon(label, chosen)}"/></svg>`;
+  /* [[label, valueHtml, icon?], ...] - values are HTML so they can carry chips.
+     icons: false leaves the icons out, for the few tiles under a details
+     sidebar's section heading, where the heading already says what they are. */
+  const facts = (pairs, { rows = false, icons = !rows } = {}) => `<dl class="ui-facts${icons ? "" : " plain"}${rows ? " ui-fact-rows" : ""}">${pairs.filter(Boolean).map(([label, valueHtml, chosen]) =>
+    `<div><dt>${icons ? factIconSvg(label, chosen) : ""}${text(label)}</dt><dd>${valueHtml}</dd></div>`).join("")}</dl>`;
+
+  /* The summary line (design.md "What needs a person is in the summary line"):
+     how things stand (headHtml), then what needs a person, set apart by dots.
+     A part is { text, run?, tone?, note?, tip?, className? }: with run - an
+     onclick already escaped for an attribute, as jsq gives it - a link; with
+     note, quiet words; otherwise words in its tone. The text is plain. A phone
+     shows `narrow` ({ head?, parts? }) when given, otherwise the same line. */
+  const summaryPart = p => {
+    if (!p) return "";
+    const tip = p.tip ? ` data-tip="${text(p.tip)}"` : "";
+    const cls = [p.run ? "linkish sum-link" : p.note ? "sum-note" : "", p.tone ? `sum-${p.tone}` : "", p.className || ""].filter(Boolean).join(" ");
+    return p.run ? `<button type="button" class="${cls}" onclick="${p.run}"${tip}>${text(p.text)}</button>`
+      : `<span class="${cls}"${tip}>${text(p.text)}</span>`;
+  };
+  const summaryJoin = (headHtml, parts) => {
+    const shown = (parts || []).filter(Boolean).map(summaryPart);
+    return `${headHtml}${shown.length ? `${headHtml ? " " : ""}${shown.join(SUM_DOT)}` : ""}`;
+  };
+  const summary = ({ head = "", parts = [], narrow = null } = {}) =>
+    `<span class="sum-wide">${summaryJoin(head, parts)}</span><span class="sum-narrow">${summaryJoin(narrow?.head ?? head, narrow?.parts ?? parts)}</span>`;
+
+  /* A short reason in quiet words: beside a chip (a row's status) or, with
+     under, below a value ("1 copy is missing." under the copies). bodyHtml is
+     HTML: escape what goes in. card names the hover card it opens. */
+  const reason = (bodyHtml, { under = false, card = "" } = {}) => {
+    const attrs = `class="ui-reason${under ? " under" : ""} xs"${card ? ` data-card="${text(card)}"` : ""}`;
+    return under ? `<div ${attrs}>${bodyHtml}</div>` : `<span ${attrs}>${bodyHtml}</span>`;
+  };
+
+  /* A short list of records, each a title and a line under it, then its chip
+     and its actions: a volume's backups in its sidebar. rows: [{ title, mono?,
+     detail?, noteHtml?, chipHtml?, actionsHtml? }]; title and detail are text. */
+  const list = (rows, { empty = "Nothing to show." } = {}) => (rows || []).length
+    ? `<div class="ui-list">${rows.map(r => `<div class="ui-list-row"><div class="ui-list-main"><b class="${r.mono ? "mono small" : "small"}">${text(r.title)}</b>`
+      + `${r.detail ? `<span class="dim xs">${text(r.detail)}</span>` : ""}${r.noteHtml || ""}</div>${r.chipHtml || ""}${r.actionsHtml || ""}</div>`).join("")}</div>`
+    : `<div class="ui-empty">${text(empty)}</div>`;
+
+  /* What happened to something, newest first: [{ at, title, detail?, tone? }].
+     at is a date, ISO text or epoch seconds or milliseconds; the title and
+     detail are plain text. */
+  const activity = (rows, { empty = "Nothing has been recorded yet." } = {}) => {
+    const when = v => typeof asDate === "function" ? asDate(v) : null;
+    const sorted = (rows || []).filter(Boolean).map(r => ({ ...r, when: when(r.at) }))
+      .sort((a, b) => (b.when?.getTime() || 0) - (a.when?.getTime() || 0));
+    return sorted.length ? `<ol class="ui-activity">${sorted.map(r => `<li${r.tone ? ` class="${tone(r.tone)}"` : ""}><i aria-hidden="true"></i>`
+      + `<div><b>${text(r.title)}</b>${r.detail ? `<span>${text(r.detail)}</span>` : ""}</div>`
+      + `${r.when ? `<time datetime="${r.when.toISOString()}">${text(typeof fmtAt === "function" ? fmtAt(r.when) : r.when.toISOString())}</time>` : ""}</li>`).join("")}</ol>`
+      : `<div class="ui-empty">${text(empty)}</div>`;
+  };
+
+  /* A log's last lines as the log shows them, each Kubernetes timestamp cut
+     to the local time of day: [09:41:58] gunicorn: worker timeout. */
+  const logTail = (raw, lines = 0) => {
+    const all = String(raw || "").replace(/\s+$/, "").split(/\r?\n/);
+    const clock = at => (typeof fmtLogClock === "function" && fmtLogClock(at)) || at;
+    const shown = (lines ? all.slice(-lines) : all).map(line => line.replace(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) /, (_, at) => `[${clock(at)}] `));
+    return `<pre class="ui-log">${text(shown.join(String.fromCharCode(10)))}</pre>`;
+  };
+  /* A hover card (design.md "Hover cards"): what a hover over a status, a
+     figure or a name shows. A title and its chip, a few facts with their
+     icons, a small chart or strip where the trend matters, and one link to
+     the next step. Built when the pointer arrives (cardFor), never per row. */
+  const card = ({ title, chipHtml = "", rows = [], chartHtml = "", link = null } = {}) =>
+    `<div class="ui-card-head"><b>${text(title)}</b>${chipHtml}</div>`
+    + (chartHtml ? `<div class="ui-card-chart">${chartHtml}</div>` : "")
+    + (rows.length ? `<dl class="ui-card-rows">${rows.filter(Boolean).map(([label, valueHtml, chosen]) =>
+      `<div><dt>${factIconSvg(label, chosen)}${text(label)}</dt><dd>${valueHtml}</dd></div>`).join("")}</dl>` : "")
+    + (link ? `<div class="ui-card-link"><button type="button" class="linkish" onclick="${text(link.onclick || "")}">${text(link.label)} ›</button></div>` : "");
+  /* A small trend for a card: values over time, the last one marked; a dashed
+     projection and a dashed limit line when given. */
+  const spark = (values, { project = null, limit = null, label = "" } = {}) => {
+    const vals = (values || []).map(Number).filter(Number.isFinite);
+    if (vals.length < 2) return "";
+    const w = 290, h = 54, n = vals.length + (project === null ? 0 : 6);
+    const max = Math.max(...vals, project ?? 0, limit ?? 0) * 1.08 || 1;
+    const x = i => (i / (n - 1)) * w, y = v => h - 4 - (v / max) * (h - 8);
+    const line = vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+    const last = vals.length - 1;
+    return `<svg class="ui-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${text(label)}">`
+      + (limit === null ? "" : `<line class="limit" x1="0" x2="${w}" y1="${y(limit).toFixed(1)}" y2="${y(limit).toFixed(1)}"/>`)
+      + `<path class="area" d="${line}L${x(last).toFixed(1)},${h}L0,${h}Z"/><path class="line" d="${line}"/>`
+      + (project === null ? "" : `<path class="project" d="M${x(last).toFixed(1)},${y(vals[last]).toFixed(1)}L${w},${y(project).toFixed(1)}"/>`)
+      + `<circle cx="${x(last).toFixed(1)}" cy="${y(vals[last]).toFixed(1)}" r="3"/></svg>`;
+  };
+  /* Days in a row, each up, warn, down, maint or unknown: the uptime strip a card shows. */
+  const strip = (days, label = "") => `<div class="uptime-strip mini ui-card-strip" role="img" aria-label="${text(label)}">${(days || []).map(d =>
+    `<i class="${{ up: "uptime-ok", warn: "uptime-warn", down: "uptime-bad", maint: "uptime-maint" }[d] || ""}"></i>`).join("")}</div>`;
+  /* A page's .about-grid items (<div><span>label</span><b>value</b></div>)
+     get the same icons as UI.facts, added to the markup before it is painted. */
+  const withFactIcons = html => {
+    const source = String(html || "");
+    if (!source.includes("about-grid")) return source;
+    let out = "", from = 0;
+    for (let start = source.indexOf('class="about-grid', from); start !== -1; start = source.indexOf('class="about-grid', from)) {
+      const open = source.lastIndexOf("<div", start);
+      let depth = 0, i = open, end = source.length;
+      const tag = /<\/?div\b/g;
+      tag.lastIndex = open;
+      for (let m = tag.exec(source); m; m = tag.exec(source)) {
+        depth += m[0] === "<div" ? 1 : -1;
+        if (depth === 0) { end = source.indexOf(">", m.index) + 1; break; }
+      }
+      out += source.slice(from, open) + source.slice(open, end).replace(/(<div(?: class="[^"]*")?>\s*<span>)(?!<svg)([^<]{1,60})(<\/span>)/g,
+        (all, before, label, after) => `${before}${factIconSvg(label.trim())}${label}${after}`);
+      from = end;
+    }
+    return out + source.slice(from);
+  };
 
   /* [{ state: ok|warn|bad|todo|run|skip, title, detailHtml }] */
   const STATE_ICON = { ok: "check", warn: "alert", bad: "x", todo: "", run: "", skip: "" };
@@ -259,7 +424,7 @@ const UI = (() => {
   const steps = (list, current = -1) => current >= 0 ? track(list, current) : `<ol class="ui-steps guide">${list.map((step, i) => {
     const state = current < 0 ? "" : i < current ? "done" : i === current ? "current" : "todo";
     return `<li class="${state}"><span class="ui-step-num">${state === "done" ? svg("check") : i + 1}</span>
-      <div><div class="ui-step-title">${text(step.title)}</div>${step.detailHtml ? `<div class="ui-step-detail">${step.detailHtml}</div>` : ""}</div></li>`;
+      <div><div class="ui-step-title">${text(step.title)}${step.asideHtml || ""}</div>${step.detailHtml ? `<div class="ui-step-detail">${step.detailHtml}</div>` : ""}</div></li>`;
   }).join("")}</ol>`;
 
   /* A bar for work under way: value 0-100, or null while it is unknown. */
@@ -321,7 +486,7 @@ const UI = (() => {
   };
 
   const statusDot = kind => `<i class="ui-status-dot ${["ok","bad","warn","info","neutral"].includes(kind)?kind:"neutral"}" aria-hidden="true"></i>`;
-  const insightList = rows => `<div class="ui-insight-list">${rows.map(r=>`<div class="ui-insight-row">${statusDot(r.tone)}<div><b>${text(r.title)}</b><small>${text(r.detail)}</small></div><div class="ui-insight-action">${r.label ? chip(r.label,r.tone) : ""}${r.actionsHtml || (r.onclick?button(r.action || "Review",r.onclick):"")}</div></div>`).join("")}</div>`;
+  const insightList = rows => `<div class="ui-insight-list">${rows.map(r=>`<div class="ui-insight-row">${statusDot(r.tone)}<div><b>${text(r.title)}</b><small>${text(r.detail)}</small>${r.moreHtml || ""}</div><div class="ui-insight-action">${r.label ? chip(r.label,r.tone) : ""}${r.actionsHtml || (r.onclick?button(r.action || "Review",r.onclick):"")}</div></div>`).join("")}</div>`;
 
   // #543: one tone set for every chip; med, crit and low are the older names.
   const CHIP_TONES = new Set(["ok", "warn", "bad", "info", "hw", "link", "neutral"]);
@@ -352,7 +517,7 @@ const UI = (() => {
   /* A failed load: what went wrong and Try again, never an empty list. In a
      dialog it brings its footer, so Close still works (#507). */
   const error = (err, { retry = "", title = "This could not be loaded", dialog = false } = {}) => {
-    const again = retry ? button("Try again", retry, { icon: "refresh", kind: dialog ? "pri" : "" }) : "";
+    const again = retry ? button("Try again", retry, { icon: "refresh", kind: dialog ? "pri" : "", attrs: dialog ? "data-dialog-retry" : "" }) : "";
     const box = callout("bad", title, `<p>${text(err?.message || err || "Something went wrong.")}</p>`);
     if (dialog) return box + actions(cancel("Close") + again);
     return `<div class="ui-error">${box}${again ? `<div class="ui-error-actions">${again}</div>` : ""}</div>`;
@@ -424,10 +589,17 @@ const UI = (() => {
      cores. Typed amounts are understood ("390M", "1.5G", "1Gi", "50m"),
      and the line under the field says what was understood, or why not. The
      Kubernetes quantity the form sends is kept in a hidden input with the
-     id the form reads, so nothing that reads it changes. */
+     id the form reads, so nothing that reads it changes. An amount read from
+     the cluster keeps its Kubernetes meaning (500M is 500,000,000 bytes, a
+     plain number is bytes) and is sent back as read until it is changed. */
   const MEMORY_UNITS = { Mi: ["mi", "mib", "mb", "m", "megabyte", "megabytes"], Gi: ["gi", "gib", "gb", "g", "gigabyte", "gigabytes"],
     Ki: ["ki", "kib", "kb", "k"], Ti: ["ti", "tib", "tb", "t"] };
   const MIB = { Ki: 1 / 1024, Mi: 1, Gi: 1024, Ti: 1024 * 1024 };
+  const KUBE_BYTES = { "": 1, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4 };
+  const kubeMib = value => {
+    const match = String(value ?? "").trim().match(/^(\d+(?:\.\d+)?)(k|M|G|T|[KMGT]i)?$/);
+    return match ? Number(match[1]) * KUBE_BYTES[match[2] || ""] / 1024 ** 2 : null;
+  };
   const parseMemory = (raw, unit = "Mi") => {
     const text = String(raw ?? "").trim();
     if (!text) return { value: "", mib: null, said: "" };
@@ -461,8 +633,8 @@ const UI = (() => {
     if (kind === "memory") {
       const m = text.match(/^(\d+(?:\.\d+)?)(Mi|Gi)$/);
       if (m) return [m[1], m[2]];
-      const parsed = parseMemory(text, "Mi");
-      return parsed.mib ? (parsed.mib >= 1024 && Number.isInteger(parsed.mib / 1024) ? [String(parsed.mib / 1024), "Gi"] : [String(parsed.mib), "Mi"]) : [text, "Mi"];
+      const mib = kubeMib(text) ?? parseMemory(text, "Mi").mib;
+      return mib ? (mib >= 1024 && Number.isInteger(mib / 1024) ? [String(mib / 1024), "Gi"] : [String(Math.max(1, Math.round(mib))), "Mi"]) : [text, "Mi"];
     }
     const parsed = parseCpu(text, "cores");
     if (!parsed.millicores) return [text, "%"];
@@ -475,7 +647,7 @@ const UI = (() => {
     const [shown, unit] = value ? quantityShown(kind, value) : ["", kind === "memory" ? "Mi" : "%"];
     const units = kind === "memory" ? [["Mi", "MiB"], ["Gi", "GiB"]] : [["%", "% of a core"], ["cores", "cores"]];
     const said = value ? (kind === "memory" ? parseMemory(shown, unit) : parseCpu(shown, unit)).said || "" : "";
-    return `<div class="qty" data-kind="${text(kind)}" data-target="${text(id)}"${reserved ? ` data-reserved="${text(reserved)}"` : ""}>
+    return `<div class="qty" data-kind="${text(kind)}" data-target="${text(id)}"${kind === "memory" && value ? ` data-read="${text(value)}"` : ""}${reserved ? ` data-reserved="${text(reserved)}"` : ""}>
       <input class="qty-text mono" type="text" inputmode="decimal" autocomplete="off" value="${text(shown)}" placeholder="${text(placeholder)}" aria-label="${text(label || kind)}">
       <select class="qty-unit" aria-label="${text(label ? label + " unit" : "unit")}">${units.map(([v, l]) => `<option value="${text(v)}"${v === unit ? " selected" : ""}>${text(l)}</option>`).join("")}</select>
       <input type="hidden" id="${text(id)}" value="${text(value)}"></div>
@@ -485,6 +657,9 @@ const UI = (() => {
     const kind = box.dataset.kind, input = box.querySelector(".qty-text"), select = box.querySelector(".qty-unit");
     const hidden = document.getElementById(box.dataset.target), said = document.getElementById(box.dataset.target + "_said");
     let parsed = kind === "memory" ? parseMemory(input.value, select.value) : parseCpu(input.value, select.value);
+    // An amount read from the cluster and left alone is sent as read: 500M stays 500M.
+    const read = box.dataset.read;
+    if (read && !parsed.error && quantityShown(kind, read).join() === [input.value.trim(), select.value].join()) parsed = { ...parsed, value: read, mib: kubeMib(read) ?? parsed.mib };
     // A unit typed into the box moves into the picker.
     const typed = input.value.trim().match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z%]+)$/);
     if (typed && !parsed.error) {
@@ -493,7 +668,8 @@ const UI = (() => {
     }
     let warn = parsed.error || "";
     if (!warn && kind === "memory" && box.dataset.reserved && parsed.mib) {
-      const floor = parseMemory(document.getElementById(box.dataset.reserved)?.value || "", "Mi").mib;
+      const held = document.getElementById(box.dataset.reserved)?.value || "";
+      const floor = kubeMib(held) ?? parseMemory(held, "Mi").mib;
       if (floor && parsed.mib < floor) warn = "Below Memory reserved. Kubernetes refuses a maximum lower than the reservation.";
     }
     box.classList.toggle("bad", !!warn);
@@ -558,8 +734,16 @@ const UI = (() => {
       },
       ready() {
         const box = byId(ack), go = byId(button);
-        const ok = !!(current && !busy && !blocked(current) && (!ack || !ackWhen(current) || !!(box && box.checked)) && check(current));
-        if (go) go.disabled = !ok;
+        const stopped = !!(current && !busy && blocked(current));
+        const needsAck = !!(current && !busy && !stopped && ack && ackWhen(current) && !box?.checked);
+        const ok = !!(current && !busy && !stopped && !needsAck && check(current));
+        if (go) {
+          go.disabled = !ok;
+          if (go.dataset) {
+            go.dataset.reviewState = !current || busy ? "pending" : stopped ? "blocked" : needsAck ? "confirm" : ok ? "ready" : "incomplete";
+            go.dataset.reviewAck = needsAck ? ack : "";
+          }
+        }
         return ok;
       },
       async apply() {
@@ -761,12 +945,15 @@ const UI = (() => {
     const primary = p && !(blocked && (shape === "review" || shape === "confirm"))
       ? button(p.label, p.onclick, { kind: p.danger ? "danger" : "pri", id: p.id || "", disabled: !!p.disabled, attrs: p.attrs || "" }) : "";
     const asks = spec.ack && !blocked && (shape === "review" || shape === "confirm");
+    const stopped = blocked && (shape === "review" || shape === "confirm");
+    const findings = issues.length ? notices(issues, title, {actions:spec.issueActions || "", blocked:stopped}) : "";
     return `<div class="ui-dialog ui-dialog-${shape} ui-stack">`
       + subjectHtml(spec.subject)
+      + (stopped ? findings : "")
       + (spec.lead ? lead(spec.lead) : "")
       + (spec.steps ? track(spec.steps.list || [], spec.steps.current ?? 0, { ...(spec.progress || {}), unit: spec.steps.unit || "Step" }) : "")
       + (spec.progress && !spec.steps ? progress(spec.progress.value ?? null, spec.progress) : "")
-      + (issues.length ? notices(issues, title, { actions: spec.issueActions || "" }) : "")
+      + (stopped ? "" : findings)
       + (spec.body || "")
       + detailsHtml(spec.details)
       + (asks ? ack(spec.ack.id, spec.ack.sentence, { onchange: spec.ack.onchange || "" }) : "")
@@ -776,7 +963,7 @@ const UI = (() => {
   const openDialog = (title, spec, { wide = false, context = "", child = false } = {}) =>
     (child && typeof childModal === "function" ? childModal : modal)(title, dialog(spec), wide, context);
 
-  return { dialog, openDialog, head: subjectHtml, track, lead, callout, notices, issue: issueHtml, splitIssue, SHORT_CHARS, section, facts, checklist, steps, progress, meter, table, more, ack,
+  return { factIcon, withFactIcons, card, spark, strip, dialog, openDialog, head: subjectHtml, track, lead, callout, notices, splitIssue, SHORT_CHARS, section, facts, activity, logTail, summary, summaryPart, reason, list, checklist, steps, progress, meter, table, more, ack,
     fields, field, typedConfirm, chip, button, actions, cancel, error, empty, stats, guide,
     pageHeader, moduleHeader, settingsCard, settingsGrid, saveBar, collectionHeader, workspace, workspaceNav, selectWorkspace, navigateWorkspace,
     sectionForm: dialogSectionForm, sectionNavigation: dialogSectionNavigation,
@@ -860,6 +1047,9 @@ function listOptions(controls, items) {
   return `<details class="actionmenu headmenu list-options"><summary class="btn" aria-label="List options"><span class="list-options-label">Options</span>${icon("sliders")}</summary>
     <div class="actionmenu-pop list-options-pop">${controls}${menuItems(items)}</div></details>`;
 }
+/* The dot between the things a summary line points to (design.md "Summary line"). */
+const SUM_DOT = ' <span class="dim sum-dot" aria-hidden="true">·</span> ';
+if (typeof window !== "undefined") window.SUM_DOT = SUM_DOT;
 /* The top of a page: one line saying how things stand, and the numbers
    behind it a tap away. Items are HTML; the detail stays open across the
    page's own refreshes until closed. */
@@ -881,14 +1071,17 @@ if (typeof window !== "undefined") { window.summaryLine = summaryLine; window.su
 
 /* A card's or a row's buttons: the first `shown` as buttons, the rest in the
    same ⋯ menu the page headers use, so every card and row reads the same way
-   and none runs onto a second line. Items as for moreMenu, plus pri. */
+   and none runs onto a second line. Items as for moreMenu, plus pri; plain,
+   a button that shows its label without its icon; and group: the menu puts a
+   heading over each run of items with a new group. */
 function actionBar(items, { shown = 2, label = "More actions", iconOnly = false } = {}) {
   const rows = (items || []).filter(Boolean);
-  const button = item => `<button type="button" class="btn sm${iconOnly ? " iconic" : ""}${item.pri ? " pri" : ""}${item.danger ? " danger" : ""}"${item.need ? ` data-need="${esc(item.need)}"` : ""}${item.tip ? ` title="${esc(item.tip)}"` : ""}${item.ariaLabel ? ` aria-label="${esc(item.ariaLabel)}"` : ""}${item.disabled ? " disabled" : ""}
+  const button = item => `<button type="button" class="btn sm${iconOnly ? " iconic" : ""}${item.pri ? " pri" : ""}${item.danger ? " danger" : ""}"${item.need ? ` data-need="${esc(item.need)}"` : ""}${item.tip ? ` title="${esc(item.tip)}"` : ""}${item.ariaLabel ? ` aria-label="${esc(item.ariaLabel)}"` : ""}${item.disabled ? " disabled" : ""}${item.plain ? ' data-plain="true"' : ""}
     onclick="${item.run}">${item.icon ? icon(item.icon) : ""}${iconOnly && item.icon ? `<span class="sr-only">${esc(item.label)}</span>` : esc(item.label)}</button>`;
   const rest = rows.slice(shown);
+  const heading = (item, i) => item.group && item.group !== rest[i - 1]?.group ? `<div class="actionmenu-group" aria-hidden="true">${esc(item.group)}</div>` : "";
   return `<div class="actionbar">${rows.slice(0, shown).map(button).join("")}${rest.length ? `<details class="actionmenu"><summary class="btn sm" aria-label="${esc(label)}">⋯</summary>
-    <div class="actionmenu-pop">${rest.map(item => `<button type="button"${item.need ? ` data-need="${esc(item.need)}"` : ""}${item.tip ? ` title="${esc(item.tip)}"` : ""}${item.danger ? ' class="danger"' : ""}${item.disabled ? " disabled" : ""}
+    <div class="actionmenu-pop">${rest.map((item, i) => `${heading(item, i)}<button type="button"${item.need ? ` data-need="${esc(item.need)}"` : ""}${item.tip ? ` title="${esc(item.tip)}"` : ""}${item.danger ? ' class="danger"' : ""}${item.disabled ? " disabled" : ""}
       onclick="this.closest('details').open=false;${item.run}">${item.icon ? icon(item.icon) : ""}${esc(item.label)}</button>`).join("")}</div></details>` : ""}</div>`;
 }
 if (typeof window !== "undefined") window.actionBar = actionBar;
@@ -996,7 +1189,7 @@ const menuButton = (label, items) => moreMenu(items, label, "btn pri");
 if (typeof window !== "undefined") { window.moreMenu = moreMenu; window.menuButton = menuButton; }
 
 /* A "…" menu opens against the screen, not its row: below its button when
-   there is room, above when not. A card's blur or overflow still clips a
+   there is room, above when not. A card's overflow still clips a
    fixed box inside it - the card, not the screen, is what it is placed in -
    so an open menu moves to the page itself, in an open <details> of its own
    so its items' this.closest('details').open=false still closes it, and goes
@@ -1093,13 +1286,6 @@ function comparisonTable(columns, rows, caption) {
     <tbody>${rows.map(r => `<tr${r.phone === false ? ' class="comparison-extra"' : ''}><th scope="row">${esc(r.label)}</th>
       ${r.values.map((v, i) => `<td${columns[i].selected ? ' class="selected"' : ''}${columns[i].attrs || ""}>${v}</td>`).join("")}</tr>`).join("")}</tbody>
     </table></div>`;
-}
-
-/* A disclosure changes how much of an item is shown; its actions remain in
-   actionBar. A native button makes the whole title keyboard accessible. */
-function collectionDisclosure({ label, bodyHtml, expanded, controls, run, id }) {
-  return `<button type="button" class="collection-disclosure" id="${esc(id)}" aria-label="${esc(label)}"
-    aria-expanded="${!!expanded}" aria-controls="${esc(controls)}" onclick="${run}">${bodyHtml}<span class="collection-chevron" aria-hidden="true">${icon("chevron-down")}</span></button>`;
 }
 
 /* Disclosures survive polling within a dialog. New dialogs reset this memory;
@@ -1411,13 +1597,13 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
     }
     button?.classList.toggle("on", show);
   };
-  // A long dialog has its own (#374): the box scrolls, so the button sits
-  // in it, pinned to its bottom corner.
+  // Keep the shortcut in the sticky header, clear of confirmations and actions.
   let dialogButton = null;
   const updateDialog = () => {
     const box = document.querySelector("#modal:not(.hidden) .modalbox");
-    const show = !!box && box.scrollTop > box.clientHeight * 1.2;
-    if (show && (!dialogButton || dialogButton.parentElement !== box)) {
+    const header = box?.querySelector(".modalhead");
+    const show = !!header && box.scrollTop > box.clientHeight * 1.2;
+    if (show && (!dialogButton || dialogButton.parentElement !== header)) {
       dialogButton?.remove();
       dialogButton = document.createElement("button");
       dialogButton.type = "button";
@@ -1427,12 +1613,12 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
       dialogButton.innerHTML = '<svg aria-hidden="true"><use href="#i-chevron-down"/></svg>';
       dialogButton.addEventListener("click", () => {
         const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-        const box = dialogButton.parentElement;
+        const box = dialogButton.closest(".modalbox");
         box?.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
         // Where a smooth scroll does not run (a hidden tab, some engines), go at once.
         setTimeout(() => { if (box && box.scrollTop > 0) box.scrollTop = 0; }, 700);
       });
-      box.appendChild(dialogButton);
+      header.insertBefore(dialogButton, header.querySelector("#mclose"));
     }
     dialogButton?.classList.toggle("on", show);
   };

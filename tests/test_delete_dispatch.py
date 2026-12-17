@@ -36,7 +36,7 @@ class Served(unittest.TestCase):
 
     def setUp(self):
         listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)
@@ -196,7 +196,9 @@ class DeleteErrors(Served):
             self.assertEqual((409, {"error": "the cluster said no"}), self.answer(error))
 
     def test_an_unexpected_error_is_500(self):
-        self.assertEqual((500, {"error": "boom"}), self.answer(RuntimeError("boom")))
+        # Its words, and the reference to its line in Homestead's log (#1733).
+        status, body = self.answer(RuntimeError("boom"))
+        self.assertEqual((500, {"error": f"boom (ref {body['ref']})", "ref": body["ref"]}), (status, body))
 
     def test_an_unreadable_account_store_is_503(self):
         error = server.AUTH.StoreUnavailable("the account store did not answer")

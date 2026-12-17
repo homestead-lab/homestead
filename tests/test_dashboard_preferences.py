@@ -163,7 +163,7 @@ class DashboardPreferencesTests(unittest.TestCase):
 
     def test_switched_cluster_layout_uses_home_account_with_csrf_and_conflict_checks(self):
         listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)

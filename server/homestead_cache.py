@@ -13,16 +13,23 @@ import homestead_read_deadline as DEADLINE
 class _Answers(dict):
     """The kept answers. Many writes drop their page's key with a plain
     _cache.pop(key) rather than forget_where(); a pop is told to the
-    on_pop() listeners, so the other replicas hear of that write too (#928)."""
+    on_pop() listeners, so the other replicas hear of that write too (#928).
+    A pop is a write here too: the key's generation moves on and its running
+    read is let go, so a read that started before the write is not kept
+    after it (#1734)."""
 
     def pop(self, key, *default):
         try:
-            return super().pop(key, *default)
+            with _lock:
+                _written(key)
+                return super().pop(key, *default)
         finally:
             _popped(key)
 
     def __delitem__(self, key):
-        super().__delitem__(key)
+        with _lock:
+            _written(key)
+            super().__delitem__(key)
         _popped(key)
 
     def clear(self):
@@ -34,8 +41,18 @@ class _Answers(dict):
         super().clear()
 
 
+def _written(key):
+    """key was written (the caller holds _lock): what is read of it from
+    before now is not kept."""
+    if key in _epoch or key in _cache or key in _running:
+        _epoch[key] = _epoch.get(key, 0) + 1
+    _running.pop(key, None)
+
+
 _cache = _Answers()
-_lock = threading.Lock()
+# Re-entrant: server.py hands this lock to modules that pop a key while
+# holding it, and a pop takes it too.
+_lock = threading.RLock()
 # The computation now running for each key (#705): a caller that misses
 # while one runs waits for its answer instead of asking the API server again.
 _running = {}
@@ -72,8 +89,10 @@ _scope = threading.local()
 _forgot = {}
 _listeners = []
 # Who wants to hear of a key popped from _cache: fn(key, when). Called on the
-# popping thread, maybe under its caller's locks, so it must not block or
-# take this module's _lock.
+# popping thread, after the pop itself took and let go of this module's _lock
+# (a write moves the key's generation on, #1734), maybe under its caller's
+# locks or under _lock (a re-entrant lock: the same thread may pop again), so
+# it must not block or take another lock.
 _pop_listeners = []
 # How long a caller waits on another's computation before giving up on it.
 WAIT_SECONDS = 60
@@ -86,12 +105,18 @@ _background = threading.BoundedSemaphore(BACKGROUND_MAX)
 
 
 class _Flight:
-    def __init__(self, epoch):
+    def __init__(self, epoch, fresh=False):
         self.done = threading.Event()
         self.owner = threading.get_ident()
         self.epoch = epoch
         self.value = self.error = None
         self.waiting = 0   # callers waiting on it now
+        # Started inside fresh(): it runs in a fresh scope on whichever thread
+        # computes it (a request's runs on a background thread, #1734).
+        self.fresh = fresh
+        # The read's error when its value is the last kept copy instead: a
+        # fresh caller waiting on it raises this rather than take that copy.
+        self.stale = None
 
 
 def _keep(key, epoch, value):
@@ -148,12 +173,20 @@ def _last(key):
         return e
 
 
-def _compute(key, fn, epoch):
+def _fresh_scope():
+    """Inside fresh(): a check made just before a write, which must see the
+    cluster as it is now or fail, never an older copy (#1734)."""
+    return bool(getattr(_scope, "depth", 0))
+
+
+def _compute(key, fn, epoch, flight=None):
     try:
         v = fn()
-    except Exception:
-        e = _last(key)
+    except Exception as error:
+        e = None if _fresh_scope() else _last(key)
         if e:
+            if flight is not None:
+                flight.stale = error
             return e[1]
         raise
     _keep(key, epoch, v)
@@ -205,7 +238,7 @@ def cached(key, ttl, fn):
         flight = _running.get(key)
         mine = flight is None
         if mine:
-            flight = _running[key] = _Flight(_epoch.get(key, 0))
+            flight = _running[key] = _Flight(_epoch.get(key, 0), _fresh_scope())
     if not mine and flight.owner == threading.get_ident():
         return _compute(key, fn, flight.epoch)  # the computation asks for its own key: no waiting on itself
     if mine and DEADLINE.remaining() is not None:
@@ -215,7 +248,7 @@ def cached(key, ttl, fn):
         # for what it has left.
         flight.owner = None
         if not _start(key, fn, flight):
-            e = _last(key)
+            e = None if _fresh_scope() else _last(key)
             if e:
                 return e[1]
             raise DEADLINE.spent()
@@ -230,7 +263,7 @@ def cached(key, ttl, fn):
             with _lock:
                 flight.waiting -= 1
         if not done:
-            e = _last(key)
+            e = None if _fresh_scope() else _last(key)
             if e:
                 return e[1]
             if left is not None and left < WAIT_SECONDS:
@@ -240,6 +273,8 @@ def cached(key, ttl, fn):
             if isinstance(flight.error, DEADLINE.Spent) and left is not None:
                 DEADLINE.spent()     # this request's answer is cut too
             raise flight.error
+        if flight.stale is not None and _fresh_scope():
+            raise flight.stale       # the read failed: a fresh caller takes no old copy (#1734)
         return flight.value
     _fly(key, fn, flight)
     if flight.error is not None:
@@ -277,13 +312,16 @@ def _fly(key, fn, flight, background=False):
     /data, the overview's live history): a data move's freeze waits for it,
     and while one holds it does not run."""
     flight.owner = threading.get_ident()
+    compute = lambda: _compute(key, fn, flight.epoch, flight)
+    if flight.fresh:
+        compute = fresh(compute)    # the scope is per thread: carry it to this one
     try:
         if background:
             import homestead_kube as KUBE   # it imports this module
             with getattr(KUBE, "self_data_activity", contextlib.nullcontext)():
-                flight.value = _compute(key, fn, flight.epoch)
+                flight.value = compute()
         else:
-            flight.value = _compute(key, fn, flight.epoch)
+            flight.value = compute()
     except BaseException as ex:
         flight.error = ex
     finally:

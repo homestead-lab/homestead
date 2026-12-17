@@ -1,6 +1,7 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
+const { fakeClock } = require("./helpers/dialog-poll-world");
 
 function setup(review) {
   let html = "", fail = false;
@@ -8,7 +9,7 @@ function setup(review) {
     "#mbody": { insertAdjacentHTML(_where,body) { html += body; } } };
   const c = { window: {}, console, URLSearchParams, Map, document: { addEventListener() {}, getElementById: id => fields['#' + id] || null },
     $: s => fields[s], esc: s => String(s).replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
-    childModal: (_, body) => { html = body; }, modal: (_, body) => { html = body; }, toast: m => notices.push(m), closeModal() {}, refresh() {}, setTimeout() {}, tip: () => "",
+    childModal: (_, body) => { html = body; }, modal: (_, body) => { html = body; }, toast: m => notices.push(m), closeModal() {}, refresh() {}, setTimeout() {}, clearTimeout() {}, tip: () => "",
     api: async (path, options) => {
       if (path === "/api/edit/preview") return review;
       if (path.startsWith("/api/node/power/plan")) return review;
@@ -96,9 +97,9 @@ test("Host review names budgets and local data with escaped content", async () =
     maintenance: { budgets: [{ pod: "lab/<app>", budget: "lab/pdb", allowed: 0 }],
       local_storage: [{ pod: "lab/app", kind: "host-local path", source: "/<files>" }] } });
   await t.c.window.nodePowerReview("host1", "reboot");
-  assert.match(t.html(), /Disruption budgets/);
+  assert.match(t.html(), /Interruption limits/);
   assert.match(t.html(), /0 interruptions allowed/);
-  assert.match(t.html(), /Draining deletes temporary \(emptyDir\) data/);
+  assert.match(t.html(), /Moving apps deletes their temporary data/);
   assert.match(t.html(), /&lt;files&gt;/);
   assert.doesNotMatch(t.html(), /id="pw_execute"/);
 });
@@ -108,7 +109,7 @@ test('Longhorn protection explains the bounded drain wait and allows reviewed ma
   const t = setup({...hostReview, warnings: ['Wait up to 2 minutes; power will not be sent if Longhorn keeps it protected'],
     maintenance: {budgets: [{pod: 'longhorn-system/<manager>', budget: 'longhorn-system/manager', allowed: 0, wait_for_drain: true}]}});
   await t.c.window.nodePowerReview('host1', 'reboot');
-  assert.match(t.html(), /0 interruptions allowed · waits for Longhorn during drain/);
+  assert.match(t.html(), /0 interruptions allowed · waits for Longhorn before moving apps/);
   assert.match(t.html(), /Wait up to 2 minutes/);
   assert.match(t.html(), /power will not be sent/);
   assert.match(t.html(), /&lt;manager&gt;/);
@@ -118,8 +119,8 @@ test('forced review never promises a Longhorn drain wait', async () => {
   const t = setup({...hostReview, force:true,
     maintenance: {budgets: [{pod:'longhorn-system/manager',budget:'longhorn-system/manager',allowed:0,wait_for_drain:true}]}});
   await t.c.window.nodePowerReview('host1', 'reboot', true);
-  assert.match(t.html(), /no cordon or drain/);
-  assert.doesNotMatch(t.html(), /waits for Longhorn during drain/);
+  assert.match(t.html(), /without moving apps or VMs first/);
+  assert.doesNotMatch(t.html(), /waits for Longhorn before moving apps/);
 });
 function hostFields(t) {
   t.fields['#pw_confirm']={value:'host1',dataset:{typedExpect:'host1'}}; t.fields['#pw_execute']={};
@@ -130,7 +131,7 @@ test('host power consumes approval once and records the job',async()=>{
   await t.c.window.nodePowerReview('host1','reboot');
   await Promise.all([t.c.window.nodePower('host1','reboot'),t.c.window.nodePower('host1','reboot')]);
   assert.equal(t.sent.length,1);assert.equal(jobs[0].id,'power-job');assert.equal(refreshed,1);
-  assert.match(t.html(),/It is uncordoned when it is back/);
+  assert.match(t.html(),/The host accepts new apps again when it returns/);
 });
 test('lost power response cannot offer a blind retry',async()=>{
   const t=setup(hostReview);hostFields(t);t.fail();
@@ -212,7 +213,7 @@ test('single-host shutdown and reboot need outage acknowledgement without force'
     assert.equal(t.sent[0].body.force,false);
     assert.equal(t.sent[0].body.allow_cluster_outage,true);
     assert.equal(t.sent[0].body.allow_stranded,true);
-    assert.match(t.html(), /The host was not cordoned/);
+    assert.match(t.html(), /scheduling settings are unchanged/);
     assert.doesNotMatch(t.html(), /host stays cordoned/);
   }
 });
@@ -221,9 +222,17 @@ test('single-host outage still requires separate storage-risk acknowledgement', 
   const t=setup({...hostReview,planned_outage:true,requires_data_ack:true});
   hostFields(t); t.fields['#pw_outage']={checked:true};t.fields['#pw_data']={checked:false};
   await t.c.window.nodePowerReview('host1','reboot');
+  t.c.window.nodePowerReady();
+  assert.equal(t.fields['#pw_execute'].disabled,true);
   await t.c.window.nodePower('host1','reboot');
   assert.equal(t.sent.length,0);
   t.fields['#pw_data'].checked=true;
+  t.c.window.nodePowerReady();
+  assert.equal(t.fields['#pw_execute'].disabled,false);
+  t.fields['#pw_outage'].checked=false;
+  t.c.window.nodePowerReady();
+  assert.equal(t.fields['#pw_execute'].disabled,true);
+  t.fields['#pw_outage'].checked=true;
   await t.c.window.nodePower('host1','reboot');
   assert.equal(t.sent.length,1);
 });
@@ -313,8 +322,9 @@ test('power follow reconnects to the same job and displays its confirmed result'
       if(++reads===1) throw new Error('offline');
       return status==='missing'?[]:[{...initial,status,progress:100,message:status==='succeeded'?'Host returned':'Power was not sent'}];
     };
-    t.c.setTimeout=resolve=>resolve();
-    await t.c.window.nodePowerFollow('power-1','',initial);
+    const clock=fakeClock(); t.c.setTimeout=clock.setTimeout; t.c.clearTimeout=clock.clearTimeout;
+    t.c.window.nodePowerFollow('power-1','',initial);
+    await clock.advance(2000);
     assert.match(seen[0],/Waiting for Homestead to reconnect/);
     assert.match(seen.at(-1),status==='succeeded'?/Finished/:status==='failed'?/Stopped/:/The job was not found/);
     assert.doesNotMatch(seen.at(-1),/Waiting for Homestead to reconnect/);
@@ -327,8 +337,9 @@ test('power follow renders loss before its first status and stops on access erro
   t.fields['#pwProgress']={set innerHTML(html){seen.push(html);}};
   let reads=0;
   t.c.api=async ()=>{throw Object.assign(new Error('unavailable'), ++reads===1?{}:{status:403});};
-  t.c.setTimeout=resolve=>resolve();
-  await t.c.window.nodePowerFollow('power-1');
+  const clock=fakeClock(); t.c.setTimeout=clock.setTimeout; t.c.clearTimeout=clock.clearTimeout;
+  t.c.window.nodePowerFollow('power-1');
+  await clock.advance(2000);
   assert.match(seen[0],/current state cannot be confirmed/);
   assert.doesNotMatch(seen[0],/Last confirmed progress|Starting/);
   assert.match(seen[1],/Sign in with access to Jobs/);
@@ -347,7 +358,11 @@ test('each app and VM may move or wait for the host, and the choice is sent', as
   assert.match(t.html(), /stops and waits[^]*it cannot live-migrate/);
   assert.match(t.html(), /&lt;web&gt;/);
   assert.doesNotMatch(t.html(), /id="pw_allow"/);
+  assert.match(t.html(), /2 move · 1 stop until this host returns/);
   t.fields['#pw_hold_0']={value:'wait'};
+  t.fields['#pw_impact']={};
+  t.c.window.nodePowerChoices();
+  assert.equal(t.fields['#pw_impact'].textContent, '1 move · 2 stop until this host returns');
   await t.c.window.nodePower('host1','reboot');
   assert.deepEqual(t.sent[0].body.choices, {'Deployment/lab/plex':'wait'});
 });

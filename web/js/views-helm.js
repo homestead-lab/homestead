@@ -31,7 +31,6 @@ window.helmFilter = input => {
   const again = $("#helm_q");
   if (again) { again.focus(); again.setSelectionRange(at, at); }
 };
-window.helmToggleSystem = () => helmShow("show", HELM_VIEW.show === "mine" ? "all" : "mine");
 
 function renderHelm() {
   const all = STATE.data.helm || [], q = `${STATE.q} ${HELM_VIEW.q}`.trim().toLowerCase();
@@ -53,7 +52,7 @@ function renderHelm() {
     ${rows.length ? `<div class="card flat pad0"><div class="tblwrap"><table class="tbl dense stack" data-sort="helm"><thead><tr>
       <th>Release</th><th>Chart</th><th>App</th><th>Status</th><th>Revision</th><th data-nosort>Updated</th><th data-nosort></th></tr></thead><tbody>
       ${rows.map(r => `<tr>
-        <td><div class="row nowrap" style="gap:9px">${appAvatar(r.name, r.icon && /^https:/.test(r.icon) ? r.icon : "")}<div><b>${esc(r.name)}</b>
+        <td><div class="row nowrap" style="gap:9px">${appAvatar(r.name, r.icon && /^https:/.test(r.icon) ? r.icon : "", "", { remote: true })}<div><b>${esc(r.name)}</b>
           ${HELM_MANAGED[r.managed] ? UI.chip(HELM_MANAGED[r.managed][0], HELM_MANAGED[r.managed][1], { tip: HELM_MANAGED[r.managed][2] }) : ""}
           <div class="dim xs mono">${esc(r.namespace)}</div></div></div></td>
         <td data-label="Chart" class="mono small">${esc(r.chart)}${r.chart_version ? `-${esc(r.chart_version)}` : ""}</td>
@@ -73,7 +72,8 @@ function helmActions(r) {
   const ns = jsq(r.namespace), name = jsq(r.name), editable = !!HELM_MANAGED[r.managed];
   return actionBar([
     { label: "Open", icon: "list", run: `helmRelease(${ns},${name})`, tip: "Values, notes, history and objects" },
-    editable ? { label: "Upgrade", icon: "refresh", run: `helmRelease(${ns},${name})`, need: "admin", tip: "Change its chart version or values" } : null,
+    editable && r.platform_part ? { label: "Review updates", icon: "refresh", run: "openOperation('/settings?tab=updates#settingsComponents')", need: "admin" }
+      : editable ? { label: "Upgrade", icon: "refresh", run: `helmRelease(${ns},${name})`, need: "admin", tip: "Change its chart version or values" } : null,
     editable ? { label: "Uninstall", icon: "trash", run: `helmUninstall(${ns},${name})`, need: "admin", danger: true } : null,
   ], { label: `Actions for ${r.name}` });
 }
@@ -84,7 +84,7 @@ window.helmRelease = async (ns, name) => {
     const r = await api(`/api/helm/release?ns=${encodeURIComponent(ns)}&name=${encodeURIComponent(name)}`);
     const editable = !!r.source;
     // Its parts are the shared section tabs, as a VM's details are (#559).
-    const values = editable ? `<div class="f2"><div class="f"><label>Chart version</label><input id="hr_version" class="mono" value="${esc(r.source.version || "")}" placeholder="latest"></div><div></div></div>
+    const values = editable ? `<div class="f2"><div class="f"><label>Chart version</label><input id="hr_version" class="mono" ${r.platform_part ? "readonly" : ""} value="${esc(r.source.version || "")}" placeholder="latest"></div><div></div></div>
           <label>Values ${tip("Only what differs from the chart's defaults. Saved as the HelmChart's valuesContent.")}</label>
           <textarea id="hr_values" class="mono helm-values" rows="16" spellcheck="false">${esc(r.source.values || "")}</textarea>`
         : `<pre class="mono helm-values">${esc(r.values || "# installed with the chart's defaults")}</pre>`;
@@ -96,14 +96,16 @@ window.helmRelease = async (ns, name) => {
     $("#mbody").innerHTML = `<div class="between"><div><b>${esc(r.chart)} ${esc(r.chart_version)}</b> <span class="dim small">app ${esc(r.app_version || "—")}</span>
         <div class="dim xs">${esc(r.description || "")}</div></div><div class="row">${helmStatus(r.status)} ${UI.chip(`revision ${r.revision}`, "neutral", { size: "slim" })}
         ${editable ? `<span data-need="admin">${actionBar([{ label: "Uninstall", icon: "trash", run: `helmUninstall(${jsq(ns)},${jsq(name)})`, need: "admin", danger: true }], { shown: 0, label: `More actions for ${name}` })}</span>` : ""}</div></div>
-      ${editable ? `<div class="note" style="margin-top:10px">From <span class="mono">${esc(r.source.repo || r.source.chart)}</span> through a HelmChart: change the version or values and the Helm controller upgrades it.</div>`
+      ${editable && r.platform_part ? `<div class="note">Change scheduling, resources and supported chart settings here. Open platform updates to review version changes.
+        ${UI.button("Review platform updates", "closeModal();openOperation('/settings?tab=updates#settingsComponents')", {size:"sm"})}</div>`
+        : editable ? `<div class="note" style="margin-top:10px">From <span class="mono">${esc(r.source.repo || r.source.chart)}</span> through a HelmChart: change the version or values and the Helm controller upgrades it.</div>`
         : `<div class="note" style="margin-top:10px">Installed another way${r.system ? " as part of the platform" : ""}. Homestead shows it but does not change it, because whatever installed it would undo the change.</div>`}
       ${UI.sectionForm("helm_release", [
         { key: "values", title: "Values", html: values },
         { key: "notes", title: "Notes", html: `<pre class="helm-values">${esc(r.notes || "The chart left no notes.")}</pre>` },
         { key: "history", title: "History", html: history },
         { key: "objects", title: `Objects · ${r.objects.length}`, html: objects }],
-        editable ? `<button class="btn pri" data-need="admin" onclick="helmUpgrade(${jsq(ns)},${jsq(name)},${jsq(String(r.source.generation ?? ""))})">Upgrade</button>` : "",
+        editable ? `<button class="btn pri" data-need="admin" onclick="helmUpgrade(${jsq(ns)},${jsq(name)},${jsq(String(r.source.generation ?? ""))})">${r.platform_part ? "Save settings" : "Upgrade"}</button>` : "",
         { always: true, cancelHtml: UI.cancel("Close") })}`;
     if (window.applyRole) applyRole();
   } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `helmRelease(${jsArg(ns)},${jsArg(name)})`, dialog: true }); }

@@ -25,9 +25,10 @@ import time
 import urllib.parse
 import urllib.request
 
+import homestead_names as NAMES
 import homestead_update_registry as REGISTRY
 
-IMAGE = "alpine:3.24"
+IMAGE = NAMES.HELPER_IMAGE
 INIT = "homestead-owner"
 BUDGET_SECONDS = 40
 BUDGET_BYTES = 400 * 2**20

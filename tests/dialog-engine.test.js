@@ -35,15 +35,29 @@ test("a review says what it acts on first, then the sentence, then the button na
 test("its warnings are one summary bar that counts them and opens to each in full", () => {
   const html = update({ issues: [["warn", "Recreate stops all old pods before replacements start; all containers in this workload will be unavailable during the restart"], ["warn", "Projected RAM is high"]] });
   assert.equal((html.match(/class="ui-callout /g) || []).length, 1);
-  assert.match(html, /ui-callout warn[\s\S]*<summary><span class="ui-notice-line"><b class="ui-notice-head">2 things to check<\/b><span class="ui-notice-first">Recreate stops all old pods before replacements start\.<\/span>/);
+  assert.match(html, /ui-callout warn[\s\S]*<summary><span class="ui-notice-line"><b class="ui-notice-head">2 warnings<\/b><span class="ui-notice-first">Recreate stops all old pods before replacements start\.<\/span>/);
   assert.match(html, /<li class="ui-issue"><span class="ui-issue-short">Recreate stops all old pods before replacements start\.<\/span><span class="ui-issue-more"> All containers/);
 });
 
 test("a blocker blocks: no tick and nothing to press but Cancel", () => {
   const html = update({ issues: [["bad", "No host can take it"], ["warn", "Projected RAM is high"]] });
   assert.match(html, /ui-callout bad[\s\S]*<b class="ui-notice-head">This cannot go ahead<\/b>/);
+  assert.ok(html.indexOf("No host can take it") < html.indexOf("The app restarts"), "a stopped review leads with the reason");
   assert.doesNotMatch(html, /id="approve"|id="apply"/);
   assert.match(html, />Cancel<\/button>/);
+});
+
+test("mixed reviews show the required change first, keep warnings distinct and repeat nothing", () => {
+  const html = update({issues:[["info","No downtime planned"], ["warn","Restart needed"], ["bad","Disk is full"],
+    ["bad","Disk is full"], ["warn","Disk is full"], ["info","<untrusted>"]]});
+  assert.match(html,/1 required[\s\S]*1 warning[\s\S]*2 notes/);
+  assert.match(html,/ui-notice-first">Disk is full[\s\S]*Required changes[\s\S]*Warnings[\s\S]*Information/);
+  assert.equal((html.match(/ui-issue-short">Disk is full/g)||[]).length,1);
+  assert.doesNotMatch(html,/id="apply"|id="approve"|<untrusted>/);
+  assert.match(html,/&lt;untrusted&gt;/);
+  const watch = UI.notices([["warn","Review logs"],["bad","Connection lost"]]);
+  assert.match(watch,/ui-notice-first">Connection lost[\s\S]*Errors/);
+  assert.doesNotMatch(watch,/Required changes|Action blocked/);
 });
 
 test("each shape closes the way it should", () => {

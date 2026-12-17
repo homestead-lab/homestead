@@ -27,6 +27,15 @@ function setup(capacity) {
   return { context, fields, sent, notices, html: () => html, setConfig: c => { config = { ...config, ...c }; } };
 }
 
+test("partial capacity reports show known values without inventing missing figures", () => {
+  const { context } = setup({});
+  const html = context.window.capacityHosts([{ name: "host", eligible: true, metrics_available: true,
+    projected_percent: 50, capacity_gb: 8, reservations_known: true, reserved_gb: 0 }]);
+  assert.match(html, /Current memory use unavailable/);
+  assert.match(html, /0 GiB memory/);
+  assert.doesNotMatch(html, /undefined|NaN|null|% CPU|after start/);
+});
+
 const warning = { additional: 1, requires_confirmation: true, blocked: false, pod_request_gb: 1,
   pod_cpu_request_percent: 50, pod_memory_gb: 2, warnings: ["planned <volume>"], candidates: [
     { name: "host<a>", eligible: true, metrics_available: false, reservations_known: false }] };
@@ -63,9 +72,9 @@ test("blocked placement cannot be submitted even with checkbox", async () => {
   t.fields["#deployCapacityConfirm"].checked = true;
   await t.context.window.confirmDeploy();
   assert.equal(t.sent.length, 0);
-  assert.match(t.html(), /does not fit/);
+  assert.match(t.html(), /Deployment blocked/);
   assert.doesNotMatch(t.html(), /id="deployCapacityConfirm"/);
-  assert.match(t.html(), /This prevents placement\. It is not only a capacity warning/);
+  assert.match(t.html(), /Check the app’s resource limits, storage and host requirements/);
 });
 
 test("missing capacity response fails closed", async () => {

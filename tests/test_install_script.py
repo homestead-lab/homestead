@@ -18,12 +18,17 @@ DEFAULT_VERSION = re.search(r'^VERSION = "([^"]+)"', (ROOT / "server" / "homeste
 SH = shutil.which("dash") or shutil.which("sh")
 
 
-def run(args, env=None, path_extra=None):
-    text = SCRIPT.read_text(encoding="utf-8").replace("\r\n", "\n")
+def run(args, env=None, path_extra=None, *, tested=False, script_text=None):
+    text = script_text if script_text is not None else SCRIPT.read_text(encoding="utf-8").replace("\r\n", "\n")
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp, "install.sh")
         script.write_text(text, encoding="utf-8", newline="\n")
         full = dict(os.environ, **(env or {}))
+        if not tested:
+            full.setdefault("HS_VERSION_POLICY", "custom")
+        if full.get("HS_ROLE") in ("server", "agent", "tiebreaker"):
+            suffix = "rke2r1" if full.get("HS_DIST") == "rke2" else "k3s1"
+            full.setdefault("HS_K8S_VERSION", "v1.33.4+" + suffix)
         full.pop("KUBECONFIG", None)
         if path_extra:
             full["PATH"] = path_extra + os.pathsep + full["PATH"]
@@ -167,7 +172,7 @@ class InstallerTests(unittest.TestCase):
                                                           "HS_LONGHORN_DATA_PATH": "/mnt/longhorn-os"})
         self.assertIn("agent https://10.0.0.5:6443 [token hidden] --node-ip 10.0.0.6 --k3s-version v1.32.8+k3s1", out)
 
-    def test_default_pins_homestead_to_the_installer_release_without_lookups(self):
+    def test_custom_pins_homestead_to_the_installer_release_without_lookups(self):
         code, out = run(["--dry-run", "--skip-checks"], {"HS_ROLE": "new", "HS_NODE_IP": "10.0.0.5", "HS_LONGHORN": "yes",
                                                           "HS_KUBEVIRT": "no", "HS_YES": "1"})
         self.assertIn(f"+ sh /tmp/homestead-private/bootstrap-k3s.sh server --node-ip 10.0.0.5 --homestead-version {DEFAULT_VERSION}\n", out)
@@ -237,6 +242,17 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("get secret homestead-setup -o jsonpath='{.data.code}' | base64 -d", tail)
         self.assertNotRegex(tail, r"\$\([^)]*get secret homestead-setup")
 
+    def test_recorded_install_only_prints_the_setup_code_retrieval_command(self):
+        code, output = functions('''
+            DRY=0
+            reading_secret() { echo read >> "$WORK_TMP/requested"; echo U0VDUkVU; }
+            setup_code_line reading_secret
+            test ! -e "$WORK_TMP/requested"
+        ''', {"HS_HIDE_SETUP_CODE": "yes"})
+        self.assertEqual(code, 0, output)
+        self.assertIn("get secret homestead-setup", output)
+        self.assertNotIn("SECRET", output)
+
     def test_a_question_with_no_terminal_and_no_answer_says_which_to_give(self):
         code, out = run(["--dry-run", "--skip-checks"], {"HS_ROLE": "agent", "HS_NODE_IP": "10.0.0.6", "HS_YES": "1"})
         self.assertNotEqual(0, code)
@@ -257,7 +273,7 @@ class NodeProbeKeptTests(unittest.TestCase):
         bin_dir = self.cluster(kept, status)
         terminal = "TTY=/dev/null; interactive() { true; }" if person else "interactive() { false; }"
         return functions(terminal + "\nsummary() { printf '%s\\n' \"$1\"; }\nDIST=k3s; ROLE=addons; add_to_cluster",
-                         env, path_extra=bin_dir)
+                         {"HS_VERSION_POLICY": "custom", **(env or {})}, path_extra=bin_dir)
 
     def cluster(self, kept, status=0):
         """A stand-in k3s for a running cluster without Homestead."""
@@ -398,7 +414,7 @@ have() {
             script += "\n" + "# remaining installer source\n" * 4096
             script += "printf 'INSTALLER_CONTINUES:%s\\n' \"$UI\"\n"
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], TERM="xterm",
-                       HS_UI="", SUDO_USER="", TEST_MANAGER=manager, TEST_BEHAVIOR=behavior,
+                       HS_UI="", HS_VERSION_POLICY="custom", SUDO_USER="", TEST_MANAGER=manager, TEST_BEHAVIOR=behavior,
                        TEST_TTY=str(root / "terminal"), TEST_CALLS=str(root / "calls"),
                        TEST_INSTALLED=str(root / "installed"), TEST_CONSUMED=str(root / "consumed"),
                        TEST_RETRIED=str(root / "retried"))

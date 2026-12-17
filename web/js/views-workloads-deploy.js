@@ -365,8 +365,14 @@ const CAPACITY_ROUTINE = [
   /^LAN network \S+ exists\. /, /^LAN network \S+ is defined\. /, /^The VM's state is kept on volume /,
   /^Power requests address the VM by name\./,
 ];
+// Each matches the server's sentence as it is now and as older releases (a
+// linked cluster) say it; tests/update-routine-notes.test.js reads the server's.
 const CAPACITY_ROLLOUT_ROUTINE = [
   /^updated pod estimates include every container, not only the added container$/,
+  /^The capacity after the stop assumes the old pods released their ports and volumes\./,
+  /^The RAM in use still includes the old pods, and it is not taken off the cautious estimate$/,
+  /^RollingUpdate allows \d+ extra pod\(s\) and \d+ unavailable replica\(s\)\. /,
+  /^The placement and readiness during a rolling update are not fully checked\./,
   /^post-stop capacity assumes old pods have fully terminated and released ports and volumes; termination and storage detach are not guaranteed$/,
   /^live RAM still includes old pods; it is not subtracted from the conservative projection$/,
   /^RollingUpdate permits \d+ extra pod\(s\) and \d+ unavailable replica\(s\); terminating pods can extend the overlap$/,
@@ -375,10 +381,10 @@ const CAPACITY_ROLLOUT_ROUTINE = [
 function capacityNoteWords(text) {
   if (text.startsWith("memory is not limited for ")) return `No memory limit is set for ${text.slice("memory is not limited for ".length)}, so its memory use can be higher than this estimate.`;
   if (text.startsWith("updated pod estimates include every container")) return "The estimate includes every container and start-up step.";
-  if (text.startsWith("post-stop capacity assumes")) return "Capacity becomes available after the old copies stop and release their ports and volumes. Releasing storage can take longer.";
-  if (text.startsWith("live RAM still includes old pods")) return "Current memory use still includes the old copies, so the estimate counts it until they stop.";
-  if (text.startsWith("intermediate rolling-update placement")) return "The check covers starting the update. Placement and start-up later on can still delay its completion.";
-  const rolling = text.match(/^RollingUpdate permits (\d+) extra pod\(s\) and (\d+) unavailable replica\(s\);/);
+  if (text.startsWith("post-stop capacity assumes") || text.startsWith("The capacity after the stop assumes")) return "Capacity becomes available after the old copies stop and release their ports and volumes. Releasing storage can take longer.";
+  if (text.startsWith("live RAM still includes old pods") || text.startsWith("The RAM in use still includes the old pods")) return "Current memory use still includes the old copies, so the estimate counts it until they stop.";
+  if (text.startsWith("intermediate rolling-update placement") || text.startsWith("The placement and readiness during a rolling update")) return "The check covers starting the update. Placement and start-up later on can still delay its completion.";
+  const rolling = text.match(/^RollingUpdate (?:permits|allows) (\d+) extra pod\(s\) and (\d+) unavailable replica\(s\)[;.]/);
   if (rolling) return `The update allows ${plural(rolling[1], "extra copy", "extra copies")} and ${plural(rolling[2], "unavailable copy", "unavailable copies")}. Copies that are still stopping can briefly increase the total.`;
   return text;
 }
@@ -432,9 +438,12 @@ function deployCapacityHtml(plan, overlap = false, imageChange = false, { notice
 function deployCapacityIssues(plan) {
   if (!plan) return { issues: [], title: "" };
   const needs = capacityNotes(plan).concerns;
-  if (plan.blocked) return { title: plan.rollout?.start_blocked ? "The update cannot start" : "It does not fit",
-    issues: [["bad", { short: plan.rollout?.start_blocked ? "No new copy fits within the availability settings." : "It does not fit its placement rules.",
-      more: "This prevents placement. It is not only a capacity warning. Change its resources, volumes or host." }], ...needs.map(w => ["bad", w])] };
+  if (plan.blocked) {
+    const reasons = plan.blockers?.length ? plan.blockers : [plan.rollout?.start_blocked
+      ? "No new copy fits within the availability settings." : "Check the app’s resource limits, storage and host requirements."];
+    return { title: plan.rollout?.start_blocked ? "The update cannot start" : "Deployment blocked",
+      issues: [...reasons.map(b => ["bad", b]), ...needs.map(w => ["warn", w])] };
+  }
   return { title: "", issues: needs.map(w => ["warn", w]) };
 }
 window.deployReviewReady = () => DEPLOY.ready();
@@ -465,7 +474,7 @@ const DEPLOY = UI.reviewFlow({
       body: `${plan.app_profile?.notes?.length ? `<div class="app-profile ${esc(plan.app_profile.level || "review")}">${plan.app_profile.notes.map(note => `<div class="profile-note">✓ ${esc(note)}</div>`).join("")}</div>` : ""}
         ${UI.facts([["Image", `<span class="mono">${esc(c.image)}</span>`], ["Ports", esc(c.ports.length)], ["Storage", esc(c.volumes.length)]])}
         ${deployCapacityHtml(plan.capacity, false, false, { notice: false })}
-        ${joining ? UI.ack("deployConfirm", restart, { onchange: "deployReviewReady()" }) : ""}
+        ${joining && !plan.capacity.blocked ? UI.ack("deployConfirm", restart, { onchange: "deployReviewReady()" }) : ""}
         ${gitopsYamlBlock(plan.yaml, plan.secret, { scope: joining ? "added" : "app", file: plan.yaml_file, adds: plan.deploy_adds })}`,
       ack: plan.capacity?.requires_confirmation ? { id: "deployCapacityConfirm", sentence: "Deploy it despite the warnings", onchange: "deployReviewReady()" } : null,
       actions: { dismiss: { label: "Cancel", onclick: "closeModal()" },

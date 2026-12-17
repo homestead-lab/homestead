@@ -195,6 +195,88 @@ class RemovalTests(Base):
         with self.assertRaisesRegex(ValueError, "only copy"):
             onboard.remove_node("node3")
 
+    def test_accepting_the_loss_covers_only_the_volumes_the_review_listed(self):
+        """Deep sweep 09-8: the loss is accepted for the volumes the person saw; one that has lost
+        its other copies since is refused, so they review again."""
+        self.kill("node3")
+        self.cluster.kube.add(replica("only-here-r-3", "node3", "only-here"))
+        self.cluster.kube.add(replica("since-r-3", "node3", "since"))
+
+        with self.assertRaisesRegex(ValueError, r"since now has its only copy on node3.*Review"):
+            onboard.remove_node("node3", accept_loss=True, reviewed_lost=["only-here"])
+        with self.assertRaisesRegex(ValueError, "Review"):
+            onboard.remove_node("node3", accept_loss=True)
+        self.assertEqual([], self.cluster.sent, "nothing changed")
+
+        # Longhorn refuses to delete a node while replicas list it (its node validator).
+        self.cluster.kube.fail(f"{LONGHORN}/nodes/node3", 400, method="DELETE")
+        result = onboard.remove_node("node3", accept_loss=True, reviewed_lost=["only-here", "since"])
+        self.assertTrue(any("Deleted node node3" in line for line in result["log"]))
+        # An only copy never rebuilds elsewhere, so the log does not say to wait for that or force it.
+        log = " | ".join(result["log"])
+        self.assertIn("Longhorn kept its record of node3: it holds the only copy of only-here, since. "
+                      "It stays until those volumes are restored from a backup or deleted.", log)
+        self.assertNotIn("rebuilt elsewhere", log)
+
+    def test_a_detached_volumes_stopped_copies_still_count_as_whole(self):
+        """Longhorn stops every copy of a detached volume (a stopped VM's disk), healthy and whole: the
+        one whole-copy rule. Its copy on node1 means node3's is not the only one, so nothing is lost,
+        nothing is refused, gone for good deletes node3's record, and no leftover says "only copy"."""
+        self.kill("node3")
+        stopped = lambda name, node: {**replica(name, node, "vm-disk", state="stopped"),
+                                      "spec": {"nodeID": node, "volumeName": "vm-disk", "healthyAt": "2026-12-01T10:00:00Z"}}
+        self.cluster.kube.add(stopped("vm-disk-r-3", "node3"))
+        self.cluster.kube.add(stopped("vm-disk-r-1", "node1"))
+        self.cluster.kube.add({"apiVersion": "longhorn.io/v1beta2", "kind": "Volume",
+                               "metadata": {"name": "vm-disk", "namespace": "longhorn-system"}, "status": {"state": "detached"}})
+
+        self.assertEqual([], onboard.removal_plan("node3")["lost_volumes"])
+        onboard.remove_node("node3", gone=True)
+
+        self.assertIn(f"{LONGHORN}/replicas/vm-disk-r-3", [p for m, p in self.cluster.sent if m == "DELETE"])
+        self.assertIn("vm-disk-r-1", self.cluster.names(f"{LONGHORN}/replicas"))
+        stale = {n["name"]: n for n in onboard.cleanup_report()["stale_longhorn"]}
+        self.assertEqual([], stale.get("node3", {}).get("only_copies", []))
+
+    def test_a_stopped_copy_of_an_attached_volume_is_not_whole(self):
+        """Only a detached volume's stopped copies count: one that says attached is served by its engine."""
+        self.kill("node3")
+        self.cluster.kube.add(replica("vol-r-3", "node3", "vol"))
+        self.cluster.kube.add({**replica("vol-r-1", "node1", "vol", state="stopped"),
+                               "spec": {"nodeID": "node1", "volumeName": "vol", "healthyAt": "2026-12-01T10:00:00Z"}})
+        self.cluster.kube.add({"apiVersion": "longhorn.io/v1beta2", "kind": "Volume",
+                               "metadata": {"name": "vol", "namespace": "longhorn-system"}, "status": {"state": "attached"}})
+
+        self.assertEqual(["vol"], onboard.removal_plan("node3")["lost_volumes"])
+
+    def test_gone_for_good_keeps_the_records_of_the_only_copies(self):
+        """Deep sweep 09-8: the copy records of volumes whose only copy was on the host are kept, so
+        Longhorn still knows where the data is if the disk comes back; the others are rebuilt."""
+        self.hold_things_on("node3")
+        self.cluster.kube.add(replica("only-here-r-3", "node3", "only-here"))
+
+        plan = onboard.removal_plan("node3")
+        replicas_step = next(step for step in plan["gone_steps"] if "replica record" in step)
+        self.assertIn("keep the records of 1 volume whose only copy was there", replicas_step)
+        result = onboard.remove_node("node3", accept_loss=True, gone=True, reviewed_lost=["only-here"])
+
+        deleted = [p for m, p in self.cluster.sent if m == "DELETE"]
+        self.assertIn(f"{LONGHORN}/replicas/vol-r-3", deleted)
+        self.assertNotIn(f"{LONGHORN}/replicas/only-here-r-3", deleted)
+        self.assertIn("node3", self.cluster.lh_nodes, "Longhorn keeps its record of the host while it lists the only copy")
+        log = " | ".join(result["log"])
+        self.assertIn("Deleted 1 volume copy record. Longhorn rebuilds those volumes from their remaining copies.", log)
+        self.assertIn("Kept the copy records of 1 volume whose only copy was on node3 (only-here)", log)
+        self.assertNotIn("Clean up again once they have rebuilt", log)
+
+        # The leftovers card marks the kept record as an only copy, and Force never deletes it.
+        stale = {n["name"]: n for n in onboard.cleanup_report()["stale_longhorn"]}
+        self.assertEqual(["only-here"], stale["node3"]["only_copies"])
+        message = onboard.cleanup("longhorn", "node3", force=True)["message"]
+        self.assertIn("holds the only copy of only-here", message)
+        self.assertIn("only-here-r-3", self.cluster.names(f"{LONGHORN}/replicas"))
+        self.assertIn("node3", self.cluster.lh_nodes)
+
     def test_a_dead_node_is_removed_in_harvesters_order(self):
         self.kill("node3")
 
@@ -263,6 +345,7 @@ class RemovalTests(Base):
                                       deletionTimestamp="2026-09-23T10:00:00Z", finalizers=["x"]))
         self.cluster.kube.add(longhorn_node("gone"))
         self.cluster.kube.add(replica("r-gone", "gone", "v", state="error"))
+        self.cluster.kube.add(replica("r-1", "node1", "v"))
 
         with self.assertRaisesRegex(ValueError, "force"):
             onboard.cleanup("machine", "custom-9")
@@ -561,6 +644,12 @@ class RemoveRouteTests(unittest.TestCase):
 
         self.assertEqual(("node3", False, True), args)
         self.assertEqual(["j1", "j2"], kwargs["accept_jobs"])
+
+    def test_the_route_passes_the_reviewed_lost_volumes_on(self):
+        (_, kwargs), = self.removed_with({"node": "node3", "accept_loss": True, "reviewed_lost": ["a", 3, "b"]})
+        self.assertEqual(["a", "b"], kwargs["reviewed_lost"])
+        (_, kwargs), = self.removed_with({"node": "node3", "accept_loss": True, "reviewed_lost": "a"})
+        self.assertEqual([], kwargs["reviewed_lost"])
 
     def test_an_acknowledgement_that_is_not_a_list_of_ids_names_no_job(self):
         for sent in ("j1", {"j1": True}, [1, None], True):

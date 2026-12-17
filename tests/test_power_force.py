@@ -38,6 +38,18 @@ class ForcedPlanTests(unittest.TestCase):
         self.objects["/api/v1/nodes/node1"]["status"]["conditions"] = [{"type": "Ready", "status": "False"}]
         self.assertFalse(power.plan("node1", "reboot", force=True)["ready"])
 
+    def test_a_missing_boot_id_is_not_offered_as_something_force_overrides(self):
+        # It joined only the review's blockers, so Force was offered with a soft
+        # blocker beside it, and the forced review was then still blocked (#1703).
+        power.quorum = ONE_NODE
+        self.objects["/api/v1/nodes/node1"]["status"]["nodeInfo"]["bootID"] = ""
+        why = "The host's boot ID is unavailable, so the end of the restart cannot be confirmed"
+        plan = power.plan("node1", "reboot")
+        self.assertIn(why, plan["hard_blockers"])
+        self.assertNotIn(why, plan["overridable"])
+        self.assertIn(why, plan["blockers"])
+        self.assertIn(why, power.plan("node1", "reboot", force=True)["blockers"])
+
     def test_a_forced_send_refuses_a_host_that_changed(self):
         power.quorum = ONE_NODE
         forced = power.plan("node1", "reboot", force=True)

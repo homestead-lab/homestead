@@ -27,6 +27,7 @@ import urllib.error
 import homestead_job_errors as ERRORS
 import homestead_kube as KUBE
 import homestead_names as NAMES
+from homestead_disk_setup import hardware_id
 import homestead_operations as OPS
 import homestead_routes
 import homestead_storage_conflicts as CONFLICTS
@@ -542,10 +543,16 @@ def add(cfg):
                                       "It appears in Longhorn within a minute or two."}
     path = str(cfg.get("path") or "").strip()
     block = engine == "LonghornV2"
+    if block and path.startswith("/dev/") and not _stable_block_path(path):
+        raise ValueError(f"{path} is not a stable name for one drive, so nothing is changed. A kernel name such as "
+                         "/dev/sdb can move to another drive after a restart, and the V2 engine erases the device it "
+                         "is given. Give the disk by its /dev/disk/by-id name (its model and serial, or its WWN), or a "
+                         "partition by /dev/disk/by-partuuid. Add to Longhorn, on the disk's row, checks the disk and "
+                         "does this.")
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+", path) or ".." in path.split("/"):
-        raise ValueError("give the folder the disk is mounted at, like /mnt/disk2" + (", or the device, like /dev/sdb" if block else ""))
+        raise ValueError("give the folder the disk is mounted at, like /mnt/disk2" + (", or the device by its /dev/disk/by-id name" if block else ""))
     if block and not path.startswith("/dev/"):
-        raise ValueError("a V2 disk is a raw device, like /dev/sdb")
+        raise ValueError("a V2 disk is a raw device, given by its /dev/disk/by-id name")
     try:
         lh = kget(f"{LH}/nodes/{node}")
     except urllib.error.HTTPError:
@@ -557,6 +564,17 @@ def add(cfg):
         "path": path, "allowScheduling": True, "diskType": "block" if block else "filesystem",
         "storageReserved": 0, "tags": []}}}}, f"adding {path}")
     return {"ok": True, "detail": f"Longhorn is adding {path} on {node}"}
+
+
+def _stable_block_path(path):
+    """A raw device name that stays with its drive: the drive's own by-id name
+    (model and serial, or WWN; not one made from what is on it), or a
+    partition's GPT UUID. Kernel names (/dev/sdb, /dev/sdb1) and slot names
+    (by-path) move to whatever drive is there."""
+    folder, _, name = path.rpartition("/")
+    if folder == "/dev/disk/by-id":
+        return hardware_id(path)
+    return folder == "/dev/disk/by-partuuid" and bool(name)
 
 
 def _disk_id(lh, path):
@@ -1146,6 +1164,7 @@ def set_up(cfg):
         facts = setup_module.inspect(node, device)
         if facts["state"] in ("missing", "system", "mounted", "held", "longhorn-v2"):
             raise ValueError(setup_module.refusal(facts, "erase"))
+        setup_module.check_reviewed(facts, cfg.get("reviewed"))
         # The V2 engine opens the raw device, which a multipath map holds as
         # surely as wipefs finds it busy: let go of it either way.
         release = setup_module.release_script(facts.get("multipath") or ()) if facts.get("multipath") else ""
@@ -1160,7 +1179,7 @@ def set_up(cfg):
                 raise ValueError(f"could not release {device}: {(err or out)[:200]}")
         path, kept = facts["by_id"] or device, False
     else:
-        done = setup_module.setup(node, device, mode, str(cfg.get("fstype") or "ext4"), confirm)
+        done = setup_module.setup(node, device, mode, str(cfg.get("fstype") or "ext4"), confirm, cfg.get("reviewed"))
         path, kept = done["path"], done["kept_data"]
     tags = kind_tags(row)
     added = _give_longhorn(node, path, engine, tags, device)

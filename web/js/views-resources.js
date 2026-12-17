@@ -14,15 +14,21 @@ async function viewResources() {
     RES.pick = RES.pick || RES.kinds.find(k => k.resource === "pods" && k.group === "") || RES.kinds[0];
   }
   const params = new URLSearchParams({ group: RES.pick.group, version: RES.pick.version, resource: RES.pick.resource, ns: RES.pick.namespaced ? RES.ns : "" });
+  const key = window.NAV_TOKEN + ":" + params;
+  if (STATE.refreshRead?.quiet && !RES.nsUnread && RES.loaded === key && Date.now() - RES.at < 60000) return;
+  const request = RES.request = {};
   let list;
   try { list = await api(`/api/resources/list?${params}`); } catch (e) { list = { error: e.message, columns: [], rows: [] }; }
+  if (request !== RES.request) return;
+  RES.loaded = list.error ? null : key;
+  RES.at = Date.now();
   STATE.data.resList = list;
   // Unread namespaces are said, and read again next time: never kept as none.
   if (!STATE.data.namespacesAll) {
     try { STATE.data.namespacesAll = (await api("/api/resources/list?group=&version=v1&resource=namespaces")).rows.map(r => r.name); RES.nsUnread = null; }
     catch (e) { RES.nsUnread = e.message; }
   }
-  renderResources();
+  if (request === RES.request) renderResources();
 }
 window.viewResources = viewResources;
 

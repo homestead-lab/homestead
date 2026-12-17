@@ -145,3 +145,23 @@ test("a tickbox drawn only for routine warnings must still be ticked before Save
   t.fields["#vmEditApprove"].checked=true;
   assert.equal(t.ctx.vmEditReviewReady(),true);
 });
+
+test("a NIC's MAC is sent only when it was changed in the form (#1703)",async()=>{
+  // The form opens with the MAC the VM runs with; sending it every time wrote it
+  // into a VM whose own settings leave it automatic, on any save.
+  const sent=[];
+  for(const typed of ["52:54:00:11:22:33","52:54:00:aa:bb:cc",""]){
+    const t=setup(),reviews=[];
+    t.ctx.__vmEdit={ns:'lab',name:'guest',v:{cores:2,memory:'2Gi'},o:{}};
+    for(const [id,value] of Object.entries({ve_strategy:'Manual',ve_desc:'notes',ve_node:''})) t.fields[`#${id}`]={value};
+    const inputs={".vn_model":{value:"virtio"},".vn_net":{value:"pod"},".vn_mac":{value:typed},".vn_rm":{checked:false}};
+    const row={dataset:{nic:"default",mac:"52:54:00:11:22:33"},querySelector:sel=>inputs[sel]};
+    t.ctx.$$=selector=>selector.includes('data-nic') ? [row] : [];
+    t.ctx.vmEditReview=async body=>reviews.push(body);
+    await t.ctx.vmEditSave();
+    sent.push(reviews[0].nics[0]);
+  }
+  assert.equal("mac" in sent[0],false,"unchanged: not sent");
+  assert.equal(sent[1].mac,"52:54:00:aa:bb:cc");
+  assert.equal(sent[2].mac,"","emptied: back to automatic");
+});

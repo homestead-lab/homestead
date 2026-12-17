@@ -1,4 +1,5 @@
-import json, sys, time, unittest
+import json, ssl, sys, time, unittest
+from tempfile import TemporaryDirectory
 from unittest import mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -18,7 +19,7 @@ LONGHORN = [{"tag_name": "v1.10.0-rc1", "prerelease": True}, {"tag_name": "v1.9.
 
 K3S_GITHUB = [{"tag_name": "v1.34.2-rc1+k3s1", "prerelease": True}, {"tag_name": "v1.34.1+k3s1"},
               {"tag_name": "v1.33.5+k3s1"}, {"tag_name": "v1.33.4+k3s2"}, {"tag_name": "v1.33.5+k3s2"},
-              {"tag_name": "v1.32.9+k3s1"}, {"tag_name": "v1.32.9"}]
+              {"tag_name": "v1.32.9+k3s1"}, {"tag_name": "v1.32.9"}, {"tag_name": "v1.32.10+rke2r1"}]
 
 
 class ChannelFallbackTests(unittest.TestCase):
@@ -62,6 +63,51 @@ class ChannelFallbackTests(unittest.TestCase):
 
 
 class VersionTests(unittest.TestCase):
+    def test_public_stable_history_replaces_a_rate_limited_rest_list_without_skipping_a_patch(self):
+        repo = "kubevirt/containerized-data-importer"
+        def page(number, tags, more):
+            route = {"repository":{"ownerLogin":"kubevirt", "name":"containerized-data-importer"}, "selectedPage":"releases",
+                     "page":number, "expanded":False, "filterPhrase":"prerelease:false",
+                     "toc":[{"anchorId":"release-" + tag, "label":"CDI release"} for tag in tags]}
+            html = "".join(f'<a href="/{repo}/releases/tag/{tag}">' for tag in tags) + ('<a rel="next">' if more else "")
+            return {"payload":{"releasesIndexRoute":route, "releasesIndexRoute.Results":{"value":html}}}
+        responses = [page(1, ["v1.67.0", "v1.66.1"], True), page(2, ["v1.66.2"], False)]
+        limited = C.urllib.error.HTTPError("https://api.github.com", 403, "limit reached", {}, None)
+        self.addCleanup(C._releases.pop, "cdi", None)
+        refused = C.urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        for failure in (limited, refused):
+            with mock.patch.object(C, "fetch_json", side_effect=[failure, *responses]) as request:
+                versions, error = C.releases("cdi", force=True)
+            self.assertEqual("", error)
+            self.assertEqual("v1.66.2", C.next_step("v1.66.1", versions))
+            self.assertEqual(f"https://github.com/{repo}/releases?q=prerelease%3Afalse", C._releases["cdi"]["source"])
+            self.assertEqual([C.GITHUB.format(repo), *(f"https://github.com/{repo}/releases?expanded=false&page={i}&q=prerelease%3Afalse"
+                                                      for i in (1, 2))], [call.args[0] for call in request.call_args_list])
+        for errors in ([refused, responses[0], refused],
+                       [C.urllib.error.URLError(ssl.SSLCertVerificationError("verification failed"))],
+                       [C.urllib.error.HTTPError(C.GITHUB.format(repo), 404, "not found", {}, None)]):
+            C._releases.clear()
+            with mock.patch.object(C, "fetch_json", side_effect=errors) as request:
+                versions, error = C.releases("cdi", force=True)
+            self.assertEqual(len(errors), request.call_count)
+            self.assertTrue(error)
+            self.assertEqual([], versions)
+        for corrupt in (lambda p: p["releasesIndexRoute"].update(filterPhrase=""), lambda p: p["releasesIndexRoute"].update(page=2),
+                        lambda p: p["releasesIndexRoute"]["repository"].update(name="other"),
+                        lambda p: p["releasesIndexRoute.Results"].update(value='<a href="/other/releases/tag/v1.67.0">')):
+            first = json.loads(json.dumps(responses[0]))
+            corrupt(first["payload"])
+            C._releases.clear()
+            with mock.patch.object(C, "fetch_json", side_effect=[limited, first]):
+                versions, error = C.releases("cdi", force=True)
+            self.assertTrue(error)
+            self.assertEqual([], versions)
+
+    def test_unavailable_release_inventory_does_not_claim_the_installed_version_is_newest(self):
+        row = {"id":"cdi", "name":"CDI", "how":"manifests", "installed":"v1.66.1", "next":"", "newest":"", "error":"HTTP 403"}
+        with mock.patch.object(C, "report", return_value={"components":[row]}), self.assertRaisesRegex(ValueError, "Cannot check published releases for CDI.*HTTP 403"):
+            C.upgrade("cdi", "v1.67.0")
+
     def test_one_minor_at_a_time(self):
         available = ["v1.9.1", "v1.9.0", "v1.8.2", "v1.8.1", "v1.7.3"]
         self.assertEqual("v1.7.3", C.next_step("v1.7.1", available), "the newest patch of this minor first")
@@ -84,6 +130,9 @@ class Cluster:
     """The cluster on the shared fake API (tests/fakes/kube.py). The upgrade
     controller's API is there only after upgrade_api()."""
     def __init__(self, test, platform, *objects):
+        # These cases exercise the component controllers independently of the signed route catalogue.
+        test.enterContext(mock.patch.object(C.VALIDATED, "DATA_DIR", test.enterContext(TemporaryDirectory())))
+        test.enterContext(mock.patch.object(C.VALIDATED, "settings", return_value={"platform": "custom", "host": "validated"}))
         self.platform, self.helm_calls = platform, []
         self.kube = test.enterContext(Kube(*objects))
         # The job store: no other job, and saving the job before a write is recorded.
@@ -101,9 +150,18 @@ class Cluster:
     def sent(self):
         return [(method, path, body) for method, path, body, _ in self.kube.writes]
 
-    def upgrade_api(self):
+    def upgrade_api(self, controller="ready"):
+        """The controller's API answers. Its Deployment is "ready", "pulling"
+        (made, its image still downloading) or "missing" (not made yet)."""
         self.kube.react("GET", "/apis/upgrade.cattle.io/v1", lambda *_: {
             "kind": "APIResourceList", "groupVersion": "upgrade.cattle.io/v1", "resources": []})
+        if controller != "missing":
+            ready = 1 if controller == "ready" else 0
+            self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment",
+                           "metadata": {"name": "system-upgrade-controller", "namespace": C.SUC_NS, "generation": 1},
+                           "spec": {"replicas": 1},
+                           "status": {"observedGeneration": 1, "replicas": 1, "updatedReplicas": 1,
+                                      "readyReplicas": ready, "availableReplicas": ready}})
 
     def helm(self, cfg):
         self.helm_calls.append(cfg)
@@ -220,7 +278,14 @@ class K3sTests(unittest.TestCase):
         self.assertEqual(("POST", "homestead-system-upgrade"), (method, chart["metadata"]["name"]))
         item = {"ref": {"component": "cluster", "to": "v1.32.8+k3s1", "phase": "controller", "started": time.time()}}
         self.assertEqual("running", C.status(item)[0])
-        # The controller's chart is in the cluster now (the POST made it); its API comes up.
+        # The controller's chart is in the cluster now (the POST made it); its API comes up
+        # a moment before its Deployment, which is then unready while its image downloads.
+        # Plans wait for it: a reviewed move's health check would fail the step on it.
+        for controller in ("missing", "pulling"):
+            self.c.upgrade_api(controller)
+            self.assertEqual(("running", "Installing the system-upgrade-controller"), (C.status(item)[0], C.status(item)[2]))
+            self.assertEqual("controller", item["ref"]["phase"])
+            self.assertFalse([p for m, p, body in self.c.sent if p == C.PLANS])
         self.c.upgrade_api()
         status, _, message = C.status(item)
         plans = [body for m, p, body in self.c.sent if p == C.PLANS]
@@ -264,7 +329,8 @@ class K3sTests(unittest.TestCase):
     def node_job(self, **status):
         self.c.upgrade_api()
         self.c.kube.add(job("apply-homestead-server-on-node-1", "homestead-server", "node-1", **status))
-        return C.status({"ref": {"component": "cluster", "to": "v1.32.8+k3s1", "phase": "nodes"}})
+        self.job_item = {"ref": {"component": "cluster", "to": "v1.32.8+k3s1", "phase": "nodes"}}
+        return C.status(self.job_item)
 
     def test_a_server_stopping_its_own_upgrade_pod_is_retried_not_a_failure(self):
         # Seen on a real cluster: k3s-upgrade replaces the binary and stops
@@ -289,10 +355,29 @@ class K3sTests(unittest.TestCase):
         finally:
             C.ktext = None
         self.assertEqual("failed", status)
-        self.assertIn("node-1 failed (Job has reached the specified backoff limit)", message)
-        self.assertIn("[ERROR] no space left on device", message, "what it said, not where to look")
-        self.assertNotIn("+ set -e", message, "the script's trace is left out")
+        self.assertEqual("The upgrade job on node-1 failed (Job has reached the specified backoff limit). "
+                         "Its last output is in the job's Log.", message)
+        output = [step["m"] for step in self.job_item["history"] if step.get("output")]
+        self.assertEqual(["[INFO] Comparing old and new binaries", "[ERROR] no space left on device"], output,
+                         "what it said goes to the job's Log, not to the job list")
         self.assertIn("/pods/apply-1-b/log", read[0], "its newest pod")
+
+    def test_a_value_the_pod_printed_on_the_line_after_its_name_is_hidden_in_the_jobs_log(self):
+        value = "".join(("Zq8", "Wm3", "Xr7", "Kp2"))   # in pieces: no real value
+        self.cluster()
+        self.c.kube.add({"apiVersion": "v1", "kind": "Pod", "metadata": {
+            "namespace": C.SUC_NS, "name": "apply-1-a", "creationTimestamp": "2026-10-06T12:47:00Z",
+            "labels": {"job-name": "apply-homestead-server-on-node-1"}}})
+        keep = C.ktext
+        C.ktext = lambda path: "\n".join(["[INFO]  Fetching the mirror", "registry password:", f"  {value}", "+ exit 1", ""])
+        try:
+            status, _, message = self.node_job(failed=6, conditions=[{"type": "Failed", "status": "True",
+                                                                       "reason": "BackoffLimitExceeded"}])
+        finally:
+            C.ktext = keep
+        self.assertEqual("failed", status)
+        self.assertNotIn(value, message)
+        self.assertNotIn(value, json.dumps(self.job_item.get("history", [])), "the name and its value are one step")
 
     def test_a_server_restarting_mid_upgrade_is_not_a_step_of_its_own(self):
         self.cluster([])
@@ -430,6 +515,51 @@ class ClusterUpgradeEndTests(unittest.TestCase):
         self.assertIn("node-1 stays cordoned", message)
         self.assertIn("Uncordon", message)
         self.assertTrue(self.cordoned("node-1"))
+
+    def test_a_host_that_never_comes_back_is_left_for_a_person_and_no_other_job_uncordons_it(self):
+        # Another host-holding job joined the upgrade's cordon while both ran (homestead_cordon).
+        self.cluster([node("node-1", unschedulable=True, ready=False,
+                           annotations={self.MARK: "op-7", C.CORDON.MARK: "host-os:op-9"})],
+                     job("apply-homestead-server-on-node-1", "homestead-server", "node-1",
+                         failed=6, conditions=[{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]))
+        item = self.item()
+        self.assertEqual("running", C.status(item)[0])
+        self.assertEqual({"platform-upgrade:op-7", "host-os:op-9"}, C.CORDON.holders(self.node("node-1")))
+        item["ref"]["released_at"] = time.time() - C.RELEASE_WAIT - 1
+        status, _, message = C.status(item)
+        self.assertEqual("failed", status)
+        self.assertIn("node-1 stays cordoned: it is not Ready yet", message)
+        self.assertIn("use Uncordon on the Hosts page", message)
+        self.assertEqual({"person:op-7", "host-os:op-9"}, C.CORDON.holders(self.node("node-1")))
+        # The other job ends after the upgrade: it lets go, and the host stays cordoned.
+        self.c.jobs[:] = [{"id": "op-9", "kind": "host-os", "status": "running", "title": "Update node-1",
+                           "ref": {"node": "node-1"}}]
+        self.assertEqual(C.CORDON.Outcome(False, "node-1", C.CORDON.FOR_PERSON),
+                         C.CORDON.release("node-1", "host-os", "op-9"))
+        self.assertTrue(self.cordoned("node-1"))
+        self.assertEqual({"person:op-7"}, C.CORDON.holders(self.node("node-1")))
+        # A round run again (its end not saved) still names the host.
+        item["ref"]["phase"] = "releasing"
+        status, _, message = C.status(item)
+        self.assertEqual("failed", status)
+        self.assertIn("node-1 stays cordoned: a job left it cordoned for a person to check", message)
+        self.assertTrue(self.cordoned("node-1"))
+
+    def test_cancel_leaves_a_restarting_host_for_a_person(self):
+        self.cluster([node("node-1", unschedulable=True, ready=False)],
+                     job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1))
+        message = C.cancel_run(self.item(), {})
+        self.assertIn("node-1 stays cordoned", message)
+        self.assertEqual({"person:op-7"}, C.CORDON.holders(self.node("node-1")))
+
+    def test_a_host_another_job_works_on_is_not_left_for_a_person(self):
+        self.cluster([node("node-1", unschedulable=True)],
+                     job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1),
+                     jobs=[{"id": "op-9", "kind": "host-os", "status": "running", "title": "Update node-1",
+                            "ref": {"node": "node-1"}}])
+        message = C.cancel_run(self.item(), {})
+        self.assertIn("node-1 stays cordoned: Update node-1 is working on it", message)
+        self.assertNotIn("person:op-7", C.CORDON.holders(self.node("node-1")), "that job gives the host back at its end")
 
     def test_cancel_leaves_a_restarting_host_cordoned_and_says_so(self):
         self.cluster([node("node-1", unschedulable=True, ready=False)],
@@ -703,6 +833,28 @@ class ClusterUpgradeEndTests(unittest.TestCase):
         self.assertFalse(self.cordoned("node-1"))
         self.assertIn("uncordoned node-1", message)
 
+    def test_a_host_a_job_left_for_a_person_is_never_claimed(self):
+        bare = node("node-1", annotations={C.CORDON.MARK: "person:op-3"})
+        bare["spec"] = {"unschedulable": True, "taints": [{"key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"}]}
+        self.cluster([bare], job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1),
+                     self.upgrade_pod("node-1", 0))
+        message = C.cancel_run(self.item(), {})
+        self.assertTrue(self.cordoned("node-1"))
+        self.assertIn("node-1 stays cordoned: a job left it cordoned for a person to check", message)
+        self.assertNotIn(self.MARK, self.node("node-1")["metadata"]["annotations"])
+
+    def test_a_host_it_marked_that_another_job_left_for_a_person_is_never_uncordoned(self):
+        # It marked node-1 first; a restart holding it too then failed and left it for a person.
+        self.cluster([node("node-1", unschedulable=True,
+                           annotations={self.MARK: "op-7", C.CORDON.MARK: "person:op-3"})])
+        item = self.item(phase="releasing", outcome=["failed", 40, "the upgrade job on node-1 failed"],
+                         released_at=time.time() - C.RELEASE_WAIT - 1, cordoned={"node-1": None})
+        status, _, message = C.status(item)
+        self.assertEqual("failed", status)
+        self.assertTrue(self.cordoned("node-1"), "only a person gives it back")
+        self.assertIn("node-1 stays cordoned: a job left it cordoned for a person to check", message)
+        self.assertNotIn("uncordoned node-1", message)
+
     def test_a_cordon_step_that_failed_is_no_evidence(self):
         bare = node("node-1")
         bare["spec"] = {"unschedulable": True, "taints": [{"key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"}]}
@@ -772,6 +924,99 @@ class ClusterUpgradeEndTests(unittest.TestCase):
         suc.fail(ago=60)
         C.cancel_run(self.item(), {})
         self.assertFalse(self.cordoned("node-1"))
+
+    def press_cordon(self, name):
+        """A person presses Cordon host on the Hosts page, through its route."""
+        import homestead_lifecycle as L
+        from types import SimpleNamespace
+        self.enterContext(mock.patch.object(L, "ksend", K.ksend))
+        self.enterContext(mock.patch.object(L, "_bust", lambda *keys: None))
+        L.ROUTES[("POST", "/api/node/cordon")][1](SimpleNamespace(body={"node": name, "cordon": True}, query={}))
+
+    def test_a_host_a_person_cordons_while_the_upgrade_holds_it_stays_cordoned(self):
+        # The upgrade's cordon step cordons node-1; a person then presses
+        # Cordon on it to keep it out of use. The host is already cordoned, so
+        # its taint, and the taint's time, stay the upgrade's.
+        suc = UpgradeController(self, "node-1", "homestead-agent")
+        suc.start()
+        suc.cordon_step(ago=200)
+        self.press_cordon("node-1")
+        suc.fail(ago=60)
+        message = C.cancel_run(self.item(), {})
+        self.assertTrue(self.cordoned("node-1"), "the person's cordon stays")
+        self.assertNotIn(self.MARK, self.node("node-1")["metadata"].get("annotations") or {})
+        self.assertIn("node-1 stays cordoned: a person cordoned it on the Hosts page", message)
+
+    def test_a_host_a_person_cordons_while_the_upgrade_waits_for_it_stays_cordoned(self):
+        # The upgrade's job on node-1 failed and the upgrade ended, marking
+        # node-1. node-1 is not Ready, so the job's pod is still listed
+        # (deleted, but its kubelet has not confirmed it gone), and the
+        # upgrade waits for both.
+        pod = self.upgrade_pod("node-1", 0)
+        pod["metadata"]["deletionTimestamp"] = stamp(60)
+        self.cluster([node("node-1", unschedulable=True, ready=False)],
+                     job("apply-homestead-server-on-node-1", "homestead-server", "node-1",
+                         failed=6, conditions=[{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]),
+                     pod)
+        item = self.item()
+        self.assertEqual("running", C.status(item)[0])
+        self.assertEqual("releasing", item["ref"]["phase"])
+        self.assertEqual("op-7", self.node("node-1")["metadata"]["annotations"][self.MARK])
+        self.press_cordon("node-1")
+        # node-1 comes back; its pod goes a round later.
+        self.c.kube.add({**self.node("node-1"), "status": {"conditions": [{"type": "Ready", "status": "True"}]}})
+        self.assertEqual("running", C.status(item)[0])
+        self.c.kube.discard(f"/api/v1/namespaces/{C.SUC_NS}/pods/apply-homestead-server-on-node-1-x1")
+        status, _, message = C.status(item)
+        self.assertEqual("failed", status)
+        self.assertTrue(self.cordoned("node-1"), "the person's cordon stays")
+        self.assertNotIn(self.MARK, self.node("node-1")["metadata"].get("annotations") or {})
+        self.assertIn("node-1 stays cordoned: a person cordoned it on the Hosts page", message)
+
+    def test_a_persons_cordon_from_before_the_upgrades_own_is_no_reason_to_keep_it(self):
+        # A person cordoned node-1 long ago and it was uncordoned since by
+        # something that left the record (kubectl, or a job): the upgrade's
+        # own later cordon is still its own to undo.
+        suc = UpgradeController(self, "node-1", "homestead-agent")
+        self.c.kube.add({**self.node("node-1"), "metadata": {
+            "name": "node-1", "annotations": {"homestead.io/person-cordon": stamp(3600)}}})
+        suc.start()
+        suc.cordon_step(ago=200)
+        suc.fail(ago=60)
+        message = C.cancel_run(self.item(), {})
+        self.assertFalse(self.cordoned("node-1"))
+        self.assertIn("uncordoned node-1", message)
+
+    def test_a_persons_cordon_on_a_taint_with_no_time_is_kept(self):
+        # The taint has no timeAdded, and the upgrade pod's cordon step is
+        # done: with nothing to tell an old record from, the record counts.
+        bare = self.timeless("node-1")
+        bare["metadata"]["annotations"] = {"homestead.io/person-cordon": stamp(10)}
+        self.cluster([bare], job("apply-homestead-server-on-node-1", "homestead-server", "node-1", active=1),
+                     self.upgrade_pod("node-1", 0))
+        message = C.cancel_run(self.item(), {})
+        self.assertTrue(self.cordoned("node-1"), "the person's cordon stays")
+        self.assertNotIn(self.MARK, self.node("node-1")["metadata"].get("annotations") or {})
+        self.assertIn("node-1 stays cordoned: a person cordoned it on the Hosts page", message)
+
+    def person_record_before_the_taint(self, by):
+        """The upgrade's cordon step cordons node-1 (its taint 199 s ago);
+        a person's record says Cordon host was pressed `by` seconds before
+        that taint's time, by Homestead's clock. -> whether node-1 stays cordoned."""
+        suc = UpgradeController(self, "node-1", "homestead-agent")
+        suc.start()
+        suc.cordon_step(ago=200)
+        self.c.kube.add({**self.node("node-1"), "metadata": {
+            "name": "node-1", "annotations": {"homestead.io/person-cordon": stamp(199 + by)}}})
+        suc.fail(ago=60)
+        C.cancel_run(self.item(), {})
+        return self.cordoned("node-1")
+
+    def test_a_person_record_just_inside_the_clock_skew_counts(self):
+        self.assertTrue(self.person_record_before_the_taint(C.CORDON_CLOCK_SKEW - 2))
+
+    def test_a_person_record_just_outside_the_clock_skew_does_not_count(self):
+        self.assertFalse(self.person_record_before_the_taint(C.CORDON_CLOCK_SKEW + 2))
 
     def test_a_v2_clean_up_on_the_host_blocks_its_release(self):
         self.cluster([node("node-1", unschedulable=True)],

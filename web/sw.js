@@ -6,11 +6,14 @@
    and shows that. If it cannot ask - signed out, or Cloudflare Access wants a
    fresh sign-in - it reports that notification details could not be fetched.
 
-   Caching is deliberately narrow. Versioned files (?v=) and vendored libraries
-   never change under one address, so they are served from the cache. A page
+   Caching is deliberately narrow. Only assets marked immutable by the server
+   are served from the cache. A page
    load always tries the network first and falls back to the saved shell only
-   when there is no network at all. Nothing under /api/ is ever cached. */
-const VERSION = "2.9.0";
+   when there is no network at all. Nothing under /api/ is ever cached.
+   A build that is not a release names its files by a hash of the web folder,
+   so each build adds its own; a page load keeps only the build that page
+   names (and this worker's release) and drops the files of every other. */
+const VERSION = "2.10.0";
 const CACHE = `homestead-${VERSION}`;
 const SHELL = "/";
 const ICON = "/icons/icon-192.png";
@@ -30,7 +33,21 @@ self.addEventListener("activate", event => {
 });
 
 const immutable = url => url.origin === self.location.origin &&
-  (url.searchParams.has("v") || url.pathname.startsWith("/vendor/") || url.pathname.startsWith("/icons/"));
+  (url.searchParams.get("v") || /^\/vendor\/@[^/]+\//.test(url.pathname) || /\.[0-9a-f]{10}\.[a-z0-9]+$/.test(url.pathname));
+const canKeep = response => response?.ok && response.type === "basic" &&
+  /(?:^|,)\s*immutable\s*(?:,|$)/i.test(response.headers.get("Cache-Control") || "");
+
+const BUILD = /\/js\/core\.js\?v=([0-9A-Za-z._+-]+)/; // the server's PAGE_VERSION characters
+const buildOf = url => url.searchParams.get("v") || (/^\/vendor\/@([^/]+)\//.exec(url.pathname) || [])[1] || "";
+
+async function keepOnly(build) {
+  const cache = await caches.open(CACHE);
+  const stale = (await cache.keys()).filter(request => {
+    const named = buildOf(new URL(request.url));
+    return named && named !== build && named !== VERSION;
+  });
+  await Promise.all(stale.map(request => cache.delete(request)));
+}
 
 self.addEventListener("fetch", event => {
   const request = event.request;
@@ -43,14 +60,20 @@ self.addEventListener("fetch", event => {
       if (response.ok && response.type === "basic") {
         const copy = response.clone();
         caches.open(CACHE).then(cache => cache.put(SHELL, copy)).catch(() => {});
+        const html = (response.headers.get("Content-Type") || "").startsWith("text/html");
+        const pruned = (html ? response.clone().text() : Promise.resolve("")).then(page => {
+          const named = BUILD.exec(page);
+          return named && keepOnly(named[1]);
+        }).catch(() => {});
+        try { event.waitUntil(pruned); } catch (_) { /* the page still loads; the clean-up may not finish */ }
       }
       return response;
     }).catch(() => caches.match(SHELL).then(hit => hit || Response.error())));
     return;
   }
   if (immutable(url)) {
-    event.respondWith(caches.match(request).then(hit => hit || fetch(request).then(response => {
-      if (response.ok && response.type === "basic") {
+    event.respondWith(caches.match(request).then(hit => canKeep(hit) ? hit : fetch(request).then(response => {
+      if (canKeep(response)) {
         const copy = response.clone();
         caches.open(CACHE).then(cache => cache.put(request, copy)).catch(() => {});
       }

@@ -17,6 +17,7 @@ import homestead_agent_requests as REQUESTS
 import homestead_agent_tools as TOOLS
 import homestead_changes as CHANGES
 import homestead_host_access as HOSTACCESS
+import homestead_ipam as IPAM
 import homestead_mcp as MCP
 import homestead_route_policy as ROUTE_POLICY
 import homestead_routes as ROUTER
@@ -24,6 +25,7 @@ import homestead_audit as AUDIT_LOG
 from rebind import keep_bound
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakes.kube import no_cluster
+import test_ipam
 
 
 def setUpModule():
@@ -158,6 +160,141 @@ class ListTests(Base):
         self.assertIn("no tool delete_volume for this key", result["content"][0]["text"])
 
 
+class IpRecordTests(Base):
+    def setUp(self):
+        super().setUp()
+        keep_bound(self, IPAM)
+        self.store = test_ipam.Store()
+        IPAM.bind(self.store.get, self.store.send, "lab", mock.Mock(side_effect=AssertionError("live inventory")))
+        self.manager = key(["read", "network:manage"], role="operator")
+        self.ip = "192.0.2.10"
+
+    def read(self, **args):
+        return self.call("get_ip_record", args or {"ip": self.ip}, key())["structuredContent"]
+
+    def search(self, **args):
+        return self.call("search_ip_records", args, key())["structuredContent"]
+
+    def save(self, **args):
+        return self.call("save_ip_record", args, self.manager)
+
+    def test_discovery_and_scope_checks(self):
+        reader = {t["name"]: t for t in MCP.tools_for(key())}
+        for name in ("get_ip_record", "search_ip_records"):
+            self.assertTrue(reader[name]["annotations"]["readOnlyHint"])
+        writer = {t["name"]: t for t in MCP.tools_for(self.manager)}
+        for name in ("save_ip_record", "save_ip_records"):
+            self.assertNotIn(name, reader)
+            self.assertFalse(writer[name]["annotations"]["readOnlyHint"])
+            self.assertTrue(self.call(name, {}, key())["isError"])
+        settings = writer["save_ip_record"]["inputSchema"]["properties"]["settings"]
+        self.assertEqual({"ip", "name", "owner", "mac", "note", "kind", "category", "tags"}, set(settings["properties"]))
+        self.assertFalse(settings["additionalProperties"])
+        self.assertEqual(0, self.store.version)
+
+    def test_exact_read_create_and_partial_update_without_a_subnet(self):
+        self.assertEqual({"ip": self.ip, "found": False, "revision": "new"}, self.read())
+        self.assertEqual(0, self.store.version)
+        settings = {"ip": self.ip, "name": "Printer", "mac": "AA-BB-CC-DD-EE-FF", "owner": "Ada",
+                    "kind": "static", "category": "printer", "tags": ["Lab"], "note": "Upstairs"}
+        made = self.save(settings=settings, revision="new")["structuredContent"]
+        self.assertTrue(made["created"])
+        first = self.read()
+        self.assertEqual(("aa:bb:cc:dd:ee:ff", ["lab"]), (first["mac"], first["tags"]))
+        self.assertEqual(made["revision"], first["revision"])
+        patch = {"ip": self.ip, "note": "", "tags": []}
+        self.assertTrue(self.save(settings=patch, revision="new")["isError"])
+        saved = self.save(settings=patch, revision=first["revision"])["structuredContent"]
+        self.assertFalse(saved["created"])
+        self.assertEqual({**first, **patch, "revision": saved["revision"], "updated": saved["updated"]}, self.read())
+        self.assertTrue(self.save(settings=settings, revision=first["revision"])["isError"])
+        self.assertEqual(2, self.store.version)
+
+    def test_search_filters_numeric_paging_and_only_saved_data(self):
+        for i in (10, 2, 20):
+            IPAM.save_record({"ip": f"192.0.2.{i}", "owner": "Ada", "note": "Lab printer",
+                              "tags": ["Office"], "kind": "static", "category": "printer"})
+        IPAM.save_record({"ip": "198.51.100.1", "name": "Router"})
+        IPAM.update(lambda data: data.update(unifi={"url": "private"}, scans={"private": {}}))
+        version = self.store.version
+        filters = {"query": "LAB", "tag": "OFFICE", "owner": "ada", "kind": "static", "category": "printer",
+                   "cidr": "192.0.2.0/28", "limit": 1}
+        first = self.search(**filters)
+        self.assertEqual((2, 1, "192.0.2.2"), (first["total"], first["next_offset"], first["records"][0]["ip"]))
+        last = self.search(**filters, offset=first["next_offset"])
+        self.assertEqual([self.read()], last["records"])
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual(0, self.search(owner="Amy")["total"])
+        self.assertEqual(1, self.search(query="router")["total"])
+        self.assertNotIn("private", json.dumps(self.search()))
+        self.assertEqual(version, self.store.version)
+
+    def test_long_records_keep_the_next_offset_and_match_mixed_case_tags(self):
+        def seed(data):
+            for i in (1, 2, 3):
+                data["records"][f"192.0.2.{i}"] = {"tags": ["HomeOffice"], "note": "A" * 300,
+                                                   "unifi": {"hostname": "Printer", "private": "hidden"}}
+
+        IPAM.update(seed)
+        with mock.patch.object(TOOLS, "MAX_RESULT", 800):
+            first = self.search(query="OFFICE", tag="homeoffice")
+            self.assertEqual((3, 1), (first["total"], first["next_offset"]))
+            second = self.search(query="printer", offset=first["next_offset"])
+            self.assertEqual(("192.0.2.2", 2), (second["records"][0]["ip"], second["next_offset"]))
+            self.assertNotIn("hidden", json.dumps(second))
+            self.assertIsNone(self.search(offset=2)["next_offset"])
+
+    def test_invalid_arguments_never_write(self):
+        for args in ({}, {"ip": ""}, {"ip": None}, {"ip": "::1"}):
+            self.assertTrue(self.call("get_ip_record", args, key())["isError"])
+        for args in ({"cidr": "::/64"}, {"kind": "bad"}, {"offset": -1}, {"limit": 0}, {"limit": True},
+                     {"category": []}, {"limit": 11}):
+            self.assertTrue(self.call("search_ip_records", args, key())["isError"])
+        for fields in ({}, {"notes": "wrong"}, {"reserved": True}, {"forget": True}, {"name": "a" * 61},
+                       {"owner": None}, {"tags": "lab"}, {"tags": [2]}, {"category": "bad"}, {"kind": "bad"},
+                       {"mac": "bad"}, {"ip": [], "name": "bad"}, {"ip": "::1", "name": "bad"}):
+            with self.subTest(fields=fields):
+                self.assertTrue(self.save(settings={"ip": self.ip, **fields})["isError"])
+        self.assertTrue(self.save(settings={"ip": self.ip, "name": "test"}, revision=None)["isError"])
+        self.assertEqual(0, self.store.version)
+
+    def test_legacy_upsert_and_bulk_changes_but_no_forget(self):
+        self.assertTrue(self.save(settings={"ip": self.ip, "name": "NAS"})["structuredContent"]["created"])
+        self.assertFalse(self.save(settings={"ip": self.ip, "owner": "Ada"})["structuredContent"]["created"])
+        for changes in ({"forget": True}, {"note": "bad", "unknown": True}, {"tags_add": "lab"}):
+            self.assertTrue(self.call("save_ip_records", {"ips": [self.ip], "changes": changes}, self.manager)["isError"])
+        self.assertEqual(2, self.store.version)
+        changes = {"tags_add": ["lab"], "note": "good"}
+        self.assertFalse(self.call("save_ip_records", {"ips": [self.ip], "changes": changes}, self.manager)["isError"])
+        row = self.read()
+        self.assertEqual(("NAS", "Ada", ["lab"], "good"), (row["name"], row["owner"], row["tags"], row["note"]))
+
+    def test_legacy_upsert_waiting_for_operator_approval_cannot_overwrite_a_new_record(self):
+        args = {"settings": {"ip": self.ip, "name": "NAS"}}
+        answer = self.call("save_ip_record", args, key(["read", "network:manage"]))["structuredContent"]
+        self.assertEqual("pending_approval", answer["status"])
+        self.assertEqual(0, self.store.version)
+        IPAM.save_record({"ip": self.ip, "name": "Printer"})
+        done = REQUESTS.approve(answer["request"], "olly", "operator")
+        self.assertEqual("failed", done["status"])
+        self.assertEqual("Printer", self.read()["name"])
+
+    def test_configmap_conflict_rechecks_the_record_even_in_the_same_second(self):
+        def race(method, path, body):
+            IPAM.ksend = self.store.send
+            IPAM.save_record({"ip": self.ip, "name": "Other"})
+            return self.store.send(method, path, body)
+
+        with mock.patch.object(IPAM.time, "time", return_value=time.time()):
+            IPAM.save_record({"ip": self.ip, "name": "Original"})
+            revision = self.read()["revision"]
+            IPAM.ksend = race
+            result = self.save(settings={"ip": self.ip, "name": "Stale"}, revision=revision)
+        self.assertTrue(result["isError"])
+        self.assertIn("changed", result["content"][0]["text"])
+        self.assertEqual("Other", self.read()["name"])
+
+
 class CallTests(Base):
     def test_container_command_waits_for_admin_and_runs_only_the_reviewed_arguments(self):
         k = key(["read", "containers:manage"], role="operator")
@@ -250,6 +387,16 @@ class CallTests(Base):
         self.assertEqual("pending_approval", answer["status"])
         row = REQUESTS.get(answer["request"])
         self.assertEqual(("admin", True), (row["role"], row["escalated"]))
+
+    def test_vm_device_preview_becomes_a_request_for_an_admin(self):
+        k = key(["read", "vms:manage"], role="operator")
+        settings = {"name": "gaming", "host_devices": {"add": [{"resource": "example.test/gpu"}]}}
+        refusal = HOSTACCESS.Refused("only an admin can change a VM's host devices or vBIOS ROMs")
+        with mock.patch.object(TOOLS, "call", side_effect=refusal):
+            result = self.call("preview_create_vm", {"settings": settings}, k)
+        answer = result["structuredContent"]
+        row = REQUESTS.get(answer["request"])
+        self.assertEqual(("pending_approval", "admin", True), (answer["status"], row["role"], row["escalated"]))
 
     def test_an_approved_host_access_deploy_is_reviewed_again_as_the_admin(self):
         k = key(["read", "containers:manage"], role="operator")
@@ -725,6 +872,7 @@ class CatalogueTests(unittest.TestCase):
         "/api/workloads/starts-after": "edit_container saves starts_after, with Edit's review",
         "/api/timeline/seen": "a person's own 'last here' marker",
         "/api/timeline/summary": "a person's own summary push: who is woken is a person's call",
+        "/api/alerts/quiet-hours": "a person's own quiet hours: who is woken is a person's call",
     }
 
     def test_every_operator_action_is_a_tool_or_kept_from_agents_on_purpose(self):
@@ -739,6 +887,12 @@ class CatalogueTests(unittest.TestCase):
     # Admin routes deliberately not tools, and why (#930 follow-up). Each path
     # is named, so a new admin route still fails until someone decides.
     ADMIN_UI_ONLY = {
+        "/api/lh/restart-prep": "an administrator reviews disk load and confirms any one-time snapshot before a restart",
+        **dict.fromkeys(("/api/cluster/components/move/preview", "/api/cluster/components/move/start",
+                         "/api/cluster/components/move/cancel", "/api/cluster/components/move/recovery",
+                         "/api/cluster/components/move/resume", "/api/cluster/components/move/skip-wait/review",
+                         "/api/cluster/components/move/skip-wait"),
+                        "a person reviews the exact intermediate sets and controls this one-time exception"),
         "/api/recovery/resume": "resuming after a stop means a person has looked",
         "/api/updates/validated/settings": "whether untested kernels and platform versions may be installed is a person's call",
         "/api/node/kernel/boot-validated": "changes which kernel a host boots; a person then reviews its restart",
@@ -759,7 +913,7 @@ class CatalogueTests(unittest.TestCase):
             "/api/passthrough/inspect", "/api/passthrough/iommu", "/api/passthrough/pci", "/api/passthrough/usb",
             "/api/passthrough/vbios/capture", "/api/hardware/features", "/api/cluster/remove-node",
             "/api/network/uplinks/apply", "/api/network/uplinks/preview", "/api/os-updates/check",
-            "/api/os-updates/settings", "/api/os-updates/start", "/api/os-updates/stop"),
+            "/api/os-updates/continue", "/api/os-updates/settings", "/api/os-updates/start", "/api/os-updates/stop"),
             "hosts, their disks, network links, OS and power are read-only to agents"),
         "/api/host-console": "a host console is a person's, like the node shell",
         **dict.fromkeys(("/api/helm/install", "/api/helm/uninstall", "/api/helm/upgrade"),
@@ -772,6 +926,7 @@ class CatalogueTests(unittest.TestCase):
             "/api/addons/multus", "/api/addons/multus/repair", "/api/addons/nfs/remove", "/api/addons/smb/remove",
             "/api/cluster/components/manage-operator", "/api/cluster/components/upgrade",
             "/api/cluster/upgrades/start", "/api/platform/baseline/install", "/api/gitops/reconcile",
+            "/api/longhorn/replica-cleanup", "/api/longhorn/replica-cleanup/setting",
             "/api/longhorn/settings", "/api/longhorn/offline-rebuilding", "/api/longhorn/v2/cleanup",
             "/api/longhorn/v2/cleanup/recheck", "/api/longhorn/v2/enable", "/api/longhorn/v2/prepare",
             "/api/longhorn/v2/upgrade/review", "/api/longhorn/v2/upgrade/settings", "/api/lh/target",
@@ -809,6 +964,12 @@ class CatalogueTests(unittest.TestCase):
         # the combined suite stays green whichever merges first.
         **dict.fromkeys(("/api/alerts/webhook", "/api/alerts/webhook/test"),
                         "where alerts go, and the webhook's secret, is a person's call"),
+        **dict.fromkeys(("/api/volumes/rename-plan", "/api/volumes/rename"),
+                        "an administrator reviews each interrupted app and confirms the destination claim"),
+        **dict.fromkeys(("/api/longhorn/repair-plan", "/api/longhorn/repair-apply"),
+                        "the administrator reviews the offline original, verifies the recovery copy and confirms its exact name"),
+        **dict.fromkeys(("/api/longhorn/retry-plan", "/api/longhorn/retry-control"),
+                        "the volume owner reviews its remaining complete copies in the administrator dialog"),
         "/api/longhorn/one-host-copies": "the cluster's own footing (storage setup) is set up by a person",
         **dict.fromkeys(("/api/shares", "/api/shares/delete", "/api/shares/edit", "/api/shares/nfs",
                          "/api/shares/repair", "/api/shares/users", "/api/shares/users/delete"),
@@ -817,6 +978,10 @@ class CatalogueTests(unittest.TestCase):
         "/api/move/holds/release": "ending a transfer's hold can start a workload on two clusters at once, and deletes its backups: a person's call",
         "/api/move/holds/tidy": "removing a transfer's leftovers deletes backups: a person's call",
         **dict.fromkeys(("/api/mqtt", "/api/mqtt/control", "/api/mqtt/test"), "the MQTT broker's credentials"),
+        **dict.fromkeys(("/api/ups", "/api/ups/test"), "which NUT server Homestead connects to is a person's call"),
+        **dict.fromkeys(("/api/ups/rule", "/api/ups/cancel"),
+                        "starting or holding the whole cluster's shutdown with no person present is a person's call"),
+        "/api/ups/practice": "a practice of the whole cluster's shutdown sends practice alerts to every phone: a person's call",
         **dict.fromkeys(("/api/snapshot-files/close", "/api/snapshot-files/restore",
                          "/api/snapshot-files/restore/plan", "/api/snapshot-files/start"),
                         "file-level restore opens a volume's files, which agents are never given"),
@@ -824,14 +989,13 @@ class CatalogueTests(unittest.TestCase):
                          "/api/operations/power-recovery/preview", "/api/operations/power-recovery/resolve",
                          "/api/operations/resume", "/api/operations/storage-recovery/act",
                          "/api/operations/storage-recovery/preview", "/api/operations/vm-recovery/preview",
-                         "/api/operations/vm-recovery/resolve", "/api/statefulset/restart-elsewhere",
+                         "/api/operations/vm-recovery/resolve", "/api/operations/vm-recovery/removal-preview",
+                         "/api/operations/vm-recovery/remove", "/api/statefulset/restart-elsewhere",
                          "/api/restore-swap", "/api/volumes/previous/swap-back"),
                         "recovery after a failure is a person's judgement; restore_backup restores a backup"),
-        "/api/restore-tests/run": "a test restore runs on the restore-test schedule an admin set; a held tool "
-                                  "for it is on the wrap-up list",
         **dict.fromkeys(("/api/image-updates/channel", "/api/restore-tests/settings", "/api/weekly-trim/settings",
                          "/api/volumes/previous/settings", "/api/portal", "/api/homestead/data/tidy",
-                         "/api/setup/https-check", "/api/setup/opened", "/api/welcome/done"),
+                         "/api/setup/https-check", "/api/setup/opened"),
                         "Homestead's own settings and setup guide, like /api/settings, are a person's"),
     }
 

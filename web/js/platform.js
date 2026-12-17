@@ -71,15 +71,20 @@ const ADDONS = {
    for a VM's or container's own LAN address - and one button for whatever is
    missing. A new installation gets them by itself; an older one is asked
    here, on Add-ons and on Networking. Empty when nothing is missing. */
+function addonPolicyHtml(reason) {
+  const action = can("admin") ? UI.button("Review version policy", "closeModal(); openOperation('/settings?tab=updates#validatedVersionsCard')", { size: "sm" }) : "";
+  return UI.callout("warn", "Adding a platform component needs Custom versions", esc(reason) + (action ? `<div class="row" style="margin-top:8px">${action}</div>` : ""));
+}
+
 function baselineHtml(r, where = "addons", harvester = STATE.platform?.harvester) {
   // Unread is said, not taken as "nothing missing"; Harvester needs none of them (#620).
   if (r?.unread) return harvester ? "" : `<div class="baseline-note" style="margin-bottom:12px">${UI.callout("warn", "The required components could not be checked", esc(r.unread))}</div>`;
   if (!r?.applies || !(r.missing || []).length) return "";
   const missing = r.parts.filter(p => p.missing);
   return `${UI.callout("warn", { html: `Required components are not installed` }, `<ul class="baseline-list">${missing.map(p => `<li><b>${esc(p.name)}</b> · ${esc(p.why)}</li>`).join("")}</ul>
-    <div class="dim xs">Installed with the ${esc(platformName({ distribution: r.distribution }))} Helm controller, at versions Homestead has tested. Upgrades are available under System → Cluster → Platform versions.
+    <div class="dim xs">The ${esc(platformName({ distribution: r.distribution }))} Helm controller installs these components.
       ${where === "network" ? "Until they are installed, apps are available on the hosts' own addresses only." : ""}</div>
-    ${can("admin") ? `<div class="row" style="margin-top:8px"><button class="btn sm pri" onclick="baselineInstall()">Install components</button></div>` : '<div class="dim xs">Installation requires the admin role.</div>'}`, { className: "baseline-note", attrs: 'style="margin-bottom:12px"' })}`;
+    ${r.install_blocked ? (where === "addons" ? "" : addonPolicyHtml(r.install_blocked)) : can("admin") ? `<div class="row" style="margin-top:8px"><button class="btn sm pri" onclick="baselineInstall()">Install components</button></div>` : '<div class="dim xs">Installation requires the admin role.</div>'}`, { className: "baseline-note", attrs: 'style="margin-bottom:12px"' })}`;
 }
 window.baselineHtml = baselineHtml;
 
@@ -101,9 +106,13 @@ window.baselineInstall = async () => {
       + UI.actions(UI.cancel("Close"));
     return;
   }
+  if (r.install_blocked) {
+    $("#mbody").innerHTML = addonPolicyHtml(r.install_blocked) + UI.actions(UI.cancel("Close"));
+    return;
+  }
   $("#mbody").innerHTML = `<div class="ui-stack">
     <ul class="ui-list">${missing.map(p => `<li><b>${esc(p.name)}</b> - ${esc(BASELINE_WORDS[p.id] || p.why)}</li>`).join("")}</ul>
-    <p class="dim xs">Installed through the Helm controller, at versions Homestead has tested. Progress is shown under Jobs.</p>
+    <p class="dim xs">Progress appears in Jobs as the Helm controller installs each component.</p>
     <div id="bl_result"></div>
     ${UI.actions(UI.cancel() + UI.button("Install", "baselineInstallGo()", { kind: "pri", id: "bl_go", attrs: 'data-need="admin"' }))}</div>`;
   window.__baselineMissing = missing.map(p => p.id);
@@ -166,7 +175,7 @@ window.addonsPaint = async () => {
     const pill = runtime ? UI.chip(state.state, state.ready ? "ok" : "warn") : state.installed ? UI.chip("installed", "ok")
       : state.installing ? UI.chip("installing", "neutral") : UI.chip("not installed", "neutral");
     const button = state.repairable ? '<button class="btn sm pri" data-need="admin" onclick="multusRepair()">Repair configuration</button>' : state.installed || state.installing ? ""
-      : s.helm_controller ? `<button class="btn sm pri" data-need="admin" onclick="addonInstall(${jsq(key)})">Install ${esc(a.name)}</button>`
+      : s.helm_controller && s.install_blocked ? "" : s.helm_controller ? `<button class="btn sm pri" data-need="admin" onclick="addonInstall(${jsq(key)})">Install ${esc(a.name)}</button>`
       : '<span class="dim xs">Needs the Helm controller that k3s and RKE2 provide</span>';
     const diagnostic = key === "multus" && !state.ready && state.diagnostic_command
       ? `${UI.callout("warn", { html: `${esc(state.detail || "Multus is not ready")}` }, `${esc((state.issues || []).join("; "))} To collect the Helm status, the agent status and the logs, run this on a server host over SSH:`, { className: "addon-diagnostic" })}
@@ -217,10 +226,12 @@ window.addonsPaint = async () => {
     <div class="row"><button class="btn sm" onclick="go('shares')">Exports</button>
       ${can("admin") && !nfs.error ? actionBar([{ label: nfs.enabled ? "Disable" : "Enable", run: `nfsSet(${!nfs.enabled})` },
         nfs.installed && { label: "Remove server", run: "nfsRemove()", danger: true }].filter(Boolean), { shown: 1, label: "NFS server" }) : ""}</div></div>`;
+  const missingManaged = (baseline?.missing || []).length || [s.longhorn, s.kubevirt, s.multus, s.kube_vip].some(part => part && !part.installed && !part.installing && !part.repairable);
+  const policyNote = !s.harvester && s.helm_controller && missingManaged && s.install_blocked ? addonPolicyHtml(s.install_blocked) : "";
   const clusterRows = s.harvester ? "" : `${hostConsoleRow(consoles)}${row("longhorn", s.longhorn)}${row("kubevirt", s.kubevirt)}${s.multus ? row("multus", s.multus) : ""}${s.kube_vip ? row("kube-vip", s.kube_vip) : ""}`;
   card.innerHTML = `${UI.moduleHeader(`Add-ons`, `${s.harvester ? "Optional Homestead services. Harvester already provides the storage, VM and network add-ons."
         : `What this ${esc(platformName(STATE.platform || { distribution: s.distribution }))} cluster can add`}`, ``)}
-    ${baselineHtml(baseline, "addons", s.harvester)}${health.unread ? UI.callout("warn", "The node probe and the SMB server could not be read", esc(health.unread)) : ""}${probeRow}${smbRow}${nfsRow}${clusterRows}`;
+    ${baselineHtml(baseline, "addons", s.harvester)}${policyNote}${health.unread ? UI.callout("warn", "The node probe and the SMB server could not be read", esc(health.unread)) : ""}${probeRow}${smbRow}${nfsRow}${clusterRows}`;
   if (window.applyRole) applyRole();
 };
 
@@ -322,15 +333,17 @@ window.multusRepair = async () => {
 
 window.addonInstall = async key => {
   const a = ADDONS[key];
-  let body = {};
+  const s = await api("/api/addons").catch(e => ({ unread: e.message }));
+  if (s.install_blocked) {
+    modal(`Install ${a.name}`, addonPolicyHtml(s.install_blocked) + UI.actions(UI.cancel("Close")));
+    return;
+  }
+  const body = {};
   if (key === "kubevirt") {
     // An unread host check is asked about, not taken as "every host has KVM" (#620).
-    const s = await api("/api/addons").catch(e => ({ unread: e.message }));
     if (s.unread && !(await ask(`Homestead could not check whether the hosts have hardware virtualisation (/dev/kvm). ${s.unread}. Without it, KubeVirt emulates the hardware. VMs work, but many times slower. Install anyway?`, { title: "Install KubeVirt", ok: "Install anyway" }))) return;
     if (s.kvm_nowhere && !(await ask("No host has hardware virtualisation (/dev/kvm), so KubeVirt emulates the hardware. VMs work, but many times slower. Install anyway?", { title: "Install KubeVirt without KVM", ok: "Install anyway" }))) return;
-    body = {};
   } else if (key === "kube-vip") {
-    const s = await api("/api/addons").catch(e => ({ unread: e.message }));
     const where = s.unread ? `Homestead could not read which network interface the hosts use (${s.unread}), so kube-vip detects it.`
       : s.kube_vip?.interface ? `It announces virtual IPs on ${s.kube_vip.interface}, the interface each host's default route uses.`
       : "The hosts do not all use the same network interface, or the node probe has not reported it, so kube-vip detects it.";
@@ -362,9 +375,9 @@ window.addonInstall = async key => {
    cannot read, since it is a file on the server, not in the API. */
 /* What each role does, and its command (homestead_platform.join_guide). */
 const JOIN_ROLES = [
-  ["app", "App host", "Runs apps and holds storage."],
-  ["control-plane", "App host + control plane", "Also votes on the cluster state. Three voting hosts survive one failure."],
-  ["tiebreaker", "Tiebreaker (votes only)", "Only votes. It runs no apps and stores no data, so a Raspberry Pi is enough."],
+  ["app", "App host", "Runs apps and stores data."],
+  ["control-plane", "App host + control plane", "Also votes. Three voters tolerate one failure."],
+  ["tiebreaker", "Tiebreaker (votes only)", "No apps or storage."],
 ];
 const INSTALLER = "https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/install.sh";
 function joinCommandHtml(g, role) {
@@ -392,12 +405,12 @@ function joinLonghornHtml(g, role) {
   if (role === "tiebreaker") return `<p class="dim small">Not needed. A tiebreaker runs no apps and stores no data.</p>`;
   const wiki = `https://github.com/homestead-lab/homestead/wiki/Installing-on-${g.distribution === "rke2" ? "RKE2" : "k3s"}#if-something-is-stuck`;
   const storage = `<details><summary>Storage setting for the installer</summary>`
-    + (g.storage_path ? `<p class="dim small">The installer may ask for this cluster's Longhorn data folder. Enter exactly this one.</p>${guideCopy(g.storage_path)}`
+    + (g.storage_path ? `<p class="dim small">Enter exactly this one if asked.</p>${guideCopy(g.storage_path)}`
       + (g.storage_supported ? "" : `<p class="dim small">The installer cannot prepare a custom folder, so set it up manually.</p>`)
       : `<p class="dim small">The storage folder could not be read. If the installer asks for it, check it on an existing server rather than guessing.</p>`)
     + `</details>`;
   return guideCopy(g.longhorn)
-    + `<p class="dim xs">Every host that runs apps needs these, even one that stores no volume copies. If Longhorn's pods keep restarting, see the wiki's <a class="linkish" href="${wiki}" target="_blank" rel="noopener">If something is stuck</a>.</p>` + storage;
+    + `<p class="dim xs">Every host that runs apps needs these. If Longhorn's pods keep restarting, see the wiki's <a class="linkish" href="${wiki}" target="_blank" rel="noopener">If something is stuck</a>.</p>` + storage;
 }
 window.joinLonghornHtml = joinLonghornHtml;
 window.platformJoinRole = role => {
@@ -410,24 +423,30 @@ window.platformJoinGuide = async (role = "app") => {
   // The role radios choose what the guide shows; nothing here is saved, so
   // closing it never asks about unsaved changes.
   window.__modalGuard = () => "";
+  const revision = window.dialogRevision;
   let g;
-  try { g = await api("/api/platform/join"); } catch (e) { $("#mbody").innerHTML = `${UI.callout("bad", "", `${esc(e.message)}`)}`; return; }
+  try { g = await api("/api/platform/join"); }
+  catch (e) {
+    if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.callout("bad", "Join steps unavailable", esc(e.message));
+    return;
+  }
+  if (revision !== window.dialogRevision) return;
   STATE.data.joinGuide = g;
   const k3s = g.distribution === "k3s";
   if (!["k3s", "rke2"].includes(g.distribution)) {
     $("#mbody").innerHTML = `<p class="muted small">Homestead could not identify this cluster's distribution from its hosts, so it cannot show the steps to join. Use the installer that set up the cluster.</p>`;
     return;
   }
-  $("#mbody").innerHTML = `<p class="muted small">Run these as root on the new machine. It joins with this cluster's release, <b>${k3s ? "k3s" : "RKE2"} v${esc(g.version)}</b>.</p>
+  $("#mbody").innerHTML = `<p class="muted small">Join with <b>${k3s ? "k3s" : "RKE2"} v${esc(g.version)}</b>.</p>
     <section class="guide-step"><h4><span>1</span>Read the join token</h4>
-      <p>It is stored on the server${g.server ? ` at <span class="mono">${esc(g.server)}</span>` : ""}.</p>
+      <p>Run on ${g.server ? `<span class="mono">${esc(g.server)}</span>` : "an existing server"}.</p>
       ${guideCopy(`sudo cat ${g.token_file}`)}
-      <p class="dim xs">Keep it private, because it lets any machine join the cluster.</p></section>
-    <section class="guide-step"><h4><span>2</span>Role</h4>
+      <p class="dim xs">Keep this token private. Anyone with it can join.</p></section>
+    <section class="guide-step"><h4><span>2</span>Role</h4><p>Run the remaining commands as root on the new host.</p>
       <div class="answer-modes">${JOIN_ROLES.map(([value, label, help]) => `<label class="answer-mode"><input type="radio" name="joinRole" value="${value}"${value === role ? " checked" : ""}
         onchange="platformJoinRole(this.value)"><span><b>${esc(label)}</b><span class="dim small">${esc(help)}</span></span></label>`).join("")}</div></section>
     <section class="guide-step"><h4><span>3</span>Install Longhorn's host packages</h4><div id="joinLonghorn">${joinLonghornHtml(g, role)}</div></section>
     <section class="guide-step"><h4><span>4</span>Join the cluster</h4><div id="joinCmd">${joinCommandHtml(g, role)}</div></section>
-    <section class="guide-step"><h4><span>5</span>Check that it joined</h4><p class="dim small">It appears under Hosts within two minutes, and is ready once its network is up.</p>
+    <section class="guide-step"><h4><span>5</span>Check that it joined</h4><p class="dim small">Look for Ready under Hosts within two minutes.</p>
       <div>${UI.button("View hosts", "closeModal();go('nodes')", { kind: "pri" })}</div></section>`;
 };

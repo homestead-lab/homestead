@@ -21,6 +21,7 @@ try{for(const width of [1440,390,320])for(const theme of ['dark','light']){
   return {before,after:rows(),jobs:STATE.data.operations.map(x=>x.id),alerts:PWA_ALERTS.report.active.map(x=>x.key)};});
  assert.deepEqual({jobs:tick.jobs,alerts:tick.alerts},{jobs:['update'],alerts:['disk']});assert.ok(tick.before.some(r=>/container update/.test(r)),'the image check ran before the tick');assert.deepEqual(tick.after,tick.before,'a tick moves no row in the bell');
  const bell=page.locator('#bell>summary');await bell.click();
+ await page.locator('#uiTooltip:not([hidden])').waitFor({state:'hidden'});
  if(width<=900){
   const content=page.locator('#notificationsDialogList');await content.waitFor();assert.equal(await page.locator('.actionmenu-portal .bellpop').count(),0);
   assert.match(await page.locator('#mtitle').textContent(),/Notifications/);

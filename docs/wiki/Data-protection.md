@@ -24,6 +24,18 @@ engine inventories. It survives refresh/restart, reports errors and offers
 **Resume job** after a timeout; removal cannot be cancelled or undone. Reported
 purge percentages are Longhorn's, not estimates of bytes reclaimed.
 
+**Volumes** shows the percentage for the current merge. Select it to see which
+snapshots have removal requests. For a serial cleanup, its runner can publish
+the ordered plan in the Longhorn volume annotation
+`homestead.io/snapshot-cleanup-queue`. Its JSON value looks like
+`{"remove":["first","second"],"keep":"latest","paused":false}`.
+Use existing snapshot names, in the order the runner will process them. The
+runner sets `paused` when it stops and removes the annotation after the run.
+This annotation is read-only to Homestead. The runner owns the deletions.
+Homestead counts a snapshot as complete once it has disappeared from both the
+snapshot inventory and the volume's engines. Without a published plan, future
+requests held by external scripts become visible as each request reaches Longhorn.
+
 Longhorn can retain a removed snapshot while it is the direct parent of Volume
 Head. The job explains this wait: taking a fresh snapshot creates a boundary
 that can allow merging to finish. Homestead never creates one automatically,
@@ -305,8 +317,10 @@ an empty one. A copy of an app that runs privileged runs privileged too, and its
 result says so.
 
 **Data Protection › Restore tests** lists every app with Longhorn volumes, what a
-test would restore and its last result. **Test now** runs one (admin). **Test each
-app every 30 days** - off until you turn it on - tests the app longest untested,
+test would restore and its last result. **Test now** runs one (admin); an AI
+agent can ask for one with `run_restore_test`, and an administrator approves it,
+or it starts at once for a key an administrator set to act without approval.
+**Test each app every 30 days** - off until you turn it on - tests the app longest untested,
 one at a time, outside the maintenance window, and only when Longhorn has room
 for the restored volumes.
 
@@ -354,7 +368,9 @@ its files may no longer match. Homestead then:
    or Filesystem as the old one is, at its size if it grew after the backup;
 2. stops the app;
 3. points only the mount that used the old volume at the new one - and only
-   if nothing else changed the app while it was stopped;
+   if nothing else changed the app while it was stopped - and puts the new
+   volume in the old one's backup schedules (its groups and its own jobs),
+   which the old one keeps too. The job's result names them;
 4. starts the app;
 5. waits until it is ready and answers its uptime check (or stays ready for
    two minutes when it has no check).
@@ -400,7 +416,8 @@ asks first and says how many become due. Then:
 - a previous volume something mounts again is no longer kept for deletion,
   and an alert says so;
 - one a job is using, or a Keep or Swap back made a moment before, is never
-  deleted.
+  deleted. A Keep pressed while the deletion is under way waits for it, then
+  says the volume is no longer a previous volume.
 
 If Homestead's settings have **never been saved**, the 7-day default applies.
 If they **cannot be read** when the hourly check runs (the cluster does not

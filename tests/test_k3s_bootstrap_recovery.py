@@ -28,6 +28,7 @@ class BootstrapRecoveryTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.cfg = {"name": "test", "network": "default/lan", "servers": 1, "agents": 1,
+                    "version_policy": "custom", "k3s_version": "v1.34.1+k3s1",
                     "addresses": ["192.0.2.20", "192.0.2.21"], "password": "test-private-password"}
         patch = mock.patch.object(cluster, "check", return_value="")
         patch.start()

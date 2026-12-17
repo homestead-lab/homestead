@@ -42,7 +42,7 @@ class Served(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        threading.Thread(target=cls.listener.serve_forever, daemon=True).start()
+        threading.Thread(target=cls.listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
@@ -103,6 +103,13 @@ class ReadingTests(Served):
         self.assertEqual((200, {"members": [], "self": "me"}), self.ask("GET", "/api/fleet")[::2])
         summary.assert_called_once_with(via=None)
         self.assertEqual([], self.cookies(self.ask("GET", "/api/fleet")[1]))
+
+    def test_the_fleet_notice_is_for_those_who_can_unlink(self):
+        shown = {"title": "A change of the clusters' key is not finished.", "detail": "Homestead tries again."}
+        self.enterContext(mock.patch.object(FLEET, "summary", return_value={"members": [], "notice": shown}))
+        self.assertEqual((200, {"members": [], "notice": None}), self.ask("GET", "/api/fleet")[::2])
+        self.who["role"] = "admin"
+        self.assertEqual((200, {"members": [], "notice": shown}), self.ask("GET", "/api/fleet")[::2])
 
     def test_a_relayed_summary_names_who_relayed_it(self):
         self.relay_as("viewer")

@@ -259,7 +259,7 @@ class AccessIdentity(unittest.TestCase):                                  # secu
         verify = self.enterContext(mock.patch.object(server.CFACCESS, "verify",
                                                      return_value={"email": "ada@example.com"}))
         listener = HTTP.BoundedHTTPServer(("127.0.0.1", 0), server.H)
-        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(listener.server_close)
         self.addCleanup(listener.shutdown)
         connection = HTTPConnection(*listener.server_address, timeout=3)

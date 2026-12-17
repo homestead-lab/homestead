@@ -333,6 +333,7 @@ class K3sClusterTests(Store):
         keep_bound(self, K3SC)
         K3SC.bind(lambda path: {}, lambda ip: "")
         prepared = K3SC.prepare({"name": "k3s-lab", "servers": 1, "agents": 1, "network": "default/lan",
+                                 "version_policy": "custom", "k3s_version": "v1.34.1+k3s1",
                                  "addresses": ["192.0.2.60", "192.0.2.61"], "password": "a-long-password"})
         with mock.patch.object(VMS, "delete", side_effect=lambda ns, name, **kw: removed.append(name)):
             with self.assertRaisesRegex(ValueError, "Stopped at k3s-lab-agent-1. 1 creation record"):

@@ -16,6 +16,10 @@ finds the cluster, adds Longhorn if it is missing, and installs Homestead:
 curl -sfL https://raw.githubusercontent.com/homestead-lab/homestead/main/scripts/install.sh | sudo sh
 ```
 
+Choose **Custom** to add components to an existing installation. For unattended
+setup, set `HS_VERSION_POLICY=custom`. The signed new-cluster profiles cover fresh
+installations. Adding components to an existing cluster requires a separate tested transition.
+
 For anything else - or to choose every value yourself - use Helm or the
 manifest below. Headlamp can stay: Homestead's
 **Resources** page covers the same ground (every kind, YAML, events, logs), and
@@ -150,6 +154,19 @@ its own uses is not shown as orphaned. Until that permission is applied
 a volume nothing else names shows as unknown, never as orphaned, and installing
 an app over a leftover volume of the same name is refused, because Homestead
 cannot check what uses it.
+
+Networking's **Who can reach what** has read-only `get` and `list` on the route
+kinds of the ingress controllers it counts: Traefik's `ingressroutes`,
+`ingressroutetcps` and `ingressrouteudps` (`traefik.io`, `traefik.containo.us`);
+Gateway API's `httproutes`, `grpcroutes`, `tlsroutes`, `tcproutes` and
+`udproutes` (`gateway.networking.k8s.io`); Contour's `httpproxies`
+(`projectcontour.io`); Istio's `gateways` (`networking.istio.io`); Kong's
+`tcpingresses` and `udpingresses` (`configuration.konghq.com`); OpenShift's
+`routes` (`route.openshift.io`); and APISIX's `apisixroutes`
+(`apisix.apache.org`). It asks for one object of each kind at most, only to know
+whether any route exists that it does not read; none is read into the map. Where
+those routes cannot be counted, apps with no path found are listed as not known,
+never as having no outside path.
 
 ## Next
 

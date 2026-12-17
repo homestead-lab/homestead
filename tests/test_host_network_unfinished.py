@@ -605,9 +605,14 @@ class RestartNotScheduledTests(Unfinished):
         for kind in self.each():
             self.host.restart_says = self.SAYS
             ref = kind.saved()
-            status, progress, message = self.step(kind, ref, 5)
+            self.now = SINCE + 5
+            item = {"id": "job-1", "ref": ref}
+            status, progress, message = kind.module.status(item, now=self.now)
             self.assertEqual(("running", kind.confirmed_at, "confirmed"), (status, progress, ref["stage"]))
-            self.assertIn("still trying to schedule the restart of k3s (Failed to start transient timer unit", message)
+            self.assertIn("still trying to schedule the restart of k3s (exit code 1, its output is in the job's Log)", message)
+            self.assertNotIn("Failed to start", message, "what the host printed goes to the job's Log")
+            self.assertEqual(["Failed to start transient timer unit"],
+                             [step["m"] for step in item.get("history", []) if step.get("output")])
             self.assertEqual(LEASE, ref["lease"])
             self.host.restart_says = POD_EXEC.Output("OK\n", "", 0)
             self.step(kind, ref, 35)
@@ -836,8 +841,8 @@ class LostAnswerTests(Unfinished):
 
     def test_the_real_helper_failing_to_remove_its_pod_after_a_good_answer_never_leads_to_a_second_restart(self):
         # The real homestead_hostrun, on the fake API, around an exec that
-        # answers OK: the DELETE of its helper pod then fails on transport, and
-        # that error replaces the good answer (hostrun._delete catches HTTPError only).
+        # answers OK: the DELETE of its helper pod then fails on transport.
+        # hostrun keeps the good answer; this pins that the restart runs once.
         import homestead_hostrun as HOSTRUN
         self.addCleanup(HOSTRUN.bind, *(getattr(HOSTRUN, name, None) for name in ("kget", "ksend", "exec_in", "NS")))
         restarts = []

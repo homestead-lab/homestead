@@ -5,7 +5,7 @@ from PV names: they are not interchangeable, even when provisioners make them
 look alike. The creating workflow must capture both from its reviewed binding.
 """
 
-KINDS = {"reclass", "snapshot-delete", "snapshot-revert", "volume-delete", "volume-restore", "disk-v2-convert", "disk-allocation", "longhorn-runtime", "longhorn-v2-cleanup", "vm-disk-remove"}
+KINDS = {"volume-rename", "reclass", "snapshot-delete", "snapshot-revert", "restart-prep", "volume-delete", "volume-restore", "disk-v2-convert", "disk-allocation", "longhorn-runtime", "longhorn-v2-cleanup", "vm-disk-remove"}
 TERMINAL = {"succeeded", "failed", "cancelled"}
 # A disk job whose host was removed, ended by a person after a review
 # (homestead_host_gone): settled, like a finished one. The kinds it applies to,
@@ -34,7 +34,11 @@ def targets(kind, ref, resource=None):
     if kind == "disk-v2-convert":
         for row in ref.get("volumes", []):
             handle(row.get("volume"))
+    elif kind == "volume-rename":
+        claim(ref.get("claim")); claim(ref.get("temp")); pv(ref.get("old_pv")); handle(ref.get("volume"))
+        result.update(("deployment",ns,n) for n in ref.get("apps", {}))
     elif kind == "reclass":
+        result.update(("deployment",ns,c["name"]) for c in ref.get("consumers", []) if c.get("kind") == "Deployment")
         claim(ref.get("claim") or resource.get("name")); claim(ref.get("temp"))
         for name in (ref.get("old_pv"), ref.get("new_pv")):
             pv(name)
@@ -42,8 +46,13 @@ def targets(kind, ref, resource=None):
             pv(row.get("pv"))
             if row.get("csi_driver") == "driver.longhorn.io":
                 handle(row.get("csi_handle"))
-    elif kind in ("snapshot-delete", "snapshot-revert"):
+    elif kind in ("snapshot-delete", "snapshot-revert", "restart-prep"):
         claim(ref.get("claim")); handle(ref.get("volume"))
+        if kind == "restart-prep":
+            for row in ref.get("pending", []):
+                handle(row["volume"])
+                if row.get("claim") and row.get("namespace"):
+                    result.add(("claim", row["namespace"], row["claim"]))
     elif kind == "restore-swap":
         # Restore into an app (#743): both claims and the app's volume, while it runs.
         claim(ref.get("old_claim")); claim(ref.get("new_claim")); handle(ref.get("old_volume"))
@@ -72,8 +81,8 @@ def cancelled_and_put_back(item):
 
 def unresolved(item):
     """A timeout or stopped tracking is not proof that a storage write ended."""
-    if item.get("kind") == "restore-swap":
-        return item.get("status") not in TERMINAL    # it puts things back itself when it ends
+    if item.get("kind") in ("restore-swap", "restart-prep"):
+        return item.get("status") not in TERMINAL
     if item.get("kind") not in KINDS:
         return False
     if cancelled_and_put_back(item):
@@ -94,7 +103,7 @@ def unresolved(item):
 
 def conflicts(items, kind, ref, resource=None):
     wanted = targets(kind, ref, resource)
-    gated = ("reclass", "disk-v2-convert", "restore-swap")
+    gated = ("volume-rename", "reclass", "disk-v2-convert", "restore-swap")
     return [item for item in items if (kind in gated or item.get("kind") in gated)
             and unresolved(item) and wanted & targets(item.get("kind"), item.get("ref", {}), item.get("resource"))]
 
@@ -107,6 +116,9 @@ def _holds_v2(kind, ref):
 
 
 def require_clear(items, kind, ref, resource=None):
+    if kind in ("node-power", "cluster-shutdown", "os-rollout") and any(
+            i.get("kind") == "restart-prep" and unresolved(i) for i in items):
+        raise ValueError("Storage preparation is running. Check its progress in Jobs before restarting hosts.")
     for item in items:
         if item.get('kind') != 'longhorn-v2-cleanup' or not unresolved(item): continue
         row = next((r for r in item['ref'].get('nodes', []) if r['node'] == ref.get('node')), None)

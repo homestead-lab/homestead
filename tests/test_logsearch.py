@@ -41,6 +41,13 @@ def reader(calls=None):
 
 
 class SearchTests(unittest.TestCase):
+    def test_lines_within_one_second_are_newest_first(self):
+        # The kubelet trims trailing zeros: .1 is 100 ms, before .12 (#1732).
+        logs = {"frigate-1": "2026-10-07T09:00:05.1Z error a\n", "paperless-1": "2026-10-07T09:00:05.12Z error b\n"}
+        workloads = [app("frigate", [pod("frigate-1")]), app("paperless", [pod("paperless-1")])]
+        d = LS.search(workloads, "error", lambda ns, name, container, since, limit: logs[name], window="1h")
+        self.assertEqual(["error b", "error a"], [m["line"] for m in d["matches"]])
+
     def test_matches_from_every_app_newest_first(self):
         calls = []
         d = LS.search(WORKLOADS, "error", reader(calls), window="6h")

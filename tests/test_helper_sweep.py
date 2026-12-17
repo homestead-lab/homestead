@@ -107,6 +107,21 @@ class FinishedPodTests(Base):
         self.assertTrue(self.left("Pod", "lab", "homestead-poweroff-node-a-12346"))
         self.assertFalse(self.left("Pod", "lab", "homestead-handoff-reboot-12347"))
 
+    def test_host_power_helpers_in_homesteads_own_namespace_go_too(self):
+        # #1698: the power helpers run where Homestead runs, which on a Helm
+        # install is not lab; ones an older release made in lab still go.
+        import homestead_self as SELF
+        self.addCleanup(SELF.bind, SELF.kget, SELF.ksend, SELF.NS, SELF.VERSION, SELF.DATA_DIR)
+        SELF.bind(SELF.kget, SELF.ksend, "homestead", SELF.VERSION, SELF.DATA_DIR)
+        self.run_sweep(pod("homestead-reboot-node-a-12345", "node-power", finished=NOW - 8 * DAY, ns="homestead"),
+                       pod("homestead-handoff-poweroff-12346", "node-power", finished=NOW - 8 * DAY, ns="homestead"),
+                       pod("homestead-poweroff-node-a-12347", "node-power", finished=NOW - 2 * DAY, ns="homestead"),
+                       pod("homestead-reboot-node-b-12348", "node-power", finished=NOW - 8 * DAY, ns="lab"))
+        self.assertFalse(self.left("Pod", "homestead", "homestead-reboot-node-a-12345"))
+        self.assertFalse(self.left("Pod", "homestead", "homestead-handoff-poweroff-12346"))
+        self.assertTrue(self.left("Pod", "homestead", "homestead-poweroff-node-a-12347"), "its log is still read")
+        self.assertFalse(self.left("Pod", "lab", "homestead-reboot-node-b-12348"), "one an older release made")
+
     def test_a_helper_a_job_still_follows_is_kept_however_old(self):
         running = {"id": "op-1", "kind": "node-power", "status": "running",
                    "ref": {"helper_pod": "homestead-reboot-node-a-12345", "helper_namespace": "lab"}}

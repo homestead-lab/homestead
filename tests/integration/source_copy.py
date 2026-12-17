@@ -9,6 +9,7 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import shlex
 import signal
 import subprocess
 import sys
@@ -177,6 +178,52 @@ with tempfile.TemporaryDirectory(prefix="source-copy-") as directory:
             except subprocess.CalledProcessError:
                 pass
         print("PASS: missing measurement is explicit; failed browse is not empty success", flush=True)
+
+        # A single file mounted into the container (#1702) is
+        # copied as that file, and a source that is not what the import expected stops
+        # the copy before anything is written.
+        docker.write_text(f"#!/bin/sh\ncat {state}\n")
+        state.write_text(identity + " false false false")
+        single = root / "single.yml"
+        single.write_text("only: this file\n")
+        file_cfg = dict(cfg, mappings=[{"remote_path": str(source_dir), "mount_path": "/config"},
+                                       {"remote_path": str(single), "mount_path": "/app/single.yml", "file": True}])
+        with mock.patch.object(imports, "_source", return_value=src), \
+                mock.patch.object(STORAGE_CLASSES, "storage_classes", lambda: [dict(c) for c in classes]):
+            file_script = CONTAINER_IMPORT.prepare_import(file_cfg)["job"]["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+            wrong_kind = dict(file_cfg, mappings=[{"remote_path": str(source_dir), "mount_path": "/config", "file": True}])
+            wrong_script = CONTAINER_IMPORT.prepare_import(wrong_kind)["job"]["spec"]["template"]["spec"]["containers"][0]["command"][-1]
+        file_script = file_script.replace("apk add --no-cache rsync openssh-client sshpass >/dev/null 2>&1", ":")
+        wrong_script = wrong_script.replace("apk add --no-cache rsync openssh-client sshpass >/dev/null 2>&1", ":")
+        result = subprocess.run(["sh", "-c", file_script], env=env, capture_output=True, text=True)
+        assert "==> done" in result.stdout, result.stdout + result.stderr
+        copied_file = destination / "single.yml" / "single.yml"
+        assert copied_file.is_file() and digest(copied_file) == digest(single), sorted(str(p) for p in destination.rglob("*"))
+        print("PASS: a single-file mount is copied as that file", flush=True)
+        before = sorted(str(p) for p in destination.rglob("*"))
+        result = subprocess.run(["sh", "-c", wrong_script], env=env, capture_output=True, text=True)
+        assert result.returncode != 0 and "A source is not the folder or file" in result.stdout, result.stdout + result.stderr
+        assert before == sorted(str(p) for p in destination.rglob("*")), "nothing is written"
+        print("PASS: a folder read as a file stops the copy before writing", flush=True)
+
+        # The inspect asks the host which bind sources are single files, in the same connection.
+        inspected = [{"Id": identity, "Name": "/fixture", "State": {"Running": False},
+                      "Config": {"Image": "example/app:1", "Env": [], "Cmd": ["serve"]},
+                      "HostConfig": {"NetworkMode": "bridge"},
+                      "Mounts": [{"Type": "bind", "Source": str(source_dir), "Destination": "/config"},
+                                 {"Type": "bind", "Source": str(single), "Destination": "/app/single.yml"}]}]
+        answer = root / "inspect.json"
+        answer.write_text(__import__("json").dumps(inspected))
+        docker.write_text("#!/bin/sh\n"
+                          f"if [ \"$2\" = --format ]; then printf '%s\\n' {shlex.quote(str(source_dir))} {shlex.quote(str(single))}; "
+                          f"else cat {answer}; fi\n")
+        with mock.patch.object(imports, "_source", return_value=src), \
+                mock.patch.object(imports, "run_probe", side_effect=real_probe), \
+                mock.patch.object(imports, "hardware_features", lambda: []):
+            read = imports.inspect_source_container("fixture", "fixture")
+        assert {m["path"]: m["file"] for m in read["mounts"]} == {"/config": False, "/app/single.yml": True}, read["mounts"]
+        assert read["command"] == ["serve"], read
+        print("PASS: the inspect tells a single-file mount from a folder", flush=True)
     finally:
         daemon.terminate()
         daemon.wait(timeout=5)

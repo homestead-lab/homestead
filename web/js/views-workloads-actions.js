@@ -194,21 +194,33 @@ function openLogs(title, path, pods = null, ns = "") {
   const poll = async signal => {
     if ($("#modal").classList.contains("hidden")) return false;
     try {
+      if (logSelectionPaused()) return;
       const t = await api(LOG.path + (LOG.path.includes("?") ? "&" : "?") + "tail=500", { keep: true, signal });
       if (UI.pollCancelled(signal)) return;
       const pre = $("#mbody .logview"); if (!pre) return;
-      pre.textContent = t || "(the container is running but has not written any logs yet)";
+      if (logSelectionPaused()) return;
+      const text = t || "(the container is running but has not written any logs yet)";
+      const changed = pre.textContent !== text;
+      if (changed) pre.textContent = text;
       $("#logstate").innerHTML = '<span class="ld"></span> live · refreshes every 2s';
-      if ($("#logfollow")?.checked) pre.scrollTop = pre.scrollHeight;
+      if (changed && $("#logfollow")?.checked) pre.scrollTop = pre.scrollHeight;
     } catch (e) {
       if (UI.pollCancelled(signal)) return;
-      const pre = $("#mbody .logview"); if (pre) pre.textContent = e.message;
+      if (logSelectionPaused()) return;
+      const pre = $("#mbody .logview"); if (pre && pre.textContent !== e.message) pre.textContent = e.message;
       if ($("#logstate")) $("#logstate").innerHTML = '<span class="cd badbg"></span> no logs';
     }
   };
   const timer = window.__logTimer = UI.poll(poll, 2000);
   // Another pod or container: the old one's read is cancelled, so its output never paints here.
   LOG.poll = () => timer.restart();
+}
+
+function logSelectionPaused() {
+  const selection = window.getSelection?.(), pre = $("#mbody .logview");
+  if (!pre || !selection || selection.isCollapsed || !selection.containsNode(pre, true)) return false;
+  $("#logstate").textContent = "Updates paused while text is selected";
+  return true;
 }
 
 window.logPodChanged = () => {
@@ -238,5 +250,5 @@ function logShowSource() {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  containerLanFields, containerLanRead, openLogs, logShowSource
+  containerLanFields, containerLanRead, openLogs, logSelectionPaused, logShowSource
 };

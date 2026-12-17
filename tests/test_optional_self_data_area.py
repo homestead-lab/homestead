@@ -95,11 +95,17 @@ class SelfBindingTests(SharedClientUnused):
         self.assertEqual(1, len(self.read.calls))
         self.assertIn(self.BINDING, self.read.calls[0][0])
 
-    def test_bound_role_is_empty_when_the_binding_is_missing_or_unreadable(self):
-        for answer in (http_error(404), http_error(403), http_error(500)):
+    def test_bound_role_is_empty_when_the_binding_is_missing_or_refused(self):
+        for answer in (http_error(404), http_error(403)):
             with self.subTest(code=answer.code):
                 self.bind(answer)
                 self.assertEqual("", SELF.bound_role("homestead"))
+
+    def test_bound_role_raises_when_the_binding_could_not_be_read(self):
+        # #1733: an API error is not "no permissions"; the start-up check tries again.
+        self.bind(http_error(500))
+        with self.assertRaises(urllib.error.HTTPError):
+            SELF.bound_role("homestead")
 
     def test_own_binding_writes_nothing_when_the_binding_is_missing_or_unreadable(self):
         for answer in (http_error(404), http_error(403), http_error(500)):

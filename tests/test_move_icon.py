@@ -1,5 +1,6 @@
-import hashlib, sys, tempfile, unittest
+import hashlib, queue, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_icons as ICONS
 import homestead_move_state as STATE
@@ -98,21 +99,26 @@ class HealIconTests(unittest.TestCase):
         self.assertEqual("", server.NAMES_HELPERS.display_icon(annotations))
         server.NAMES_HELPERS._heal_icon(REFERENCE, annotations)
 
-        self.assertTrue(server.NAMES_HELPERS.display_icon(annotations).startswith("data:image/png;base64,"))
+        healed = server.NAMES_HELPERS.display_icon(annotations)
+        self.assertRegex(healed, r"^/api/icons/[0-9a-f]{64}\.png$")
+        self.assertEqual(PNG, Path(ICONS.resolve(healed, self.tmp.name)[0]).read_bytes())
         self.assertEqual([("oldcluster", REFERENCE)], STATE.CLIENT.asked)
 
     def test_a_missing_logo_is_tried_once_then_left_a_while(self):
-        started = []
-        saved = server.threading.Thread
-        server.threading.Thread = lambda **kw: type("T", (), {"start": lambda self: started.append(kw)})()
-        try:
+        jobs, workers, started = queue.Queue(), [], []
+
+        def held_thread(**kw):
+            started.append(kw)
+            return type("T", (), {"start": lambda self: None})()
+        with mock.patch.object(server.NAMES_HELPERS, "_ICON_HEAL_JOBS", jobs), \
+                mock.patch.object(server.NAMES_HELPERS, "_ICON_HEALERS", workers), \
+                mock.patch.object(server.NAMES_HELPERS.threading, "Thread", held_thread):
             annotations = {NAMES.key("icon"): REFERENCE}
             server.NAMES_HELPERS.display_icon(annotations)
             server.NAMES_HELPERS.display_icon(annotations)
-        finally:
-            server.threading.Thread = saved
 
-        self.assertEqual(1, len(started))
+        self.assertEqual(1, jobs.qsize())
+        self.assertEqual(server.NAMES_HELPERS.ICON_HEAL_WORKERS, len(started))
 
 
 if __name__ == "__main__":

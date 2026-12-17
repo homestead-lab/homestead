@@ -45,6 +45,24 @@ function dialogs() {
   return c;
 }
 
+test("new reviews open at the warning while refresh and Back preserve reading position", () => {
+  const c = dialogs(), box = c.$(".modalbox");
+  c.modal("Review update", "");
+  box.scrollTop = 320;
+  c.modal("Review update", "");
+  assert.equal(box.scrollTop, 320);
+  c.childModal("Tested combinations", "");
+  assert.equal(box.scrollTop, 0);
+  c.modalBack();
+  assert.equal(box.scrollTop, 320);
+  c.modal("Tested combinations", "");
+  assert.equal(box.scrollTop, 0);
+  box.scrollTop = 220;
+  c.closeModal();
+  c.modal("Tested combinations", "");
+  assert.equal(box.scrollTop, 0);
+});
+
 test("typing in a dialog's field and pressing Escape asks before the changes go", async () => {
   const c = dialogs(), name = field("frigate");
   c.modal("Edit · frigate", "<form></form>");

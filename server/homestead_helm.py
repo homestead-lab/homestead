@@ -29,11 +29,15 @@ import urllib.request
 
 import homestead_fetch as FETCH
 import homestead_names as NAMES
+import homestead_operator_manifests as OPERATOR_MANIFESTS
 import homestead_value_masks as MASKS
 import homestead_routes
+import homestead_validation_parts as PARTS
+import homestead_yaml as YAML
 
 kget = ksend = None
 CONTROLLER_NS = "kube-system"
+PLATFORM_CHARTS = {p.helm_release: name for name, p in PARTS.REGISTRY.items() if p.helm_release}
 PREVIOUS_SPEC = NAMES.key("helm-previous")
 HUB = "https://artifacthub.io/api/v1"
 SYSTEM_PREFIXES = ("cattle-", "harvester-", "longhorn-", "kube-", "fleet-", "rancher-", "cis-operator")
@@ -95,6 +99,51 @@ def _chart_index(charts):
     return index
 
 
+def platform_part(item):
+    meta = (item or {}).get("metadata") or {}
+    spec = (item or {}).get("spec") or {}
+    namespace = spec.get("targetNamespace") or meta.get("namespace")
+    if meta.get("namespace") == CONTROLLER_NS and namespace in {CONTROLLER_NS, "longhorn-system", "cdi", "kubevirt"}:
+        return PLATFORM_CHARTS.get(meta.get("name"))
+    return None
+
+
+def _platform_settings(part, before, after):
+    """Chart versions, image overrides and arbitrary manifests require platform admission.
+    Ordinary scheduling and documented chart settings can be edited independently."""
+    if before.get("version") != after.get("version"):
+        raise ValueError("Change this platform version from Settings → Updates so Homestead can check the upgrade.")
+    if before.get("valuesContent") == after.get("valuesContent"):
+        return
+    if not after.get("version") and part in {"longhorn", "kube-vip", "multus"}:
+        raise ValueError("This platform chart follows an unpinned version. Review its version in Settings → Updates first.")
+    allowed = {"resources", "nodeSelector", "tolerations", "affinity", "priorityClassName"}
+    if part == "longhorn":
+        allowed.update(("persistence.defaultClassReplicaCount", "defaultSettings.defaultReplicaCount",
+                        "defaultSettings.storageMinimalAvailablePercentage", "defaultSettings.storageOverProvisioningPercentage"))
+    if part == "kube-vip":
+        allowed.update("env." + field for field in ("vip_arp", "vip_interface", "svc_election", "vip_leaderelection",
+                                                     "svc_enable", "lb_enable", "cp_enable", "lb_class_only", "lb_class_name"))
+    def restricted(text):
+        if "{{" in text or "}}" in text:
+            raise ValueError("Chart templates cannot be used to edit managed platform settings.")
+        value = YAML.loads(text) or {}
+        if not isinstance(value, dict):
+            raise ValueError("Provide platform chart values as a mapping.")
+        for path in allowed:
+            keys = path.split(".")
+            if len(keys) == 1:
+                value.pop(keys[0], None)
+            elif isinstance(value.get(keys[0]), dict):
+                value[keys[0]].pop(keys[1], None)
+                if not value[keys[0]]:
+                    value.pop(keys[0])
+        return value
+    if restricted(before.get("valuesContent") or "") != restricted(after.get("valuesContent") or ""):
+        raise ValueError("Only scheduling, resources and supported platform settings can be edited here. "
+                         "Review platform versions and images in Settings → Updates.")
+
+
 def _row(record, secret_meta, charts):
     chart = (record.get("chart") or {}).get("metadata") or {}
     info = record.get("info") or {}
@@ -107,7 +156,8 @@ def _row(record, secret_meta, charts):
             "app_version": chart.get("appVersion", ""), "icon": chart.get("icon", ""),
             "description": chart.get("description", ""), "status": info.get("status", ""),
             "revision": int(record.get("version") or 0), "updated": info.get("last_deployed", ""),
-            "managed": managed, "helmchart": (helmchart or {}).get("metadata", {}).get("namespace", ""),
+            "managed": managed, "platform_part": platform_part(helmchart),
+            "helmchart": (helmchart or {}).get("metadata", {}).get("namespace", ""),
             "system": _system(ns, name)}
 
 
@@ -139,7 +189,8 @@ def releases():
                          "chart_version": spec.get("version", ""),
                          "app_version": "", "status": "pending-install", "revision": 0, "updated": "",
                          "managed": "homestead" if labels.get(NAMES.key("managed")) == "true" else "helmchart",
-                         "helmchart": item["metadata"].get("namespace", ""), "system": _system(ns, name),
+                         "helmchart": item["metadata"].get("namespace", ""), "platform_part": platform_part(item),
+                         "system": _system(ns, name),
                          "job": (item.get("status") or {}).get("jobName", "")})
     return sorted(rows, key=lambda r: (r["system"], r["namespace"], r["name"]))
 
@@ -247,6 +298,8 @@ def _dns(value, label):
 def install(cfg):
     name = _dns(cfg.get("name"), "release name")
     namespace = _dns(cfg.get("namespace"), "namespace")
+    if name in PLATFORM_CHARTS and namespace in {CONTROLLER_NS, "longhorn-system", "cdi", "kubevirt"}:
+        raise ValueError("Install managed platform components from Settings → Cluster → Add-ons.")
     repo = str(cfg.get("repo") or "").strip()
     chart = str(cfg.get("chart") or "").strip()
     if not re.fullmatch(r"https?://\S+", repo) and not repo.startswith("oci://"):
@@ -259,9 +312,16 @@ def install(cfg):
     values = str(cfg.get("values") or "")
     if len(values) > 200000:
         raise ValueError("the values are too long")
-    if any((spec.get("targetNamespace"), meta.get("name")) == (namespace, name)
-           for meta, spec in ((i.get("metadata") or {}, i.get("spec") or {}) for i in helmcharts())):
+    charts = helmcharts()
+    if (namespace, name) in _chart_index(charts):      # the same release, from a chart in any namespace
         raise ValueError(f"{name} is already a chart in {namespace}")
+    # Every chart object Homestead makes is in CONTROLLER_NS, where its name is
+    # unique whatever namespace it installs into (#1731).
+    for item in charts:
+        meta, spec = item.get("metadata") or {}, item.get("spec") or {}
+        if (meta.get("namespace"), meta.get("name")) == (CONTROLLER_NS, name):
+            target = spec.get("targetNamespace") or CONTROLLER_NS
+            raise ValueError(f"{name} is already the name of a chart for {target}. Pick another release name.")
     spec = {"repo": repo, "chart": chart, "targetNamespace": namespace, "createNamespace": True,
             "valuesContent": values}
     if repo.startswith("oci://"):
@@ -300,14 +360,14 @@ def _helmchart(namespace, name):
     raise ValueError(f"{namespace}/{name} was not installed through a HelmChart, so Homestead leaves it alone")
 
 
-def upgrade(cfg):
+def upgrade(cfg, *, reviewed_platform=False):
     namespace, name = str(cfg.get("namespace") or ""), str(cfg.get("name") or "")
     item = _helmchart(namespace, name)
     meta = item.get("metadata") or {}
     path = f"/apis/helm.cattle.io/v1/namespaces/{meta.get('namespace')}/helmcharts/{name}"
     first = (meta.get("uid"), meta.get("generation"))
     try:
-        return _upgrade(cfg, name, item, path)
+        return _upgrade(cfg, name, item, path, reviewed_platform)
     except urllib.error.HTTPError as error:
         if error.code != 409:
             raise
@@ -330,7 +390,7 @@ def upgrade(cfg):
     if not all(first) or (now.get("uid"), now.get("generation")) != first:
         raise ValueError(f"{name} changed during the upgrade, so nothing was written. Check it and try again.")
     try:
-        return _upgrade(cfg, name, fresh, path)
+        return _upgrade(cfg, name, fresh, path, reviewed_platform)
     except urllib.error.HTTPError as error:
         if error.code != 409:
             raise
@@ -338,33 +398,61 @@ def upgrade(cfg):
     raise ValueError(f"{name} kept being updated during the upgrade. Nothing was written. Try again in a moment.")
 
 
-def _upgrade(cfg, name, item, path):
+def managed_network_identity(part, chart):
+    """Identity of the HelmChart created by the installer through homestead_addons._post_chart."""
+    meta, spec = (chart or {}).get("metadata") or {}, (chart or {}).get("spec") or {}
+    index, chart_name = PARTS.CHART_INDEX[part]
+    if (meta.get("name") != PARTS.REGISTRY[part].helm_release or meta.get("namespace") != CONTROLLER_NS
+            or spec.get("targetNamespace") != CONTROLLER_NS or spec.get("chart") != chart_name
+            or (spec.get("repo") or "").rstrip("/") != index.removesuffix("/index.yaml") or spec.get("chartContent")
+            or (meta.get("labels") or {}).get(NAMES.key("managed")) != "true" or OPERATOR_MANIFESTS.external(chart)
+            or meta.get("deletionTimestamp") or not meta.get("uid") or not meta.get("generation")):
+        raise ValueError(f"The {part} chart is no longer an installed, Homestead-managed network chart.")
+    return {"uid": meta["uid"], "generation": meta["generation"]}
+
+
+def _upgrade(cfg, name, item, path, reviewed_platform=False):
     # The dialog sends the generation it read, so an upgrade never puts back
     # a version or values changed since it opened (by another admin, kubectl
     # or GitOps). Not resourceVersion: the Helm controller's status writes
     # move that, and would refuse every upgrade while it works.
     read = cfg.get("generation")
     now = (item.get("metadata") or {}).get("generation", "")
+    if reviewed_platform and "reviewed_chart" in cfg and managed_network_identity(name, item) != cfg["reviewed_chart"]:
+        raise ValueError(f"The reviewed {name} chart was replaced or changed. Review the move again.")
     if read is not None and str(read) != str(now):
         raise ValueError(f"{name} changed since this dialog opened. Open it again to see the change, then upgrade.")
     spec = item.setdefault("spec", {})
     before = settings(item)
+    desired = dict(before)
     if "version" in cfg:
         version = str(cfg.get("version") or "").strip()
         if version and not re.fullmatch(r"[A-Za-z0-9.+_-]{1,60}", version):
             raise ValueError("that is not a chart version")
         if version:
-            spec["version"] = version
+            desired["version"] = version
         else:
-            spec.pop("version", None)
+            desired.pop("version", None)
     if "values" in cfg:
-        spec["valuesContent"] = str(cfg.get("values") or "")
+        desired["valuesContent"] = str(cfg.get("values") or "")
+        if not desired["valuesContent"]:
+            desired.pop("valuesContent")
+    part = platform_part(item)
+    if part and not reviewed_platform:
+        _platform_settings(part, before, desired)
     home = item["metadata"]["namespace"]
     # The same settings again write nothing: the controller would make no new Job
     # for them, and keeping them as the earlier ones would lose the good settings
     # for the ones that failed.
-    if settings(item) == before:
+    if desired == before:
         return {"ok": True, "detail": no_change_words(name), "chart": {"namespace": home, "no_change": True}}
+    for key in ("version", "valuesContent"):
+        if key in desired:
+            spec[key] = desired[key]
+        elif key == "valuesContent" and "values" in cfg:
+            spec[key] = ""
+        else:
+            spec.pop(key, None)
     # What it was, on the chart itself, so cancelling the upgrade can put it
     # back. It holds nothing the chart's own spec does not already show.
     item.setdefault("metadata", {}).setdefault("annotations", {})[PREVIOUS_SPEC] = json.dumps(before, separators=(",", ":"))
@@ -399,12 +487,27 @@ def previous_spec(item):
     return previous if isinstance(previous, dict) else None
 
 
+def platform_restore_block(item):
+    part = platform_part(item)
+    if part:
+        previous = previous_spec(item)
+        if previous is not None:
+            try:
+                _platform_settings(part, settings(item), previous)
+            except ValueError as error:
+                return str(error)
+    return ""
+
+
 def restore_previous(item):
     """Put a chart's version and values back as they were before its last
     upgrade; False when none were kept."""
     previous = previous_spec(item)
     if previous is None:
         return False
+    blocked = platform_restore_block(item)
+    if blocked:
+        raise ValueError(blocked)
     annotations = item["metadata"]["annotations"]
     spec = item.setdefault("spec", {})
     for key in ("version", "valuesContent"):

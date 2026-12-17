@@ -19,7 +19,9 @@ test("default layouts are fresh independent objects",()=>{
 
 test("new health widgets are optional and retain sizes in saved layouts",()=>{
  const ids=["health","workloads","containers","vms","backups","updates","jobs"];
- assert.equal(dashboard.defaults().length,7);
+ // The Nov 2026 mockup: Busiest apps in place of Top CPU and Top memory, which saved layouts keep.
+ assert.deepEqual(dashboard.defaults().map(w=>w.id),["compute","throughput","storage","nodes","busy","history"]);
+ assert.deepEqual(dashboard.normalize({version:1,items:[{id:"cpu",width:6,height:0},{id:"memory",width:6,height:0}]}).map(w=>w.id),["cpu","memory"]);
  assert.deepEqual(dashboard.normalize({version:1,items:ids.map(id=>({id,width:4,height:360}))}).map(w=>w.id),ids);
 });
 
@@ -61,4 +63,16 @@ test("custom cards are optional, independent and bounded",()=>{
  const rows=dashboard.normalize({version:1,items:[{id:'custom',width:6,height:240,title:'Notes',format:'html',content:'<b>Private</b>'},{id:'custom2',width:4,height:0,title:'x'.repeat(100),format:'script',content:'y'.repeat(20000)}]});
  assert.equal(rows[0].format,'html');assert.equal(rows[0].content,'<b>Private</b>');
  assert.equal(rows[1].format,'text');assert.equal(rows[1].title.length,80);assert.equal(rows[1].content.length,16384);
+});
+
+test("a saved layout's Top CPU and Top memory draw their own cards, not a health insight's (2.9.1-dev.4 crashed)",()=>{
+ const before=globalThis.HealthInsights;
+ globalThis.HealthInsights={widget:id=>{throw new Error(`asked for the insight ${id}`);}};
+ try{
+  Object.assign(dashboard.content,{cpu:"<top cpu>",memory:"<top memory>"});
+  assert.equal(dashboard.widgetContent("cpu"),"<top cpu>");
+  assert.equal(dashboard.widgetContent("memory"),"<top memory>");
+  globalThis.HealthInsights={widget:id=>`<insight ${id}>`};
+  assert.equal(dashboard.widgetContent("jobs"),"<insight jobs>","a real insight still goes to HealthInsights");
+ }finally{globalThis.HealthInsights=before;}
 });

@@ -491,15 +491,16 @@ def status(operation_id):
     with ops.transaction(): return public(_saved(operation_id))
 
 
-def recheck(operation_id):
-    with ops.transaction():
+def recheck(operation_id, actor=''):
+    with ops.job_held(operation_id):   # never beside the job's own step; the store is not held across its host script (#1734)
         item = _saved(operation_id); ref = item['ref']
         if ref.get('phase') == CONFLICTS.HOST_GONE: raise ValueError(CONFLICTS.ENDED)
         if item.get('status') not in ops.TERMINAL: raise ValueError('Wait for the current helper to finish before rechecking')
+        checked = {'by':actor, 'why':'Checked again'}   # the job has ended: a person's recovery may still save it (#1748)
         if ref['phase'] == 'queued':
             ref['phase'] = 'cancelled'
             item.update(status='cancelled', progress=0, message='No helper was dispatched. Create a fresh allocation review.')
-            ops.checkpoint(item)
+            ops.checkpoint(item, checked)
             return {'operation':public(item), 'detail':'No helper was dispatched. Create a fresh allocation review.'}
         try: ended = _ended(ref)
         except ValueError:
@@ -510,23 +511,23 @@ def recheck(operation_id):
         facts = inspect(ref['node']); area = _verify_result(ref, facts)
         if area['size_bytes'] == ref['target_bytes'] and area['fs_bytes'] == ref['target_bytes']:
             ref['phase'] = 'complete'; item.update(status='succeeded', progress=100, message='Recheck confirmed the logical volume and filesystem reached the approved size')
-            ops.checkpoint(item)
+            ops.checkpoint(item, checked)
             return {'operation':public(item)}
         if area['size_bytes'] != ref['target_bytes']:
             ref['phase'] = 'cancelled'
             item.update(status='cancelled', progress=0, message='No logical-volume growth was observed. Create a fresh allocation review.')
-            ops.checkpoint(item)
+            ops.checkpoint(item, checked)
             return {'operation':public(item), 'detail':'No LV growth was observed. Close this job and create a fresh allocation review.'}
         request_id = secrets.token_hex(12)
         cfg = {'operation_id':operation_id, 'request_id':request_id, 'action':'finish-filesystem'}
         return {**facts, **cfg, 'area':area, 'target_bytes':ref['target_bytes'], 'capacity_token':REVIEW.issue(cfg, _context(facts))}
 
 
-def finish(body):
+def finish(body, actor=''):
     cfg = {key:body.get(key) for key in ('operation_id','request_id','action','capacity_token')}
     if body.get('confirm_capacity') is not True or cfg['action'] != 'finish-filesystem' or not re.fullmatch(r'[a-f0-9]{24}', str(cfg['request_id'])):
         raise ValueError('Review finishing the filesystem first')
-    with ops.transaction():
+    with ops.job_held(cfg['operation_id']):
         item = _saved(cfg['operation_id']); ref = item['ref']
         if ref['request_id'] == cfg['request_id']:
             if ref['approval'] != cfg['capacity_token']: raise ValueError('This is another recovery review')
@@ -541,7 +542,7 @@ def finish(body):
                    job='homestead-allocation-' + cfg['request_id'], phase='queued')
         ref.pop('job_uid', None)
         item.update(status='queued', progress=0, message='Finishing growing the filesystem. No more space is added.')
-        ops.checkpoint(item)
+        ops.checkpoint(item, {'by':actor, 'why':'Finishing the filesystem approved'})
         return public(item)
 
 
@@ -567,6 +568,7 @@ def register(operations):
     operations.LOGGERS[KIND] = logs
     operations.CANCEL_BLOCKS[KIND] = lambda item: 'Storage growth cannot be interrupted safely. Let the helper finish, then recheck its saved outcome.'
     operations.VIEWS[KIND] = lambda item, out: out.update(cancellable=False, cleanable=False, allocation=True)
+    operations.RECOVERABLE.add(KIND)
 
 
 def _disks_changed(result):
@@ -579,7 +581,7 @@ def _disks_changed(result):
 ROUTES = {
     ('POST','/api/disks/allocation/review'):('admin', lambda request: review(request.body)),
     ('POST','/api/disks/allocation/start'):('admin', lambda request: _disks_changed(start(request.body))),
-    ('POST','/api/disks/allocation/recheck'):('admin', lambda request: recheck(request.body.get('id'))),
-    ('POST','/api/disks/allocation/finish'):('admin', lambda request: _disks_changed(finish(request.body))),
+    ('POST','/api/disks/allocation/recheck'):('admin', lambda request: recheck(request.body.get('id'), request.user)),
+    ('POST','/api/disks/allocation/finish'):('admin', lambda request: _disks_changed(finish(request.body, request.user))),
     ('GET','/api/disks/allocation/status'):('admin', lambda request: status(request.query.get('id',[''])[0])),
 }

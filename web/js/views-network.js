@@ -45,12 +45,6 @@ function networkAttention(data) {
   }
   return items;
 }
-function networkAttentionCounts(items) {
-  const count = kind => items.filter(i => i.kind === kind).length;
-  const parts = [[count("service"), "service", "unhealthy"], [count("conflict"), "listener conflict", ""], [count("address"), "address", "not reachable"]]
-    .filter(([n]) => n).map(([n, noun, after]) => `${n} ${noun}${n === 1 ? "" : noun.endsWith("s") ? "es" : "s"}${after ? " " + after : ""}`);
-  return parts.join(" · ") || "nothing needs attention";
-}
 /* Opens a section and shows one row in it (an Overview item's Show). */
 window.networkShow = async (section, selector) => {
   if (section && section !== networkTab()) {
@@ -126,7 +120,7 @@ function networkAddressesHtml(data) {
       <div class="addr-node-head"><div><b>No host</b><span class="dim xs">addresses nothing answers for</span></div></div>
       ${loose.map(row => addressRow(row, data)).join("")}</article>`);
   const kept = (map.kept || []).slice(-3);
-  return `    ${kept.length ? `<div class="note small addr-kept">${kept.map(k => `kube-vip held <span class="mono">${esc(k.ips.join(", "))}</span> on ${esc(k.node)} but did not connect it to <span class="mono">${esc(k.namespace)}/${esc(k.name)}</span>, so its ports were refused. Homestead recorded this ${esc(fmtAgo(Math.max(1, Math.round(Date.now() / 1000 - k.at))))}.`).join("<br>")}</div>` : ""}
+  return `    ${kept.length ? `<div class="note small addr-kept">${kept.map(k => `<span class="mono">${esc(k.namespace)}/${esc(k.name)}</span> was no longer listed at <span class="mono">${esc(k.ips.join(", "))}</span> while ${esc(k.node)} answered for that address, so new connections could fail. Homestead added it back ${esc(fmtAgo(Math.max(1, Math.round(Date.now() / 1000 - k.at))))}.`).join("<br>")}</div>` : ""}
     <div class="addr-nodes">${nodes.join("") || '<div class="card flat empty">No hosts</div>'}</div>`;
 }
 
@@ -144,6 +138,7 @@ const NETWORK_SECTIONS = [
   ["ip", "IP addresses", "Addresses", "ipam", "Every address on the subnets: static, reserved, DHCP, and those the cluster uses"],
   ["lan", "LAN networks", "Network", "network", "Networks that put a VM or app on the LAN like any other machine"],
   ["ports", "Ports and uplinks", "Network", "port", "Each host's network ports, bonds and uplinks, with link, speed and errors"],
+  ["reach", "Who can reach what", "Protection", "users", "Which apps the LAN and the internet can reach, and how Homestead knows"],
   ["firewall", "Firewall", "Protection", "shield", "Rules for the network traffic between apps"],
   ["expiry", "Certificates and keys", "Protection", "clock", "Certificates and keys that expire, and when"],
 ];
@@ -164,6 +159,7 @@ function networkSectionLine(key) {
     ip: () => STATE.data.ipam ? plural((STATE.data.ipam.subnets || []).length, "subnet") : "Subnets, DHCP and reservations",
     lan: () => window.__vmCreateOptions ? plural((window.__vmCreateOptions.network_details || []).length, "network") : "VLANs and bridges",
     ports: () => ports && `${plural(ports.counts?.ports || 0, "port")} on ${plural(ports.counts?.hosts || 0, "host")}`,
+    reach: () => STATE.data.exposure ? reachLine(STATE.data.exposure) : "Paths into each app",
     firewall: () => STATE.data.firewall ? plural(STATE.data.firewall.policies.length, "policy", "policies") : "Workload policies",
     expiry: () => STATE.data.expiry ? expiryLine(STATE.data.expiry) : "What expires, and when",
   }[key]?.() || "";
@@ -179,6 +175,7 @@ function networkAttentionAll() {
     if (c.severity === "info") continue;
     items.push({ kind: "port", section: "ports", what: c.title, why: c.body, where: "" });
   }
+  items.push(...(window.reachAttention?.(STATE.data.exposure) || []));
   return items;
 }
 
@@ -190,10 +187,11 @@ function networkOpen() {
 }
 
 /* The page: header, the section list, and the one section's body. */
-function networkPage(key, bodyHtml, { actions = "", actionsClass = "" } = {}) {
+function networkPage(key, bodyHtml, { actions = "", actionsClass = "", summary = "" } = {}) {
   const items = NETWORK_SECTIONS.map(([id, , group, icon]) => ({ key: id, label: networkSectionLabel(id), group, icon,
     descriptionHtml: networkSectionLine(id) }));
-  paint(`${UI.pageHeader("Networking", esc(networkSectionRow(key)[4]), actions, { mobileSummary: "omit", actionsClass })}
+  // Overview says how the network stands (networkSummary); a section says what it holds.
+  paint(`${UI.pageHeader("Networking", summary || esc(networkSectionRow(key)[4]), actions, { mobileSummary: "omit", actionsClass })}
     ${UI.workspace(UI.workspaceNav(items, { label: "Networking sections", selected: key, onSelect: id => `networkTab(${jsArg(id)})` }),
       `<div class="network-pane" data-pane="${esc(key)}">${bodyHtml}</div>`,
       { open: networkOpen(), backLabel: "All sections", currentLabel: networkSectionLabel(key), back: "networkBack()" })}`);
@@ -210,11 +208,14 @@ async function viewNetworking() {
   const key = networkTab();
   if (key === "ip") return viewIpam();
   if (key === "firewall") return viewFirewall();
+  if (key === "reach") return viewReach();
   if (key === "expiry") return viewExpiry();
-  const [data, baseline] = await Promise.all([api("/api/network"),
+  const [data, baseline, , exposure] = await Promise.all([api("/api/network"),
     key === "overview" ? api("/api/platform/baseline").catch(e => ({ unread: e.message })) : null,
-    key === "overview" || key === "ports" || !window.PORTS_VIEW?.report ? window.portsAcrossHostsPaint?.(true) : null]);
+    key === "overview" || key === "ports" || !window.PORTS_VIEW?.report ? window.portsAcrossHostsPaint?.(true) : null,
+    key === "overview" ? api("/api/network/exposure").catch(e => ({ error: e.message })) : null]);
   STATE.data.network = data;
+  if (key === "overview") STATE.data.exposure = exposure;
   const body = {
     overview: () => networkOverviewHtml(data, baseline),
     services: () => networkServicesHtml(data),
@@ -232,10 +233,22 @@ async function viewNetworking() {
     vips: `${expose("")}<button class="btn pri" data-need="admin" onclick="vipAdd()">＋ Add virtual IP</button>`,
     lan: `<button class="btn pri" data-need="admin" onclick="vmNetworkAdd()">＋ LAN network</button>`,
   }[key] || "";
-  networkPage(key, body(), { actions });
+  networkPage(key, body(), { actions, summary: key === "overview" ? networkSummary(data) : "" });
   if (key === "overview" || key === "vips") selfAddressPaint();
   if (key === "lan") await networkVmNetsPaint();
   if (key === "ports" && window.uplinksPaint && STATE.platform?.harvester) uplinksPaint();
+}
+
+/* Overview's one line (Nov 2026 mockup), in place of the three figure cards:
+   how many things need attention, then what works, and the load balancer
+   when it is short of agents. */
+function networkSummary(data) {
+  const attention = networkAttentionAll(), controller = data.controller || {}, s = data.summary || {};
+  const head = attention.length ? `${attention.length} item${attention.length === 1 ? " needs" : "s need"} attention on the network.` : "Nothing needs attention on the network.";
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  return UI.summary({ head: `<b>${head}</b>`, parts: [
+    controller.healthy === false ? { text: `${controller.name || "The load balancer"} has ${controller.ready} of ${controller.desired} agents ready`, tone: "bad", run: "networkTab('vips')" }
+      : { text: `${plural(s.vips || 0, "virtual IP")} and ${plural(s.app_services || 0, "service")} ${(s.vips || 0) + (s.app_services || 0) === 1 ? "is" : "are"} working.`, note: true }] });
 }
 
 function networkOverviewHtml(data, baseline) {
@@ -244,12 +257,6 @@ function networkOverviewHtml(data, baseline) {
   const ports = window.PORTS_VIEW?.report;
   return `${baselineHtml(baseline, "network")}
     ${networkProblemsHtml(data)}
-    ${UI.stats([
-      { title: "Load balancer", value: controller.ready, unit: `/${controller.desired}`, tone: controller.healthy ? "ok" : "bad",
-        sub: `${controller.name} agents ready · ${controller.mode}` },
-      { title: "Virtual IPs", value: data.summary.vips, sub: `${data.summary.listeners} LAN listeners · ${data.available_vip_count} unused in pools` },
-      { title: "Application services", value: data.summary.app_services, sub: `${data.summary.ready_endpoints} ready endpoints` },
-    ])}
     <div class="card flat">${UI.moduleHeader("What needs attention", attention.length ? `${attention.length} item${attention.length === 1 ? "" : "s"}, each shown in its section` : "Every address responds, every service is healthy and every port has a link")}
       ${attention.length ? `<ul class="net-attention">${attention.map(item => `<li>
         <div><b>${esc(item.what)}</b>${item.why ? `<div class="dim xs">${esc(item.why)}</div>` : ""}</div>
@@ -864,6 +871,7 @@ window.nodeBridge = async node => {
     ${f.problem ? UI.callout("warn", "The network was not changed", `${esc(f.problem[0].toUpperCase() + f.problem.slice(1))}.`) + UI.actions(UI.cancel("Close")) : `
       <p class="small"><span class="mono">${esc(f.interface)}</span>'s address, routes and DNS move to a new bridge, <span class="mono">${esc(f.bridge)}</span>,
         which takes ${esc(f.interface)}'s MAC address${f.dhcp ? ", so the router\'s DHCP gives it the same address" : ""}.</p>
+      ${f.replaces_empty_bridge ? `<p class="small">The empty <span class="mono">${esc(f.bridge)}</span> on this host, which netplan does not set up, is deleted first.</p>` : ""}
       ${UI.callout("warn", `${node} drops off the network for a few seconds`,
         `The network settings are backed up first. If Homestead does not see ${esc(f.address)} on ${esc(f.bridge)}
          with the gateway responding, the host restores its old network automatically after ${Math.round(f.rollback_seconds / 60)} minutes.

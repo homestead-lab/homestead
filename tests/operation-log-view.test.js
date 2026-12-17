@@ -14,15 +14,94 @@ function setup(status='running') {
     $:s=>s==='#oplogBody .oplog-steps'?steps:fields[s], $$:()=>pres,
     modal:()=>{fields['#oplogFollow']={checked:true};fields['#oplogState']={}},
     setTimeout:fn=>{tick=fn;return 1},clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{},api:async()=>frame};ctx.window=ctx;
-  vm.createContext(ctx);vm.runInContext(fs.readFileSync('web/js/ui.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/js/operations.js','utf8'),ctx);ctx.renderOperations=()=>{};
+  vm.createContext(ctx);vm.runInContext(fs.readFileSync('web/js/ui.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/js/core-format.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/js/operations.js','utf8'),ctx);ctx.renderOperations=()=>{};
   return {ctx,fields,steps:()=>steps,pres:()=>pres,tick:()=>tick,frame:value=>{frame=value},getFrame:()=>frame};
 }
+test('inline upgrade log reads only the selected step, follows output and stops on collapse', async () => {
+  const t=setup(), requests=[], status={}, output={textContent:"",scrollHeight:200,clientHeight:200,scrollTop:0};
+  const panel={dataset:{stepLog:"step 3"},open:true,isConnected:true,querySelector:s=>s==="small"?status:output};
+  const data={...t.getFrame(),id:"step 3",sources:[{title:"Installer",text:"<script>unsafe()</script>"}]};
+  t.ctx.api=async url=>{requests.push(url);return data;};
+  t.ctx.toggleMoveLog(panel);
+  await panel.stepPoll.first;
+  assert.deepEqual(requests,["/api/operations/log?id=step%203"]);
+  assert.match(output.textContent,/Copying[\s\S]*Installer[\s\S]*<script>/);
+  assert.equal(output.innerHTML,undefined);
+  assert.equal(output.scrollTop,200);
+  output.scrollTop=10;output.scrollHeight=400;
+  data.sources[0].text="new line";
+  await t.tick()();
+  assert.match(output.textContent,/new line/);
+  assert.equal(output.scrollTop,10);
+  panel.open=false;
+  t.ctx.toggleMoveLog(panel);
+  assert.equal(panel.stepPoll.stopped,true);
+});
+
+test('live log follows health checks after restart and stops before another host',async()=>{
+  const t=setup(),requests=[],status={},output={textContent:""};
+  const panel={dataset:{stepLog:"restart",stepParent:"upgrade"},open:true,isConnected:true,querySelector:s=>s==="small"?status:output};
+  const child={id:"restart",status:"succeeded",finished_at:"2026-01-01T12:01:00Z",history:[{m:"Restart done"}]};
+  const move={id:"upgrade",status:"running",move:{phase:"waiting",child:"restart"},history:[
+    {t:"2026-01-01T11:59:00Z",m:"Previous host"},
+    {t:"2026-01-01T12:02:00Z",m:"Checking copies"}]};
+  t.ctx.api=async url=>{requests.push(url);return url.endsWith("restart")?child:move;};
+  t.ctx.toggleMoveLog(panel);
+  await panel.stepPoll.first;
+  assert.match(output.textContent,/Restart done[\s\S]*Checking copies/);
+  assert.doesNotMatch(output.textContent,/Previous host/);
+  move.history.push({t:"2026-01-01T12:03:00Z",m:"Copy rebuild 70%"});
+  await t.tick()();
+  assert.match(output.textContent,/Copy rebuild 70%/);
+  assert.equal(requests.filter(r=>r.endsWith("restart")).length,1);
+  move.move.child="other";
+  move.history.push({t:"2026-01-01T12:04:00Z",m:"Next host"});
+  await t.tick()();
+  assert.equal(panel.stepPoll.stopped,true);
+  assert.doesNotMatch(output.textContent,/Next host/);
+});
+
+test('a late log cannot replace a new step and a read failure can recover',async()=>{
+  const t=setup(),status={},output={textContent:""};
+  const panel={dataset:{stepLog:"old"},open:true,isConnected:true,querySelector:s=>s==="small"?status:output};
+  let finish;
+  t.ctx.api=()=>new Promise(resolve=>{finish=resolve;});
+  t.ctx.toggleMoveLog(panel);
+  const old=panel.stepPoll;
+  panel.dataset.stepLog="new";
+  finish({id:"old",history:[{m:"wrong host"}]});
+  await old.first;
+  assert.equal(output.textContent,"");
+  t.ctx.api=async()=>{throw Error("offline");};
+  t.ctx.toggleMoveLog(panel);
+  await panel.stepPoll.first;
+  assert.match(status.textContent,/Retrying/);
+  t.ctx.api=async()=>({id:"new",status:"succeeded",sources:[{note:"Output restricted"}]});
+  await t.tick()();
+  assert.equal(output.textContent,"Output restricted");
+  assert.equal(panel.stepPoll.stopped,true);
+});
+
 test('Follow latest moves both steps and source output to the bottom after every repaint',async()=>{
   const t=setup();await t.ctx.operationLog('import');
   assert.equal(t.steps().scrollTop,800);assert.equal(t.pres()[0].scrollTop,1000);
   t.steps().scrollTop=0;await t.tick()();assert.equal(t.steps().scrollTop,800);
   assert.match(t.fields['#oplogBody'].innerHTML,/20\.0%.*ETA 1m 20s/s);
   assert.match(t.fields['#oplogBody'].innerHTML,/oplog-copy/);
+});
+test('an unchanged job log keeps its nodes, and a selection pauses new output',async()=>{
+  const t=setup();await t.ctx.operationLog('import');
+  const original=t.pres()[0];
+  await t.tick()();
+  assert.equal(t.pres()[0],original);
+  t.ctx.getSelection=()=>({isCollapsed:false,containsNode:()=>true});
+  t.getFrame().progress=80;
+  await t.tick()();
+  assert.equal(t.pres()[0],original);
+  assert.match(t.fields['#oplogState'].textContent,/paused/);
+  t.ctx.getSelection=()=>null;
+  await t.tick()();
+  assert.notEqual(t.pres()[0],original);
 });
 test('Pausing follow preserves steps, output identity and outer dialog position',async()=>{
   const t=setup();await t.ctx.operationLog('import');t.fields['#oplogFollow'].checked=false;

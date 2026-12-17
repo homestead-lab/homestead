@@ -40,7 +40,6 @@ window.openHardwareManager = cls => {
   }
   hardwareFeatureSettings();
 };
-window.hardwareManagerBack = () => modalBack();
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {

@@ -83,5 +83,30 @@ class CronRunStateTests(unittest.TestCase):
         self.assertEqual({"last_run": "", "last_success": "", "running": 0, "last_failed": False}, JOBS.cron_run_state(None))
 
 
+class RunNowStatusTests(unittest.TestCase):
+    """A Run now job is failed when Kubernetes says the Job failed (#1716)."""
+    def status(self, job_status):
+        saved = (LH.kget, LH.ksend, LH._cache, LH.DEFAULT_NS)
+        self.addCleanup(lambda: LH.bind(*saved))
+        LH.bind(lambda path: {"status": job_status}, lambda *a, **kw: None, {})
+        return JOBS.run_status({"ref": {"namespace": "longhorn-system", "name": "daily-now-000001"}})
+
+    def test_a_pod_lost_before_the_next_starts_is_not_a_failed_run(self):
+        # An evicted pod, or one lost with its host: failed 1, none active yet, no Failed condition.
+        state, _, message = self.status({"failed": 1})
+        self.assertEqual(("running", "Starting"), (state, message))
+
+    def test_a_job_kubernetes_failed_is_a_failed_run(self):
+        state, _, message = self.status({"failed": 4, "conditions": [
+            {"type": "FailureTarget", "status": "True", "reason": "BackoffLimitExceeded"},
+            {"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded",
+             "message": "Job has reached the specified backoff limit"}]})
+        self.assertEqual(("failed", "Job has reached the specified backoff limit"), (state, message))
+
+    def test_a_finished_one_and_a_running_one(self):
+        self.assertEqual("succeeded", self.status({"succeeded": 1, "failed": 1})[0])
+        self.assertEqual(("running", "Running"), (self.status({"active": 1, "failed": 1})[0], self.status({"active": 1})[2]))
+
+
 if __name__ == "__main__":
     unittest.main()

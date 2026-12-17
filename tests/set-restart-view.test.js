@@ -11,7 +11,7 @@ function setup({ plan = PLAN, post = null } = {}) {
   const fields = { "#mbody": { innerHTML: "" }, "#mtitle": { textContent: "" }, "#sr_confirm": { value: "postgres", dataset: { typedExpect: "postgres" } },
     "#sr_run": { disabled: false, textContent: "Start on another host", onclick: null } };
   const calls = [], toasts = [], requests = [];
-  const ctx = { console, Map, Set, Promise, JSON, URLSearchParams, setTimeout, encodeURIComponent, document: { addEventListener() {} },
+  const ctx = { console, Map, Set, Promise, JSON, URLSearchParams, setTimeout, clearTimeout, encodeURIComponent, document: { addEventListener() {} },
     STATE: { data: {} }, $: key => fields[key], $$: () => [], can: () => true, tip: t => t,
     toast: (m, k) => toasts.push([m, k]),
     esc: value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
@@ -26,7 +26,7 @@ function setup({ plan = PLAN, post = null } = {}) {
       if (post instanceof Error) throw post;
       return post;
     } };
-  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx); require("./helpers/load-time")(ctx);
   vm.runInContext(fs.readFileSync("web/js/set-restart.js", "utf8"), ctx);
   return { ctx, fields, calls, toasts, requests, html: () => fields["#mbody"].innerHTML };
 }
@@ -44,9 +44,9 @@ test("the review shows each check as a fact, every pod and volume, and the typed
   assert.match(html, /data-typed-expect="postgres"/);
   assert.match(html, /id="sr_run"[^>]*disabled/);
   assert.match(html, /data-need="admin"/);
-  assert.match(html, /stuck copy is removed, and the StatefulSet starts it again on another host/i);
+  assert.match(html, /Remove the stuck copy of data\/postgres and restart it on another host/i);
   assert.match(html, /about 6 minutes/);
-  assert.doesNotMatch(html, /overrides that once/);
+  assert.doesNotMatch(html, /Override “Wait for host” once/);
   assert.match(t.requests[0][0], /^\/api\/statefulset\/restart-elsewhere\/plan\?/);
   assert.match(t.requests[0][0], /ns=data&name=postgres&node=node2/);
 });
@@ -72,7 +72,7 @@ test("a review without anything relied on shows no such row", async () => {
 test("a set that waits by its own setting says this overrides that once", async () => {
   const t = setup({ plan: { ...PLAN, set: { ...PLAN.set, wait_mode: true } } });
   await t.ctx.setRestartReview("data", "postgres", "node2");
-  assert.match(t.html(), /this app is set to wait for its host to come back\. This overrides that setting once/i);
+  assert.match(t.html(), /Override “Wait for host” once/i);
 });
 
 test("a blocked plan shows the blockers in a bad callout and no run button", async () => {
@@ -173,14 +173,14 @@ test("a 502 names the pods that could not be deleted and offers Review again", a
   assert.equal(t.fields["#sr_run"].textContent, "Review again");
 });
 
-// The demo's own routes (web/js/demo.js) for this action.
+// The demo's own routes (web/js/demo-*.js) for this action.
 async function demoApi(search = "", flags = {}) {
   const ctx = { URL, URLSearchParams, Response, Date, console, setTimeout: () => 0,
     location: { search: `?demo=1&demo-scenario=critical${search}`, origin: "https://demo.example.com" },
     document: { body: null, addEventListener() {} }, ...flags,
     fetch: async () => { throw new Error("demo must never reach a real cluster"); } };
   ctx.window = ctx; vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync("web/js/demo.js", "utf8"), ctx);
+  require("./helpers/demo-source").run(ctx);
   return async (path, body) => (await ctx.fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined)).json();
 }
 

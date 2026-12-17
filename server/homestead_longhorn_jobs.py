@@ -123,8 +123,9 @@ def run_status(item):
             return "failed", 100, condition.get("message") or condition.get("reason") or "The run failed"
     if status.get("succeeded"):
         return "succeeded", 100, "Finished"
-    if status.get("failed") and not status.get("active"):
-        return "failed", 100, "The run failed. Its pod's log in longhorn-system says why."
+    # A failed pod and none active is not a failed run: a pod evicted or lost
+    # with its host counts as failed while Kubernetes makes the next one, after
+    # a back-off. Kubernetes says when the Job itself has failed (#1716).
     return "running", 40 if status.get("active") else 10, "Running" if status.get("active") else "Starting"
 
 
@@ -255,6 +256,16 @@ def trim_volume(volume):
     if state != "attached":
         raise ValueError(f"{name} is {state or 'not attached'}: Longhorn trims a volume only while it is in use. "
                          "The weekly trim reaches it the next time it is.")
+    import homestead_shared_trim as SHARED_TRIM
+    if SHARED_TRIM.shared(found):
+        # Longhorn stops a shared volume's trim after a minute; Homestead
+        # trims it on its host instead, as a job (homestead_shared_trim).
+        import homestead_weekly_trim as WEEKLY_TRIM
+        k8s = (found.get("status") or {}).get("kubernetesStatus") or {}
+        pvc = f"{k8s['namespace']}/{k8s['pvcName']}" if k8s.get("namespace") and k8s.get("pvcName") else ""
+        operation = WEEKLY_TRIM.start_one(name, pvc)
+        return {"ok": True, "operation": operation,
+                "detail": f"{pvc or name} is being trimmed on its host, a section at a time. Jobs shows how far it has got."}
     ACCESS.require(LH.kget, LH.ksend, SELF.NS, f"Trimming {name}")
     _backend("POST", f"/volumes/{name}?action=trimFilesystem", {})
     return {"ok": True, "detail": f"{name} is being trimmed: space its deleted files held goes back to Longhorn"}

@@ -12,6 +12,7 @@ const between = require("./helpers/between");
 const context = { window: {}, console, document: { addEventListener() {} } };
 vm.createContext(context);
 const core = require("./helpers/core-source")();
+const { isDemoFile } = require("./helpers/demo-source");
 vm.runInContext(between(core, null, "/* Put text on the clipboard.") + "; this.esc = esc; this.jsq = jsq; this.jsArg = jsArg;", context);
 
 // What a browser does to a double-quoted attribute value before running it.
@@ -40,7 +41,7 @@ test("handler text for UI.button is escaped once, by UI.button", () => {
 });
 
 test("no inline handler puts a value inside a quoted string by hand", () => {
-  const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "demo.js");
+  const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !isDemoFile(f));
   const offenders = [];
   for (const file of files) {
     fs.readFileSync(`web/js/${file}`, "utf8").split("\n").forEach((line, n) => {

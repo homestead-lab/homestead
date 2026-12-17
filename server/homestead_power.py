@@ -127,11 +127,21 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
                          "risk": "unavailable" if not elsewhere else "single-copy" if elsewhere == 1 else "resync",
                          "robustness": (volume.get("status") or {}).get("robustness", "unknown"),
                          "last_copy_here": not elsewhere and any(host == node and healthy for host, healthy in copies),
+                         "healthy_here": any(host == node and healthy for host, healthy in copies),
                          "copies_wanted": int((volume.get("spec") or {}).get("numberOfReplicas") or 0),
                          "detached": name not in attached,
                          "state": (volume.get("status") or {}).get("state", ""),
                          **({"rebuilding_pct": rebuilding[name]} if name in rebuilding else {})})
     affected.sort(key=lambda row: ({"unavailable": 0, "single-copy": 1, "resync": 2}[row["risk"]], row["claim"]))
+    # Hosts Longhorn can put copies on, read only when a volume here misses some: a
+    # volume that wants more copies than that is never rebuilt to them (#1696).
+    storage_hosts = None
+    if any(v["copies_wanted"] >= 2 and not v["detached"] and v["healthy_elsewhere"] + v["healthy_here"] < v["copies_wanted"]
+           for v in affected):
+        storage_hosts = len([n for n in _items(f"{LH}/nodes", absent_ok=True) or []
+                             if (n.get("spec") or {}).get("allowScheduling", True) is not False
+                             and (n.get("metadata") or {}).get("name") in ready_hosts
+                             and any(d.get("allowScheduling", True) is not False for d in ((n.get("spec") or {}).get("disks") or {}).values())]) or None
     vm_rows = sorted({(v.get("metadata") or {}).get("namespace", "") + "/" +
                       (v.get("metadata") or {}).get("name", "") for v in vmis
                       if (v.get("status") or {}).get("nodeName") == node})
@@ -201,6 +211,10 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
                                 "until another copy is rebuilt, so review again then.")
     if maintain:
         soft = [why.replace(", or restart without draining (Force)", "") for why in soft]
+    boot_id = ((node_obj.get("status") or {}).get("nodeInfo") or {}).get("bootID", "")
+    if action == "reboot" and not boot_id:
+        # Force cannot get past it, so it is not offered for it (#1703).
+        hard.append("The host's boot ID is unavailable, so the end of the restart cannot be confirmed")
     blockers = hard if force else hard + soft
     warnings = []
     if not force and not planned_outage:
@@ -224,9 +238,8 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
     if force and soft:
         warnings.append("Forced: apps and VMs on it stop with the host. There is no cordon or drain. They come back "
                         "when it does, or on other hosts once Kubernetes stops waiting for this one. Overridden: " + "; ".join(soft))
-    warnings.append("DaemonSets and static pods stay on the host, so their services stop if it goes down. The capacity of the other hosts and storage outside the cluster are not fully checked."
-                    if maintain else
-                    "DaemonSets and static pods stay on the host, so their services stop during the outage. The capacity of the other hosts and storage outside the cluster are not fully checked.")
+    warnings.append("Services tied to this host stop while it is offline. "
+                    "Homestead cannot fully check capacity on other hosts or external storage.")
     if storage_unknown:
         warnings.append("The list of Longhorn volume copies is unavailable. The safety of the volumes cannot be confirmed.")
     if place.get("stranded"):
@@ -250,9 +263,6 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
             warnings.append(unclean)
     if not affected and not storage_unknown:
         warnings.append("Non-Longhorn or host-local volumes are not covered by replica checks")
-    boot_id = ((node_obj.get("status") or {}).get("nodeInfo") or {}).get("bootID", "")
-    if action == "reboot" and not boot_id:
-        blockers.append("The host's boot ID is unavailable, so the end of the restart cannot be confirmed")
     drain_pods = MAINTENANCE.pod_snapshot(pods_here)
     # What would keep the drain from finishing, said before anything is
     # cordoned: each one is acknowledged ("drain anyway"), never a stop here.
@@ -278,14 +288,14 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
               "quorum": control.get("can_lose", 0), "force": bool(force), "planned_outage": planned_outage}
     token = hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()[:20]
     return {"node": node, "node_uid": node_uid, "action": action, "review_token": token, "boot_id": boot_id,
-            "quorum": control, "workloads": place.get("workloads", []),
+            "quorum": control, "workloads": place.get("workloads", []), "storage_hosts": storage_hosts,
             "stranded": place.get("stranded", []), "volumes": affected,
             "vms": vm_rows, "pods": len(pods_here), "storage_unknown": storage_unknown,
             "hold": hold,
             "maintenance": maintenance,
             "drain_pods": drain_pods,
             "drain_blockers": drain_blockers, "requires_blocker_ack": bool(drain_blockers),
-            "requires_data_ack": storage_unknown or bool(maintenance["local_storage"]) or any(v["risk"] in ("unavailable", "single-copy") for v in affected),
+            "requires_data_ack": storage_unknown or any(MAINTENANCE.on_host(row) for row in maintenance["local_storage"]) or any(v["risk"] in ("unavailable", "single-copy") for v in affected),
             "blockers": blockers, "warnings": warnings, "ready": not blockers,
             "overridable": soft, "hard_blockers": hard, "force": bool(force), "planned_outage": planned_outage,
             "cordoned": bool((node_obj.get("spec") or {}).get("unschedulable"))}
@@ -379,6 +389,7 @@ WORKER_GONE = None
 RESUME = None
 RESTORE = None
 UNCORDON = None     # allow scheduling on the host again (leader only)
+LEAVE = None        # leave the host's cordon for a person to check (leader only)
 
 
 def _allow_scheduling(item, ref):
@@ -397,6 +408,8 @@ def _allow_scheduling(item, ref):
 def _scheduling(ref):
     if ref.get("planned_outage"):
         return "Scheduling was left unchanged"
+    if ref.get("cordon_kept"):
+        return ref["cordon_kept"]
     if ref.get("uncordoned"):
         return "Scheduling is allowed on it again"
     if ref.get("cordoned_before"):
@@ -423,12 +436,47 @@ def _started(ref):
             (f". Left as they are: {', '.join(left[:6])}" if left else ""))
 
 
+# Failures whose own words tell a person to check the host, which stays
+# cordoned: the job leaves its cordon to them (person:<job id>), so no later
+# job's release uncordons the host; only a person does, on the Hosts page.
+LEFT_FOR_PERSON = ("The shutdown could not be confirmed", "The host did not become ready within 10 minutes",
+                   "The host became ready again after the shutdown was requested",
+                   "The restart or shutdown was not confirmed within 10 minutes", "The power helper was replaced",
+                   "The host's power helper failed",
+                   "Host rebooted, but Longhorn health could not be verified within 30 minutes",
+                   "Host rebooted, but these volumes did not become available within 30 minutes")
+
+
+def _check_volumes(ref):
+    """What a reboot whose volumes are not back says of the host's cordon."""
+    words = _scheduling(ref)
+    if words == "It stays cordoned":
+        return "It stays cordoned: check its volumes, then uncordon it on the Hosts page"
+    return words
+
+
 def status(item):
     """Observe a power command; a job that ends without its host coming back
     starts again what waited for it, on other hosts where it can run."""
-    state = _status(item)
     ref = item.get("ref") or {}
+    restoring = ref.get("phase") == "restoring-policy"
+    state = ("failed", 10, "Restart cancelled before power was sent.") if restoring else _status(item)
+    if state[0] == "failed" and (ref.get("plan") or {}).get("downtime"):
+        # A crashed or timed-out worker may have left a policy change behind.
+        import homestead_power_jobs as JOBS
+        try:
+            if not JOBS.LEADER.is_leader():
+                return "running", state[1], "Waiting for the leader to verify Longhorn’s restart policy."
+            JOBS.DOWNTIME.restore(JOBS.kget, JOBS.ksend, ref["plan"], item["id"])
+            if restoring:
+                message, cordon = JOBS._after_stop(item["id"], ref["plan"], "Nothing was sent", "Longhorn’s restart policy is restored")
+                ref.update(cordon)
+                state = "failed", 10, message
+        except Exception as error:
+            return "running", state[1], f"Could not restore Longhorn’s restart policy. Retrying. {error}"
     _close_maintenance(item, ref, state)
+    if state[0] == "failed" and str(state[2]).startswith(LEFT_FOR_PERSON) and LEAVE:
+        LEAVE(item)
     if state[0] == "failed" and ref.get("held") and ref.get("restored") is None:
         if RESTORE and RESTORE(item, False):
             return state[0], state[1], state[2] + _started(ref)
@@ -532,7 +580,7 @@ def _status(item):
     if ref["action"] == "poweroff" and ref.get("saw_down"):
         if ref.get("held") and ref.get("restored") is not None:
             return "succeeded", 100, "Host was powered off" + _started(ref)
-        return "failed", 90, "The host became ready again after the shutdown was requested. Check whether it is on."
+        return "failed", 90, "The host became ready again after the shutdown was requested. Check whether it is on. " + scheduling
     if ref["action"] == "reboot" and ref.get("boot_id") and boot and boot != ref["boot_id"]:
         ref.setdefault("returned_at", now)
         waiting = _returned(item, ref, now, "Host rebooted")
@@ -547,7 +595,7 @@ def _status(item):
         volumes = _items(f"{LH}/volumes", absent_ok=True)
         if volumes is None:
             if now - ref["returned_at"] > 1800:
-                return "failed", 85, "Host rebooted, but Longhorn health could not be verified within 30 minutes"
+                return "failed", 85, "Host rebooted, but Longhorn health could not be verified within 30 minutes. " + _check_volumes(ref)
             return "running", 85, "The host restarted, but Longhorn volume health is unavailable"
         by_name = {v.get("metadata", {}).get("name"): v for v in volumes}
         # A degraded volume is readable and writable from a whole copy while
@@ -562,7 +610,7 @@ def _status(item):
         if pending:
             if now - ref["returned_at"] > 1800:
                 return "failed", 90, ("Host rebooted, but these volumes did not become available within 30 minutes: " +
-                                      ", ".join(pending[:4]))
+                                      ", ".join(pending[:4]) + ". " + _check_volumes(ref))
             return "running", 90, f"The host is ready. Waiting for {len(pending)} volume{'' if len(pending) == 1 else 's'} to become available: " + ", ".join(pending[:4])
         waiting = _allow_scheduling(item, ref)
         if waiting:
@@ -585,7 +633,8 @@ def _status(item):
                 raise
         else:
             if (helper.get("metadata") or {}).get("uid") != ref["helper_uid"]:
-                return "failed", 20, "The power helper was replaced, so its result cannot confirm this request. Check the host before trying again."
+                return "failed", 20, ("The power helper was replaced, so its result cannot confirm this request. Check the host before trying again. "
+                                      + scheduling)
             phase = (helper.get("status") or {}).get("phase", "Pending")
             conditions = (helper.get("status") or {}).get("containerStatuses") or []
             waiting = [((c.get("state") or {}).get("waiting") or {}) for c in conditions]
@@ -601,9 +650,58 @@ def _status(item):
     return "running", 20, "Waiting for the host to leave Ready"
 
 
+def cancel_block(item):
+    """Why a power job cannot be cancelled at its step, or "" when it can (#1716,
+    #1736). Sent is sent: a host that is powering off or restarting cannot be
+    called back. Before that, a restart or shutdown that cordons and drains its
+    host stops at its next step and puts the host back (cancel_plan)."""
+    ref = item.get("ref") or {}
+    if ref.get("phase") == "restoring-policy":
+        # Not sent, not before-send: the job is putting Longhorn's rule back and ends by itself.
+        return ("Nothing was sent. Homestead is putting Longhorn's restart policy back, "
+                "and the job ends by itself once that is done.")
+    if ref.get("phase") not in BEFORE_SEND:
+        return "A host power command cannot be cancelled after it has been sent"
+    maintenance = ref.get("action") == "maintenance"
+    what = "Maintenance" if maintenance else "A host restart or shutdown"
+    sends = "" if maintenance else " without sending anything"
+    if ref.get("planned_outage") or ref.get("forced"):
+        # These neither cordon nor drain (homestead_power_jobs._after_stop leaves the host as it is).
+        return f"{what} cannot be cancelled while it is checked. If a check fails, the job stops by itself{sends}."
+    if not maintenance:
+        return ""
+    # Maintenance opens its event with no recorded step just before it, so a
+    # cancel there could not be told from one that came too late.
+    return (f"{what} cannot be cancelled while its host is prepared. If the host cannot be drained, the job stops "
+            f"by itself{sends}, takes off the cordon it put on, and starts what waited for the host.")
+
+
+def cancel_plan(item):
+    """What cancelling a restart or shutdown does before it is sent: the job
+    stops at its next step (about 2 s into a drain), sends nothing, and puts
+    back what it did to the host (homestead_power_jobs.cancel_run)."""
+    why = cancel_block(item)
+    if why:
+        return {"can": False, "why_not": why}
+    undo = ["Nothing is sent to the host",
+            "The cordon this job put on comes off. A cordon from before it stays",
+            "What was stopped to wait for the host starts again"]
+    if ((item.get("ref") or {}).get("plan") or {}).get("downtime"):
+        undo.insert(1, "Longhorn's restart policy is put back first")
+    return {"mode": "rollback", "action": "Stop and put back", "undo": undo,
+            "keeps": ["Apps already moved off the host keep running where they are now"]}
+
+
+def _cancel_run(item, options):
+    import homestead_power_jobs as JOBS    # it imports this module
+    return JOBS.cancel_run(item, options)
+
+
 def register(ops):
     """The job store's entry for a host power command (#622)."""
     ops.RESOLVERS["node-power"] = status
-    # Sent is sent: a host that is powering off or restarting cannot be called back.
-    ops.CANCELLERS["node-power"] = (lambda item: {"can": False, "why_not":
-        "A host power command cannot be cancelled after it has been sent"}, lambda item, options: "")
+    # Its refusals are a block, so the job tray and the stalled-job alert offer no Cancel there.
+    ops.CANCEL_BLOCKS["node-power"] = cancel_block
+    ops.CANCELLERS["node-power"] = (cancel_plan, _cancel_run)
+    # Its worker stops at its next recorded step once the job is marked (homestead_power_jobs).
+    ops.STOP_ON_CANCEL.add("node-power")

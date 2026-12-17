@@ -48,18 +48,21 @@ class AlertLinkTests(unittest.TestCase):
 
     def test_every_card_a_link_names_is_drawn(self):
         ids = page_ids()
-        links = list(server_links()) + [("homestead_host_os.py", HOST_OS.updates_href("node-a"))]
+        links = list(server_links()) + [("homestead_host_os.py", HOST_OS.updates_href("node-a", "package-updates"))]
         anchors = {(name, link.split("#", 1)[1]) for name, link in links if "#" in link}
         self.assertTrue(anchors)
         for name, anchor in anchors:
             self.assertIn(anchor, ids, f"{name}: #{anchor}")
 
-    def test_host_update_alerts_open_the_host_updates_card(self):
+    def test_host_update_alerts_open_the_matching_review_for_the_affected_host(self):
         facts = HOST_OS.alert_facts({"node-a": {"security": 2, "reboot": True,
                                                 "auto": {"on": True, "reboots": True}}})
         links = {f["key"].rsplit(":", 1)[1]: f["href"] for f in facts}
-        for kind in ("security", "reboot", "autoreboot"):
-            self.assertEqual("/settings?tab=updates&find=node-a#settingsHostUpdates", links[kind])
+        self.assertEqual({
+            "security": "/nodes?node=node-a&section=hostos&panel=package-updates",
+            "reboot": "/nodes?node=node-a&section=hostos&panel=restart",
+            "autoreboot": "/nodes?node=node-a&section=hostos&panel=update-policy",
+        }, links)
 
     def test_a_filling_volume_or_disk_opens_where_it_is(self):
         self.assertEqual("/volumes?find=db-data", FORECAST.forecast_href({"kind": "volume", "label": "db-data", "volume": "pvc-1"}))

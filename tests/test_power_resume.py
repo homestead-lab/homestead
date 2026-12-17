@@ -139,7 +139,7 @@ class ResumeTests(unittest.TestCase):
             self.assertFalse(server.POWER_JOBS.resume_power_job(job(plan=False)))
 
 
-class OneOwnerTests(unittest.TestCase):
+class OwnerFixture(unittest.TestCase):
     """With two or three Homestead copies, an evicted replica can still be
     shutting down when another carries its job on: only one may send."""
     def setUp(self):
@@ -151,6 +151,8 @@ class OneOwnerTests(unittest.TestCase):
         put(server.OPS, [{"id": "job-1", "kind": "node-power", "status": "running", "progress": 10, "message": "",
                             "history": [], "ref": {"node": "k3s-1", "phase": "draining", "worker": "homestead-new"}}])
 
+
+class OneOwnerTests(OwnerFixture):
     def test_a_claim_refuses_a_job_another_worker_took_or_that_has_sent(self):
         with self.assertRaises(server.OPS.Superseded):
             server.OPS.record_phase("job-1", "draining", 10, "carrying on", expect_worker="homestead-old",
@@ -282,10 +284,15 @@ class UnattendedRestartTests(unittest.TestCase):
             self.assertEqual("op", server.POWER_JOBS.rollout_reboot("k3s-1"))
 
     def test_what_keeps_a_host_from_its_restart_is_named(self):
-        cases = (({"volumes": [{"claim": "lab/plex-config", "risk": "single-copy"}]},
+        cases = (({"volumes": [{"claim": "lab/plex-config", "risk": "unavailable", "copies_wanted": 1, "healthy_elsewhere": 0,
+                                "last_copy_here": True, "healthy_here": True}]},
                   "only healthy copy on this host: lab/plex-config"),
+                 # #1696: one healthy copy left elsewhere is the question, not "only copy here".
+                 ({"volumes": [{"claim": "lab/plex-config", "risk": "single-copy", "copies_wanted": 2, "healthy_elsewhere": 1,
+                                "healthy_here": True}]},
+                  "one healthy copy until the host is back: lab/plex-config"),
                  ({"maintenance": {"local_storage": [{"pod": "lab/frigate", "kind": "host-local path (not moved)", "source": "/mnt/media"}]}},
-                  r"pods keep data on this host itself: lab/frigate \(/mnt/media\)"),
+                  r"pods keep data on this host itself, which .* allows: lab/frigate \(/mnt/media\)"),
                  ({"storage_unknown": True}, "could not be read"))
         for extra, refusal in cases:
             with self.subTest(refusal=refusal), mock.patch.object(server.POWER, "plan", return_value=self.plan([], requires_data_ack=True, **extra)), \
@@ -293,6 +300,22 @@ class UnattendedRestartTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, refusal):
                     server.POWER_JOBS.rollout_reboot("k3s-1")
                 send.assert_not_called()
+
+    def test_reviewed_move_accepts_only_the_pinned_surviving_copy(self):
+        volume = dict(name="pvc-1", claim="lab/media", risk="single-copy", healthy_elsewhere=1, healthy_here=True, copies_wanted=2)
+        plan = self.plan([], requires_data_ack=True, volumes=[volume])
+        with mock.patch.object(server.POWER, "plan", return_value=plan):
+            _, _, reasons = server.POWER_JOBS.rollout_check("k3s-1")
+            reviewed = reasons[0]["remaining"]
+            self.assertEqual({"pvc-1": "lab/media"}, reviewed)
+            server.POWER_JOBS._unattended_plan("k3s-1", False, reviewed_copies=reviewed)
+            for changed in (dict(name="pvc-2"), dict(healthy_elsewhere=0), dict(risk="unavailable"), dict(last_copy_here=True)):
+                plan["volumes"] = [{**volume, **changed}]
+                with self.assertRaises(ValueError):
+                    server.POWER_JOBS._unattended_plan("k3s-1", False, reviewed_copies=reviewed)
+            plan.update(volumes=[volume],storage_unknown=True)
+            with self.assertRaises(ValueError):
+                server.POWER_JOBS._unattended_plan("k3s-1", False, reviewed_copies=reviewed)
 
     def test_vms_and_waiting_apps_keep_a_host_from_an_unattended_restart(self):
         vm = {"id": "VirtualMachine/vms/win", "kind": "VirtualMachine", "ns": "vms", "name": "win", "options": ["move"], "default": "move"}
@@ -310,7 +333,7 @@ class UnattendedRestartTests(unittest.TestCase):
             self.assertEqual({"Deployment/lab/web": "move"}, send.call_args.args[0]["choices"])
 
 
-class FailedBeforePowerTests(OneOwnerTests):
+class FailedBeforePowerTests(OwnerFixture):
     def test_what_was_stopped_starts_again_when_power_is_not_sent(self):
         server.OPS.record_phase("job-1", "holding", 8, "", held=[{"kind": "Deployment", "ns": "lab", "name": "plex", "was": "1"}])
         plan = {"node": "k3s-1", "action": "reboot", "drain_pods": [], "planned_outage": False}

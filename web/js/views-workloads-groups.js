@@ -4,13 +4,15 @@
    something is in it. The page shows each under a divider that folds, with a
    chip per group to show just that one. */
 const NO_GROUP = "(none)";
+/* The group picked narrows this visit to Containers only, like a search: go()
+   clears it on the way to another page, and a reload starts at All groups.
+   Folded groups are a layout choice, so they are remembered. Earlier versions
+   remembered the pick too; that stored value is dropped. */
+try { localStorage.removeItem("homestead.containers.group"); } catch (e) { /* nothing stored */ }
 function workloadGroupPrefs() {
-  let pick = "", folded = [];
-  try {
-    pick = localStorage.getItem("homestead.containers.group") || "";
-    folded = JSON.parse(localStorage.getItem("homestead.containers.folded") || "[]");
-  } catch (e) { /* defaults */ }
-  return { pick, folded: new Set(Array.isArray(folded) ? folded : []) };
+  let folded = [];
+  try { folded = JSON.parse(localStorage.getItem("homestead.containers.folded") || "[]"); } catch (e) { /* defaults */ }
+  return { pick: STATE.containersGroup || "", folded: new Set(Array.isArray(folded) ? folded : []) };
 }
 function workloadGroupNames(rows) {
   return [...new Set(rows.map(w => w.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
@@ -23,7 +25,7 @@ function groupKeyIndex(key) {
   return at;
 }
 window.pickWorkloadGroup = index => {
-  try { localStorage.setItem("homestead.containers.group", WL_GROUP_KEYS[index] || ""); } catch (e) { /* this visit only */ }
+  STATE.containersGroup = WL_GROUP_KEYS[index] || "";
   renderWorkloads();
 };
 window.foldWorkloadGroup = index => {
@@ -59,13 +61,8 @@ function workloadSections(rows, layout, pick) {
   }).join("");
 }
 function workloadGroupBar(all, pick) {
-  const names = workloadGroupNames(all);
-  const loose = all.filter(w => !w.group).length;
-  if (!names.length) return "";
-  const chip = (value, label, count) => `<button type="button" class="${pick === value ? "on" : ""}" aria-pressed="${pick === value}" onclick="pickWorkloadGroup(${groupKeyIndex(value)})">${esc(label)} <span class="dim">${count}</span></button>`;
-  return `<div class="wgroup-bar">
-    ${names.length ? `<div class="seg wgroup-chips" role="group" aria-label="Show group">${chip("", "All", all.length)}${names.map(name =>
-      chip(name, name, all.filter(w => w.group === name).length)).join("")}${loose ? chip(NO_GROUP, "Ungrouped", loose) : ""}</div>` : ""}</div>`;
+  if (!workloadGroupNames(all).length) return "";
+  return `<div class="wgroup-bar"><label class="wgroup-pick"><span class="dim xs">Group</span>${workloadGroupSelect(all, pick)}</label></div>`;
 }
 
 function workloadGroupSelect(all, pick) {
@@ -237,7 +234,6 @@ window.wgUngroupApply = () => {
   saveWorkloadGroup(items, "", true);
 };
 
-window.checkedWorkloads = () => wgItems(wgRows().filter(w => WG.picked.has(wgKey(w))));
 window.saveWorkloadGroup = async (items, group, stay = false, renamedFrom = "") => {
   if (!items || !items.length) return toast("Tick at least one container", "bad");
   try {

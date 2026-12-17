@@ -45,6 +45,15 @@ def service(ns, name, app, port, **spec):
     return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": ns}, "spec": body}
 
 
+def statefulset(ns, name, replicas=1, ready=1):
+    """As the API server lists it: no kind, no apiVersion."""
+    return {"metadata": {"name": name, "namespace": ns},
+            "spec": {"replicas": replicas, "selector": {"matchLabels": {"app": name}},
+                     "template": {"metadata": {"labels": {"app": name}},
+                                  "spec": {"containers": [{"name": "db", "image": "example/db:1"}]}}},
+            "status": {"readyReplicas": ready}}
+
+
 def stored(*pairs, timeout=300, on_timeout="start"):
     """A stored setting: after (ns, app, port) for each pair."""
     return {"after": [{"ns": ns, "app": app, "service": app, "port": port} for ns, app, port in pairs],
@@ -100,6 +109,40 @@ class SettingTests(Fixture):
         got = self.clean("lab", "app-1", {"after": [{"ns": "homestead", "app": "homestead"}]})
         self.assertEqual([{"ns": "homestead", "app": "homestead", "service": "homestead", "port": 8080}], got["after"])
 
+    def test_a_service_only_this_app_uses_is_the_default_over_one_shared_with_other_apps(self):
+        """Names sort shop-all before shop-db, and shop-all also answers once the web pod is ready."""
+        db = deployment("lab", "shop-db-app")
+        db["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "db"}
+        web = deployment("lab", "shop-web")
+        web["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "web"}
+        self.deps += [db, web]
+        shared = service("lab", "shop-all", "shop", 9100)
+        own = service("lab", "shop-db", "shop", 5432)
+        own["spec"]["selector"] = {"app": "shop", "tier": "db"}
+        self.svcs += [shared, own]
+        self.assertEqual([{"name": "shop-db", "ports": [5432]}, {"name": "shop-all", "ports": [9100]}],
+                         START.services_for("lab", "shop-db-app", self.deps, self.svcs))
+        # Another namespace's pods with the same labels do not share a Service; a StatefulSet's do.
+        other = deployment("other", "shop-web")
+        other["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "web"}
+        self.deps.remove(web)
+        self.deps.append(other)
+        self.assertEqual(["shop-all", "shop-db"], sorted(s["name"] for s in START.services_for("lab", "shop-db-app", self.deps, self.svcs)))
+        self.assertEqual("shop-all", START.services_for("lab", "shop-db-app", self.deps, self.svcs)[0]["name"],
+                         "shop-all still selects only this app in the namespace, and sorts first by name")
+        sts = statefulset("lab", "shop-cache")
+        sts["spec"]["template"]["metadata"]["labels"] = {"app": "shop", "tier": "cache"}
+        self.deps.append(sts)
+        self.assertEqual("shop-db", START.services_for("lab", "shop-db-app", self.deps, self.svcs)[0]["name"],
+                         "a matching StatefulSet makes shop-all shared")
+        self.deps.remove(sts)
+        self.deps.append(web)
+        got = self.clean("lab", "app-1", {"after": [{"ns": "lab", "app": "shop-db-app"}]})
+        self.assertEqual({"ns": "lab", "app": "shop-db-app", "service": "shop-db", "port": 5432}, got["after"][0])
+        named = self.clean("lab", "app-1", {"after": [{"ns": "lab", "app": "shop-db-app", "service": "shop-all"}]})
+        self.assertEqual(("shop-all", 9100), (named["after"][0]["service"], named["after"][0]["port"]),
+                         "a shared Service is still offered, and chosen when named")
+
     def test_dependency_needs_a_service_and_its_port(self):
         self.svcs = [s for s in self.svcs if s["metadata"]["name"] != "app-2"]
         self.assertEqual("app-2 has no Service with a TCP port, so nothing can tell when it is ready",
@@ -116,6 +159,29 @@ class SettingTests(Fixture):
         self.assertEqual({"ns": "lab", "app": "app-2", "service": "app-2", "port": 5432},
                          self.clean("lab", "app-1", {"after": [{"ns": "lab", "app": "app-2"}]})["after"][0],
                          "the Service and its first TCP port are picked when none is named")
+
+    def test_a_headless_service_with_a_named_target_port_counts_when_it_names_that_port(self):
+        self.svcs = [s for s in self.svcs if s["metadata"]["name"] != "app-2"]
+        self.svcs.append(service("lab", "app-2-hl", "app-2", 5432, clusterIP="None"))
+        self.svcs[-1]["spec"]["ports"][0]["targetPort"] = "postgresql"
+        container = self.dep("lab", "app-2")["spec"]["template"]["spec"]["containers"][0]
+        container["ports"] = [{"name": "postgresql", "containerPort": 5432}]
+        self.assertEqual([{"name": "app-2-hl", "ports": [5432]}], START.services_for("lab", "app-2", self.deps, self.svcs))
+        container["ports"] = [{"name": "postgresql", "containerPort": 15432}]
+        self.assertEqual([], START.services_for("lab", "app-2", self.deps, self.svcs),
+                         "the pods listen elsewhere, and a headless name reaches the pods themselves")
+        container["ports"] = []
+        self.assertEqual([], START.services_for("lab", "app-2", self.deps, self.svcs), "a name nothing declares")
+
+    def test_a_named_target_port_resolves_to_its_first_declaration(self):
+        self.svcs = [s for s in self.svcs if s["metadata"]["name"] != "app-2"]
+        self.svcs.append(service("lab", "app-2-hl", "app-2", 8080, clusterIP="None"))
+        self.svcs[-1]["spec"]["ports"][0]["targetPort"] = "http"
+        spec = self.dep("lab", "app-2")["spec"]["template"]["spec"]
+        spec["containers"][0]["ports"] = [{"name": "http", "containerPort": 8080}]
+        spec["containers"].append({"name": "sidecar", "image": "example/proxy:1", "ports": [{"name": "http", "containerPort": 9090}]})
+        self.assertEqual([{"name": "app-2-hl", "ports": [8080]}], START.services_for("lab", "app-2", self.deps, self.svcs),
+                         "Kubernetes takes the first container port of that name")
 
     def test_services_that_cannot_show_readiness_are_refused(self):
         for spec in ({"type": "ExternalName", "externalName": "db.example.com"},
@@ -223,6 +289,161 @@ def _template(dep):
     return dep["spec"]["template"]["spec"]
 
 
+class StatefulSetTargetTests(Fixture):
+    """The app waited for may be a StatefulSet; the app that waits stays a Deployment."""
+
+    def setUp(self):
+        super().setUp()
+        self.sts = [statefulset("data", "pg")]
+        self.svcs.append(service("data", "pg", "pg", 5432))
+        self.all = START.targets(self.deps, self.sts)
+
+    def test_targets_tag_kind_from_the_list_and_a_deployment_wins_a_shared_name(self):
+        plain = deployment("lab", "db")
+        plain.pop("kind")
+        plain.pop("apiVersion")
+        got = START.targets([plain], [statefulset("lab", "db"), statefulset("lab", "pg")])
+        self.assertEqual([("lab", "db", "Deployment"), ("lab", "pg", "StatefulSet")],
+                         [(w["metadata"]["namespace"], w["metadata"]["name"], w["kind"]) for w in got])
+        raw = statefulset("lab", "pg")
+        START.targets([], [raw])
+        self.assertNotIn("kind", raw, "the listed object itself is not changed")
+        self.assertNotIn("kind", plain)
+
+    def test_a_statefulset_with_a_service_can_be_waited_for(self):
+        got = START.clean(self.dep("lab", "app-1"), {"after": [{"ns": "data", "app": "pg"}]}, self.all, self.svcs)
+        self.assertEqual([{"ns": "data", "app": "pg", "service": "pg", "port": 5432}], got["after"])
+
+    def test_the_gate_uses_a_service_that_can_show_readiness(self):
+        self.svcs.insert(0, service("data", "pg-hl", "pg", 5432, clusterIP="None", publishNotReadyAddresses=True))
+        got = START.clean(self.dep("lab", "app-1"), {"after": [{"ns": "data", "app": "pg"}]}, self.all, self.svcs)
+        self.assertEqual("pg", got["after"][0]["service"])
+
+    def test_a_statefulset_whose_only_service_publishes_unready_pods_is_refused(self):
+        svcs = [s for s in self.svcs if s["metadata"]["name"] != "pg"] + [
+            service("data", "pg-hl", "pg", 5432, clusterIP="None", publishNotReadyAddresses=True)]
+        with self.assertRaises(ValueError) as caught:
+            START.clean(self.dep("lab", "app-1"), {"after": [{"ns": "data", "app": "pg"}]}, self.all, svcs)
+        self.assertEqual(START.NO_SERVICE.format(app="pg"), str(caught.exception))
+
+    def test_rows_and_start_plans_see_a_statefulset_as_there_and_running(self):
+        self.put("lab", "app-1", stored(("data", "pg", 5432)))
+        dep = self.dep("lab", "app-1")
+        fields = START.row_fields(dep, [], self.all)
+        self.assertEqual([{"ns": "data", "app": "pg", "gone": False}], fields["start_setting"]["after"])
+        self.assertEqual([], START.stopped_dependencies(dep, self.all))
+        self.sts[0]["spec"]["replicas"] = 0
+        self.assertEqual(["pg"], START.stopped_dependencies(dep, START.targets(self.deps, self.sts)))
+        self.sts[0]["status"]["readyReplicas"] = 0
+        waiting = START.pod_wait(dep, [gated_pod("p1", ("running", T0))], START.targets(self.deps, self.sts))
+        self.assertEqual(["pg"], waiting["waiting_for"])
+
+
+def link(ns, app, provides="database", gate=("db", 5432), env="DB_HOST", **over):
+    """A link as homestead_app_links keeps it on the server: names and ports only."""
+    return {"ns": ns, "app": app, "workload": "Deployment", "service": app, "owners": 1, "user_kind": "Deployment",
+            "provides": provides, "via": [{"env": env, "from": "env"}],
+            "gate": None if gate is None else {"service": gate[0], "port": gate[1]}, **over}
+
+
+class HintTests(Fixture):
+    """A Starts after rule is offered only when every condition holds: each
+    test breaks one alone. When in doubt, no hint: a wrong one costs a real
+    init container and a restart of the app."""
+
+    DB = {"ns": "data", "app": "db", "service": "db", "port": 5432, "provides": "database"}
+
+    def hints(self, name, links, ns="lab", workloads=None, services=None, others=None):
+        return START.hints(self.dep(ns, name), {(ns, name): links, **(others or {})},
+                           self.deps if workloads is None else workloads, self.svcs if services is None else services)
+
+    def test_a_database_with_no_rule_is_hinted(self):
+        self.assertEqual([self.DB], self.hints("app-1", [link("data", "db")]))
+
+    def test_the_app_that_would_wait_must_be_a_deployment_starts_after_may_gate(self):
+        self.assertEqual([], self.hints("app-1", [link("data", "db", user_kind="StatefulSet")]))
+        self.assertEqual([], self.hints("homestead", [link("data", "db")], ns="homestead"), "Homestead itself")
+        self.assertEqual([], self.hints("coredns", [link("data", "db")], ns="kube-system"), "a system app")
+
+    def test_no_hint_while_the_links_could_not_be_read(self):
+        self.assertEqual([], START.hints(self.dep("lab", "app-1"), None, self.deps, self.svcs))
+
+    def test_the_target_must_be_a_deployment_or_statefulset_a_service_can_show_ready(self):
+        self.assertEqual([], self.hints("app-1", [link("data", "db", workload="DaemonSet")]))
+        self.assertEqual([], self.hints("app-1", [link("data", "db", gate=None)]))
+
+    def test_only_a_database_cache_or_broker(self):
+        self.assertEqual([], self.hints("app-1", [link("data", "db", provides="")]))
+        self.assertEqual([], self.hints("app-1", [link("data", "db", provides="api")]))
+        for kind in ("cache", "broker"):
+            self.assertEqual([kind], [h["provides"] for h in self.hints("app-1", [link("data", "db", provides=kind)])])
+
+    def test_only_a_service_with_one_app_behind_it(self):
+        self.assertEqual([], self.hints("app-1", [link("data", "db", owners=2)]))
+
+    def test_none_for_an_app_its_setting_already_names(self):
+        self.put("lab", "app-1", stored(("data", "db", 5432)))
+        self.assertEqual([], self.hints("app-1", [link("data", "db")]))
+
+    def test_the_rule_must_pass_the_save_checks_on_a_fresh_read(self):
+        self.put("data", "db", stored(("lab", "app-1", 80)))
+        self.assertEqual([], self.hints("app-1", [link("data", "db")]), "a loop")
+        self.dep("data", "db")["metadata"]["annotations"] = {}
+        self.assertEqual([], self.hints("app-1", [link("lab", "app-1", gate=("app-1", 80))]), "itself")
+        self.assertEqual([], self.hints("app-1", [link("data", "db")],
+                                        services=[s for s in self.svcs if s["metadata"]["name"] != "db"]),
+                         "its Service is gone since the links were read")
+        self.assertEqual([], self.hints("app-1", [link("data", "db")],
+                                        workloads=[d for d in self.deps if d["metadata"]["name"] != "db"]),
+                         "the app is gone since the links were read")
+        self.assertEqual([], self.hints("app-1", [link("data", "db", gate=("db", 5433))]), "a port its Service lacks")
+        self.dep("lab", "app-1")["spec"]["template"]["spec"]["dnsPolicy"] = "Default"
+        self.assertEqual([], self.hints("app-1", [link("data", "db")]), "it cannot find the app by name")
+        self.dep("lab", "app-1")["spec"]["template"]["spec"].pop("dnsPolicy")
+        self.assertEqual([self.DB], self.hints("app-1", [link("data", "db")]), "the fixture itself is hinted")
+
+    def test_none_when_the_fresh_read_failed(self):
+        links = {("lab", "app-1"): [link("data", "db")]}
+        self.assertEqual([], START.hints(self.dep("lab", "app-1"), links, None, self.svcs))
+        self.assertEqual([], START.hints(self.dep("lab", "app-1"), links, self.deps, None))
+
+    def test_none_for_a_setting_that_cannot_be_read_or_a_never_gated_target(self):
+        self.dep("lab", "app-1")["metadata"]["annotations"] = {KEY: "{not json"}
+        self.assertEqual([], self.hints("app-1", [link("data", "db")]))
+        self.dep("lab", "app-1")["metadata"]["annotations"] = {}
+        self.svcs.append(service("kube-system", "coredns", "coredns", 53))
+        self.assertEqual([], self.hints("app-1", [link("kube-system", "coredns", gate=("coredns", 53))]))
+
+    def test_never_past_the_rules_starts_after_takes(self):
+        self.put("lab", "app-1", stored(*[("lab", f"x{i}", 80) for i in range(START.MAX_AFTER - 1)]))
+        got = self.hints("app-1", [link("data", "db"), link("lab", "app-2", gate=("app-2", 5432))])
+        self.assertEqual(["db"], [h["app"] for h in got], "one rule left")
+        self.put("lab", "app-1", stored(*[("lab", f"x{i}", 80) for i in range(START.MAX_AFTER)]))
+        self.assertEqual([], self.hints("app-1", [link("data", "db")]), "no rule left")
+
+    def test_several_hints_are_checked_together_in_link_order(self):
+        got = self.hints("app-1", [link("data", "db"), link("lab", "app-2", gate=("app-2", 5432), provides="cache")])
+        self.assertEqual([("db", 5432), ("app-2", 5432)], [(h["app"], h["port"]) for h in got])
+
+    def test_none_for_a_target_that_is_stopped(self):
+        self.dep("data", "db")["spec"]["replicas"] = 0
+        self.assertEqual([], self.hints("app-1", [link("data", "db")]), "stopped: the app would wait for it")
+        self.dep("data", "db")["spec"]["replicas"] = 1
+        self.assertEqual([self.DB], self.hints("app-1", [link("data", "db")]))
+
+    def test_none_for_either_app_of_a_pair_that_each_use_the_other(self):
+        both = {("lab", "app-1"): [link("data", "db")], ("data", "db"): [link("lab", "app-1", gate=("app-1", 80))]}
+        self.assertEqual([], self.hints("app-1", both[("lab", "app-1")], others=both), "app-1 uses db, and db app-1")
+        self.assertEqual([], self.hints("db", both[("data", "db")], ns="data", others=both))
+        self.assertEqual([self.DB], self.hints("app-1", [link("data", "db")]), "one way only: hinted")
+
+    def test_a_hint_carries_no_env_name(self):
+        self.assertNotIn("via", self.hints("app-1", [link("data", "db")])[0])
+
+    def test_a_row_gets_only_the_names_and_kinds(self):
+        self.assertEqual([{"ns": "data", "app": "db", "provides": "database"}], START.row_hints([self.DB]))
+
+
 class GateTests(unittest.TestCase):
     def test_gate_goes_first(self):
         dep = deployment("lab", "app-1", inits=[copy.deepcopy(VOLOWNER), copy.deepcopy(SIDECAR)])
@@ -282,9 +503,28 @@ class GateTests(unittest.TestCase):
         self.assertNotEqual(0, sc["runAsUser"])
         self.assertEqual("IfNotPresent", gate["imagePullPolicy"])
 
-    def test_gate_image_is_pinned(self):
-        self.assertRegex(START.GATE_IMAGE, r"\Adocker\.io/library/alpine:3\.24@sha256:[0-9a-f]{64}\Z")
+    def test_gate_runs_homesteads_image_of_this_release(self):
+        import homestead_names as NAMES
+        import homestead_version
+        self.assertEqual(NAMES.IMAGE + ":" + homestead_version.VERSION, START.GATE_IMAGE)
         self.assertEqual(START.GATE_IMAGE, START.render(SETTING)["image"])
+
+    def test_a_gate_keeps_the_image_it_was_written_with_until_its_setting_changes(self):
+        for old in ("docker.io/library/alpine:3.24@sha256:" + "7" * 64,
+                    "ghcr.io/homestead-lab/homestead:2.9.1-dev.8"):
+            with self.subTest(old=old):
+                dep = deployment("lab", "app-1")
+                START.apply_to(dep, SETTING)
+                inits(dep)[0]["image"] = old
+                self.assertEqual("rendered", START.gate_state(dep), "an upgrade is no drift")
+                START.apply_to(dep, SETTING)
+                self.assertEqual(old, inits(dep)[0]["image"], "saving the same setting restarts nothing")
+                START.apply_to(dep, stored(("lab", "app-3", 80)))
+                self.assertEqual(START.GATE_IMAGE, inits(dep)[0]["image"], "a new setting, this release's image")
+        dep = deployment("lab", "app-1")
+        START.apply_to(dep, SETTING)
+        inits(dep)[0]["image"] = "example/other:1"
+        self.assertEqual("differs", START.gate_state(dep), "an image Homestead never wrote is drift")
 
     def test_state_differs_when_moved_or_edited(self):
         self.assertEqual("none", START.gate_state(deployment("lab", "app-1")))
@@ -337,6 +577,62 @@ class SaveTests(Fixture):
 
     def deployment_writes(self):
         return [w for w in self.kube.writes if "/deployments/" in w[1]]
+
+    def test_the_form_offers_statefulsets_with_their_kind_and_whether_stopped(self):
+        self.kube.add({**statefulset("data", "pg", replicas=0), "apiVersion": "apps/v1", "kind": "StatefulSet"})
+        self.kube.add(service("data", "pg", "pg", 5432))
+        apps = {(c["ns"], c["app"]): c for c in START.form("lab", "app-1")["candidates"]}
+        self.assertEqual({"ns": "data", "app": "pg", "kind": "StatefulSet", "stopped": True,
+                          "services": [{"name": "pg", "ports": [5432]}]}, apps[("data", "pg")])
+        self.assertEqual(("Deployment", False), (apps[("lab", "app-2")]["kind"], apps[("lab", "app-2")]["stopped"]))
+
+    def test_its_own_save_accepts_a_statefulset(self):
+        self.kube.add({**statefulset("data", "pg"), "apiVersion": "apps/v1", "kind": "StatefulSet"})
+        self.kube.add(service("data", "pg", "pg", 5432))
+        self.assertTrue(START.save({"ns": "lab", "name": "app-1", "after": [{"ns": "data", "app": "pg"}]})["ok"])
+        self.assertEqual([{"ns": "data", "app": "pg", "service": "pg", "port": 5432}],
+                         START.read(self.live("lab", "app-1"))["after"])
+
+    def links_kept_here(self):
+        """The real cache under ROUTER.cached, with no reading kept yet."""
+        import homestead_cache as CACHE
+        import homestead_routes as ROUTER
+        ROUTER.forget("applinks")
+        self.addCleanup(ROUTER.forget, "applinks")
+        self.enterContext(mock.patch.object(ROUTER, "cached", CACHE.cached))
+        for name in ("app-1", "flux-app"):
+            live = self.live("lab", name)
+            live["spec"]["template"]["spec"]["containers"][0]["env"] = [{"name": "DB_HOST", "value": "db.data"}]
+            self.kube.add(live)
+
+    def test_the_form_carries_the_hint_with_no_env_name(self):
+        import homestead_app_links as APP_LINKS
+        import homestead_kube as K
+        self.links_kept_here()
+        APP_LINKS.cached_links(K.kget)
+        hint = [{"ns": "data", "app": "db", "service": "db", "port": 5432, "provides": "database"}]
+        self.assertEqual(hint, START.form("lab", "app-1")["hint"])
+        self.assertEqual(hint, START.form("lab", "flux-app")["hint"], "an app Flux applies: the lines to commit")
+        self.assertEqual([], START.form("lab", "app-2")["hint"])
+        self.assertEqual([], self.deployment_writes(), "reading the form writes nothing")
+
+    def test_the_form_never_starts_a_links_reading(self):
+        """Edit's form runs on the request thread, under its deadline: a cold
+        or slow reading there could cut it and answer 503. It uses only a
+        reading already kept, and with none it has no hint."""
+        import homestead_app_links as APP_LINKS
+        import homestead_kube as K
+        import homestead_read_deadline as DEADLINE
+        self.links_kept_here()
+        DEADLINE.begin()
+        self.addCleanup(DEADLINE.end)
+        with mock.patch.object(APP_LINKS, "reading", side_effect=AssertionError("a reading started")) as reading:
+            form = START.form("lab", "app-1")
+        self.assertEqual(([], 0, 0), (form["hint"], reading.call_count, DEADLINE.cuts()))
+        DEADLINE.end()
+        APP_LINKS.cached_links(K.kget)
+        DEADLINE.begin()
+        self.assertEqual(["db"], [h["app"] for h in START.form("lab", "app-1")["hint"]], "a kept reading is used")
 
     def test_restore_gate_puts_the_gate_back(self):
         """A gate changed outside Homestead: the same setting saved again is
@@ -641,7 +937,8 @@ class OrderTests(Fixture):
         self.put("lab", "app-1", stored(("lab", "app-2", 5432)))
         self.dep("lab", "app-2")["spec"]["replicas"] = 0
         by_path = {f"/apis/apps/v1/namespaces/lab/deployments/app-1": self.dep("lab", "app-1"),
-                   "/apis/apps/v1/deployments": {"items": self.deps}}
+                   "/apis/apps/v1/deployments": {"items": self.deps},
+                   "/apis/apps/v1/statefulsets": {"items": []}}
         overview = server.OVERVIEW_ROUTES
         settings = mock.patch.object(overview, "get_app_settings", return_value=server.DEFAULT_APP_SETTINGS)
         settings.start()
@@ -855,6 +1152,194 @@ class MalformedTests(Fixture):
         self.assertEqual("its Starts after setting could not be read", bad["start_note"])
         self.assertIn(("lab", "app-2"), rows)
         self.assertFalse(rows[("lab", "app-2")]["start_unreadable"])
+
+    def unread_rows(self, fail=True):
+        import server
+        items = {"/apis/apps/v1/deployments": {"items": self.deps}, "/api/v1/pods": {"items": []},
+                 "/apis/apps/v1/statefulsets": {"items": []}}
+        reads = []
+
+        def kget(path, **kw):
+            reads.append(path)
+            if path == "/apis/apps/v1/statefulsets" and fail:
+                raise RuntimeError("Too Many Requests")
+            return copy.deepcopy(items.get(path, {"items": []}))
+        with mock.patch.object(server.KUBE_HELPERS, "kget", side_effect=kget):
+            rows = {(w["ns"], w["name"]): w for w in server.WORKLOADS.get_workloads()}
+        return rows, reads
+
+    def test_an_unread_statefulset_list_holds_its_alerts_and_raises_none(self):
+        """One failed StatefulSet list (a 429, a time-out) must not call a
+        StatefulSet gone, nor the gate changed: either alert would tell the
+        person to restart a healthy app. What it cannot know is held."""
+        import tempfile
+        import homestead_alerts as ALERTS
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        old = ALERTS.DATA_DIR
+        ALERTS.bind(directory.name)
+        self.addCleanup(ALERTS.bind, old)
+        # app-1 waits for data/pg, a StatefulSet that has really gone: alerted.
+        self.put("lab", "app-1", stored(("data", "pg", 5432)))
+        START.apply_to(self.dep("lab", "app-1"), START.read(self.dep("lab", "app-1")))
+        key = "starts-after:gone:lab/app-1"
+        rows, _ = self.unread_rows(fail=False)
+        raised = START.alert_facts(list(rows.values()), now=T0)
+        self.assertIn(key, [f.get("key") for f in raised])
+        for at in (T0, T0 + ALERTS.HOLD):
+            ALERTS.observe({"starts-after": raised}, now=at)
+        before = next(r for r in ALERTS.active(now=T0 + ALERTS.HOLD) if r["key"] == key)
+        # Then the StatefulSet list cannot be read.
+        rows, _ = self.unread_rows()
+        app_1 = rows[("lab", "app-1")]
+        self.assertEqual(("rendered", False, None), (app_1["start_gate"], app_1["start_unreadable"],
+                                                     app_1["start_setting"]["after"][0]["gone"]))
+        self.assertNotIn("start_note", app_1, "its setting itself was read")
+        self.assertNotIn("start_note", rows[("lab", "app-3")])
+        self.assertFalse(rows[("lab", "app-3")]["start_unreadable"])
+        facts = START.alert_facts(list(rows.values()), now=T0 + 100)
+        self.assertEqual([], [f["key"] for f in facts if "key" in f], "nothing raised on an unread list")
+        self.assertIn({"unknown_key": key}, facts)
+        ALERTS.observe({"starts-after": facts}, now=T0 + ALERTS.HOLD + 20)
+        after = [r for r in ALERTS.active(now=T0 + ALERTS.HOLD + 20) if r["key"] == key]
+        self.assertEqual(1, len(after), "held, not cleared")
+        self.assertEqual((before["since"], before["announced"]), (after[0]["since"], after[0]["announced"]),
+                         "held, not raised again")
+
+    def test_while_the_list_is_unread_a_waiting_row_names_only_apps_known_to_be_down(self):
+        self.put("lab", "app-1", stored(("lab", "app-2", 5432), ("data", "pg", 5432)))
+        dep, pods = self.dep("lab", "app-1"), [gated_pod("p1", ("running", T0))]
+        self.dep("lab", "app-2")["status"]["readyReplicas"] = 0
+        wait = START.row_fields(dep, pods, self.deps, unread=True)["start_wait"]
+        self.assertEqual(["app-2"], wait["waiting_for"], "pg is not known to be down")
+        self.dep("lab", "app-2")["status"]["readyReplicas"] = 1
+        wait = START.row_fields(dep, pods, self.deps, unread=True)["start_wait"]
+        self.assertEqual(["app-2", "pg"], wait["waiting_for"], "none known down: it waits for one of them")
+        self.dep("lab", "app-2")["status"]["readyReplicas"] = 0
+        wait = START.row_fields(dep, pods, self.deps)["start_wait"]
+        self.assertEqual(["app-2", "pg"], wait["waiting_for"], "read: an app not listed is gone, so down")
+
+    def test_the_statefulset_list_is_read_only_when_an_app_has_a_setting(self):
+        # The links reading (a minute's cache, RowHintTests) has lists of its own: only the rows' read counts here.
+        import homestead_app_links as APP_LINKS
+        with mock.patch.object(APP_LINKS, "cached_links", return_value={"links": {}, "not_read": 0}):
+            _, reads = self.unread_rows(fail=False)
+            self.assertNotIn("/apis/apps/v1/statefulsets", reads)
+            self.put("lab", "app-1", stored(("lab", "app-2", 5432)))
+            _, reads = self.unread_rows(fail=False)
+            self.assertIn("/apis/apps/v1/statefulsets", reads)
+
+
+class RowHintTests(Fixture):
+    """The Apps rows: start_hint names the app and what it provides, and
+    nothing of where it was found. Each read it rests on must have worked:
+    the links reading (kept a minute) and this cycle's own lists."""
+
+    def setUp(self):
+        super().setUp()
+        import homestead_routes as ROUTER
+        ROUTER.forget("applinks")
+        self.addCleanup(ROUTER.forget, "applinks")
+        self.uses("db.data")
+        self.sts = []
+
+    def uses(self, host):
+        self.dep("lab", "app-1")["spec"]["template"]["spec"]["containers"][0]["env"] = [{"name": "DB_HOST", "value": host}]
+
+    def rows(self, fail=()):
+        import contextlib
+        import io
+        import server
+        items = {"/apis/apps/v1/deployments": {"items": self.deps}, "/api/v1/pods": {"items": []},
+                 "/apis/apps/v1/statefulsets": {"items": self.sts}, "/api/v1/services": {"items": self.svcs}}
+        reads, out = [], io.StringIO()
+
+        def kget(path, **kw):
+            reads.append(path)
+            if path in fail:
+                raise RuntimeError("Too Many Requests")
+            return copy.deepcopy(items.get(path, {"items": []}))
+        with mock.patch.object(server.KUBE_HELPERS, "kget", side_effect=kget), contextlib.redirect_stdout(out):
+            rows = {(w["ns"], w["name"]): w for w in server.WORKLOADS.get_workloads()}
+        self.log = out.getvalue()
+        return rows, reads
+
+    def test_a_row_carries_the_app_and_what_it_provides_and_no_more(self):
+        rows, _ = self.rows()
+        self.assertEqual([{"ns": "data", "app": "db", "provides": "database"}], rows[("lab", "app-1")]["start_hint"])
+        self.assertEqual([], rows[("lab", "app-2")]["start_hint"])
+        self.assertNotIn("DB_HOST", json.dumps(list(rows.values()), default=str), "where it was found goes only to Edit")
+
+    def test_a_statefulset_it_uses_is_read_fresh_and_an_unread_list_gives_no_hint(self):
+        self.sts.append({**statefulset("data", "pg"), "apiVersion": "apps/v1", "kind": "StatefulSet"})
+        self.svcs.append(service("data", "pg", "pg", 5432))
+        self.uses("pg.data")
+        rows, reads = self.rows()
+        self.assertEqual(["pg"], [h["app"] for h in rows[("lab", "app-1")]["start_hint"]])
+        self.assertGreaterEqual(reads.count("/apis/apps/v1/statefulsets"), 2, "the links' list, then the rows' own")
+        rows, _ = self.rows(fail=("/apis/apps/v1/statefulsets",))
+        self.assertEqual([], rows[("lab", "app-1")]["start_hint"], "the links are still kept, but the fresh read failed")
+        self.assertNotIn("start_note", rows[("lab", "app-1")])
+
+    def test_unread_services_give_no_hint(self):
+        self.rows()
+        rows, _ = self.rows(fail=("/api/v1/services",))
+        self.assertEqual([], rows[("lab", "app-1")]["start_hint"])
+
+    def test_links_that_could_not_be_read_give_no_hint(self):
+        import homestead_app_links as APP_LINKS
+        with mock.patch.object(APP_LINKS, "cached_links", return_value=None):
+            rows, _ = self.rows()
+        self.assertEqual([], rows[("lab", "app-1")]["start_hint"])
+        self.assertTrue(all(r["start_hint"] == [] for r in rows.values()))
+
+    def test_a_fault_in_the_hint_leaves_the_rest_of_the_row(self):
+        self.put("lab", "app-1", stored(("lab", "app-2", 5432)))
+        with mock.patch.object(START, "hints", side_effect=KeyError("gate")):
+            rows, _ = self.rows()
+        row = rows[("lab", "app-1")]
+        self.assertEqual(([], ["app-2"]), (row["start_hint"], row["starts_after"]))
+        self.assertNotIn("start_note", row)
+        self.assertIn("workloads: start hint of lab/app-1 not worked out (KeyError)", self.log)
+
+    def test_a_row_that_could_not_be_worked_out_has_no_hint(self):
+        self.assertEqual([], START.row_unread()["start_hint"])
+
+    def test_a_cold_reading_lists_no_deployments_or_services_the_rows_have_read(self):
+        _, reads = self.rows()
+        self.assertEqual((1, 1), (reads.count("/apis/apps/v1/deployments"), reads.count("/api/v1/services")))
+
+    def test_links_not_read_for_twice_their_keep_time_give_no_hint(self):
+        import homestead_app_links as APP_LINKS
+        import homestead_cache as CACHE
+        clock = [1.8e9]
+        self.enterContext(mock.patch.object(CACHE.time, "time", lambda: clock[0]))
+        rows, _ = self.rows()
+        self.assertEqual(["db"], [h["app"] for h in rows[("lab", "app-1")]["start_hint"]])
+        with mock.patch.object(APP_LINKS, "reading", side_effect=RuntimeError("down")):
+            clock[0] += APP_LINKS.LINKS_SECONDS + 1
+            rows, _ = self.rows()
+            self.assertEqual(["db"], [h["app"] for h in rows[("lab", "app-1")]["start_hint"]], "a short failure")
+            clock[0] += APP_LINKS.LINKS_SECONDS
+            rows, _ = self.rows()
+        self.assertEqual([], rows[("lab", "app-1")]["start_hint"], "the last reading is too old")
+
+    def test_on_a_request_thread_the_rows_never_start_a_links_reading(self):
+        """get_workloads() runs on a request's own thread for the Dashboard
+        and the setup guide: there only a reading already kept is used."""
+        import homestead_app_links as APP_LINKS
+        import homestead_read_deadline as DEADLINE
+        DEADLINE.begin()
+        self.addCleanup(DEADLINE.end)
+        with mock.patch.object(APP_LINKS, "reading", side_effect=AssertionError("a reading started")) as reading:
+            rows, _ = self.rows()
+        self.assertEqual((0, 0), (reading.call_count, DEADLINE.cuts()))
+        self.assertTrue(all(r["start_hint"] == [] for r in rows.values()))
+        DEADLINE.end()
+        self.rows()
+        DEADLINE.begin()
+        rows, _ = self.rows()
+        self.assertEqual(["db"], [h["app"] for h in rows[("lab", "app-1")]["start_hint"]], "a kept reading is used")
 
 
 if __name__ == "__main__":

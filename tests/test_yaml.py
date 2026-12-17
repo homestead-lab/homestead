@@ -85,6 +85,14 @@ volumes:
         self.assertEqual("one two", doc["folded"])
         self.assertEqual("x", doc["after"])
 
+    def test_standalone_empty_flow_collections_and_adjacent_values(self):
+        doc = yaml.loads("spec:\n  resources:\n    {}\n  args:\n    []  # intentionally empty\n  image: app:1\n")
+        self.assertEqual({"resources": {}, "args": [], "image": "app:1"}, doc["spec"])
+        for invalid in ("args:\n  []\n  - mixed\n", "spec:\n  {}\n  name: mixed\n",
+                        "one:\n  {}\none: {}\n", "one:\n  {} anything\n"):
+            with self.subTest(invalid=invalid), self.assertRaises(yaml.YamlError):
+                yaml.loads(invalid)
+
     def test_anchors_aliases_and_merge_keys(self):
         doc = yaml.loads("""x-common: &common
   restart: unless-stopped

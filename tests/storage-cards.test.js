@@ -12,8 +12,6 @@ const ANSWERS = {
   "/api/volumes": [VOLUME],
   "/api/storage": { avail_gb: 321, cap_gb: 400, provisioned_gb: 10, actual_gb: 2, used_pct: 20, healthy: 1, degraded: 0,
     faulted: 0, attached: 1, volumes: 1, disks: [] },
-  "/api/storage/classes": [], "/api/storage/v2": { enabled: false },
-  "/api/longhorn/capacity": null,
   "/api/storage/forecast": { rows: [], min_days: 7, show_days: 60, warn_days: 14 },
   "/api/volumes/old-copies": [{ pv: "pvc-old-1", was: "lab/old-data", storage_class: "longhorn", size: "5Gi" }],
   "/api/volumes/other": [{ namespace: "lab", name: "scratch-cache", storage_class: "local-path", size: "1Gi",
@@ -29,7 +27,8 @@ function page() {
     platformLacks: () => false, paint: html => paints.push(html), moreMenu: () => "", meter: () => "",
     fmtAgo: String, clusterAttr: () => "", clusterTag: () => "", tip: () => "", icon: () => "",
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
-    api: path => new Promise((resolve, reject) => { reads.push(path); (waiting[path] ||= []).push({ resolve, reject }); }) };
+    // A read the page should not make is answered at once, so a test of it fails rather than waits.
+    api: path => new Promise((resolve, reject) => { reads.push(path); if (!(path in ANSWERS)) return resolve(null); (waiting[path] ||= []).push({ resolve, reject }); }) };
   ctx.jsq = s => ctx.esc(JSON.stringify(s)); ctx.window = ctx;
   vm.createContext(ctx); require("./helpers/load-ui")(ctx);
   vm.runInContext(src, ctx);
@@ -39,11 +38,39 @@ function page() {
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 60));
 
+test("search redraws the loaded volume rows without reading the cluster again", async () => {
+  const {ctx, reads, answer, last} = page();
+  const loaded = ctx.viewStorage();
+  PATHS.forEach(path => answer(path));
+  await loaded;
+  ctx.STATE.q = "no-match";
+  ctx.filterStorageRows();
+  assert.doesNotMatch(last(), /paperless-data/);
+  ctx.STATE.q = "paperless";
+  ctx.filterStorageRows();
+  assert.match(last(), /paperless-data/);
+  assert.equal(reads.length, PATHS.length);
+});
+
 test("every read of the page starts at once, not in two waves", async () => {
   const { ctx, reads } = page();
   ctx.viewStorage();
   await settle();
   assert.deepEqual([...reads].sort(), [...PATHS].sort());
+});
+
+test("a load and a refresh read only what the page draws, not what its dialogs use (#1211)", async () => {
+  const { ctx, reads, answer } = page();
+  for (let tick = 0; tick < 2; tick++) {
+    const done = ctx.viewStorage();
+    await settle();
+    for (const p of PATHS) answer(p);
+    await done;
+  }
+  assert.equal(reads.length, 2 * PATHS.length, `${reads.length} reads in two loads: ${reads.join(", ")}`);
+  for (const p of ["/api/storage/classes", "/api/storage/v2", "/api/longhorn/capacity"]) {
+    assert.ok(!reads.includes(p), `${p} is read only by the dialog that uses it`);
+  }
 });
 
 test("the volumes are drawn while slower parts are still being read", async () => {
@@ -54,7 +81,7 @@ test("the volumes are drawn while slower parts are still being read", async () =
   await settle();
   assert.equal(paints.length, 1, "drawn when the volumes answer");
   assert.match(last(), /paperless-data/);
-  assert.match(last(), /Reading the totals/);
+  assert.match(last(), /Reading the free space/);
   assert.doesNotMatch(last(), /321/);
 });
 
@@ -64,14 +91,14 @@ test("each part is drawn when its own read returns", async () => {
   await settle();
   answer("/api/volumes"); await settle();
   answer("/api/storage"); await settle();
-  assert.match(last(), /<b>321 GiB<\/b> free of 400/);
+  assert.match(last(), /321 GiB of 400 GiB is free/);
   assert.doesNotMatch(last(), /old-data/);
   answer("/api/volumes/old-copies"); await settle();
   assert.match(last(), /old-data/);
-  for (const p of ["/api/storage/classes", "/api/storage/v2", "/api/longhorn/capacity", "/api/storage/forecast", "/api/volumes/other"]) answer(p);
+  for (const p of ["/api/storage/forecast", "/api/volumes/other"]) answer(p);
   await done;
   assert.match(last(), /scratch-cache/);
-  assert.match(last(), /Filling up/);
+  assert.match(last(), /id="volOldCopies"[\s\S]*old-data/, "the old copy is in its own section");
   assert.doesNotMatch(last(), /Reading the/);
 });
 
@@ -117,7 +144,7 @@ test("another visit to the page does not show the last visit's parts as current"
   ctx.viewStorage();
   await settle();
   answer("/api/volumes"); await settle();
-  assert.match(last(), /Reading the totals/);
+  assert.match(last(), /Reading the free space/);
   assert.doesNotMatch(last(), /old-data/);
 });
 

@@ -55,6 +55,42 @@ async function look(browser, now, label) {
   return { runs: week.length, today: today.length, after: week.filter(r => r.at >= midnight && r.at < utcMidnight).length };
 }
 
+// A browser set to German (#1799): the browser's own date formatting would say "Sa., 26. Sept.", but the page's
+// sentences are English, so its dates are too, on the same 24-hour clock.
+async function inGerman() {
+  const german = await chromium.launch({ headless: true, args: ["--lang=de"] });
+  try {
+    const context = await german.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: "Pacific/Auckland", locale: "de-DE" });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.clock.setFixedTime(new Date("2026-09-26T01:00:00Z"));
+    await page.goto(`${base}/?demo=1`, { waitUntil: "networkidle" });
+    assert.match(await page.evaluate(() => `${navigator.language} ${new Intl.DateTimeFormat().resolvedOptions().locale}`), /^de\S* de/, "the browser really is German");
+    await page.evaluate(() => go("schedule-week"));
+    await page.locator('table[data-sort="schedule-week"]').waitFor();
+    const week = await rows(page);
+    assert.ok(week.length > 5, "German browser: the demo's week has runs");
+    for (const r of week) assert.match(r.text, /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2,3}, \d\d:\d\d$/, `German browser: ${r.text} is an English date on a 24-hour clock`);
+    assert.deepEqual(errors, [], "German browser: no page errors");
+    await page.evaluate(() => { settingsTab("you"); go("settings"); });
+    await page.selectOption("#optDateOrder", "iso");
+    await page.selectOption("#optClockFormat", "12");
+    assert.match(await page.locator("#optTimeExample").textContent(), /2026-05-23, 03:09 PM/);
+    await page.reload({waitUntil:"networkidle"});
+    await page.evaluate(() => { settingsTab("you"); go("settings"); });
+    await page.locator("#optTimeExample").waitFor();
+    assert.equal(await page.inputValue("#optDateOrder"), "iso");
+    assert.equal(await page.inputValue("#optClockFormat"), "12");
+    assert.equal(await page.locator("#optTimeZone").textContent(), "Pacific/Auckland");
+    assert.deepEqual(errors, [], "Changing display preferences keeps the schedule's time zone");
+    await context.close();
+    return week.length;
+  } finally {
+    await german.close();
+  }
+}
+
 const browser = await chromium.launch({ headless: true });
 try {
   // Saturday 13:00 NZST: the nightly 02:00 UTC runs fall at 14:00 today, and at 15:00 NZDT after the change.
@@ -65,6 +101,8 @@ try {
   assert.ok(weekday.today > 0 && weekday.after > 0, "Wednesday evening: runs on both sides of Auckland's midnight, before UTC's");
   // 23:50 NZST: ten minutes of today left.
   const late = await look(browser, Date.parse("2026-09-26T11:50:00Z"), "ten to midnight");
+  const germanRuns = await inGerman();
+  console.log(`Schedule week zones passed: ${germanRuns} runs in English dates in a German browser,`);
   console.log(`Schedule week zones passed: ${evening.runs} runs (${evening.today} today), ${weekday.today} today and ${weekday.after} after midnight on Wednesday, ${late.today} today at ten to midnight in Pacific/Auckland`);
 } finally {
   await browser.close();

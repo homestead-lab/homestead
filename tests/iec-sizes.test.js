@@ -4,8 +4,9 @@
 // second (Mb/s, Gb/s); a copy's speed is bytes, so MiB/s.
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { isDemoFile } = require("./helpers/demo-source");
 
-const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "demo.js");
+const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !isDemoFile(f));
 const lines = files.flatMap(f => fs.readFileSync(`web/js/${f}`, "utf8").split("\n").map((line, i) => [`${f}:${i + 1}`, line]));
 
 test("no view labels a size in decimal units", () => {

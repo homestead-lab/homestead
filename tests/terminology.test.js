@@ -7,8 +7,9 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { prose, hold } = require("./helpers/prose");
+const { isDemoFile } = require("./helpers/demo-source");
 
-const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && f !== "demo.js");
+const files = fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !isDemoFile(f));
 const html = fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, "");
 const pieces = files.flatMap(f => prose(fs.readFileSync(`web/js/${f}`, "utf8")).map(p => ({ ...p, file: f })))
   .concat([...html.matchAll(/>([^<>]*\s[^<>]*)</g)].map(m => ({ text: m[1], file: "index.html" })));
@@ -40,7 +41,7 @@ test("a VM's power and moves are Shut down, Force off and Move to another host; 
 });
 
 test("small drifts: Jobs, Ports and uplinks, and a DHCP reservation said one way", () => {
-  const all = files.map(f => [f, fs.readFileSync(`web/js/${f}`, "utf8")]).concat([["demo.js", fs.readFileSync("web/js/demo.js", "utf8")]]);
+  const all = files.map(f => [f, fs.readFileSync(`web/js/${f}`, "utf8")]).concat(require("./helpers/demo-source").files().map(f => [f, require("./helpers/demo-source").text(f)]));
   const said = re => all.flatMap(([f, src]) => prose(src).filter(p => re.test(p.text)).map(p => `${f}: ${p.text.trim().slice(0, 60)}`));
   assert.deepEqual(said(/job tray|active-jobs tray/), [], "say Jobs");
   assert.deepEqual(said(/Host ports/), [], "say Ports and uplinks");

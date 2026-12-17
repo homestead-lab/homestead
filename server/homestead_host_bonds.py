@@ -14,10 +14,11 @@ time:
    sent - a NIC in use elsewhere, one without link, the last member with link
    taken out, 802.3ad without the switch confirmed, another host mid-change,
    the other servers not all Ready;
-3. change: netplan's files are copied aside and a rollback is armed first, as
-   a systemd timer on the host (put the copies back, apply). The new files
-   must pass `netplan generate`; they are applied, detached, a few seconds
-   later;
+3. change: netplan's files are copied aside and the new ones written; they
+   must pass `netplan generate`. A rollback is armed, as a systemd timer on
+   the host (put the copies back, apply), before the new files are applied,
+   detached, a few seconds later. Any failure before that puts the copies
+   back at once;
 4. check, from Homestead: the address on the interface that carries it, the
    default route by it, the gateway answering, every member in the bond with
    link, and for 802.3ad the switch answering LACP. Only then is the rollback
@@ -45,6 +46,7 @@ import homestead_host_network_job as NETWORK_JOB
 import homestead_hostrun as HOSTRUN
 import homestead_kube as KUBE
 import homestead_names as NAMES
+import homestead_nic_riders as RIDERS
 import homestead_operations as OPS
 import homestead_pod_exec as POD_EXEC
 import homestead_routes as ROUTER
@@ -71,6 +73,9 @@ LACP_UNIT = "homestead-bond-lacp"
 # answer LACP: an 802.3ad bond with no partner can carry nothing, so Homestead
 # may not reach the host to see it - the host checks for itself.
 LACP_FAILED = "/run/homestead-bond-lacp-failed"
+# Left by the rollback when it runs: after a confirm whose answer was lost,
+# the check tells a host that kept the change from one that put it back.
+ROLLED_BACK = "/run/homestead-bond-rolled-back"
 NAME = re.compile(r"[A-Za-z0-9_.:-]{1,15}")
 MODES = ("active-backup", "802.3ad", "balance-alb", "balance-tlb")
 
@@ -140,13 +145,16 @@ if kind == "bond":
     b = f"/sys/class/net/{iface}/bonding"
     bond = {"mode": (read(b + "/mode") or "").split(" ")[0], "slaves": (read(b + "/slaves") or "").split(),
             "active": read(b + "/active_slave") or ""}
-under = []
+under, under_kinds = [], {}
 if kind == "bridge":
     under = sorted(os.listdir(f"/sys/class/net/{iface}/brif")) if os.path.isdir(f"/sys/class/net/{iface}/brif") else []
+    # A VM's or pod's veth or tap sits on the bridge too: only a bond or a NIC carries the host.
+    under_kinds = {p: "bond" if os.path.isdir(f"/sys/class/net/{p}/bonding") else
+                      "nic" if os.path.exists(f"/sys/class/net/{p}/device") else "other" for p in under}
 print("FACTS " + json.dumps({"iface": iface, "kind": kind, "address": address, "dhcp": dhcp, "gateway": gw,
                              "netplan": netplan == "1", "networkd": networkd == "1", "nm": nm == "1", "systemd_run": run == "1",
                              "pyyaml": pyyaml, "armed": armed == "1", "services": services.split(), "flannel_iface": flannel == "1",
-                             "nics": nics, "files": files, "bond": bond, "bridge_ports": under,
+                             "nics": nics, "files": files, "bond": bond, "bridge_ports": under, "bridge_port_kinds": under_kinds,
                              "bond_exists": os.path.exists("/sys/class/net/__BOND__"),
                              # Left behind, empty, when netplan stopped naming it.
                              "bond_empty": os.path.exists("/sys/class/net/__BOND__") and
@@ -206,16 +214,23 @@ def describe(facts):
     if kind == "nic":
         out.update(shape="nic", carrier_nic=iface, file=_where(facts, iface)[0])
     elif kind == "bridge":
-        ports = facts.get("bridge_ports") or []
-        bond = next((p for p in ports if p not in nics), "")
+        ports, kinds = facts.get("bridge_ports") or [], facts.get("bridge_port_kinds") or {}
+
+        def port_kind(port):
+            # A VM's or pod's veth or tap on the bridge carries nothing of the host's (#1703).
+            return kinds.get(port) or ("nic" if port in nics else "bond" if _where(facts, port)[1] == "bonds" else "other")
+
+        bonds = [p for p in ports if port_kind(p) == "bond"]
+        carriers = [p for p in ports if port_kind(p) == "nic"]
         out.update(bridge=iface, file=_where(facts, iface)[0])
-        if bond:
+        if len(bonds) == 1 and not carriers:
+            bond = bonds[0]
             path, section = _where(facts, bond)
             spec = ((facts.get("files") or {}).get(path, {}).get("bonds") or {}).get(bond) or {}
             out.update(shape="bridge-bond", bond=bond, members=list(spec.get("interfaces") or []),
                        mode=str((spec.get("parameters") or {}).get("mode") or "active-backup"))
-        elif len(ports) == 1:
-            out.update(shape="bridge", carrier_nic=ports[0])
+        elif len(carriers) == 1 and not bonds:
+            out.update(shape="bridge", carrier_nic=carriers[0])
         else:
             out.update(shape="other")
     elif kind == "bond":
@@ -260,12 +275,14 @@ def _params(mode, primary):
     return params
 
 
-def plan(node, req, facts, busy=None, servers_ready=None):
+def plan(node, req, facts, busy=None, servers_ready=None, riding=None):
     """What a change writes, and what stands in its way. Writes nothing.
 
     req: {action: create | change | remove, members, mode, primary, allow_down, lacp_confirmed}
     busy: another host's network change in progress (its title), or "".
     servers_ready: (ready, total[, down by their clock]) of the cluster's other servers, or None.
+    riding: riding(interfaces, into) -> refusals for the VMs and apps whose LAN
+    networks use them (homestead_nic_riders.refusals, bound to the host), or None.
     """
     shape = describe(facts)
     action = str(req.get("action") or ("change" if shape["bond"] else "create"))
@@ -337,6 +354,14 @@ def plan(node, req, facts, busy=None, servers_ready=None):
         if len(speeds) > 1:
             warnings.append(f"The NICs run at different speeds ({', '.join(f'{s} Mb/s' for s in sorted(speeds))}). "
                             "The bond is as fast as the one carrying traffic.")
+    recreate = (action == "remove" or action == "change" and mode != (shape["mode"] or mode)
+                or action == "create" and bool(facts.get("bond_empty")))
+    if riding:
+        # A NIC carrying a VM's macvtap or an app's macvlan cannot be enslaved,
+        # and a bond deleted takes the devices on it away (#1703).
+        refusals += riding([m for m in members if m not in current] if action != "remove" else [], "a bond")
+        if recreate and action != "create":
+            refusals += riding([shape["bond"]], None)
     primary = str(req.get("primary") or (shape["carrier_nic"] if action == "create" else "") or
                   (members[0] if members else ""))
     if mode == "active-backup" and primary and primary not in members:
@@ -359,8 +384,7 @@ def plan(node, req, facts, busy=None, servers_ready=None):
             # just before netplan makes it again, in the same detached step.
             # Going back to one NIC deletes it too: netplan leaves a bond it no
             # longer names in place, empty, and the next bond would be refused.
-            "recreate": action == "remove" or action == "change" and mode != (shape["mode"] or mode)
-                        or action == "create" and bool(facts.get("bond_empty"))}
+            "recreate": recreate}
     after = (shape["bridge"] or (keep if action == "remove" else bond))
     out = {"node": node, "action": action, "shape": shape, "bond": bond, "members": members, "mode": mode, "primary": primary,
            "keep": keep, "address": facts.get("address", ""), "carries_on": after, "renamed": renamed,
@@ -438,29 +462,43 @@ def change_script(spec, stamp):
     # 802.3ad: the host itself checks for a partner a minute after the change
     # and, with none, puts its old network back at once and says why.
     lacp_watch = "" if (spec.get("params") or {}).get("mode") != "802.3ad" else (
-        f"systemd-run --unit={LACP_UNIT} --on-active={3 + LACP_WAIT} /bin/sh -c '"
+        'WHY="the LACP check could not be set up"\n'
+        f"systemd-run --collect --unit={LACP_UNIT} --on-active={3 + LACP_WAIT} /bin/sh -c '"
         f"P=$(cat /sys/class/net/{spec['bond']}/bonding/ad_partner_mac 2>/dev/null); "
         f"if [ -z \"$P\" ] || [ \"$P\" = 00:00:00:00:00:00 ]; then touch {LACP_FAILED}; systemctl start {UNIT}.service; fi' >/dev/null\n")
     arg = json.dumps(spec).replace("'", "'\"'\"'")
+    cloud = "/etc/cloud/cloud.cfg.d/99-homestead-bond.cfg"
+    # Until the OK line, any failure - the edit, netplan generate, a unit that
+    # cannot be made - stops what was armed and puts the old files back, so a
+    # host the job calls "not changed" is not changed, even at its next boot (#1703).
+    # The apply comes last: once it is scheduled, the rollback and the LACP
+    # watch already are.
     return f"""set -e
+DONE=
 mkdir -p {backup}
 cp -a /etc/netplan/. {backup}/
+WHY="the new configuration could not be written"
+trap 'if [ -z "$DONE" ]; then set +e; systemctl stop {UNIT}.timer {LACP_UNIT}.timer 2>/dev/null; rm -f /etc/netplan/*.yaml; if cp -a {backup}/. /etc/netplan/; then BACK="the old configuration is back"; else BACK="the old configuration could not be put back, so copy it back from {backup} by hand"; fi; rm -f {cloud}; echo "ERR $WHY; $BACK"; fi' EXIT
 python3 - '{arg}' <<'PY'
 {EDIT}
 PY
 if grep -qs cloud-init /etc/netplan/*.yaml {backup}/*.yaml; then
   mkdir -p /etc/cloud/cloud.cfg.d
-  echo "network: {{config: disabled}}" > /etc/cloud/cloud.cfg.d/99-homestead-bond.cfg
+  echo "network: {{config: disabled}}" > {cloud}
 fi
 if ! netplan generate 2>/tmp/homestead-netplan.err; then
-  rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f /etc/cloud/cloud.cfg.d/99-homestead-bond.cfg
-  echo "ERR netplan did not accept the new configuration ($(head -c 200 /tmp/homestead-netplan.err)); the old one is back"
+  WHY="netplan did not accept the new configuration ($(head -c 200 /tmp/homestead-netplan.err))"
   exit 1
 fi
-rm -f {LACP_FAILED}
-systemd-run --unit={UNIT} --on-active={ROLLBACK_SECONDS} /bin/sh -c 'systemctl stop {UNIT}.timer {LACP_UNIT}.timer 2>/dev/null; rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f /etc/cloud/cloud.cfg.d/99-homestead-bond.cfg; ip link delete {spec["bond"]} 2>/dev/null; netplan apply' >/dev/null
-systemd-run --unit=homestead-bond-apply --on-active=3 /bin/sh -c '{f"ip link delete {spec['bond']} 2>/dev/null; " if spec.get("recreate") else ""}netplan apply' >/dev/null
-{lacp_watch}echo "OK {backup}"
+rm -f {LACP_FAILED} {ROLLED_BACK}
+# A unit of the same name left failed would refuse the new one.
+systemctl reset-failed {UNIT}.service {UNIT}.timer {LACP_UNIT}.service {LACP_UNIT}.timer homestead-bond-apply.service homestead-bond-apply.timer 2>/dev/null || true
+WHY="the rollback could not be set up"
+systemd-run --collect --unit={UNIT} --on-active={ROLLBACK_SECONDS} /bin/sh -c 'touch {ROLLED_BACK}; systemctl stop {UNIT}.timer {LACP_UNIT}.timer 2>/dev/null; rm -f /etc/netplan/*.yaml; cp -a {backup}/. /etc/netplan/; rm -f {cloud}; ip link delete {spec["bond"]} 2>/dev/null; netplan apply' >/dev/null
+{lacp_watch}WHY="the change could not be scheduled"
+systemd-run --collect --unit=homestead-bond-apply --on-active=3 /bin/sh -c '{f"ip link delete {spec['bond']} 2>/dev/null; " if spec.get("recreate") else ""}netplan apply' >/dev/null
+DONE=1
+echo "OK {backup}"
 """
 
 
@@ -480,6 +518,7 @@ GW=$(ip -4 route show default | awk '{{print $3; exit}}')
 {lacp}
 systemctl is-active -q {UNIT}.timer && echo "ARMED"
 [ -f {LACP_FAILED} ] && echo "LACPFAILED"
+[ -f {ROLLED_BACK} ] && echo "ROLLEDBACK"
 echo END"""
 
 
@@ -503,10 +542,18 @@ def summary(node, facts):
             "modes": list(MODES), "rollback_seconds": ROLLBACK_SECONDS}
 
 
+def riding_on(node, facts=None):
+    """plan()'s riding, for node: from Homestead's own LAN networks and pods.
+    facts (inspect's) say the default route's interface, which a macvlan
+    with no master sits on."""
+    default = (facts or {}).get("iface", "")
+    return lambda interfaces, into: RIDERS.refusals(kget, node, interfaces, into, default)
+
+
 def start(node, req, ops, busy=None, servers_ready=None):
     """Look again, review again, change, and hand the rest to a job. Admin only."""
     facts = inspect(node)
-    p = plan(node, req, facts, busy, servers_ready)
+    p = plan(node, req, facts, busy, servers_ready, riding_on(node, facts))
     if p["refusals"]:
         raise ValueError(f"{node}: {p['refusals'][0]}")
     if req.get("digest") and req["digest"] != p["digest"]:
@@ -562,8 +609,11 @@ class _Spec(NETWORK_JOB.Spec):
                 "GATEWAY": "the gateway answering"}
 
     def also_waiting(self, ref, lines):
-        bonded = ref["action"] == "remove" or all(f"IN {m}" in lines for m in ref["members"])
-        return [] if bonded else ["every member in " + ref["bond"]]
+        missing = [] if ref["action"] == "remove" else [m for m in ref["members"] if f"IN {m}" not in lines]
+        if "ADDR" in lines:
+            # Up on the bond without them: said if the host then puts itself back.
+            ref["not_joined"] = missing
+        return ["every member in " + ref["bond"]] if missing else []
 
     def host_gave_up(self, ref, words):
         if "LACPFAILED" not in words:
@@ -587,8 +637,14 @@ class _Spec(NETWORK_JOB.Spec):
         return ref["carries_on"]
 
     def never_up(self, ref):
+        kept = f"The configuration tried is kept in {ref['backup']} beside the old one"
+        if ref.get("not_joined"):
+            # The kernel refuses a NIC that carries macvtap or macvlan devices (#1703).
+            return (f"{ref['node']} came up with {ref['address']} on {ref['carries_on']}, but {', '.join(ref['not_joined'])} "
+                    f"never joined {ref['bond']}, so {ref['node']} put its old network back by itself. One possible cause: a VM's "
+                    f"or app's LAN network uses {'them' if len(ref['not_joined']) > 1 else 'it'}, and the kernel does not put such a NIC in a bond. {kept}")
         return (f"{ref['node']} did not come up with {ref['address']} on {ref['carries_on']}, so it put its old "
-                f"network back by itself. The configuration tried is kept in {ref['backup']} beside the old one")
+                f"network back by itself. {kept}")
 
     def confirming(self, ref):
         return f"{ref['node']} is up; confirming"
@@ -739,7 +795,8 @@ def review(body):
     """What a bond change would write, and what refuses it, before anything is sent."""
     node = _host(body)
     busy, servers = network_guard(node)
-    found = plan(node, body, inspect(node), busy, servers)
+    facts = inspect(node)
+    found = plan(node, body, facts, busy, servers, riding_on(node, facts))
     found.pop("spec", None)
     return found
 

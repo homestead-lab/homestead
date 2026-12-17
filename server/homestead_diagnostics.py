@@ -15,7 +15,9 @@ import time
 import zipfile
 import urllib.parse
 
+import homestead_leader as LEADER
 import homestead_routes as MODULE_ROUTES
+import homestead_self_health as SELF_HEALTH
 import homestead_shared as SHARED
 
 DIRECTORY = "/data/diagnostics"
@@ -276,16 +278,23 @@ def _collect(record, selected, seconds):
 
     source("platform.json", health)
     if "service" in selected:
-        def service(previous=False):
-            if not POD:
+        def service(previous=False, pod=None):
+            pod = pod or POD
+            if not pod:
                 raise ValueError("pod unavailable")
             query = urllib.parse.urlencode({"timestamps": "true", "sinceSeconds": seconds,
                                            "limitBytes": MAX_SOURCE_BYTES, "tailLines": 5000,
                                            "previous": str(previous).lower()})
-            return READ(f"/api/v1/namespaces/{urllib.parse.quote(NAMESPACE, safe='')}/pods/{urllib.parse.quote(POD, safe='')}/log?{query}", timeout=5)
+            return READ(f"/api/v1/namespaces/{urllib.parse.quote(NAMESPACE, safe='')}/pods/{urllib.parse.quote(pod, safe='')}/log?{query}", timeout=5)
         identifiers.extend([NAMESPACE, POD])
         source("homestead.log", service)
         source("homestead-previous.log", lambda: service(True))
+        # With two or more copies the leader runs the background tasks, so a
+        # package built on another copy also takes the leader's log (#1733).
+        leader = LEADER.status().get("holder") or ""
+        if leader and leader != POD:
+            identifiers.append(leader)
+            source("homestead-leader.log", lambda: service(pod=leader))
     if "cluster" in selected:
         def events():
             rows = READ("/api/v1/events?limit=500", timeout=5)
@@ -299,6 +308,14 @@ def _collect(record, selected, seconds):
             return {"events": out, "limited": bool(rows.get("metadata", {}).get("continue")),
                     "note": "Recent Kubernetes events. Their times may be earlier than the chosen log window."}
         source("cluster-events.json", events)
+
+        def own_health():
+            # Settings > About > Homestead's health (#1733): its tasks, copies,
+            # node probe and permissions, under "Cluster events and health".
+            report = SELF_HEALTH.report()
+            identifiers.extend(_names(report))
+            return report
+        source("self-health.json", own_health)
     if "jobs" in selected:
         def jobs():
             # Job summaries and history only: log readers may open VM consoles.
@@ -306,6 +323,16 @@ def _collect(record, selected, seconds):
             return JOBS.diagnostic_summaries(ids) if JOBS else []
         source("related-jobs.json", jobs)
     return sources, manifest, list(set(filter(None, identifiers)))
+
+
+def _names(report):
+    """The copies' pod and node names in a health report, for the anonymiser
+    (not every "name": a task's name is a plain word)."""
+    replicas = report.get("replicas") if isinstance(report.get("replicas"), dict) else {}
+    names = [report.get("identity"), replicas.get("leader")]
+    for pod in replicas.get("pods") or []:
+        names += [pod.get("name"), pod.get("node")]
+    return [name for name in names if isinstance(name, str) and name]
 
 
 def prepare(report_id, owner, title, comment, selected, seconds=900):

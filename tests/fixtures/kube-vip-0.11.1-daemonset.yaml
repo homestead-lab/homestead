@@ -1,0 +1,74 @@
+# Source: kube-vip/templates/daemonset.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kube-vip
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-vip
+      app.kubernetes.io/instance: kube-vip
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: 1
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kube-vip
+        app.kubernetes.io/instance: kube-vip
+    spec:
+      containers:
+      - args:
+          - manager
+        env:
+          - name: "cp_enable"
+            value: "false"
+          - name: "lb_class_name"
+            value: "kube-vip.io/kube-vip-class"
+          - name: "lb_class_only"
+            value: "true"
+          - name: "lb_enable"
+            value: "false"
+          - name: "lb_port"
+            value: "6443"
+          - name: "prometheus_server"
+            value: ":2112"
+          - name: "svc_election"
+            value: "false"
+          - name: "svc_enable"
+            value: "true"
+          - name: "vip_arp"
+            value: "true"
+          - name: "vip_interface"
+            value: "ens3"
+          - name: "vip_leaderelection"
+            value: "true"
+          - name: "vip_subnet"
+            value: "32"
+        image: ghcr.io/kube-vip/kube-vip:v1.2.3
+        imagePullPolicy: IfNotPresent
+        name: kube-vip
+        resources:
+          {}
+        securityContext:
+          capabilities:
+            add:
+            - NET_ADMIN
+            - NET_RAW
+            drop:
+            - ALL
+      hostNetwork: true
+      serviceAccountName: kube-vip
+      tolerations:
+        - effect: NoSchedule
+          key: node-role.kubernetes.io/control-plane
+          operator: Exists
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: node-role/tiebreaker
+                operator: DoesNotExist

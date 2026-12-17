@@ -18,6 +18,7 @@ homestead_workloads and homestead_lifecycle already have.
 import json
 import re
 
+import homestead_kube as KUBE
 import homestead_names as NAMES
 import homestead_namespaces as NAMESPACES
 
@@ -104,11 +105,21 @@ def services_for(ns, app, deployments, services):
     [{"name", "ports": [TCP ports]}]. An ExternalName Service, one with no
     selector, or one that publishes pods before they are ready would answer
     at once, so they don't count. A headless Service resolves to the pods
-    themselves, so only a port that is its own target counts there."""
+    themselves, so only a port that is its own target counts there. The ones
+    that select only this app come first, so the default (found[0]) is its own
+    Service; a Service shared with other apps in the namespace comes after
+    them, never dropped, and each group keeps the list's order."""
+    import homestead_app_links as APP_LINKS  # in the function: it imports this module
     dep = next((d for d in deployments if _ref(d) == (ns, app)), None)
     if dep is None:
         return []
     labels = ((((dep.get("spec") or {}).get("template") or {}).get("metadata") or {}).get("labels") or {})
+    # A named targetPort: the first container port of that name, as Kubernetes resolves it.
+    named = {}
+    for c in _pod_spec(dep).get("containers") or []:
+        for p in c.get("ports") or []:
+            if isinstance(p, dict) and p.get("name"):
+                named.setdefault(p["name"], p.get("containerPort"))
     found = []
     for svc in services:
         if _meta(svc).get("namespace") != ns:
@@ -121,9 +132,13 @@ def services_for(ns, app, deployments, services):
         headless = spec.get("clusterIP") == "None"
         ports = [p["port"] for p in spec.get("ports") or []
                  if isinstance(p.get("port"), int) and str(p.get("protocol") or "TCP").upper() == "TCP"
-                 and (not headless or p.get("targetPort") in (None, p["port"]))]
+                 and (not headless or p.get("targetPort") in (None, p["port"])
+                      or (isinstance(p.get("targetPort"), str) and named.get(p["targetPort"]) == p["port"]))]
         if ports:
-            found.append({"name": _meta(svc).get("name", ""), "ports": ports})
+            found.append({"name": _meta(svc).get("name", ""), "ports": ports, "_shared": bool(APP_LINKS._owners(svc, deployments, (ns, app)))})
+    found.sort(key=lambda f: f["_shared"])
+    for f in found:
+        del f["_shared"]
     return found
 
 
@@ -233,13 +248,11 @@ def clean(dep, value, deployments, services):
 
 
 # ---- the start gate ---------------------------------------------------------
-# alpine 3.24.3 (busybox 1.37.0 nc and sh), by its multi-arch index digest,
-# resolved 2026-10-22. The same repository Homestead already uses
-# (homestead_volowner.IMAGE), so an air-gapped mirror has it. Changing it
-# changes every gate, and so restarts every gated app once: bump it only
-# with a reason (a fix to busybox nc or sh).
-GATE_IMAGE = ("docker.io/library/alpine:3.24"
-              "@sha256:71e9b7bae160ba167fa17414401b94cbcdaf3c32feeab9298bd794a2a0614c35")
+# Homestead's own image (busybox nc and sh), of the release that writes the
+# gate. A gate keeps the image it was written with, the pinned stock alpine
+# of earlier releases included, until its setting changes (_matches), so an
+# upgrade of Homestead restarts no gated app.
+GATE_IMAGE = NAMES.HELPER_IMAGE
 # Fixed text: names reach it only through env (HS_AFTER, HS_TIMEOUT,
 # HS_ON_TIMEOUT), so nothing a person types becomes shell. It never exits
 # non-zero, which would put the pod in Init:CrashLoopBackOff and delay its
@@ -281,7 +294,10 @@ def render(setting):
 
 def _matches(have, want):
     """have is want, give or take what the API server fills in when it
-    stores a template (terminationMessagePath and the like)."""
+    stores a template (terminationMessagePath and the like) and the release
+    of the helper image it was written with."""
+    if NAMES.written_helper_image(have.get("image")):
+        want = {**want, "image": have["image"]}
     return all(have.get(key) == value for key, value in want.items())
 
 
@@ -332,9 +348,33 @@ def gate_state(dep):
 
 # ---- saving it ---------------------------------------------------------------
 
+def targets(deployments, statefulsets):
+    """The apps a rule may name: shallow copies with "kind" set from the list
+    each came from (an API server's list items carry no kind), Deployments
+    first. A rule names {ns, app} only, so a StatefulSet with a Deployment's
+    ns/name is left out: the Deployment wins. The inputs are not changed."""
+    seen = set()
+    out = []
+    for kind, rows in (("Deployment", deployments), ("StatefulSet", statefulsets)):
+        for row in rows or []:
+            ref = _ref(row)
+            if ref in seen:
+                continue
+            seen.add(ref)
+            out.append({**row, "kind": kind})
+    return out
+
+
+def workloads(get):
+    """Every Deployment and StatefulSet, as targets() tags them. A list that
+    cannot be read raises: a guess would call an app gone (#620)."""
+    return targets(KUBE.items("/apis/apps/v1/deployments", read=get),
+                   KUBE.items("/apis/apps/v1/statefulsets", read=get))
+
+
 def lists(get):
-    """Every Deployment and Service, which the checks need."""
-    return (get("/apis/apps/v1/deployments").get("items", []) or [],
+    """Every Deployment, StatefulSet and Service, which the checks need."""
+    return (workloads(get),
             get("/api/v1/services").get("items", []) or [])
 
 
@@ -415,10 +455,9 @@ def _image_wanted(deployments, get):
     and a cold boot with the internet down could not pull it."""
     if any(c.get("name") == GATE for d in deployments for c in _pod_spec(d).get("initContainers") or []):
         return False
-    digest = GATE_IMAGE.split("@", 1)[1]
     for node in get("/api/v1/nodes").get("items", []) or []:
         for image in (node.get("status") or {}).get("images") or []:
-            if any(name.endswith("@" + digest) for name in image.get("names") or []):
+            if GATE_IMAGE in (image.get("names") or []):
                 return False
     return True
 
@@ -443,8 +482,12 @@ def _setting_of(dep):
 
 def form(ns, name):
     """Edit's Starts after: the setting, who applies the app, the gate as it
-    is, the apps it may start after, and for a managed app the lines to
-    commit."""
+    is, the apps it may start after, for a managed app the lines to commit,
+    and the rules worth adding (hints), which Edit lists first. It runs on
+    the request thread, so it uses only a links reading already kept
+    (homestead_app_links.kept_links): a cold one could spend the request's
+    deadline. With none kept there is no hint."""
+    import homestead_app_links as APP_LINKS
     import homestead_lifecycle as LC
     ns, name = LC.dns_label(ns, "namespace"), LC.dns_label(name, "app name")
     dep = LC.kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
@@ -454,15 +497,18 @@ def form(ns, name):
     gate = gate_state(dep)
     if owner and gate == "missing":
         gate = "not-committed"
-    candidates = [{"ns": d_ns, "app": d_name, "services": services_for(d_ns, d_name, deployments, services)}
-                  for d_ns, d_name in sorted(_ref(d) for d in deployments)
+    candidates = [{"ns": d_ns, "app": d_name, "kind": d.get("kind"),
+                   "stopped": not ((d.get("spec") or {}).get("replicas") or 0),
+                   "services": services_for(d_ns, d_name, deployments, services)}
+                  for d in sorted(deployments, key=_ref) for d_ns, d_name in [_ref(d)]
                   if (d_ns, d_name) != (ns, name) and not (never_gated(d_ns, d_name) and not _is_self(d_ns, d_name))]
     return {"after": (setting or {}).get("after", []),
             "timeout": (setting or {}).get("timeout", TIMEOUT[1]),
             "on_timeout": (setting or {}).get("on_timeout", ON_TIMEOUT[0]),
             "unreadable": bool((read(dep) or {}).get("unreadable")),
             "managed_by": (owner or {}).get("by"), "gate": gate, "candidates": candidates,
-            "git": git_lines(dep, setting) if owner else ""}
+            "git": git_lines(dep, setting) if owner else "",
+            "hint": hints(dep, APP_LINKS.links_of(APP_LINKS.kept_links()), deployments, services)}
 
 
 def _is_self(ns, name):
@@ -600,7 +646,7 @@ def waits_for(ns, name, get):
     dep = get(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
     if not after_of(dep):
         return []
-    return stopped_dependencies(dep, get("/apis/apps/v1/deployments").get("items", []) or [])
+    return stopped_dependencies(dep, workloads(get))
 
 
 # ---- what the person is told: rows, alerts, flow ------------------------------
@@ -619,10 +665,11 @@ def _gate_status(pod):
                  if s.get("name") == GATE), None)
 
 
-def pod_wait(dep, pods, deployments):
+def pod_wait(dep, pods, deployments, unread=False):
     """From the pods the Apps list has already read: {"waiting_for", "since"}
     while a gate waits, {"started_without", "at"} when the newest pod's gate
-    gave up waiting, else None."""
+    gave up waiting, else None. unread: an app not in deployments may be a
+    StatefulSet that could not be listed, so it is not named as down."""
     setting = _setting_of(dep)
     if not setting:
         return None
@@ -630,8 +677,9 @@ def pod_wait(dep, pods, deployments):
     running = [_epoch(((_gate_status(p) or {}).get("state") or {}).get("running", {}).get("startedAt"))
                for p in pods if ((_gate_status(p) or {}).get("state") or {}).get("running")]
     if running:
-        down = [a["app"] for a in setting["after"] if (a["ns"], a["app"]) not in by_ref
-                or not ((by_ref[(a["ns"], a["app"])].get("status") or {}).get("readyReplicas") or 0)]
+        down = [a["app"] for a in setting["after"] if ((a["ns"], a["app"]) not in by_ref and not unread)
+                or ((a["ns"], a["app"]) in by_ref
+                    and not ((by_ref[(a["ns"], a["app"])].get("status") or {}).get("readyReplicas") or 0))]
         return {"waiting_for": down or [a["app"] for a in setting["after"]], "since": min(running)}
     # Every pod of the template the newest one runs: with several copies,
     # any one that gave up started without its apps.
@@ -669,19 +717,103 @@ def waiting_in_gate(dep, get):
     return [a["app"] for a in setting["after"]], setting["timeout"]
 
 
-def row_fields(dep, pods, deployments):
+def row_fields(dep, pods, deployments, unread=False):
     """What the Apps list shows of it: the apps it starts after, its gate,
-    whether a pod is waiting, and the setting the alerts read."""
+    whether a pod is waiting, and the setting the alerts read. unread: some
+    of the apps it may wait for could not be listed (the StatefulSets), so
+    one not in deployments is not known to be gone: "gone" is then None."""
     setting = _setting_of(dep)
     existing = {_ref(d) for d in deployments}
+    gone = (lambda ref: None if ref not in existing else False) if unread else (lambda ref: ref not in existing)
     return {"starts_after": [a["app"] for a in (setting or {}).get("after", [])],
             "start_unreadable": bool((read(dep) or {}).get("unreadable")),
             "start_gate": gate_state(dep),
-            "start_wait": pod_wait(dep, pods, deployments),
+            "start_wait": pod_wait(dep, pods, deployments, unread),
             "start_setting": None if not setting else {
-                "after": [{"ns": a["ns"], "app": a["app"], "gone": (a["ns"], a["app"]) not in existing}
+                "after": [{"ns": a["ns"], "app": a["app"], "gone": gone((a["ns"], a["app"]))}
                           for a in setting["after"]],
                 "timeout": setting["timeout"], "on_timeout": setting["on_timeout"], "managed": bool(_managed(dep))}}
+
+
+# ---- hints: a rule worth adding ------------------------------------------------
+# A link (homestead_app_links) from an app to the database, cache or broker its
+# settings name, with no rule for it yet. A wrong hint costs a real init
+# container and a restart of the app, so when in doubt there is none.
+HINT_PROVIDES = ("database", "cache", "broker")
+HINT_TARGETS = ("Deployment", "StatefulSet")
+
+
+def _hintable(link):
+    """The link's own conditions: a Deployment uses it (only a Deployment can
+    wait), it is a Deployment or StatefulSet that provides a database, cache
+    or broker, its Service selects that one app, and a Service of it can show
+    it is ready (gate)."""
+    gate = link.get("gate") if isinstance(link, dict) else None
+    return (isinstance(gate, dict) and isinstance(gate.get("service"), str) and _int(gate.get("port"), 1, 65535)
+            and link.get("user_kind") == "Deployment" and link.get("workload") in HINT_TARGETS
+            and link.get("provides") in HINT_PROVIDES and _int(link.get("owners"), 1, 1))
+
+
+def _stopped(ref, workloads):
+    """Whether the app ref is scaled to 0 in workloads (targets())."""
+    for workload in workloads:
+        if _ref(workload) == ref:
+            return (workload.get("spec") or {}).get("replicas", 1) == 0
+    return False
+
+
+def hints(dep, links, workloads, services):
+    """The Starts after rules to offer dep: [{"ns", "app", "service", "port",
+    "provides"}], no env name. links is homestead_app_links.links_of() (None
+    when the links could not be read); workloads (targets()) and services are
+    a fresh read, None when one could not be read: then there are none. Each
+    rule must pass clean(), as a save would, with the stored rules and the
+    hints before it: no loop, not itself, a Service that can show readiness,
+    a port it has, cluster DNS. Never for an app that is never gated, a
+    setting that cannot be read, a target that is never gated (Homestead
+    itself excepted, as form() offers it), past MAX_AFTER rules, a target
+    that is stopped (replicas 0), or a target that uses dep in turn."""
+    if links is None or workloads is None or services is None:
+        return []
+    ns, name = _ref(dep)
+    stored = read(dep)
+    if never_gated(ns, name) or (stored or {}).get("unreadable"):
+        return []
+    setting = stored or {"after": [], "timeout": TIMEOUT[1], "on_timeout": ON_TIMEOUT[0]}
+    named = {(a["ns"], a["app"]) for a in setting["after"]}
+    rules, out = list(setting["after"]), []
+    for link in links.get((ns, name)) or []:
+        if len(rules) >= MAX_AFTER:
+            break
+        if not _hintable(link):
+            continue
+        ref = (link.get("ns"), link.get("app"))
+        if ref in named or (never_gated(*ref) and not _is_self(*ref)):
+            continue
+        if _stopped(ref, workloads):
+            continue   # the app would wait for it until it is started
+        if any((back.get("ns"), back.get("app")) == (ns, name) for back in links.get(ref) or [] if isinstance(back, dict)):
+            continue   # each uses the other: which starts first is a guess
+        rule = {"ns": ref[0], "app": ref[1], "service": link["gate"]["service"], "port": link["gate"]["port"]}
+        try:
+            clean(dep, {**setting, "after": rules + [rule]}, workloads, services)
+        except ValueError:
+            continue
+        named.add(ref)
+        rules.append(rule)
+        out.append({**rule, "provides": link["provides"]})
+    return out
+
+
+def may_hint(links):
+    """Whether any link could become a hint: the Apps list then reads the
+    StatefulSets fresh, as for a setting, to check it."""
+    return any(_hintable(link) for found in (links or {}).values() for link in found or [])
+
+
+def row_hints(found):
+    """What an Apps row carries of its hints: the app and what it provides."""
+    return [{"ns": h["ns"], "app": h["app"], "provides": h["provides"]} for h in found]
 
 
 def _words(names):
@@ -718,7 +850,10 @@ def alert_facts(workloads, now=None):
                                   f"for {_span(setting['timeout'])}. Start it, or set {name} to Start anyway.",
                           "resolved": f"{name} started", "href": href, "signals": {}})
         gone = [a["app"] for a in (setting or {}).get("after", []) if a.get("gone")]
-        if gone:
+        if any(a.get("gone") is None for a in (setting or {}).get("after", [])):
+            # Not known (a list could not be read): held, neither raised nor cleared.
+            facts.append({"unknown_key": f"starts-after:gone:{ns}/{name}"})
+        elif gone:
             facts.append({"key": f"starts-after:gone:{ns}/{name}", "category": "degraded", "severity": "degraded",
                           "title": f"{name} waits for {_words(gone)}, which no longer exists",
                           "body": f"Remove it from Starts after in {name}'s Edit. Until then, each start of {name} "
@@ -759,7 +894,7 @@ def alert_facts(workloads, now=None):
 def row_unread():
     """The row's fields when they could not be worked out: empty, and said."""
     return {"starts_after": [], "start_unreadable": True, "start_gate": "differs", "start_wait": None,
-            "start_setting": None, "start_note": "its Starts after setting could not be read"}
+            "start_setting": None, "start_note": "its Starts after setting could not be read", "start_hint": []}
 
 
 def flow_after(dep):

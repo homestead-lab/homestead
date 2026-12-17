@@ -9,7 +9,6 @@
    stops every helper this opened and waits until each has gone. */
 
 const FM = { panes: [], active: 0, open: false, volumes: [], volumesUnread: "", lastSeen: 0, editing: null, busy: "" };
-const FM_IDLE = 60;
 const FM_CHUNK = 3 * 1024 * 1024;
 
 function fmHeaders() {
@@ -409,13 +408,17 @@ window.fmTransfer = async move => {
     const answer = await fmPost("/api/files/transfer", { from, to, paths, move });
     if (answer.done) return;
     let job = answer.job;
-    while (job.status === "running") {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      if (!FM.open) return;
-      job = await fmGet(`/api/files/transfer?id=${encodeURIComponent(job.id)}`);
-      FM.busy = `${move ? "Moving" : "Copying"} ${what} to ${to.pvc} · ${fileSize(job.bytes)}`; fmPaintActions();
-      fmTouch(true);
-    }
+    // Closing now asks first: the server keeps both helpers until it ends.
+    FM.copying = move ? "move" : "copy";
+    try {
+      while (job.status === "running") {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        if (!FM.open) return;
+        job = await fmGet(`/api/files/transfer?id=${encodeURIComponent(job.id)}`);
+        FM.busy = `${move ? "Moving" : "Copying"} ${what} to ${to.pvc} · ${fileSize(job.bytes)}`; fmPaintActions();
+        fmTouch(true);
+      }
+    } finally { FM.copying = ""; }
     if (job.status === "failed") throw new Error(job.error || "the copy did not finish");
     toast(`${move ? "Moved" : "Copied"} ${what} to ${to.pvc}`, "ok");
     FM.panes[FM.active].selected = new Set();
@@ -583,9 +586,16 @@ async function fmRelease(keepalive = false) {
       body: JSON.stringify({ namespace: pane.snapshot.namespace, session: pane.snapshot.session }) })
       .catch(e => { if (!keepalive) toast(`The snapshot copy is removed when it expires. ${e.message}`, "warn"); }));
   const unasked = [];
-  const results = await Promise.all([...seen.values()].map(pane =>
+  const answers = await Promise.all([...seen.values()].map(pane =>
     api("/api/files/close", { method: "POST", headers: FM.headers || fmHeaders(), keepalive, body: JSON.stringify({ namespace: pane.namespace, pvc: pane.pvc }) })
-      .then(answer => answer.stopped).catch(e => { unasked.push(e.message); return false; })));
+      .catch(e => { unasked.push(e.message); return { stopped: false, unasked: true }; })));
+  const kept = answers.filter(answer => answer.busy).length;
+  if (!keepalive && kept && !unasked.length) {
+    // A copy, move or restore still runs through them: they stop on their own after it ends.
+    toast(`Files closed. ${kept === 1 ? "A helper stays" : `${kept} helpers stay`} until the running copy or restore ends, and then ${kept === 1 ? "it stops" : "they stop"} on ${kept === 1 ? "its" : "their"} own.`, "ok");
+    return;
+  }
+  const results = answers.map(answer => answer.stopped);
   if (!keepalive) {
     const left = results.filter(stopped => !stopped).length - unasked.length;
     // One that could not be asked is said as such: it stops on its own a minute after its last use.
@@ -596,6 +606,7 @@ async function fmRelease(keepalive = false) {
 window.fmClose = async () => {
   // The server keeps the snapshot and the helper until a restore ends.
   if (FM.restoring && !(await ask("A restore is still running. It finishes automatically, and the snapshot closes when it is done, but this page does not show when that happens.", { title: "Restore running", ok: "Close anyway" }))) return;
+  if (FM.copying && !(await ask(`A ${FM.copying} is still running. It finishes automatically, but this page does not show when that happens.`, { title: FM.copying === "move" ? "Move running" : "Copy running", ok: "Close anyway" }))) return;
   if (FM.editing?.dirty && !(await ask("Discard unsaved changes?", { title: "Unsaved changes", ok: "Discard changes", danger: true }))) return;
   const closing = fmRelease();
   closeModal();

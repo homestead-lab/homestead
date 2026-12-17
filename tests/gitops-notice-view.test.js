@@ -118,6 +118,44 @@ test("Image updates: an app Flux updates offers its image line to copy", async (
   assert.doesNotMatch(rows.find(r => r.includes("<b>web</b>")), /Copy as YAML for git/);
 });
 
+async function overrideCenter(workloads, answer = true) {
+  const t = setup({});
+  t.c.HomesteadUpdateState = require("../web/js/update-state.js");
+  t.c.STATE = { data: { imageUpdates: { workloads } } };
+  t.fields["#modal"] = { classList: { contains: () => false } };
+  t.fields["#imageUpdatesLoading"] = {};
+  t.c.loadImageUpdates = async () => t.c.STATE.data.imageUpdates;
+  t.c.asked = [];
+  t.c.ask = async (message, options) => { t.c.asked.push({ message, options }); return answer; };
+  await t.c.window.imageUpdateCenter();
+  return { t, rows: t.html().split("update-center-row").slice(1) };
+}
+
+test("#1796: an app Flux updates offers admins Override marks, and an overridden one can be handed back", async () => {
+  const { rows } = await overrideCenter([
+    { ns: "monitoring", name: "loki", available: true, managed: FLUX, images: [] },
+    { ns: "lab", name: "web", available: false, managed: {}, overridden: FLUX, images: [] },
+    { ns: "lab", name: "plain", available: true, managed: {}, images: [] }]);
+  const loki = rows.find(r => r.includes("<b>loki</b>")), web = rows.find(r => r.includes("<b>web</b>"));
+  assert.match(loki, /<button class="btn sm" data-need="admin" onclick="overrideMarks\([^)]*\)">Override marks…<\/button>/);
+  assert.ok(web, "an overridden app is listed even with no update, so it can be handed back");
+  assert.match(web, /The Flux marks on it are ignored\. Homestead updates it\./);
+  assert.match(web, /data-need="admin" onclick="handBackUpdates\([^)]*\)">Hand back to Flux<\/button>/);
+  assert.doesNotMatch(rows.find(r => r.includes("<b>plain</b>")), /Override marks…|Hand back/);
+});
+
+test("#1796: Override marks asks first and sends the override; Hand back clears it", async () => {
+  const { t } = await overrideCenter([], true);
+  await t.c.window.overrideMarks("monitoring", "loki", "Flux");
+  assert.equal(t.c.asked[0].options.title, "Override marks · loki");
+  assert.match(t.c.asked[0].message, /If Flux still applies the app, Flux puts back its own version at its next sync\./);
+  await t.c.window.handBackUpdates("monitoring", "loki");
+  assert.deepEqual(t.sent.map(x => x.body), [{ ns: "monitoring", name: "loki", here: true }, { ns: "monitoring", name: "loki", here: false }]);
+  const no = (await overrideCenter([], false)).t;
+  await no.c.window.overrideMarks("monitoring", "loki", "Flux");
+  assert.deepEqual(no.sent, [], "nothing sent when the question is cancelled");
+});
+
 test("YAML that refers to the app's Secret says that Secret must exist in git first", async () => {
   const t = setup({ capacity_token: "t", capacity, managed: {}, yaml: YAML, secret: { name: "web-env", keys: ["main.API_TOKEN"] } });
   await t.c.window.editReview({ ns: "lab", name: "web" });

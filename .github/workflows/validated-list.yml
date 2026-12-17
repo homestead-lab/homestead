@@ -1,30 +1,67 @@
 name: Publish the validated-versions list
 
+# data/validated-versions.json is the list Homestead checks kernels and
+# platform versions against (issue #1348, server/homestead_validated.py). Once
+# a change to it is merged, this signs it with the VALIDATED_VERSIONS_KEY
+# secret and publishes it as the asset of the standing validated-versions
+# release, apart from Homestead's own releases: Homestead fetches it from
+# there twice a day.
+
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths: [data/validated-versions.json]
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: write
+
+concurrency:
+  group: validated-list
+  cancel-in-progress: false
 
 jobs:
-  dispatch:
-    if: github.repository == 'homestead-lab/homestead' && github.ref == 'refs/heads/main'
+  verify-evidence:
+    if: github.repository == 'homestead-lab/homestead' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
-      actions: write
       contents: read
+      actions: read
     steps:
-      - name: Publish the reviewed catalogue through the evidence verifier
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the production catalogue matches the reviewed dev list
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          path="repos/$GITHUB_REPOSITORY/contents/data/validated-versions.json"
-          requested=$(gh api "$path?ref=$GITHUB_SHA" --jq .sha)
-          reviewed=$(gh api "$path?ref=dev" --jq .sha)
-          if [[ "$requested" != "$reviewed" ]]; then
+          reviewed=$(gh api "repos/$GITHUB_REPOSITORY/contents/data/validated-versions.json?ref=dev" --jq .sha)
+          if [[ "$(git hash-object data/validated-versions.json)" != "$reviewed" ]]; then
             echo "::error::The catalogues differ. Reconcile the reviewed data on dev before publishing."
             exit 1
           fi
-          gh workflow run validated-list.yml --repo "$GITHUB_REPOSITORY" --ref dev
+      - name: Verify new combination evidence against successful release rehearsals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download validated-versions --repo homestead-lab/homestead --pattern validated-versions.json -O "$RUNNER_TEMP/previous.json"
+          python3 scripts/combination_provenance.py "$RUNNER_TEMP/previous.json" data/validated-versions.json
+
+  publish:
+    needs: verify-evidence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign
+        env:
+          VALIDATED_VERSIONS_KEY: ${{ secrets.VALIDATED_VERSIONS_KEY }}
+        run: |
+          cp data/validated-versions.json "$RUNNER_TEMP/validated-versions.json"
+          python3 scripts/validated_versions.py sign "$RUNNER_TEMP/validated-versions.json"
+          python3 scripts/validated_versions.py verify "$RUNNER_TEMP/validated-versions.json"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload validated-versions "$RUNNER_TEMP/validated-versions.json" --clobber

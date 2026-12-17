@@ -30,6 +30,7 @@ import urllib.request, urllib.parse, urllib.error
 import homestead_auth as AUTH
 import homestead_cache as CACHE
 import homestead_changes as CHANGES
+import homestead_counters as COUNTERS
 import homestead_host_access as HOSTACCESS
 import homestead_names as NAMES
 import homestead_operations as OPS
@@ -171,17 +172,6 @@ def fresh_reads(method, path, body, proceed):
 
 
 WRITE_GUARDS = [self_data_fence, workload_access, change_note, storage_guard, fresh_reads]
-
-
-def add_write_guard(guard, *, before=None):
-    """Register a write guard: last, or just before the guard named before."""
-    if before is None:
-        WRITE_GUARDS.append(guard)
-        return
-    names = [existing.__name__ for existing in WRITE_GUARDS]
-    if before not in names:
-        raise ValueError(f"no write guard named {before}")
-    WRITE_GUARDS.insert(names.index(before), guard)
 
 
 def run_write_guards(method, path, body, dispatch):
@@ -777,7 +767,8 @@ def _request(method, path, data, headers, timeout, max_bytes=None):
 
     With max_bytes, at most max_bytes + 1 bytes of the answer are read; a
     connection whose answer was not read to its end is closed, not pooled."""
-    headers = {**headers, "Authorization": f"Bearer {TOKEN}"}
+    sent = str(TOKEN)    # the token as now (re-read every minute, #1734): a 401 compares with it
+    headers = {**headers, "Authorization": f"Bearer {sent}"}
     left = DEADLINE.remaining()
     at_deadline = left is not None and timeout >= left
     pooled = _take(timeout) if method in _READS else None
@@ -806,6 +797,11 @@ def _request(method, path, data, headers, timeout, max_bytes=None):
             at_deadline or answered or fresh_and_open)
         if not slow_answer:
             close_connections()
+        # No answer (homestead_counters). The request's own time running out is not the
+        # API's: Spent, or a timeout the deadline had shortened (DEADLINE.read makes it Spent).
+        ours = isinstance(error, DEADLINE.Spent) or isinstance(error, TimeoutError) and at_deadline
+        if not ours and isinstance(error, (OSError, http.client.HTTPException)):
+            COUNTERS.kube_error()
         if isinstance(error, http.client.HTTPException):
             raise urllib.error.URLError(error) from error
         raise
@@ -813,7 +809,11 @@ def _request(method, path, data, headers, timeout, max_bytes=None):
         connection.close()   # the rest of a cut answer was never read
     else:
         _give_back(connection)
+    if response.status == 401 and getattr(TOKEN, "refused", lambda sent: False)(sent):
+        # The kubelet wrote a new token since it was last read: once more with it (#1734).
+        return _request(method, path, data, headers, timeout, max_bytes)
     if not 200 <= response.status < 300:
+        COUNTERS.kube_error(response.status)
         raise urllib.error.HTTPError(API + path, response.status, response.reason, response.headers,
                                      io.BytesIO(payload))
     return payload

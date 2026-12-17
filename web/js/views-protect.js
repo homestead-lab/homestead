@@ -9,10 +9,10 @@ const TASK_ICON = {
 /* Ready-made protection: the jobs a sensible policy needs, made in one go.
    A plan's jobs are ordinary jobs afterwards, edited or deleted one by one. */
 const PROTECT_PLANS = [
-  { id: "snapshots", title: "Snapshots", blurb: "Quick to roll back to, but stored on the volume, so they are lost with it.",
+  { id: "snapshots", title: "Snapshots", blurb: "Losing the volume also loses its snapshots.",
     jobs: [{ name: "hourly-snapshot", task: "snapshot", cron: "0 * * * *", retain: 24, concurrency: 2 },
       { name: "daily-snapshot", task: "snapshot", cron: "0 2 * * *", retain: 7, concurrency: 2 }] },
-  { id: "backups", title: "Snapshots and backups", blurb: "Backups are stored on the backup target, so they survive the loss of the cluster.",
+  { id: "backups", title: "Snapshots and backups", blurb: "Backups survive cluster loss if stored elsewhere.",
     needsTarget: true,
     jobs: [{ name: "daily-snapshot", task: "snapshot", cron: "0 2 * * *", retain: 7, concurrency: 2 },
       { name: "daily-backup", task: "backup", cron: "30 2 * * *", retain: 14, concurrency: 1 },
@@ -126,8 +126,25 @@ window.objectStoreRemove = async () => {
    afresh; a load overtaken by a newer one fills nothing. */
 let protectLoad = { id: 0, token: null, parts: {} };
 
+/* The summary line again, once the restore tests it names are read. */
+function protectLinePaint() {
+  const line = document.querySelector("#views .phead > div:first-child > p");
+  if (line && STATE.data.lh && protectSection() === "volumes") line.innerHTML = protectSummary(STATE.data.lh, { q: PROTECT_FILTER.q });
+}
+
+/* The page's sections (Nov 2026 mockup), each a tab in the top bar
+   (router.js TABS.protect): whether each volume can be restored, the
+   schedules, the restore tests, and where backups go with the groups and
+   housekeeping. One loader draws whichever is open. */
+const PROTECT_SECTIONS = { protect: "volumes", "protect-schedules": "schedules", "protect-tests": "tests", "protect-settings": "settings" };
+const protectSection = () => PROTECT_SECTIONS[STATE.view] || "volumes";
+
 async function viewProtect() {
   if (platformLacks("longhorn", "Data protection")) return;
+  // Links from before the sections still land where they meant.
+  const hash = typeof location === "object" ? location.hash || "" : "";
+  if (STATE.view === "protect" && (hash === "#housekeeping" || hash === "#restore-tests")) return go(hash === "#housekeeping" ? "protect-settings" : "protect-tests");
+  const section = protectSection();
   const token = window.NAV_TOKEN;
   const kept = protectLoad.token === token ? protectLoad.parts : {};
   const load = protectLoad = { id: protectLoad.id + 1, token, parts: { ...kept } };
@@ -149,155 +166,80 @@ async function viewProtect() {
     STATE.data[key === "objects" ? "objectStore" : "lhBackupVolumes"] = answer;
     if (drawn) show(drawn);
   });
+  // Where each part is shown depends on the section: Volumes says where
+  // backups go under its list and what was kept after a deletion; Settings
+  // shows the backup storage and every backup on the target.
+  const top = ({ d, tgt }) => section === "settings" ? protectStorage(d, load.parts.objects, tgt) : protectTop(d, load.parts.objects, tgt);
+  const backupsPart = ({ tgt }) => section === "settings" ? protectBackups(load.parts.backups, tgt) : protectKept(load.parts.backups);
   const parts = [
     // Unread is not "not deployed": that would offer to set it up again (#620).
-    part("objects", api("/api/objectstore").catch(e => ({ unread: e.message })),
-      ({ d, tgt, cover }) => fill("protect-top", protectTop(d, load.parts.objects, tgt, cover))),
+    part("objects", api("/api/objectstore").catch(e => ({ unread: e.message })), drawnNow => fill("protect-top", top(drawnNow))),
     // Unread is not "no backups on the target yet" (#620).
-    part("backups", api("/api/lh/backupvolumes").catch(e => ({ unread: e.message })),
-      ({ tgt }) => fill("protect-backups", protectBackups(load.parts.backups, tgt))),
+    part("backups", api("/api/lh/backupvolumes").catch(e => ({ unread: e.message })), drawnNow => fill("protect-backups", backupsPart(drawnNow))),
   ];
   const d = await api("/api/lh/overview");
   if (!current()) return;
   STATE.data.lh = d;
   protectFilterRead();
   const tgt = d.target || {};
-  const cover = d.total ? Math.round(d.protected / d.total * 100) : 0;
-
-  paint(`${UI.pageHeader(`Data protection`, `Snapshot and backup schedules, groups and backups for ${d.total} volume${d.total === 1 ? "" : "s"}`, `
-        ${moreMenu([{ label: "Backup target", icon: "shield", run: "lhTarget()", need: "admin" }, { label: "Plans", icon: "clock", run: "lhPlans()", need: "operator" }])}
-        <button class="btn pri" data-need="operator" onclick="lhJob()">＋ New job</button>
-      `)}
-
-  <div id="protect-top">${protectTop(d, load.parts.objects, tgt, cover)}</div>
-${protectBody(d, tgt, load.parts.backups)}`);
-  drawn = { d, tgt, cover };
-  loadWeeklyTrim();
-  protectVolumesPaint();
-  loadRestoreTests();
-  loadPreviousVolumes();
-  window.loadFsFreeze?.();
+  const actions = `${moreMenu([{ label: "Backup target", icon: "shield", run: "lhTarget()", need: "admin" }, { label: "Plans", icon: "clock", run: "lhPlans()", need: "operator" },
+      { label: "New group", icon: "plus", run: "lhGroup()", need: "operator" }])}
+    <button class="btn pri" data-need="operator" onclick="lhJob()">＋ New schedule</button>`;
+  const shown = { d, tgt };
+  paint(`${UI.pageHeader(`Data protection`, protectLine(section, d), actions)}${protectSectionBody(section, d, tgt, top(shown), backupsPart(shown))}`);
+  drawn = shown;
+  if (section === "volumes") { protectVolumesPaint(); loadRestoreTests(); loadPreviousVolumes(); }
+  if (section === "tests") loadRestoreTests();
+  if (section === "settings") { loadWeeklyTrim(); loadPreviousVolumes(); window.loadFsFreeze?.(); }
   // Settled when every part is on the page, as before, for whoever waits on it.
   await Promise.all(parts);
 }
 
-/* Backup storage, the summary line and the three cards behind it. `objects`
-   is undefined while backup storage is still being read. */
-function protectTop(d, objects, tgt, cover) {
-  const reading = objects === undefined;
-  objects = objects || {};
-  // Jobs that could not be read leave coverage unknown, not 0% (#620, #927).
-  const unread = d.jobs_unread;
-  return `${unread ? UI.callout("warn", "Longhorn's snapshot and backup schedules could not be read", `<p>${esc(unread)}</p>
-    <p>Coverage, the schedules and This week's clashes are shown when they can be read. Reload to try again.</p>`) : ""}
-  ${reading || objects.deployed || objects.unread ? "" : objectStoreCard(objects, tgt)}
-  ${summaryLine("protect", [
-      unread ? `${UI.chip("coverage unknown", "warn")} ${d.total} volumes`
-        : `${UI.chip(`${cover}% covered`, cover === 100 ? "ok" : cover ? "warn" : "bad")} ${d.protected} of ${d.total} volumes`,
-      reading ? `Backup storage <span class="dim small">reading…</span>`
-        : objects.deployed ? `Backup storage ${UI.chip(objects.ready ? "serving" : "starting", objects.ready ? "ok" : "warn")}`
-        : objects.unread ? `Backup storage ${UI.chip("unknown", "warn", { tip: "It could not be read. " + objects.unread })}` : "",
-      tgt.configured ? `Target ${UI.chip(tgt.available ? "reachable" : "unavailable", tgt.available ? "ok" : "bad")}` : UI.chip("no backup target", "warn"),
-      unread ? "" : `${d.backed_up ?? 0} backed up off the cluster`],
-    `${objects.deployed ? objectStoreCard(objects, tgt) : ""}
-  <div class="grid g3" style="margin-bottom:18px">
-    <div class="card flat">
-      <div class="ctitle">Coverage</div><div class="csub">Volumes with a snapshot or backup schedule</div>
-      ${unread ? `<div class="ui-help" style="margin-top:12px">Not known, because the schedules could not be read.</div>` : `
-      <div class="row" style="margin-top:12px;gap:18px;align-items:flex-end">
-        <div class="bignum">${cover}<span class="unit">%</span></div>
-        <div class="csub" style="padding-bottom:6px">${d.protected} of ${d.total} protected ·
-          ${d.backed_up ?? 0} backed up off the cluster</div>
-      </div>
-      ${meter(cover, 'style="margin-top:12px"')}`}
-      ${d.unprotected.length ? `<div style="margin-top:12px">
-        <button type="button" class="linkish dim xs pf-jump" onclick="protectFilter({show:'uncovered'},true)">NOT COVERED · show all ${d.unprotected.length}</button>
-        <div class="pf-chips">${d.unprotected.slice(0, 6).map(name => {
-          const v = d.volumes.find(x => (x.pvc || x.name) === name);
-          return v ? `<button type="button" class="tag warn tagbtn" data-need="operator" data-tip="Protect ${esc(name)}" onclick="lhAssign(${jsq(v.name)},${jsq(name)})">${esc(name)}</button>`
-            : UI.chip(name, "warn");
-        }).join("")}
-        ${d.unprotected.length > 6 ? `<button type="button" class="tag tagbtn" data-tip="Show every volume without a schedule" onclick="protectFilter({show:'uncovered'},true)">+${d.unprotected.length - 6}</button>` : ""}</div></div>` : ""}
-    </div>
-
-    <div class="card flat">
-      <div class="ctitle">Backup target</div><div class="csub">Storage outside the cluster that receives backups</div>
-      ${tgt.configured ? `
-        <div class="drow"><div class="dl">URL</div><div class="dv mono small">${esc(tgt.url)}</div></div>
-        <div class="drow"><div class="dl">Status</div><div class="dv">
-          ${UI.chip(tgt.available ? "reachable" : "unavailable", tgt.available ? "ok" : "bad")}</div></div>
-        ${tgt.reason ? `<div class="dim xs" style="margin-top:8px">${esc(tgt.reason)}</div>` : ""}
-        ${tgt.secret_missing ? `${UI.callout("warn", { html: `Its keys are missing.` }, `The Secret ${esc(tgt.secret)} is not in longhorn-system, so backups cannot sign in to the target.
-          <button class="btn sm" data-need="admin" onclick="lhTarget()">Enter the keys</button>`, { attrs: 'style="margin-top:10px"' })}` : ""}`
-      : `<div class="note" style="margin-top:12px"><b>No backup target.</b> Snapshots work without one,
-         because they are stored on the volume. <b>Backups need a destination</b>, such as an NFS share or an S3 bucket.
-         Until one is set up, backup schedules fail.</div>`}
-    </div>
-
-    <div class="card flat">
-      <div class="between"><div><div class="ctitle">Groups</div><div class="csub">A job protects every volume in its groups</div></div>
-        <button class="btn sm" data-need="operator" onclick="lhGroup()">＋ Group</button></div>
-      <div style="margin-top:12px">${d.groups.map(g => {
-        const n = d.volumes.filter(v => v.groups.includes(g)).length;
-        return `<span class="pf-group"><button type="button" class="tag tagbtn ${g === "default" ? "info" : ""}" aria-pressed="${PROTECT_FILTER.group === g}"
-          data-tip="Show the volumes in ${esc(g)}" onclick="protectFilter({group:${jsq(g)}},true)">${esc(g)} · ${n}</button><button type="button" class="pf-edit"
-          data-need="operator" aria-label="Edit ${esc(g)}" data-tip="Edit ${esc(g)}" onclick="lhGroup(${jsq(g)})">${icon("edit")}</button></span>`;
-      }).join("")}</div>
-      <div class="dim xs" style="margin-top:12px">Longhorn puts every volume without a group in
-        <span class="mono">default</span>. Put volumes in a group to give them a schedule of their own.</div>
-    </div>
-  </div>
-`)}`;
+/* The header's line for each section. */
+function protectLine(section, d) {
+  if (section === "volumes") return protectSummary(d, { q: PROTECT_FILTER.q });
+  if (section === "schedules") return d.jobs_unread ? "<b>The schedules could not be read.</b>" : `<b>${d.jobs.length} schedule${d.jobs.length === 1 ? "" : "s"}.</b> A volume follows the schedules of its groups.`;
+  if (section === "tests") return "Each test restores an app's newest backups into a copy, checks that it starts, and removes it.";
+  return "Where backups go, the groups that decide which schedules each volume follows, and housekeeping.";
 }
 
-function protectBody(d, tgt, backupVolumes) {
-  return `
-  <div id="restore-tests" class="restore-tests">${restoreTestsSection()}</div>
+/* Each section's body. `top` and `backups` are the parts filled in when their reads return. */
+function protectSectionBody(section, d, tgt, top, backups) {
+  if (section === "schedules") return `${protectClashes(d)}${protectSchedulesTable(d)}
+    <p class="dim small protect-foot">A volume follows the schedules of its groups. A volume in no other group follows default. Groups are managed in Settings on this page.</p>`;
+  if (section === "tests") return `<div id="restore-tests" class="restore-tests">${restoreTestsSection()}</div>`;
+  if (section === "settings") return `<div id="protect-top">${top}</div>
+  ${UI.section("Groups", `<div class="cardlist">${(d.group_rows || []).map(groupCard).join("")}</div>
+    <p class="dim xs">Longhorn puts every volume without a group in <span class="mono">default</span>. Put volumes in a group to give them a schedule of their own.</p>`,
+    '<button class="btn sm" data-need="operator" onclick="lhGroup()">＋ New group</button>')}
+  <div id="housekeeping" class="housekeeping">${UI.section("Housekeeping", '<div class="empty small"><span class="spin2"></span> Reading the weekly trim settings…</div>')}</div>
   <div id="previous-volumes" class="restore-tests"></div>
   <div id="fs-freeze" class="restore-tests"></div>
-
-  <div class="sec">Schedules ${tip("Snapshot and backup schedules. Longhorn calls these recurring jobs.")}</div>
-  ${d.jobs_unread ? `<div class="ui-help">The schedules could not be read, so none are listed. Reload to try again.</div>`
-  : d.jobs.length ? `<div class="cardlist">${d.jobs.map(j => `<div class="card flat wcard">
-    <div class="between">
-      <div class="row" style="gap:10px;min-width:0">
-        <div class="av n3" style="font-size:15px">${TASK_ICON[j.task] || "◷"}</div>
-        <div style="min-width:0"><div style="font-weight:680">${esc(j.name)}</div>
-          <div class="dim xs">${esc(j.task)}</div></div>
-      </div>
-      ${UI.chip(`${j.covers} vol`, j.covers ? "ok" : "warn")}
-    </div>
-    <div class="wmeta">
-      <div><div class="dim xs">SCHEDULE</div><div class="small" data-tip="cron ${esc(j.cron)} on the cluster's clock (UTC)">${esc(CRON.describe(j.cron))}</div></div>
-      <div><div class="dim xs">NEXT</div><div>${nextRun(j.cron)}</div></div>
-      <div><div class="dim xs">LAST</div><div>${lastRunText(j)}</div></div>
-      <div><div class="dim xs">KEEPS</div><div class="mono small">${KEEPS(j.task) ? j.retain : "—"}</div></div>
-    </div>
-    <div class="dim xs">${esc(j.desc)} · ${j.groups.length ? `groups ${j.groups.map(g => UI.chip(g, "neutral")).join(" ")}` : "no groups"} · ${j.concurrency} at a time</div>
-    <div class="row wacts">${actionBar([
-      { label: "Run now", icon: "play", run: `lhRun(${jsq(j.name)})`, need: "operator", disabled: j.running },
-      { label: "Edit", icon: "edit", run: `lhJob(${esc(JSON.stringify(j))})`, need: "operator" },
-      { label: "Volumes it covers", icon: "disk", run: `lhCovered(${jsq(j.name)})` },
-      { label: "Delete", icon: "trash", run: `lhJobDel(${jsq(j.name)})`, need: "admin", danger: true }], { label: `More actions for ${j.name}` })}
-    </div></div>`).join("")}</div>`
-  : `<div class="empty">No schedules yet. A protection plan sets up a sensible set of schedules at once:
-     <a onclick="lhPlans()" style="cursor:pointer;text-decoration:underline">choose a plan</a>. A daily snapshot of the <span class="mono">default</span>
-     group is the usual starting point: <a onclick="lhQuickStart()" style="cursor:pointer;text-decoration:underline">set up a daily snapshot</a>.</div>`}
-
-  <div class="sec between"><span>Groups</span>
-    <button class="btn sm" data-need="operator" onclick="lhGroup()">＋ New group</button></div>
-  <div class="cardlist">${(d.group_rows || []).map(groupCard).join("")}</div>
-
-  <div class="sec" id="protect-volumes">Volumes</div>
-  <div class="pf-bar" id="pf_bar"></div>
-  <div class="card flat pad0"><div class="tblwrap"><table data-sort="protect" class="tbl stack"><thead><tr>
-    <th>Volume</th><th>Size</th><th>Health</th><th>Groups</th><th>Protected by</th><th data-nosort>Last backup</th><th></th>
+  ${UI.section("Backups on the target", `<div id="protect-backups">${backups}</div>`)}`;
+  return `<div id="pf_note"></div>
+  <div class="card flat pad0"><div class="tblwrap"><table data-sort="protect" class="tbl stack protect-table"><thead><tr>
+    <th>Volume</th><th>Protection</th><th>Last snapshot</th><th>Last backup</th><th data-nosort>Restore test</th><th data-nosort></th>
   </tr></thead><tbody id="pf_rows"></tbody></table></div></div>
+  <div id="protect-backups">${backups}</div>
+  <div id="protect-top">${top}</div>`;
+}
 
-  <div id="housekeeping" class="housekeeping">${UI.section("Housekeeping", '<div class="empty small"><span class="spin2"></span> Reading the weekly trim settings…</div>')}</div>
-
-  <div class="sec">Backups</div>
-  <div id="protect-backups">${protectBackups(backupVolumes, tgt)}</div>`;
+/* Settings' first part: the backup target and backup storage, as cards. */
+function protectStorage(d, objects, tgt) {
+  const reading = objects === undefined;
+  objects = objects || {};
+  return `${d.jobs_unread ? UI.callout("warn", "Longhorn's snapshot and backup schedules could not be read", esc(d.jobs_unread)) : ""}
+  ${UI.section("Backup target", `<div class="card flat">${tgt.configured ? `
+      <div class="drow"><div class="dl">URL</div><div class="dv mono small">${esc(tgt.url)}</div></div>
+      <div class="drow"><div class="dl">Status</div><div class="dv">${UI.chip(tgt.available ? "reachable" : "unavailable", tgt.available ? "ok" : "bad")}</div></div>
+      ${tgt.reason ? `<div class="dim xs" style="margin-top:8px">${esc(tgt.reason)}</div>` : ""}
+      ${tgt.secret_missing ? UI.callout("warn", "Its keys are missing.", `The Secret ${esc(tgt.secret)} is not in longhorn-system, so backups cannot sign in to the target.
+        <button class="btn sm" data-need="admin" onclick="lhTarget()">Enter the keys</button>`) : ""}`
+    : `<div class="note"><b>No backup target.</b> Snapshots work without one, because they are stored on the volume. <b>Backups need a destination</b>, such as an NFS share or an S3 bucket. Until one is set up, backup schedules fail.</div>`}</div>`,
+    '<button class="btn sm" data-need="admin" onclick="lhTarget()">Change</button>')}
+  ${reading ? UI.section("Backup storage", `<div class="empty small">Backup storage <span class="dim small">reading…</span></div>`)
+    : objects.unread ? UI.section("Backup storage", UI.callout("warn", "Backup storage could not be read", esc(objects.unread)))
+    : objectStoreCard(objects, tgt)}`;
 }
 
 /* The backups on the target. `backupVolumes` is undefined while they are still being read. */
@@ -327,7 +269,10 @@ const PROTECT_SHOWS = [
   ["uncovered", "Not covered", v => Array.isArray(v.protected_by) && !v.protected_by.length],
   ["protected", "Protected", v => (v.protected_by || []).length > 0],
   ["never", "Never backed up", v => !v.last_backup_at],
-  ["unhealthy", "Unhealthy", v => v.robustness !== "healthy"],
+  // A detached volume reports robustness unknown while it rests; that is not unhealthy.
+  ["unhealthy", "Unhealthy", v => ["degraded", "faulted"].includes(v.robustness) || (v.state === "attached" && v.robustness !== "healthy")],
+  // What the summary line names: a volume whose protection needs a person (views-protect-volumes.js).
+  ["attention", "Needing attention", v => !!protectProblem(v)],
 ];
 
 function protectMatches(v, f = PROTECT_FILTER) {
@@ -353,55 +298,6 @@ function protectFilterWrite() {
     history.replaceState(history.state, "", url);
   } catch (e) { /* the filter still applies */ }
 }
-
-function protectVolumeRow(v) {
-  return `<tr>
-    <td><b>${esc(v.pvc || v.name.slice(0, 16))}</b><div class="dim xs mono">${esc(v.namespace)}</div></td>
-    <td class="mono">${v.size_gb} GiB</td>
-    <td>${UI.chip(v.robustness || "?", v.robustness === "healthy" ? "ok" : v.robustness === "degraded" ? "warn" : "bad")}</td>
-    <td>${v.groups.map(g => UI.chip(g, g === "default" ? "info" : "neutral")).join(" ") || '<span class="dim">—</span>'}</td>
-    <td>${v.protected_by === null ? UI.chip("unknown", "neutral", { tip: "Longhorn's schedules could not be read." })
-      : (v.protected_by || []).map(j => UI.chip(j, "ok")).join(" ")
-      || UI.chip("nothing", "warn", { tip: "No snapshot or backup schedule covers it." })}</td>
-    <td class="small dim">${v.last_backup_at ? fmtWhen(v.last_backup_at)
-      : (v.protected_by || []).length ? UI.chip("never", "warn", { tip: "A job covers it, but no backup of it has been made yet" }) : "never"}</td>
-    <td data-actions>${actionBar([{ label: "Snapshots", run: `lhSnaps(${jsq(v.name)},${jsq(v.pvc || v.name)})` },
-      { label: "Protect", run: `lhAssign(${jsq(v.name)},${jsq(v.pvc || v.name)})`, need: "operator" }])}</td></tr>`;
-}
-
-function protectVolumesPaint() {
-  const d = STATE.data.lh || {}, vols = d.volumes || [], bar = $("#pf_bar"), body = $("#pf_rows");
-  if (!bar || !body) return;
-  const f = PROTECT_FILTER, count = test => vols.filter(v => test(v) && (!f.group || (v.groups || []).includes(f.group))).length;
-  const shown = vols.filter(v => protectMatches(v));
-  const label = (PROTECT_SHOWS.find(s => s[0] === f.show) || PROTECT_SHOWS[0])[1];
-  const narrowed = f.show !== "all" || f.group || f.q;
-  if (!bar.dataset.ready) {
-    bar.dataset.ready = "1";
-    bar.innerHTML = `<div class="pf-shows" role="group" aria-label="Show"></div>
-      <div class="pf-more"><select id="pf_group" aria-label="Group" onchange="protectFilter({group:this.value})"></select>
-        <input id="pf_q" type="search" placeholder="Find a volume" aria-label="Find a volume" oninput="protectFilter({q:this.value})"></div>
-      <div class="pf-showing dim small" aria-live="polite"></div>`;
-  }
-  $(".pf-shows", bar).innerHTML = PROTECT_SHOWS.map(([key, name, test]) =>
-    `<button type="button" class="pf-chip" aria-pressed="${f.show === key}" onclick="protectFilter({show:${jsq(key)}})">${esc(name)} <span class="pf-n">${count(test)}</span></button>`).join("");
-  $("#pf_group").innerHTML = `<option value="">Every group</option>${(d.groups || []).map(g =>
-    `<option value="${esc(g)}"${f.group === g ? " selected" : ""}>${esc(g)}</option>`).join("")}`;
-  if ($("#pf_q").value !== f.q) $("#pf_q").value = f.q;
-  $(".pf-showing", bar).innerHTML = narrowed ? `Showing ${shown.length} of ${vols.length}: ${esc([f.show !== "all" && label, f.group && `group ${f.group}`, f.q && `“${f.q}”`].filter(Boolean).join(" · "))}
-      · <button type="button" class="linkish" onclick="protectFilter({show:'all',group:'',q:''})">Clear</button>` : "";
-  body.innerHTML = shown.length ? shown.map(protectVolumeRow).join("")
-    : `<tr><td colspan="7"><div class="empty small">No volume matches.</div></td></tr>`;
-  if (typeof sortTables === "function") sortTables(body.closest("table").parentElement);
-}
-
-window.protectFilter = (change, jump = false) => {
-  Object.assign(PROTECT_FILTER, change);
-  protectFilterWrite();
-  protectVolumesPaint();
-  document.querySelectorAll(".pf-group > .tagbtn").forEach(b => b.setAttribute("aria-pressed", String(b.textContent.startsWith(`${PROTECT_FILTER.group} ·`) && !!PROTECT_FILTER.group)));
-  if (jump) $("#protect-volumes")?.scrollIntoView({ behavior: "smooth", block: "start" });
-};
 
 /* A group, what is in it and what protects it. */
 function groupCard(g) {
@@ -504,10 +400,10 @@ function planList(group, chosen) {
 window.lhPlans = (group = "default") => {
   if (STATE.data?.lh?.jobs_unread) return toast("Longhorn's schedules could not be read, so a plan could replace an existing schedule without warning. Reload to try again.", "warn");
   const d = STATE.data.lh || { groups: ["default"], jobs: [] };
-  modal("Protection plans", `${UI.lead("A plan sets up the schedules for a policy. They can be edited or deleted afterwards like any other schedule.")}
+  modal("Protection plans", `${UI.lead("Choose schedules for a volume group. Schedules can change later.")}
     <div class="f"><label>Volumes it protects</label><select id="lp_group" onchange="lhPlanGroup()">${(d.groups || ["default"]).map(g =>
       `<option value="${esc(g)}" ${g === group ? "selected" : ""}>${esc(g)}${g === "default" ? " - volumes with no other group" : ""}</option>`).join("")}</select>
-      <div class="dim xs" style="margin-top:6px">For a group of its own, <a class="linkish" onclick="lhGroup()">make the group</a> first.</div></div>
+      <div class="dim xs" style="margin-top:6px"><a class="linkish" onclick="lhGroup()">Create a group</a></div></div>
     <div class="plan-list" id="lp_list">${planList(group, "snapshots")}</div>
     ${UI.actions(`<button class="btn pri" onclick="lhPlanApply()">Set up plan</button><button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>`)}`, true);
 };
@@ -628,8 +524,18 @@ window.lhJobSave = async () => {
     toast(`Job "${body.name}" saved`, "ok"); closeModal(); resetPaint(); viewProtect();
   } catch (e) { toast(e.message, "bad"); }
 };
+/* The volumes a backup schedule's deletion leaves with no backup schedule at all. */
+function uncoveredAfterDelete(name) {
+  const d = STATE.data.lh || {}, jobs = d.jobs || [], job = jobs.find(j => j.name === name);
+  if (!job || !/^backup/.test(job.task || "")) return [];
+  const covered = new Set(jobs.filter(j => j !== job && /^backup/.test(j.task || "")).flatMap(j => j.volumes || []));
+  const label = v => ((d.volumes || []).find(x => x.name === v) || {}).pvc || v;
+  return (job.volumes || []).filter(v => !covered.has(v)).map(label);
+}
 window.lhJobDel = async name => {
-  if (!(await ask(`Delete the schedule "${name}"?\n\nExisting snapshots and backups are kept.`,
+  const left = uncoveredAfterDelete(name);
+  if (!(await ask(`Delete the schedule "${name}"?\n\nExisting snapshots and backups are kept.`
+      + (left.length ? `\n\nThese volumes will have no backup schedule: ${left.join(", ")}.` : ""),
       { title: "Delete schedule", ok: "Delete schedule", danger: true }))) return;
   try {
     await api("/api/lh/job/delete", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -697,8 +603,10 @@ window.lhAssignSave = async vol => {
   if (!calls.length) { closeModal(); return toast("Nothing changed"); }
   try {
     for (const c of calls) {
-      await api("/api/lh/assign", { method: "POST", headers: { "Content-Type": "application/json" },
+      const answer = await api("/api/lh/assign", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(c) });
+      // ok:false is a refusal with HTTP 200 (#1709: no volume was changed): say why, as an HTTP error is said (#1737).
+      if (answer && answer.ok === false) throw new Error(answer.error || "The volume could not be changed.");
     }
     toast(`${plural(calls.length, "change")} applied`, "ok"); closeModal(); resetPaint(); viewProtect();
   } catch (e) { toast(e.message, "bad"); }
@@ -717,14 +625,15 @@ function snapshotTimeline(snaps, vol, label) {
       <div class="snapshot-marker">${icon("snapshot")}</div><div class="snapshot-content">
       <div class="between"><b class="mono small">${esc(s.name)}</b>${UI.chip(title, source === "system" ? "info" : "neutral")}</div>
       <div class="snapshot-date">${valid ? `<time datetime="${esc(s.created)}" data-tip="${esc(s.created)}">${esc(fmtAt(date))}</time><span class="dim xs">${ago}</span>` : '<span class="dim small">Snapshot time unavailable</span>'}</div>
-      <div class="row small"><span class="dim">${esc(s.size_mb)} MiB</span>${s.deleting || s.removed ? UI.chip("cleanup pending", "warn") : !s.ready ? UI.chip("not ready", "warn") : ""}
+      <div class="row small"><span class="dim">${esc(bytesText((s.size_mb || 0) * 1024 ** 2))}</span>${s.deleting || s.removed ? UI.chip("cleanup pending", "warn") : !s.ready ? UI.chip("not ready", "warn") : ""}
       ${(s.children || []).includes("volume-head") ? UI.chip("newest snapshot", "neutral", { tip: "The live data is built on this snapshot. After it is removed, Longhorn may need a new snapshot before it can free the space." }) : ""}</div>
       ${source === "system" ? '<p class="dim xs">Longhorn-created checkpoint (for example expansion or rebuild), not a user recovery point.</p>' : ""}
       ${s.error ? `<p class="warntext small">${esc(s.error)}</p>` : ""}
       <div class="snapshot-actions">${actionBar([
         s.ready && !s.deleting && !s.removed && {label:'Browse files', need:'admin', run:`snapshotFiles(${jsq(vol)},${jsq(s.name)})`},
         source !== 'system' && source !== 'unknown' && s.ready && !s.deleting && !s.removed && {label:'Roll back', icon:'rollback', need:'admin', run:`lhRevert(${jsq(vol)},${jsq(s.name)},${jsq(label)})`},
-        {label:s.deleting ? 'Track cleanup' : source === 'system' ? 'Clean up' : 'Delete', icon:'trash', need:'admin', danger:true, disabled:source === 'unknown', run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`}
+        s.deleting ? {label:'Track cleanup', icon:'clock', run:`lhSnaps(${jsq(vol)},${jsq(label)})`}
+          : {label:source === 'system' ? 'Clean up' : 'Delete', icon:'trash', need:'admin', danger:true, disabled:source === 'unknown', run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`}
       ], {shown:1, label:'More snapshot actions'})}</div>
       </div></article>`;
   }).join("") || '<div class="empty small">No snapshots yet.</div>'}
@@ -732,15 +641,29 @@ function snapshotTimeline(snaps, vol, label) {
 }
 
 let SNAPSHOT_REFRESH = 0, SNAPSHOT_TIMER = null;
-function snapshotCleanupHtml(p) {
+function snapshotQueueHtml(queue, snaps) {
+  const items = queue?.items || snaps.filter(s => s.deleting || s.removed).map(s => ({...s, state: "Removal requested"}));
+  if (!items.length) return "";
+  const done = items.filter(item => item.state === "Complete").length;
+  const title = queue ? `${queue.paused ? "Queue paused" : "Cleanup queue"} · ${done} of ${items.length} complete` : `Removal requested for ${items.length} snapshot${items.length === 1 ? "" : "s"}`;
+  const rows = items.map(item => {
+    const state = queue?.paused && item.state === "Queued" ? "Paused" : item.state;
+    const date = new Date(item.created);
+    const name = item.created && Number.isFinite(date.getTime()) ? fmtAt(date) : item.name;
+    return `<li><span title="${esc(item.name)}">${esc(name)}</span><b>${esc(state)}</b></li>`;
+  }).join("");
+  return `<section class="snapshot-queue"><b>${esc(title)}</b><ol>${rows}</ol>${queue?.keep ? `<div>Keep · ${esc(queue.keep)}</div>` : ""}</section>`;
+}
+function snapshotCleanupHtml(p, snaps = []) {
   if (!p || p.error) return UI.callout("warn", "The cleanup progress is not available", `${p?.error ? `${esc(p.error)}. ` : ""}Homestead is trying again and does not assume the cleanup has finished.`);
-  if (p.errors?.length) return UI.callout("bad", "Longhorn reported a cleanup error", p.errors.map(esc).join(" "));
+  const queue = snapshotQueueHtml(p.queue, snaps) + (p.queue_unread ? UI.callout("warn", "The cleanup queue could not be read", "Homestead will check again.") : "");
+  if (p.errors?.length) return UI.callout("bad", "Longhorn reported a cleanup error", p.errors.map(esc).join(" ")) + queue;
   // Nothing is being cleaned up: nothing to say (#501).
-  if (!p.active) return "";
+  if (!p.active) return queue;
   const pct = p.percent;
-  return `<div class="note"><div class="between"><b>Longhorn cleanup ${pct == null ? "in progress" : `${+pct}%`}</b>${UI.chip("Merging / purging", "warn")}</div>
+  return `<div class="note snapshot-cleanup"><div class="between"><b>Current merge ${pct == null ? "in progress" : `${+pct}%`}</b>${UI.chip("Merging / purging", "warn")}</div>
     ${pct == null ? '<span class="spin2"></span>' : `<div class="meter" role="progressbar" aria-label="Longhorn volume cleanup" aria-valuenow="${+pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(0, Math.min(100, +pct))}%"></span></div>`}
-    <p class="small">Progress of the slowest copy. This covers cleanup of the whole volume, not each snapshot, including cleanup started in Longhorn or by schedules.</p></div>`;
+    <p class="small">Progress for this merge on the slowest copy.</p></div>` + queue;
 }
 /* A poll (#983), every 4 s: none in a hidden tab, and closing the dialog cancels its reads. */
 async function refreshSnapshotDialog(token, vol, label) {
@@ -756,7 +679,7 @@ async function refreshSnapshotDialog(token, vol, label) {
         api("/api/lh/snapshot-progress?volume=" + encodeURIComponent(vol), { signal }).catch(e => ({error: e.message})),
       ]);
       if ($("#snapshot_live") !== host || token !== SNAPSHOT_REFRESH) return false;
-      host.innerHTML = snapshotCleanupHtml(progress) + `<div class="sec">Snapshots (${snaps.length})</div>` + snapshotTimeline(snaps, vol, label);
+      host.innerHTML = snapshotCleanupHtml(progress, snaps) + `<div class="sec">Snapshots (${snaps.length})</div>` + snapshotTimeline(snaps, vol, label);
       if (window.applyRole) applyRole();
     } catch (e) {
       if (UI.pollCancelled(signal)) return false;
@@ -782,7 +705,7 @@ window.lhSnaps = async (vol, label) => {
     if (token !== SNAPSHOT_REFRESH || $("#mtitle").textContent !== "Snapshots · " + label || $("#modal").classList.contains("hidden")) return;
     // One lead, then the timeline; the volume's actions sit in the footer,
     // the main one on the right and the rest in its ⋯ (#501).
-    $("#mbody").innerHTML = `${UI.lead("Oldest first. Any snapshot or backup can be restored or browsed.")}
+    $("#mbody").innerHTML = `${UI.lead("Oldest first. Select a recovery point to see available actions.")}
       <div id="snapshot_live" data-token="${token}"><div class="sec">Snapshots (${snaps.length})</div>${snapshotTimeline(snaps, vol, label)}</div>
       ${bks.unread ? `<div class="sec">Backups</div>${UI.callout("warn", "This volume's backups could not be read", esc(bks.unread))}`
         : `<div class="sec">Backups (${bks.length})</div>
@@ -798,7 +721,8 @@ window.lhSnaps = async (vol, label) => {
         { label: "Refresh", icon: "refresh", run: `lhSnaps(${jsq(vol)},${jsq(label)})` }], { shown: 1, label: `More for ${label}` }), UI.cancel("Close"))}`;
     if (window.applyRole) window.applyRole();
     refreshSnapshotDialog(token, vol, label);
-  } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhSnaps(${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
+  } catch (e) { if (token !== SNAPSHOT_REFRESH || $("#mtitle").textContent !== "Snapshots · " + label || $("#modal").classList.contains("hidden")) return;
+    $("#mbody").innerHTML = UI.error(e, { retry: `lhSnaps(${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
 };
 function backupTable(bks, vol, label) {
   return `<div class="card flat pad0"><div class="tblwrap"><table data-sort="backups" class="tbl stack">
@@ -806,7 +730,7 @@ function backupTable(bks, vol, label) {
     ${bks.map(b => `<tr><td class="mono small">${esc(b.name.slice(0, 28))}</td>
       <td>${UI.chip(b.state || "?", b.state === "Completed" ? "ok" : b.state === "Error" ? "bad" : "warn")}
           ${b.error ? `<div class="dim xs">${esc(b.error.slice(0, 80))}</div>` : ""}</td>
-      <td class="mono">${b.size_mb} MiB</td>
+      <td class="mono">${esc(bytesText((b.size_mb || 0) * 1024 ** 2))}</td>
       <td class="small dim">${fmtWhen(b.created)}</td>
       <td data-actions>${b.restorable ? "" : '<span class="dim xs">not ready</span> '}${actionBar([
         b.restorable ? { label: "Restore", icon: "rollback", run: `lhRestore(${jsq(b.name)},${jsq(label)})`, need: "admin" } : null,
@@ -828,40 +752,67 @@ window.lhBackupList = async (vol, label) => {
     if (window.applyRole) window.applyRole();
   } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhBackupList(${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
 };
-window.lhBackupDel = async (name, vol, label) => {
-  if (!(await ask(`Delete backup "${name}"?` + String.fromCharCode(10, 10)
-      + "It is also removed from the backup target, and cannot be restored afterwards.",
-      { title: "Delete backup", ok: "Delete backup", danger: true }))) return;
+/* Deleting one backup: what is lost, the name typed, and the backup that was
+   reviewed (its uid) is the one deleted. A restore still reading it says so. */
+const BACKUP_DELETE = { plan: null, vol: "", label: "" };
+function backupDeleteReview(p, label) {
+  // Named as the list was opened (the claim); Longhorn's own name is in the tip.
+  const vol = label || p.volume || "its volume";
+  const last = p.last_restorable && (p.volume_exists
+    ? UI.callout("bad", `This is the last restorable backup of ${vol}`, "After this, the volume's data cannot be restored from a backup.")
+    : UI.callout("bad", `${vol} was deleted. This backup is the only copy of its data left.`, "After this, its data cannot be restored."));
+  const back = `<button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Back</button>`;
+  return `${UI.lead("The backup is also removed from the backup target. It cannot be restored afterwards.")}
+    ${UI.facts([["Volume", `<span${p.volume && p.volume !== vol ? ` data-tip="Longhorn volume ${esc(p.volume)}"` : ""}>${esc(vol)}</span>${p.volume_exists ? "" : " · deleted"}`],
+      ["Taken", fmtWhen(p.created)], ["State", esc(p.state || "unknown")], ["Restorable backups left", esc(p.restorable_left ?? 0)]])}
+    ${p.blockers?.length ? UI.callout("bad", "This backup cannot be deleted now", `<ul class="ui-list">${p.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
+      : `${last || ""}${UI.typedConfirm({ id: "bd_confirm", expect: p.name, button: "bd_go" })}`}
+    ${UI.actions(back + (p.blockers?.length ? ""
+      : UI.button("Delete backup", "lhBackupDeleteGo()", { kind: "danger", id: "bd_go", disabled: true, attrs: 'data-need="admin"' })))}`;
+}
+window.lhBackupDeleteGo = async () => {
+  const p = BACKUP_DELETE.plan, confirmation = ($("#bd_confirm")?.value || "").trim();
+  if (!p || p.blockers?.length || confirmation !== p.name) return;
+  $("#bd_go").disabled = true;
   try {
     await api("/api/lh/backup/delete", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }) });
+      body: JSON.stringify({ name: p.name, uid: p.uid, confirmation }) });
     toast("Backup deleted", "ok");
-    if ($("#mbody")) lhBackupList(vol, label);
-  } catch (e) { toast(e.message, "bad"); }
+    modalBack(); lhBackupList(BACKUP_DELETE.vol, BACKUP_DELETE.label);
+  } catch (e) { toast(e.message, "bad"); $("#bd_go").disabled = false; }
 };
-window.lhSnapNow = async (vol, label) => {
+window.lhBackupDel = async (name, vol, label) => {
+  childModal("Delete backup", '<div class="empty"><span class="spin2"></span>Checking what the backup holds</div>');
+  try {
+    const p = await api(`/api/lh/backup/delete-plan?name=${encodeURIComponent(name)}`);
+    Object.assign(BACKUP_DELETE, { plan: p, vol, label });
+    $("#mbody").innerHTML = backupDeleteReview(p, label);
+    if (window.applyRole) window.applyRole();
+  } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhBackupDel(${jsArg(name)},${jsArg(vol)},${jsArg(label || "")})`, dialog: true }); }
+};
+window.lhSnapNow = (vol, label) => inFlight(`snapshot:${vol}`, async () => {
   try {
     await api("/api/lh/snapshot", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
     toast("Snapshot taken", "ok"); lhSnaps(vol, label);
   } catch (e) { toast(e.message, "bad"); }
-};
+});
 /* Trim one volume now; the weekly job trims every volume. Longhorn trims
    only a volume that is attached, and says so otherwise. */
-window.lhTrimNow = async vol => {
+window.lhTrimNow = vol => inFlight(`trim:${vol}`, async () => {
   try {
     const r = await api("/api/lh/trim", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
     toast(r.detail || "trim started", "ok");
   } catch (e) { toast(e.message, "bad"); }
-};
-window.lhBackupNow = async (vol, label) => {
+});
+window.lhBackupNow = (vol, label) => inFlight(`backup:${vol}`, async () => {
   try {
     await api("/api/lh/backup", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
     toast("Backup started", "ok"); setTimeout(() => lhSnaps(vol, label), 1500);
   } catch (e) { toast(e.message, "bad"); }
-};
+});
 let restoreCheckTimer = 0;
 window.lhRestore = async (backup, label = "") => {
   modal(`Restore backup${label ? ` · ${label}` : ""}`, `<div class="empty"><span class="spin2"></span>checking backup and namespaces</div>`, true);
@@ -956,7 +907,7 @@ window.lhRevert = async (vol, snap, label) => {
         <button class="btn pri" ${p.ready ? "" : "disabled"} onclick="lhRevertGo(${jsq(vol)},${jsq(snap)},${jsq(p.review_token)})">${icon("rollback")}Roll back</button>`)}`;
   } catch (e) { $("#mbody").innerHTML = UI.error(e, { retry: `lhRevert(${jsArg(vol)},${jsArg(snap)},${jsArg(label || "")})`, dialog: true }); }
 };
-window.lhRevertGo = async (vol, snap, review) => {
+window.lhRevertGo = (vol, snap, review) => inFlight(`revert:${vol}`, async () => {
   try {
     const r = await api("/api/lh/snapshot/revert", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol, snapshot: snap, review_token: review }) });
@@ -964,7 +915,7 @@ window.lhRevertGo = async (vol, snap, review) => {
     toast(r.detail, "ok");
     if (window.noteOperation) noteOperation(r.operation);
   } catch (e) { toast(e.message, "bad"); }
-};
+});
 
 window.lhSnapDel = async (name, vol, label) => {
   const token = +($("#snapshot_live")?.dataset.token || 0);
@@ -1150,10 +1101,13 @@ const restoreWhen = at => at ? (typeof answerSince === "function" ? answerSince(
 
 async function loadRestoreTests() {
   const host = document.getElementById("restore-tests");
-  if (!host) return;
+  const rows = document.getElementById("pf_rows");
+  if (!host && !rows) return;
   // A list that cannot be read is kept as the error, so the next page paint says so too.
   try { STATE.data.restoreTests = await api("/api/restore-tests"); }
   catch (e) { STATE.data.restoreTests = { error: e.message }; }
+  // Volumes: each row's restore test, and a failed one in the summary.
+  if (!host) { protectVolumesPaint(); protectLinePaint(); return; }
   // Morphed in, prepared as the page paint prepares it, so rows that did not change stay put.
   const next = host.cloneNode(false);
   next.innerHTML = restoreTestsSection();
@@ -1169,8 +1123,8 @@ async function loadRestoreTests() {
 // The section as the page paints it: the last list while it is read again,
 // and the placeholder only before the first (#834).
 function restoreTestsSection(d = STATE.data.restoreTests) {
-  if (!d) return `<div class="sec">Restore tests</div><div class="empty small"><span class="spin2"></span> Finding the newest backups of each app…</div>`;
-  if (d.error) return `<div class="sec">Restore tests</div>${UI.callout("warn", "Restore tests could not be listed", esc(d.error))}`;
+  if (!d) return `<div class="empty small"><span class="spin2"></span> Finding the newest backups of each app…</div>`;
+  if (d.error) return `${UI.callout("warn", "Restore tests could not be listed", esc(d.error))}`;
   const row = r => {
     const last = r.last, restores = r.restores.map(x => `${x.claim} · ${x.backup}`).join(", ");
     const result = r.running ? UI.chip("testing now", "info")
@@ -1182,9 +1136,9 @@ function restoreTestsSection(d = STATE.data.restoreTests) {
       <td data-label="Last test">${result}${last && !last.ok ? `<div class="dim xs restore-why">${esc(last.message || "")}</div>` : ""}</td>
       <td data-actions>${r.restores.length && !r.running ? actionBar([{ label: "Test now", icon: "play", run: `restoreTestRun(${jsq(r.ns)},${jsq(r.name)})`, need: "admin" }], { label: `Restore test for ${r.name}` }) : ""}</td></tr>`;
   };
-  return `<div class="between restore-head"><div class="sec">Restore tests</div>
+  // The section is its own tab now: its header says what it is, so no heading of its own.
+  return `<div class="between restore-head"><div class="dim xs" id="rt_off"${d.enabled ? " hidden" : ""}>Off · tests run only when Test now is chosen</div>
       <label class="switch" data-need="admin"><input type="checkbox" id="rt_on" ${d.enabled ? "checked" : ""} onchange="restoreTestsSwitch(this.checked)"> Test each app every ${d.every_days} days</label></div>
-    <div class="dim xs" id="rt_off"${d.enabled ? " hidden" : ""}>Off · tests run only when Test now is chosen</div>
     ${UI.guide("How restore tests work", `<p>A test restores an app's newest backups into new volumes and starts a copy of the app on them. The copy has no network access, and its other volumes are empty, so it cannot change real data. The test checks that the copy starts and responds, then removes everything it created. One test runs at a time, outside the maintenance window, when Longhorn has room.</p>`)}
     ${d.apps.length ? `<div class="card flat pad0"><div class="tblwrap"><table class="tbl stack compact restore-table"><thead><tr><th>App</th><th>Restores</th><th>Last test</th><th data-nosort></th></tr></thead>
       <tbody>${d.apps.map(row).join("")}</tbody></table></div></div>` : '<div class="empty small">No app has volumes to test.</div>'}`;
@@ -1223,7 +1177,7 @@ window.lhRestoreInto = async (backup, storageClass = "") => {
   const managed = p.managed && p.managed.by;
   $("#mbody").innerHTML = `${UI.lead(`The backup is restored into a new volume, and ${esc(app)} is moved onto it. If the app does not start, Homestead moves it back automatically.`)}
     ${UI.facts([["App", `${esc(p.app.namespace)}/${esc(app)}`], ["Volume", `<span class="mono small">${esc(p.claim)}</span>`],
-      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", esc(fmtWhen(p.created))]])}
+      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", fmtWhen(p.created)]])}
     ${UI.steps([{ title: `Restore into ${p.new_claim}`, detailHtml: `${esc(app)} keeps running meanwhile` },
       { title: `Stop ${app}` }, { title: `Point ${p.mount.volume || "its volume"} at ${p.new_claim}` }, { title: `Start ${app}` },
       { title: p.check === "uptime" ? "Wait until it is ready and responds" : "Wait until it is ready and stays ready" }])}
@@ -1258,11 +1212,14 @@ window.restoreIntoStart = async () => {
 const KEEP_CHOICES = [0, 3, 7, 14, 30, 90];
 async function loadPreviousVolumes() {
   const host = document.getElementById("previous-volumes");
-  if (!host) return;
+  const kept = document.getElementById("protect-backups");
+  if (!host && !kept) return;
   let d;
   try { d = await api("/api/volumes/previous"); }
-  catch (e) { host.innerHTML = UI.section("Previous volumes", UI.callout("warn", "Previous volumes could not be listed", esc(e.message))); return; }
+  catch (e) { if (host) host.innerHTML = UI.section("Previous volumes", UI.callout("warn", "Previous volumes could not be listed", esc(e.message))); return; }
   STATE.data.previousVolumes = d;
+  // Volumes: the line of what is kept counts them.
+  if (!host) { if (STATE.data.lhBackupVolumes !== undefined && protectSection() === "volumes") kept.innerHTML = protectKept(STATE.data.lhBackupVolumes, d); return; }
   const choices = KEEP_CHOICES.includes(d.keep_days) ? KEEP_CHOICES : [...KEEP_CHOICES, d.keep_days].sort((a, b) => a - b);
   const choice = `<label class="small" data-need="admin">Keep for <select id="pv_days" onchange="previousKeepDays(this.value)">${choices.map(n =>
     `<option value="${n}" ${n === d.keep_days ? "selected" : ""}>${n ? `${n} days` : "until deleted"}</option>`).join("")}</select></label>`;

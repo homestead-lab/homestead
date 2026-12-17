@@ -63,6 +63,7 @@ import threading
 import time
 import urllib.parse
 
+import homestead_counters as COUNTERS
 import homestead_kube as KUBE
 import homestead_leader_state as LEADER_STATE
 import homestead_names as NAMES
@@ -730,6 +731,7 @@ def _send_later(url, body, actions=None):
             post(real, body, fmt, bool(now.get("lan")))
             result = {"at": round(time.time()), "ok": True, "event": body.get("event")}
         except Exception as error:
+            COUNTERS.notification_failed("app_webhook")
             result = {"at": round(time.time()), "ok": False, "event": body.get("event"),
                       "error": scrub(str(error), real)[:200]}
         _last_webhook[f"{body['kind']}:{body['namespace']}/{body['name']}"] = result

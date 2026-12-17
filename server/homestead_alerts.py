@@ -4,6 +4,7 @@ Acknowledgement suppresses the observed baseline, never the underlying health
 finding. New signals, higher severity or worse measurements re-arm an incident.
 Source failures retain prior observations; only confirmed absence resolves it.
 """
+import bisect
 import hashlib
 import http.client
 import json
@@ -14,6 +15,7 @@ import urllib.error
 import homestead_history as HISTORY
 import homestead_read_deadline as DEADLINE
 import homestead_shared as SHARED
+import homestead_value_masks as MASKS
 
 DATA_DIR = "/data"
 HOLD = 60
@@ -36,9 +38,16 @@ WITHDRAWN_KEEP = 600            # seconds a withdrawn key outranks facts taken b
 # and the alert list stays readable while Homestead's data is moved.
 _lock = SHARED.SharedLock("alerts")
 SEVERITY = {"info": 0, "degraded": 1, "critical": 2}
-# Log lines meant for one device (a test) or one person (their summary, #921):
+# Log lines meant for one person: their summary (#921) and the push that ends
+# their quiet hours (homestead_quiet_hours). Each person keeps only the latest of each.
+PER_PERSON = ("summary", "quiet")
+# Log lines meant for one device (a test) or one person (PER_PERSON):
 # never in the shared list, the Timeline or the alert webhook.
-PRIVATE = ("test", "summary")
+PRIVATE = ("test",) + PER_PERSON
+# A condition for admins only (a UPS shutdown practice): its fact and its log
+# lines carry "admins": True. log() and active() leave them out unless asked
+# (admins=True: the bell and a device's pending list, for an admin), so the
+# Timeline, the API, metrics and every other reader never see them.
 
 
 def bind(data_dir):
@@ -112,6 +121,10 @@ def _append(state, fact, phase, now):
              "body": "This condition is no longer reported." if resolved else fact.get("body", ""),
              "href": fact.get("href", "/"), "incident": fact.get("since"),
              "signals": fact.get("signals") or {"condition": 1}, "event": bool(fact.get("event"))}
+    if fact.get("more") and not resolved:
+        entry["more"] = fact["more"]    # the full words a short body leaves out, for the Timeline
+    if fact.get("admins"):
+        entry["admins"] = True
     if phase == "worsened":
         entry["title"] = "Worsened: " + entry["title"]
     state["log"] = (state["log"] + [entry])[-LOG_SIZE:]
@@ -123,10 +136,16 @@ def _source(key, row):
     return row.get("source") or ("addresses" if key.startswith("address:") else key.split(":", 1)[0])
 
 
-def observe(results, now=None):
+def observe(results, now=None, *, cluster_revision=None):
     now = time.time() if now is None else now
     with _lock:
         state = _load()
+        # A slow inventory can span an entire upgrade, even a cleared job.
+        # Compare under the same lock as retirement before recording its result.
+        if cluster_revision is not None and cluster_revision != state.get("cluster_revision", 0):
+            results = {k: v for k, v in results.items() if k != "cluster-update"}
+            if not results:
+                return []
         watched = set(state.get("sources") or [])
         active, fresh, seen = state["active"], [], set()
         for source, facts in results.items():
@@ -196,7 +215,9 @@ def observe(results, now=None):
                         row.pop("worsening_since", None)
                         fresh.append(entry)
                     continue
-                if fact.get("event") and seeding:
+                # The first eligible destination is actionable on installation.
+                # Other event sources may contain a backlog of old events.
+                if fact.get("event") and seeding and source != "cluster-update":
                     row["announced"] = -1
                 # A condition may ask to be held longer before it is raised:
                 # one that settles by itself on its own time (a cluster
@@ -285,23 +306,28 @@ def forget_user(user):
 def note(fact, now=None):
     with _lock:
         state = _load()
-        if fact.get("category") == "summary":
-            # A person's newer summary replaces their older one, so summaries
-            # never push real alerts out of the log's LOG_SIZE lines (#921).
-            state["log"] = [e for e in state["log"] if e.get("category") != "summary" or e.get("for") != fact.get("for")]
+        if fact.get("category") in PER_PERSON:
+            # A person's newer summary or end of quiet hours replaces their older
+            # one of the same kind, so these never push real alerts out of the
+            # log's LOG_SIZE lines (#921).
+            state["log"] = [e for e in state["log"]
+                            if e.get("category") != fact["category"] or e.get("for") != fact.get("for")]
         entry = _append(state, fact, "raised", now or time.time())
         if fact.get("to"):
             entry["to"] = fact["to"]
         if fact.get("for"):
             entry["for"] = fact["for"]
+        if fact.get("kinds"):
+            entry["kinds"] = list(fact["kinds"])      # the end of quiet hours: the kinds it tells of
         _save(state)
         return entry
 
 
 # The readers below take no lock: see _lock.
-def log(after=0, categories=None, limit=50, strict=False):
+def log(after=0, categories=None, limit=50, strict=False, admins=False):
     state = _load(strict)
-    rows = [e for e in state["log"] if e["id"] > after and (categories is None or e["category"] in categories)]
+    rows = [e for e in state["log"] if e["id"] > after and (categories is None or e["category"] in categories)
+            and (admins or not e.get("admins"))]
     return {"latest": state["seq"], "alerts": rows[-limit:] if limit else []}
 
 
@@ -311,12 +337,13 @@ def for_user(entries, user):
             or not _acknowledged(state, user, state["active"].get(e["key"], e))]
 
 
-def active(categories=None, user=None, now=None):
+def active(categories=None, user=None, now=None, admins=False):
     now = time.time() if now is None else now
     state = _load()
     rows = []
     for row in state["active"].values():
-        if row.get("event") or (categories is not None and row["category"] not in categories):
+        if row.get("event") or (categories is not None and row["category"] not in categories) \
+                or row.get("admins") and not admins:
             continue
         result = {k: v for k, v in row.items() if k not in ("missing", "notice", "worsening_since", "held_since")}
         result["stale"] = now - row.get("held_since", now) >= STALE
@@ -350,6 +377,41 @@ def _held_facts(declared, down):
     return facts
 
 
+# A workload's problem line that starts with its pod, as homestead_workloads
+# writes it: "{pod}: {waiting reason}[ - {why}]" or "{pod} cannot be placed: ...".
+# The pod's name (a DNS label, no dots: never an address) and the waiting
+# reason are what a person acts on; plain_error would take a generated pod
+# name for a key, or a name like auth-0 for a field and hide the reason.
+# Only the waiting reasons the Apps reader writes a pod's line for are kept
+# (homestead_workloads reads this list); any other word is made plain.
+FATAL_WAITS = frozenset({"ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff",
+                         "CreateContainerConfigError", "CreateContainerError"})
+_POD_LEAD = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:: (?:" + "|".join(sorted(FATAL_WAITS))
+                       + r")(?= - |$)| cannot be placed:)")
+
+
+def _plain_reason(issue):
+    """A health issue's reason as its alert says it: made plain like any outside
+    error (plain_error), since it may quote Longhorn or Kubernetes (the weekly
+    trim's "Longhorn said: ...", a workload's problem line) or name the backup
+    target. A workload's leading pod name and waiting reason stay as they are.
+    Only the first _HEAD characters are read; nothing more is cut."""
+    reason = str((issue.get("detail") if issue.get("rebuild_failed") else "") or issue.get("reason") or "")
+    lead = _POD_LEAD.match(reason) if issue.get("kind") == "Workload" else None
+    rest = plain_error(reason[lead.end():] if lead else reason, limit=_HEAD + len(" …"))
+    return " ".join(part for part in (lead and lead.group(0), rest) if part)
+
+
+def drive_verdict(issues):
+    """A drive's findings in the words its page uses: a critical finding is a
+    drive to replace, unless heat is all that is critical; anything else is
+    watched."""
+    critical = [i for i in issues if i.get("severity") == "critical"]
+    if not critical:
+        return "needs watching"
+    return "is too hot" if all(i.get("metric") == "temperature" for i in critical) else "needs replacing"
+
+
 def health_facts(overview):
     # One condition per resource, with every finding retained. The old loop
     # emitted duplicate disk keys, allowing the last finding to hide severity.
@@ -371,15 +433,17 @@ def health_facts(overview):
         kind, name, issues = row["kind"], row["name"], row["issues"]
         critical = any(i.get("severity") == "critical" for i in issues)
         href = {"Node": "/nodes", "Disk": "/nodes", "Volume": "/volumes", "Backup": "/data-protection",
-                "Trim": "/data-protection#housekeeping"}.get(kind, "/containers")
+                "Trim": "/data-protection/settings#housekeeping"}.get(kind, "/containers")
         if all(i.get("one_host") for i in issues):
             # Short of hosts, not broken (#841): the offer is in Cluster Health.
             href = "/system/cluster?section=health"
-        title = {"Node": f"Host {name} is not ready", "Disk": f"Drive {name} needs attention",
+        title = {"Node": f"Host {name} is not ready", "Disk": f"Drive {name} {drive_verdict(issues)}",
                  "Volume": f"Volume {name} is {'faulted' if critical else 'degraded'}",
                  "Workload": f"{name.split('/')[-1]} is not ready",
                  "Backup": f"Backup protection needs attention: {name}",
                  "Trim": f"Weekly trim failed: {name}"}.get(kind, f"{kind} {name}")
+        if kind == "Volume":
+            title = next((i["headline"] for i in issues if i.get("rebuild_failed") and i.get("headline")), title)
         resolved = {"Node": f"Host readiness warning cleared: {name}", "Volume": f"Volume warning cleared: {name}",
                     "Workload": f"Workload readiness warning cleared: {name.split('/')[-1]}",
                     "Disk": f"Drive warnings cleared: {name}", "Backup": f"Backup warning cleared: {name}",
@@ -413,7 +477,7 @@ def health_facts(overview):
                 extra["urgent"] = True
         facts.append({**extra, "key": key, "category": "outage" if critical else "degraded",
                       "severity": "critical" if critical else "degraded", "title": title,
-                      "resolved": resolved, "body": "; ".join(dict.fromkeys(i.get("reason", "") for i in issues)),
+                      "resolved": resolved, "body": "; ".join(dict.fromkeys(_plain_reason(i) for i in issues)),
                       "signals": signals, "href": href})
     facts.extend(_held_facts(declared, {row["name"] for row in grouped.values() if row["kind"] == "Node"}))
     # Longhorn's volumes not read cannot prove that a volume warning cleared (#1002).
@@ -454,13 +518,262 @@ _PLAIN = [
 ]
 
 
+# What _hidden_more looks for in _PLAIN's output. Each pattern is tried in
+# bounded time: no nested quantifier, and a run is only entered at its start.
+_FIELD = re.compile(r"(?<![A-Za-z0-9_.-])(\\?['\"]?)([A-Za-z0-9_.-]+)\1 ?[:=] ?")  # password=, "token": , X-Api-Key:
+_QUOTED = {q: re.compile(q + r"(?:[^" + q + r"\\]|\\.)*" + q + "?") for q in "'\""}
+_SCHEME = re.compile(r"(?i:basic|bearer|digest|negotiate|ntlm|token|apikey|hoba|mutual|oauth|dpop|kerberos"
+                     r"|aws4-hmac-sha256) (?=\S)")
+# Kubernetes' field error types: the type stays shown, a value it repeats is hidden.
+_FIELD_ERROR = re.compile(r"(?:(?:Invalid|Unsupported|Duplicate) value|Not found)(: )"
+                          r"|(?:Required value|Forbidden:|Too long:|Too many:|Internal error:)(?= |$)")
+_BLOCK = re.compile(r"[|>][-+]?(?= |$)")
+_SIGNED = re.compile(r"eyJ[A-Za-z0-9_-]*(\.)?"
+                     r"|<hidden>\.((?:<hidden>|[A-Za-z0-9_-])+\.(?:<hidden>|[A-Za-z0-9_-])+)(?![A-Za-z0-9_.-])")
+_JOIN = re.compile(r"(?<![A-Za-z0-9])[a-z0-9]{6}\.[a-z0-9]{16}(?![A-Za-z0-9])")
+_LETTERS = re.compile(r"(?<![A-Za-z])[A-Za-z]{24,}")
+_SLASHED = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]*[/+][A-Za-z0-9+/=_-]*")
+_WORD = re.compile(r"\S+")
+_DIGEST = re.compile(r"sha\d{1,4}:")
+_UPPER, _DIGIT = re.compile("[A-Z]"), re.compile("[0-9]")
+_RUN = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.-<>")
+
+
+def _upper_share(run):
+    letters = sum(c.isalpha() for c in run)
+    return letters, sum("A" <= c <= "Z" for c in run) / (letters or 1)
+
+
+def _key_like(m):
+    """A run of letters, or of pieces joined by / or +, that reads as a key
+    rather than a word, a CamelCase name or a path."""
+    run = m.group(0)
+    if run.isalpha():
+        return len(run) >= 48 or 0.25 <= _upper_share(run)[1] <= 0.75
+    if sum(1 for piece in run.split("/") if _UPPER.search(piece) and _DIGIT.search(piece)) >= 2:
+        return True
+    letters, upper = _upper_share(run)
+    return len(run) >= 30 and upper >= 0.25 and (1 - upper) * letters >= letters / 10
+
+
+def _signed(m):
+    """A token's head and a dot, or a hidden head and two parts that are
+    not a lowercase name (a hidden name's domain stays shown)."""
+    if m.group(0).startswith("eyJ"):
+        return m.group(1) is not None
+    return "<hidden>" in m.group(2) or bool(_UPPER.search(m.group(2)))
+
+
+def _space(text, at):
+    """Where the next space from at is, or the end of text."""
+    found = text.find(" ", at)
+    return len(text) if found < 0 else found
+
+
+def _find(text, what, at, seen):
+    """text.find(what, at), remembering the last answer in seen: the
+    fields are read left to right, so each part of text is searched once."""
+    start, found = seen.get(what, (len(text) + 1, -1))
+    if not start <= at <= (len(text) if found < 0 else found):
+        found = text.find(what, at)
+        seen[what] = (at, found)
+    return found
+
+
+def _value_end(text, at, name, seen, typed=True):
+    """Where the value of the field named name, starting at at, ends: the
+    next space, and not before its closing quote, bracket or escaped quote.
+    A block value and a header's value (Authorization, Cookie) run to the
+    end, with a known scheme word and a field error's type left shown."""
+    if name.lower().endswith(("authorization", "cookie")):    # a header's value runs to the end of its line
+        scheme = _SCHEME.match(text, at) if name.lower().endswith("authorization") else None
+        return (scheme.end() if scheme else at), len(text)
+    if text.startswith(("\\\"", "\\'"), at):
+        close = text.find(text[at:at + 2], at + 2)
+        return at, _space(text, len(text) if close < 0 else close + 2)
+    quoted = _QUOTED.get(text[at + 1:at + 2]) if text[at:at + 1] in tuple("bBuUrRfF") else None
+    if quoted:
+        return at, _space(text, quoted.match(text, at + 1).end())
+    quoted = _QUOTED.get(text[at:at + 1])
+    if quoted:
+        return at, _space(text, quoted.match(text, at).end())
+    if text.startswith("[", at):
+        close, inner = _find(text, "]", at, seen), _find(text, "[", at + 1, seen)
+        if close < 0 or -1 < inner < close:             # not closed, or a list in a list: to the end
+            return at, len(text)
+        return at, _space(text, close + 1)
+    if _BLOCK.match(text, at):
+        return at, len(text)
+    error = _FIELD_ERROR.match(text, at) if typed else None
+    if error:
+        return _value_end(text, error.end(), "", seen, False) if error.group(1) else (at, at)
+    end = _space(text, at)
+    if text.count('"', at, end) % 2:                    # a quoted part with a space in it
+        close = text.find('"', end)
+        end = len(text) if close < 0 else _space(text, close + 1)
+    while text[end - 1:end] in (";", ",") and end < len(text):
+        after = _space(text, end + 1)
+        if "=" not in text[end + 1:after]:
+            break
+        end = after
+    return at, end
+
+
+def _hidden_more(text):
+    """text, already through _PLAIN, with more of it hidden: the value of a
+    field named like a password, key or token, a login before an @, a signed
+    token, a join token and a long key. It only turns parts of text into the
+    marker, so nothing _PLAIN hid can show again."""
+    seen = {}
+    spans = [_value_end(text, m.end(), m.group(2), seen) for m in _FIELD.finditer(text)
+             if MASKS.SECRET_WORD.search(m.group(2))]
+    for word in _WORD.finditer(text):
+        colon, at = word.group(0).find(":"), len(word.group(0))
+        while colon >= 0 and (at := word.group(0).rfind("@", colon, at)) > colon:
+            if not _DIGEST.match(word.group(0), at + 1):
+                spans.append((word.start(), word.start() + at + 1))
+                break
+    for pattern, keep in ((_SIGNED, _signed), (_JOIN, None), (_LETTERS, _key_like), (_SLASHED, _key_like)):
+        floor, at = 0, 0
+        while m := pattern.search(text, at):
+            at = max(m.end(), m.start() + 1)
+            if keep and not keep(m):
+                continue
+            start, end = m.start(), m.end()             # the whole run it sits in
+            while start > floor and text[start - 1] in _RUN:
+                start -= 1
+            while end < len(text) and text[end] in _RUN:
+                end += 1
+            spans.append((start, end))
+            floor = at = end
+    out, shown = [], 0
+    for start, end in sorted(s for s in spans if s[1] > s[0]):
+        if start > shown or not out:
+            out += [text[shown:start], "<hidden>"]
+        shown = max(shown, end)
+    return "".join(out) + text[shown:]
+
+
+# Two kinds of name are kept although _PLAIN hides them, as they are what a
+# person needs to find the problem. _PLAIN's rules, their order and what each
+# matches are untouched: where the rule that hides a kept name matches it, the
+# name is set aside instead of replaced, and put back once every rule has run.
+# _hidden_more then runs on that text as it does on _PLAIN's (a name set aside
+# is one character to it, so a name inside a value it hides goes with the
+# value). The text is then what _PLAIN and _hidden_more make of it, except that
+# a kept name stands where _PLAIN would have put its marker. plain_error checks
+# this on every call: with each slot given back its marker, the text must equal
+# their own output, or their own output is what it returns. Kept:
+# - a run the last rule hides (20 or more of letters, digits and +_=-) that is
+#   wholly a Longhorn volume's name, its replica's or its engine's;
+# - a quoted dotted name the address rule hides that is exactly one of the API
+#   groups in Homestead's API paths or a Longhorn object it reads (a closed
+#   list; any other may be a host).
+_API_GROUPS = {
+    "longhorn.io", "kubevirt.io", "cdi.kubevirt.io", "subresources.kubevirt.io", "upload.cdi.kubevirt.io",
+    "storage.k8s.io", "snapshot.storage.k8s.io", "coordination.k8s.io", "networking.k8s.io", "scheduling.k8s.io",
+    "metrics.k8s.io", "discovery.k8s.io", "rbac.authorization.k8s.io", "apiextensions.k8s.io",
+    "admissionregistration.k8s.io", "certificates.k8s.io", "cluster.x-k8s.io", "helm.cattle.io", "upgrade.cattle.io",
+    "k8s.cni.cncf.io", "harvesterhci.io", "network.harvesterhci.io", "loadbalancer.harvesterhci.io",
+    "devices.harvesterhci.io", "metallb.io", "cert-manager.io",
+    "volumes.longhorn.io", "engines.longhorn.io", "replicas.longhorn.io", "nodes.longhorn.io",
+    "settings.longhorn.io", "volumeattachments.longhorn.io",
+}
+_VOLUME = re.compile(r"pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-r-[0-9a-f]{8}|-e-\d{1,3})?")
+# By the rule's place in _PLAIN (a test pins the rules and their order).
+_KEPT = {2: lambda found: found[1:-1] in _API_GROUPS,
+         len(_PLAIN) - 1: _VOLUME.fullmatch}
+# A name set aside waits as one private-use character, its index into the
+# list of names. The input's own private-use characters are replaced first,
+# so a text cannot forge one, and only those indexes are put back. A rule
+# or _hidden_more may take a slot into what it hides; the name then goes with
+# it, and only slots still in the text are put back.
+_SLOTS = re.compile("[\ue000-\uf8ff]")
+_SLOT_COUNT = 0xf8ff - 0xe000 + 1
+
+
+def _apply(index, text, kept):
+    """The rule at index, as pattern.sub(word, text) applies it, but a match
+    that is a kept name goes into kept and leaves its slot."""
+    pattern, word = _PLAIN[index]
+    keep = _KEPT.get(index)
+    if keep is None:
+        return pattern.sub(word, text)
+
+    def replace(match):
+        if keep(match.group(0)) and len(kept) < _SLOT_COUNT:
+            kept.append((match.group(0), match.expand(word)))
+            return chr(0xe000 + len(kept) - 1)
+        return match.expand(word)
+    return pattern.sub(replace, text)
+
+
+# The rules read at most this many characters of an error, once it is one
+# line: the first rule's time grows with the square of a run of joined words
+# (measured: about 20 seconds at 100,000 characters), and at this length
+# the slowest text found takes under 10 ms a pass. A real error from the API server
+# or Longhorn is a few hundred characters, and at most 240 are shown.
+_HEAD = 2000
+_OPENER = re.compile(r"\b(?:host|server|address)=['\"]", re.I)    # where the second rule starts a match
+_BEARER = re.compile(r"bearer$", re.I)                            # a word the sixth rule may join to the next
+
+
+def _head(text):
+    """text (one line, one space between words) and whether it was cut: when
+    longer than _HEAD, its longest start of at most _HEAD characters that
+    ends before a space, so every rule sees whole words, shortened while its
+    last word ends in "bearer" (_PLAIN's sixth rule reads the word after it)
+    or a quote the second rule may open (host=") is not followed by a quote
+    that stays for it to close on (one in a word without "://", which the
+    first rule may take). What _hidden_more reads past a space (a quoted or
+    bracketed value, a header's or block's value) runs to the end of the
+    head. So every character the head's text shows, the whole text's shows
+    at the same place (tests: LongTextTests)."""
+    if len(text) <= _HEAD:
+        return text, False
+    end = max(text.rfind(" ", 0, _HEAD + 1), 0)
+    closers = [word.start() + at for word in _WORD.finditer(text, 0, end) if "://" not in word.group(0)
+               for at, char in enumerate(word.group(0)) if char in "'\""]
+    openers = [(m.start(), m.end() - 1) for m in _OPENER.finditer(text, 0, end)]
+    quotes = [quote for _, quote in openers]
+    while end:
+        word = text.rfind(" ", 0, end) + 1
+        if _BEARER.search(text, word, end):
+            end = max(word - 1, 0)
+            continue
+        before = bisect.bisect_left(closers, end)
+        last = closers[before - 1] if before else -1
+        first = bisect.bisect_left(quotes, last)         # the first opener with no closer after its quote
+        if first < len(openers) and openers[first][0] < end:
+            end = max(text.rfind(" ", 0, openers[first][0]), 0)
+            continue
+        break
+    return text[:end], True
+
+
 def plain_error(text, limit=160):
     """An error as it may go to a notification channel: one short line,
-    addresses, URLs and token-shaped strings replaced, cut at limit."""
-    text = " ".join(str(text or "").split())
-    for pattern, word in _PLAIN:
-        text = pattern.sub(word, text)
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    addresses, URLs and token-shaped strings replaced, cut at limit; a
+    Longhorn volume's name and Homestead's API groups kept (above). Of a
+    text longer than _HEAD characters only its head is read (_head), and
+    " …" says so."""
+    text, cut = _head(" ".join(str(text or "").split()))
+    slotted, kept = _SLOTS.sub("\ufffd", text), []
+    for index in range(len(_PLAIN)):
+        slotted = _apply(index, slotted, kept)
+    slotted = _hidden_more(slotted)
+    if not kept and not _SLOTS.search(text):
+        plain = slotted                    # nothing set aside or cleared: the rules' own output
+    else:
+        plain = text
+        for pattern, word in _PLAIN:
+            plain = pattern.sub(word, plain)
+        plain = _hidden_more(plain)
+        if kept and _SLOTS.sub(lambda m: kept[ord(m.group(0)) - 0xe000][1], slotted) == plain:
+            plain = _SLOTS.sub(lambda m: kept[ord(m.group(0)) - 0xe000][0], slotted)
+    if cut:
+        plain = f"{plain} …".lstrip()
+    return plain if len(plain) <= limit else plain[:limit - 1] + "…"
 
 
 # Failures that mean the API server did not answer: on this path every
@@ -488,6 +801,53 @@ def read_failure(error):
     if isinstance(cause, _NO_ANSWER):                   # URLError is an OSError too
         return f"the cluster's API did not answer ({plain_error(text)})"
     return f"the read failed ({plain_error(text)})"
+
+
+# An alert source that raises on every look holds its alerts as last known;
+# this long of it is news of its own, and the log says so from the first one (#1732).
+SOURCE_QUIET = 600
+SOURCE_LOG_EVERY = 3600
+_source_failures = {}       # name -> {"since", "logged", "error"}, on the leader
+
+
+def read_source(results, name, fn, now=None):
+    """results[name] = fn(), or None when it raised: that source's alerts are
+    held, not cleared. Its first failure is logged, then at most hourly."""
+    now = time.time() if now is None else now
+    try:
+        results[name] = fn()
+    except Exception as error:
+        results[name] = None
+        seen = _source_failures.setdefault(name, {"since": now, "logged": 0})
+        seen["error"] = f"{type(error).__name__}: {str(error)[:160]}"
+        if now - seen["logged"] >= SOURCE_LOG_EVERY:
+            seen["logged"] = now
+            print(f"alerts: could not check {name} ({seen['error']}); its alerts keep their last known state",
+                  flush=True)
+    else:
+        if _source_failures.pop(name, None) is not None:
+            print(f"alerts: {name} can be checked again", flush=True)
+
+
+def forget_sources():
+    """A copy that stops being leader forgets when its sources began failing:
+    leader again, it counts the 10 minutes from its own first look."""
+    _source_failures.clear()
+
+
+def source_facts(now=None):
+    """One alert naming every source that has failed for SOURCE_QUIET."""
+    now = time.time() if now is None else now
+    names = sorted(n for n, seen in _source_failures.items() if now - seen["since"] >= SOURCE_QUIET)
+    if not names:
+        return []
+    return [{"key": "alert-sources:unreadable", "category": "degraded", "severity": "degraded",
+             "title": "Homestead cannot check some alerts",
+             "resolved": "Homestead can check all its alerts again",
+             "body": (f"Homestead has not been able to check {', '.join(names)} for at least {SOURCE_QUIET // 60} "
+                      f"minutes: {_source_failures[names[0]].get('error', 'the check failed')}. Their alerts keep "
+                      "their last known state until they can be checked again; Homestead's log has the details."),
+             "signals": {"condition": 1}, "href": "/"}]
 
 
 def longhorn_facts(overview):
@@ -526,8 +886,12 @@ POWER_BEFORE_SEND = ("reviewed", "cordoning", "holding", "draining", "verifying"
 
 def _stalled_step(item):
     """The step a running stored job is at when it holds apps not started again, or is rolling back; "" otherwise.
-    A power job that has sent power waits for the host on purpose, as long as it is off."""
+    A power job that has sent power waits for the host on purpose, as long as it is off. A job being
+    cancelled is at the step "cancelling": a cancel Homestead parked after a restart (nothing runs it
+    until a person presses Cancel again), or one still running, may leave apps stopped (#1716)."""
     ref = item.get("ref") or {}
+    if item.get("status") == "cancelling":
+        return "parked" if (item.get("cancel_record") or {}).get("parked") else "cancelling"
     if item.get("status") != "running" or (item.get("kind") == "node-power" and ref.get("phase") not in POWER_BEFORE_SEND):
         return ""
     if (ref.get("held") and ref.get("restored") is None) or ref.get("phase") == "rolling-back":
@@ -535,15 +899,34 @@ def _stalled_step(item):
     return ""
 
 
-def _stalled_job_fact(op, step):
+# What a stuck cancel's alert says, by its step (_stalled_step).
+CANCEL_STUCK = {
+    "parked": ("Homestead restarted during this job's cancel and did not run it again. {cost} "
+               "Open the job, review what it says, then press Cancel again."),
+    "cancelling": ("This job has been cancelling for 30 minutes. {cost} "
+                   "Open the job to see what the cancel is waiting for."),
+}
+
+
+def _cancel_cost(kind):
+    """What a stuck cancel may leave: apps stopped only for a kind that moves
+    data or holds a host or an app (homestead_job_errors.KEEPS_GUARDS)."""
+    import homestead_job_errors as ERRORS
+    return ("Apps may stay stopped until it ends." if kind in ERRORS.KEEPS_GUARDS
+            else "What it changed may stay half done until it ends.")
+
+
+def _stalled_job_fact(op, step, kind=""):
     title = op.get("title") or "Unnamed job"
     way_out = ("Choose Cancel on the job to end it." if op.get("cancellable") else
                "Cancel is not offered for this job. Open it for the way out.")
+    body = CANCEL_STUCK[step].format(cost=_cancel_cost(kind)) if step in CANCEL_STUCK else (f"This job has stayed at the step \"{_step_words(step)}\" for 30 minutes. "
+                                      f"Apps may stay stopped until it ends. {way_out}")
     # One alert per job and step: the hold below counts from when the job first showed this step.
     return {"key": f"jobs-stalled:{op['id']}:{step}", "category": "jobs", "severity": "degraded",
             "title": f"Job needs attention: {title}", "hold": JOB_STALLED, "signals": {"condition": 1},
             "resolved": f"Job no longer needs attention: {title}",
-            "body": f"This job has stayed at the step \"{_step_words(step)}\" for 30 minutes. Apps may stay stopped until it ends. {way_out}",
+            "body": body,
             "href": f"/?job={op['id']}"}
 
 
@@ -554,7 +937,8 @@ def _stalled_job_facts(operations):
         stored = {item.get("id"): item for item in OPS.stored()}
     except Exception:
         return [{"unknown_prefix": "jobs-stalled:"}]
-    return [_stalled_job_fact(op, step) for op in operations if op.get("status") == "running"
+    return [_stalled_job_fact(op, step, (stored.get(op.get("id")) or {}).get("kind", ""))
+            for op in operations if op.get("status") in ("running", "cancelling")
             for step in [_stalled_step(stored.get(op.get("id")) or {})] if step]
 
 
@@ -614,6 +998,11 @@ def update_facts(report):
     facts = []
     for workload in (report or {}).get("workloads") or []:
         if not workload.get("available"):
+            if any(i.get("error") for i in workload.get("images") or []):
+                # Its check failed (a registry error or timeout): not "no update",
+                # so an update alert already out is held, not raised again on the
+                # next good check as a second push (#1732).
+                facts.append({"unknown_prefix": f"updates:{workload['ns']}/{workload['name']}:"})
             continue
         targets = sorted(i.get("remote_digest") or i.get("candidate_tag") or ""
                          for i in workload.get("images") or [] if i.get("available"))
@@ -661,10 +1050,46 @@ def _health():
         return None
 
 
+def is_admin(request):
+    """Whether the signed-in person is an admin: they see alerts for admins only."""
+    return getattr(request, "role", None) == "admin"
+
+
+def cluster_revision():
+    return _load(strict=True).get("cluster_revision", 0)
+
+
+def retire_cluster_update():
+    """A successful update invalidates offers even after Jobs is cleared.
+    Preserve the event in history, and leave host and image notices alone."""
+    with _lock:
+        state = _load(strict=True)
+        state["cluster_revision"] = state.get("cluster_revision", 0) + 1
+        for key, row in list(state["active"].items()):
+            if row.get("source") == "cluster-update" and row.get("event"):
+                del state["active"][key]
+        _save(state)
+
+
+def cluster_update():
+    """A current offer belongs in the bell, outside the health alert count.
+    Its event stays in history after a strategy change or a missed check."""
+    for row in _load()["active"].values():
+        if row.get("source") != "cluster-update" or not row.get("event") or row.get("admins"):
+            continue
+        if not 0 <= time.time() - row.get("checked", 0) < row.get("valid_for", 0):
+            continue
+        import homestead_validated as policy
+        if row.get("strategy") == policy.strategy():
+            return {k: row[k] for k in ("title", "strategy", "checked")}
+    return None
+
+
 ROUTES = {
     ("GET", "/api/alerts"): ("viewer", lambda request: {
-        "active": [a for a in active(user=request.user) if a.get("announced", 0) > 0],
-        "log": [a for a in log(limit=30)["alerts"] if a["category"] not in PRIVATE],
+        "cluster_update": cluster_update(),
+        "active": [a for a in active(user=request.user, admins=is_admin(request)) if a.get("announced", 0) > 0],
+        "log": [a for a in log(limit=30, admins=is_admin(request))["alerts"] if a["category"] not in PRIVATE],
         "devices": _unknown(DEVICES[0], request.user), "agents": _unknown(AGENTS[0]),
         "health": _health()}),
 }

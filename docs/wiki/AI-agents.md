@@ -16,7 +16,7 @@ OpenAPI description, remains for the rest.
 
 ## Turning it on
 
-An administrator opens **Settings › Access** and turns on the **AI agents (MCP)**
+An administrator opens **Settings › Users and access** and turns on the **AI agents (MCP)**
 card. While it is off, `POST /mcp` answers `404`, as if it did not exist.
 
 ## Making a key
@@ -162,7 +162,7 @@ Tools come in three classes:
 | `set_container_logos` | Logos for many apps: items, each {ns, name, icon} with icon a URL or an App Store logo | `containers:manage` | change |
 | `preview_priority_tiers` | Every app and VM with its tier, where it comes from (its own, its group's or the default), what it runs with and its status (in_line, restart, git with the line to commit, outside, unknown_group), and each group's tier; chosen as id=tier pairs (lab/web=critical,vm:lab/win=low) | `read` | read |
 | `set_priority_tiers` | Sets tiers as preview_priority_tiers reviewed them: settings {changes (its apps that change, with id, current and tier), review_token, restart: true} | `containers:manage` | change |
-| `preview_reservations` | What each app used over the past week and the reservation suggested; chosen limits it to these app ids | `read` | read |
+| `preview_reservations` | What each app and StatefulSet used over the past week and the reservation suggested; chosen limits it to these ids (a StatefulSet's starts sts:) | `read` | read |
 | `set_reservations` | Applies reservations as preview_reservations reviewed them: settings {apps, review_token, restart: true} | `containers:manage` | change |
 | `preview_container_rebalance` | Which containers Balance hosts would move to even the hosts out; exclude: app ids to leave alone. With picks [{id, to}]: the review of those moves - why each can't go, and the hosts' room with all of them | `read` | read |
 | `rebalance_containers` | Moves containers as preview_container_rebalance reviewed them: settings {moves, review_token, restart: true, exclude}, or {picks, review_token, restart: true} for chosen moves, which stop at the first that does not go | `containers:manage` | change |
@@ -227,6 +227,7 @@ Tools come in three classes:
 | `revert_to_snapshot` | Asks to roll a volume back to a snapshot: what was written since is lost, and what uses it stops meanwhile | `storage:manage` | destructive |
 | `restore_backup` | Asks to restore a backup as a new volume | `storage:manage` | destructive |
 | `delete_backup` | Asks to delete a backup from the backup target | `storage:manage` | destructive |
+| `run_restore_test` | Asks to check that an app's backups restore, as Test now on Data protection does; no app's data and no backup changes | `storage:manage` | destructive |
 | `change_storage_class` | Asks to move a volume's data to another storage class; what uses it stops while it copies | `storage:manage` | destructive |
 | `get_backup_overview` | Backup and snapshot jobs, the groups that hold volumes to them, and the backup target | `read` | read |
 | `save_backup_group` | Creates or changes a group of volumes and the jobs that apply to it: settings {name, jobs, volumes, original} | `storage:manage` | change |
@@ -256,12 +257,43 @@ Tools come in three classes:
 | `create_service` | Creates or updates a Service as preview_service reviewed it | `network:manage` | change |
 | `get_ip_addresses` | The address plan: subnets, records and what was seen on the network | `read` | read |
 | `free_ip_addresses` | Addresses that are free to use | `read` | read |
-| `save_ip_record` | Notes what an address is for: settings {ip, name, notes, reserved} | `network:manage` | change |
-| `save_ip_records` | Applies the same changes to many addresses | `network:manage` | change |
+| `get_ip_record` | Look up one stored IPAM record and its revision by IPv4 address | `read` | read |
+| `search_ip_records` | Find stored records by text, subnet, owner, tag, kind or device category | `read` | read |
+| `save_ip_record` | Create one record or update selected fields, with an optional revision check | `network:manage` | change |
+| `save_ip_records` | Set kind, category, owner or note and add or remove tags across addresses. Cannot delete records | `network:manage` | change |
 | `import_ip_records` | Imports address records from CSV text | `network:manage` | change |
 | `scan_subnet` | Looks for what answers on a subnet | `network:manage` | change |
 | `save_subnets` | The subnets the address plan covers: each {cidr, name} | `network:manage` | change |
 | `sync_unifi` | Reads clients and leases from the UniFi controller now | `network:manage` | change |
+
+#### Reading and editing the address plan
+
+Use `search_ip_records` with `{"query":"printer","cidr":"192.0.2.0/24","tag":"office"}`
+to find office printers on one subnet. Text matches part of an address, MAC,
+name, hostname, owner, note, kind, category or tag, ignoring case. Combine
+it with exact filters for `owner`, `tag`, `kind` and `category`. Results come
+in IP order, up to ten per page. Pass `next_offset` as `offset` with the same
+filters until it is null.
+
+Use `get_ip_record` with `{"ip":"192.0.2.12"}` for one address. These two reads
+use saved records only. A missing record (`found: false`) may still be in
+use. Check `free_ip_addresses` when choosing an address.
+
+To create a record only if it is absent, call `save_ip_record` with
+
+```json
+{"revision":"new","settings":{"ip":"192.0.2.12","name":"Office printer","kind":"reserved","tags":["office"]}}
+```
+
+To update an existing record, pass its latest `revision` from either read
+or the last save alongside `settings`. Include `ip` and just the fields to
+change. If the record changed, read it again and review the edit. Older
+clients that omit `revision` create or update whatever is there at call time.
+
+You can set `name`, `mac`, `kind`, `category`, `owner`, `note` and `tags`. An
+empty string clears a text field. Supplying `tags` replaces the list and
+`[]` clears it. The kind `reserved` holds an address for later, while
+`reservation` documents a DHCP reservation. Neither changes your DHCP server.
 
 ### Kubernetes objects
 
@@ -315,6 +347,26 @@ agent follows it with `get_agent_request`.
 - A request expires after **30 minutes**, and a key may have at most **10**
   waiting.
 
+### Acting without approval
+
+A key's **Act without approval** setting, in **Settings › Users and access ›
+API keys**, makes its requests run straight away. It is off for every key
+unless an administrator turns it on, and only a key that allows AI agents (MCP)
+can have it.
+
+- Each request the key files is approved the moment it is filed, **as the
+  key's maker**, with the role that person holds then. It goes through the same
+  approval as a person's: Homestead plans it again, records it, and lists it on
+  the **/agents** page as run without approval.
+- The agent is told when it connects that its destructive tools run when it
+  calls them.
+- A request the maker's role cannot approve still waits for a person. For
+  example, the maker is now an operator and the request needs an administrator.
+- With an administrator's key, this covers everything the key's scopes allow,
+  including deletes, restores, storage moves, privileged containers and
+  container commands. Turn it on only for an agent trusted with all of that.
+- The rate limits still apply: at most 5 destructive calls a minute.
+
 ## Security
 
 - **Off until you turn it on**, and `404` while it is off.
@@ -323,7 +375,8 @@ agent follows it with `get_agent_request`.
   to addresses.
 - **Origin.** A request that carries an Origin must come from Homestead's own.
 - **Operator at most.** Whoever made the key, it never acts as an administrator.
-  Admin-only actions go through an approval.
+  Admin-only actions go through an approval, which a key set to
+  [act without approval](#acting-without-approval) gives as its maker.
 - **Scopes decide the tool list.** An agent cannot call what it cannot see.
 - **Rate limits**, per key per minute: 120 reads, 20 changes, 5 destructive.
 - **Size.** Requests are at most 256 KiB, and there are no batches.
@@ -362,7 +415,7 @@ Settings.
 
 | You see | It means |
 |---|---|
-| `404` | AI agents (MCP) is switched off in Settings › Access |
+| `404` | AI agents (MCP) is switched off in Settings › Users and access |
 | `401` | No key, or an invalid, revoked or expired one |
 | `403` | The key was not made with **Allow AI agents (MCP)**, or the request's Origin is not Homestead's own |
 | `405` | `GET` was used; MCP clients use `POST` |

@@ -61,7 +61,7 @@ class BootTests(unittest.TestCase):
         server.AUTH.review_signing_key.assert_called_once()
 
     def test_unsafe_get_routes_and_all_mutations_are_held_before_auth_or_dispatch(self):
-        for path, method in (("/api/operations", "GET"), ("/api/push/key", "GET"), ("/api/files/list", "GET"),
+        for path, method in (("/api/operations", "GET"), ("/api/push/key", "GET"), ("/api/files/entries", "GET"),
                              ("/api/settings", "GET"), ("/api/console", "GET"), ("/api/auth/login", "POST"),
                              ("/api/settings", "POST"), ("/api/workloads", "DELETE"), ("/healthz", "POST")):
             h, result = self.handler(path, method)
@@ -185,7 +185,7 @@ class BootTests(unittest.TestCase):
 
     def test_real_http_listener_reports_read_only_readiness_and_refuses_feature_routes(self):
         listener = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H)
-        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         with mock.patch.object(server.CFACCESS, "enabled", return_value=False), mock.patch.object(server.H, "log_message"):
             thread.start()
             try:

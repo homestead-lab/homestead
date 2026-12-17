@@ -20,6 +20,7 @@ Secret of its own.
 import base64
 import concurrent.futures
 import errno
+import hashlib
 import ipaddress
 import json
 import re
@@ -110,7 +111,7 @@ def update(change, attempts=4):
         except urllib.error.HTTPError as error:
             if error.code != 409:
                 raise
-    raise RuntimeError("The address record kept changing during the save. Try again.")
+    raise ValueError("The address record kept changing during the save. Try again.")
 
 
 # ------------------------------------------------------------------ subnets
@@ -224,14 +225,74 @@ def _clean_record(row, existing=None):
     return record
 
 
+def _record_details(ip, record):
+    """Only the address book fields. A controller refresh of 'seen' alone
+    should not invalidate an edit, but a same-second change to a field must."""
+    if record is None:
+        return {"ip": ip, "found": False, "revision": "new"}
+    fields = ("name", "mac", "kind", "category", "owner", "note", "tags", "sources", "updated")
+    row = {"ip": ip, **{k: record[k] for k in fields if k in record}}
+    device = record.get("unifi") or {}
+    if device:
+        row.update(unifi_name=device.get("name", ""), hostname=device.get("hostname", ""))
+    revision = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    return {**row, "found": True, "revision": revision}
+
+
+def records(query):
+    """Read only the saved addresses. Unlike view(), this does not collect
+    live cluster facts or create subnets for the cluster's nodes."""
+    def param(key, default=""):
+        return query.get(key, [default])[0].strip()
+
+    if "ip" in query:
+        ip = str(_ip(param("ip")))
+        return _record_details(ip, load()[0]["records"].get(ip))
+    offset, limit = int(param("offset", "0")), int(param("limit", "10"))
+    if offset < 0 or not 1 <= limit <= 10:
+        raise ValueError("offset must be non-negative and limit must be 1 to 10")
+    network = ipaddress.IPv4Network(param("cidr")) if param("cidr") else None
+    text, tag, owner = (param(k).casefold() for k in ("query", "tag", "owner"))
+    kind, category = param("kind"), param("category")
+    if (kind and kind not in KINDS) or (category and category not in CATEGORIES):
+        raise ValueError("unknown IP address kind or device category")
+    saved = load()[0]["records"]
+    rows, total = [], 0
+    for ip in sorted(saved, key=ipaddress.IPv4Address):
+        if network and ipaddress.IPv4Address(ip) not in network:
+            continue
+        record = saved[ip]
+        if (kind and kind != record.get("kind")) or (category and category != record.get("category")):
+            continue
+        tags = [t.casefold() for t in record.get("tags", [])]
+        if (tag and tag not in tags) or (owner and owner != record.get("owner", "").casefold()):
+            continue
+        row = _record_details(ip, record)
+        if text:
+            fields = ("ip", "name", "mac", "owner", "note", "kind", "category", "unifi_name", "hostname")
+            if not (any(text in row.get(k, "").casefold() for k in fields) or any(text in t for t in tags)):
+                continue
+        if offset <= total < offset + limit:
+            rows.append(row)
+        total += 1
+    end = offset + len(rows)
+    return {"records": rows, "total": total, "next_offset": end if end < total else None}
+
+
 def save_record(row):
     ip = str(_ip(row.get("ip")))
 
     def change(data):
-        data["records"][ip] = _clean_record(row, data["records"].get(ip))
+        existing = data["records"].get(ip)
+        # Check inside update: a ConfigMap conflict can run this change again.
+        if "revision" in row and row["revision"] != _record_details(ip, existing)["revision"]:
+            raise ValueError(f"The record for {ip} changed. Read it again before saving.")
+        data["records"][ip] = _clean_record(row, existing)
         data["records"][ip].setdefault("sources", [])
         if "manual" not in data["records"][ip]["sources"]:
             data["records"][ip]["sources"].append("manual")
+        if "revision" in row:
+            return {"ok": True, "created": existing is None, **_record_details(ip, data["records"][ip])}
         return {"ok": True, "ip": ip}
     return update(change)
 
@@ -782,12 +843,10 @@ def _record_sync(ok, message):
 
 
 # ------------------------------------------------------------------ CSV import
-CSV_COLUMNS = ("address", "name", "mac", "kind", "category", "owner", "tags", "note")
-
-
 def import_csv(text):
-    """Documents addresses from a spreadsheet. Each row names an address and
-    any of the columns above; a blank cell leaves what is recorded alone, and
+    """Documents addresses from a spreadsheet. Each row names an address (an
+    address or ip column) and any of name, mac, kind, category, owner, tags and
+    note; a blank cell leaves what is recorded alone, and
     columns Homestead does not know are skipped, so an export can be edited and
     imported back. Every row is checked before anything is written."""
     import csv
@@ -840,6 +899,7 @@ def import_csv(text):
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
     ("GET", "/api/ipam"): ("viewer", lambda request: view()),
+    ("GET", "/api/ipam/records"): ("viewer", lambda request: records(request.query)),
     ("GET", "/api/ipam/free"): ("viewer", lambda request: free_addresses()),
     ("POST", "/api/ipam/subnets"): ("operator", lambda request: save_subnets(request.body.get("subnets"))),
     ("POST", "/api/ipam/record"): ("operator", lambda request: save_record(request.body)),

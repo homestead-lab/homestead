@@ -253,7 +253,7 @@ class ProofTests(Review):
                 self.assertTrue(plan["blocked"])
                 self.assertIn("Longhorn still has", " ".join(plan["blockers"]))
                 # Longhorn kept its record after the removal: the Cluster page's leftovers delete it.
-                self.assertIn('Hosts coming and going, "Longhorn still lists node-a"', " ".join(plan["blockers"]))
+                self.assertIn('Host cleanup, "Longhorn still lists node-a"', " ".join(plan["blockers"]))
                 self.assertNotIn("Remove the host from Cluster first", " ".join(plan["blockers"]))
 
     def test_allocation_pins_no_longhorn_identity(self):

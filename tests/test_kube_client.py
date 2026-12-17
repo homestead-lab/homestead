@@ -328,21 +328,11 @@ class WriteGuardTests(unittest.TestCase):
             return proceed()
 
         with self.guarded(log), mock.patch.object(K, "WRITE_GUARDS", list(K.WRITE_GUARDS)):
-            K.add_write_guard(audit, before="change_note")
+            K.WRITE_GUARDS.insert(K.WRITE_GUARDS.index(K.change_note), audit)
             self.assertEqual([guard.__name__ for guard in K.WRITE_GUARDS],
                              ["self_data_fence", "workload_access", "audit", "change_note", "storage_guard", "fresh_reads"])
             K.ksend("PUT", PODS + "/a", {})
         self.assertEqual(log[:5], ["activity", "self-data fence", "workload access", "audit", "change note"])
-
-    def test_adding_a_guard_without_a_place_appends_it(self):
-        def last(method, path, body, proceed):
-            return proceed()
-
-        with mock.patch.object(K, "WRITE_GUARDS", list(K.WRITE_GUARDS)):
-            K.add_write_guard(last)
-            self.assertIs(K.WRITE_GUARDS[-1], last)
-            with self.assertRaises(ValueError):
-                K.add_write_guard(last, before="no_such_guard")
 
 
 if __name__ == "__main__":

@@ -12,12 +12,14 @@ from unittest import mock
 SERVER = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(SERVER))
 import homestead_platform as PLATFORM
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_scan as SS
 
 # (module, function) that may force a fresh detection: each decides a write
 # (an install, an upgrade, a host or disk change) from what the cluster has.
 ALLOWED = {
     ("homestead_addons", "_can_install"), ("homestead_addons", "set_kubevirt_emulation"),
-    ("homestead_baseline", "install"), ("homestead_components", "upgrade"),
+    ("homestead_baseline", "install"), ("homestead_components", "_submit_upgrade"),
     ("homestead_components", "_manage_operator_route"), ("homestead_csi_restore", "support"),
     ("homestead_disk_allocation", "_host"), ("homestead_disk_v2", "_inventory"),
     ("homestead_lhv2_upgrade", "plan"), ("homestead_lhv2_upgrade", "settings_review"),
@@ -35,7 +37,7 @@ def forced_calls():
     """(module, function) of every call that forces platform detection."""
     found = set()
     for path in sorted(SERVER.glob("homestead_*.py")):
-        tree = ast.parse(path.read_text())
+        tree = SS.tree(path)
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue

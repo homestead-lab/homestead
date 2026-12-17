@@ -18,25 +18,25 @@ function guideScreens(g) {
   // Each screen's answer in a few words; the why is on hover (design.md, Verbosity budget).
   const role = g.management_count < 3
     ? `<b>Default Role</b> ${tip(`This cluster has ${g.management_count} management host${g.management_count === 1 ? "" : "s"}. Harvester makes new hosts management hosts until there are three.`)}`
-    : `<b>Default Role</b>. It joins as a worker. ${tip("With three management hosts already, a new host joins as a worker. Choosing Worker Role does the same.")}`;
+    : `<b>Default Role</b> (worker) ${tip("With three management hosts already, a new host joins as a worker. Choosing Worker Role does the same.")}`;
   const rows = [
     ["Installation mode", "<b>Join an existing Harvester cluster</b>"],
     ["Node role", role],
-    ["Password", "The <span class=\"mono\">rancher</span> password for SSH and the console."],
-    ["Installation disk", "An SSD of 240 GiB or more. <b>It is erased.</b>"],
-    ["Data disk", `A second disk, if it has one ${tip("For VM and volume data. On a single-disk machine, leave it as the installation disk.")}`],
-    ["Persistent size", "The default (150 GiB)."],
-    ["Hostname", g.hostname ? `${guideCopy(g.hostname)} <span class="dim xs">- the next free name</span>`
+    ["Password", "<span class=\"mono\">rancher</span> login (SSH and console)"],
+    ["Installation disk", "SSD, 240 GiB minimum. <b>Erased during installation.</b>"],
+    ["Data disk", `Second disk if available ${tip("For VM and volume data. On a single-disk machine, leave it as the installation disk.")}`],
+    ["Persistent size", "Default (150 GiB)"],
+    ["Hostname", g.hostname ? `${guideCopy(g.hostname)}`
       : "A unique lowercase name."],
-    ["Management network", `The network card on the LAN, active-backup, MTU 1500 ${tip("The installer shows which network cards have a link. Add a second card for a bond if two are connected. VLAN: none, unless the other hosts use one. IPv4: DHCP with a reservation on the router, or Static with an address outside the DHCP range.")}`],
-    ["DNS servers", "The router's address, for a static address."],
+    ["Management network", `LAN adapter, active-backup, MTU 1500 ${tip("The installer shows which network cards have a link. Add a second card for a bond if two are connected. VLAN: none, unless the other hosts use one. IPv4: DHCP with a reservation on the router, or Static with an address outside the DHCP range.")}`],
+    ["DNS servers", "Router address for static IP"],
     ["Management address", g.vip ? `${guideCopy(g.vip)} <span class="dim xs">(this cluster's virtual IP)</span>` : "This cluster's virtual IP (Homestead could not read it)."],
-    ["Cluster token", "The token from step 2."],
+    ["Cluster token", "From step 2"],
     ["NTP servers", g.ntp.length ? guideCopy(g.ntp.join(",")) : "The default."],
     ["Proxy address", g.proxy ? guideCopy(g.proxy) : "Empty."],
     ["SSH keys", "Optional: <span class=\"mono\">https://github.com/&lt;user&gt;.keys</span>."],
     ["Remote config URL", "Empty."],
-    ["Confirm", "Install. It takes 10-20 minutes, then reboots and joins."],
+    ["Confirm", "Reboots and joins in 10–20 minutes."],
   ];
   return `<div class="guide-screens">${rows.map(([screen, answer]) =>
     `<div class="guide-screen"><span>${screen}</span><div>${answer}</div></div>`).join("")}</div>`;
@@ -67,12 +67,12 @@ window.clusterOnboarding = async () => {
       <p class="dim xs">Copy the value after <span class="mono">token:</span>. Anyone with it can join a machine to this cluster,
         so keep it out of chats and notes.${g.token_host ? "" : ` Management hosts: ${esc(g.nodes.filter(n => n.management).map(n => n.name).join(", ") || "none found")}.`}</p></section>
     <section class="guide-step"><h4><span>3</span>Answer the installer</h4>
-      <p class="dim xs">In the order Harvester asks. Some releases ask for the password or role one screen earlier.</p>
+      <p class="dim xs">Screen order varies by release.</p>
       ${guideScreens(g)}</section>
     <section class="guide-step"><h4><span>4</span>Watch it join</h4><div id="guideWatch"></div></section>`;
   const sections = [...document.querySelectorAll("#mbody .guide-step")];
   const steps = sections.map(section => ({title:section.querySelector("h4").textContent.replace(/^\d+/, "").trim(), html:section.innerHTML.replace(/<h4>[\s\S]*?<\/h4>/, "")}));
-  $("#mbody").innerHTML = UI.lead("Use the Harvester installer on the new host to join this cluster.") + stepper("host_join", steps, UI.button("View hosts", "closeModal();go('nodes')", {kind:"pri"}));
+  $("#mbody").innerHTML = stepper("host_join", steps, UI.button("View hosts", "closeModal();go('nodes')", {kind:"pri"}));
   guideWatch();
 };
 
@@ -109,8 +109,9 @@ async function removalLeftovers() {
     return;
   }
   const rows = cleanupRows(report, false);
+  const rebuilding = (report.stale_longhorn || []).some(n => n.replicas && !(n.only_copies || []).length);
   host.innerHTML = rows.length ? `<div class="card flat cleanup-card">${rows.join("")}</div>
-      <div class="dim xs" style="margin-top:6px">Volume copies can take a few minutes to rebuild on other hosts before Longhorn's record of the host can be removed.</div>`
+      ${rebuilding ? `<div class="dim xs" style="margin-top:6px">Volume copies can take a few minutes to rebuild on other hosts before Longhorn's record of the host can be removed.</div>` : ""}`
     : '<div class="note good">Nothing is left over.</div>';
   if (window.applyRole) window.applyRole();
 }
@@ -127,7 +128,10 @@ function cleanupRows(report, withDead = true) {
       <span>${m.stuck ? `Being deleted, but waiting on ${esc(m.node || "its host")}, which will not answer`
         : `Cluster API still lists it${m.node ? ` for ${esc(m.node)}, which has been removed` : ` (${esc(m.phase)})`}`}</span></div>
       <button class="btn sm ${m.stuck ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('machine',${jsq(m.name)},${m.stuck})">${m.stuck ? "Force" : "Delete"}</button></div>`),
-    ...report.stale_longhorn.map(n => `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
+    // A record of a volume's only copy is kept on purpose (deep sweep 09-8): no Force for it.
+    ...report.stale_longhorn.map(n => (n.only_copies || []).length ? `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
+      <span>It holds the only copy of ${esc(n.only_copies.join(", "))}, so its record is kept on purpose. It goes once ${n.only_copies.length === 1 ? "that volume is" : "those volumes are"} restored from a backup or deleted.</span></div></div>`
+      : `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
       <span>${n.replicas ? `${n.replicas} volume cop${n.replicas === 1 ? "y is" : "ies are"} still recorded there. They are rebuilt on other hosts automatically. Force the removal if the host is gone for good.` : "No volume copies are left, so it is safe to delete."}</span></div>
       <button class="btn sm ${n.replicas ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('longhorn',${jsq(n.name)},${!!n.replicas})">${n.replicas ? "Force" : "Delete"}</button></div>`),
     ...(report.passwords || []).map(s => `<div class="cleanup-row"><div><b>${esc(s.node)}'s host password</b>
@@ -154,16 +158,20 @@ window.clusterCleanupPaint = async () => {
   // last card read nor this failure (#620).
   if (report.unread) {
     STATE.data.cleanupHtml = "";
-    host.innerHTML = `<div class="sec">Hosts coming and going</div>
+    host.innerHTML = `<div class="sec">Host cleanup</div>
       ${UI.callout("warn", "What removed hosts left behind could not be read", esc(report.unread))}`;
     return;
   }
   const rows = cleanupRows(report);
+  const expanded = host.querySelector("details")?.open;
   // Kept, so the next refresh draws it straight away instead of the page
   // shrinking while it is fetched again and growing back when it arrives.
-  STATE.data.cleanupHtml = `<div class="sec">Hosts coming and going ${tip("What a removed host can leave behind: a host that stopped reporting, a Cluster API machine without a host, a Longhorn record without a host, a k3s or RKE2 host password, apps and volumes tied to a removed host, and volumes still attached to it.")}</div>
-    <div class="card flat cleanup-card">${rows.join("") || '<div class="cleanup-row"><div><b>Nothing to clean up</b><span>Every host is ready and nothing is left over.</span></div></div>'}</div>`;
+  STATE.data.cleanupHtml = rows.length ? `<details id="cluster-cleanup" class="card flat">
+    <summary>Host cleanup · ${rows.length} to review</summary>
+    <p class="dim small">Check offline hosts and resources left behind after a host was removed.</p>
+    <div class="cleanup-card">${rows.join("")}</div></details>` : "";
   host.innerHTML = STATE.data.cleanupHtml;
+  if (rows.length && expanded) host.querySelector("details").open = true;
   if (window.applyRole) window.applyRole();
 };
 
@@ -187,7 +195,7 @@ window.clusterCleanup = async (kind, name, force = false) => {
     const what = kind === "machine" ? `the leftover Cluster API machine ${name}` : `Longhorn's record of ${name}`;
     const forced = kind === "machine"
       ? "\n\nIts deletion is waiting for a host that will not respond. Forcing it clears what holds it. Only do this if the host is gone for good."
-      : "\n\nLonghorn's records of volume copies there are also deleted, and the copies are rebuilt from the remaining ones. Only do this if the host is gone for good.";
+      : "\n\nLonghorn's records of volume copies there are also deleted. Each of those volumes has a healthy copy on another host. Only do this if the host is gone for good.";
     if (!(await ask(`${force ? "Force-delete" : "Delete"} ${what}?${force ? forced : ""}`, { title: force ? "Force-delete" : "Delete", ok: force ? "Force-delete" : "Delete", danger: true }))) return;
   }
   try {
@@ -335,6 +343,8 @@ window.nodeRemove = async name => {
   try {
     const result = await api("/api/cluster/remove-node", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ node: name, accept_loss: !!$("#rm_loss")?.checked, gone,
+        // The only copies the review showed: one lost since is refused, and the person reviews again.
+        reviewed_lost: window.__removalPlan?.lost_volumes || [],
         // Jobs it leaves, by id, as the review listed them: one started since still refuses.
         accept_jobs: gone && $("#rm_jobs")?.checked ? (window.__removalPlan?.disk_jobs || []).map(j => j.id) : [] }) });
     $("#mbody").innerHTML = `${UI.callout("ok", { html: `${esc(name)} is out of the cluster.` }, ``)}

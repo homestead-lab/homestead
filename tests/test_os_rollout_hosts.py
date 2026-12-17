@@ -109,12 +109,32 @@ class UnattendedRestartTests(FakeCluster):
         self.assertEqual(["node-a"], self.sent)
 
     def test_a_drain_blocker_refuses_it_and_is_named(self):
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         with self.assertRaises(ValueError) as refused:
             POWER_JOBS.rollout_reboot("node-a")
-        self.assertIn("3 Longhorn orphan records", str(refused.exception))
+        self.assertNotIsInstance(refused.exception, BLOCKERS.MayClear, "a stuck pod waits for a person")
+        self.assertIn("apps/app-0", str(refused.exception))
         self.assertEqual([], self.sent, "nothing is sent")
         self.assertEqual([], [w for w in self.kube.writes if w[1].startswith("/api/v1/nodes")], "nor cordoned")
+
+    def test_leftover_engine_records_are_removed_first_then_it_waits_for_longhorn(self):
+        self.add(*orphans_on_node_a())
+        with self.assertRaises(BLOCKERS.MayClear) as waiting:
+            POWER_JOBS.rollout_reboot("node-a")
+        deletes = [w for w in self.kube.writes if w[0] == "DELETE"]
+        self.assertEqual(3, len(deletes), "each record the review offers to remove")
+        self.assertTrue(all("/orphans/" in w[1] and w[2]["preconditions"]["uid"] for w in deletes),
+                        "fenced on each record's uid and resourceVersion")
+        self.assertIn("being removed", str(waiting.exception), "until Longhorn has cleaned up")
+        self.assertEqual([], self.sent)
+
+    def test_other_orphan_records_are_never_removed(self):
+        orphan = engine_orphan("vol-z", 7)
+        orphan["spec"]["orphanType"] = "replica-data"
+        self.add(orphan)
+        with self.assertRaises(ValueError):
+            POWER_JOBS.rollout_reboot("node-a")
+        self.assertEqual([], [w for w in self.kube.writes if w[0] == "DELETE"], "a replica-data record is data")
 
     def test_every_blocker_is_named(self):
         self.add(*orphans_on_node_a(), *stuck_pod_on_node_a())
@@ -132,9 +152,9 @@ class UnattendedRestartTests(FakeCluster):
         self.assertEqual([], self.sent)
 
     def test_the_settings_accepting_an_only_copy_do_not_accept_a_blocker(self):
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         with self.assertRaises(ValueError):
-            POWER_JOBS.rollout_reboot("node-a", allow_single_copy=True)
+            POWER_JOBS.rollout_reboot("node-a", allow_one_copy=True)
         self.assertEqual([], self.sent)
 
     def test_the_refusal_is_not_taken_for_copies_still_rebuilding(self):
@@ -146,15 +166,24 @@ class UnattendedRestartTests(FakeCluster):
 class AskingTheChecksTests(FakeCluster):
     def test_it_answers_as_the_restart_would_and_changes_nothing(self):
         self.assertEqual("", POWER_JOBS.rollout_check("node-a")[0])
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         before = len(self.kube.writes)
         answer = POWER_JOBS.rollout_check("node-a")[0]
-        self.assertIn("3 Longhorn orphan records", answer)
+        self.assertIn("apps/app-0", answer)
         with self.assertRaises(ValueError) as refused:
             POWER_JOBS.rollout_reboot("node-a")
         self.assertEqual(str(refused.exception), answer, "the same words as the restart itself")
         self.assertEqual([], self.sent)
         self.assertEqual(before, len(self.kube.writes))
+
+    def test_asking_removes_no_leftover_records_and_says_the_update_will(self):
+        self.add(*orphans_on_node_a())
+        before = len(self.kube.writes)
+        text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertEqual(before, len(self.kube.writes), "the check only reads")
+        self.assertIn("3 Longhorn orphan records", text)
+        self.assertTrue(may_clear, "the update clears them itself, so the host does not wait for a person")
+        self.assertEqual([POWER_JOBS.REMOVED_FIRST], [r["clears"] for r in reasons])
 
     def test_the_answer_does_not_change_as_a_pod_stays_stuck(self):
         self.add(*stuck_pod_on_node_a())
@@ -176,6 +205,7 @@ class Runs(FakeCluster):
         self.data = tempfile.TemporaryDirectory()
         self.addCleanup(self.data.cleanup)
         for patcher in (mock.patch.object(ROLLOUT.OPS, "DATA_DIR", self.data.name),
+                        mock.patch.object(ROLLOUT.VALIDATED, "DATA_DIR", self.data.name),
                         mock.patch.object(ROLLOUT.OPS, "WRITE_GUARD", None)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -444,7 +474,7 @@ class NoJobNoRunTests(Runs):
 class RefusedRestartInARunTests(Runs):
     def test_every_host_update_refuses_a_drain_blocker_and_goes_on(self):
         self.own = "node-c"
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         ROLLOUT.start()
         done = self.run_it()
         self.assertEqual("succeeded", done["status"], "a refused restart does not stop the run")
@@ -453,12 +483,12 @@ class RefusedRestartInARunTests(Runs):
         row = done["results"][0]
         self.assertEqual("node-a", row["node"])
         self.assertTrue(row["restart_needed"])
-        self.assertIn("3 Longhorn orphan records", row["note"])
+        self.assertIn("apps/app-0", row["note"])
         self.assertIn("needing a restart: node-a", done["message"])
-        self.assertIn("3 Longhorn orphan records", done["message"], "the summary says why")
+        self.assertIn("apps/app-0", done["message"], "the summary says why")
 
     def test_a_chosen_host_waits_the_same_way(self):
-        self.add(*orphans_on_node_a())
+        self.add(*stuck_pod_on_node_a())
         ROLLOUT.start("asked-hosts", only=["node-a"])
         done = self.run_it()
         self.assertEqual("succeeded", done["status"])
@@ -725,6 +755,7 @@ class HeldEveryStepTests(Runs):
         ROLLOUT.tick(now=1020)
         self.assertIn("node-c", self.holds(True), "held while the only host installs")
         self.hosts.codes["node-b"] = "0"
+        ROLLOUT.tick(now=1000 + ROLLOUT.RUN_LOOK)    # its next look at the install
         self.run_it()
         self.assertIn("node-c", self.holds(False), "let go at the end")
 
@@ -841,8 +872,8 @@ class HeldEveryStepTests(Runs):
 class RealWiringTests(unittest.TestCase):
     """What server.py binds, not a copy of it."""
     def test_the_review_asks_the_real_restart_checks(self):
-        with mock.patch.object(server.POWER_JOBS, "rollout_check", return_value=("refused", False)) as asked:
-            self.assertEqual(("refused", False), server.OS_ROLLOUT.restart_check("node-a", True))
+        with mock.patch.object(server.POWER_JOBS, "rollout_check", return_value=("refused", False, [])) as asked:
+            self.assertEqual(("refused", False, []), server.OS_ROLLOUT.restart_check("node-a", True))
         asked.assert_called_once_with("node-a", True)
 
     def test_a_run_restarts_through_the_real_unattended_restart(self):
@@ -938,8 +969,20 @@ class ClearsByItselfTests(Runs):
         self.add(*removing_orphan_on_node_a())
         self.assert_waits_then_refuses("being removed")
 
-    def test_a_blocker_that_will_not_clear_is_refused_at_once(self):
+    def test_leftover_engine_records_are_removed_and_the_host_restarts_once_longhorn_is_done(self):
         self.add(*orphans_on_node_a())
+        rollout = self.until_restart_phase()
+        self.assertEqual(("running", "restart"), (rollout["status"], rollout["phase"]))
+        self.assertIn("waiting", rollout["message"])
+        self.assertEqual(3, len([w for w in self.kube.writes if w[0] == "DELETE"]))
+        self.assertEqual([], self.sent)
+        for obj in orphans_on_node_a():      # Longhorn stopped the leftover processes
+            self.kube.discard(self.kube.path_of(obj))
+        ROLLOUT.tick(now=1300)
+        self.assertEqual(["node-a"], self.sent, "no person had to remove them")
+
+    def test_a_blocker_that_will_not_clear_is_refused_at_once(self):
+        self.add(*stuck_pod_on_node_a())
         rollout = self.until_restart_phase()
         self.assertEqual("succeeded", rollout["status"])
         self.assertTrue(rollout["results"][0]["restart_needed"])
@@ -952,12 +995,14 @@ class ClearsByItselfTests(Runs):
         self.assertIn("apps/app-0", rollout["results"][0]["note"])
         self.assertIn("still lists engine", rollout["results"][0]["note"], "both named")
 
-    def test_longhorn_volumes_that_could_not_be_read_wait_too(self):
+    def test_longhorn_volumes_that_could_not_be_read_are_refused_at_once(self):
+        # As before #1696: nothing says where the copies are, so nothing to wait on.
         plan = power.plan("node-a", "reboot")
         unknown = {**plan, "requires_data_ack": True, "storage_unknown": True, "volumes": [], "maintenance": {"local_storage": []}}
         with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=unknown):
-            with self.assertRaises(BLOCKERS.MayClear):
-                POWER_JOBS.rollout_reboot("node-a")
+            with self.assertRaises(ValueError) as refused:
+                POWER_JOBS.rollout_reboot("node-a", True, True)
+        self.assertNotIsInstance(refused.exception, BLOCKERS.MayClear, "whatever the settings")
         kept = {**unknown, "maintenance": {"local_storage": [{"pod": "apps/db", "kind": "host-local path", "source": "/srv/db"}]}}
         with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=kept):
             with self.assertRaises(ValueError) as refused:
@@ -1212,7 +1257,7 @@ class HoldTimingTests(Runs):
 
         def set_hold(name, hold):
             if hold and not saved:
-                other = threading.Thread(target=lambda: saved.append(ROLLOUT.save_settings({"single_copy": True})), daemon=True)
+                other = threading.Thread(target=lambda: saved.append(ROLLOUT.save_settings({"one_copy": True})), daemon=True)
                 other.start()
                 other.join(5)
                 saved.append(None) if not saved else None
@@ -1221,7 +1266,7 @@ class HoldTimingTests(Runs):
         ROLLOUT.start("asked-hosts", only=["node-b"], now=1000)
         ROLLOUT.tick(now=1000)
         self.assertTrue(saved[0])
-        self.assertTrue(ROLLOUT.settings()["single_copy"], "the failure's save didn't put the old settings back")
+        self.assertTrue(ROLLOUT.settings()["one_copy"], "the failure's save didn't put the old settings back")
 
     def test_a_try_that_outlives_its_run_writes_nothing_to_the_next_one(self):
         real = self.hosts.set_hold
@@ -1312,9 +1357,12 @@ class StopDuringAWaitTests(Waiting):
         self.assert_stopped_without_restart()
 
     def test_stop_during_the_wait_for_copies(self):
-        ROLLOUT.reboot = mock.Mock(side_effect=BLOCKERS.MayClear("a volume has its only healthy copy on this host: lab/data (the settings do not accept that)"))
+        waiting = BLOCKERS.MayClear("a copy is rebuilding: lab/data (40%)")
+        waiting.reasons = [{"kind": "rebuilding", "text": "1 volume has a copy rebuilding.", "count": 1, "names": ["lab/data (40%)"],
+                            "clears": "Homestead waits until the rebuild has finished, then checks again."}]
+        ROLLOUT.reboot = mock.Mock(side_effect=waiting)
         rollout = self.waiting()
-        self.assertIn("volume copies", rollout["message"])
+        self.assertIn("copies to finish rebuilding: lab/data (40%)", rollout["message"])
         ROLLOUT.stop()
         calls = ROLLOUT.reboot.call_count
         ROLLOUT.tick(now=1020)
@@ -1483,9 +1531,10 @@ class MixedRefusalTests(FakeCluster):
         self.assertNotIsInstance(error, BLOCKERS.MayClear)
         self.assertIn("lab/data", str(error))
 
-    def test_a_person_accepting_only_copies_in_settings_leaves_the_blocker(self):
-        error = self.refused(self.plan(requires_data_ack=True, volumes=[{"claim": "lab/data", "risk": "single-copy"}], maintenance={}))
-        self.assertIsInstance(error, BLOCKERS.MayClear)
+    def test_a_one_copy_question_beside_a_blocker_that_may_clear_waits_first(self):
+        error = self.refused(self.plan(requires_data_ack=True, maintenance={}, volumes=[
+            {"claim": "lab/data", "risk": "single-copy", "copies_wanted": 2, "healthy_elsewhere": 1, "healthy_here": True}]))
+        self.assertIsInstance(error, BLOCKERS.MayClear, "the blocker may clear: the question comes after")
         self.assertIn("lab/data", str(error))
         self.assertIn("still lists engine", str(error))
 
@@ -1506,9 +1555,9 @@ class MayWaitInTheReviewTests(Runs):
 
     def test_may_clear_changing_makes_the_review_stale(self):
         self.add(*engines_elsewhere_on_node_a())
-        with mock.patch.object(ROLLOUT, "restart_check", return_value=("same words", True)):
+        with mock.patch.object(ROLLOUT, "restart_check", return_value=("same words", True, [])):
             first = ROLLOUT.preview(["node-a"])["review_token"]
-        with mock.patch.object(ROLLOUT, "restart_check", return_value=("same words", False)):
+        with mock.patch.object(ROLLOUT, "restart_check", return_value=("same words", False, [])):
             self.assertNotEqual(first, ROLLOUT.preview(["node-a"])["review_token"])
 
 
@@ -1713,3 +1762,595 @@ class StopBeforeAnyStepTests(Runs):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SETTING = "Restart a host when every volume keeps a healthy copy on another host"
+HOST_SETTING = "Restart hosts with apps that keep data on the host"
+KEPT = f'pods keep data on this host itself, which "{HOST_SETTING}" under Settings on the OS updates card allows: '
+
+
+def two_copies(claim, **extra):
+    """A volume that wants two copies, healthy here and on one other host: the
+    normal state of a two-copy volume (#1696)."""
+    return {"claim": claim, "risk": "single-copy", "copies_wanted": 2, "healthy_elsewhere": 1, "healthy_here": True, **extra}
+
+
+class RestartReasonsTests(FakeCluster):
+    """#1494: the refusal's reasons as parts, for the review to show one line
+    each, beside the very words a refusal says today (the rollout's notes and
+    its wait use those words)."""
+    def plan(self, **extra):
+        return {**power.plan("node-a", "reboot"), **extra}
+
+    def answer(self, plan, allow_one_copy=False):
+        with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=plan):
+            return POWER_JOBS.rollout_check("node-a", allow_one_copy)
+
+    def part(self, reasons, kind):
+        found = [r for r in reasons if r["kind"] == kind]
+        self.assertEqual(1, len(found), f"one {kind} part in {reasons}")
+        return found[0]
+
+    def test_nothing_in_the_way_has_no_reasons(self):
+        self.assertEqual(("", False, []), POWER_JOBS.rollout_check("node-a"))
+
+    def test_the_words_stay_as_they_were_and_each_reason_is_a_part(self):
+        hold = [{"kind": "VirtualMachine", "ns": "vms", "name": "win", "default": "move", "id": "v"},
+                {"kind": "Deployment", "ns": "apps", "name": "web", "default": "wait", "id": "w"}]
+        volumes = [{"claim": f"lab/v{n}", "risk": "unavailable"} for n in range(1, 6)]
+        kept = [{"pod": "apps/db", "kind": "host-local path", "source": "/srv/db"},
+                {"pod": "apps/tmp", "kind": "emptyDir", "source": ""}]
+        text, may_clear, reasons = self.answer(self.plan(hold=hold, requires_data_ack=True, volumes=volumes,
+                                                         maintenance={"local_storage": kept}))
+        self.assertEqual("Running VMs are on this host. Migrate or stop them and review again.; These would have to stop "
+                         "and wait for the host: apps/web; a volume has its only healthy copy on this host: lab/v1, lab/v2, "
+                         f"lab/v3, lab/v4; {KEPT}apps/db (/srv/db)",
+                         text)
+        self.assertFalse(may_clear)
+        self.assertEqual(["vms", "would-wait", "single-copy", "host-data"], [r["kind"] for r in reasons])
+        vms = self.part(reasons, "vms")
+        self.assertEqual((1, ["vms/win"]), (vms["count"], vms["names"]))
+        waits = self.part(reasons, "would-wait")
+        self.assertEqual((1, ["apps/web"]), (waits["count"], waits["names"]))
+        self.assertIn("Restart host…", waits["clears"])
+        single = self.part(reasons, "single-copy")
+        self.assertEqual((5, ["lab/v1", "lab/v2", "lab/v3", "lab/v4"]), (single["count"], single["names"]), "counted all, names capped")
+        self.assertEqual("5 volumes have their only healthy copy on this host.", single["text"])
+        self.assertNotIn(SETTING, single["clears"], "no setting allows an only copy (#1696)")
+        self.assertEqual("It would be offline while the host restarts, so an update never does that. Restart the host from Host actions.",
+                         single["clears"])
+        data = self.part(reasons, "host-data")
+        self.assertEqual((1, ["apps/db (/srv/db)"]), (data["count"], data["names"]), "scratch space is no reason")
+        self.assertEqual("1 pod keeps data on this host itself.", data["text"])
+        self.assertNotIn(SETTING, data["clears"], "the one-copy setting covers one healthy copy elsewhere only")
+        self.assertEqual(f'Turn on "{HOST_SETTING}" under Settings on the OS updates card, or restart the host from Host actions.',
+                         data["clears"], "its own setting, and where it is (decision 6)")
+        for part in reasons:
+            self.assertEqual({"kind", "text", "count", "names", "clears"}, set(part))
+            self.assertNotIn("lab/v1", part["text"], "names travel apart")
+            self.assertTrue(part["text"].endswith(".") and part["clears"].endswith("."))
+
+    def test_the_setting_allows_one_healthy_copy_elsewhere_and_nothing_else(self):
+        # #1696: it used to skip the pod check and the unread volumes too.
+        plan = self.plan(requires_data_ack=True, volumes=[two_copies("lab/data")],
+                         maintenance={"local_storage": [{"pod": "apps/db", "kind": "host-local path", "source": "/srv/db"}]},
+                         storage_unknown=True)
+        text, may_clear, reasons = self.answer(plan, allow_one_copy=True)
+        self.assertEqual(f"{KEPT}apps/db (/srv/db); Longhorn's volumes could not be read", text)
+        self.assertFalse(may_clear)
+        self.assertEqual(["host-data", "storage-unread"], [r["kind"] for r in reasons], "the volume is allowed, the rest is not")
+        text, _, reasons = self.answer(plan)
+        self.assertEqual(f"{KEPT}apps/db (/srv/db); Longhorn's volumes could not be read; "
+                         "restarting leaves a volume with one healthy copy until the host is back: lab/data", text)
+        self.assertEqual(["host-data", "storage-unread", "one-copy-left"], [r["kind"] for r in reasons])
+        left = self.part(reasons, "one-copy-left")
+        self.assertEqual("1 volume would have one healthy copy left, on another host, until this host is back.", left["text"])
+        self.assertEqual(f'It stays available. Allow this time, or turn on "{SETTING}" under Settings on the OS updates card.',
+                         left["clears"])
+        self.assertEqual("Nothing says where the copies are, so the host is not restarted.",
+                         self.part(reasons, "storage-unread")["clears"])
+        with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=plan):
+            text, _, reasons = POWER_JOBS.rollout_check("node-a", True, True)
+        self.assertEqual(["storage-unread"], [r["kind"] for r in reasons], "the host-data setting allows the pod, not the unread copies")
+        self.assertEqual(("", False, []), self.answer({**plan, "maintenance": {}, "storage_unknown": False}, allow_one_copy=True))
+
+    def test_two_copy_volumes_healthy_elsewhere_ask_at_once(self):
+        # The issue's case: every volume healthy, one copy here and one on another Ready host.
+        plan = self.plan(requires_data_ack=True, maintenance={}, volumes=[two_copies("apps/uploads"), two_copies("data/db-dumps")])
+        with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=plan):
+            with self.assertRaises(BLOCKERS.AsksOneCopy) as asked:
+                POWER_JOBS.rollout_reboot("node-a")
+        self.assertNotIsInstance(asked.exception, BLOCKERS.MayClear, "nothing can change by waiting")
+        self.assertEqual(["one-copy-left"], [r["kind"] for r in asked.exception.reasons])
+        self.assertEqual(["apps/uploads", "data/db-dumps"], asked.exception.reasons[0]["names"])
+        self.assertNotIn("only healthy copy", str(asked.exception), "the words say what is true")
+        self.assertEqual([], self.sent)
+        with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=plan):
+            self.assertEqual("op-node-a", POWER_JOBS.rollout_reboot("node-a", allow_one_copy=True))
+        self.assertEqual(["node-a"], self.sent)
+
+    def test_an_only_copy_here_is_refused_even_with_the_setting_on(self):
+        for only in ({"claim": "apps/uploads", "risk": "unavailable", "copies_wanted": 2, "healthy_elsewhere": 0,
+                      "last_copy_here": True, "healthy_here": True, "detached": True},
+                     {"claim": "apps/uploads", "risk": "unavailable", "copies_wanted": 1, "healthy_elsewhere": 0,
+                      "last_copy_here": True, "healthy_here": True}):
+            plan = self.plan(requires_data_ack=True, maintenance={}, volumes=[only, two_copies("lab/other")])
+            for allowed in (False, True):
+                with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=plan):
+                    with self.assertRaises(ValueError) as refused:
+                        POWER_JOBS.rollout_reboot("node-a", allow_one_copy=allowed)
+                self.assertNotIsInstance(refused.exception, (BLOCKERS.AsksOneCopy, BLOCKERS.MayClear), "a person, never by itself")
+                self.assertIn("a volume has its only healthy copy on this host: apps/uploads", str(refused.exception))
+            self.assertEqual([], self.sent, "never restarted unattended")
+
+    def test_a_volume_that_keeps_one_copy_is_never_restarted_unattended(self):
+        one = {"claim": "apps/cache", "risk": "single-copy", "copies_wanted": 1, "healthy_elsewhere": 1, "healthy_here": False}
+        text, may_clear, reasons = self.answer(self.plan(requires_data_ack=True, maintenance={}, volumes=[one]), allow_one_copy=True)
+        self.assertEqual("a volume keeps only one copy: apps/cache", text)
+        self.assertFalse(may_clear)
+        self.assertEqual("1 volume keeps only one copy.", self.part(reasons, "one-copy-wanted")["text"])
+
+    def test_a_copy_rebuilding_waits_showing_its_progress(self):
+        plan = self.plan(requires_data_ack=True, maintenance={}, volumes=[
+            two_copies("apps/uploads", healthy_here=False, rebuilding_pct=40),
+            {"claim": "apps/db", "risk": "unavailable", "copies_wanted": 2, "healthy_elsewhere": 0, "last_copy_here": True,
+             "healthy_here": True, "rebuilding_pct": 75}])
+        for allowed in (False, True):
+            text, may_clear, reasons = self.answer(plan, allow_one_copy=allowed)
+            self.assertTrue(may_clear, "a rebuild finishes by itself")
+            self.assertEqual("a copy is rebuilding: apps/uploads (40%), apps/db (75%)", text)
+            rebuilding = self.part(reasons, "rebuilding")
+            self.assertEqual((2, "2 volumes have copies rebuilding."), (rebuilding["count"], rebuilding["text"]))
+
+    def test_fewer_healthy_copies_than_wanted_waits_for_longhorn(self):
+        plan = self.plan(requires_data_ack=True, maintenance={}, volumes=[two_copies("apps/uploads", healthy_here=False)])
+        text, may_clear, reasons = self.answer(plan, allow_one_copy=True)
+        self.assertTrue(may_clear)
+        self.assertEqual("a volume has fewer healthy copies than it wants: apps/uploads", text)
+        self.assertEqual(["copies-missing"], [r["kind"] for r in reasons])
+        # Detached, Longhorn rebuilds nothing: nothing to wait for, so it asks.
+        detached = self.plan(requires_data_ack=True, maintenance={}, volumes=[two_copies("apps/uploads", healthy_here=False, detached=True)])
+        self.assertEqual(["one-copy-left"], [r["kind"] for r in self.answer(detached)[2]])
+
+    def test_workloads_with_nowhere_to_go(self):
+        text, _, reasons = self.answer(self.plan(stranded=[{"ns": "apps", "name": "db"}, {"ns": "apps", "name": "cache"}]))
+        self.assertEqual("some workloads have no other host to run on", text)
+        stranded = self.part(reasons, "stranded")
+        self.assertEqual((2, ["apps/db", "apps/cache"]), (stranded["count"], stranded["names"]))
+        self.assertEqual("2 workloads have no other host to run on.", stranded["text"])
+        self.assertEqual("Only a person can accept stopping them, in this host's Restart host… review.", stranded["clears"])
+        one = self.part(self.answer(self.plan(stranded=[{"ns": "apps", "name": "db"}]))[2], "stranded")
+        self.assertEqual(("1 workload has no other host to run on.", "Only a person can accept stopping it, in this host's Restart host… review."),
+                         (one["text"], one["clears"]))
+
+    def test_a_pod_stop_named_like_a_claim_leaves_the_volume_line(self):
+        # A maintenance stop starts "<ns>/<pod>: ..."; only Longhorn's own
+        # phrasing for a claim says the volume already.
+        plan = self.plan(ready=False, blockers=["apps/uploads: its disruption budget allows no pod to stop"],
+                         requires_data_ack=True, maintenance={"local_storage": []},
+                         volumes=[{"claim": "apps/uploads", "risk": "unavailable", "last_copy_here": True}])
+        _, _, reasons = self.answer(plan)
+        self.assertEqual(["not-ready", "single-copy"], [r["kind"] for r in reasons])
+        self.assertEqual(["apps/uploads"], self.part(reasons, "single-copy")["names"])
+        held = {**plan, "blockers": ["apps/uploads keeps one copy, on this host. Longhorn will not let the host drain: give it a "
+                                     "second copy in Volumes, or restart without draining (Force)"]}
+        self.assertEqual(["not-ready"], [r["kind"] for r in self.answer(held)[2]])
+        # One copy left elsewhere is never said by Longhorn's rule.
+        left = {**held, "volumes": [two_copies("apps/uploads", last_copy_here=False)]}
+        self.assertEqual(["not-ready", "one-copy-left"], [r["kind"] for r in self.answer(left)[2]])
+
+    def test_more_than_six_that_would_wait_are_counted_and_six_named(self):
+        hold = [{"kind": "Deployment", "ns": "apps", "name": f"web-{n}", "default": "wait", "id": f"w{n}"} for n in range(8)]
+        text, _, reasons = self.answer(self.plan(hold=hold))
+        self.assertEqual("These would have to stop and wait for the host: " + ", ".join(f"apps/web-{n}" for n in range(6)), text)
+        waits = self.part(reasons, "would-wait")
+        self.assertEqual((8, [f"apps/web-{n}" for n in range(6)]), (waits["count"], waits["names"]))
+        self.assertEqual("8 workloads would have to stop and wait for this host.", waits["text"])
+
+    def test_a_stop_the_review_itself_has_is_a_part_each(self):
+        text, _, reasons = self.answer(self.plan(ready=False, blockers=["The host boot ID is unavailable", "Quorum would be lost"]))
+        self.assertEqual("The host boot ID is unavailable; Quorum would be lost", text)
+        self.assertEqual([("not-ready", "The host boot ID is unavailable."), ("not-ready", "Quorum would be lost.")],
+                         [(r["kind"], r["text"]) for r in reasons])
+
+    def test_a_single_host_outage(self):
+        with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=self.plan(planned_outage=True)):
+            with self.assertRaises(ValueError) as refused:
+                POWER_JOBS.rollout_reboot("node-a")
+        self.assertEqual("A single-host cluster outage needs a manual review and acknowledgement in Host actions",
+                         str(refused.exception))
+        self.assertEqual(["planned-outage"], [r["kind"] for r in refused.exception.reasons])
+        self.assertIn("Restart host…", refused.exception.reasons[0]["clears"])
+
+    def test_drain_blockers_a_person_ticks(self):
+        self.add(*orphans_on_node_a(), *stuck_pod_on_node_a())
+        text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertTrue(text.startswith("Something would keep this host from draining: 3 Longhorn orphan records"))
+        self.assertFalse(may_clear)
+        orphans = self.part(reasons, "drain-engine-orphans")
+        self.assertEqual("3 Longhorn orphan records keep this host from draining.", orphans["text"], "the issue's own case: counted")
+        self.assertEqual(3, orphans["count"])
+        self.assertEqual(1, len(orphans["names"]))
+        self.assertIn("3 Longhorn orphan records on node-a", orphans["names"][0])
+        self.assertEqual(POWER_JOBS.REMOVED_FIRST, orphans["clears"], "an OS update removes these itself")
+        stuck = self.part(reasons, "drain-stuck-pod")
+        self.assertEqual(1, stuck["count"])
+        self.assertEqual("1 pod is still stopping long after it should have, which keeps this host from draining.", stuck["text"])
+        self.assertIn("apps/app-0", stuck["names"][0])
+        self.assertNotIn(" for 1 h", stuck["names"][0], "said as the review's token sees it")
+
+    def test_drain_blockers_that_clear_by_themselves_say_so(self):
+        self.add(*engines_elsewhere_on_node_a())
+        text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertTrue(may_clear)
+        self.assertIn("still lists engine", text)
+        elsewhere = self.part(reasons, "drain-engines-elsewhere")
+        self.assertEqual("Longhorn on this host still lists volumes that have moved to another host.", elsewhere["text"])
+        self.assertEqual("This may clear by itself within minutes.", elsewhere["clears"])
+
+    def test_orphans_being_removed_say_they_may_clear(self):
+        self.add(*removing_orphan_on_node_a())
+        _, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertTrue(may_clear)
+        removing = self.part(reasons, "drain-removing-orphans")
+        self.assertEqual(("Longhorn is still removing orphan records on this host.", "This may clear by itself within minutes."),
+                         (removing["text"], removing["clears"]))
+        self.assertIn("being removed", removing["names"][0])
+
+    def test_drain_checks_that_could_not_be_read(self):
+        self.kube.fail(BLOCKERS.ORPHANS, 503, times=100)
+        self.kube.fail(BLOCKERS.INSTANCE_MANAGERS, 503, times=100)
+        _, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertTrue(may_clear)
+        unread = self.part(reasons, "drain-unread")
+        self.assertEqual((2, "2 of the drain checks could not be read."), (unread["count"], unread["text"]))
+        self.assertTrue(all(name.startswith("Homestead could not check") for name in unread["names"]))
+
+    def test_a_volume_attached_with_no_pod_using_it(self):
+        rows = [BLOCKERS._row(f"stuck-attachment:att-{n}", "stuck-attachment",
+                              f"Volume pvc-{n} is still attached to node-a (attachment att-{n}), but no pod on node-a uses it", "why", "fix")
+                for n in (1, 2)]
+        text, may_clear, reasons = self.answer(self.plan(requires_blocker_ack=True, drain_blockers=rows))
+        self.assertEqual("Something would keep this host from draining: " + "; ".join(r["what"] for r in rows), text)
+        self.assertFalse(may_clear)
+        attached = self.part(reasons, "drain-stuck-attachment")
+        self.assertEqual((2, "2 volumes are still attached to this host with no pod using them."), (attached["count"], attached["text"]))
+        self.assertEqual([r["what"] for r in rows], attached["names"])
+
+    def test_the_refusal_carries_its_parts(self):
+        self.add(*orphans_on_node_a())
+        with self.assertRaises(ValueError) as refused:
+            POWER_JOBS.rollout_reboot("node-a")
+        self.assertEqual(POWER_JOBS.rollout_check("node-a")[2], refused.exception.reasons)
+
+
+class ReasonsInThePreviewTests(Runs):
+    def test_each_host_carries_its_reasons_beside_the_sentence(self):
+        self.add(*orphans_on_node_a())
+        row = ROLLOUT.preview(["node-a"])["hosts"][0]
+        self.assertIn("3 Longhorn orphan records", row["restart_refusal"])
+        self.assertEqual(["drain-engine-orphans"], [r["kind"] for r in row["restart_reasons"]])
+        self.assertEqual([], ROLLOUT.preview(["node-b"])["hosts"][0]["restart_reasons"])
+
+    def test_the_reasons_do_not_change_the_review_token(self):
+        part = {"kind": "single-copy", "text": "1 volume.", "count": 1, "names": ["lab/a"], "clears": "Wait."}
+        tokens = set()
+        for answer in (("same words", False, []), ("same words", False, [part]),
+                       ("same words", False, [{**part, "names": ["lab/b"]}])):
+            with mock.patch.object(ROLLOUT, "restart_check", return_value=answer):
+                tokens.add(ROLLOUT.preview(["node-a"])["review_token"])
+        self.assertEqual(1, len(tokens), "the same facts, the same token")
+
+
+class RestartReasonsFromRealPlansTests(FakeCluster):
+    """The parts as the real review (homestead_power.plan) makes them: no line
+    promises what does not clear it, and no fact is said twice (#1494 review)."""
+    def longhorn(self, kind, name, **fields):
+        return {"apiVersion": "longhorn.io/v1beta2", "kind": kind,
+                "metadata": {"name": name, "namespace": "longhorn-system"}, **fields}
+
+    def test_volume_copies_that_could_not_be_read(self):
+        self.kube.fail(f"{power.LH}/replicas", 404, times=100)
+        text, _, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertEqual("The list of volume copies is unavailable, so the effect on volumes cannot be checked", text)
+        self.assertEqual(["not-ready"], [r["kind"] for r in reasons], "the same fact once")
+        self.assertEqual("The list of volume copies is unavailable, so the effect on volumes cannot be checked.", reasons[0]["text"])
+        self.assertFalse([r for r in reasons if SETTING in r["clears"]], "the setting does not clear it")
+        self.assertEqual(text, POWER_JOBS.rollout_check("node-a", True)[0], "with the setting on it is refused the same (#1696)")
+
+    def test_a_one_copy_volume_whose_copy_is_here(self):
+        self.add(self.longhorn("Setting", "node-drain-policy", value="block-if-contains-last-replica"),
+                 self.longhorn("Volume", "vol-one", spec={"numberOfReplicas": 1},
+                               status={"robustness": "healthy", "state": "attached",
+                                       "kubernetesStatus": {"namespace": "apps", "pvcName": "uploads"}}),
+                 self.longhorn("Replica", "vol-one-r-1", spec={"nodeID": "node-a", "volumeName": "vol-one",
+                                                               "healthyAt": "2026-10-01T00:00:00Z"},
+                               status={"currentState": "running"}),
+                 self.longhorn("Engine", "vol-one-e-0", spec={"volumeName": "vol-one", "nodeID": "node-a"},
+                               status={"currentState": "running", "replicaModeMap": {"vol-one-r-1": "RW"}}))
+        text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertEqual({"name": "vol-one", "claim": "apps/uploads", "copies_wanted": 1, "state": "attached",
+                          "detached": False}, reasons[0]["storage"])
+        self.assertEqual("apps/uploads keeps one copy, on this host. Longhorn will not let the host drain: give it a second copy "
+                         "in Volumes, or restart without draining (Force)", text, "said once, by Longhorn's rule")
+        self.assertFalse(may_clear)
+        self.assertEqual(["not-ready"], [r["kind"] for r in reasons], "the volume once, where Longhorn's rule says it")
+        self.assertIn("give it a second copy in Volumes", reasons[0]["text"])
+        self.assertFalse([r for r in reasons if SETTING in r["clears"] or "second healthy copy" in r["clears"]],
+                         "neither the setting nor waiting clears Longhorn's rule")
+        refused, _, _ = POWER_JOBS.rollout_check("node-a", True)
+        self.assertIn("keeps one copy, on this host", refused, "the setting indeed leaves it refused")
+
+
+def longhorn(kind, name, **fields):
+    return {"apiVersion": "longhorn.io/v1beta2", "kind": kind, "metadata": {"name": name, "namespace": "longhorn-system"}, **fields}
+
+
+def two_copy_volume(hosts=("node-a", "node-b"), engine_on="node-a", wanted=2, rebuilding=None, claim=("apps", "uploads"), name="vol-up"):
+    """A Longhorn volume attached on engine_on with a copy on each host. rebuilding:
+    (host, percent) for a copy Longhorn is rebuilding: not whole until done."""
+    modes, rebuild = {}, {}
+    objects = [longhorn("Volume", name, spec={"numberOfReplicas": wanted},
+                        status={"robustness": "degraded" if rebuilding else "healthy", "state": "attached",
+                                "kubernetesStatus": {"namespace": claim[0], "pvcName": claim[1]}})]
+    for host in hosts:
+        replica = f"{name}-r-{host}"
+        busy = rebuilding and rebuilding[0] == host
+        modes[replica] = "WO" if busy else "RW"
+        if busy:
+            rebuild[f"tcp://{replica}:10000"] = {"isRebuilding": True, "progress": rebuilding[1]}
+        objects.append(longhorn("Replica", replica, spec={"nodeID": host, "volumeName": name,
+                                                          "healthyAt": "" if busy else "2026-10-01T00:00:00Z"},
+                                status={"currentState": "running"}))
+    objects.append(longhorn("Engine", f"{name}-e-0", spec={"volumeName": name, "nodeID": engine_on},
+                            status={"currentState": "running", "replicaModeMap": modes, "rebuildStatus": rebuild}))
+    return objects
+
+
+class HostDataRunsTests(Runs):
+    """Decision 6 (#1696): an app keeping data on the host's own disk is away while
+    the host restarts. Its own setting, off by default, lets a run restart such
+    a host; off, the run skips it and says why and where the setting is."""
+    def setUp(self):
+        super().setUp()
+        self.hosts.facts["node-b"] = host_facts(["linux-image-6.8"])
+        app = pod("db-0", ns="apps", node="node-b", phase="Running")
+        app["spec"]["volumes"] = [{"name": "data", "hostPath": {"path": "/srv/db"}}]
+        app["metadata"]["ownerReferences"] = [{"kind": "ReplicaSet", "name": "db-5d9", "controller": True}]
+        self.add(app)
+
+    def test_with_the_setting_off_the_host_is_skipped_with_why_and_where(self):
+        self.assertFalse(ROLLOUT.settings()["host_data"])
+        ROLLOUT.start("schedule", now=1000)
+        done = self.run_it()
+        self.assertNotIn("node-b", self.sent)
+        row = next(r for r in done["results"] if r["node"] == "node-b")
+        self.assertTrue(row["restart_needed"])
+        self.assertIn("pods keep data on this host itself", row["note"])
+        self.assertIn(f'"{HOST_SETTING}" under Settings on the OS updates card', row["note"])
+
+    def test_with_the_setting_on_the_host_restarts(self):
+        self.assertEqual(["host-data"], [r["kind"] for r in POWER_JOBS.rollout_check("node-b")[2]], "the only reason")
+        ROLLOUT.save_settings({"host_data": True})
+        ROLLOUT.start("schedule", now=1000)
+        self.run_it()
+        self.assertIn("node-b", self.sent)
+
+
+class OneCopyRunsTests(Runs):
+    """#1696 through the real review: a two-copy volume, healthy on two hosts, is
+    the normal state on Longhorn. Restarting either host leaves it one healthy
+    copy until the host is back: asked, never waited for. A volume whose only
+    healthy copy is on the host is never restarted unattended, whatever the
+    setting says. A copy rebuilding is waited for, the next host included."""
+    # Longhorn's drain rule, as a real cluster serves it: blocking a host that holds a
+    # volume's last complete copy (also its default when the Setting is not listed).
+    DRAIN_POLICY = longhorn("Setting", "node-drain-policy", value="block-if-contains-last-replica")
+
+    def setUp(self):
+        super().setUp()
+        self.hosts.facts["node-b"] = host_facts(["linux-image-6.8"])
+        self.add(self.DRAIN_POLICY, *two_copy_volume())
+
+    def test_with_nobody_there_the_restart_is_skipped_at_once_said_and_alerted(self):
+        ROLLOUT.start("schedule", now=1000)
+        done = self.run_it()     # every tick at the same second: no wait
+        self.assertEqual([], self.sent)
+        rows = {r["node"]: r for r in done["results"]}
+        self.assertEqual(["apps/uploads"], rows["node-b"]["one_copy"])
+        self.assertEqual(["apps/uploads"], rows["node-a"]["one_copy"])
+        self.assertEqual("updates installed", rows["node-c"]["note"], "the other hosts carry on")
+        self.assertIn("node-b and node-a need a restart: allow one-copy restarts under Settings on the OS updates card, "
+                      "or restart them from Host actions", done["message"])
+        self.assertNotIn("only healthy copy", done["message"])
+        facts = ROLLOUT.alert_facts()
+        self.assertEqual(["An OS update did not restart 2 hosts"], [f["title"] for f in facts])
+        self.assertIn("Settings on the OS updates card", facts[0]["body"])
+        self.assertLessEqual(len(facts[0]["body"]), 240)
+        self.assertEqual("/nodes?panel=os-updates", facts[0]["href"])
+        ROLLOUT.start("asked-hosts", only=["node-c"], now=2000)
+        self.assertEqual([], ROLLOUT.alert_facts(), "a new run clears it")
+
+    def test_a_first_host_skipped_for_the_question_does_not_stop_the_run(self):
+        # Decision 5 (13 Dec): done, not restarted; the other hosts follow with no watch.
+        ROLLOUT.start("schedule", now=1000, canary="node-b")
+        self.assertEqual(["node-b", "node-c", "node-a"], ROLLOUT._load()["rollout"]["nodes"])
+        done = self.run_it()
+        self.assertEqual("succeeded", done["status"], done["message"])
+        self.assertNotIn("canary_unrestarted", done)
+        self.assertEqual(["node-b", "node-c", "node-a"], [r["node"] for r in done["results"]])
+        self.assertIn("node-b and node-a need a restart: allow one-copy restarts", done["message"])
+        self.assertEqual(["An OS update did not restart 2 hosts"], [f["title"] for f in ROLLOUT.alert_facts()])
+
+    def test_no_rebuild_said_by_longhorn_as_null_empty_or_absent_is_no_rebuild(self):
+        # The real cluster says rebuildStatus null or {} when nothing rebuilds.
+        for said in (None, {}, "absent"):
+            for obj in two_copy_volume():
+                if obj["kind"] == "Engine":
+                    if said == "absent":
+                        obj["status"].pop("rebuildStatus")
+                    else:
+                        obj["status"]["rebuildStatus"] = said
+                self.add(obj)
+            text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+            self.assertFalse(may_clear, f"{said!r}: nothing to wait for")
+            self.assertEqual(["one-copy-left"], [r["kind"] for r in reasons], repr(said))
+
+    def test_with_the_setting_on_both_hosts_restart(self):
+        ROLLOUT.save_settings({"one_copy": True})
+        ROLLOUT.start("schedule", now=1000)
+        done = self.run_it()
+        self.assertEqual(["node-b", "node-a"], self.sent)
+        self.assertFalse([r for r in done["results"] if "one_copy" in r])
+        self.assertEqual([], ROLLOUT.alert_facts())
+
+    def test_an_only_healthy_copy_here_is_never_restarted_unattended(self):
+        # vol-up's copy on node-b is rebuilt by now; vol-one keeps its only copy on node-a.
+        self.add(*two_copy_volume(hosts=("node-a",), wanted=1, claim=("apps", "db"), name="vol-one"))
+        ROLLOUT.save_settings({"one_copy": True})
+        for answer in ("", "once"):
+            review = ROLLOUT.preview(["node-a"])
+            self.assertFalse(review["hosts"][0]["one_copy_ask"], "not the question a person can answer")
+            ROLLOUT.start_asked({"nodes": ["node-a"], "review_token": review["review_token"], "one_copy": answer})
+            done = self.run_it()
+            self.assertEqual([], self.sent, "refused with the setting on and allowed this time")
+            row = done["results"][0]
+            self.assertTrue(row["restart_needed"])
+            self.assertNotIn("one_copy", row)
+            self.assertIn("apps/db", row["note"])
+            self.hosts.facts["node-a"] = host_facts(reboot=True)
+
+    def test_a_copy_rebuilding_is_waited_for_with_its_progress(self):
+        for obj in two_copy_volume(rebuilding=("node-b", 30)):
+            self.add(obj)
+        ROLLOUT.save_settings({"one_copy": True})
+        ROLLOUT.start("asked-hosts", only=["node-a"], now=1000)
+        for _ in range(12):
+            ROLLOUT.tick(now=1000)
+        rollout = ROLLOUT._load()["rollout"]
+        self.assertEqual(("running", "restart"), (rollout["status"], rollout["phase"]))
+        self.assertTrue(rollout["message"].startswith("Restarting node-a waits for copies to finish rebuilding: apps/uploads (30%). "), rollout["message"])
+        self.assertIn("of 240 minutes elapsed", rollout["message"])
+        self.assertIn("node-a will stay online and need a manual restart", rollout["message"])
+        ROLLOUT.tick(now=1000 + ROLLOUT.COPIES_WAIT + 60)
+        self.assertEqual([], self.sent, "still rebuilding: still waiting, past 15 minutes")
+        self.assertEqual("running", ROLLOUT._load()["rollout"]["status"])
+        for obj in two_copy_volume():
+            self.add(obj)
+        ROLLOUT.tick(now=1000 + ROLLOUT.COPIES_WAIT + 90)
+        self.assertEqual(["node-a"], self.sent)
+
+    def test_the_next_host_waits_for_the_copies_the_previous_one_left_rebuilding(self):
+        self.next_host_waits()
+
+    def test_with_longhorns_default_drain_rule_the_next_host_waits_too(self):
+        # The Setting not listed: Longhorn's default, block-if-contains-last-replica.
+        self.kube.discard(self.kube.path_of(self.DRAIN_POLICY))
+        self.add(longhorn("Setting", "replica-replenishment-wait-interval", value="600"))
+        self.next_host_waits()
+
+    def next_host_waits(self):
+        ROLLOUT.save_settings({"one_copy": True})
+        restarted = POWER_JOBS.send_reviewed_power.side_effect
+
+        def send(plan, *args, **kwargs):
+            if plan["node"] == "node-b":
+                # Back from its restart, node-b's copy is rebuilt from node-a's.
+                for obj in two_copy_volume(rebuilding=("node-b", 55)):
+                    self.add(obj)
+            return restarted(plan, *args, **kwargs)
+        POWER_JOBS.send_reviewed_power.side_effect = send
+        ROLLOUT.start("asked-hosts", only=["node-a", "node-b"], now=1000)
+        for _ in range(20):
+            ROLLOUT.tick(now=1000)
+        rollout = ROLLOUT._load()["rollout"]
+        self.assertEqual(["node-b"], self.sent)
+        self.assertEqual("node-a", (rollout.get("node") or {}).get("name"), rollout.get("message"))
+        self.assertTrue(rollout["message"].startswith("Restarting node-a waits for copies to finish rebuilding: apps/uploads (55%). "), rollout["message"])
+        self.assertIn("of 240 minutes elapsed", rollout["message"])
+        self.assertIn("node-a will stay online and need a manual restart", rollout["message"])
+        for obj in two_copy_volume():
+            self.add(obj)
+        ROLLOUT.tick(now=1300)
+        self.assertEqual(["node-b", "node-a"], self.sent, "once rebuilt, the next host restarts")
+
+    def test_a_volume_missing_a_copy_waits_for_longhorn_to_rebuild_it(self):
+        for obj in two_copy_volume(hosts=("node-a",)):     # its copy on node-b is gone
+            self.add(obj)
+        self.kube.discard(self.kube.path_of(longhorn("Replica", "vol-up-r-node-b")))
+        self.add(*[longhorn("Node", n, spec={"allowScheduling": True, "disks": {"d": {"allowScheduling": True}}})
+                   for n in ("node-a", "node-b")])
+        text, may_clear, reasons = POWER_JOBS.rollout_check("node-a", True)
+        self.assertTrue(may_clear, text)
+        self.assertEqual(["copies-missing"], [r["kind"] for r in reasons], "Longhorn's drain rule waits with it")
+
+    def storage_hosts(self, *names):
+        self.add(*[longhorn("Node", n, spec={"allowScheduling": True, "disks": {"d": {"allowScheduling": True}}}) for n in names],
+                 *[longhorn("Node", n, spec={"allowScheduling": True, "disks": {"d": {"allowScheduling": False}}})
+                   for n in {"node-a", "node-b", "node-c"} - set(names)])
+
+    def test_more_copies_wanted_than_storage_hosts_is_judged_by_the_copies_left(self):
+        # Decision 7: three copies wanted, two hosts store volumes, healthy on both.
+        # Longhorn never builds the third, so nothing is waited for; restarting
+        # node-a leaves one healthy copy on node-b: the question, as for any volume.
+        for obj in two_copy_volume(wanted=3):
+            self.add(obj)
+        self.storage_hosts("node-a", "node-b")
+        text, may_clear, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertFalse(may_clear, "nothing can change by waiting")
+        self.assertEqual(["one-copy-left"], [r["kind"] for r in reasons], text)
+        self.assertEqual(("", False, []), POWER_JOBS.rollout_check("node-a", True))
+        ROLLOUT.save_settings({"one_copy": True})
+        ROLLOUT.start("asked-hosts", only=["node-a"], now=1000)
+        self.run_it()
+        self.assertEqual(["node-a"], self.sent, "with the setting on, node-a restarts")
+
+    def test_more_copies_wanted_than_storage_hosts_with_the_only_copy_here_is_refused_without_a_promised_rebuild(self):
+        # Re-review finding 2: Longhorn's drain rule said "until another copy is
+        # rebuilt", and none ever is. Under every drain policy, the plain refusal.
+        for obj in two_copy_volume(hosts=("node-a",)):
+            self.add(obj)
+        self.kube.discard(self.kube.path_of(longhorn("Replica", "vol-up-r-node-b")))
+        self.storage_hosts("node-a")
+        for policy in ("block-if-contains-last-replica", None, "always-allow"):
+            with self.subTest(policy=policy):
+                if policy:
+                    self.add(longhorn("Setting", "node-drain-policy", value=policy))
+                else:
+                    self.kube.discard(self.kube.path_of(self.DRAIN_POLICY))
+                for allowed in (False, True):
+                    text, may_clear, reasons = POWER_JOBS.rollout_check("node-a", allowed, True)
+                    self.assertFalse(may_clear, text)
+                    self.assertEqual(["single-copy"], [r["kind"] for r in reasons], text)
+                    self.assertNotIn("rebuilt", text)
+                    self.assertNotIn("review again", text)
+
+    def test_the_review_asks_and_allow_this_time_restarts_those_hosts_only(self):
+        review = ROLLOUT.preview(["node-b", "node-c"])
+        asks = {h["node"]: h["one_copy_ask"] for h in review["hosts"]}
+        self.assertEqual({"node-b": True, "node-c": False}, asks)
+        self.assertFalse(review["one_copy"])
+        ROLLOUT.start_asked({"nodes": ["node-b", "node-c"], "review_token": review["review_token"], "one_copy": "once"})
+        self.assertEqual(["node-b"], ROLLOUT._load()["rollout"]["one_copy_once"])
+        self.run_it()
+        self.assertEqual(["node-b"], self.sent)
+        self.assertFalse(ROLLOUT.settings()["one_copy"], "this time only")
+        self.hosts.facts["node-b"] = host_facts(reboot=True)    # it needs another restart
+        ROLLOUT.start("schedule", now=2000)
+        done = self.run_it()
+        self.assertEqual(["node-b"], self.sent, "the next run asks again")
+        self.assertIn("node-b and node-a need a restart", done["message"])
+
+    def test_always_allow_saves_the_setting(self):
+        review = ROLLOUT.preview(["node-b"])
+        reply = ROLLOUT.start_asked({"nodes": ["node-b"], "review_token": review["review_token"], "one_copy": "always"})
+        self.assertIn("The setting is under Settings on the OS updates card.", reply["detail"])
+        self.assertTrue(ROLLOUT.settings()["one_copy"])
+        self.run_it()
+        self.assertEqual(["node-b"], self.sent)
+
+    def test_an_answer_that_is_not_one_of_the_three_is_refused(self):
+        review = ROLLOUT.preview(["node-b"])
+        with self.assertRaisesRegex(ValueError, "once, always or none"):
+            ROLLOUT.start_asked({"nodes": ["node-b"], "review_token": review["review_token"], "one_copy": "yes"})
+        self.assertNotIn("rollout", ROLLOUT._load())

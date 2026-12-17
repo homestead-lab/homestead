@@ -327,8 +327,6 @@ ROUTES = {
 }
 
 
-STATUSES = ("in_line", "restart", "git", "outside", "cant_set", "unknown_group")
-
 
 def status(dep, where, owner):
     """A plan row's status, from resolve()'s answer (where) and who applies

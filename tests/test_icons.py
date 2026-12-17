@@ -43,9 +43,9 @@ class IconCacheTests(unittest.TestCase):
         with mock.patch.object(icons.socket, "getaddrinfo", return_value=[
                 (icons.socket.AF_INET, icons.socket.SOCK_STREAM, 6, "", ("192.0.2.2", 80))]):
             with self.assertRaisesRegex(ValueError, "public addresses"):
-                icons._validate_public_url("http://internal.example/icon.png")
+                icons._public_target("http://internal.example/icon.png")
         with self.assertRaisesRegex(ValueError, "credentials"):
-            icons._validate_public_url("https://user:pass@example.com/icon.png")
+            icons._public_target("https://user:pass@example.com/icon.png")
 
     def test_non_image_and_oversized_content_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "supported"):
@@ -81,12 +81,20 @@ class IconCacheTests(unittest.TestCase):
     def test_cached_icon_requests_are_release_versioned(self):
         # core.js and its parts (#911): the icon loader and the repaints that call it.
         core = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "web" / "js").glob("core*.js")))
-        self.assertIn('icon.startsWith("/api/icons/")', core)
-        self.assertIn('fetch(url, { credentials: "same-origin", cache: "no-store" })', core)
+        self.assertIn('ICON_PATH.test(icon)', core)
+        self.assertIn('fetch(url, { credentials: "same-origin" })', core)
         self.assertIn("URL.createObjectURL(blob)", core)
         self.assertIn("loadAppIcons(host)", core)
         self.assertIn('img.addEventListener("load", loaded', core)
         self.assertIn('img.addEventListener("error", failed', core)
+
+    def test_the_page_draws_pictures_inside_a_value_of_the_types_the_server_allows(self):
+        import re
+        core = (ROOT / "web" / "js" / "core.js").read_text(encoding="utf-8")
+        found = re.search(r"const ICON_DATA = /\^data:\((.+?)\);base64", core)
+        self.assertIsNotNone(found, "core.js names the picture types appAvatar draws")
+        page = {part.replace("\\", "") for part in found.group(1).split("|")}
+        self.assertEqual(set(icons.MIME_EXTENSIONS), page)
 
     def test_only_content_addressed_icon_route_is_public(self):
         self.assertTrue(server.WEB_PATHS.is_public_path("/api/icons/" + "a" * 64 + ".png"))
@@ -99,7 +107,7 @@ class IconCacheTests(unittest.TestCase):
             reference = icons.persist("https://example.com/logo.png", data_dir)
             with mock.patch.object(server.NAMES_HELPERS, "DATA_DIR", data_dir):
                 rendered = server.NAMES_HELPERS.display_icon({"homestead.io/icon": reference})
-        self.assertTrue(rendered.startswith("data:image/png;base64,"))
+        self.assertEqual(reference, rendered)           # the cached copy, fetched by the browser (#1211)
         self.assertNotIn("example.com", rendered)
 
 

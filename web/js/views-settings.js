@@ -1,10 +1,5 @@
 /* Full settings workspace: cluster policy, hardware, access, and installation info. */
 
-const ROLE_COPY = {
-  viewer: "Read-only access to dashboards, apps and VMs, storage, events, and settings.",
-  operator: "Everything a viewer can do, and also deploy, edit, move, start and stop apps and VMs.",
-  admin: "Full access, including users, hosts, hardware mappings, imports, and cluster policy.",
-};
 // What each role adds, in a word or two, beside its name where it is chosen (#350).
 const ROLE_SHORT = { viewer: "can view but not change anything", operator: "can run apps and VMs", admin: "can do everything, including users and hosts" };
 const ROLE_NAMES = { viewer: "Viewer", operator: "Operator", admin: "Admin" };
@@ -82,16 +77,19 @@ const SETTINGS_SECTIONS = [
   ["monitoring", "Monitoring", "Thresholds and drives", ["monitoring", "health"], "Cluster", "pulse"],
   ["hardware", "Hardware and storage", "Devices, add-ons, Longhorn", ["hardware", "cluster", "namespaces"], "Cluster", "chip"],
   ["fleet", "Linked clusters", "Other Homesteads, moves", ["fleet"], "Cluster", "link"],
-  ["connections", "Connections", "UniFi, MQTT, alert webhook, App Store", ["connections", "mqtt", "apps", "integrations"], "Cluster", "plug"],
+  ["connections", "Connections", "UniFi, MQTT, UPS, alert webhook, App Store", ["connections", "mqtt", "apps", "integrations"], "Cluster", "plug"],
   ["access", "Users and access", "Accounts and roles", ["access"], "Cluster", "users"],
   ["troubleshooting", "Troubleshooting", "Bug reports and logs", ["troubleshooting"], "Cluster", "bug"],
   ["you", "Personal", "Appearance, this device, account", ["you", "device", "general"], "This account only", "user"],
 ];
 const settingsSection = topic => (SETTINGS_SECTIONS.find(([id, , , topics]) => id === topic || topics.includes(topic)) || SETTINGS_SECTIONS[0])[0];
 
-function settingsTab(pick, load = true) {
+function settingsTab(pick, load = true, panel = "") {
   if (pick) {
     const section = settingsSection(pick);
+    if (section === "hardware" && panel) hardwarePanel(panel);
+    else if (pick === "namespaces") hardwarePanel("nsCard");
+    else if (pick === "cluster") hardwarePanel("lhSettingsCard");
     try { localStorage.setItem("homestead.settings.tab", section); } catch (e) { /* this visit only */ }
     // The address follows, so a re-render or a reload stays on this section
     // rather than going back to the one a link first named.
@@ -119,6 +117,7 @@ function settingsTab(pick, load = true) {
   const asked = typeof location !== "undefined" ? new URLSearchParams(location.search).get("tab") : "";
   if (asked && SETTINGS_SECTIONS.some(([id, , , topics]) => id === asked || topics.includes(asked))) {
     STATE.settingsOpen = true;
+    if (asked === "namespaces") STATE.hardwarePanel = "nsCard";
     try { localStorage.setItem("homestead.settings.tab", settingsSection(asked)); } catch (e) { /* this visit only */ }
     return settingsSection(asked);
   }
@@ -132,6 +131,25 @@ window.settingsBack = () => {
   STATE.settingsOpen = false;
   UI.selectWorkspace($(".settings-layout"), "");
   window.scrollPageTop();
+};
+
+const HARDWARE_PANELS = [
+  ["lhSettingsCard","Storage"], ["hardwareFeatures","Devices"], ["addonsCard","Add-ons"],
+  ["storageClassesCard","Storage classes"], ["nsCard","Namespaces"]
+];
+function hardwareSections() {
+  const current = STATE.hardwarePanel || "lhSettingsCard";
+  return `<nav id="hardwareSections" aria-label="Hardware and storage" data-panel="${esc(current)}">${HARDWARE_PANELS.map(([id,label]) =>
+    `<button type="button" aria-controls="${id}" aria-pressed="${id === current}" onclick="hardwarePanel(${jsq(id)})">${label}</button>`
+  ).join("")}</nav>`;
+}
+window.hardwarePanel = id => {
+  if (!HARDWARE_PANELS.some(([key]) => key === id)) return;
+  STATE.hardwarePanel = id;
+  const nav = $("#hardwareSections");
+  if (!nav) return;
+  nav.dataset.panel = id;
+  for (const button of nav.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.getAttribute("aria-controls") === id));
 };
 
 async function viewSettings() {
@@ -156,7 +174,7 @@ async function viewSettings() {
   const placeMode = settings.placement?.mode || "";
   const standbyHosts = new Set(settings.placement?.standby_nodes || []);
   const smart = settings.smart || { temperature: { warning: 55, critical: 65 },
-    reallocated_warning: 1, pending_critical: 1, uncorrectable_critical: 1, notify_failures: true };
+    reallocated_warning: 1, pending_replace: 2, uncorrectable_critical: 1, notify_failures: true };
   const info = settings.info || {};
   // Hosts read before stay only when said to be from the last read.
   const nodes = (hostsUnread ? kept?.nodes : overview.nodes) || STATE.data.nodes || null;
@@ -171,7 +189,8 @@ async function viewSettings() {
   const userRows = userList.map(u => userRow(u, can("admin"), userList.length)).join("");
 
   const tab = settingsTab();
-  paint(`${UI.pageHeader(`Settings`, `Cluster policy, hardware, access, and installation information`, ``, {mobileSummary:"omit"})}
+  paint(`${UI.pageHeader(`Settings`, settingsSummary(), ``, {mobileSummary:"omit"})}
+    ${unacceptedNotice(settings.unaccepted)}
     ${UI.workspace(UI.workspaceNav(SETTINGS_SECTIONS.map(([key,label,description,,group,icon]) => ({key,label,descriptionHtml:esc(description),group,icon})),
       {label:"Settings sections",selected:tab,onSelect:key => `settingsGo(${jsArg(key)})`}),
       UI.settingsGrid(`
@@ -179,9 +198,16 @@ async function viewSettings() {
         <div class="srows">
           ${settingRow("Theme", "", `<div class="seg appearance-seg" id="optTheme"><button type="button" class="opt" data-v="dark">Dark</button><button type="button" class="opt" data-v="light">Light</button><button type="button" class="opt" data-v="auto">Auto</button></div>`)}
           ${settingRow("Background", "The image behind the panels", `<div class="seg appearance-seg" id="optBg"><button type="button" class="opt" data-v="soft">Soft</button><button type="button" class="opt" data-v="gold">Gold</button><button type="button" class="opt" data-v="plain">Plain</button></div>`)}
-          ${settingRow("Glass blur", "How frosted the panels are", `<input type="range" class="rng" id="optBlur" min="0" max="60" step="2"><span class="dim small mono"><span id="blurVal"></span>px</span>`)}
-          ${settingRow("Motion", "Animation along the connecting lines in diagrams", `<div class="seg appearance-seg" id="optMotion"><button type="button" class="opt" data-v="on">On</button><button type="button" class="opt" data-v="off">Reduced</button></div>`)}
+          ${settingRow("Glass blur", "How frosted the top, side and bottom bars are.", `<input type="range" class="rng" id="optBlur" min="0" max="60" step="2"><span class="dim small mono"><span id="blurVal"></span>px</span>`)}
+          ${settingRow("Motion", "Pulses, loading shimmer and the lines in diagrams. Auto follows this device's setting.", `<div class="seg appearance-seg" id="optMotion"><button type="button" class="opt" data-v="auto">Auto</button><button type="button" class="opt" data-v="on">On</button><button type="button" class="opt" data-v="off">Reduced</button></div>`)}
           ${settingRow("Refresh every", "How often pages update their information", `<input type="range" class="rng" id="optRefresh" min="5" max="60" step="5"><span class="dim small mono"><span id="refreshVal"></span>s</span>`)}
+        </div>`, {tab:`you`})}
+      ${UI.settingsCard(`${UI.moduleHeader("Date and time", "Applies immediately in this browser. Scheduled times stay the same.", "")}
+        <div class="srows">
+          ${settingRow("Date format", "", '<select id="optDateOrder"><option value="auto">Automatic</option><option value="day">Day first · 23 May</option><option value="month">Month first · May 23</option><option value="iso">ISO · 2026-05-23</option></select>')}
+          ${settingRow("Clock", "", '<select id="optClockFormat"><option value="auto">Automatic</option><option value="12">12-hour</option><option value="24">24-hour</option></select>')}
+          ${settingRow("Time zone", "From this browser", '<span id="optTimeZone"></span>')}
+          ${settingRow("Example", "", '<strong id="optTimeExample" aria-live="polite"></strong>')}
         </div>`, {tab:`you`})}
       ${UI.settingsCard(`${UI.moduleHeader(`Your account`, `Signed in as ${esc(ME || "—")} · ${esc(ROLE || "viewer")}`, ``)}
         <div class="srows">
@@ -206,7 +232,7 @@ async function viewSettings() {
           <div class="threshold-card counters"><div><b>Media counters</b> ${tip("NVMe drives report media errors. ATA drives report reallocated, pending and uncorrectable sectors. A counter a drive does not report is shown as unsupported, not as zero.")}<div class="dim xs">Recommended: 1 for each counter, so the first bad sector is reported.</div></div>
             <div class="smart-threshold-values">
               <label>Reallocated · warning ${tip("Sectors the drive has already replaced with spares. A count that does not change may be old. Look into any increase and check that backups work.")} <input id="set_smart_reallocated" type="number" min="1" max="1000000" value="${smart.reallocated_warning}" ${can("admin") ? "" : "disabled"}></label>
-              <label>Pending · critical ${tip("Sectors the drive cannot read reliably at the moment. Check backups and look into any count above zero.")} <input id="set_smart_pending" type="number" min="1" max="1000000" value="${smart.pending_critical}" ${can("admin") ? "" : "disabled"}></label>
+              <label>Pending · replace at ${tip("Sectors the drive could not read and will try again. They often clear when they are written again. A drive with fewer than this many is watched. At this many, or when the drive's newest self-test failed, the drive needs replacing.")} <input id="set_smart_pending" type="number" min="1" max="1000000" value="${smart.pending_replace}" ${can("admin") ? "" : "disabled"}></label>
               <label>Uncorrectable · critical ${tip("Sectors a drive scan could not recover. Check backups and drive test results. Some drives keep old counts.")} <input id="set_smart_uncorrectable" type="number" min="1" max="1000000" value="${smart.uncorrectable_critical}" ${can("admin") ? "" : "disabled"}></label>
             </div></div>
         </div>
@@ -278,12 +304,13 @@ async function viewSettings() {
         </div>
       `, {tab:`placement`, save:`app`})}
 
+      ${hardwareSections()}
       ${UI.settingsCard(`
         ${UI.moduleHeader(`Hardware features`, `Devices apps can use, and which hosts have them`, `${can("operator") ? '<button class="btn sm" onclick="hardwareRescan(this)" title="Look for devices plugged in since the last check">Rescan hosts</button>' : ""}
           ${can("admin") ? '<button class="btn sm" onclick="hardwareFeatureSettings()">Manage</button>' : ""}`)}
         <div class="dim xs" style="margin:-4px 0 8px">Hosts are checked every 30 seconds, so a device plugged in later is found without a restart.</div>
         ${hostsNote}<div class="settings-list">${hardwareRows || '<div class="empty small">No hardware features are set up.</div>'}</div>
-      `, {tab:`hardware`, wide:false})}
+      `, {tab:`hardware`, id:"hardwareFeatures", wide:false})}
 
       ${UI.settingsCard(`
         ${UI.moduleHeader(`Users and roles`, `Who can sign in, and what each user can do`, `<button class="btn sm" onclick="rolesCompare()">Compare roles</button>${can("admin") ? '<button class="btn sm pri" onclick="userAdd()">＋ Add user</button>' : ""}`)}
@@ -294,18 +321,25 @@ async function viewSettings() {
       ${can("admin") ? UI.settingsCard('<div class="empty small"><span class="spin2"></span>reading keys</div>', {tab:"access",id:"apiKeysCard",wide:false}) : ""}
       ${can("admin") ? UI.settingsCard('<div class="empty small"><span class="spin2"></span>reading agent settings</div>', {tab:"access",id:"mcpCard",wide:false}) : ""}
 
-      ${pwaCard()}
+      ${UI.settingsCard(`
+        ${UI.moduleHeader("Notifications on this device", "Choose what this device receives when Homestead is closed.", '<span id="pwaInstallSlot"></span>')}
+        <div class="pwa-body">${window.pwaPaint ? '<div class="empty small"><span class="spin2"></span></div>'
+          : UI.callout("warn", "Device notification controls could not load.", "Reload this page to try again.")}</div>
+        <div id="pwaAlerts"></div>
+      `, {tab:`device`, id:`pwaCard`})}
       ${Timeline.summaryCard()}
+      ${QuietHours.card()}
 
       ${ipamUnifiCard()}
 
       ${UI.settingsCard(``, {tab:`mqtt`, id:`mqttCard`})}
+      ${UI.settingsCard(``, {tab:`connections`, id:`upsCard`})}
       ${UI.settingsCard(``, {tab:`connections`, id:`alertHookCard`})}
       ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span> asking each cluster</div>`, {tab:`fleet`, id:`fleetCard`})}
       ${UI.settingsCard(``, {tab:`fleet`, id:`fleetMovesCard`, hidden:true})}
-      ${UI.settingsCard(``, {tab:`cluster`, id:`addonsCard`, hidden:true})}
+      ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span>Loading add-ons…</div>`, {tab:`cluster`, id:`addonsCard`})}
       ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span>reading Longhorn</div>`, {tab:`cluster`, id:`lhSettingsCard`, save:`lh`})}
-      ${UI.settingsCard(``, {tab:`cluster`, id:`storageClassesCard`, hidden:true})}
+      ${UI.settingsCard(`<div class="empty small"><span class="spin2"></span>Loading storage classes…</div>`, {tab:`cluster`, id:`storageClassesCard`})}
 
       ${UI.settingsCard(`
         ${UI.moduleHeader(`App Store catalogue`, `The feed the App Store lists apps from. Any feed in the Community Applications format works.`, ``)}
@@ -314,7 +348,7 @@ async function viewSettings() {
       `, {tab:`connections`})}
 
       ${UI.settingsCard(`
-        ${UI.moduleHeader(`Namespaces`, `The namespaces apps can be deployed into. Harvester, Rancher and Kubernetes have their own namespaces, which are hidden here and in every list.`, `${can("admin") ? `<div class="row ns-new"><input id="nsName" aria-label="New namespace" placeholder="new-namespace" maxlength="63" autocomplete="off"
+        ${UI.moduleHeader(`Namespaces`, `Choose where apps can be deployed. System namespaces are hidden.`, `${can("admin") ? `<div class="row ns-new"><input id="nsName" aria-label="New namespace" placeholder="new-namespace" maxlength="63" autocomplete="off"
             onkeydown="if(event.key==='Enter')namespaceCreate()"><button class="btn sm pri" onclick="namespaceCreate()">Create</button></div>` : ""}`)}
         <div class="ns-body"><div class="empty small"><span class="spin2"></span></div></div>
       `, {tab:`namespaces`, id:`nsCard`})}
@@ -323,27 +357,32 @@ async function viewSettings() {
         ${UI.moduleHeader(`About this installation`, `The version, components and name of this installation`, ``)}
         <div class="srows">${settingRow(`Site name ${tip("Shown under the Homestead name and at the bottom of the page. Leave it empty to show nothing.")}`, "",
           `<input type="text" id="set_site_name" maxlength="40" placeholder="e.g. Main site" value="${esc(STATE.data.appSettings?.site_name || "")}" ${can("admin") ? "" : "disabled"}>`)}</div>
-        <div class="about-grid">
+        <div class="installation-overview">
+        <div class="about-grid installation-facts">
           <div><span>Homestead</span><b>v${esc(info.version || HOMESTEAD_VERSION)}</b></div>
           <div><span>Kubernetes</span><b>${esc(info.kubernetes || "—")}</b></div>
           <div><span>Default namespace</span><b class="mono">${esc(info.namespace || "lab")}</b></div>
           <div><span>Storage class</span><b class="mono">${esc(info.storage_class || "—")}</b></div>
           <div><span>Cluster VIP</span><b class="mono">${esc(clusterVipText(overview, info, hostsUnread))}</b></div>
           <div><span>Hosts ready</span><b>${hostsUnread ? `<span class="dim" title="${esc(hostsUnread)}">not read</span>` : `${overview.nodes_ready}/${overview.nodes_total}`}</b></div>
-          <div><span>Node probe ${tip("Homestead updates the probe together with its own release, so no manual step is needed. It is installed and removed under Cluster → Add-ons, because its drive-health part needs extra permissions.")}</span>
+        </div>
+        <div class="installation-checks">
+          <div><span>Node probe version ${tip("Homestead updates the probe with each release. Check which probes are ready under Homestead’s health.")}</span>
             <b>${esc(probeWord(info.node_probe?.state))}</b><small>${esc(info.node_probe?.detail || "")}</small>
-            ${info.node_probe?.account_command && can("admin") ? `<div class="dim xs" style="margin-top:6px">One feature needs a one-time command: freeing Homestead's data volume when it is stuck after a restart. Run once, wherever you use kubectl:</div>${commandBlock(info.node_probe.account_command)}` : ""}</div>
+            ${(info.node_probe?.account_command || info.node_probe?.account_note) && can("admin") ? `<div class="dim xs" style="margin-top:6px">One feature needs a one-time step: freeing Homestead's data volume when it is stuck after a restart. ${esc(info.node_probe.account_note || "Run once, wherever you use kubectl:")}</div>${info.node_probe.account_command ? commandBlock(info.node_probe.account_command) : ""}` : ""}</div>
           ${permissionsCell(info.permissions)}
+          ${can("admin") ? ownProbesCell() : ""}
+        </div>
         </div>
         <div class="row" style="margin-top:12px"><button class="btn sm" onclick="welcomeCheck(true)">Open setup guide</button></div>
       `, {tab:`about`, save:`app`})}
 
       ${UI.settingsCard(``, {tab:`updates`, id:`homesteadUpdateCard`})}
-      ${UI.settingsCard(``, {tab:`updates`, id:`validatedVersionsCard`})}
       ${UI.settingsCard(`
-        ${UI.moduleHeader(`Platform versions`, ``, ``)}
+        ${UI.moduleHeader(`Kernel &amp; platform updates`, ``, ``)}
         <div class="empty small"><span class="spin2"></span> checking platform versions</div>
       `, {tab:`updates`, id:`settingsComponents`})}
+      ${UI.settingsCard(``, {tab:`updates`, id:`validatedVersionsCard`})}
       ${UI.settingsCard(`
         ${UI.moduleHeader(`Host updates`, ``, ``)}
         <div class="empty small"><span class="spin2"></span> reading host update status</div>
@@ -366,7 +405,7 @@ async function viewSettings() {
 // section on screen reads its data: opening Settings read every section's,
 // some twice, and each section switch read them all again.
 const SETTINGS_LOADERS = {
-  homestead: [() => replicasPaint(), () => homesteadDataPaint(), () => selfHealthPaint()],
+  homestead: [() => replicasPaint(), () => homesteadDataPaint(), () => selfHealthPaint(), () => ownProbesPaint()],
   updates: [
     () => { if (window.homesteadUpdateCardPaint) { homesteadUpdateCardPaint(); if (!STATE.data.imageUpdates) loadImageUpdates(false, true); } },
     () => clusterComponentsPaint(), () => window.osUpdatesCardPaint?.(), () => window.validatedVersionsPaint?.(),
@@ -375,12 +414,12 @@ const SETTINGS_LOADERS = {
   placement: [() => capacityForecastLoad(), () => rebalanceStatusLoad()],
   hardware: [() => namespacesPaint(), () => lhSettingsPaint(), () => window.storageClassesPaint?.(), () => window.addonsPaint?.()],
   fleet: [() => window.fleetSettingsPaint?.()],
-  connections: [() => mqttPaint(), () => alertHookPaint(),
+  connections: [() => mqttPaint(), () => upsSettingsPaint(), () => alertHookPaint(),
     // The UniFi card needs the IPAM record, which Settings does not otherwise load.
     () => unifiCardLoad()],
   access: [() => window.apiKeysPaint?.(), () => window.mcpCardPaint?.()],
   troubleshooting: [() => window.troubleshootingPaint?.()],
-  you: [() => pwaPaint(), () => Timeline.summaryPaint()],
+  you: [() => window.pwaPaint?.(), () => Timeline.summaryPaint(), () => QuietHours.paint()],
 };
 /* Read the section's cards once per painted page: a section shown again
    without a repaint keeps what it read. */
@@ -841,6 +880,27 @@ window.namespaceDeleteGo = async name => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
+/* A stored setting this release does not accept (one from a newer release
+   after a rollback, or a hand edit) is used as its default; the stored value
+   is kept by every save that leaves its section alone, until an admin uses
+   the default for it on purpose. */
+function unacceptedNotice(refused) {
+  if (!Array.isArray(refused) || !refused.length) return "";
+  const one = refused.length === 1;
+  const rows = refused.map(r => `<li><b>${esc(r.label || r.section)}</b>: ${esc(r.error || "")}${r.section && can("admin")
+    ? ` ${UI.button("Use the default", `settingsUseDefault(${jsArg(r.section)})`, { kind: "sm" })}` : ""}</li>`).join("");
+  return UI.callout("warn", one ? "A stored setting is not accepted by this release" : `${refused.length} stored settings are not accepted by this release`,
+    `<ul class="small">${rows}</ul><p class="small">Homestead uses ${one ? "its default" : "their defaults"} until ${one ? "it is" : "they are"} changed here. Saving another section keeps the stored value, so a release that accepts it uses it again. Use the default saves the default in its place.</p>`);
+}
+
+window.settingsUseDefault = async section => {
+  try { await settingsWrite({ reset: [section] }); }
+  catch (e) { toast(`The default was not saved. ${e.message}`, "bad"); return; }
+  toast("The default is saved", "ok");
+  STATE.data.appSettings = null;
+  viewSettings();
+};
+
 /* ------------------------------------------------ Homestead's own objects */
 const PERMISSION_WORDS = { current: "up to date", updated: "updated with this release",
   manual: "needs a one-time command", unknown: "could not be checked", pending: "not checked yet" };
@@ -854,7 +914,7 @@ function permissionsCell(state) {
   state = state || { state: "pending", detail: "" };
   return `<div><span>Permissions ${tip("Homestead updates its own permissions with each release, so new features have what they need. Allowing this is a one-time command.")}</span>
     <b>${esc(PERMISSION_WORDS[state.state] || state.state)}</b><small>${esc(state.detail || "")}</small>
-    ${state.state === "manual" && can("admin") ? `<div class="dim xs" style="margin-top:6px">Run once, wherever you use kubectl:</div>${commandBlock(state.command)}` : ""}
+    ${state.state === "manual" && can("admin") ? `<div class="dim xs" style="margin-top:6px">${esc(state.command_note || "Run once, wherever you use kubectl:")}</div>${state.command ? commandBlock(state.command) : ""}` : ""}
     ${can("admin") && state.state === "manual" ? '<div class="row" style="margin-top:6px"><button class="btn sm" onclick="permissionsRecheck()">Check again</button></div>' : ""}</div>`;
 }
 
@@ -874,11 +934,12 @@ window.settingsWrite = async (change, retry = true) => {
   if (!current || typeof current !== "object") throw new Error("The settings could not be read, so nothing was saved");
   const fresh = { ...current };
   delete fresh.info;
+  delete fresh.unaccepted;
   const body = { ...fresh, ...(typeof change === "function" ? change(fresh) : change), revision: current.revision };
   let saved;
   try { saved = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   catch (e) { if (e.status === 409 && retry) return settingsWrite(change, false); throw e; }
-  STATE.data.appSettings = { ...saved, info: current.info };
+  STATE.data.appSettings = { unaccepted: [], ...saved, info: current.info };
   return saved;
 };
 
@@ -892,6 +953,35 @@ window.permissionsRecheck = async () => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
+/* ------------------------------------------------ Homestead's own health checks
+   The in-app update changes only the image, so an install keeps the probes it
+   was installed with (#1561). The server compares them with this release's
+   manifest and chooses the fix for how Homestead was installed; this shows it
+   to copy. Nothing here changes the Deployment. */
+const OWN_PROBE_WORDS = { current: "match this release", differs: "differ from this release",
+  unknown: "could not be checked" };
+
+function ownProbesCell(state) {
+  const label = `<span>Health checks ${tip("Kubernetes uses these checks, its probes, to tell whether Homestead is running and can take requests. They come with the install manifest, not with the image, so an update made in Homestead keeps the old ones.")}</span>`;
+  if (!state) return `<div id="ownProbesCell">${label}<b>checking</b></div>`;
+  const fix = state.state === "differs" ? state.fix || {} : {};
+  const line = text => text ? `<div class="dim xs" style="margin-top:6px">${esc(text)}</div>` : "";
+  return `<div id="ownProbesCell">${label}
+    <b>${esc(OWN_PROBE_WORDS[state.state] || state.state)}</b>${state.state === "differs" ? `<small>Updating these checks restarts Homestead. Your hosts and apps keep running.</small>
+    <details><summary>Review changes and instructions</summary>
+      ${line(state.detail)}${line(state.effect)}${line(fix.note)}
+      ${fix.command ? commandBlock(fix.command) : ""}${fix.values ? commandBlock(fix.values) : ""}</details>` : `<small>${esc(state.detail || "")}</small>`}</div>`;
+}
+
+async function ownProbesPaint() {
+  if (!can("admin") || !$("#ownProbesCell")) return;
+  let state;
+  try { state = await api("/api/self/probes"); }
+  catch (e) { state = { state: "unknown", detail: `Homestead's health checks could not be read (${e.message}).` }; }
+  const cell = $("#ownProbesCell");
+  if (cell) cell.outerHTML = ownProbesCell(state);
+}
+window.ownProbesPaint = ownProbesPaint;
 
 const probeWord = state => ({ updated: "updated with this release", current: "up to date",
   absent: "not installed", error: "could not be checked" })[state] || "unknown";
@@ -925,7 +1015,12 @@ if (typeof document !== "undefined" && document.addEventListener) {
     const card = event.target?.closest?.(".settings-grid section[data-save]");
     if (!card || !event.target.id && !event.target.className) return;
     STATE.settingsDirty = STATE.settingsDirty || new Set();
-    STATE.settingsDirty.add(`${card.dataset.save}:${event.target.id || event.target.className}:${event.target.value}`.split(":").slice(0, 2).join(":"));
+    const key = `${card.dataset.save}:${event.target.id || event.target.className}`;
+    const field = event.target;
+    if (card.dataset.save === "lh" && field.dataset.saved !== undefined &&
+        field.dataset.saved === String(field.type === "checkbox" ? field.checked : field.value))
+      STATE.settingsDirty.delete(key);
+    else STATE.settingsDirty.add(key);
     settingsDirtyPaint();
   };
   document.addEventListener("input", mark);
@@ -1062,7 +1157,7 @@ function settingsChanges(current) {
   const read = id => ({ warning: +$("#set_" + id + "_warn").value, critical: +$("#set_" + id + "_crit").value });
   if (parts.has("thresholds") && $("#set_cpu_warn")) body.thresholds = { cpu: read("cpu"), memory: read("memory"), disk: read("disk"), temperature: read("temperature") };
   if (parts.has("smart") && $("#set_drive_temperature_warn")) body.smart = { temperature: read("drive_temperature"), reallocated_warning: +$("#set_smart_reallocated").value,
-    pending_critical: +$("#set_smart_pending").value, uncorrectable_critical: +$("#set_smart_uncorrectable").value, notify_failures: $("#set_smart_notify").checked };
+    pending_replace: +$("#set_smart_pending").value, uncorrectable_critical: +$("#set_smart_uncorrectable").value, notify_failures: $("#set_smart_notify").checked };
   if (parts.has("updates") && $("#set_update_policy")) body.updates = { ...(current.updates || {}), policy: $("#set_update_policy").value,
     notify_available: $("#set_notify_available").checked, notify_failures: $("#set_notify_failures").checked,
     maintenance: $("#set_update_start") ? { start: $("#set_update_start").value, duration_minutes: +$("#set_update_duration").value,
@@ -1084,9 +1179,9 @@ window.settingsSave = async button => {
     // A failed read leaves the defaults on the form: saving them would replace what is stored.
     if (kinds.has("app") && STATE.data.appSettings === HEALTH_DEFAULTS) throw new Error("The settings could not be read when this page opened, so nothing was saved. Reload and try again.");
     if (kinds.has("app")) await settingsAppSave();
-    if (kinds.has("lh")) await lhSettingsSave();
+    const result = kinds.has("lh") ? await lhSettingsSave() : "";
     STATE.settingsDirty = new Set();
-    toast("Settings saved", "ok");
+    toast(result || "Settings saved", "ok");
     resetPaint(); viewSettings();
   } catch (e) { toast(e.message, "bad"); }
   finally { if (button?.isConnected) button.disabled = false; }
@@ -1171,10 +1266,6 @@ window.catalogEdit = () => modal("App Store catalogue", UI.lead("Any feed in the
 // A failed save keeps the dialog open, with what was typed in it.
 window.catalogSave = async reset => { if (await saveCatalog(reset)) closeModal(); };
 
-window.updatePolicyFields = () => {
-  const fields = $("#maintenanceFields");
-  if (fields) fields.classList.toggle("muted-policy", $("#set_update_policy").value !== "maintenance_window");
-};
 
 
 /* Look for hardware now rather than at the next 30-second check. */
@@ -1196,39 +1287,83 @@ window.hardwareRescan = async button => {
    Whether the parts that work in the background are working: the API it
    leans on, each loop, the node probe and Samba. Add-on controls live in Cluster. */
 const HEALTH_TONE = { ok: "ok", standby: "neutral", starting: "neutral", late: "warn", failing: "bad" };
+// Whether Homestead's health shows every check, or only those that need attention (Nov 2026 mockup).
+let SELF_HEALTH_ALL = false;
+
+/* The page's one line (Nov 2026 mockup): whether Homestead is up to date, as
+   the image check knows it, and how many of its background checks need
+   attention once they are read. */
+function settingsSummary() {
+  const update = typeof homesteadUpdates === "function" ? homesteadUpdates() : {};
+  const head = update.release ? `Homestead ${update.release} is available.` : update.report ? "Homestead is up to date." : `Homestead ${STATE.data.appSettings?.info?.version ? `v${STATE.data.appSettings.info.version}` : ""}.`.replace(" .", ".");
+  const problems = STATE.data.selfHealthProblems;
+  return UI.summary({ head: `<b>${esc(head)}</b>`, parts: [
+    update.release && { text: "Review the update", tone: "info", run: "settingsGo('updates')" },
+    problems === undefined ? null : problems ? { text: `${problems} background check${problems === 1 ? " needs" : "s need"} attention.`, tone: "warn", run: "settingsGo('about')" }
+      : { text: "Every background check is working.", note: true }] });
+}
+window.selfHealthAll = () => {
+  SELF_HEALTH_ALL = !SELF_HEALTH_ALL;
+  const list = $("#selfHealthCard .health-list"), toggle = $("#selfHealthToggle");
+  if (list) list.classList.toggle("show-all", SELF_HEALTH_ALL);
+  if (toggle) toggle.textContent = SELF_HEALTH_ALL ? "Show only what needs attention" : `Show all ${toggle.dataset.total}`;
+};
 const agoText = t => !t ? "not yet" : Date.now() / 1000 - t < 60 ? "just now" : fmtAgo(Math.round(Date.now() / 1000 - t));
 
 /* The card is read again every 15 seconds while Settings shows its section,
-   a failed read included: the next one may answer. On another section it
-   only waits, since coming back does not load the section again; leaving
-   Settings stops it, and Settings starts it again when it paints. */
-function selfHealthLater() {
-  clearTimeout(window.__selfHealthTimer);
-  window.__selfHealthTimer = setTimeout(() => {
-    if (STATE.view !== "settings") return;
-    if (settingsTab() === settingsSection("about")) selfHealthPaint(); else selfHealthLater();
-  }, 15000);
+   a failed read included: the next one may answer. On another section a turn
+   reads nothing, since coming back does not load the section again. A page
+   poll: nothing in a hidden tab, one read when it is shown (on this section),
+   stopped when Settings is left; Settings starts it again when it paints, and
+   a paint while it runs keeps the one poll. */
+let selfHealthPoll = null;
+function selfHealthFollow() {
+  if (selfHealthPoll && !selfHealthPoll.stopped) return;
+  selfHealthPoll = UI.poll(signal => settingsTab() === settingsSection("about") ? selfHealthPaint(signal) : undefined,
+    15000, { later: true, page: true });
 }
 
-async function selfHealthPaint() {
+// `signal` is the poll's own read. A card replaced while it was on its way
+// (Settings redrawn) drops the answer but keeps the poll; no card ends it.
+async function selfHealthPaint(signal) {
   const host = $("#selfHealthCard");
-  if (!host) return;
+  if (!host) return false;
   let h;
-  try { h = await api("/api/self/health"); }
+  try { h = await api("/api/self/health", signal ? { signal } : undefined); }
   catch (e) {
+    if (UI.pollCancelled(signal) || $("#selfHealthCard") !== host) return UI.pollCancelled(signal) || !$("#selfHealthCard") ? false : undefined;
     host.innerHTML = UI.moduleHeader("Homestead's health") + UI.callout("bad", "Status unavailable", esc(e.message));
-    return selfHealthLater();
+    return selfHealthFollow();
   }
+  if (UI.pollCancelled(signal) || $("#selfHealthCard") !== host) return UI.pollCancelled(signal) || !$("#selfHealthCard") ? false : undefined;
   const admin = can("admin"), probe = h.probe || {}, samba = h.samba || {}, pods = h.replicas?.pods || [];
   const metricsOn = !!STATE.data.appSettings?.metrics?.enabled;
   const auditFile = STATE.data.appSettings?.audit?.file !== false;
   STATE.data.sambaInstalled = !!samba.installed;
-  const row = (label, tone, word, detail = "", action = "") => `<div class="health-row">${UI.chip(word, tone)}
-    <div><b>${esc(label)}</b>${detail ? `<div class="dim xs">${detail}</div>` : ""}</div>${action ? `<div class="row">${action}</div>` : ""}</div>`;
+  // A check that works or is off is folded away until Show all (style.css .health-working).
+  let total = 0, working = 0;
+  const row = (label, tone, word, detail = "", action = "") => {
+    const fine = tone === "ok" || tone === "neutral";
+    total += 1; working += fine ? 1 : 0;
+    return `<div class="health-row">${UI.chip(word, tone)}
+    <div${fine ? ' class="health-working"' : ""}><b>${esc(label)}</b>${detail ? `<div class="dim xs">${detail}</div>` : ""}</div>${action ? `<div class="row">${action}</div>` : ""}</div>`;
+  };
+  const probeBehind = probe.installed && probe.ready < probe.desired;
+  const missingReadings = probe.installed && probe.reporting < probe.desired;
+  const probeWarning = probeBehind || missingReadings;
+  const probeStatus = probe.installed == null && probe.error ? "unknown" : !probe.installed ? "not installed"
+    : `${probe.ready}/${probe.desired} probes ready`;
+  const hostCount = n => `${n} host${n === 1 ? "" : "s"}`;
+  const probeDetail = probe.installed == null && probe.error ? esc(probe.error)
+    : !probe.installed ? "Temperatures, host devices, every disk and drive health come from it."
+    : [`Recent readings from ${hostCount(probe.reporting)}. Drive health available on ${hostCount(probe.smart)}.`,
+       probe.reporting > probe.ready ? "A host’s last reading can remain visible while its probe is unavailable." : "",
+       probeBehind ? "If this persists, check the node probe under Cluster → Add-ons."
+         : missingReadings ? "Some probes are ready but have not sent recent readings." : "",
+       probe.state === "current" ? "" : esc(probe.detail || "")].filter(Boolean).join(" ");
   const problems = h.loops.filter(l => ["failing", "late"].includes(l.state)).length + (h.api.ok ? 0 : 1)
-    + (probe.installed && probe.ready < probe.desired ? 1 : 0) + (samba.enabled && samba.ready < samba.desired ? 1 : 0);
-  host.innerHTML = `${UI.moduleHeader(`Homestead's health`, `Background tasks, checked every 15 seconds while this page is open`, UI.chip(problems ? `${problems} to look at` : "all well", problems ? "warn" : "ok"))}
-    <div class="health-list">
+    + (probeWarning ? 1 : 0) + (samba.enabled && samba.ready < samba.desired ? 1 : 0);
+  const rows = `
       ${row("Kubernetes API", h.api.ok ? (h.api.ms > 2000 ? "warn" : "ok") : "bad", h.api.ok ? `${h.api.ms} ms` : "no answer",
         h.api.ok ? (h.api.ms > 2000 ? "Slow to respond, so pages and actions are slow." : "Responding normally.") : esc(h.api.error || ""))}
       ${row("Homestead", "ok", `v${h.version}`, `${pods.filter(p => p.ready).length} of ${h.replicas?.desired ?? "?"} cop${(h.replicas?.desired ?? 1) === 1 ? "y" : "ies"} ready`
@@ -1236,12 +1371,7 @@ async function selfHealthPaint() {
         + (h.leader ? "" : " · this copy is standing by"))}
       ${h.loops.map(l => row(l.label, HEALTH_TONE[l.state] || "", l.state === "ok" ? "running" : l.state,
         l.state === "standby" ? "Runs on the leader copy of Homestead." : `Last done ${esc(agoText(l.last_ok))}` + (l.error ? ` · <span class="badtext">${esc(l.error)}</span>` : ""))).join("")}
-      ${row("Node probe", !probe.installed ? "neutral" : probe.ready < probe.desired || probe.reporting < probe.desired ? "warn" : "ok",
-        probe.installed == null && probe.error ? "unknown" : !probe.installed ? "not installed" : `${probe.ready}/${probe.desired} hosts`,
-        probe.installed == null && probe.error ? esc(probe.error)
-          : !probe.installed ? "Temperatures, host devices, every disk and drive health come from it."
-          : `${probe.reporting} reporting · drive health on ${probe.smart} · ${esc(probe.detail || "")}`,
-        "")}
+      ${row("Node probe", !probe.installed ? "neutral" : probeWarning ? "warn" : "ok", probeStatus, probeDetail)}
       ${row("Samba (network shares)", !samba.installed || !samba.enabled ? "neutral" : samba.ready < samba.desired ? "warn" : "ok",
         !samba.installed ? "not installed" : !samba.enabled ? "off" : samba.ready < samba.desired ? "starting" : "serving",
         (samba.installed ? `${samba.shares} share${samba.shares === 1 ? "" : "s"}${samba.address ? ` at <span class="mono">\\\\${esc(samba.address)}</span>` : ""} · ${esc(samba.image || "")}`
@@ -1269,9 +1399,16 @@ async function selfHealthPaint() {
       ${row("Metrics for Prometheus", metricsOn ? "ok" : "neutral", metricsOn ? "on" : "off",
         metricsOn ? `<span class="mono">${esc(location.origin)}/metrics</span>, read with an API key as a bearer token.`
           : "When this is on, Prometheus or an uptime checker can read Homestead's health from /metrics with an API key.",
-        admin ? `<button class="btn sm" onclick="metricsSet(${!metricsOn})">${metricsOn ? "Turn off" : "Turn on"}</button>` : "")}
-    </div>`;
-  selfHealthLater();
+        admin ? `<button class="btn sm" onclick="metricsSet(${!metricsOn})">${metricsOn ? "Turn off" : "Turn on"}</button>` : "")}`;
+  host.innerHTML = `${UI.moduleHeader(`Homestead's health`, `Background tasks, checked every 15 seconds while this page is open`, UI.chip(problems ? `${problems} to look at` : "all well", problems ? "warn" : "ok"))}
+    <p class="dim small health-shown">${working === total ? `All ${total} checks are working.` : `${working} check${working === 1 ? " is" : "s are"} working.`}
+      <button type="button" class="linkish" id="selfHealthToggle" data-total="${total}" onclick="selfHealthAll()">${SELF_HEALTH_ALL ? "Show only what needs attention" : `Show all ${total}`}</button></p>
+    <div class="health-list${SELF_HEALTH_ALL ? " show-all" : ""}">${rows}</div>`;
+  // The page's summary line counts what needs attention.
+  STATE.data.selfHealthProblems = problems;
+  const line = typeof document === "object" && typeof document.querySelector === "function" ? document.querySelector("#views .phead > div:first-child > p") : null;
+  if (line && STATE.view === "settings") line.innerHTML = settingsSummary();
+  selfHealthFollow();
 }
 window.selfHealthPaint = selfHealthPaint;
 

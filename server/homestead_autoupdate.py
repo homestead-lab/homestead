@@ -26,6 +26,7 @@ it on rather than repeating it.
 import re
 import time
 
+import homestead_job_errors as ERRORS
 import homestead_start_order as START_ORDER
 
 KIND = "auto-update"
@@ -96,7 +97,29 @@ def candidates(workloads, report, answers):
     return sorted(out, key=lambda w: (w["ns"], w["name"]))
 
 
-def pick(workloads, report, answers, operations, window_open, policy, waits_for=()):
+def offered(report, ns, name):
+    """What an app's waiting update is, so a cancelled one is known again:
+    [container, candidate, remote digest] for each image that has one."""
+    entry = next((e for e in (report or {}).get("workloads") or [] if (e.get("ns"), e.get("name")) == (ns, name)), {})
+    return sorted([str(i.get("container", "")), str(i.get("candidate", "")), str(i.get("remote_digest", ""))]
+                  for i in entry.get("images") or [] if i.get("available"))
+
+
+def _cancelled_here(operations, report, w, now):
+    """Whether a person cancelled this app's update in this opening of the
+    window, and the same update still waits (#1716): it is not started again
+    until the window closes or a newer update appears."""
+    said = offered(report, w["ns"], w["name"])
+    for o in operations or []:
+        view = o.get("auto_update") or {}
+        if (o.get("kind") == KIND and o.get("status") == "cancelled"
+                and (view.get("namespace"), view.get("name")) == (w["ns"], w["name"])
+                and (view.get("window_closes") or 0) > now and view.get("offered") == said):
+            return True
+    return False
+
+
+def pick(workloads, report, answers, operations, window_open, policy, waits_for=(), now=None):
     """The one app to update now, or None. Nothing while a job of this kind
     runs, or one of waits_for - a rebalance that may be moving the app."""
     if not window_open or policy == "notify_only":
@@ -106,7 +129,8 @@ def pick(workloads, report, answers, operations, window_open, policy, waits_for=
     if any(o.get("kind") in (KIND, *waits_for) and o.get("status") not in ("succeeded", "failed", "cancelled")
            for o in operations or []):
         return None
-    found = candidates(workloads, report, answers)
+    now = time.time() if now is None else now
+    found = [w for w in candidates(workloads, report, answers) if not _cancelled_here(operations, report, w, now)]
     return found[0] if found else None
 
 
@@ -311,6 +335,44 @@ def _prune(volume, keep_name):
             snapshot_prune(volume, old["name"])
 
 
+# The steps before anything is installed: a cancel then only ends the job (#1716).
+BEFORE_INSTALL = ("snapshot", "snapshotting")
+
+
+def _stuck(item):
+    """It needs attention (homestead_job_errors): its steps get no status, so
+    it may never end by itself, and a person must be able to let it go."""
+    return bool((item.get(ERRORS.KEY) or {}).get("attention"))
+
+
+def cancel_block(item):
+    """From installing until the app answers or is rolled back, the job is what
+    rolls a failed update back: a cancel would end that, so none is offered,
+    unless the job is stuck."""
+    if (item.get("ref") or {}).get("phase", "snapshot") in BEFORE_INSTALL or _stuck(item):
+        return ""
+    return ("The update is being installed and checked, and Homestead rolls the app back if the new version fails. "
+            "Cancelling would stop that, so this job ends by itself once the app answers or has been rolled back.")
+
+
+def cancel_plan(item):
+    if (item.get("ref") or {}).get("phase", "snapshot") not in BEFORE_INSTALL:
+        # Only a stuck job gets here (cancel_block).
+        return {"mode": "forget", "keeps": [
+            "Homestead stops watching the update and does not roll the app back. The update may or may not be "
+            "installed, and a roll-back already sent may have landed. Check which version runs and that the app "
+            "works. Its snapshots from before the update are under Data Protection."]}
+    return {"mode": "stop", "action": "Stop the update",
+            "undo": ["The update is not installed. While this job stays in the job list, it is not tried again for "
+                     "this app until the update window closes, unless a newer update appears."],
+            "keeps": ["Snapshots already taken stay, under Data Protection"]}
+
+
 def register(ops):
     """The job store's entry for an automatic update (#622)."""
     ops.RESOLVERS[KIND] = lambda item: resolve(item, ops.checkpoint)
+    ops.CANCEL_BLOCKS[KIND] = cancel_block
+    # Before install the job has written nothing; ending it is all a cancel does.
+    ops.CANCELLERS[KIND] = (cancel_plan, lambda item, options: (
+        "Stopped before the update was installed" if (item.get("ref") or {}).get("phase", "snapshot") in BEFORE_INSTALL
+        else "Homestead stopped watching this update. It does not roll the app back"))

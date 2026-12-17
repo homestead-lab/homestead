@@ -157,6 +157,20 @@ class VMEditAdmissionTests(unittest.TestCase):
                       mock.patch.object(passthrough, "_kubevirt", side_effect=lambda: copy.deepcopy(self.config))):
             patch.start(); self.addCleanup(patch.stop)
 
+    def test_operator_cannot_preview_device_or_rom_edits(self):
+        self.passthrough_setup()
+        resource = "example.test/gpu"
+        changes = (
+            {"add": [{"name": "gpu", "resource": resource}]},
+            {"map": {"gpu": resource}},
+            {"remove": ["gpu"]},
+            {"roms": {"gpu": base64.b64encode(b"\x55\xaa" + b"\x00" * 1022).decode()}},
+        )
+        for host_devices in changes:
+            with self.subTest(host_devices=host_devices), server.HOSTACCESS.acting_as("operator"), \
+                    self.assertRaisesRegex(server.HOSTACCESS.Refused, "only an admin"):
+                server.VM_REVIEW.preview_vm_edit({**self.body, "host_devices": host_devices})
+
     def test_add_device_and_rom_in_one_reviewed_edit(self):
         self.passthrough_setup()
         result, writes = self.call("/api/vm/edit", self.reviewed())

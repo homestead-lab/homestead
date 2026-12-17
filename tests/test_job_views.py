@@ -23,6 +23,10 @@ from homestead_operations import CANCELLING, TERMINAL, _cancel_stale, _cleanable
 NOW = 2_000_000_000.0
 
 
+def setUpModule():
+    import server  # noqa: F401  (also register views owned by individual job modules)
+
+
 def reference_view(item):
     """homestead_operations._public before its kind branches moved (#622)."""
     out = {key: value for key, value in item.items()
@@ -50,9 +54,15 @@ def reference_view(item):
     if item.get("kind") == "auto-update":
         ref = item.get("ref") or {}
         out["auto_update"] = {"namespace": ref.get("namespace", ""), "name": ref.get("name", ""),
-                              "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or []}
+                              "phase": ref.get("phase", ""), "snapshots": ref.get("snapshots") or [],
+                              # added with #1716: what a cancel holds off, and until when
+                              "offered": ref.get("offered") or [], "window_closes": ref.get("window_closes") or 0}
+    if (item.get("kind") == "auto-update" and (item.get("ref") or {}).get("phase", "snapshot") not in ("snapshot", "snapshotting")
+            and not (item.get("resolver_errors") or {}).get("attention")):
+        out["cancellable"] = False  # added with #1716: a cancel would stop its roll-back
     if item.get("kind") == "node-power":
         ref = item.get("ref") or {}
+        out["cancellable"] = False  # added with #1716: its cancel always refused, now the tray says so
         out["power"] = {"phase": ref.get("phase", ""), "action": ref.get("action", ""), "node": ref.get("node", ""),
                         "direct": bool(ref.get("planned_outage") or ref.get("forced")),
                         "planned_outage": bool(ref.get("planned_outage")),
@@ -81,7 +91,7 @@ def reference_view(item):
         out["batch_name"] = item["ref"]["name"]
     if item.get("kind") == "snapshot-delete":
         out["cancellable"] = False
-    if item.get("kind") in ("self-data-prepare", "host-console", "cluster-shutdown", "longhorn-v2-prepare"):
+    if item.get("kind") in ("self-data-prepare", "host-console", "cluster-shutdown", "longhorn-v2-prepare", "volume-rename"):
         out["cancellable"] = out["cleanable"] = False
     if item.get("kind") == "self-data-prepare":
         from homestead_self_data_prepare import can_archive
@@ -106,19 +116,26 @@ def reference_view(item):
     # Added after #622, for the three disk job kinds a removed host can strand (homestead_host_gone).
     if item.get("kind") in ("disk-v2-convert", "disk-allocation", "longhorn-runtime"):
         out["host_gone_endable"] = OPS.STORAGE_CONFLICTS.unresolved(item)
+    if item.get("kind") == "combination-move":
+        ref = item["ref"]
+        out["move"] = {"phase": ref.get("stage"), "completed": ref.get("idx", 0), "child": ref.get("child"),
+                       "steps": [{"name": "CDI", "from": "v1.66.1", "to": "v1.67.0", "tested": False}]
+                       if ref.get("plan") else []}
     return out
 
 
 BRANCHED = ["disk-v2-convert", "disk-allocation", "longhorn-runtime", "k3s-cluster", "auto-update", "node-power", "set-restart", "vm-power",
             "vm-create", "vm-edit", "import-create", "self-data-prepare", "host-console",
-            "cluster-shutdown", "longhorn-v2-prepare", "workload-rename", "workload-copy", "restructure",
-            "reclass", "helm"]
+            "cluster-shutdown", "longhorn-v2-prepare", "volume-rename", "workload-rename", "workload-copy", "restructure",
+            "reclass", "helm", "combination-move"]
 # snapshot-delete's branch only said "not cancellable"; its refusal in CANCEL_BLOCKS
 # says that now, for the tray as for cancelling.
 KIND_NAMES = BRANCHED + ["snapshot-delete", "self-data-handoff", "vm-disk-import", "workload-edit", "no-such-kind"]
 STATUSES = ["queued", "running", CANCELLING, "failed", "succeeded", "cancelled"]
 REFS = [
     {},
+    {"stage": "paused", "idx": 0, "child": "child-a", "checksum": "private",
+     "plan": {"steps": [{"part": "cdi", "from": "v1.66.1", "to": "v1.67.0", "combination": None}]}},
     {"phase": "evacuating"}, {"phase": "awaiting-erase"}, {"phase": "cancelled"},
     {"phase": "prepared"}, {"phase": "accepted"}, {"phase": "uncertain"}, {"phase": "dispatching"},
     {"phase": "provisioning", "retain_resources": True}, {"retain_resources": True},
@@ -165,7 +182,7 @@ class SameViewTests(unittest.TestCase):
                                                           "workload-rename", "vm-create", "reclass",
                                                           "disk-v2-convert", "host-console",
                                                           # so longhorn-v2-prepare's "never cleanable" shows
-                                                          "longhorn-v2-prepare", "helm"}),
+                                                          "longhorn-v2-prepare", "volume-rename", "helm"}),
                       mock.patch.object(OPS, "CDI_CANCELLABLE", {"vm-disk-import"})):
             patch.start()
             self.addCleanup(patch.stop)
@@ -193,7 +210,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(set(BRANCHED), set(OPS.VIEWS))
 
     def test_a_kind_names_its_own_view(self):
-        import server  # noqa: F401  (fills the registries, so every kind is there)
         found = KINDS.kinds()
         self.assertEqual(set(), set(OPS.VIEWS) - set(found))
         for name, fields in OPS.VIEWS.items():

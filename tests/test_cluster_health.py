@@ -54,6 +54,14 @@ class ClusterHealthTests(unittest.TestCase):
         self.assertEqual("critical", result["health_state"])
         self.assertEqual(2, len(result["health_issues"]))
 
+    def test_paused_retry_target_stays_visible_after_longhorn_reports_healthy(self):
+        row = {"name": "nas", "robustness": "healthy", "replicas": 1, "rebuild_pause": {"kept": 1, "desired": 2}}
+        result = server.CLUSTER.classify_cluster_health([self.healthy_node()], [], [row])
+        self.assertIn("1 of the 2 requested copies", result["health_issues"][0]["reason"])
+        row["robustness"] = "faulted"
+        result = server.CLUSTER.classify_cluster_health([self.healthy_node()], [], [row])
+        self.assertEqual("critical", result["health_state"])
+
     def test_detached_unknown_volume_does_not_degrade_cluster(self):
         result = server.CLUSTER.classify_cluster_health(
             [self.healthy_node()], [], [{"name": "archive", "robustness": "unknown"}])

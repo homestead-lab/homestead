@@ -59,3 +59,60 @@ test("every form that sets these uses it, and a maximum is checked against its r
   const deploy = require("./helpers/workloads-source")();
   assert.match(deploy, /UI\.quantity\("memory", "d_mem_limit", [^)]*reserved: "d_mem"/);
 });
+
+/* An amount read from the cluster keeps its Kubernetes meaning: 500M is
+   500,000,000 bytes (about 477 MiB), not 500 MiB, and a box left alone sends
+   it back as read, even when Memory reserved changes and the maximum is
+   checked again. Typed amounts are still read the friendly way. */
+const form = values => {
+  const nodes = {}, boxes = [];
+  const doc = { addEventListener() {}, activeElement: null, getElementById: id => nodes[id] || null,
+    querySelectorAll: selector => boxes.filter(box => selector === `.qty[data-reserved="${box.dataset.reserved}"]`) };
+  const live = { text: ctx.text, document: doc, CSS: { escape: s => s }, Event: class { constructor(type) { this.type = type; } } };
+  vm.createContext(live);
+  vm.runInContext(between(ui, "const MEMORY_UNITS", "/* Review, then apply") + "\nthis.quantity = quantity; this.quantityUpdate = quantityUpdate;", live);
+  for (const [id, value, reserved] of values) {
+    const html = live.quantity("memory", id, value, { reserved });
+    const input = { value: html.match(/class="qty-text mono"[^>]*value="([^"]*)"/)[1] };
+    const select = { value: html.match(/<option value="(\w+)" selected>/)[1] };
+    nodes[id] = { value: html.match(/<input type="hidden" id="[^"]*" value="([^"]*)"/)[1], dispatchEvent() {} };
+    nodes[id + "_said"] = { innerHTML: html.match(/class="qty-read"[^>]*>([^<]*)</)[1] };
+    const dataset = Object.fromEntries([...html.match(/<div class="qty"[^>]*>/)[0].matchAll(/data-(\w+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
+    boxes.push({ dataset, input, select,
+      querySelector: s => s === ".qty-text" ? input : select, classList: { bad: false, toggle(_, on) { this.bad = on; } } });
+  }
+  return { nodes, boxes, update: box => live.quantityUpdate(box) };
+};
+
+test("a decimal amount read from the cluster opens as what it is, and is sent back unchanged", () => {
+  const { nodes, boxes, update } = form([["e_mem_0", "256Mi"], ["e_mem_limit_0", "500M", "e_mem_0"]]);
+  const [reserved, max] = boxes;
+  assert.equal(max.input.value, "477");
+  assert.equal(max.select.value, "Mi");
+  assert.equal(nodes.e_mem_limit_0_said.innerHTML, "= 477 MiB");
+  reserved.input.value = "300";
+  update(reserved);
+  assert.equal(nodes.e_mem_0.value, "300Mi");
+  assert.equal(nodes.e_mem_limit_0.value, "500M", "Memory max was not touched, so it is sent as read");
+  update(max);
+  assert.equal(nodes.e_mem_limit_0.value, "500M");
+  assert.equal(form([["m", "1G"]]).boxes[0].input.value, "954");
+  assert.equal(form([["m", "268435456"]]).boxes[0].input.value, "256", "plain bytes, as Docker gives them");
+});
+
+test("a maximum is checked against a decimal reservation by its real size", () => {
+  const { nodes, boxes, update } = form([["e_mem_0", "500M"], ["e_mem_limit_0", "480Mi", "e_mem_0"]]);
+  update(boxes[1]);
+  assert.equal(boxes[1].classList.bad, false, "480 MiB is above 500M (about 477 MiB)");
+  assert.equal(nodes.e_mem_0.value, "500M");
+});
+
+test("a decimal unit a person types is still read as MiB or GiB, and an edited amount is sent as typed", () => {
+  const { nodes, boxes, update } = form([["e_mem_limit_0", "500M"]]);
+  boxes[0].input.value = "390M";
+  update(boxes[0]);
+  assert.equal(nodes.e_mem_limit_0.value, "390Mi");
+  boxes[0].input.value = "477"; boxes[0].select.value = "Gi";
+  update(boxes[0]);
+  assert.equal(nodes.e_mem_limit_0.value, "477Gi");
+});

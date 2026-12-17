@@ -13,6 +13,8 @@ class EditRestartTests(unittest.TestCase):
 
     def setUp(self):
         fixtures.RolloutCapacityTests.setUp(self)
+        # Starts after's checks list StatefulSets too: the API server always serves the list.
+        self.objects["/apis/apps/v1/statefulsets"] = {"items": []}
         for patch in (mock.patch.object(lifecycle, "kget", side_effect=self.get),
                       mock.patch.object(lifecycle, "hardware_features", return_value=[])):
             patch.start()

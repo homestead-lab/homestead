@@ -16,15 +16,49 @@ through the last 30. It lists what fills within 60 days, alerts at 14 days and
 calls it critical within 3. There is no estimate until it has a week of figures,
 nor when usage is flat, shrinking, or too irregular for a line to mean anything.
 
+## When a rebuild keeps starting over
+
+The **Copies** column shows the current attempt's progress. Open the volume to see where the new copy is being built and when Longhorn last reported a problem. Keep the hosts online until the rebuild finishes. A new attempt can start at zero while the timer continues from when the volume first lost a copy.
+
+Homestead groups a short burst of timeout warnings and the connection closing on the same copy into one rebuild issue. Details show the original warning count when warnings were grouped. These counts cover the issues Homestead observed during the current loss of redundancy. A warning can occur before any data is copied.
+
+Repeated failures with only one complete copy raise a critical Cluster Health issue. Review the host and disk holding that copy. If a rebuild repeatedly fails reading a snapshot, preserve the source and its snapshot chain. Recover current files onto independent healthy storage or restore a verified external backup into a new volume. Verify the recovered files and any copy errors before switching workloads. A fresh file-level copy can avoid unreadable blocks belonging only to snapshot history.
+
+After two recorded rebuild failures during the current loss of redundancy, an administrator can open the volume menu and choose **Pause rebuild retries**. Review how many complete copies will remain. If a rebuild is running, **Pause pending** lets it finish. Homestead lowers the target between attempts only while the reviewed complete copies remain. If the rebuild succeeds, Homestead clears the pending request and keeps all copies. Homestead saves the original copy target on that volume. **Retries paused** stays visible even when Longhorn reports the reduced target as healthy. Choose **Resume rebuild retries** to restore the saved target. A pause with one complete copy leaves the data dependent on that disk.
+
+For a shared Longhorn V1 filesystem, choose **Recover volume** and select a storage class restricted to independent disks on at least two hosts. The review lists eligible hosts and affected workloads. Homestead copies files with the original mounted read-only while apps keep running. Under **Recent jobs**, choose **Review write pause** when the online copy finishes. Confirm when the listed workloads can stop. Homestead then syncs changes, compares file contents by checksum and checks ownership, permissions, ACLs and extended attributes. A file read error or a difference holds the job for inspection. After verification, the replacement takes the original claim name and the workloads restart. The original volume and its snapshot history remain available under **Old copies**. The replacement contains the current filesystem.
+
+### Rename a volume claim
+
+From **Volumes**, choose **Rename volume** and enter an unused claim name in the same namespace. The review names the apps that will go offline, the apps that will stay stopped, and every file share that will be interrupted. Finish file transfers first. Type the full new name to start. Your files stay on the same disk, and shares return at their usual addresses when the file server is ready.
+
+Homestead protects the existing disk with Retain, reserves the destination name, pauses its writers and binds the same PV directly to the destination claim. The job updates the mounts and managed share definitions, restores the reviewed replica counts, and waits for the apps to become Ready. **Recent jobs** shows the current step and explains a pause. If a controller or the binding changes unexpectedly, the job pauses. A step that waits for 15 minutes times out and keeps its recovery record. Check the named resource, then use **Resume** in Recent jobs to continue from that step. The original reclaim policy is restored after verification.
+
+The workflow supports standalone Longhorn claims used by Deployments. Controller-owned claims, VMs, active Jobs, autoscaled apps and unsupported consumers need their owner to coordinate the change. Update external manifests and clients that refer to the old claim name. The backing volume ID and the share names stay the same.
+
+### Offline repair of a retained original
+
+An administrator can open **Repair offline volume** on a detached, single-copy V1 claim, or **Review offline repair** under **Old copies**. The review identifies the backing volume. A retained PV uses its own name for confirmation, even if the production replacement has inherited the old claim name.
+
+**Check rebuild space** compares the complete snapshot-chain footprint with each eligible disk's free space above Longhorn's reserve. It checks the provisioned size separately against the disk's scheduling limit. Space must fit on one other host. The review shows the shortfall and rechecks it at confirmation. **Start offline rebuild** sets this original's target to two replicas on separate hosts and enables Longhorn's per-volume offline rebuild. Track progress under **Volumes**. Longhorn may retry or wait for placement. A rebuild reads the entire source chain and writes a new replica, which can increase I/O latency for other workloads on those disks.
+
+**Inspect a disk read error** is a separate, read-only diagnosis. Enter the host disk name and 512-byte sector from the kernel error, the base snapshot filename and its logical 4 KiB block. Sector mapping requires a whole, unstacked host disk formatted with ext4. The host checks its physical mapping and the guest's ext4 allocation in every snapshot view and directly reads the surrounding 2 MiB. A readable block returns its checksum. An unreadable free block offers a separate permanent repair only after all checks pass. Verify an independent recovery copy, acknowledge the risk, and type the exact original claim or PV shown. Homestead rechecks the evidence, writes zeros to one block, flushes it and compares the full range again. Each confirmation covers one 4 KiB block. An additional unreadable block in the 2 MiB range stops the repair before the write. The expected checksum comes from the 511 readable blocks in the original range plus zeros for the reviewed block. A matching readback verifies this write. Historical contents require separate backup evidence. Rebuild the full replica separately to exercise the remaining snapshot data.
+
+The block helper supports a linear, unencrypted V1 chain with 4 KiB, checksummed ext4 on a whole host disk. Partitioned or stacked host devices, allocated blocks, unclean or unsupported filesystem views and existing snapshot checksums require manual investigation. If a request loses its response, inspect the range again before deciding what to do.
+
 ## Reading the table
 
 The **Usage** column separates three different measurements (GiB = 1,024³ bytes):
 
 - **Files** and its bar: fresh filesystem usage from kubelet, against the
   filesystem's capacity. Formatting can make that capacity slightly smaller
-  than the provisioned device. Missing or stale readings say **Filesystem usage
-  unavailable**, not zero. Detached volumes, raw block devices and some shared
-  mounts do not report this measurement; shared observations are never summed.
+  than the provisioned device. Shared observations are never summed.
+- **Last measured** shows a saved reading for a detached volume. Homestead
+  checks that the reading belongs to the same volume and claim. It can use
+  a dated storage history reading for up to 90 days. Opening Volumes leaves
+  stopped apps and disks alone. The live bar returns when the filesystem
+  reports usage again. If there is no matching reading, the row shows the
+  provisioned size. Block devices only show the provisioned size.
 - **Provisioned**: the logical size requested for the volume.
 - **Longhorn footprint**: allocated blocks including snapshots and untrimmed
   blocks, not a sum across replicas. It can legitimately exceed the provisioned
@@ -375,6 +409,25 @@ only what is safe for what it found:
 - **Erase and format the disk** (a disk holding anything else) - typed to confirm;
 - the **V2 engine** is given the raw device by its `/dev/disk/by-id` name.
 
+Before it changes anything, Homestead looks at the disk again and compares it
+with the one you reviewed: its stable name, size and filesystem. Device names
+such as `/dev/sdb` can move to another drive after a restart or when a drive is
+plugged in. If the disk at that name has changed since you reviewed it, nothing
+is changed and the dialog asks you to check it again. When an attempt fails, the
+dialog looks at the disk again and shows it as it is now.
+
+A disk is erased, formatted or given raw to the V2 engine only when it has a
+name of its own under `/dev/disk/by-id`: its model and serial number, or its
+WWN. Two blank drives of the same size otherwise look the same, so a drive
+that took the reviewed one's name could be erased in its place. Homestead
+refuses such a disk and says it cannot be identified safely. Give the drive a
+serial number (for a virtual disk, in the virtual machine's disk settings), or
+set it up on the host by hand. Keeping a disk's Longhorn data writes nothing to
+it, so that still works without one: its filesystem UUID tells it apart.
+A V2 disk added by hand (**Add a disk**) is taken only by its `/dev/disk/by-id`
+name, or a partition by its `/dev/disk/by-partuuid` name. A kernel name such as
+`/dev/sdb` is refused.
+
 A disk something else holds open is found first, rather than failing in
 `wipefs` as "Device or resource busy". `multipathd`, which Ubuntu Server runs,
 claims plain SATA and SAS disks as maps of its own: setting such a disk up
@@ -635,9 +688,12 @@ container, VM, share and backup job that uses it by name carries on unchanged.
 ![Change storage class](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-storage-class-change.jpg)
 
 The review lists affected workloads, the new volume's size, replica allocation
-and estimated destination room. Both copies use space until you remove the old
-one. Unknown capacity is labelled unknown, not free space. Approve the downtime
-and warnings once, then choose **Move volume**.
+and estimated destination room. The room counts only the disks and hosts the
+new class's tags allow, of its data engine, with one host for each copy (copies
+may share a host when Longhorn's replica soft anti-affinity is on). A move that
+does not fit there is refused before anything stops. Both copies use space
+until you remove the old one. Unknown capacity is labelled unknown, not free
+space. Approve the downtime and warnings once, then choose **Move volume**.
 
 The initial confirmation expires after ten minutes and is bound to your account,
 the PVC/PV identities, destination class and affected workload versions. A changed
@@ -656,7 +712,8 @@ and its approval cannot be consumed twice. The durable workflow for new moves:
 3. the data is copied and checked - files with rsync (owners, permissions,
    ACLs, links kept) then compared by checksum; a VM disk block by block, then
    compared byte for byte;
-4. the original is released and the copy takes its name;
+4. the original is released and the copy takes its name, and joins the
+   original's backup schedules (its groups and its own jobs);
 5. everything starts again as it was.
 
 ![Storage class change in progress](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-storage-class-progress.jpg)

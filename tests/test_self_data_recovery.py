@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.environ.get("HOMESTEAD_TEST_SERVER_DIR", str(Path(__file__).resolve().parents[1] / "server")))
+import homestead_lease_clock as LEASE_CLOCK
 import homestead_self_data_anchor as A
 import homestead_self_data_recovery as R
 import homestead_self_data_worker as W
@@ -147,6 +148,7 @@ class RecoveryTests(unittest.TestCase):
                        lambda: self.c.objects["/api/v1/nodes/node1"]["status"]["nodeInfo"].update(bootID="new-boot"),
                        lambda: self.c.objects["/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/node1"]["spec"].update(renewTime="1970-01-01T00:00:00Z")):
             self.c.objects = copy.deepcopy(original); change()
+            LEASE_CLOCK.forget()    # a Homestead that just started: its first look at the Lease
             for action in ("resume", "return-original"):
                 with self.assertRaises(Held): self.review(action)
         self.c.objects = original

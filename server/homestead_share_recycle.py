@@ -16,13 +16,15 @@ keep their own modified time, and go by that.
 """
 import posixpath
 
+import homestead_names as NAMES
 import homestead_pod_exec as POD_EXEC
+import homestead_specs as SPECS
 
 FOLDER = ".deleted"
 DEFAULT_DAYS = 30           # a new share's bin keeps deleted files this long
 MAX_DAYS = 3650
 CLEANER = "homestead-recycle-cleanup"
-CLEANER_IMAGE = "alpine:3.24"
+CLEANER_IMAGE = NAMES.HELPER_IMAGE
 EVERY_SECONDS = 3600
 VFS_WITH_BIN = "catia fruit recycle streams_xattr"   # the image's own list, with recycle
 
@@ -91,7 +93,9 @@ def cleaner(rows, mounts):
 def place_cleaner(spec, container_name, rows, mounts):
     """Put the cleaner beside Samba, or take it away, in the pod spec."""
     others = [item for item in spec["containers"] if item.get("name") != CLEANER]
+    written = next((item for item in spec["containers"] if item.get("name") == CLEANER), None)
     wanted = cleaner(rows, mounts)
+    wanted = wanted and SPECS.kept_image(written, wanted)
     spec["containers"] = others + ([wanted] if wanted else [])
 
 

@@ -58,6 +58,8 @@ class ImageCacheTests(unittest.TestCase):
         def get(path):
             if path == "/api/v1/nodes":
                 return {"items": self.nodes}
+            if "?labelSelector=" in path:   # no scans, pulls or clean-ups running
+                return {"items": []}
             if path == "/api/v1/pods":
                 return {"items": pods}
             if path == "/apis/apps/v1/deployments":
