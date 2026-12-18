@@ -196,8 +196,9 @@ starts later is not caught. A run keeps the wait it started with. If those
 checks keep passing and no new degraded or critical alert is raised in that
 time, the other hosts follow, one at a time. A host's waiting security updates
 do not count: new ones are published all the time, and they are what the run
-installs. If a check fails, the run stops and
-the other hosts keep what they run.
+installs. Nor does an expiry alert raised before the wait that grows more
+urgent as its date comes closer; one raised during the wait still counts. If a
+check fails, the run stops and the other hosts keep what they run.
 
 During a host OS update, an administrator can open **Jobs**, select the
 running OS update and choose **Skip remaining wait…**. The same action is in
