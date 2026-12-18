@@ -860,7 +860,6 @@ class CatalogueTests(unittest.TestCase):
         "/api/setup/skip": "the setup guide is a person's", "/api/compose/parse": "preview_compose reads the file",
         "/api/logo-fit/keep": "the browser resizes logos", "/api/logo-fit/resized": "the browser resizes logos",
         "/api/hardware/rescan": "hosts are read-only to agents",
-        "/api/workloads/host-restart": "what an OS update may stop with nobody there is a person's call",
         "/api/image-updates/notes": "the review dialog's own read; the update tool runs the agent's own review",
         "/api/image-updates/queue": "a person approves the whole selection in Image updates; agents request one reviewed update at a time",
         "/api/restart": "container_restart restarts", "/api/node/power/release": "host power is not an agent's",
@@ -890,6 +889,7 @@ class CatalogueTests(unittest.TestCase):
     # is named, so a new admin route still fails until someone decides.
     ADMIN_UI_ONLY = {
         "/api/node/hp-power": "a local administrator confirms a persistent BIOS setting for this host",
+        "/api/workloads/host-restart": "what an OS update may stop with nobody there is a person's call",
         "/api/lh/restart-prep": "an administrator reviews disk load and confirms any one-time snapshot before a restart",
         **dict.fromkeys(("/api/cluster/components/move/preview", "/api/cluster/components/move/start",
                          "/api/cluster/components/move/cancel", "/api/cluster/components/move/recovery",

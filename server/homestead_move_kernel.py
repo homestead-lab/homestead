@@ -134,6 +134,8 @@ def preflight(steps, *, downtime=None):
             continue
         name = step["node"]
         why, _, reasons = rollout.restart_check(name, False)
+        # Apps marked to stop while their host restarts are said, never a reason (homestead_host_restart).
+        reasons = [r for r in reasons if r.get("kind") != "will-stop"]
         if why and reasons and all(
                 (r.get("kind") == "one-copy-left" and r.get("remaining"))
                 or (downtime is not None and r.get("kind") == "not-ready" and r.get("downtime")

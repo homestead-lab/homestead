@@ -127,12 +127,14 @@ Longhorn volumes are healthy. Only then is the next host touched.
   the host restarts. A run with nobody there skips that host's restart, as a
   person has to accept the stop. Mark an app **may stop while its host
   restarts** to accept it ahead of time: the annotation
-  `homestead.io/host-restart: stop` on its Deployment or StatefulSet, or
-  **Host restarts** on the app's page, which writes the same annotation. For an
-  app that Flux or Argo CD applies, set the annotation in git. When every app
-  that would have to stop is marked, an update stops them, restarts the host and
-  starts them again. The review of the update lists them under "Will stop while
-  its host restarts", and the job and the Timeline name them. The **Restart
+  `homestead.io/host-restart: stop` on its Deployment, or **Host restarts** on
+  the app's page (administrators), which writes the same annotation. Only the
+  value `stop` counts. For an app that Flux or Argo CD applies, set the
+  annotation in git. A StatefulSet moves while another host is Ready, so the mark
+  changes nothing for it. When every app that would have to stop is marked, an
+  update stops them, restarts the host and starts them again. The review of the
+  update lists them ("These apps stop while the host restarts"), and the job and
+  the Timeline name them. The **Restart
   host…** review shows them set to stop and wait. The mark covers nothing else:
   VMs, volume copies, data on the host and drain checks stop a restart as before,
   and an app that can move still moves.

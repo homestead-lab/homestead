@@ -78,18 +78,19 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
     # Whether a StatefulSet here may wait depends on its retention policy: read them when one runs here.
     stateful = any(o.get("kind") == "StatefulSet" for p in pods if (p.get("spec") or {}).get("nodeName") == node
                    for o in (p.get("metadata") or {}).get("ownerReferences") or [])
+    statefulsets = _items("/apis/apps/v1/statefulsets") if stateful else ()
     hold = HOLD.candidates(node, pods, vmis,
                            {((r.get("metadata") or {}).get("namespace"), (r.get("metadata") or {}).get("name")): r
                             for r in _items("/apis/apps/v1/replicasets", absent_ok=True) or []},
                            ready_hosts, {(w.get("ns"), w.get("name")): w.get("eligible") or []
                                          for w in place.get("workloads", [])},
                            single_host=planned_outage,
-                           statefulsets=_items("/apis/apps/v1/statefulsets") if stateful else ())
+                           statefulsets=statefulsets)
     if maintain and planned_outage:
         hold = []
     # Apps marked to stop while their host restarts (homestead_host_restart):
-    # only those that can only wait are read.
-    HOST_RESTART.mark(hold, kget)
+    # only those that can only wait are looked at; the StatefulSets are listed already.
+    HOST_RESTART.mark(hold, kget, {"StatefulSet": statefulsets})
     storage_unknown = replicas is None or volumes is None
     # Each attached volume's engine says which replicas are whole (RW) and
     # which are still being rebuilt (WO): a rebuilding copy was counted as a

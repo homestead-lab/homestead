@@ -24,6 +24,7 @@ test("the switch opens with the app's own setting and saves the other", async ()
   assert.ok(t.steps.includes("modal Host restarts · recorder"));
   assert.match(t.html(), /value="ask" checked/);
   assert.match(t.html(), /Stop while its host restarts/);
+  assert.match(t.html(), /id="hr_go"[^>]*data-need="admin"|data-need="admin"[^>]*id="hr_go"/, "an administrator's, as Restart host is");
   t.fields["#hr_go"] = { dataset: { ns: "home", name: "recorder" }, disabled: false };
   t.fields["#mbody input[name=hr_mode]:checked"] = { value: "stop" };
   await t.c.hostRestartSave();

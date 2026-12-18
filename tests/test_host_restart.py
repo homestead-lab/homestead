@@ -55,7 +55,7 @@ def tearDownModule():
 def deployment(ns, name, marked=False, labels=None):
     return {"apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": {"namespace": ns, "name": name, "labels": labels or {},
-                         "annotations": {MARK: "stop"} if marked else {}},
+                         "annotations": {MARK: marked if isinstance(marked, str) else "stop"} if marked else {}},
             "spec": {"replicas": 1, "selector": {"matchLabels": {"app": name}},
                      "template": {"metadata": {"labels": {"app": name}},
                                   "spec": {"containers": [{"name": name, "image": "example.com/app:1"}]}}}}
@@ -74,10 +74,10 @@ def replicaset(ns, name):
                          "ownerReferences": [{"kind": "Deployment", "name": name, "controller": True}]}}
 
 
-def app_pod(ns, name, node="node-a", kind="ReplicaSet"):
+def app_pod(ns, name, node="node-a", kind="ReplicaSet", copy="x1"):
     owner = f"{name}-5d8f" if kind == "ReplicaSet" else name
     return {"apiVersion": "v1", "kind": "Pod",
-            "metadata": {"namespace": ns, "name": f"{name}-5d8f-x1", "labels": {"app": name},
+            "metadata": {"namespace": ns, "name": f"{name}-5d8f-{copy}", "labels": {"app": name},
                          "ownerReferences": [{"kind": kind, "name": owner, "controller": True}]},
             "spec": {"nodeName": node, "containers": [{"name": name, "image": "example.com/app:1"}]},
             "status": {"phase": "Running"}}
@@ -152,6 +152,28 @@ class UnattendedTests(OneHostApps):
         self.assertEqual("op-node-a", POWER_JOBS.rollout_reboot("node-a"))
         self.assertEqual({"StatefulSet/home/panel": "move"}, self.plans[0]["choices"])
 
+    def test_stop_in_any_case_counts(self):
+        self.app("home", "recorder", marked="Stop")
+        self.assertEqual("op-node-a", POWER_JOBS.rollout_reboot("node-a"))
+
+    def test_a_marked_app_with_a_copy_on_another_host_still_refuses(self):
+        # Waiting stops every copy, so it is offered only when all are here.
+        self.app("home", "recorder", marked=True)
+        self.add(app_pod("home", "recorder", node="node-b", copy="x2"))
+        with self.assertRaises(ValueError) as refused:
+            POWER_JOBS.rollout_reboot("node-a")
+        self.assertIn("home/recorder", [n for r in refused.exception.reasons if r["kind"] == "stranded" for n in r["names"]])
+        self.assertEqual([], self.sent)
+
+    def test_a_refused_check_still_says_which_apps_would_stop(self):
+        self.app("home", "recorder", marked=True)
+        self.add(vmi("vms", "win"))
+        text, _, reasons = POWER_JOBS.rollout_check("node-a")
+        self.assertIn("Running VMs", text)
+        self.assertNotIn("home/recorder", text, "not a reason")
+        self.assertEqual("will-stop", reasons[-1]["kind"])
+        self.assertEqual(["home/recorder"], reasons[-1]["names"])
+
     def test_a_marked_app_that_can_move_still_moves(self):
         self.app("home", "web", marked=True, elsewhere=["node-b"])
         self.assertEqual("op-node-a", POWER_JOBS.rollout_reboot("node-a"))
@@ -181,7 +203,7 @@ class UnattendedTests(OneHostApps):
         with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=plan):
             text, _, reasons = POWER_JOBS.rollout_check("node-a", True, True)
         self.assertEqual("a volume keeps only one copy: home/recorder-data", text)
-        self.assertEqual(["one-copy-wanted"], [r["kind"] for r in reasons])
+        self.assertEqual(["one-copy-wanted", "will-stop"], [r["kind"] for r in reasons], "named, and still refused")
 
     def test_a_volume_s_only_copy_still_refuses_it(self):
         self.app("home", "recorder", marked=True)
@@ -200,7 +222,7 @@ class UnattendedTests(OneHostApps):
         self.assertEqual(("", False), (text, may_clear), "nothing refuses it")
         self.assertEqual(["will-stop"], [r["kind"] for r in reasons])
         self.assertEqual(["home/panel", "home/recorder"], sorted(reasons[0]["names"]))
-        self.assertEqual("Will stop while its host restarts: home/panel, home/recorder.", reasons[0]["text"])
+        self.assertEqual("These apps stop while the host restarts: home/panel, home/recorder.", reasons[0]["text"])
 
 
 class ManualReviewTests(OneHostApps):
@@ -285,7 +307,7 @@ class SwitchTests(unittest.TestCase):
         import homestead_host_restart as HOST_RESTART
         self.assertIn("homestead_host_restart", ROUTER.MODULES)
         route = HOST_RESTART.ROUTES[("POST", "/api/workloads/host-restart")]
-        self.assertEqual("operator", route[0])
+        self.assertEqual("admin", route[0], "as Restart host and the OS update settings")
         return route[1](types.SimpleNamespace(body=body, query={}, path="/api/workloads/host-restart"))
 
     def annotations(self, name):
@@ -311,16 +333,31 @@ class SwitchTests(unittest.TestCase):
         self.assertNotIn(MARK, self.annotations("synced"))
         self.post(ns="home", name="synced", stop=False)   # turning it off, as update-mode allows
 
-    def test_the_app_list_says_whether_it_is_marked(self):
-        import homestead_host_restart as HOST_RESTART
-        self.assertTrue(HOST_RESTART.marked({MARK: "stop"}))
-        self.assertFalse(HOST_RESTART.marked({MARK: "no"}))
-        self.assertFalse(HOST_RESTART.marked({}))
+    def test_homestead_itself_is_never_marked(self):
+        import homestead_workloads as WORKLOADS
+        with mock.patch.object(WORKLOADS, "is_self", lambda ns, name: name == "recorder"):
+            with self.assertRaises(ValueError):
+                self.post(ns="home", name="recorder", stop=True)
+        self.assertNotIn(MARK, self.annotations("recorder"))
+
+
+class AppListTests(unittest.TestCase):
+    def setUp(self):
+        import homestead_priority as PRIORITY
+        # As test_balance_preference: Edit's priority ladder is not left for other modules.
+        self.enterContext(mock.patch.dict(PRIORITY._LADDER, at=0.0, value=None))
+
+    def test_the_app_list_says_whether_it_is_marked_and_the_case_does_not_matter(self):
+        from fakes.kube import Kube
+        with Kube(deployment("lab", "recorder", marked=True), deployment("lab", "panel", marked="Stop"),
+                  deployment("lab", "printer", marked="no"), deployment("lab", "web")):
+            rows = {row["name"]: row["host_restart"] for row in server.WORKLOADS.get_workloads()}
+        self.assertEqual({"recorder": "stop", "panel": "stop", "printer": "", "web": ""}, rows)
 
 
 class PreviewTests(HOSTS.Runs):
     def test_the_os_update_review_lists_the_apps_that_will_stop(self):
-        part = {"kind": "will-stop", "text": "Will stop while its host restarts: home/recorder.", "count": 1,
+        part = {"kind": "will-stop", "text": "These apps stop while the host restarts: home/recorder.", "count": 1,
                 "names": ["home/recorder"], "clears": ""}
         with mock.patch.object(HOSTS.ROLLOUT, "restart_check", return_value=("", False, [part])):
             answer = HOSTS.ROLLOUT.preview(["node-a"])
@@ -331,6 +368,39 @@ class PreviewTests(HOSTS.Runs):
         self.assertEqual("", row["restart_refusal"])
         with mock.patch.object(HOSTS.ROLLOUT, "restart_check", return_value=("", False, [])):
             self.assertNotEqual(token, HOSTS.ROLLOUT.preview(["node-a"])["review_token"], "what stops is agreed to")
+
+
+class OneCopyAskTests(OneHostApps, HOSTS.Runs):
+    """A host held only by the one-copy question that also runs a marked app:
+    a person who allows the restart agrees to stopping the app too."""
+    def test_the_review_names_the_app_and_its_token_covers_it(self):
+        self.app("home", "recorder", marked=True)
+        plan = {**power.plan("node-a", "reboot"), "requires_data_ack": True, "maintenance": {},
+                "volumes": [HOSTS.two_copies("home/uploads")]}
+        real = HOSTS.ROLLOUT.restart_check
+        with mock.patch.object(POWER_JOBS.POWER, "plan", return_value=plan):
+            answer = HOSTS.ROLLOUT.preview(["node-a"])
+            unnamed = mock.patch.object(HOSTS.ROLLOUT, "restart_check", lambda *a: (lambda t, c, r: (
+                t, c, [x for x in r if x["kind"] != "will-stop"]))(*real(*a)))
+            with unnamed:
+                without = HOSTS.ROLLOUT.preview(["node-a"])
+        row = answer["hosts"][0]
+        self.assertTrue(row["one_copy_ask"], "still only the one-copy question")
+        self.assertEqual(["one-copy-left"], [r["kind"] for r in row["restart_reasons"]])
+        self.assertEqual(["home/recorder"], row["will_stop"])
+        self.assertNotEqual(without["review_token"], answer["review_token"], "what stops is agreed to")
+
+
+class KernelMoveTests(unittest.TestCase):
+    def test_a_kernel_move_takes_the_apps_that_stop_as_no_reason(self):
+        import homestead_move_kernel as MOVE_KERNEL
+        ask = {"kind": "one-copy-left", "text": "1 volume would have one healthy copy left.", "count": 1,
+               "names": ["home/uploads"], "clears": "", "remaining": {"pvc-1": "home/uploads"}}
+        stop = {"kind": "will-stop", "text": "These apps stop while the host restarts: home/recorder.", "count": 1,
+                "names": ["home/recorder"], "clears": ""}
+        with mock.patch.object(HOSTS.ROLLOUT, "restart_check", return_value=("one copy left", False, [ask, stop])):
+            blocked, remaining = MOVE_KERNEL.preflight([{"part": "kernel", "node": "node-a"}])
+        self.assertEqual(([], {"node-a": {"pvc-1": "home/uploads"}}), (blocked, remaining))
 
 
 if __name__ == "__main__":
