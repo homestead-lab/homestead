@@ -46,13 +46,13 @@ test("alerts held while a host restarts are one closed line per host, counted ap
   const html = dialog([alert("critical", "Volume app-old is faulted", 10)], [
     { host: "node-a", alerts: [alert("critical", "Longhorn disk is not ready on node-a", 20),
                                alert("degraded", "Longhorn scheduling is blocked on node-a", 30)] }]);
-  const line = html.match(/<details class="ui-more" data-disclosure="([^"]*)">\s*<summary>Expected while node-a restarts: 2<\/summary>/);
+  const line = html.match(/<details class="ui-more" data-disclosure="([^"]*)">\s*<summary>Expected while node-a restarts · 2<\/summary>/);
   assert.ok(line, "one closed line names the host and the count");
-  assert.ok(html.indexOf("Longhorn disk is not ready on node-a") > html.indexOf("Expected while node-a restarts: 2"),
+  assert.ok(html.indexOf("Longhorn disk is not ready on node-a") > html.indexOf("Expected while node-a restarts · 2"),
     "the held alerts are listed under it");
   assert.ok(html.indexOf("Volume app-old is faulted") < html.indexOf("Expected while node-a restarts"),
     "raised alerts come first");
-  const held = html.match(/Expected while node-a restarts: 2<\/summary>([\s\S]*?)<\/details>/);
+  const held = html.match(/Expected while node-a restarts · 2<\/summary>([\s\S]*?)<\/details>/);
   assert.ok(held, "the line holds its alerts");
   assert.doesNotMatch(held[1], />Acknowledge</, "a held alert has nothing to acknowledge");
 });
@@ -60,5 +60,5 @@ test("alerts held while a host restarts are one closed line per host, counted ap
 test("with only held alerts, the dialog says nothing needs attention and still shows the line", () => {
   const html = dialog([], [{ host: "node-b", alerts: [alert("degraded", "Volume app-db is degraded", 5)] }]);
   assert.match(html, /No unacknowledged conditions\./);
-  assert.match(html, /Expected while node-b restarts: 1/);
+  assert.match(html, /Expected while node-b restarts · 1/);
 });
