@@ -572,7 +572,7 @@
       .filter(row => !person || row.who.toLowerCase() === person).sort((a, b) => b.at - a.at);
     return { rows: rows.slice(offset, offset + limit), offset, limit, more: rows.length > offset + limit, partial: false };
   };
-  responses["/api/alerts"] = {devices:[],log:[],agents:{enabled:true,pending:2},active:scenario === "healthy" ? [] : [
+  responses["/api/alerts"] = {devices:[],log:[],agents:{enabled:true,pending:2},expected:[],active:scenario === "healthy" ? [] : [
     {key:"health:Disk:harvester-node2/sda",version:"demo-drive-24",severity:"degraded",category:"degraded",title:"Drive harvester-node2/sda needs watching",body:"24 reallocated sectors",href:"/nodes",acknowledged:false},
     {key:"health:Node:harvester-node3",version:"demo-node-down",severity:"critical",category:"outage",title:"Host harvester-node3 is not ready",body:"Kubernetes reports NotReady. Review this host.",href:"/nodes",acknowledged:false},
     {key:"audit:filling-fast",version:"demo-audit-fast",severity:"degraded",category:"degraded",title:"The audit log is filling fast",body:"audit.jsonl filled 10 MiB in 12 minutes: something may be flooding Homestead with requests, and older lines on the data volume are being replaced. The pod log keeps every line.",href:"/settings?tab=about",acknowledged:false}
