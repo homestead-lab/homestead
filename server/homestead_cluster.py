@@ -443,9 +443,11 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
                                "reason": f"Waiting to rebuild on {', '.join(volume['rebuild_waiting'])}. Keep the other hosts online.",
                                **away})
             else:
+                # A failed rebuild is a cause of its own, whatever host is away.
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
                                "reason": f"Rebuild failed. {rebuild['error']}" if rebuild.get("error") else
-                                         "Longhorn is rebuilding or missing a replica", **away})
+                                         "Longhorn is rebuilding or missing a replica",
+                               **({} if rebuild.get("error") else away)})
     for workload in workloads:
         desired = int(workload.get("desired", 0) or 0)
         ready = int(workload.get("ready", 0) or 0)

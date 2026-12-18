@@ -1,7 +1,7 @@
 """Alerts whose cause is a host Homestead is restarting: held, not raised.
 
-A restart or shutdown job, or an OS update, puts its host in maintenance
-(homestead_history, #535). While it lasts, the host's "not ready" alert
+A restart or shutdown job, an OS update or a cluster shutdown puts its host
+in maintenance (homestead_history.JOB_REASONS, #535). While it lasts, the host's "not ready" alert
 waits; what only follows from the host being away waits too: its Longhorn
 disks not ready, scheduling blocked on it, a volume short of a copy that is
 on it, a pod that may only run on hosts that include it. Such an alert is
@@ -96,7 +96,10 @@ def workload_away(workload, nodes):
         mine = {n.get("name") for n in nodes or () if n.get("name") and PLACE.may_run_on(
             rule, {"metadata": {"name": n["name"], "labels": n.get("labels") or {}}})}
         hosts = mine if hosts is None else hosts & mine
-    return {"hosts": sorted(hosts), "need": 1} if hosts else None
+    # Rules that allow every host limit nothing: a host away does not explain it.
+    if not hosts or hosts >= {n.get("name") for n in nodes or () if n.get("name")}:
+        return None
+    return {"hosts": sorted(hosts), "need": 1}
 
 
 def explained(away, restarting):
@@ -111,10 +114,12 @@ def explained(away, restarting):
 
 
 def view(history, now):
-    """(hosts in maintenance, hosts whose maintenance just ran out), or None
-    when the history cannot be read: then nothing is held."""
+    """(hosts in maintenance a Homestead job opened, hosts whose maintenance
+    just ran out), or None when the history cannot be read: then nothing is
+    held. Maintenance a person declared, and Harvester's maintenance mode,
+    hold nothing: their alerts are raised as before."""
     try:
-        restarting, ran_out, _ = history.maintenance_view(now)
+        restarting, ran_out = history.job_maintenance_view(now)
     except Exception:
         return None
     return set(restarting), set(ran_out)

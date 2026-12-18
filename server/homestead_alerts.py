@@ -167,7 +167,8 @@ def observe(results, now=None, *, cluster_revision=None):
                         row["missing"] = 0
                         row.pop("worsening_since", None)
                         row.setdefault("held_since", now)
-                        if not row["announced"]:
+                        # One held while its host restarts keeps when it started (homestead_restart_hold).
+                        if not row["announced"] and not row.get("restart_hold"):
                             row["since"] = now
                 continue
             seeding = source not in watched
@@ -187,7 +188,7 @@ def observe(results, now=None, *, cluster_revision=None):
                                 row.pop("held_since", None)
                             else:
                                 row.setdefault("held_since", now)
-                            if not row["announced"]:
+                            if not row["announced"] and not row.get("restart_hold"):
                                 row["since"] = now
                     continue
                 fact = dict(fact)
@@ -201,7 +202,7 @@ def observe(results, now=None, *, cluster_revision=None):
                     row = active[key] = {**fact, "source": source, "since": now, "announced": 0}
                 else:
                     # Retain a baseline before updating a legacy persisted row.
-                    if row.get("missing") and not row["announced"]:
+                    if row.get("missing") and not row["announced"] and not row.get("restart_hold"):
                         row["since"] = now
                     row.setdefault("notice", _snapshot({**fact, "severity": row.get("severity")})
                                    if "signals" not in row and "signals" in fact else _snapshot(row))
