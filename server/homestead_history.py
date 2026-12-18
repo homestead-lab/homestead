@@ -271,15 +271,17 @@ def _save(data):
     SHARED.write_json(_path(), data, separators=(",", ":"))
 
 
-def maintenance_open(node, reason, job, now=None):
-    """Open the event for job, or return the one it opened already."""
+def maintenance_open(node, reason, job, now=None, apps=()):
+    """Open the event for job, or return the one it opened already. apps:
+    what the job stopped to wait for the host, by ns/name (the Timeline names them)."""
     now = int(time.time() if now is None else now)
     with _lock:
         data = _read()
         for event in data["maintenance"]:
             if event["job"] == job:
                 return event
-        event = {"id": job, "node": node, "start": now, "end": None, "reason": reason, "job": job, "outcome": None}
+        event = {"id": job, "node": node, "start": now, "end": None, "reason": reason, "job": job, "outcome": None,
+                 **({"stopped": [str(a) for a in apps]} if apps else {})}
         data["maintenance"].append(event)
         _save(data)
         return event

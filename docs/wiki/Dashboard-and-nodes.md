@@ -122,6 +122,20 @@ Longhorn volumes are healthy. Only then is the next host touched.
   under Settings on the OS updates card, or restart it from Host actions", and
   raises an alert that links to OS updates. There, **Allow this time…** and
   **Always allow…** open the review of those hosts with that answer chosen.
+- **Apps that can only run on one host.** An app with no other host it can
+  run on, such as one that needs a USB device on that host, has to stop while
+  the host restarts. A run with nobody there skips that host's restart, as a
+  person has to accept the stop. Mark an app **may stop while its host
+  restarts** to accept it ahead of time: the annotation
+  `homestead.io/host-restart: stop` on its Deployment or StatefulSet, or
+  **Host restarts** on the app's page, which writes the same annotation. For an
+  app that Flux or Argo CD applies, set the annotation in git. When every app
+  that would have to stop is marked, an update stops them, restarts the host and
+  starts them again. The review of the update lists them under "Will stop while
+  its host restarts", and the job and the Timeline name them. The **Restart
+  host…** review shows them set to stop and wait. The mark covers nothing else:
+  VMs, volume copies, data on the host and drain checks stop a restart as before,
+  and an app that can move still moves.
 - **Apps that keep data on the host.** Such an app is away while its host
   restarts. The setting **Restart hosts with apps that keep data on the host**,
   under **Settings** on the OS updates card, lets an update restart that host.
