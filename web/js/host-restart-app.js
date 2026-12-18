@@ -18,7 +18,7 @@ window.wlHostRestart = (ns, name) => {
       ${option("stop", "Stop while its host restarts", "The update stops it, restarts the host and starts it again. VMs and volume checks still apply.")}
     </div>
     ${owner?.by ? UI.callout("info", "Set it in git", `${esc(owner.by)} applies this app. Add the annotation <span class="mono">${esc(HOST_RESTART_LINE)}</span> to it in git.`) : ""}
-    ${UI.actions(owner?.by ? UI.cancel("Close") : UI.cancel() + UI.button("Save", "hostRestartSave()", { kind: "pri", id: "hr_go", attrs: `data-need="operator" data-ns="${esc(ns)}" data-name="${esc(name)}"` }))}</div>`);
+    ${UI.actions(owner?.by ? UI.cancel("Close") : UI.cancel() + UI.button("Save", "hostRestartSave()", { kind: "pri", id: "hr_go", attrs: `data-need="admin" data-ns="${esc(ns)}" data-name="${esc(name)}"` }))}</div>`);
 };
 
 window.hostRestartSave = async () => {

@@ -111,7 +111,7 @@ function workloadSettingsTab(key) {
     !off && ["CPU", `<span class="mono">${workloadCpuPercent(w.cpu)}</span>`, "chip"],
     ["Updates", autoUpdateTag(w) || updateOwnerPill(update) || "Manual", "update"],
     // homestead.io/host-restart (host-restart-app.js): whether an OS update may stop it.
-    ["Host restarts", w.host_restart === "stop" ? "Stops while its host restarts" : "Waits for a person", "restart"],
+    ["Host restarts", w.host_restart === "stop" ? "Stops while its host restarts" : "Moves, or waits for a person", "restart"],
     w.prefers && ["Placement", preferTag(w), "node"],
     hardware && ["Hardware", hardware, "chip"],
     volumes && ["Volumes", volumes, "disk"],

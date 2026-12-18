@@ -227,14 +227,14 @@ test("one host's review says what installs and what the checks say today", async
 
 test("the review lists the apps an automatic restart will stop", async () => {
   const t = await reviewed(preview([previewHost("node-a", { reboot: true, will_stop: ["home/recorder", "printing/printer"] })]));
-  assert.match(t.html(), /Will stop while its host restarts: home\/recorder, printing\/printer/);
+  assert.match(t.html(), /These apps stop while the host restarts: home\/recorder, printing\/printer/);
   const quiet = await reviewed(preview([previewHost("node-a", { reboot: true })]));
-  assert.doesNotMatch(quiet.html(), /Will stop while its host restarts/, "nothing marked, nothing said");
+  assert.doesNotMatch(quiet.html(), /These apps stop while the host restarts/, "nothing marked, nothing said");
 });
 
 test("each host of several says its own apps that will stop", async () => {
   const t = await reviewed(preview([previewHost("node-a", { reboot: true, will_stop: ["home/recorder"] }), previewHost("node-b", { reboot: true })]));
-  assert.equal((t.html().match(/Will stop while its host restarts/g) || []).length, 1);
+  assert.equal((t.html().match(/These apps stop while the host restarts/g) || []).length, 1);
 });
 
 test("a pending kernel keeps storage warnings visible without recommending a manual restart", async () => {

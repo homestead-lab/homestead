@@ -49,15 +49,19 @@ def _may_wait_only(item):
     return item.get("kind") in KINDS and "wait" in options and "move" not in options
 
 
-def mark(items, read):
+def mark(items, read, known=()):
     """Set "marked" on each review item (homestead_power_hold.candidates) the
-    mark covers. Only those that can only wait are read; one that cannot be
-    read is left unmarked, for a person to decide."""
+    mark covers. Only those that can only wait are looked at: in known (the
+    objects the review has listed already) first, else read one by one. One
+    that cannot be read is left unmarked, for a person to decide."""
+    listed = {(o.get("kind") or kind, (o.get("metadata") or {}).get("namespace"), (o.get("metadata") or {}).get("name")): o
+              for kind, objects in (known or {}).items() for o in objects or ()}
     for item in items:
         if not _may_wait_only(item):
             continue
+        obj = listed.get((item["kind"], item["ns"], item["name"]))
         try:
-            obj = read(_path(item["kind"], item["ns"], item["name"]))
+            obj = obj if obj is not None else read(_path(item["kind"], item["ns"], item["name"]))
         except Exception:
             continue
         if marked((obj.get("metadata") or {}).get("annotations")):
@@ -73,6 +77,11 @@ def covered(item):
 def names(hold):
     """ns/name of each item the mark covers, in the review's order."""
     return [f"{i['ns']}/{i['name']}" for i in hold or () if covered(i)]
+
+
+def said(stopping):
+    """The one line a review shows for them."""
+    return "These apps stop while the host restarts: " + ", ".join(stopping) + "."
 
 
 def _managed_message(ns, name, managed):
@@ -114,5 +123,5 @@ def set_mark(body):
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
-    ("POST", "/api/workloads/host-restart"): ("operator", lambda request: set_mark(request.body)),
+    ("POST", "/api/workloads/host-restart"): ("admin", lambda request: set_mark(request.body)),
 }

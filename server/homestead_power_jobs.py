@@ -979,19 +979,23 @@ def rollout_check(node, allow_one_copy=False, allow_host_data=False):
     clear by itself (the rollout then waits first), and the same reasons as
     parts, one each. Read only. A read that fails raises: it is not an answer
     either way. A refusal whose only parts are "one-copy-left" is the one a
-    person can allow (AsksOneCopy). With nothing in the way, the one part is
-    "will-stop" when apps marked to stop while their host restarts would stop
-    (homestead_host_restart): no reason to wait, what the review says."""
+    person can allow (AsksOneCopy). Whether it refuses or not, a "will-stop"
+    part comes last when apps marked to stop while their host restarts would
+    stop (homestead_host_restart): never a reason to wait, but what a person
+    agrees to when they allow a restart, so the review names them."""
     try:
         power_plan = _unattended_plan(node, allow_one_copy, allow_host_data)
     except DRAIN_BLOCKERS.MayClear as error:
-        return str(error), True, getattr(error, "reasons", [])
+        return str(error), True, getattr(error, "reasons", []) + _will_stop(getattr(error, "will_stop", []))
     except ValueError as error:
-        return str(error), False, getattr(error, "reasons", [])
-    stopping = power_plan.get("will_stop") or []
-    # Not a reason to wait: what the restart will do, for the review to say.
-    return "", False, [_part("will-stop", "Will stop while its host restarts: " + ", ".join(stopping) + ".", "",
-                             stopping, len(stopping))] if stopping else []
+        return str(error), False, getattr(error, "reasons", []) + _will_stop(getattr(error, "will_stop", []))
+    return "", False, _will_stop(power_plan.get("will_stop"))
+
+
+def _will_stop(stopping):
+    """The "will-stop" part: what the restart stops, never a reason to wait."""
+    stopping = list(stopping or [])
+    return [_part("will-stop", HOST_RESTART.said(stopping), "", stopping, len(stopping))] if stopping else []
 
 
 # What a person reviewing an update reads, one line per reason (#1494): each
@@ -1316,6 +1320,7 @@ def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_co
         kind = ValueError if stays else DRAIN_BLOCKERS.MayClear if may_clear else DRAIN_BLOCKERS.AsksOneCopy
         error = kind("; ".join(stays + may_clear + asks))
         error.reasons = stay_parts + clear_parts + ask_parts
+        error.will_stop = will_stop     # rollout_check says them; the reasons stay reasons
         raise error
     choices = {}
     for approval in (reviewed_downtime or {}).values():

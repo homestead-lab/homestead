@@ -177,8 +177,9 @@ skips that host's restart and says which setting allows it.
 
 An app with no other host it can run on stops while its host restarts, so a
 run with nobody there skips that restart. An app marked **may stop while its
-host restarts** (`homestead.io/host-restart: stop`, or **Host restarts** on the
-app's page) lets the update stop it, restart the host and start it again. See
+host restarts** (`homestead.io/host-restart: stop` on its Deployment, or **Host
+restarts** on the app's page) lets the update stop it, restart the host and start
+it again. See
 [Several hosts, or all of them](Dashboard-and-nodes#several-hosts-or-all-of-them).
 
 These two settings replaced **Restart a host even when a volume has its only
