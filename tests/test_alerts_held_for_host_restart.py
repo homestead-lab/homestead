@@ -31,7 +31,7 @@ T0 = 1_800_000_000
 HOLD = ALERTS.HOLD
 GRACE = 15 * 60     # the grace after the host is back, as the issue sets it
 LONG_AGO = "2026-01-01T00:00:00Z"
-NODES = [{"name": name, "status": "Ready", "labels": {"kubernetes.io/hostname": name}}
+NODES = [{"name": name, "status": "Ready", "labels": {"kubernetes.io/hostname": name, "kubernetes.io/os": "linux"}}
          for name in ("node-a", "node-b", "node-c")]
 UNPLACED = ("0/3 nodes are available: 1 node(s) had untolerated taint {node.kubernetes.io/unreachable: }, "
             "2 node(s) didn't match Pod's node affinity/selector. preemption: 0/3 nodes are available: "
@@ -64,10 +64,10 @@ def detached_facts(copies, wanted=1, volume="pvc-media"):
     return LHREBUILD.alert_facts({"short": rows})
 
 
-def volume(robustness, copies, wanted, name="app-data"):
+def volume(robustness, copies, wanted, name="app-data", **extra):
     """A volume row as the Volumes reader gives it; copies is [(host, whole)] or None (not read)."""
     return {"name": "pvc-" + name, "pvc_name": name, "robustness": robustness, "replicas": wanted,
-            "copies": None if copies is None else [{"node": host, "whole": whole} for host, whole in copies]}
+            "copies": None if copies is None else [{"node": host, "whole": whole} for host, whole in copies], **extra}
 
 
 def health_facts(volumes=(), workloads=(), nodes=NODES):
@@ -227,6 +227,50 @@ class HeldForHostRestart(unittest.TestCase):
         unread = health_facts(volumes=[volume("faulted", None, 1)])
         self.assertEqual(["raised"], [e["phase"] for e in self.look(unread, T0 + 220)],
                          "an earlier look's attribution does not stay with the alert")
+
+    def test_a_failed_rebuild_is_raised_even_with_a_copy_on_the_restarting_host(self):
+        failed = volume("degraded", [("node-a", False), ("node-b", True), ("node-c", True)], 3,
+                        rebuild={"pct": 40, "error": "replica rebuild failed: no space left on disk"})
+        facts = health_facts(volumes=[failed])
+        self.restart()
+        self.look(facts, T0)
+        self.assertEqual(["raised"], [e["phase"] for e in self.look(facts, T0 + HOLD)])
+
+    def test_maintenance_a_person_declared_holds_nothing(self):
+        HISTORY.maintenance_declare("node-a", "drive swap", "op-declared", T0 + 7200, cordoned_before=False,
+                                    node_uid="uid-a", now=T0 - 30)
+        facts = disk_facts() + capacity_facts()
+        self.look(facts, T0)
+        self.assertEqual(2, len(self.look(facts, T0 + HOLD)))
+        self.assertEqual([], self.bell()["expected"])
+
+    def test_harvester_maintenance_mode_holds_nothing(self):
+        HISTORY.maintenance_open("node-a", "Harvester maintenance", "harvester:node-a:1", now=T0 - 30)
+        facts = disk_facts() + capacity_facts()
+        self.look(facts, T0)
+        self.assertEqual(2, len(self.look(facts, T0 + HOLD)))
+
+    def test_a_cluster_shutdown_holds_like_a_restart(self):
+        HISTORY.maintenance_open("node-a", "cluster shutdown", "cs:1:node-a", now=T0 - 30)
+        self.assertEqual([], self.looks(disk_facts(), T0, T0 + 300))
+        self.assertEqual([("node-a", 1)], [(g["host"], len(g["alerts"])) for g in self.bell()["expected"]])
+
+    def test_a_look_that_could_not_read_a_held_alert_keeps_when_it_started(self):
+        facts = disk_facts()
+        self.restart()
+        self.looks(facts, T0, T0 + 200)
+        self.look(None, T0 + 220)                 # its source could not be read
+        self.look([{"unknown_key": facts[0]["key"]}], T0 + 240)
+        self.looks(facts, T0 + 260, T0 + 300)
+        self.back(T0 + 300)
+        raised = self.looks(facts, T0 + 320, T0 + 300 + GRACE + 40)
+        self.assertEqual([("raised", T0)], [(e["phase"], e["incident"]) for e in raised])
+
+    def test_a_pod_whose_rules_allow_every_host_is_raised(self):
+        facts = health_facts(workloads=app_pod({"nodeSelector": {"kubernetes.io/os": "linux"}}))
+        self.restart()
+        self.look(facts, T0)
+        self.assertEqual(["raised"], [e["phase"] for e in self.look(facts, T0 + HOLD)])
 
     def test_another_hosts_alerts_are_raised_as_before(self):
         self.restart("node-a")
