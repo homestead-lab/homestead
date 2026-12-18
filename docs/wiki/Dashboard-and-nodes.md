@@ -232,6 +232,17 @@ maintenance shows as **rebooted (planned)**; one Homestead didn't cause shows
 as **unexpected reboot**. While a host is in maintenance, its "not ready"
 alert waits.
 
+The alerts that only follow from the host being away wait too: its Longhorn
+disks not ready, Longhorn scheduling blocked on it, a volume short of a copy
+that is on that host, and an app that may only run on hosts that include it.
+They are not raised or sent. The Alerts list shows them on one line, such as
+"Expected while node-a restarts: 9", which opens the list. Once the
+maintenance is over, each one has 15 minutes to clear by itself. One that is
+still there is then raised as usual, with its full severity and the time it
+started. If the maintenance runs out, they are raised at once. An alert with
+another cause is raised as before, such as a volume faulted with all its copies
+on other hosts. So is one whose cause Homestead cannot show from what it reads.
+
 #### Declaring maintenance yourself
 
 For a drive swap or an upgrade, **Host actions › Maintenance** puts a host in
