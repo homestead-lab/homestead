@@ -236,7 +236,7 @@ function pwaAlertsHtml(report) {
     return these.length?`<div class="sec alerts-group">${name} · ${these.length}</div>${rows(these)}`:"";}).join("");
   /* Held while Homestead restarts a host (homestead_restart_hold): not raised
      yet, so nothing to acknowledge; one closed line per host opens them. */
-  const expected=(report?.expected || []).filter(g=>g.alerts?.length).map(g=>UI.more(`Expected while ${g.host} restarts: ${g.alerts.length}`,
+  const expected=(report?.expected || []).filter(g=>g.alerts?.length).map(g=>UI.more(`Expected while ${g.host} restarts · ${g.alerts.length}`,
     UI.insightList(newest(g.alerts).map(a=>({title:a.title,detail:a.body,label:"",
       tone:(ALERT_LEVELS.find(([level])=>level===alertLevel(a))||[])[2],
       actionsHtml:UI.button("Review",`closeModal();openOperation(${jsArg(a.href || '/')})`)}))),false,`alerts-expected:${g.host}`)).join("");
