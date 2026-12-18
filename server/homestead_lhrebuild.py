@@ -16,6 +16,7 @@ import time
 import urllib.error
 import homestead_kube as KUBE
 import homestead_rebuild_pause as PAUSE
+import homestead_restart_hold as RESTART
 import homestead_routes
 import homestead_operations as OPS
 import homestead_offline_repair as REPAIR
@@ -79,9 +80,11 @@ def short(volumes, replicas, hosts_available=None):
     they ask for - the ones Longhorn will not repair by itself. A volume
     asking for more copies than there are hosts is short only of what the
     hosts can hold."""
-    hosts = {}
+    hosts, anywhere = {}, {}
     for replica in replicas:
         spec = replica.get("spec") or {}
+        if spec.get("volumeName"):
+            anywhere.setdefault(spec["volumeName"], set()).add(spec.get("nodeID"))
         if spec.get("volumeName") and whole(replica):
             hosts.setdefault(spec["volumeName"], set()).add(spec.get("nodeID"))
     out = []
@@ -97,7 +100,9 @@ def short(volumes, replicas, hosts_available=None):
         k8s = status.get("kubernetesStatus") or {}
         out.append({"name": name, "claim": "/".join(x for x in (k8s.get("namespace"), k8s.get("pvcName")) if x) or name,
                     "whole": len(have), "wanted": wanted, "hosts": sorted(h for h in have if h),
-                    "offline": spec.get("offlineRebuilding") or "ignored"})
+                    "offline": spec.get("offlineRebuilding") or "ignored",
+                    # Where its copies are, whole or not: held while a host with one restarts.
+                    "away": RESTART.copies(anywhere.get(name), have, wanted)})
     return out
 
 
@@ -259,7 +264,7 @@ def alert_facts(state):
                       "severity": "critical" if not row["whole"] else "degraded",
                       "title": f"{row['claim']} is detached with {row['whole']} of {row['wanted']} copies",
                       "resolved": f"{row['claim']} has its copies again",
-                      "body": body, "href": "/volumes"})
+                      "body": body, "href": "/volumes", **({"away": row["away"]} if row.get("away") else {})})
     return facts
 
 

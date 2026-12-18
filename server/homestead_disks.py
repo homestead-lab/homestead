@@ -29,6 +29,7 @@ import homestead_kube as KUBE
 import homestead_names as NAMES
 from homestead_disk_setup import hardware_id
 import homestead_operations as OPS
+import homestead_restart_hold as RESTART
 import homestead_routes
 import homestead_storage_conflicts as CONFLICTS
 import homestead_whole_copy as WHOLE
@@ -1107,7 +1108,9 @@ def alert_facts(inv):
                               "resolved": f"Longhorn disk warning cleared: {node} / {disk['path']}",
                               "body": (disk.get("missing") or disk.get("problem") or "Longhorn reports that it is not ready")
                                       + f" ({disk['path']}). Check the volume copies, because apps depend on healthy copies.",
-                              "href": f"/nodes?node={node}&section=storage"})
+                              "href": f"/nodes?node={node}&section=storage",
+                              # Held while Homestead restarts the host (homestead_restart_hold).
+                              "away": RESTART.on_host(node)})
     return facts
 
 
