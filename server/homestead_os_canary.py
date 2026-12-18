@@ -7,8 +7,9 @@ first. Once it is updated and restarted the run waits, checking it at each
 step, and goes on to the other hosts only after the run's wait (its "wait",
 chosen in the settings, #1652; SOAK, a day, for a soak saved before) in which
 the checks kept passing and no degraded or critical alert was raised or got
-worse. A check that fails stops the run, so the other hosts stay on what they
-run.
+worse (other than the run's own and a host's waiting security updates, which
+are what it installs). A check that fails stops the run, so the other hosts
+stay on what they run.
 
 "Raised" is what the bell, push and the alert webhook were told: the alert
 log (#1526). A condition still inside its hold was told to nobody, and one
@@ -29,6 +30,7 @@ pods Homestead depends on there (Longhorn's manager, KubeVirt's handler, the
 node probe) are Ready, and nothing on it is crash-looping.
 """
 import datetime
+import re
 import time
 
 kget = None
@@ -187,13 +189,18 @@ def _active(now):
     return ALERTS.active(now=now)
 
 
+def waiting_updates(row):
+    """Whether this alert is a host's waiting security updates
+    (homestead_host_os.alert_facts): what an update installs, not a fault. Its
+    count grows when new fixes are published, as a daily package refresh finds
+    them, not because the first host broke."""
+    return bool(re.fullmatch(r"hostos:[^:]+:security", str(row.get("key") or "")))
+
+
 def _counted(row):
     """Whether this alert can stop the run: not the OS update's own, and not a
-    host's waiting security updates (homestead_host_os.alert_facts), which are
-    what the run installs. That count grows when new fixes are published, as a
-    daily package refresh finds them, not because the first host broke."""
-    key = str(row.get("key") or "")
-    return not key.startswith(OWN) and not (key.startswith("hostos:") and key.endswith(":security"))
+    host's waiting security updates."""
+    return not str(row.get("key") or "").startswith(OWN) and not waiting_updates(row)
 
 
 def new_alerts(since, entries=None, after=None):
