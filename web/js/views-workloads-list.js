@@ -153,6 +153,7 @@ function workloadActionItems(w, update, off) {
     item("Search logs", `logSearch(${ns},${name})`, "search", {tip:"Find a line in its recent logs"}),
     !w.self && item("Schedule", `wlSchedule(${ns},${name})`, "clock", {need:"operator",tip:"Stop and start it at set times"}),
     !updateOwner(update) && item("Updates", `wlUpdateMode(${ns},${name})`, "update", {need:"operator",tip:"Update it manually, or let it update automatically in the maintenance window"}),
+    !w.self && item("Host restarts", `wlHostRestart(${ns},${name})`, "restart", {need:"operator",tip:"Whether an OS update may stop it while its host restarts"}),
     item("Move", `moveWorkload(${name},${ns})`, "move", {need:"operator"}),
     update?.can_rollback && item("Rollback", `imageRollback(${ns},${name})`, "rollback", {need:"operator"}),
     item("Delete", `wlDelete(${ns},${name})`, "trash", {danger:true,need:"operator"})

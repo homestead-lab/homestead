@@ -799,6 +799,7 @@ function osUpdatesReviewHost(h, several, plain) {
       `${esc(h.kernel_update.pending_package)} requires a tested update for this cluster. Other OS fixes can proceed.`) : ""}
     ${count ? UI.more(`The ${count} update${count === 1 ? "" : "s"}`, `<div class="hos-updates">${h.updates.slice(0, 300).map(u => UI.chip(u.name, u.security ? "warn" : "neutral")).join("")}</div>`, false, `osu-${h.node}`) : ""}
     ${several ? `<div class="osu-verdict">${osUpdatesVerdict(h, plain)}</div>` : ""}
+    ${h.will_stop?.length ? `<p class="small">${esc(`Will stop while its host restarts: ${h.will_stop.join(", ")}.`)}</p>` : ""}
     ${h.unclean_restart ? `<p class="small dim">${esc(h.unclean_restart)}</p>` : ""}`;
 }
 function kernelUpdateReview(update) {

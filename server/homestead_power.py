@@ -8,6 +8,7 @@ import time
 import urllib.error
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_history as HISTORY
+import homestead_host_restart as HOST_RESTART
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
 import homestead_maintenance as MAINTENANCE
@@ -86,6 +87,9 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
                            statefulsets=_items("/apis/apps/v1/statefulsets") if stateful else ())
     if maintain and planned_outage:
         hold = []
+    # Apps marked to stop while their host restarts (homestead_host_restart):
+    # only those that can only wait are read.
+    HOST_RESTART.mark(hold, kget)
     storage_unknown = replicas is None or volumes is None
     # Each attached volume's engine says which replicas are whole (RW) and
     # which are still being rebuilt (WO): a rebuilding copy was counted as a
@@ -281,7 +285,7 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
               "pods": sorted(((p.get("metadata") or {}).get("namespace", ""),
                               (p.get("metadata") or {}).get("name", "")) for p in pods_here),
               "storage_unknown": storage_unknown, "vms": vm_rows,
-              "hold": [(i["id"], i["options"]) for i in hold],
+              "hold": [(i["id"], i["options"], *(["marked"] if i.get("marked") else [])) for i in hold],
               "maintenance": maintenance,
               "drain_pods": drain_pods,
               "drain_blockers": DRAIN_BLOCKERS.review(drain_blockers),
