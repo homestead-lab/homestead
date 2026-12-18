@@ -243,6 +243,16 @@ class ManualReviewTests(OneHostApps):
         self.assertEqual("move", item["default"])
         self.assertFalse(item.get("marked"), "the mark covers only an app with nowhere else to run")
 
+    def test_a_statefulset_s_mark_is_read_from_the_list_the_review_has(self):
+        # With no other Ready host a StatefulSet can only wait. Its list items
+        # carry no kind, and the review asks for no StatefulSet on its own.
+        self.add(HOSTS.host("node-b", ready=False), HOSTS.host("node-c", ready=False))
+        self.stateful_app("home", "panel", marked=True)
+        before = len(self.kube.reads)
+        item = self.item(power.plan("node-a", "reboot"), "panel")
+        self.assertEqual((["wait"], True), (item["options"], item.get("marked")))
+        self.assertEqual([], [p for p, _ in self.kube.reads[before:] if "/statefulsets/" in p])
+
     def test_marking_an_app_changes_the_review(self):
         self.app("home", "recorder")
         before = power.plan("node-a", "reboot")["review_token"]
