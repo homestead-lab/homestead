@@ -30,12 +30,13 @@ returns a conflict so the user can review the current finding.
 
 The leader evaluates sources every 20 seconds. Persistent conditions, worsening
 and recovery require 60 seconds of observations. While Homestead restarts a host
-(a restart or shutdown job, an OS update), the conditions caused only by that
+(a restart or shutdown job, an OS update, a cluster shutdown), the conditions caused only by that
 host being away are held, not raised: its Longhorn disks and scheduling, volumes
 short of a copy on it, and apps that may only run on hosts that include it. The
 Alerts list counts them on one line per host. Once the host is back, one still
 present after 15 minutes is raised with the time it started; if the maintenance
-runs out, they are raised at once. An unavailable source does not
+runs out, they are raised at once. Maintenance a person declared, and Harvester's
+maintenance mode, hold none of them. An unavailable source does not
 resolve its conditions or count toward that confirmation period. Missing SMART
 readings retain the last warning. Unchanged conditions do not repeat on a timer.
 Two pushes are timed, and a person asks for each: the [summary push](#summary-push), and the push that ends
