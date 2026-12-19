@@ -22,6 +22,7 @@ import homestead_copy_job as COPY_JOB
 import homestead_env_secrets as ENVSEC
 import homestead_failover as FAILOVER
 import homestead_gitops as GITOPS
+import homestead_host_restart as HOST_RESTART
 import homestead_group_tiers as GROUPS
 import homestead_hardware as HW
 import homestead_kube_metrics as KUBE_METRICS
@@ -44,6 +45,7 @@ import homestead_privileges as PRIV
 import homestead_read_deadline as DEADLINE
 import homestead_rename as RENAME
 import homestead_restore_test as RESTORE_TEST
+import homestead_restart_hold as RESTART
 import homestead_restructure as RESTRUCTURE
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_routes as ROUTER
@@ -571,6 +573,7 @@ def get_workloads(pods=None):
         pod_rows = []
         transition_ages = []
         fatal_waits = []
+        unplaced_rules = []     # where each pod that cannot be placed may run (homestead_restart_hold)
         fatal_reasons = ALERTS.FATAL_WAITS     # a health alert keeps these after the pod's name
         for p in mine:
             conditions = {c.get("type"): c for c in p.get("status", {}).get("conditions", []) or []}
@@ -608,6 +611,7 @@ def get_workloads(pods=None):
                 unplaced = ROLLOUTS.explain_unplaced(placed.get("message", ""), own)
                 if age_secs(p["metadata"].get("creationTimestamp")) > 60:
                     fatal_waits.append(f"{p['metadata']['name']} cannot be placed: {unplaced}")
+                    unplaced_rules.append(RESTART.placement(p.get("spec"), placed.get("message", "")))
             containers = pod_container_rows(p)
             # A pod still fetching its image says how far it has got: events
             # say Pulling, containerd says how many bytes.
@@ -672,6 +676,7 @@ def get_workloads(pods=None):
             "observed_generation": st.get("observedGeneration", 0) or 0,
             "transition_age": min(transition_ages),
             "problems": fatal_waits + progress_errors,
+            "unplaced_rules": unplaced_rules,
             "images": [c["image"] for c in pspec.get("containers", [])],
             # Its volumes, by claim, so the row can lead to them.
             "claims": sorted({(v.get("persistentVolumeClaim") or {}).get("claimName") for v in pspec.get("volumes") or []
@@ -694,6 +699,7 @@ def get_workloads(pods=None):
             "schedule": SCHEDULES.read(annotations, NAMES),
             "outage_actions": OUTAGE.read(annotations, NAMES),
             "update_mode": "auto" if NAMES.read(annotations, AUTOUPDATE.MODE) == "auto" else "manual",
+            "host_restart": "stop" if HOST_RESTART.marked(annotations) else "",
             "restore_tested": RESTORE_TEST.last_result(annotations),
             "group": NAMES.read(annotations, "group") or own_group(ns, name),
             "group_tier": None if tiers is None else tiers.get(NAMES.read(annotations, "group"), ""),
