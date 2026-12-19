@@ -22,6 +22,7 @@ import homestead_copy_job as COPY_JOB
 import homestead_env_secrets as ENVSEC
 import homestead_failover as FAILOVER
 import homestead_gitops as GITOPS
+import homestead_host_restart as HOST_RESTART
 import homestead_group_tiers as GROUPS
 import homestead_hardware as HW
 import homestead_kube_metrics as KUBE_METRICS
@@ -694,6 +695,7 @@ def get_workloads(pods=None):
             "schedule": SCHEDULES.read(annotations, NAMES),
             "outage_actions": OUTAGE.read(annotations, NAMES),
             "update_mode": "auto" if NAMES.read(annotations, AUTOUPDATE.MODE) == "auto" else "manual",
+            "host_restart": "stop" if HOST_RESTART.marked(annotations) else "",
             "restore_tested": RESTORE_TEST.last_result(annotations),
             "group": NAMES.read(annotations, "group") or own_group(ns, name),
             "group_tier": None if tiers is None else tiers.get(NAMES.read(annotations, "group"), ""),

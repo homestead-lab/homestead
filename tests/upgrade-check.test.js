@@ -332,6 +332,21 @@ test("the review shows risks before approval and only asks for an exception on u
   assert.match(run("rendered"), /Start this move/);
 });
 
+test("the review names the apps each host's restart stops", async () => {
+  const run = page();
+  run(`globalThis.loading = {}; $ = () => loading; modalIsOpen = () => true;
+       modal = (_, html) => { globalThis.rendered = html };
+       globalThis.plan = {id:"review", checksum:"hash", target_pin:{},
+         steps:[{part:"multus", from:"v3", to:"v4", combination:"signed"}],
+         will_stop:{"node-b":{names:["lab/recorder"], text:"These apps stop while the host restarts: lab/recorder."}}};
+       api = async () => plan`);
+  await run("reviewCombinationMove('signed')");
+  assert.match(run("rendered"), /node-b[\s\S]*These apps stop while the host restarts: lab\/recorder\./);
+  run("delete plan.will_stop");
+  await run("reviewCombinationMove('signed')");
+  assert.doesNotMatch(run("rendered"), /These apps stop/);
+});
+
 test("Settings and the combination browser never show unrelated CI failures", async () => {
   const run = page();
   run(`globalThis.card = {}; $ = () => card; modal = (_, html) => card.innerHTML = html;
