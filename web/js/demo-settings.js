@@ -224,8 +224,8 @@
   responses["/api/auth/logout"] = { ok: true };
   responses["/api/auth/history"] = [
     { at: ago(4), event: "signin", user: "demo", ok: true, ip: "192.0.2.20", device: "Chrome on Windows", via: "", detail: "kept signed in" },
-    { at: ago(38), event: "signin", user: "alex", ok: true, ip: "172.70.4.18", device: "Safari on iOS", via: "Cloudflare", detail: "" },
-    { at: ago(41), event: "signin-failed", user: "alex", ok: false, ip: "172.70.4.18", device: "Safari on iOS", via: "Cloudflare", detail: "incorrect username or password" },
+    { at: ago(38), event: "signin", user: "alex", ok: true, ip: "203.0.113.24", peer: "10.42.0.7", device: "Safari on iOS", via: "Cloudflare", detail: "" },
+    { at: ago(41), event: "signin-failed", user: "alex", ok: false, ip: "203.0.113.24", peer: "10.42.0.7", device: "Safari on iOS", via: "Cloudflare", detail: "incorrect username or password" },
     { at: ago(180), event: "role", user: "alex", ok: true, ip: "192.0.2.20", device: "Chrome on Windows", via: "", detail: "now operator, by demo" },
     { at: ago(600), event: "signin-blocked", user: "admin", ok: false, ip: "203.0.113.7", device: "a script", via: "", detail: "too many attempts — wait a few minutes" },
     { at: ago(1440), event: "password", user: "demo", ok: true, ip: "192.0.2.20", device: "Chrome on Windows", via: "", detail: "" }];

@@ -429,6 +429,7 @@ import homestead_deploy as DEPLOY, homestead_deploy_manifests as DEPLOY_MANIFEST
 import homestead_workloads as WORKLOADS
 import homestead_onboard as ONBOARD
 import homestead_cfaccess as CFACCESS
+import homestead_request_source as SOURCE
 import homestead_push as PUSH
 import homestead_alerts as ALERTS
 import homestead_self as SELF
@@ -1060,15 +1061,8 @@ class H(HTTP.LimitedHandler):
         return bool(self.headers.get("Cf-Connecting-Ip") or self.headers.get("Cf-Ray"))
 
     def _client_ip(self):
-        """Who is asking. X-Forwarded-For is whatever the client wrote, so it is not
-        used. Cloudflare's own header is - but only when Cloudflare Access is set
-        up, since then a request claiming to come through Cloudflare must also
-        carry Access's signature. Without Access, anyone could send the header
-        to dodge the per-address sign-in limit, or write any address into the
-        sign-in history."""
-        if CFACCESS.enabled() and self._via_cloudflare() and self.headers.get("Cf-Connecting-Ip"):
-            return self.headers.get("Cf-Connecting-Ip").strip()
-        return self.client_address[0] if self.client_address else ""
+        """Who is asking (homestead_request_source.Address)."""
+        return SOURCE.address(self.client_address, self.headers.get("Cf-Connecting-Ip"), getattr(self, "_access", None))
 
     def _file(self, path, ctype, cache=""):
         return STATIC.serve(self, path, ctype, cache, HOMESTEAD_VERSION, WEBROOT)

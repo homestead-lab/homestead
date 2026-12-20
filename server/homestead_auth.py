@@ -13,7 +13,8 @@ Design notes, because the choices matter more than the code:
   Secret lists the sessions ended until they would have run out (end_session).
 * Every user record carries a `ver`. Bumping it invalidates that user's
   existing tokens — that is how "log out everywhere" and password changes work.
-* Login is rate-limited per client address. It is a lab tool, but an
+* Login is rate-limited per client address, or per person behind Cloudflare
+  Access. It is a lab tool, but an
   unauthenticated endpoint that does 600k PBKDF2 rounds is a free DoS
   otherwise.
 * Roles are enforced **server-side, per route**. Hiding a button is a courtesy,
@@ -593,9 +594,15 @@ def _rate_hit(key):
         _attempts.setdefault(key, []).append(time.time())
 
 
+def _ip_key(addr):
+    """The counter for where an attempt came from: an address, or who Cloudflare
+    Access says it is (homestead_request_source.Address.source)."""
+    return f"ip:{getattr(addr, 'source', addr)}"
+
+
 def _reserve_attempt(username, addr, shared=True):
     """Count an attempt against the address and the name."""
-    return _reserve({f"ip:{addr}": MAX_ATTEMPTS, f"user:{username}": MAX_USER_ATTEMPTS}, shared)
+    return _reserve({_ip_key(addr): MAX_ATTEMPTS, f"user:{username}": MAX_USER_ATTEMPTS}, shared)
 
 
 def _room(limits, size):
@@ -674,7 +681,7 @@ def _limits_for(username, addr, browser):
     it up. Anyone else counts against their address and the name. Names without
     an account share UNKNOWN_SLOTS counters, the same slot for the same name, so
     they are answered as accounts are and cannot fill the table."""
-    if not browser and not _rate_ok(f"ip:{addr}"):
+    if not browser and not _rate_ok(_ip_key(addr)):
         raise PermissionError(TOO_MANY)         # without asking the cluster
     data = _load(allow_stale=False)
     known = _browser_id(browser, username, data)
@@ -685,7 +692,7 @@ def _limits_for(username, addr, browser):
         digest = hmac.new((data.get("signing_key") or "").encode(),
                           b"homestead-unknown-name-v1:" + username.encode(), hashlib.sha256).digest()
         name = f"unknown:{int.from_bytes(digest[:4], 'big') % UNKNOWN_SLOTS}"
-    return {f"ip:{addr}": MAX_ATTEMPTS, name: MAX_USER_ATTEMPTS}
+    return {_ip_key(addr): MAX_ATTEMPTS, name: MAX_USER_ATTEMPTS}
 
 
 def _release_attempt(reservation):
