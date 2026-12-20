@@ -22,6 +22,7 @@ NODES = server.NODES
 PROBES = NODES.PROBES
 AUTO = HW.AUTO_ANNOTATION
 LABEL = "hardware/coral-usb"
+MAP = f"/api/v1/namespaces/{HW.NS}/configmaps/{HW._hardware_map()}"
 
 CORAL = {"id": "coral_usb", "name": "Google Coral USB", "label": LABEL,
          "host_path": "/dev/bus/usb", "container_path": "/dev/bus/usb", "path_type": "Directory",
@@ -178,6 +179,41 @@ class TheLeadersLoopLabels(Base):
         self.assertEqual("true", self.labels(kube, "node-b").get(LABEL))
         self.assertIsNotNone(self.beats[-1], "the loop still says that a host was not labelled")
         self.assertEqual([self.temps], self.ports, "every host's ports are still watched")
+
+    def unreadable(self, kube):
+        """Two hosts with a Coral, the first serving NFS: what one round writes."""
+        self.temps = {"node-a": {**PLUGGED, "nfs": {"server": True}}, "node-b": PLUGGED}
+        self.run_loop()
+        self.assertIsNotNone(self.beats[-1], "the task says the list could not be read")
+        self.assertEqual({NODES.NFS.HOST_LABEL: "true"}, self.labels(kube, "node-a"),
+                         "the NFS mark does not depend on the list")
+        self.assertEqual({}, self.labels(kube, "node-b"))
+
+    def test_definitions_that_could_not_be_read_label_nothing(self):
+        # A timeout is not "no definitions saved": the built-in ones could
+        # label a host for a feature an admin removed, and nothing would
+        # take that label off again.
+        kube = self.cluster(node("node-a"), node("node-b"))
+        kube.fail(MAP, TimeoutError("timed out"), times=99)
+        self.unreadable(kube)
+        self.assertEqual(1, sum(path == MAP for path, _ in kube.reads), "not asked again for every host")
+
+    def test_definitions_that_are_not_valid_label_nothing(self):
+        for text in ("[,]", "{}", '[{"id": "Not valid"}]'):
+            with self.subTest(text):
+                kube = self.cluster(node("node-a"), node("node-b"))
+                kube.add({"apiVersion": "v1", "kind": "ConfigMap",
+                          "metadata": {"name": HW._hardware_map(), "namespace": HW.NS}, "data": {"features.json": text}})
+                self.unreadable(kube)
+                self.assertIn("hardware features", str(self.beats[-1]))
+
+    def test_with_no_saved_list_the_built_in_definitions_label(self):
+        kube = self.cluster(node("node-a"))
+        kube.discard(MAP)
+        self.temps = {"node-a": PLUGGED}
+        self.run_loop()
+        self.assertEqual("true", self.labels(kube, "node-a").get(LABEL))
+        self.assertIsNone(self.beats[-1])
 
 
 if __name__ == "__main__":

@@ -90,7 +90,11 @@ def _hardware_map():
     return NAMES.object_name("hardware", NS)
 
 
-def custom_features():
+def custom_features(strict=False):
+    """The custom definitions, or the defaults when none were saved. strict,
+    for a caller about to change a host by them: the defaults only when there
+    is no saved list (404); one that cannot be read raises."""
+    cm = None
     try:
         cm = kget(f"/api/v1/namespaces/{NS}/configmaps/{_hardware_map()}")
         raw = json.loads(cm.get("data", {}).get("features.json", "[]"))
@@ -100,16 +104,20 @@ def custom_features():
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
-    except Exception:
+    except Exception as error:
         # Custom hardware definitions are an extra: a cluster that cannot be
         # reached, or a ConfigMap that will not parse, leaves the built-in set
         # rather than stopping a deployment being built at all.
-        pass
+        if strict and cm is None:
+            raise
+        if strict:
+            raise ValueError("The saved hardware features are not valid. Hosts' hardware labels were left as they "
+                             f"are. Correct ConfigMap {NS}/{_hardware_map()}: {str(error)[:80]}") from error
     return [dict(x, builtin=False) for x in DEFAULT_CUSTOM]
 
 
-def features():
-    return [dict(IGPU)] + custom_features()
+def features(strict=False):
+    return [dict(IGPU)] + custom_features(strict)
 
 
 CHANGED_ELSEWHERE = ("The hardware features were changed elsewhere since this list was opened (another admin "

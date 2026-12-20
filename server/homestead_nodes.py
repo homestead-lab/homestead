@@ -103,12 +103,10 @@ def reconcile_hardware(fresh=False):
             pass             # the probe pods could not be listed: use what is known
     temps = node_temps()
     found, failed = {}, None
-    definitions = None               # read once, at the first host with a probe (#977)
+    definitions, unread = None, False    # read once, at the first host with a probe (#977)
     for n in kget("/api/v1/nodes").get("items", []):
         name = n["metadata"]["name"]
         devices = (temps.get(name) or {}).get("devices")
-        if devices is not None and definitions is None:
-            definitions = HW.features()
         try:
             nfs_facts = (temps.get(name) or {}).get("nfs") or {}
             if isinstance(nfs_facts.get("server"), bool):
@@ -116,8 +114,14 @@ def reconcile_hardware(fresh=False):
                 if (n["metadata"].get("labels") or {}).get(NFS.HOST_LABEL) != wanted:
                     ksend("PATCH", f"/api/v1/nodes/{name}", {"metadata": {"labels": {NFS.HOST_LABEL: wanted}}},
                           ctype="application/merge-patch+json")
-            if devices is None:
+            if devices is None or unread:
                 continue             # no probe here: nothing to say either way
+            if definitions is None:
+                # Never the defaults because the saved list could not be read: a
+                # label for a feature not defined here is never taken off again.
+                unread = True
+                definitions = HW.features(strict=True)
+                unread = False
             labels, auto = HW.reconcile_node(name, n["metadata"].get("labels", {}) or {},
                                              n["metadata"].get("annotations", {}) or {}, devices, definitions)
         except Exception as error:
