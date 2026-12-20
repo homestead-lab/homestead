@@ -24,6 +24,21 @@ def metrics(r1, r2, w):
     return METRICS.replace("{r1}", str(r1)).replace("{r2}", str(r2)).replace("{w}", str(w))
 
 
+def kubevirt_pods(path, hosts):
+    """KubeVirt's settings object, its virt-handler DaemonSet or that DaemonSet's
+    pods, one per (host, address); None for another path."""
+    if path.endswith("/kubevirts"):
+        return {"items": [{"metadata": {"name": "kubevirt", "namespace": "kubevirt"},
+                           "status": {"phase": "Deployed", "observedDeploymentID": "5d1c8f0e"}}]}
+    if path.endswith("/daemonsets"):
+        return {"items": [{"metadata": {"name": "virt-handler", "namespace": "kubevirt", "uid": "ds-1"}}]}
+    if "virt-handler" in path:
+        owner = {"kind": "DaemonSet", "name": "virt-handler", "uid": "ds-1", "controller": True}
+        return {"items": [{"metadata": {"name": f"virt-handler-{host}", "ownerReferences": [owner]},
+                           "spec": {"nodeName": host}, "status": {"phase": "Running", "podIP": ip}} for host, ip in hosts]}
+    return None
+
+
 class UsageTests(unittest.TestCase):
     def setUp(self):
         self.pod_metrics = {"items": [
@@ -36,9 +51,10 @@ class UsageTests(unittest.TestCase):
         def get(path, **_):
             if path.startswith("/apis/metrics.k8s.io"):
                 return self.pod_metrics
-            if "virt-handler" in path:
-                return {"items": [{"spec": {"nodeName": "n1"}, "status": {"phase": "Running", "podIP": "10.0.0.5"}}]}
-            raise AssertionError(path)
+            found = kubevirt_pods(path, [("n1", "192.0.2.5")])
+            if found is None:
+                raise AssertionError(path)
+            return found
         keep_bound(self, U)
         U.bind(get)
         U._readings.clear()
@@ -102,10 +118,9 @@ class HandlerPoolTests(unittest.TestCase):
     that does not answer adds at most that timeout to the sampler (#976)."""
 
     def setUp(self):
-        handlers = [{"spec": {"nodeName": f"node-{i}"}, "status": {"phase": "Running", "podIP": f"192.0.2.{i + 1}"}}
-                    for i in range(3)]
+        hosts = [(f"node-{i}", f"192.0.2.{i + 1}") for i in range(3)]
         keep_bound(self, U)
-        U.bind(lambda path: {"items": handlers} if "virt-handler" in path else {"items": []})
+        U.bind(lambda path: kubevirt_pods(path, hosts) or {"items": []})
         U._readings.clear()
 
     def test_handlers_are_read_at_the_same_time(self):

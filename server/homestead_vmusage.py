@@ -22,10 +22,13 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import homestead_kube as KUBE
 import homestead_kube_metrics as KUBE_METRICS
+from homestead_kubevirt_cr import KUBEVIRTS
 import homestead_memory as MEMORY
 
 kget = None
+HANDLER = "virt-handler"
 PORT = 8443
 TIMEOUT = 3
 MAX_WORKERS = 8
@@ -101,9 +104,28 @@ def _read_handlers(handlers, fetch):
 
 
 def _handlers():
+    """KubeVirt's own running virt-handler pods: those its DaemonSet owns, by
+    uid, in the namespace of its settings object (harvester-system on
+    Harvester). An object counts once KubeVirt's operator has deployed it:
+    observedDeploymentID is set then and stays through later upgrades. Read
+    again for every sample, so an upgrade that replaces the pods or the
+    DaemonSet is followed at the next one."""
+    objects = (KUBE.get_optional(KUBEVIRTS, read=kget) or {}).get("items") or []
+    installed = [kv for kv in objects if (kv.get("status") or {}).get("observedDeploymentID")]
     selector = urllib.parse.quote("kubevirt.io=virt-handler", safe="")
-    return [p for p in kget(f"/api/v1/pods?labelSelector={selector}").get("items", [])
-            if (p.get("status") or {}).get("phase") == "Running" and (p.get("status") or {}).get("podIP")]
+    found = []
+    for ns in sorted({kv["metadata"]["namespace"] for kv in installed}):
+        own = {ds["metadata"]["uid"] for ds in KUBE.items(f"/apis/apps/v1/namespaces/{ns}/daemonsets", read=kget)
+               if ds["metadata"]["name"] == HANDLER}
+        found += [p for p in KUBE.items(f"/api/v1/namespaces/{ns}/pods?labelSelector={selector}", read=kget)
+                  if _owner(p) in own and (p.get("status") or {}).get("phase") == "Running" and p["status"].get("podIP")]
+    return found
+
+
+def _owner(pod):
+    """The uid of the DaemonSet that runs the pod, or ""."""
+    return next((o.get("uid") or "" for o in pod["metadata"].get("ownerReferences") or []
+                 if o.get("controller") and o.get("kind") == "DaemonSet"), "")
 
 
 def _cpu_and_memory(items):
@@ -130,11 +152,11 @@ def sample(fetch=None, now=None):
     """Take one reading of every running VM's disk counters."""
     fetch = fetch or _fetch
     now = now or time.time()
-    io, failed = {}, []
+    io, failed, unread = {}, [], False
     try:
         handlers = _handlers()
     except Exception:
-        handlers = []
+        handlers, unread = [], True
     # Every handler at once (#976): one that does not answer adds TIMEOUT
     # to the sampler's turn, not TIMEOUT for each one before it.
     for pod, text in _read_handlers(handlers, fetch):
@@ -147,7 +169,9 @@ def sample(fetch=None, now=None):
             _readings.append({"at": now, "io": io})
             del _readings[:-2]
         _note["io"] = (f"virt-handler on {', '.join(failed)} did not answer, so disk traffic there is unknown"
-                       if failed else "" if handlers else "no virt-handler found to read disk traffic from")
+                       if failed else "" if handlers
+                       else "KubeVirt's pods could not be read, so disk traffic is unknown" if unread
+                       else "no virt-handler found to read disk traffic from")
 
 
 def usage(now=None):
