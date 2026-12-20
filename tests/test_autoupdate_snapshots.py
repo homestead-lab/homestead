@@ -16,6 +16,8 @@ import homestead_kube as K
 import homestead_longhorn as LH
 import homestead_longhorn_volumes as LH_VOLUMES
 import homestead_names as NAMES
+import homestead_power_hold as POWER_HOLD
+import homestead_schedules as SCHEDULES
 import homestead_update_checks as CHECKS
 import homestead_update_registry as REGISTRY
 import homestead_updates as UPDATES
@@ -568,13 +570,15 @@ class RolledBackOnce(RealRollout):
         self.assertEqual([self.remote], self.images()[before:], "and the same one in the next window")
 
 
-class ChangedWhileWatched(RealRollout):
+class Watched(RealRollout):
     """A person changes the app after the update is installed, while the job still
     watches it. Their change stands: no roll-back over it, and no alert."""
 
     def installed(self, rolled_out=False):
         while not self.images():
             self.a_minute()
+        self.now += 3                 # the job's first look at it, a round later
+        OPS.tick(lambda: True)
         if rolled_out:
             self.pods()
             self.a_minute()
@@ -606,6 +610,12 @@ class ChangedWhileWatched(RealRollout):
             self.assertIn(word, job["message"])
         self.assertEqual([self.NEW], self.images(), "not rolled back")
         self.assertEqual([], [f for f in ALERTS.job_facts(OPS.snapshot()) if f["key"].startswith("jobs:")])
+
+
+
+class ChangedWhileWatched(Watched):
+    """A person changes the app after the update is installed, while the job still
+    watches it. Their change stands: no roll-back over it, and no alert."""
 
     def test_an_app_stopped_before_its_new_pods_are_ready_is_left_stopped_on_the_new_version(self):
         self.installed()
@@ -678,7 +688,8 @@ class ChangedWhileWatched(RealRollout):
                 break
             self.pods()
             self.a_minute()
-            self.change(minReadySeconds=self.now % 1000)      # something edits it over and over
+            self.change(template={"metadata": {"annotations": {     # something restarts it over and over
+                NAMES.key("restartedAt"): str(self.now)}}})
             self.pods(0)
             self.a_minute()
         self.assertEqual("failed", self.job_()["status"])
@@ -747,6 +758,178 @@ class ChangedWhileWatched(RealRollout):
         self.assertEqual("failed", self.job_()["status"])
         self.assertIn("Rolled back", self.job_()["message"])
         self.assertIn(self.OLD, K.kget(DEP)["spec"]["template"]["spec"]["containers"][0]["image"])
+
+
+class HostHold(Watched):
+    """A host restart (or a UPS hold) stops the app through the real power hold, and
+    starts it again when the host is back."""
+
+    def setUp(self):
+        super().setUp()
+        keep_bound(self, POWER_HOLD)
+        POWER_HOLD.bind(K.kget, K.ksend)
+        self.item = {"kind": "Deployment", "ns": "lab", "name": "web"}
+
+    def hold(self):
+        self.held = [POWER_HOLD.stop(self.item, "host-restart-1")]
+        self.pods(0)
+
+    def back(self):
+        self.assertEqual((["lab/web"], []), POWER_HOLD.restore(self.held, "host-restart-1"))
+
+
+class StoppedByHomestead(HostHold):
+    """Nobody stopped it, so it is still watched."""
+
+    def test_held_for_its_host_it_is_watched_again_once_started_and_rolled_back_if_it_fails(self):
+        self.installed()
+        self.hold()
+        for _ in range(30):                      # longer than the rollout gets
+            self.a_minute()
+        job = self.job_()
+        self.assertEqual("running", job["status"], job["message"])
+        self.assertIn("stopped while its host restarts", job["message"])
+        self.assertEqual([self.NEW], self.images())
+        self.back()
+        for _ in range(9):                       # its full time again, from the start
+            self.a_minute()
+        self.assertEqual("running", self.job_()["status"], self.job_()["message"])
+        for _ in range(3):
+            self.a_minute()
+        self.assertEqual("failed", self.job_()["status"])
+        self.assertEqual([self.NEW, self.OLD], self.images())
+        self.assertTrue([f for f in ALERTS.job_facts(OPS.snapshot()) if f["key"].startswith("jobs:")])
+
+    def test_held_after_it_was_ready_it_is_checked_as_usual_once_back(self):
+        self.installed(rolled_out=True)
+        self.hold()
+        for _ in range(10):
+            self.a_minute()
+        self.assertEqual("running", self.job_()["status"], self.job_()["message"])
+        self.back()
+        self.a_minute()
+        self.pods()
+        for _ in range(4):
+            self.a_minute()
+        self.assertEqual("succeeded", self.job_()["status"], self.job_()["message"])
+        self.assertEqual([self.NEW], self.images())
+
+    def test_held_until_the_window_closes_it_ends_unchecked_and_not_rolled_back(self):
+        self.installed()
+        self.hold()
+        while self.now < self.closes + 60:
+            self.now += 600
+            self.a_minute()
+        job = self.job_()
+        self.assertEqual("cancelled", job["status"], job["message"])
+        self.assertIn("was not checked, because its host was restarted", job["message"])
+        self.assertIn("not rolled back", job["message"])
+        self.assertEqual([self.NEW], self.images())
+        self.assertEqual([], [f for f in ALERTS.job_facts(OPS.snapshot()) if f["key"].startswith("jobs:")])
+
+    def test_one_that_fails_and_is_then_held_is_still_rolled_back(self):
+        # Rolling back is decided before the hold: the held app gets its old image.
+        real = OPS.checkpoint
+
+        def held_meanwhile(item, *args):
+            real(item, *args)
+            if item["ref"].get("phase") == "rolling-back" and not hasattr(self, "held"):
+                self.hold()
+        self.installed()
+        with mock.patch.object(OPS, "checkpoint", held_meanwhile):
+            for _ in range(12):
+                self.a_minute()
+        self.assertEqual("failed", self.job_()["status"], self.job_()["message"])
+        self.assertEqual([self.NEW, self.OLD], self.images())
+
+
+class StaleHoldMark(HostHold):
+    def test_a_person_s_stop_with_a_mark_left_from_an_earlier_hold_is_theirs(self):
+        # Held for a host before the update, then started by hand: the mark stays on.
+        self.hold()
+        self.change(replicas=1)
+        self.pods()
+        self.installed()
+        self.change(replicas=0)
+        self.pods(0)
+        self.a_minute()
+        self.left("web was stopped. It is left stopped")
+
+    def test_started_by_hand_during_a_hold_then_stopped_by_hand_is_theirs(self):
+        self.installed()
+        self.hold()
+        self.a_minute()
+        self.change(replicas=1)       # a person's Start: the mark stays
+        self.a_minute()
+        self.change(replicas=0)
+        self.pods(0)
+        self.a_minute()
+        self.left("web was stopped. It is left stopped")
+
+
+class StoppedBySchedule(Watched):
+    def test_a_stop_by_its_schedule_is_left_as_a_person_would_be(self):
+        self.enterContext(mock.patch.object(SCHEDULES, "DATA_DIR", self.tmp.name))
+        self.installed()
+        stop = __import__("time").strftime("%H:%M", __import__("time").gmtime(self.now))
+        item = {"kind": "app", "ns": "lab", "name": "web",
+                "schedule": {"stop": stop, "start": None, "days": list(range(7)), "tz": "UTC", "since": 0}}
+        SCHEDULES.tick([item], lambda item, action: self.change(replicas=0) or "stopped web", now=self.now)
+        self.pods(0)
+        self.a_minute()
+        self.left("web was stopped by its schedule", "left stopped, on the new version")
+
+
+class ChangedOtherwise(Watched):
+    def test_a_setting_a_person_changed_is_left_and_not_rolled_back(self):
+        self.installed()
+        self.change(template={"spec": {"containers": [{"name": "app", "env": [{"name": "MODE", "value": "b"}]}]}})
+        self.pods(0)
+        for _ in range(15):
+            self.a_minute()
+        self.left("web was changed after the update was installed", "It is left as it was changed")
+        self.assertEqual([{"name": "MODE", "value": "b"}], K.kget(DEP)["spec"]["template"]["spec"]["containers"][0]["env"])
+
+    def test_resources_too(self):
+        self.installed(rolled_out=True)
+        self.change(template={"spec": {"containers": [{"name": "app", "resources": {"limits": {"memory": "1Gi"}}}]}})
+        self.pods(0)
+        self.a_minute()
+        self.left("web was changed after the update was installed")
+
+    def test_a_move_to_another_host_is_said_so(self):
+        self.installed()
+        self.change(template={"metadata": {"annotations": {NAMES.key("movedAt"): "2026-12-20T10:00:00Z"}},
+                              "spec": {"nodeSelector": {"kubernetes.io/hostname": "node-b"}}})
+        self.pods(0)
+        self.a_minute()
+        self.left("web was moved to another host")
+
+    def test_what_an_admission_webhook_adds_on_install_is_no_change_of_a_person(self):
+        real = K.ksend
+
+        def webhook(method, path, body=None, *args, **kwargs):
+            if method == "PUT" and path == DEP:
+                body["spec"]["template"]["spec"]["containers"][0]["env"] = [{"name": "INJECTED", "value": "1"}]
+            return real(method, path, body, *args, **kwargs)
+        with mock.patch.object(UPDATES, "ksend", webhook):
+            while not self.images():
+                self.a_minute()
+        for _ in range(15):           # its pods never become ready
+            self.a_minute()
+        self.assertEqual("failed", self.job_()["status"], self.job_()["message"])
+        self.assertEqual([self.NEW, self.OLD], self.images())
+
+    def test_a_restart_by_hand_is_no_change_of_its_settings(self):
+        self.installed(rolled_out=True)
+        self.change(template={"metadata": {"annotations": {NAMES.key("restartedAt"): "2026-12-20T10:00:00Z"}}})
+        self.pods(0)
+        self.a_minute()
+        self.assertEqual("running", self.job_()["status"], self.job_()["message"])
+        self.pods()
+        for _ in range(4):
+            self.a_minute()
+        self.assertEqual("succeeded", self.job_()["status"], self.job_()["message"])
 
 
 if __name__ == "__main__":

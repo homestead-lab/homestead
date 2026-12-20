@@ -28,12 +28,16 @@ The job's steps run in its resolver, under the operations lock every replica
 shares, and each step is checkpointed before it writes, so a restart carries
 it on rather than repeating it.
 """
+import copy
+import hashlib
+import json
 import re
 import time
 
 import homestead_job_errors as ERRORS
 import homestead_kube as KUBE
 import homestead_longhorn as LH
+import homestead_schedules as SCHEDULES
 import homestead_start_order as START_ORDER
 
 KIND = "auto-update"
@@ -47,6 +51,7 @@ ROLLOUT_WAIT = 600              # the new pods have this long to become ready
 ANSWER_WAIT = 300               # then the app this long to answer again
 STEADY = 120                    # an app with no check: ready this long is enough
 KEEP_SNAPSHOTS = 2              # before-update snapshots kept per volume
+HOLD_WAIT = 6 * 3600           # an app Homestead stopped for its host is waited for this long
 CALLED_OFF = "called-off"       # the phase of a job that ended because a person changed the app
 CHECKED_OFF = ("checks are off for this app", "no address to ask")
 _tidied = set()                 # jobs whose snapshots have been tidied since start
@@ -325,6 +330,55 @@ def _call_off(ref, why):
     return "cancelled", 100, f"Nothing was updated: {why}"
 
 
+# Restart marks, and the one each update and roll-back writes: none changes what a person set.
+_RESTARTS = ("kubectl.kubernetes.io/restartedAt",)
+
+
+def _settings(dep):
+    """The Deployment's spec as a person sets it, less what the job looks at
+    on its own: replicas (stopped), images (another image) and restart marks."""
+    spec = copy.deepcopy(dep.get("spec") or {})
+    spec.pop("replicas", None)
+    template = spec.get("template") or {}
+    meta = template.get("metadata") or {}
+    notes = meta.get("annotations") or {}
+    for mark in (names.key("restartedAt"), names.key("update-rollout-at"), *_RESTARTS):
+        notes.pop(mark, None)
+    if not notes:
+        meta.pop("annotations", None)       # none, or only marks: the same
+    for container in (template.get("spec") or {}).get("containers") or []:
+        container.pop("image", None)
+    for container in (template.get("spec") or {}).get("initContainers") or []:
+        container.pop("image", None)
+    return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _moved_at(dep):
+    """When Homestead last moved the app to a host, from the mark a move writes."""
+    template = (dep.get("spec") or {}).get("template") or {}
+    return ((template.get("metadata") or {}).get("annotations") or {}).get(names.key("movedAt"))
+
+
+def _hold_mark(dep):
+    return ((dep.get("metadata") or {}).get("annotations") or {}).get(names.key("held-for-power")) or ""
+
+
+def _held_for_host(ref, dep):
+    """Stopped by Homestead for a host restart or a UPS hold (homestead_power_hold,
+    homestead_app_hold): marked so, in the same write that stops it. A person's
+    Start leaves the mark on, so a mark the app was seen running with, or had
+    before the update, names no hold now: a stop with it is a person's."""
+    mark = _hold_mark(dep)
+    return bool(mark) and mark not in (ref.get("stale_marks") or ()) and int(dep["spec"].get("replicas", 1) or 0) == 0
+
+
+def _stopped_by_schedule(ref, dep):
+    """Whether the app's own schedule stopped it after the update was installed."""
+    meta = dep.get("metadata") or {}
+    last = SCHEDULES.results().get(f"app:{meta.get('namespace')}/{meta.get('name')}") or {}
+    return last.get("action") == "stop" and last.get("ok") and (last.get("at") or 0) >= (ref.get("updated_at") or 0) - 60
+
+
 def _left_alone(ref, dep, now):
     """The job's answer when a person changed the app after the update was
     installed, or None: their change stands, so nothing is rolled back over it,
@@ -334,24 +388,59 @@ def _left_alone(ref, dep, now):
     Stopped is replicas 0 in its spec, which somebody set: an app that fails
     still asks for its replicas and has no ready pod. The job ends at once, so
     an app started again later is not watched; one started again before the job
-    looks is watched on as if nothing had happened."""
+    looks is watched on as if nothing had happened. A stop by a schedule is one
+    someone set up, so it is the same. Homestead's own stop for a host restart
+    is not a change: None, and the watch waits for it (_held_answer)."""
     app, held = ref["name"], ""
     why = _gone(ref, dep)
     if why:
         why += "."
+    elif _held_for_host(ref, dep):
+        return None
     elif int(dep["spec"].get("replicas", 1) or 0) == 0:
-        why = (f"{app} was stopped. It is left stopped, on the new version, and is not rolled back if it fails "
-               "once you start it.")
-    else:
-        # Unknown in a job saved by an earlier version. A container somebody added is no change of these.
-        if _runs(dep, ref.get("installed") or {}):
-            return None
+        by, start = (" by its schedule", "the schedule starts it") if _stopped_by_schedule(ref, dep) \
+            else ("", "you start it")
+        why = f"{app} was stopped{by}. It is left stopped, on the new version, and is not rolled back if it fails once {start}."
+    elif not _runs(dep, ref.get("installed") or {}):     # unknown in a job saved by an earlier version
         why = f"the image of {app} was changed. It keeps the image it was given."
         held = _until_said(ref, now)       # put back to the old one, the same update waits again
+    elif ref.get("settings") and _settings(dep) != ref["settings"]:
+        moved = _moved_at(dep) != ref.get("moved_at")
+        why = (f"{app} was moved to another host" if moved else f"{app} was changed") + \
+            " after the update was installed. It is left as it was changed, and is not rolled back."
+    else:
+        return None
     if not held:
         ref["phase"] = CALLED_OFF
     said = [f"The new version of {app} was never checked, because {why}", _snapshots_said(ref), held]
     return "cancelled", 100, " ".join(part for part in said if part)
+
+
+def _held_answer(ref, dep, to, now):
+    """While Homestead holds the app for its host, the job waits; the held time
+    does not count. Once Homestead starts it, the new version gets its whole
+    watch again, roll-back and alert included. Held past the update window or
+    HOLD_WAIT, the job ends without a roll-back: nothing was checked."""
+    app = ref["name"]
+    mark = _hold_mark(dep or {})
+    if mark and mark not in (ref.get("stale_marks") or ()) and int(dep["spec"].get("replicas", 1) or 0) > 0:
+        ref["stale_marks"] = [*(ref.get("stale_marks") or ()), mark]      # started by a person
+    if dep and not _gone(ref, dep) and _held_for_host(ref, dep):
+        since = ref.get("held_since")
+        if not since:
+            to("watch", held_since=now)
+            since = now
+        closes = ref.get("window_closes") or 0
+        if now - since > HOLD_WAIT or (closes and now > closes):
+            ref["phase"] = CALLED_OFF
+            said = [f"The new version of {app} was not checked, because its host was restarted and Homestead "
+                    f"stopped {app} for it. It is not rolled back, and is not watched when Homestead starts it again.",
+                    _snapshots_said(ref)]
+            return "cancelled", 100, " ".join(part for part in said if part)
+        return "running", 60, f"{app} is stopped while its host restarts. The new version is checked once it runs again."
+    if ref.get("held_since"):
+        to("watch", held_since=None, updated_at=now, rolled_at=None, generation=None)
+    return None
 
 
 def _rolled_out(dep):
@@ -432,13 +521,21 @@ def resolve(item, checkpoint, now=None):
             # Saved by a version that did not look at its snapshots (#1861), and not installed yet.
             to("snapshotting")
             return "running", 10, "Checking the snapshots before installing the update"
-        to("updating", before=prepared["before"], installed=_images(prepared["proposed"]))
+        to("updating", before=prepared["before"], installed=_images(prepared["proposed"]),
+           stale_marks=[mark for mark in [_hold_mark(prepared["current"])] if mark])
         updates.commit_prepared(prepared)
         _refresh(ns, name)
         to("watch", updated_at=now)
         return "running", 50, "Update installed. Waiting for the new pods."
     if phase == "watch":
         dep = KUBE.get_optional(path, read=kget)
+        held = _held_answer(ref, dep, to, now)
+        if held:
+            return held
+        if dep and not _gone(ref, dep) and not ref.get("settings"):
+            # As the API server stored it, with what admission webhooks add: the first look after the
+            # install. What changes after this is a person's (or a schedule's, or a move's).
+            to("watch", settings=_settings(dep), moved_at=_moved_at(dep))
         left = _left_alone(ref, dep, now)
         if left:
             return left
