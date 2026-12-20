@@ -228,7 +228,29 @@ class ImportJobRemovalTests(unittest.TestCase):
 
     def test_pods_that_cannot_be_read_are_not_reported_gone(self):
         self.unreadable = {"/pods?": TimeoutError("read timed out")}
-        self.assertFalse(CONTAINER_IMPORT.wait_for_pods_gone("lab", "app=obsidian"))
+        self.assertFalse(CONTAINER_IMPORT.wait_for_pods_gone("lab", "app=obsidian", seconds=0))
+
+    def test_a_pod_list_that_fails_once_is_asked_again_until_the_pods_are_gone(self):
+        answers = [TimeoutError("read timed out"), {"items": [{"metadata": {"name": "p"}}]}, {"items": []}]
+
+        def get(path):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(get, lambda *a, **k: {}, lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        with mock.patch.object(CONTAINER_IMPORT.time, "sleep"):
+            self.assertTrue(CONTAINER_IMPORT.wait_for_pods_gone("lab", "app=obsidian"))
+
+    def test_the_copy_pods_read_before_the_delete_are_the_ones_stopped(self):
+        """Not read again after the Job is gone: a second read that fails would take them for none."""
+        self.unreadable = {"/pods?": TimeoutError("read timed out")}
+        stopped = CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=0, ns="lab",
+                                                  pods=[{"metadata": {"name": "homestead-import-obsidian-x9f2"}}])
+        self.assertEqual(["homestead-import-obsidian-x9f2"], stopped)
+        with self.assertRaises(TimeoutError):
+            CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=0, ns="lab")
 
     def delete_with_service_answer(self, error):
         """The legacy removal of an app, its Service deletion answering with error."""
@@ -253,7 +275,7 @@ class ImportJobRemovalTests(unittest.TestCase):
         self.assertIn("workload obsidian", result["removed"])
 
     def test_a_service_that_could_not_be_deleted_is_said_not_passed_over(self):
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaisesRegex(ValueError, "Still there: address obsidian"):
             self.delete_with_service_answer(urllib.error.HTTPError("/x", 500, "busy", {}, None))
 
     def test_removing_the_app_of_an_import_reads_its_services_before_deleting_anything(self):

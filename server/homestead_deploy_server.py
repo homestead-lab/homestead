@@ -30,6 +30,7 @@ import homestead_host_access as HOSTACCESS
 import homestead_icons as ICONS
 import homestead_import_job as IMPORT_JOB
 import homestead_container_import as CONTAINER_IMPORT
+import homestead_kube as KUBE
 import homestead_lan as LAN
 import homestead_leader as LEADER
 import homestead_workload_edit as WORKLOAD_EDIT
@@ -404,39 +405,58 @@ def rebalance_move(ns, name, node, mark=True):
 
 def delete_workload(ns, name):
     """A workload deleted, with every Service that points at it and its own
-    LAN network; the Services removed are returned."""
+    LAN network; the Services removed are returned.
+
+    Everything it needs is read before the first delete. Each Service is then
+    tried, then its variables Secret, and the app only when all of them went: an
+    app left behind can still be found, with the rest, by the next try. A delete that fails is not
+    passed over: what went and what is left are said by name, and the caches
+    are dropped either way. One that answers 404 is already gone."""
     require_workload_target(ns, name)
     guard_self(ns, name, deleting=True)
     guard_managed_smb(ns, name)
     # Every Service selecting these pods, not just the one sharing the
     # workload's name: a sidecar or a hand-made listener is named
-    # differently and would otherwise keep its VIP port forever. Read before
-    # anything is deleted: Services that cannot be read stop the deletion.
+    # differently and would otherwise keep its VIP port forever.
     services = set(SVC.workload_service_names(ns, name)) | {name}
-    try:
-        LAN.remove_nad(ns, name)       # its own LAN network, if it had one
-    except Exception:
-        pass
-    try:
-        current = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
-    except Exception:
-        current = None
-    ksend("DELETE", f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
-    if current:
+    path = f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"
+    current = KUBE.get_optional(path, read=kget)     # None: already gone (404); any other failure stops here
+    removed, done, left = [], [], []
+
+    def attempt(label, action):
+        """Run one delete. A 404 is already gone; any other failure leaves it, named."""
         try:
-            ENVSEC.remove(ns, current, kget, ksend)  # its variables' Secret goes with it
-        except Exception:
-            pass
-        OUTAGE.forget("app", ns, current)           # and its outage webhook's (#931)
-    removed = []
-    for service in sorted(services):
-        try:
-            ksend("DELETE", f"/api/v1/namespaces/{ns}/services/{service}")
-            removed.append(service)
+            action()
         except urllib.error.HTTPError as error:
             if error.code != 404:
-                raise
+                left.append(label)
+                return False
+        except Exception:
+            left.append(label)
+            return False
+        return True
+    for service in sorted(services):
+        if attempt(f"address {service}", lambda: ksend("DELETE", f"/api/v1/namespaces/{ns}/services/{service}")):
+            removed.append(service)
+            done.append(f"address {service}")
+    # The app's variables Secret is found from the app, so it goes while the app is still there.
+    if not left and current and ENVSEC.own(current) and attempt("its variables' Secret", lambda: ENVSEC.remove(ns, current, kget, ksend)):
+        done.append("its variables' Secret")
+    if not left:
+        if attempt(f"app {name}", lambda: ksend("DELETE", path)):
+            done.append(f"app {name}")
+            try:
+                LAN.remove_nad(ns, name)       # its own LAN network, once the app is gone
+            except Exception:
+                pass
+            if current:
+                OUTAGE.forget("app", ns, current)           # and its outage webhook's (#931)
+    else:
+        left.append(f"app {name}, not tried while something else is left")
     _cache.pop("wl", None); _cache.pop("ov", None); _cache.pop("network", None)
+    if left:
+        raise ValueError("Not everything was deleted. Deleted this time: " + (", ".join(done) or "nothing")
+                         + ". Still there: " + ", ".join(left) + ". Delete it again to finish.")
     return removed
 
 
