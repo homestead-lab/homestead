@@ -618,7 +618,12 @@ again - on the host come draining it and k3s's uninstall script
 `rke2-uninstall.sh`, or on Harvester maintenance mode and its RKE2 uninstall;
 the page gives the right one. Removing
 the last control-plane node, or one without which etcd loses quorum, is refused;
-volumes whose only healthy copy is on the node must be given up explicitly. It
+volumes with no healthy copy on another host must be given up explicitly. A copy
+counts only when Longhorn has it whole and its host is in the cluster and Ready,
+so one still being rebuilt, or on a host that is also down, does not. The review
+says why each one does not count. A host that is down may come back, so waiting
+for it is safer than accepting the loss. When the hosts or the volume copies
+cannot be read, the check fails instead of showing that nothing is lost. It
 then follows the platform's order: Longhorn stops scheduling there, the
 Kubernetes node is deleted (k3s and RKE2 drop its etcd membership), then - on
 Harvester - its Cluster API machine, then Longhorn's node record once no
@@ -630,7 +635,9 @@ force-stopped so they start on other hosts, its volume attachments are
 released so those volumes can attach elsewhere, the replica records Longhorn
 keeps for it are deleted so it rebuilds them from the remaining copies, and a
 Cluster API machine whose deletion hangs on the missing host has its finalizers
-cleared.
+cleared. The copies are read again just before their records are deleted. The
+record of a volume with no healthy copy on another host is kept, and so is one
+Longhorn refuses to delete: the removal still finishes, and its log names them.
 
 A saved disk job on the host - a V2 disk preparation, a storage allocation,
 Longhorn runtime maintenance, a disk retire still running, or a V2 cleanup with

@@ -592,8 +592,9 @@ lists offline hosts and resources left behind after a removal.
 - **More → Remove a host** takes out a host that has failed
   or is being retired - on Harvester, k3s, RKE2 or plain Kubernetes. It lists
   the hosts, failed ones first, and checks before anything changes: etcd
-  quorum, volumes whose only copy it held (named by claim and the apps using
-  them), volumes kept on the host itself (k3s's `local-path`), and apps pinned
+  quorum, volumes with no healthy copy on another host (named by claim and the
+  apps using them, with the reason another copy does not count: it is still being
+  rebuilt, or its host is also down and may come back), volumes kept on the host itself (k3s's `local-path`), and apps pinned
   to it. Anything lost must be ticked as accepted. **It is gone for good**
   also force-stops what it held, lets pinned apps run elsewhere, and makes
   its local volumes again empty, so their apps can start on another host.

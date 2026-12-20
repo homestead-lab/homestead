@@ -42,7 +42,8 @@ def longhorn_node(name):
 
 def replica(name, node_name, volume, state="running"):
     return {"apiVersion": "longhorn.io/v1beta2", "kind": "Replica", "metadata": {"name": name, "namespace": "longhorn-system"},
-            "spec": {"nodeID": node_name, "volumeName": volume}, "status": {"currentState": state}}
+            # healthyAt: Longhorn has had the copy whole.
+            "spec": {"nodeID": node_name, "volumeName": volume, "healthyAt": "2026-09-01T10:00:00Z"}, "status": {"currentState": state}}
 
 
 def setting(name, value):
@@ -192,7 +193,7 @@ class RemovalTests(Base):
 
         report = onboard.removal_plan("node3")
         self.assertEqual((["only-here"], ["mirrored"]), (report["lost_volumes"], report["rebuilt_volumes"]))
-        with self.assertRaisesRegex(ValueError, "only copy"):
+        with self.assertRaisesRegex(ValueError, "1 volume has no healthy copy on another host. Accept the loss first"):
             onboard.remove_node("node3")
 
     def test_accepting_the_loss_covers_only_the_volumes_the_review_listed(self):
@@ -202,7 +203,7 @@ class RemovalTests(Base):
         self.cluster.kube.add(replica("only-here-r-3", "node3", "only-here"))
         self.cluster.kube.add(replica("since-r-3", "node3", "since"))
 
-        with self.assertRaisesRegex(ValueError, r"since now has its only copy on node3.*Review"):
+        with self.assertRaisesRegex(ValueError, r"since now has no healthy copy on another host, which the review did not show. Review"):
             onboard.remove_node("node3", accept_loss=True, reviewed_lost=["only-here"])
         with self.assertRaisesRegex(ValueError, "Review"):
             onboard.remove_node("node3", accept_loss=True)
@@ -214,8 +215,8 @@ class RemovalTests(Base):
         self.assertTrue(any("Deleted node node3" in line for line in result["log"]))
         # An only copy never rebuilds elsewhere, so the log does not say to wait for that or force it.
         log = " | ".join(result["log"])
-        self.assertIn("Longhorn kept its record of node3: it holds the only copy of only-here, since. "
-                      "It stays until those volumes are restored from a backup or deleted.", log)
+        self.assertIn("Longhorn kept its record of node3. No other host has a healthy copy of only-here, since. The record stays "
+                      "until those volumes have a healthy copy on another host, or are restored from a backup or deleted.", log)
         self.assertNotIn("rebuilt elsewhere", log)
 
     def test_a_detached_volumes_stopped_copies_still_count_as_whole(self):
@@ -257,7 +258,7 @@ class RemovalTests(Base):
 
         plan = onboard.removal_plan("node3")
         replicas_step = next(step for step in plan["gone_steps"] if "replica record" in step)
-        self.assertIn("keep the records of 1 volume whose only copy was there", replicas_step)
+        self.assertIn("keep the records of 1 volume with no healthy copy on another host", replicas_step)
         result = onboard.remove_node("node3", accept_loss=True, gone=True, reviewed_lost=["only-here"])
 
         deleted = [p for m, p in self.cluster.sent if m == "DELETE"]
@@ -266,14 +267,14 @@ class RemovalTests(Base):
         self.assertIn("node3", self.cluster.lh_nodes, "Longhorn keeps its record of the host while it lists the only copy")
         log = " | ".join(result["log"])
         self.assertIn("Deleted 1 volume copy record. Longhorn rebuilds those volumes from their remaining copies.", log)
-        self.assertIn("Kept the copy records of 1 volume whose only copy was on node3 (only-here)", log)
+        self.assertIn("Kept the copy records of 1 volume with no healthy copy on another host (only-here)", log)
         self.assertNotIn("Clean up again once they have rebuilt", log)
 
         # The leftovers card marks the kept record as an only copy, and Force never deletes it.
         stale = {n["name"]: n for n in onboard.cleanup_report()["stale_longhorn"]}
         self.assertEqual(["only-here"], stale["node3"]["only_copies"])
         message = onboard.cleanup("longhorn", "node3", force=True)["message"]
-        self.assertIn("holds the only copy of only-here", message)
+        self.assertIn("no other host has a healthy copy of only-here", message)
         self.assertIn("only-here-r-3", self.cluster.names(f"{LONGHORN}/replicas"))
         self.assertIn("node3", self.cluster.lh_nodes)
 

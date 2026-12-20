@@ -19,8 +19,12 @@ The differences that are on purpose are the two arguments: detached_ok is
 False where an operation needs the copy running (the V2 conversion), and
 host readiness is asked where the caller reads the hosts.
 
+Remove host asks another question, whether a copy holds the data when the host
+its volume ran on is gone, so it has its own answer here: why_not_counted.
+
 Objects only: nothing here reads the cluster.
 """
+import datetime
 
 
 def ready(obj):
@@ -57,6 +61,46 @@ def whole_copy(replica, engine, *, detached_ok, volume_state=None, host_ready=No
         return status.get("currentState") == "running" and any(
             ((e.get("status") or {}).get("replicaModeMap") or {}).get(name) == "RW" for e in running)
     return bool(detached_ok) and volume_state == "detached" and status.get("currentState") == "stopped"
+
+
+def why_not_counted(replica, *, volume_state, host):
+    """Why this copy, on a host other than one that failed, is not known to
+    hold the volume's data ("" when it is). whole_copy cannot answer that: the
+    engine may have run on the failed host, and it then reads unknown and every
+    good copy not whole. So this asks the copy itself and its host (#1862).
+    host: "ready", "down" (not Ready) or "gone" (not in the cluster).
+    Answers "deleting", "failed", "unfinished" (Longhorn has not had it whole:
+    a rebuild), "stale" (not healthy since it last failed), "gone", "down", or
+    "unconfirmed" (a copy that is not running, of a volume that is not detached)."""
+    meta, spec, status = replica.get("metadata") or {}, replica.get("spec") or {}, replica.get("status") or {}
+    state = status.get("currentState")
+    if meta.get("deletionTimestamp"):
+        return "deleting"
+    if spec.get("failedAt") or state == "error":
+        return "failed"
+    if not spec.get("healthyAt"):
+        return "unfinished"
+    if not _healthy_since_failed(spec):
+        return "stale"
+    if host != "ready":
+        return "gone" if host == "gone" else "down"
+    return "" if state == "running" or (state == "stopped" and volume_state == "detached") else "unconfirmed"
+
+
+def _healthy_since_failed(spec):
+    """Longhorn's own test before it trusts a copy as the last one
+    (isSafeAsLastReplica, 1.5 to 1.13): if it ever failed, it has been healthy
+    since. An automatic salvage clears failedAt but keeps healthyAt, so only
+    lastHealthyAt after lastFailedAt says the data is whole again. A time that
+    cannot be read is not after."""
+    failed = spec.get("lastFailedAt")
+    if not failed:
+        return True
+    try:
+        healthy = datetime.datetime.fromisoformat(str(spec.get("lastHealthyAt") or "").replace("Z", "+00:00"))
+        return healthy > datetime.datetime.fromisoformat(str(failed).replace("Z", "+00:00"))
+    except ValueError:
+        return False
 
 
 def judge(engines, *, detached_ok, volumes=(), nodes=None, lh_nodes=None):
