@@ -7,7 +7,9 @@ update waiting and starts an auto-update job for it. The job:
 
 1. snapshots each of the app's Longhorn volumes, so its data can be put back,
    and waits until Longhorn holds every one of them, ready to use. If one fails
-   or is not ready in time, the job stops there and nothing is updated;
+   or is not ready in time, the job stops there and nothing is updated. So it
+   does, without counting as failed, if someone stopped, removed or changed the
+   app meanwhile;
 2. installs the update the way Update does: pinned to the new digest, with the
    old one kept for Rollback;
 3. waits for the rollout, then for the app to answer its uptime check again;
@@ -45,6 +47,7 @@ ROLLOUT_WAIT = 600              # the new pods have this long to become ready
 ANSWER_WAIT = 300               # then the app this long to answer again
 STEADY = 120                    # an app with no check: ready this long is enough
 KEEP_SNAPSHOTS = 2              # before-update snapshots kept per volume
+CALLED_OFF = "called-off"       # the phase of a job that ended because a person changed the app
 CHECKED_OFF = ("checks are off for this app", "no address to ask")
 _tidied = set()                 # jobs whose snapshots have been tidied since start
 
@@ -141,7 +144,7 @@ def _held_here(operations, report, w, now):
     said = offered(report, w["ns"], w["name"])
     for o in operations or []:
         view = o.get("auto_update") or {}
-        if (o.get("kind") == KIND and (o.get("status") == "cancelled" or _failed_for_this_window(
+        if (o.get("kind") == KIND and (o.get("status") == "cancelled" and view.get("phase") != CALLED_OFF or _failed_for_this_window(
                     o.get("status"), view.get("phase"), view.get("snapshots")))
                 and (view.get("namespace"), view.get("name")) == (w["ns"], w["name"])
                 and (view.get("window_closes") or 0) > now and view.get("offered") == said):
@@ -250,6 +253,36 @@ def _take_snapshots(ref, to, now):
     return "running", 10, f"Waiting for the {noun} of {claims} to be ready"
 
 
+def _images(dep):
+    return {c["name"]: c.get("image", "") for c in updates._pod_containers(dep)}
+
+
+def _called_off(ref, dep):
+    """Why the app should no longer be updated although its update still waits, or
+    "": a person changed it since the job began. dep is the Deployment as it is
+    now, None when it is gone."""
+    app = ref["name"]
+    if not dep or dep["metadata"].get("deletionTimestamp"):
+        return f"{app} was removed"
+    if ref.get("uid") and dep["metadata"].get("uid") != ref["uid"]:
+        return f"{app} was removed and made again"
+    if int(dep["spec"].get("replicas", 1) or 0) == 0:
+        return f"{app} is stopped"
+    if mode(dep["metadata"].get("annotations")) != "auto":
+        return f"automatic updates were switched off for {app}"
+    # Not known in a job saved by an earlier version.
+    if ref.get("images") and _images(dep) != ref["images"]:
+        return f"the image of {app} was changed"
+    return ""
+
+
+def _call_off(ref, why):
+    """End without installing. Not a failure, so no alert, and not a cancel of the
+    update, so pick does not hold it off: the app is updated as usual once it can be."""
+    ref["phase"] = CALLED_OFF
+    return "cancelled", 100, f"Nothing was updated: {why}"
+
+
 def _rolled_out(dep):
     spec, st = dep.get("spec") or {}, dep.get("status") or {}
     want = int(spec.get("replicas", 1) or 0)
@@ -263,6 +296,7 @@ def resolve(item, checkpoint, now=None):
     now = now or time.time()
     ref = item["ref"]
     ns, name = ref["namespace"], ref["name"]
+    path = f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"
     phase = ref.get("phase", "snapshot")
 
     def to(next_phase, **changes):
@@ -270,15 +304,27 @@ def resolve(item, checkpoint, now=None):
         checkpoint(item)
 
     if phase == "snapshot":
-        dep = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
+        dep = KUBE.get_optional(path, read=kget)
+        why = _called_off(ref, dep)
+        if why:
+            return _call_off(ref, why)
         claims = sorted({(v.get("persistentVolumeClaim") or {}).get("claimName")
                          for v in dep["spec"]["template"]["spec"].get("volumes") or []} - {None, ""})
         volumes = _claims_volumes(ns, claims)
         planned = [{"claim": c, "volume": v, "snapshot": _snapshot_name(item, i)} for i, (c, v) in enumerate(volumes)]
-        to("snapshotting", snapshots=planned, skipped=[c for c in claims if c not in {p["claim"] for p in planned}])
+        to("snapshotting", snapshots=planned, skipped=[c for c in claims if c not in {p["claim"] for p in planned}],
+           images=_images(dep), uid=dep["metadata"].get("uid", ""))
         phase = "snapshotting"
     if phase == "snapshotting":
         answer = _take_snapshots(ref, to, now)
+        if answer and answer[0] == "failed":
+            # Stopping or removing the app can be what failed its snapshot.
+            try:
+                why = _called_off(ref, KUBE.get_optional(path, read=kget))
+            except Exception:
+                why = ""            # cannot tell: the failure is what is known
+            if why:
+                return _call_off(ref, why)
         if answer:
             return answer
         to("update")
@@ -289,13 +335,26 @@ def resolve(item, checkpoint, now=None):
     if phase == "updating":
         try:
             prepared = updates.prepare_update(ns, name)
-        except ValueError as error:
+        except Exception as error:
             if "no image update" in str(error) and ref.get("before"):
                 to("watch", updated_at=ref.get("updated_at") or now)   # committed before a restart
                 return "running", 50, "Update installed. Waiting for the new pods."
             if "no image update" in str(error):
                 return "succeeded", 100, f"{name} is already up to date, so nothing was changed"
+            dep = KUBE.get_optional(path, read=kget)
+            # With before saved, the install may have been sent: only an app still on its old image was not updated.
+            if not ref.get("before") or dep and _images(dep) == ref.get("images"):
+                why = _called_off(ref, dep)
+                if why:
+                    return _call_off(ref, why)
+            if not isinstance(error, ValueError):
+                raise
             return "failed", 25, f"Nothing was updated: {str(error)[:200]}"
+        # The app as it is now. The install below is refused if it changes after this
+        # read (its resourceVersion), and the next round looks again.
+        why = _called_off(ref, prepared["current"])
+        if why:
+            return _call_off(ref, why)
         if any(i.get("candidate") != i.get("source") for i in _waiting(prepared)):
             return "failed", 25, "Nothing was updated: the waiting update is a new version, which waits for someone to choose it"
         if any(not row.get("ready") for row in ref.get("snapshots") or []):
@@ -308,7 +367,7 @@ def resolve(item, checkpoint, now=None):
         to("watch", updated_at=now)
         return "running", 50, "Update installed. Waiting for the new pods."
     if phase == "watch":
-        dep = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
+        dep = kget(path)
         if not ref.get("rolled_at"):
             if _rolled_out(dep):
                 to("watch", rolled_at=now)

@@ -141,7 +141,7 @@ class JobTests(unittest.TestCase):
         keep_bound(self, AU)
         self.candidate = "lscr.io/linuxserver/sonarr:latest"
         self.dep = {"metadata": {"name": "sonarr", "namespace": "lab", "generation": 4,
-                                 "annotations": {"homestead.io/update-sources": json.dumps({"app": "lscr.io/linuxserver/sonarr:latest"})}},
+                                 "annotations": {"homestead.io/update-mode": "auto", "homestead.io/update-sources": json.dumps({"app": "lscr.io/linuxserver/sonarr:latest"})}},
                     "spec": {"replicas": 1, "template": {"spec": {
                         "containers": [{"name": "app", "image": "lscr.io/linuxserver/sonarr@sha256:" + "a" * 64}],
                         "volumes": [{"name": "config", "persistentVolumeClaim": {"claimName": "sonarr-config"}},

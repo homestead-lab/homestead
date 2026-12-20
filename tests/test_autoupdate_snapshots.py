@@ -9,6 +9,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import homestead_alerts as ALERTS
+import homestead_auth as AUTH
 import homestead_autoupdate as AU
 import homestead_kube as K
 import homestead_longhorn as LH
@@ -68,7 +70,7 @@ class SnapshotsFirst(Store):
         keep_bound(self, AU)
         self.enterContext(mock.patch.object(LH, "kget", K.kget))
         self.enterContext(mock.patch.object(LH, "ksend", K.ksend))
-        for registry in (OPS.RESOLVERS, OPS.CANCEL_BLOCKS, OPS.CANCELLERS):
+        for registry in (OPS.RESOLVERS, OPS.CANCEL_BLOCKS, OPS.CANCELLERS, AUTH._store_cache):
             self.enterContext(mock.patch.dict(registry))
         self.now = 1_000_000.0
         self.enterContext(mock.patch.object(AU.time, "time", lambda: self.now))
@@ -77,7 +79,7 @@ class SnapshotsFirst(Store):
                 LH_VOLUMES.snapshots, lambda volume, name: None, NAMES)
         AU.register(OPS)
         self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {
-            "namespace": "lab", "name": "web", "annotations": {Updates.TRACKED: json.dumps({"app": f"{IMAGE}:latest"})}},
+            "namespace": "lab", "name": "web", "uid": "dep-web", "annotations": {"homestead.io/update-mode": "auto", Updates.TRACKED: json.dumps({"app": f"{IMAGE}:latest"})}},
             "spec": {"replicas": 1, "template": {"spec": {
                 "containers": [{"name": "app", "image": f"{IMAGE}:latest"}],
                 "volumes": [{"name": n, "persistentVolumeClaim": {"claimName": f"web-{n}"}} for n in ("a", "b")]}}},
@@ -310,6 +312,89 @@ class SnapshotsFirst(Store):
         self.assertIn("Rolled back: after the update it stopped answering", item["message"])
         self.assertEqual(0, self.updates.rolled_back, "not rolled back a second time")
 
+    # Changed by a person during the wait ---------------------------------------
+
+    def change(self, spec=None, annotations=None, image=None):
+        body = {}
+        if spec:
+            body["spec"] = spec
+        if annotations:
+            body["metadata"] = {"annotations": annotations}
+        if image:
+            body["spec"] = {"template": {"spec": {"containers": [{"name": "app", "image": image}]}}}
+        K.ksend("PATCH", DEP, body, "application/strategic-merge-patch+json")
+
+    def recreated(self):
+        dep = {k: v for k, v in K.kget(DEP).items()}
+        self.kube.discard(DEP)
+        dep["metadata"] = {"namespace": "lab", "name": "web", "uid": "dep-other", "annotations": dep["metadata"]["annotations"]}
+        self.kube.add(dep)
+
+    CHANGES = (("web is stopped", lambda t: t.change(spec={"replicas": 0})),
+               ("web was removed", lambda t: t.kube.discard(DEP)),
+               ("web was removed and made again", recreated),
+               ("automatic updates were switched off", lambda t: t.change(annotations={"homestead.io/update-mode": None})),
+               ("the image of web was changed", lambda t: t.change(image=f"{IMAGE}:other")))
+
+    def called_off(self, item, why):
+        self.assertEqual("cancelled", item["status"], item["message"])
+        self.assertIn("Nothing was updated", item["message"])
+        self.assertIn(why, item["message"])
+        self.assertEqual(0, self.updates.installed)
+        self.assertEqual([], [f for f in ALERTS.job_facts(OPS.snapshot()) if f["key"].endswith(self.op)], "no alert")
+
+    def test_an_app_changed_during_the_wait_is_left_alone_without_an_alert_or_a_hold(self):
+        original = K.kget(DEP)
+        for why, change in self.CHANGES:
+            with self.subTest(why):
+                self.kube.discard(DEP)
+                self.kube.add(json.loads(json.dumps(original)))
+                _, offered = self.pick("sha256:one")
+                self.start(offered=offered, window_closes=self.now + 3600)
+                self.round()
+                self.ready(0, 1)
+                self.round()
+                change(self)
+                self.called_off(self.round(), why)
+                self.assertIsNotNone(self.pick("sha256:one")[0], "started again later, it is updated as usual")
+
+    def test_a_snapshot_that_fails_because_the_app_was_stopped_is_not_a_failed_update(self):
+        self.start()
+        self.round()
+        self.change(spec={"replicas": 0})
+        self.longhorn(0, readyToUse=False, error="the volume was detached")
+        self.called_off(self.round(), "web is stopped")
+
+    def test_an_app_removed_before_its_first_step_is_not_a_failed_update(self):
+        self.start()
+        self.kube.discard(DEP)
+        self.called_off(self.round(), "web was removed")
+        self.assertEqual([], self.asked_for())
+
+    def test_a_check_that_fails_on_a_stopped_app_is_not_a_failed_update(self):
+        # The real check can refuse a stopped app (no fixed image to roll back to).
+        self.start()
+        self.round()
+        self.ready(0, 1)
+        self.round()
+        self.change(spec={"replicas": 0})
+        with mock.patch.object(self.updates, "prepare_update", side_effect=ValueError("No fixed recovery image")):
+            self.called_off(self.round(), "web is stopped")
+
+    def test_a_change_between_the_look_and_the_install_is_looked_at_again(self):
+        # The write is refused when the app changed after it was read; the next round sees why.
+        self.start()
+        self.round()
+        self.ready(0, 1)
+        self.round()
+
+        def refused(prepared):
+            self.change(spec={"replicas": 0})
+            K.ksend("PUT", DEP, prepared["proposed"])
+        with mock.patch.object(self.updates, "commit_prepared", refused):
+            self.assertEqual("running", self.round()["status"])
+        self.called_off(self.round(), "web is stopped")
+
     # Trying again -------------------------------------------------------------
 
     def pick(self, offered):
@@ -349,7 +434,7 @@ class RolledBackOnce(Store):
         super().setUp()
         for module in (AU, UPDATES):
             keep_bound(self, module)
-        for registry in (OPS.RESOLVERS, OPS.CANCEL_BLOCKS, OPS.CANCELLERS):
+        for registry in (OPS.RESOLVERS, OPS.CANCEL_BLOCKS, OPS.CANCELLERS, AUTH._store_cache):
             self.enterContext(mock.patch.dict(registry))
         self.now, self.remote = 1_000_000.0, self.NEW
         self.enterContext(mock.patch.object(AU.time, "time", lambda: self.now))
