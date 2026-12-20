@@ -323,6 +323,29 @@ class RemovalTests(Base):
         self.assertNotIn("node3", self.cluster.lh_nodes, "no replicas left, so Longhorn's record goes too")
         self.assertTrue(any("finalizers" in line for line in result["log"]))
 
+    def test_a_step_that_fails_after_the_node_is_gone_does_not_stop_the_removal(self):
+        self.hold_things_on("node3")
+        self.cluster.kube.fail(f"{MACHINES}/custom-3", 500, method="DELETE")
+
+        result = onboard.remove_node("node3", gone=True)
+
+        log = " | ".join(result["log"])
+        self.assertIn("The Cluster API machine of node3 could not be deleted. Open Host cleanup", log)
+        self.assertIn("Deleted 1 volume copy record", log, "the steps after it still run")
+        self.assertEqual([("cluster-cleanup", "Removed node3")], self.ops.started, "the removal is recorded")
+
+    def test_what_a_host_holds_is_not_nothing_when_it_cannot_be_read(self):
+        self.hold_things_on("node3")
+        for path in ("/api/v1/pods", "/apis/kubevirt.io/v1/virtualmachineinstances", "/apis/storage.k8s.io/v1/volumeattachments"):
+            with self.subTest(path):
+                self.cluster.kube.fail(path, 500, times=99)
+                with self.assertRaisesRegex(ValueError, "could not be read"):
+                    onboard.removal_plan("node3")
+                with self.assertRaisesRegex(ValueError, "could not be read"):
+                    onboard.remove_node("node3", gone=True)
+                self.assertEqual([], self.cluster.sent, "nothing changed")
+                self.cluster.kube.stop_failing()
+
     def test_the_standard_removal_leaves_what_it_held_for_the_controllers(self):
         self.hold_things_on("node3")
 

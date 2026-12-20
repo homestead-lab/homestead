@@ -346,14 +346,17 @@ def _plural(count, word):
 
 
 def _stuck_on(name):
-    """What a dead host still holds beside its volume copies: pods, VMs and volume attachments."""
-    pods = [p for p in _list(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{name}")
-            if (p.get("spec") or {}).get("nodeName") == name]
-    vmis = [v for v in _list("/apis/kubevirt.io/v1/virtualmachineinstances")
-            if (v.get("status") or {}).get("nodeName") == name]
-    attachments = [a for a in _list("/apis/storage.k8s.io/v1/volumeattachments")
-                   if (a.get("spec") or {}).get("nodeName") == name]
-    return pods, vmis, attachments
+    """What a dead host still holds beside its volume copies: pods, VMs and
+    volume attachments. Unread is an error, never "it holds none"."""
+    try:
+        pods = KUBE.items(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{name}", read=kget)
+        vmis = KUBE.items("/apis/kubevirt.io/v1/virtualmachineinstances", optional_group="kubevirt.io", read=kget)
+        attachments = KUBE.items("/apis/storage.k8s.io/v1/volumeattachments", read=kget)
+    except Exception as error:
+        raise ValueError(f"What {name} still holds could not be read. Try again.") from error
+    return ([p for p in pods if (p.get("spec") or {}).get("nodeName") == name],
+            [v for v in vmis if (v.get("status") or {}).get("nodeName") == name],
+            [a for a in attachments if (a.get("spec") or {}).get("nodeName") == name])
 
 
 PASSWORD_SECRET = re.compile(r"^(.+)\.node-password\.(k3s|rke2)$")
@@ -716,12 +719,12 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
     # later retire can still run, which is harmless.
     with OPS.transaction() if OPS is not None else contextlib.nullcontext():
         left = _require_no_disk_jobs(name, gone, accept_jobs)
+        pods, vmis, attachments = _stuck_on(name) if gone else ([], [], [])     # read before anything changes
         log = []
         lh = f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/nodes/{name}"
         if KUBE.get_optional(lh, read=kget):
             ksend("PATCH", lh, {"spec": {"allowScheduling": False}}, "application/merge-patch+json")
             log.append(f"Longhorn stopped scheduling to {name}")
-        pods, vmis, attachments = _stuck_on(name) if gone else ([], [], [])
         if gone:
             stopped = sum(_force_delete(f"/apis/kubevirt.io/v1/namespaces/{v['metadata']['namespace']}/"
                                         f"virtualmachineinstances/{v['metadata']['name']}") for v in vmis)
@@ -737,22 +740,30 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
                 log.append(f"Released {_plural(released, 'volume attachment')}")
         ksend("DELETE", f"/api/v1/nodes/{name}")
         log.append(f"Deleted node {name}")
-    secret = _password_secret(name)
-    if secret:
-        _force_delete(secret)
-        log.append(f"Deleted {name}'s node-password Secret, so a rebuilt {name} can join")
+    # The node is gone, so the host cannot be reviewed again: a step that fails
+    # from here on is logged, and the rest still runs and is recorded.
+    def forget_password():
+        secret = _password_secret(name)
+        if secret:
+            _force_delete(secret)
+            log.append(f"Deleted {name}'s node-password Secret, so a rebuilt {name} can join")
+    _or_say(log, f"{name}'s node-password Secret could not be deleted", forget_password)
     if gone:
-        unpinned = [row["name"] for row in plan["pinned_workloads"] if _unpin(row)]
+        unpinned = [row["name"] for row in plan["pinned_workloads"]
+                    if _or_say(log, f"{row['namespace']}/{row['name']} is still tied to {name}", lambda row=row: _unpin(row))]
         if unpinned:
             log.append(f"{', '.join(unpinned)} may run on any host now")
-        remade = [f"{row['namespace']}/{row['claim']}" for row in plan["pinned_volumes"] if _recreate_empty(row)]
+        remade = [f"{row['namespace']}/{row['claim']}" for row in plan["pinned_volumes"]
+                  if _or_say(log, f"{row['namespace']}/{row['claim']} could not be created again empty. "
+                                  f"Create it by hand if it is no longer there", lambda row=row: _recreate_empty(row))]
         if remade:
             log.append(f"Made {', '.join(remade)} again, empty: {'its' if len(remade) == 1 else 'their'} data was on {name}")
-    removed = _delete_machines_for(name, plan["machine"])
+    removed = _or_say(log, f"The Cluster API machine of {name} could not be deleted",
+                      lambda: _delete_machines_for(name, plan["machine"])) or []
     log.extend(f"Deleted Cluster API machine {m}" for m in removed)
     if gone:
         for machine_name in removed:
-            if _unstick_machine(machine_name):
+            if _or_say(log, f"Machine {machine_name} is still held by its finalizers", lambda m=machine_name: _unstick_machine(m)):
                 log.append(f"Cleared the finalizers holding machine {machine_name}")
         said, holds = _drop_records(name, plan["lost_volumes"])
         log.extend(said)
@@ -780,6 +791,19 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
     return {"ok": True, "node": name, "log": log}
 
 
+def _error_text(error):
+    return API_ERRORS.message(error) if isinstance(error, urllib.error.HTTPError) else str(error) or type(error).__name__
+
+
+def _or_say(log, problem, step):
+    """The step's answer, or None with the problem logged when it failed."""
+    try:
+        return step()
+    except Exception as error:
+        log.append(f"{problem}. Open Host cleanup on the Cluster page to check what is left. The error was: {_error_text(error)}")
+        return None
+
+
 def _delete_records(replicas):
     """Delete these copy records. The ones Longhorn did not delete are returned
     with why, not raised: it refuses the last whole copy's record."""
@@ -788,8 +812,7 @@ def _delete_records(replicas):
         try:
             dropped += _force_delete(f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/replicas/{replica['metadata']['name']}")
         except Exception as error:
-            why = API_ERRORS.message(error) if isinstance(error, urllib.error.HTTPError) else str(error) or type(error).__name__
-            refused.append((replica, why))
+            refused.append((replica, _error_text(error)))
     return dropped, refused
 
 

@@ -130,6 +130,18 @@ class K3sRemovalTests(unittest.TestCase):
         self.assertEqual([], self.c.sent)
 
     @mock.patch.object(onboard.time, "sleep", lambda s: None)
+    def test_a_volume_that_could_not_be_created_again_is_named_and_the_removal_finishes(self):
+        send = self.c.send
+        def refuse(method, path, body=None, *args, **kw):
+            if method == "POST" and path.endswith("/persistentvolumeclaims"):
+                raise TimeoutError("timed out")
+            return send(method, path, body, *args, **kw)
+        with mock.patch.object(onboard, "ksend", refuse):
+            log = " | ".join(onboard.remove_node("node-2", accept_loss=True, gone=True)["log"])
+        self.assertIn("lab/paperless-data could not be created again empty. Create it by hand", log)
+        self.assertNotIn("Made lab/paperless-data again", log)
+
+    @mock.patch.object(onboard.time, "sleep", lambda s: None)
     def test_gone_for_good_leaves_a_clean_cluster(self):
         result = onboard.remove_node("node-2", accept_loss=True, gone=True)
         log = " | ".join(result["log"])
