@@ -16,12 +16,14 @@ import urllib.error
 import homestead_forced as FORCED
 import homestead_kube as KUBE
 import homestead_multus as MULTUS
+import homestead_read_deadline as DEADLINE
 import homestead_roles as ROLES
 from homestead_version import VERSION
 
 kget = None
 _cached = {"at": 0.0, "value": None, "failed_at": 0.0, "multus_misses": 0}
 _reading = threading.Lock()
+_began = 0.0        # when the read now holding _reading began (DEADLINE.clock)
 TTL = 300
 RECENT = 30         # what a page that shows what the cluster has takes (detect(RECENT))
 RETRY = 15          # after a failed read, the last good answer is used this long before asking again
@@ -107,6 +109,25 @@ def _vip_shared_lease(daemonset):
     return False
 
 
+def _may_read(known, force):
+    """Take _reading, or False when the read under way outlasts this caller.
+    Background work waits for it. A request waits at most what is left of its
+    time (homestead_read_deadline). With an answer already known it stops
+    once that read has had the time one read of its own would be given, so
+    the rest of its page can still be read; a forced look waits on."""
+    global _began
+    left = DEADLINE.remaining()
+    if left is None:
+        _reading.acquire()
+    else:
+        if known and force is not True:
+            left = min(left, _began + KUBE.OBJECT_TIMEOUT - DEADLINE.clock())
+        if not _reading.acquire(timeout=max(0, left)):
+            return False
+    _began = DEADLINE.clock()
+    return True
+
+
 def detect(force=False):
     """What this cluster is and has, read at most every five minutes. A read
     that fails is never kept as the answer: the last good one is used, and
@@ -119,7 +140,9 @@ def detect(force=False):
     force=True reads again: only for a step about to change the cluster from
     what it has (tests/test_platform_forced.py keeps the list). A number is
     the oldest answer the caller takes, for a page that should show a change
-    soon (RECENT). Callers that miss together share one read (#985)."""
+    soon (RECENT). Callers that miss together share one read (#985); a
+    request does not wait for another's past its own time (_may_read): it
+    takes the last known answer then, or is out of time without one."""
     asked = time.time()
     if force is True:
         oldest = 0.0
@@ -128,7 +151,12 @@ def detect(force=False):
     good = _cached["value"]
     if force is not True and good is not None and (asked - _cached["at"] < oldest or asked - _cached["failed_at"] < RETRY):
         return good
-    with _reading:
+    if not _may_read(good is not None, force):
+        good = _cached["value"]
+        if good is not None:
+            return good
+        raise DEADLINE.spent()
+    try:
         good = _cached["value"]
         if good is not None and _cached["at"] >= asked:
             return good             # a read that began after this call asked has just finished
@@ -154,6 +182,8 @@ def detect(force=False):
         else:
             _cached.update(at=now, value=value, failed_at=0.0, multus_misses=0)
         return value
+    finally:
+        _reading.release()
 
 
 def _multus_ready():
