@@ -375,9 +375,13 @@ def _pins_to(affinity, name):
 
 def _pinned_volumes(name, workloads):
     """Volumes kept on the host itself - k3s's local-path, local volumes -
-    whose data went with it."""
+    whose data went with it. Unread is an error, never "none were kept"."""
     rows = []
-    for pv in _list("/api/v1/persistentvolumes"):
+    try:
+        found = KUBE.items("/api/v1/persistentvolumes", read=kget)
+    except Exception as error:
+        raise ValueError(f"The volumes kept on {name} could not be read, so what it holds is unknown. Try again.") from error
+    for pv in found:
         spec = pv.get("spec") or {}
         claim = spec.get("claimRef") or {}
         # A volume's affinity is "required"; a pod's is the long name.
