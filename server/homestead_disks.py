@@ -72,7 +72,9 @@ def add_guard(name, scope):
 
 
 @contextlib.contextmanager
-def _checked(node, disk, device, what="A disk change"):
+def _checked(node, disk, device, what="A disk change", writes=False):
+    """writes: the change writes a drive on the host, so the host may not be
+    restarting or about to."""
     missing = [name for name in REQUIRED_GUARDS if name not in GUARDS]
     if missing:
         raise ValueError("Disk safety checks are not set up (" + ", ".join(missing) + "); nothing was changed")
@@ -82,6 +84,13 @@ def _checked(node, disk, device, what="A disk change"):
         # Runtime maintenance first, then storage allocation, then V2 preparation.
         for name in reversed(REQUIRED_GUARDS):
             stack.enter_context(GUARDS[name](node, disk, device))
+        if writes:
+            # Read under the store's lock with the host held: a restart either is
+            # saved and seen here, or finds the host held when it starts.
+            with OPS.transaction():
+                why = HOST_LOCK.host_job(OPS.stored(), node)
+            if why:
+                raise ValueError(why)
         yield
 
 
@@ -91,6 +100,8 @@ WHAT = {"set_disk_tags": "Changing disk {disk}'s tags", "set_node_tags": "Changi
         "evict": "Moving copies off disk {disk}", "remove": "Removing disk {disk} from Longhorn",
         "retire_start": "Starting to replace disk {disk}", "set_up": "Setting up {device}",
         "use_os_space": "Giving free space to Longhorn"}
+# Those that format, partition or hand over a drive, rather than change a setting.
+WRITES = ("add", "set_up", "use_os_space")
 
 
 def _guarded(mode):
@@ -108,7 +119,7 @@ def _guarded(mode):
                 disk = (args[1] if len(args) > 1 else kwargs.get("disk_id")) if mode == "disk" else None
                 device = None
             what = WHAT.get(fn.__name__, "A disk change").format(disk=disk or "", device=device or "")
-            with _checked(node, disk, device, what):
+            with _checked(node, disk, device, what, fn.__name__ in WRITES):
                 return fn(*args, **kwargs)
         return guarded
     return wrap

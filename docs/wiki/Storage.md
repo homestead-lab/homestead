@@ -486,8 +486,12 @@ Longhorn folder, so pair it with another drive or host for redundancy.
 One disk change runs on a host at a time. While a disk is set up, erased or
 given free space there, another disk change on that host, or starting a V2
 preparation, storage allocation or runtime maintenance there, is refused at
-once and names what is running. Jobs on other hosts, and every other job,
-start and stop as usual. V2 disks added by their stable name show on the drive
+once and names what is running. So is restarting, updating, promoting or
+removing that host, shutting down the cluster, upgrading Longhorn or
+Kubernetes, and turning V2 off. An OS rollout or a combination move waits for
+it instead. While one of a host's own restarts, updates or promotions runs, or
+the cluster shuts down, no disk is set up there. Other jobs start and stop as
+usual. V2 disks added by their stable name show on the drive
 they are on once the host's node probe has been updated with Homestead.
 
 ### Room for the system

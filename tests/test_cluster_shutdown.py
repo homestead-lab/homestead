@@ -714,6 +714,12 @@ class ServerShutdownTests(unittest.TestCase):
         self.assertEqual(1, len(self.busy(self.move("running", "copying"))))
         self.assertEqual([], self.busy(self.move("failed", "rolled-back"), self.move("succeeded", "done", "move-2")))
 
+    def test_a_disk_change_on_any_host_blocks_the_shutdown_until_it_ends(self):
+        from fakes import disk_change
+        with disk_change.running("node-2"):
+            self.assertEqual(["Setting up /dev/sdb is running on node-2. Start this when it has finished."], self.busy())
+        self.assertEqual([], self.busy())
+
     def test_its_own_writes_skip_the_fence_and_say_who_made_them(self):
         from unittest import mock
         CH = self.CH
