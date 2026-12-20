@@ -881,9 +881,10 @@ def import_cleanup_plan(name, ns=None):
     if not re.fullmatch(r"homestead-import-[a-z0-9][a-z0-9-]{0,60}", str(name or "")):
         raise ValueError("unknown import job")
     ns = _job_ns(ns)
-    try:
-        job = I.kget(f"/apis/batch/v1/namespaces/{ns}/jobs/{name}")
-    except Exception:
+    # Only a 404 is "not there". A read that failed says nothing about the Job or the app, so it
+    # fails the plan: a plan that leaves out the app it would delete is a wrong review.
+    job = KUBE.get_optional(f"/apis/batch/v1/namespaces/{ns}/jobs/{name}", read=I.kget)
+    if job is None:
         if IMPORT_JOB.journalled(ns, name, {}, OPS):
             return IMPORT_JOB.cleanup_plan(ns, name, {}, I.kget, OPS)
         return {"job": name, "workload": "", "volume": "", "volume_created": False,
@@ -896,13 +897,8 @@ def import_cleanup_plan(name, ns=None):
     workload = annotations.get("homestead.io/import-workload", app)
     volume = annotations.get("homestead.io/import-volume", "")
     created = str(annotations.get("homestead.io/import-volume-created", "")).lower() == "true"
-    exists = False
-    if workload:
-        try:
-            I.kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{workload}")
-            exists = True
-        except Exception:
-            exists = False
+    exists = bool(workload) and KUBE.get_optional(
+        f"/apis/apps/v1/namespaces/{ns}/deployments/{workload}", read=I.kget) is not None
     return {"job": name, "namespace": ns, "workload": workload if exists else "",
             "volume": volume, "volume_created": created,
             # An import can fill several volumes - appdata on one, recordings on

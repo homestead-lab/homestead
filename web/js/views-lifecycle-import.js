@@ -113,7 +113,8 @@ window.importRemove = async (name, state, namespace = defaultNamespace()) => {
     body: JSON.stringify({ name, namespace }) }).catch(e => ({ unread: e.message }));
   // Without the plan there is nothing safe to offer: not "it created nothing" (#620).
   if (plan.unread) {
-    modal(`Remove import · ${name}`, UI.callout("bad", "Homestead could not check what this import created", esc(plan.unread)) + UI.actions(UI.cancel("Close")));
+    modal(`Remove import · ${name}`, UI.error(plan.unread, { dialog: true, title: "Homestead could not read what this import created",
+      retry: `importRemove(${jsArg(name)},${jsArg(state)},${jsArg(namespace)})` }));
     return;
   }
   // A failed or cancelled import (#1301): what it made and stamped goes, volumes only when ticked.

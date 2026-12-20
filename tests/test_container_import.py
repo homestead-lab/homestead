@@ -147,15 +147,19 @@ class ImportJobRemovalTests(unittest.TestCase):
         journal.start()
         self.addCleanup(journal.stop)
         self.deployments = set()
+        self.unreadable = {}    # path part -> the error a read of it fails with
 
         def get(path):
+            for part, error in self.unreadable.items():
+                if part in path:
+                    raise error
             if "/deployments/" in path:
                 if path.rsplit("/", 1)[-1] in self.deployments:
                     return {"metadata": {"name": path.rsplit("/", 1)[-1]}}
-                raise ValueError("not found")
+                raise urllib.error.HTTPError(path, 404, "not found", {}, None)
             if "/jobs/" in path:
                 if not self.job:
-                    raise ValueError("not found")
+                    raise urllib.error.HTTPError(path, 404, "not found", {}, None)
                 return self.job
             return {}
 
@@ -171,6 +175,38 @@ class ImportJobRemovalTests(unittest.TestCase):
         self.assertIn("/apis/batch/v1/namespaces/lab/jobs/homestead-import-obsidian"
                       "?propagationPolicy=Background", deleted)
         self.assertIn("removed", result["message"])
+
+    # A read that failed is not an object that is missing: the plan said "nothing made" and the
+    # clean-up then acted on whatever it found.
+    FAILURES = (urllib.error.HTTPError("/x", 500, "busy", {}, None),
+                urllib.error.HTTPError("/x", 403, "forbidden", {}, None),
+                TimeoutError("read timed out"), urllib.error.URLError("connection refused"))
+
+    def annotated_job(self):
+        self.job = {"metadata": {"name": "homestead-import-obsidian", "namespace": "lab",
+                                 "annotations": {"homestead.io/import-workload": "obsidian",
+                                                 "homestead.io/import-volume": "obsidian-appdata",
+                                                 "homestead.io/import-volume-created": "true"}}}
+
+    def test_a_job_that_could_not_be_read_fails_the_plan(self):
+        for error in self.FAILURES:
+            with self.subTest(error=repr(error)):
+                self.unreadable = {"/jobs/": error}
+                with self.assertRaises(type(error)):
+                    CONTAINER_IMPORT.import_cleanup_plan("homestead-import-obsidian")
+
+    def test_an_app_that_could_not_be_read_fails_the_plan(self):
+        self.annotated_job()
+        self.deployments = {"obsidian"}
+        for error in self.FAILURES:
+            with self.subTest(error=repr(error)):
+                self.unreadable = {"/deployments/": error}
+                with self.assertRaises(type(error)):
+                    CONTAINER_IMPORT.import_cleanup_plan("homestead-import-obsidian")
+
+    def test_a_job_that_is_not_there_is_an_import_it_knows_nothing_of(self):
+        plan = CONTAINER_IMPORT.import_cleanup_plan("homestead-import-obsidian")
+        self.assertEqual((False, ""), (plan["known"], plan["workload"]))
 
     def test_cancelling_a_running_copy_kills_its_pod_before_returning(self):
         """Background deletion leaves rsync running, holding the volumes open."""
