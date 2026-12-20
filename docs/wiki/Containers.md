@@ -542,7 +542,10 @@ every app until you turn it on. Inside the cluster's maintenance window - and
 never while the cluster policy is notify only - Homestead takes one such app at
 a time that has an update waiting, and:
 
-1. snapshots each of its Longhorn volumes;
+1. snapshots each of its Longhorn volumes and waits until every snapshot is
+   ready, for up to 10 minutes. If one fails or is not ready by then, nothing
+   is updated, and the job says which volume. Homestead tries again in the next
+   window, or sooner if a newer update appears;
 2. installs the update as **Update** does - pinned to the new digest, the old
    one kept for **Roll back**;
 3. waits for the new pods, then for the app to answer its

@@ -1,0 +1,341 @@
+"""An automatic update installs only once Longhorn holds every before-update
+snapshot, ready to use (#1861). The job runs in the real job store, with the real
+snapshot request, on the shared fake API; Longhorn's side is set by each test."""
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import homestead_autoupdate as AU
+import homestead_kube as K
+import homestead_longhorn as LH
+import homestead_longhorn_volumes as LH_VOLUMES
+import homestead_names as NAMES
+from rebind import keep_bound
+from test_job_cancel import OPS, Store
+
+SNAPSHOTS = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/snapshots"
+DEP = "/apis/apps/v1/namespaces/lab/deployments/web"
+IMAGE = "registry.example.com/web"
+# What Longhorn says while it attaches a detached volume to snapshot it.
+ATTACHING = ("failed to take snapshot because the volume engine pvc-a-e-0 is not running. "
+             "Waiting for the volume to be attached")
+
+
+def claim(name, volume):
+    return [{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"namespace": "lab", "name": name},
+             "spec": {"volumeName": volume}},
+            {"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": volume},
+             "spec": {"csi": {"driver": "driver.longhorn.io", "volumeHandle": volume}}}]
+
+
+class Updates:
+    """homestead_updates as the job uses it: an update is there until it is installed."""
+    TRACKED = "homestead.io/update-sources"
+
+    def __init__(self):
+        self.installed = self.rolled_back = 0
+
+    def _pod_containers(self, dep):
+        return dep["spec"]["template"]["spec"]["containers"]
+
+    def _annotation_json(self, dep, key):
+        return json.loads((dep["metadata"].get("annotations") or {}).get(key) or "{}")
+
+    def prepare_update(self, ns, name):
+        if self.installed:
+            raise ValueError("no image update is currently available")
+        current, proposed = K.kget(DEP), K.kget(DEP)
+        self._pod_containers(proposed)[0]["image"] = f"{IMAGE}@sha256:" + "b" * 64
+        return {"current": current, "proposed": proposed, "before": {"app": f"{IMAGE}:latest"}}
+
+    def commit_prepared(self, prepared):
+        self.installed += 1
+
+    def rollback(self, ns, name):
+        self.rolled_back += 1
+
+
+class SnapshotsFirst(Store):
+    def setUp(self):
+        super().setUp()
+        keep_bound(self, AU)
+        self.enterContext(mock.patch.object(LH, "kget", K.kget))
+        self.enterContext(mock.patch.object(LH, "ksend", K.ksend))
+        for registry in (OPS.RESOLVERS, OPS.CANCEL_BLOCKS, OPS.CANCELLERS):
+            self.enterContext(mock.patch.dict(registry))
+        self.now = 1_000_000.0
+        self.enterContext(mock.patch.object(AU.time, "time", lambda: self.now))
+        self.updates, self.answers = Updates(), {}
+        AU.bind(K.kget, K.ksend, self.updates, lambda: self.answers, LH_VOLUMES.create_snapshot,
+                LH_VOLUMES.snapshots, lambda volume, name: None, NAMES)
+        AU.register(OPS)
+        self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {
+            "namespace": "lab", "name": "web", "annotations": {Updates.TRACKED: json.dumps({"app": f"{IMAGE}:latest"})}},
+            "spec": {"replicas": 1, "template": {"spec": {
+                "containers": [{"name": "app", "image": f"{IMAGE}:latest"}],
+                "volumes": [{"name": n, "persistentVolumeClaim": {"claimName": f"web-{n}"}} for n in ("a", "b")]}}},
+            "status": {}})
+        for obj in claim("web-a", "pvc-a") + claim("web-b", "pvc-b"):
+            self.kube.add(obj)
+
+    def start(self, **ref):
+        self.op = OPS.start(AU.KIND, "Update web automatically",
+                            {"kind": "Deployment", "name": "web", "namespace": "lab"}, "/",
+                            {"namespace": "lab", "name": "web", "phase": "snapshot", **ref})["id"]
+        return self.op
+
+    def round(self, after=3):
+        """One round of the jobs loop on the leader, from the saved job."""
+        self.now += after
+        OPS.tick(lambda: True)
+        return self.stored(self.op)
+
+    def name(self, index):
+        return f"before-update-{self.op[:12]}-{index}"
+
+    def longhorn(self, index, **status):
+        """Longhorn's answer for one snapshot it was asked for."""
+        K.ksend("PATCH", f"{SNAPSHOTS}/{self.name(index)}/status", {"status": status}, "application/merge-patch+json")
+
+    def ready(self, *indexes):
+        for index in indexes:
+            self.longhorn(index, readyToUse=True, creationTime="2026-12-20T10:00:00Z", error="")
+
+    def asked_for(self):
+        return [body["metadata"]["name"] for path, body in self.sent("POST") if path == SNAPSHOTS]
+
+    def stopped(self, item, *words):
+        self.assertEqual("failed", item["status"], item["message"])
+        self.assertIn("Nothing was updated", item["message"])
+        for word in words:
+            self.assertIn(word, item["message"])
+        self.assertEqual(0, self.updates.installed)
+
+    def test_it_installs_only_once_every_snapshot_is_ready(self):
+        self.start()
+        item = self.round()
+        self.assertEqual([self.name(0), self.name(1)], self.asked_for())
+        self.assertEqual("running", item["status"])
+        self.assertIn("Waiting for the snapshots of web-a, web-b", item["message"])
+        self.ready(0)
+        for _ in range(3):
+            item = self.round()
+        self.assertIn("Waiting for the snapshot of web-b", item["message"])
+        self.assertEqual(0, self.updates.installed)
+        self.ready(1)
+        self.round()
+        self.round()
+        self.assertEqual(1, self.updates.installed)
+        self.assertEqual(2, len(self.asked_for()), "each snapshot is asked for once, however long it takes")
+
+    def test_a_failed_snapshot_stops_it_with_nothing_updated(self):
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=False, error="no space left on the disk")
+        self.stopped(self.round(), "the snapshot of web-b failed (no space left on the disk)")
+
+    def test_a_snapshot_with_an_error_is_not_ready_whatever_else_it_says(self):
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=True, creationTime="2026-12-20T10:00:00Z", error="lost track of the snapshot")
+        self.stopped(self.round(), "web-b")
+
+    def test_one_that_is_removed_or_gone_stops_it(self):
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                self.start()
+                self.round()
+                self.ready(0, 1)
+                if gone:
+                    self.kube.discard(f"{SNAPSHOTS}/{self.name(1)}")
+                else:
+                    self.longhorn(1, markRemoved=True)
+                self.stopped(self.round(), "web-b")
+
+    def test_one_that_is_never_ready_stops_it_after_the_limit(self):
+        self.start()
+        self.round()
+        self.ready(0)
+        self.assertEqual("running", self.round(after=AU.SNAPSHOT_WAIT - 10)["status"])
+        self.stopped(self.round(after=20), "the snapshot of web-b was not ready after 10 minutes")
+
+    def test_a_detached_volume_is_waited_for_while_longhorn_attaches_it(self):
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=False, error=ATTACHING)
+        self.assertEqual("running", self.round()["status"])
+        self.ready(1)
+        self.round()
+        self.round()
+        self.assertEqual(1, self.updates.installed)
+
+    def test_a_volume_that_never_attaches_is_said(self):
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=False, error=ATTACHING)
+        self.stopped(self.round(after=AU.SNAPSHOT_WAIT + 1), "web-b was not ready", "still attaching the volume")
+
+    def existing(self, index, volume, **status):
+        self.kube.add({"apiVersion": "longhorn.io/v1beta2", "kind": "Snapshot", "metadata": {
+            "namespace": "longhorn-system", "name": self.name(index)}, "spec": {"volume": volume}, "status": status})
+
+    def test_one_that_already_exists_is_looked_at_before_it_is_trusted(self):
+        for said, status, volume in (("failed", {"readyToUse": False, "error": "disk failure"}, "pvc-a"),
+                                     ("waiting", {"readyToUse": False}, "pvc-a"),
+                                     ("failed", {"readyToUse": True}, "pvc-other")):
+            with self.subTest(status=status, volume=volume):
+                self.start()
+                self.existing(0, volume, **status)
+                item = self.round()
+                self.ready(1) if said == "waiting" else None
+                if said == "waiting":
+                    self.assertEqual("running", self.round()["status"])
+                    self.assertEqual(0, self.updates.installed)
+                    OPS.cancel(self.op, by="alice")
+                else:
+                    self.stopped(item, "web-a")
+
+    def test_a_restart_in_the_middle_of_asking_carries_on(self):
+        # The first snapshot was made, but Homestead stopped before it could save that.
+        self.start()
+        real = AU.longhorn_snapshot
+        calls = []
+
+        def dies(volume, name, annotations):
+            if calls:
+                raise KeyboardInterrupt
+            calls.append(name)
+            return real(volume, name, annotations)
+        with mock.patch.object(AU, "longhorn_snapshot", dies), self.assertRaises(KeyboardInterrupt):
+            OPS.tick(lambda: True)
+        self.assertEqual("running", self.round()["status"])
+        self.ready(0, 1)
+        self.round()
+        self.round()
+        self.assertEqual(1, self.updates.installed)
+
+    def test_a_read_that_fails_is_asked_again_and_not_taken_as_an_answer(self):
+        self.start()
+        self.round()
+        self.ready(0, 1)
+        self.kube.fail(f"{SNAPSHOTS}/{self.name(0)}", 500, times=1)
+        self.assertEqual("running", self.round()["status"])
+        self.assertEqual(0, self.updates.installed)
+        self.round()
+        self.round()
+        self.assertEqual(1, self.updates.installed)
+
+    def test_reads_that_keep_failing_past_the_limit_stop_it(self):
+        self.start()
+        self.round()
+        self.kube.fail(f"{SNAPSHOTS}/{self.name(0)}", 500, times=99)
+        self.assertEqual("running", self.round()["status"])
+        self.stopped(self.round(after=AU.SNAPSHOT_WAIT + 1), "the snapshot of web-a could not be checked")
+
+    def test_cancel_works_during_the_wait(self):
+        self.start()
+        self.round()
+        self.assertTrue(next(row for row in OPS.snapshot() if row["id"] == self.op)["cancellable"])
+        OPS.cancel(self.op, by="alice")
+        self.ready(0, 1)
+        item = self.round()
+        self.assertEqual("cancelled", item["status"])
+        self.assertEqual(0, self.updates.installed)
+
+    # Jobs saved by the version before this one --------------------------------
+
+    def saved_by_the_old_version(self, phase, **ref):
+        self.start(phase=phase, skipped=[], **ref)
+        rows = [{"claim": f"web-{c}", "volume": f"pvc-{c}", "snapshot": self.name(i)} for i, c in enumerate("ab")]
+        items = OPS.stored()
+        items[-1]["ref"]["snapshots"] = rows
+        from fakes.job_store import put
+        put(OPS, items)
+
+    def test_an_old_job_that_has_not_installed_yet_looks_at_its_snapshots_first(self):
+        for phase, ref in (("snapshotting", {}), ("update", {}), ("updating", {}), ("updating", {"before": {"app": "x"}})):
+            with self.subTest(phase=phase, ref=ref):
+                self.updates.installed = 0
+                self.saved_by_the_old_version(phase, **ref)
+                self.existing(0, "pvc-a", readyToUse=True)
+                self.existing(1, "pvc-b", readyToUse=False)
+                for _ in range(3):
+                    item = self.round()
+                self.assertEqual(("running", 0), (item["status"], self.updates.installed), item["message"])
+                self.ready(1)
+                self.round()
+                self.round()
+                self.assertEqual(1, self.updates.installed)
+                self.drop_job()
+
+    def drop_job(self):
+        from fakes.job_store import put
+        put(OPS, [item for item in OPS.stored() if item["id"] != self.op])
+
+    def test_an_old_job_that_installed_names_only_snapshots_that_are_there(self):
+        self.saved_by_the_old_version("watch", updated_at=self.now, rolled_at=self.now)
+        self.existing(0, "pvc-a", readyToUse=True)
+        self.existing(1, "pvc-b", readyToUse=False, error="disk failure")
+        item = self.round()      # its pods are not ready, so it is rolled back
+        self.assertEqual(("failed", 1), (item["status"], self.updates.rolled_back))
+        self.assertIn(f"web-a ({self.name(0)})", item["message"])
+        self.assertNotIn(self.name(1), item["message"])
+        self.assertIn("No usable snapshot from before the update could be confirmed for web-b", item["message"])
+        self.assertIn("Restore them from Data Protection", item["message"])
+
+    def test_a_roll_back_with_no_usable_snapshot_does_not_say_to_restore_one(self):
+        self.saved_by_the_old_version("rolling-back", why="it stopped answering")
+        self.kube.fail(f"{SNAPSHOTS}/{self.name(0)}", 500, times=99)
+        item = self.round()
+        self.assertEqual(("failed", 1), (item["status"], self.updates.rolled_back))
+        self.assertIn("could be confirmed for web-a, web-b", item["message"])
+        self.assertNotIn("Restore them", item["message"])
+
+    def test_a_restart_just_after_the_roll_back_still_says_it_was_rolled_back(self):
+        self.saved_by_the_old_version("rolled-back", why="it stopped answering")
+        self.existing(0, "pvc-a", readyToUse=True)
+        self.existing(1, "pvc-b", readyToUse=True)
+        item = self.round()
+        self.assertIn("Rolled back: after the update it stopped answering", item["message"])
+        self.assertEqual(0, self.updates.rolled_back, "not rolled back a second time")
+
+    # Trying again -------------------------------------------------------------
+
+    def pick(self, offered):
+        row = {"ns": "lab", "name": "web", "update_mode": "auto", "desired": 1, "ready": 1}
+        image = {"container": "app", "available": True, "candidate": f"{IMAGE}:latest", "source": f"{IMAGE}:latest",
+                 "remote_digest": offered, "error": ""}
+        report = {"workloads": [{"ns": "lab", "name": "web", "images": [image]}]}
+        return AU.pick([row], report, {}, OPS.snapshot(), True, "maintenance_window"), AU.offered(report, "lab", "web")
+
+    def test_after_a_failed_snapshot_it_waits_for_the_next_window_or_a_newer_update(self):
+        _, offered = self.pick("sha256:one")
+        self.start(offered=offered, window_closes=self.now + 3600)
+        self.round()
+        self.longhorn(0, readyToUse=False, error="disk failure")
+        self.stopped(self.round(), "not tried again for this app until the update window closes")
+        self.assertIsNone(self.pick("sha256:one")[0], "each try would leave one more snapshot behind")
+        self.assertIsNotNone(self.pick("sha256:two")[0])
+        self.now += 4000
+        self.assertIsNotNone(self.pick("sha256:one")[0])
+
+    def test_a_snapshot_longhorn_refused_is_tried_again_soon_as_before(self):
+        _, offered = self.pick("sha256:one")
+        self.start(offered=offered, window_closes=self.now + 3600)
+        self.kube.fail(SNAPSHOTS, 500, method="POST")
+        item = self.round()
+        self.stopped(item, "the snapshot of web-a could not be made")
+        self.assertNotIn("not tried again", item["message"])
+        self.assertIsNotNone(self.pick("sha256:one")[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

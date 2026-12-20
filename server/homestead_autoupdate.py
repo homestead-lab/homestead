@@ -5,7 +5,9 @@ the cluster's maintenance window - and never when the cluster policy is
 notify only - the leading replica takes one such app at a time that has an
 update waiting and starts an auto-update job for it. The job:
 
-1. snapshots each of the app's Longhorn volumes, so its data can be put back;
+1. snapshots each of the app's Longhorn volumes, so its data can be put back,
+   and waits until Longhorn holds every one of them, ready to use. If one fails
+   or is not ready in time, the job stops there and nothing is updated;
 2. installs the update the way Update does: pinned to the new digest, with the
    old one kept for Rollback;
 3. waits for the rollout, then for the app to answer its uptime check again;
@@ -27,10 +29,18 @@ import re
 import time
 
 import homestead_job_errors as ERRORS
+import homestead_kube as KUBE
+import homestead_longhorn as LH
+import homestead_longhorn_backups as LH_BACKUPS
 import homestead_start_order as START_ORDER
 
 KIND = "auto-update"
 MODE = "update-mode"            # annotation suffix, homestead.io/update-mode
+# From asking for the snapshots until every one is ready. Restart preparation, which
+# waits for the same thing, allows 24 h for its whole job, most of it for checksums;
+# an update must not install that long after its window. A snapshot takes seconds, or
+# a minute or two when Longhorn has to attach the volume first.
+SNAPSHOT_WAIT = 600
 ROLLOUT_WAIT = 600              # the new pods have this long to become ready
 ANSWER_WAIT = 300               # then the app this long to answer again
 STEADY = 120                    # an app with no check: ready this long is enough
@@ -105,14 +115,22 @@ def offered(report, ns, name):
                   for i in entry.get("images") or [] if i.get("available"))
 
 
-def _cancelled_here(operations, report, w, now):
+def _snapshots_failed(status, phase, rows):
+    """Whether a job stopped on a snapshot Longhorn had already taken on."""
+    return status == "failed" and phase == "snapshotting" and any(row.get("asked") for row in rows or [])
+
+
+def _held_here(operations, report, w, now):
     """Whether a person cancelled this app's update in this opening of the
-    window, and the same update still waits (#1716): it is not started again
-    until the window closes or a newer update appears."""
+    window (#1716), or it stopped because a snapshot did not become ready
+    (#1861: each try leaves another snapshot behind), and the same update still
+    waits: it is not started again until the window closes or a newer update
+    appears."""
     said = offered(report, w["ns"], w["name"])
     for o in operations or []:
         view = o.get("auto_update") or {}
-        if (o.get("kind") == KIND and o.get("status") == "cancelled"
+        if (o.get("kind") == KIND and (o.get("status") == "cancelled" or _snapshots_failed(
+                    o.get("status"), view.get("phase"), view.get("snapshots")))
                 and (view.get("namespace"), view.get("name")) == (w["ns"], w["name"])
                 and (view.get("window_closes") or 0) > now and view.get("offered") == said):
             return True
@@ -130,7 +148,7 @@ def pick(workloads, report, answers, operations, window_open, policy, waits_for=
            for o in operations or []):
         return None
     now = time.time() if now is None else now
-    found = [w for w in candidates(workloads, report, answers) if not _cancelled_here(operations, report, w, now)]
+    found = [w for w in candidates(workloads, report, answers) if not _held_here(operations, report, w, now)]
     return found[0] if found else None
 
 
@@ -150,6 +168,77 @@ def _claims_volumes(ns, claims):
 
 def _snapshot_name(item, index):
     return f"before-update-{item['id'][:12]}-{index}"
+
+
+def _snapshot_state(row):
+    """What Longhorn says of one before-update snapshot: ("ready", ""),
+    ("waiting", why) or ("failed", why). A read that fails raises."""
+    snap = KUBE.get_optional(f"{LH.API}/namespaces/{LH.LHNS}/snapshots/{row['snapshot']}", read=kget)
+    if not snap:
+        return "failed", "it is no longer there"
+    if (snap.get("spec") or {}).get("volume") != row["volume"]:
+        return "failed", "a snapshot of another volume has its name"
+    # Longhorn attaches a detached volume by itself to snapshot it, and reports
+    # an error until it has: that one is a wait, not a failure.
+    problem = LH_BACKUPS.move_snapshot_error(snap)
+    if problem:
+        return "failed", problem
+    status = snap.get("status") or {}
+    if status.get("readyToUse") is True and not status.get("error"):
+        return "ready", ""
+    return "waiting", "Longhorn was still attaching the volume" if status.get("error") else ""
+
+
+def _not_updated(ref, now, why):
+    """Stop before the install, saying when the update is tried again."""
+    said = f"Nothing was updated: {why}"
+    if _snapshots_failed("failed", ref.get("phase"), ref.get("snapshots")) and (ref.get("window_closes") or 0) > now:
+        said += (". While this job stays in the job list, it is not tried again for this app until the update window "
+                 "closes, unless a newer update appears")
+    return "failed", 10, said
+
+
+def _take_snapshots(ref, to, now):
+    """Ask for each snapshot once, then look at them all: None once every one is
+    ready, else this round's answer. Between rounds nothing is held: what was
+    asked for is saved, so a restart goes on waiting."""
+    rows = ref.get("snapshots") or []
+    asking = [row for row in rows if not row.get("asked")]
+    for row in asking:
+        try:
+            longhorn_snapshot(row["volume"], row["snapshot"],
+                              {names.key("before-update"): f"{ref['namespace']}/{ref['name']}"})
+        except Exception as error:
+            # One that is there already was asked for before a restart; it is looked at like any other.
+            if "409" not in str(error) and "already exists" not in str(error).lower():
+                return _not_updated(ref, now, f"the snapshot of {row['claim']} could not be made ({str(error)[:160]})")
+        row["asked"] = True
+    if asking:
+        to("snapshotting")          # the wait counts from here
+    late = now - ref.get("phase_at", now) > SNAPSHOT_WAIT
+    waiting = []
+    for row in rows:
+        try:
+            state, why = _snapshot_state(row)
+        except Exception as error:
+            if not late:
+                raise               # asked again next round, as any failed read
+            return _not_updated(ref, now, f"the snapshot of {row['claim']} could not be checked ({str(error)[:160]})")
+        if state == "failed":
+            return _not_updated(ref, now, f"the snapshot of {row['claim']} failed ({why[:160]})")
+        if state == "waiting":
+            waiting.append((row["claim"], why))
+    if not waiting:
+        for row in rows:
+            row["ready"] = True
+        return None
+    claims = ", ".join(claim for claim, _ in waiting)
+    noun, was = ("snapshot", "was") if len(waiting) == 1 else ("snapshots", "were")
+    if late:
+        why = next((why for _, why in waiting if why), "")
+        return _not_updated(ref, now, f"the {noun} of {claims} {was} not ready after {SNAPSHOT_WAIT // 60} minutes"
+                            + (f" ({why})" if why else ""))
+    return "running", 10, f"Waiting for the {noun} of {claims} to be ready"
 
 
 def _rolled_out(dep):
@@ -180,13 +269,9 @@ def resolve(item, checkpoint, now=None):
         to("snapshotting", snapshots=planned, skipped=[c for c in claims if c not in {p["claim"] for p in planned}])
         phase = "snapshotting"
     if phase == "snapshotting":
-        for row in ref.get("snapshots") or []:
-            try:
-                longhorn_snapshot(row["volume"], row["snapshot"],
-                                  {names.key("before-update"): f"{ns}/{name}"})
-            except Exception as error:
-                if "409" not in str(error) and "already exists" not in str(error).lower():
-                    return "failed", 10, f"Nothing was updated: the snapshot of {row['claim']} could not be made ({str(error)[:160]})"
+        answer = _take_snapshots(ref, to, now)
+        if answer:
+            return answer
         to("update")
         return "running", 25, "Snapshots taken. Installing the update."
     if phase == "update":
@@ -204,6 +289,10 @@ def resolve(item, checkpoint, now=None):
             return "failed", 25, f"Nothing was updated: {str(error)[:200]}"
         if any(i.get("candidate") != i.get("source") for i in _waiting(prepared)):
             return "failed", 25, "Nothing was updated: the waiting update is a new version, which waits for someone to choose it"
+        if any(not row.get("ready") for row in ref.get("snapshots") or []):
+            # Saved by a version that did not look at its snapshots (#1861), and not installed yet.
+            to("snapshotting")
+            return "running", 10, "Checking the snapshots before installing the update"
         to("updating", before=prepared["before"])
         updates.commit_prepared(prepared)
         _refresh(ns, name)
@@ -246,7 +335,7 @@ def resolve(item, checkpoint, now=None):
         if now - ref["rolled_at"] > ANSWER_WAIT:
             return _roll_back(item, to, f"it did not answer within {ANSWER_WAIT // 60} minutes of starting")
         return "running", 85, "Waiting for it to answer"
-    if phase == "rolling-back":
+    if phase in ("rolling-back", "rolled-back"):     # the second: stopped before its result was saved
         return _roll_back(item, to, ref.get("why") or "it failed after the update")
     return "failed", item.get("progress", 0), f"Unknown step {phase}"
 
@@ -283,23 +372,36 @@ def _snapshots_said(ref):
     if not snaps:
         return "It has no Longhorn volumes to snapshot." if not ref.get("skipped") else \
             f"{', '.join(ref['skipped'])} {'is' if len(ref['skipped']) == 1 else 'are'} not on Longhorn, so not snapshotted."
-    return "Snapshots from before the update: " + ", ".join(f"{s['claim']} ({s['snapshot']})" for s in snaps) + "."
+    for row in snaps:
+        if not row.get("ready"):      # installed by a version that did not look (#1861)
+            try:
+                row["ready"] = _snapshot_state(row)[0] == "ready"
+            except Exception:
+                pass                  # said as not confirmed
+    ready = [f"{s['claim']} ({s['snapshot']})" for s in snaps if s.get("ready")]
+    unsure = [s["claim"] for s in snaps if not s.get("ready")]
+    return " ".join(
+        (["Snapshots from before the update: " + ", ".join(ready) + "."] if ready else [])
+        + ([f"No usable snapshot from before the update could be confirmed for {', '.join(unsure)}."] if unsure else []))
 
 
 def _roll_back(item, to, why):
     ref = item["ref"]
-    if ref.get("phase") != "rolling-back":
-        to("rolling-back", why=why)
-    try:
-        updates.rollback(ref["namespace"], ref["name"])
-        _refresh(ref["namespace"], ref["name"])
-    except ValueError as error:
-        if "does not change" not in str(error):
-            return ("failed", 100, f"The update failed ({why}), and rolling back did not work either: "
-                    f"{str(error)[:160]}. Roll it back from Containers. {_snapshots_said(ref)}")
-    to("rolled-back")
-    return ("failed", 100, f"Rolled back: after the update {why}. The previous image is running again. "
-            f"{_snapshots_said(ref)} Restore them from Data Protection if the update changed its data.")
+    if ref.get("phase") != "rolled-back":
+        if ref.get("phase") != "rolling-back":
+            to("rolling-back", why=why)
+        try:
+            updates.rollback(ref["namespace"], ref["name"])
+            _refresh(ref["namespace"], ref["name"])
+        except ValueError as error:
+            if "does not change" not in str(error):
+                return ("failed", 100, f"The update failed ({why}), and rolling back did not work either: "
+                        f"{str(error)[:160]}. Roll it back from Containers. {_snapshots_said(ref)}")
+        to("rolled-back")
+    said = _snapshots_said(ref)
+    if any(row.get("ready") for row in ref.get("snapshots") or []):
+        said += " Restore them from Data Protection if the update changed its data."
+    return "failed", 100, f"Rolled back: after the update {why}. The previous image is running again. {said}"
 
 
 def _done(item, how):

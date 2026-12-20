@@ -166,6 +166,9 @@ class JobTests(unittest.TestCase):
                 return {"spec": {"csi": {"driver": "driver.longhorn.io", "volumeHandle": "pvc-1"}}}
             if path.endswith("/persistentvolumes/pv-nfs"):
                 return {"spec": {"nfs": {"server": "192.0.2.5"}}}
+            if "/snapshots/" in path:          # ready at once; test_autoupdate_snapshots.py has the rest
+                volume = next(v for v, name, _ in self.snapshots if path.endswith(f"/snapshots/{name}"))
+                return {"metadata": {"name": path.rsplit("/", 1)[1]}, "spec": {"volume": volume}, "status": {"readyToUse": True}}
             raise AssertionError(path)
         AU.bind(kget, None, self.updates, lambda: self.answer,
                 lambda volume, name, annotations: self.snapshots.append((volume, name, annotations)),
