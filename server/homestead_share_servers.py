@@ -97,6 +97,9 @@ def _migrate_samba_locked(legacy):
     new_dep = SHARES.configured_deployment(new_dep, rows, credentials)
     if old_service:
         new_service = _smb_new_object(old_service, SMB_NAME)
+        # What a failed cutover puts back, made now: putting back does not hang on
+        # a platform read that can fail by then (#620).
+        old_again = _smb_new_object(old_service, "samba")
     else:
         cfg = {"name": SMB_NAME, "container_name": SMB_NAME, "image": SAMBA_IMAGE,
                "namespace": SMB_NAMESPACE, "ports": [{"container": 445, "name": "smb", "expose": True}],
@@ -137,8 +140,7 @@ def _migrate_samba_locked(legacy):
             lambda: ksend("PATCH", new_dep_path, {"spec": {"replicas": 0}},
                           ctype="application/merge-patch+json") if made_dep else None,
             lambda: ksend("DELETE", new_svc_path) if made_service else None,
-            lambda: ksend("POST", f"/api/v1/namespaces/{SMB_NAMESPACE}/services",
-                          _smb_new_object(old_service, "samba")) if removed_service else None,
+            lambda: ksend("POST", f"/api/v1/namespaces/{SMB_NAMESPACE}/services", old_again) if removed_service else None,
             lambda: ksend("PATCH", old_dep_path, {"spec": {"replicas": replicas}},
                           ctype="application/merge-patch+json") if stopped_old else None,
             lambda: ksend("DELETE", new_dep_path) if made_dep else None,

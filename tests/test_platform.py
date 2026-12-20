@@ -328,6 +328,21 @@ class MultusUnreadTests(unittest.TestCase):
                 self.assertEqual([], calls, "an answer that was read is kept its five minutes")
 
 
+class AddressesWithoutAPlatformTests(unittest.TestCase):
+    """What a Service needs for its virtual IP is not guessed when the cluster could not be read."""
+
+    def setUp(self):
+        isolate(self)
+        PLATFORM.bind(failing("/apis", fake({"metallb.io"}, "v1.31.4+k3s1")))
+
+    def test_no_annotations_or_class_are_made_up(self):
+        for ask in (PLATFORM.vip_annotations, PLATFORM.vip_spec):
+            with self.subTest(ask=ask.__name__):
+                with self.assertRaisesRegex(ValueError, "could not read what this cluster runs"):
+                    ask("192.0.2.80")
+                self.assertEqual({}, ask(""), "a Service without one needs nothing")
+
+
 def setUpModule():
     """These tests leave the platform unbound with an empty cache. Other modules hold server.py's
     PLATFORM.detect, so put back the reader and the cache this file found."""

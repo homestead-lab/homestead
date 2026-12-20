@@ -27,6 +27,11 @@ RECENT = 30         # what a page that shows what the cluster has takes (detect(
 RETRY = 15          # after a failed read, the last good answer is used this long before asking again
 
 
+class Unread(ValueError):
+    """The cluster could not be read and nothing is known of it yet: asking
+    again later can succeed."""
+
+
 def bind(_kget):
     global kget
     kget = _kget
@@ -137,8 +142,8 @@ def detect(force=False):
             _cached["failed_at"] = time.time()      # when it failed: a read can hang for a while first
             if good is not None:
                 return good
-            raise ValueError(f"Homestead could not read what this cluster runs ({str(error)[:160]}); "
-                             "try again in a moment") from error
+            raise Unread(f"Homestead could not read what this cluster runs ({str(error)[:160]}); "
+                         "try again in a moment") from error
         if "multus" in value and value["multus"] is None:
             value["multus"] = (good or {}).get("multus")
             _cached.update(at=now - TTL, value=value, failed_at=time.time())
@@ -315,13 +320,12 @@ def join_guide():
 # with the sharing key it needs before two Services may share an address.
 # Never both kinds on one cluster: two controllers claiming the same Services
 # is how a cluster loses its addresses.
+# Not guessed when the cluster could not be read: detect() then raises, and
+# the Service is not written for a load balancer that may not be there.
 def vip_annotations(vip):
     if not vip:
         return {}
-    try:
-        p = detect()
-    except Exception:
-        p = {}
+    p = detect()
     if p.get("load_balancer") == "metallb":
         return {"metallb.universe.tf/loadBalancerIPs": vip, "metallb.universe.tf/allow-shared-ip": "homestead"}
     annotations = {"kube-vip.io/loadbalancerIPs": vip}
@@ -333,13 +337,11 @@ def vip_annotations(vip):
 def vip_spec(vip):
     """What a Service's spec needs for its VIP: kube-vip's class, where
     kube-vip takes only that class. k3s's ServiceLB leaves a Service with a
-    class alone, so the two never claim the same one."""
+    class alone, so the two never claim the same one - which is why a class
+    that could not be read is an error here, not "no class"."""
     if not vip:
         return {}
-    try:
-        cls = detect().get("vip_class") or ""
-    except Exception:
-        cls = ""
+    cls = detect().get("vip_class") or ""
     return {"loadBalancerClass": cls} if cls else {}
 
 
