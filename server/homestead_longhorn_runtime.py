@@ -157,7 +157,8 @@ def start(body):
     if body.get('confirm_capacity') is not True or not re.fullmatch('[a-f0-9]{24}', str(cfg['request_id'])):
         raise ValueError('Review and confirm runtime maintenance first')
     # The host first, as a disk change takes it: none runs there while this starts.
-    with HOST_LOCK.held(cfg['node'], 'The start of Longhorn runtime maintenance'), ops.transaction():
+    # The job store's lock is let go before the host is read (minutes at worst).
+    with HOST_LOCK.held(cfg['node'], 'The start of Longhorn runtime maintenance'):
         existing = _pending(cfg['node'])
         if existing:
             if existing['ref'].get('approval') != cfg['capacity_token']: raise ValueError('Open the saved runtime maintenance job')
@@ -165,9 +166,11 @@ def start(body):
         _conflicts(cfg['node'])
         plan = _plan(cfg['node'], cfg['disk'], cfg['request_id'])
         if not REVIEW.valid(cfg, _context(plan)): raise ValueError('Host or storage changed, or the review expired. Review again.')
-        item = ops.start(KIND, 'Move Longhorn runtime on ' + cfg['node'], {'kind':'Node','name':cfg['node']},
-                         '/nodes?node=' + cfg['node'] + '&section=storage',
-                         {**plan, 'phase':'queued', 'approval':cfg['capacity_token']}, 'Runtime move approved. The source files are kept.')
+        with ops.transaction():
+            _conflicts(cfg['node'])   # again, with the save: one on another host may have started meanwhile
+            item = ops.start(KIND, 'Move Longhorn runtime on ' + cfg['node'], {'kind':'Node','name':cfg['node']},
+                             '/nodes?node=' + cfg['node'] + '&section=storage',
+                             {**plan, 'phase':'queued', 'approval':cfg['capacity_token']}, 'Runtime move approved. The source files are kept.')
         return public(_saved(item['id']))
 
 

@@ -282,8 +282,13 @@ def start(body):
     if body.get('confirm_capacity') is not True or not re.fullmatch(r'[a-f0-9]{24}', str(cfg['request_id'])):
         raise ValueError('Review and confirm the allocation first')
     # The host first, as a disk change takes it: none runs there while this starts.
-    with HOST_LOCK.held(cfg['node'], 'The start of a storage allocation job'), ops.transaction():
-        for item in ops.stored():
+    # The job store's lock is let go before the host is read (up to 90 s): no job or
+    # disk change this one excludes can start while the host is held, and ops.start
+    # checks the saved jobs once more.
+    with HOST_LOCK.held(cfg['node'], 'The start of a storage allocation job'):
+        with ops.transaction():
+            saved = ops.stored()
+        for item in saved:
             if item.get('kind') == KIND and item.get('ref', {}).get('request_id') == cfg['request_id']:
                 if item['ref'].get('approval') != cfg['capacity_token']: raise ValueError('This request belongs to another review')
                 return public(item)

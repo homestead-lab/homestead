@@ -409,8 +409,12 @@ def start(body):
     if body.get('confirm_capacity') is not True or not re.fullmatch(r'[a-f0-9]{24}', request_id):
         raise ValueError('Review and confirm disk evacuation first')
     # The host first, as a disk change takes it: none runs there while this starts.
-    with HOST_LOCK.held(node, 'The start of a V2 preparation'), ops.transaction():
-        saved = ops.stored()
+    # The job store's lock is let go before the host is read (up to a minute):
+    # no job or disk change this one excludes can start while the host is held,
+    # and ops.start checks the saved jobs once more.
+    with HOST_LOCK.held(node, 'The start of a V2 preparation'):
+        with ops.transaction():
+            saved = ops.stored()
         prior = next((i for i in saved if i.get('kind') == KIND and i.get('ref', {}).get('request_id') == request_id), None)
         if prior:
             if prior['ref'].get('approval') != body.get('capacity_token') or (prior['ref']['node'], prior['ref']['disk']) != (node, disk):
@@ -498,7 +502,7 @@ def _same_volume(volume, row):
 
 
 def prepare_review(operation_id):
-    with ops.transaction():
+    with ops.job_held(operation_id):   # as prepare: the store is not held across its host script
         item = _saved(operation_id)
         ref = item['ref']
         if item.get('status') in ops.TERMINAL or ref['phase'] != 'awaiting-erase':
