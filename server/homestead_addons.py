@@ -97,7 +97,11 @@ def _kvm():
 
 
 def _multus():
-    return MULTUS.inspect(kget).get("agents_present", False)
+    state = MULTUS.inspect(kget)
+    if state["unread"]:
+        raise Held("Homestead could not read whether Multus is installed already, so nothing was installed. "
+                   "Try again in a moment.")
+    return state.get("agents_present", False)
 
 
 def _kubevirt_emulation():

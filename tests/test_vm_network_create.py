@@ -1,5 +1,6 @@
 import copy, json, sys, unittest, urllib.error
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_networking as NET
 import homestead_network_vms as VMNET
@@ -28,8 +29,8 @@ class VmNetworkFixture(unittest.TestCase):
                 return {"items": [{"metadata": {"name": "mgmt"}}]}
             if path == VMNET.NAD_API + "/network-attachment-definitions" and self.multus:
                 return {"resources": []}
-            if path == "/apis/apps/v1/namespaces/kube-system/daemonsets" and self.multus:
-                return {"items": [{"metadata": {"name": "multus", "generation": 1}, "status": {
+            if path == "/apis/apps/v1/namespaces/kube-system/daemonsets":
+                return {"items": [] if not self.multus else [{"metadata": {"name": "multus", "generation": 1}, "status": {
                     "observedGeneration": 1, "desiredNumberScheduled": 2, "updatedNumberScheduled": 2, "numberAvailable": 2}}]}
             raise urllib.error.HTTPError(path, 404, "missing", {}, None)
         keep_bound(self, NET)   # put back what NET.bind() sets
@@ -89,6 +90,29 @@ class HostInterfaceNetworkTests(HostInterfaceFixture):
         self.assertTrue(options["multus"])
         self.assertEqual(["eth0", "br0", "enp2s0"], [row["name"] for row in options["interfaces"]])
         self.assertEqual(["n1", "n2"], options["interfaces"][0]["nodes"])
+
+    def test_what_could_not_be_read_is_not_said_to_be_missing(self):
+        whole = VMNET.STATE.kget
+        for unread in (VMNET.CLUSTER_NETWORKS, VMNET.NAD_API + "/network-attachment-definitions",
+                       "/apis/apps/v1/namespaces/kube-system/daemonsets"):
+            with self.subTest(unread=unread):
+                def get(path, unread=unread):
+                    if path == unread:
+                        raise urllib.error.HTTPError(path, 503, "unavailable", {}, None)
+                    return whole(path)
+                with mock.patch.object(VMNET.STATE, "kget", get):
+                    self.assertIn("could not read", VMNET.vm_network_options(self.PROBES)["unread"])
+                    with self.assertRaisesRegex(ValueError, "could not read"):
+                        self.make(interface="eth0")
+                self.assertEqual([], self.sent)
+
+    def test_options_that_were_read_say_nothing_is_unread(self):
+        self.assertEqual("", VMNET.vm_network_options(self.PROBES)["unread"])
+        self.multus = False
+        options = VMNET.vm_network_options(self.PROBES)
+        self.assertEqual(("", False), (options["unread"], options["multus"]))
+        with self.assertRaisesRegex(ValueError, "Multus is not installed"):
+            self.make(interface="eth0")
 
     def test_a_host_bridge_carries_vms_and_containers(self):
         self.bridge_everywhere()
