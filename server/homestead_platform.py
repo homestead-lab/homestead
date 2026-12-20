@@ -401,9 +401,32 @@ def metallb_pools():
     return pools
 
 
+class _NotChecked(Exception):
+    """Check now gave up on a read another caller holds: what it was given is
+    from before, and is not kept as a check (homestead_forced keeps no error)."""
+    def __init__(self, value):
+        super().__init__("the platform was not read in time")
+        self.value = value
+
+
+def _checked(olds, value):
+    """value, from a check that read the cluster; _NotChecked when the check
+    gave up and was given what was known before (olds: DEADLINE.olds() before)."""
+    if DEADLINE.olds() > olds:
+        raise _NotChecked(value)
+    return value
+
+
 def _platform_route(request):
     if (request.query.get("force") or [""])[0] == "1":
-        return FORCED.run("platform", lambda: detect(force=True))
+        olds = DEADLINE.olds()
+        try:
+            # The count is read before detect() runs: arguments go left to right.
+            return FORCED.run("platform", lambda: _checked(DEADLINE.olds(), detect(force=True)))
+        except _NotChecked as old:
+            if DEADLINE.olds() == olds:
+                DEADLINE.note_old()     # a caller that shared the check that gave up
+            return old.value
     return detect()
 
 

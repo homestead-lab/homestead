@@ -163,6 +163,17 @@ class SlowPlatformReadThroughPagesTests(SlowPlatformRead):
         self.assertEqual((OLD, 0), (asked.answer, asked.cuts))
         self.assertLess(asked.took, 1.2, "it waited its whole time although the answer was known")
 
+    def test_a_check_now_that_gave_up_is_not_kept_as_checked(self):
+        self.known()
+        self.slow_read()
+        forced = self.page(mock.Mock(query={"force": ["1"]}))
+        with mock.patch.object(KUBE, "OBJECT_TIMEOUT", 0.1):
+            self.assertEqual(OLD, self.request(forced, seconds=0.3).answer.body)
+        self.finish()
+        again = self.request(forced, seconds=15).answer
+        self.assertEqual("k3s", again["distribution"], "the next Check now reads the cluster")
+        self.assertNotEqual(OLD, again)
+
     def test_a_known_answer_served_in_place_of_a_new_one_says_it_is_old(self):
         self.known()
         self.slow_read()
