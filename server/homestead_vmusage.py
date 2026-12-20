@@ -173,9 +173,9 @@ def sample(fetch=None, now=None):
         else:
             io.update(counts)
     with _lock:
-        if io or not failed:
-            _readings.append({"at": now, "io": io})
-            del _readings[:-2]
+        # Kept also when no host answered: an earlier rate is not shown as now's.
+        _readings.append({"at": now, "io": io})
+        del _readings[:-2]
         _note["io"] = (f"virt-handler on {', '.join(failed)} did not answer, so disk traffic there is unknown"
                        if failed else "" if handlers
                        else "KubeVirt's pods could not be read, so disk traffic is unknown" if unread

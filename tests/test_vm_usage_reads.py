@@ -139,6 +139,26 @@ class WhichPodsTests(Cluster):
                     self.assertIn("could not be read", U.usage(now=1000)[1])
 
 
+class NoAnswerTests(Cluster):
+    def test_a_host_that_stops_answering_shows_no_reading(self):
+        for others in (0, 1):
+            with self.subTest(other_hosts=others):
+                U._readings.clear()
+                self.cluster(kubevirt(), daemonset(), handler("n1", "192.0.2.1"),
+                             *[handler("n2", "192.0.2.2")] * others)
+
+                def fetch(ip, count, up=True):
+                    if ip == "192.0.2.1" and not up:
+                        raise OSError("connection refused")
+                    return counters(count, count, "pihole" if ip == "192.0.2.1" else "other")
+                for now, up, shown in ((1000, True, False), (1030, True, True), (1060, False, False),
+                                       (1090, True, False), (1120, True, True)):
+                    U.sample(fetch=lambda ip: fetch(ip, now, up), now=now)
+                    got, note = U.usage(now=now + 1)
+                    self.assertEqual(shown, VM in got, f"at {now}")
+                    self.assertEqual(not up, "n1 did not answer" in note)
+
+
 class Answers(http.server.BaseHTTPRequestHandler):
     """virt-handler's /metrics on each loopback address: server.answers[ip]
     writes the body."""
