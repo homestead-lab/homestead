@@ -9,6 +9,8 @@ Design notes, because the choices matter more than the code:
   Homestead's pod restarts on every deploy; server-side sessions would log
   everyone out each time. The signing key lives in the same Secret as the
   users, so tokens survive a restart but die if the Secret is rotated.
+* Signing out ends that one session on every copy of Homestead: the accounts
+  Secret lists the sessions ended until they would have run out (end_session).
 * Every user record carries a `ver`. Bumping it invalidates that user's
   existing tokens — that is how "log out everywhere" and password changes work.
 * Login is rate-limited per client address. It is a lab tool, but an
@@ -98,6 +100,18 @@ BODY_LIMITS = {"/api/auth/login": 4096}
 # bytes each) beside a username of MAX_USERNAME. Sign-in itself checks no
 # maximum, so a longer password saved before still signs in while it fits.
 MAX_PASSWORD = 256
+# Sessions ended by signing out, listed until no token of theirs can be valid.
+# 500 cover one sign-out every 94 s for the 13 hours an ordinary session is
+# listed, so a script that signs in and out leaves the person's own sessions be.
+ENDED_PER_ACCOUNT = 500
+ENDED_TOTAL = 5000      # about 250 KB of the Secret's 1 MiB
+ENDED_EVERYWHERE = "Signed out so often that every session of this account was ended."
+ENDED_SPARE = 3600      # a copy that has not read the sign-out yet may still extend the session
+# A Secret holds at most 1 MiB of data. A save that would not fit is refused
+# here with words, after the sessions that ran out have made what room they can.
+SECRET_LIMIT = 1024 * 1024
+STORE_FULL = ("Homestead's accounts are full, so this was not saved. "
+              "Make a dashboard smaller, or try again in a few minutes.")
 TOO_MANY = "too many attempts — wait a few minutes"
 MAX_STALE_SECONDS = 30
 # After a failed read the last good copy is used, without asking the cluster
@@ -164,6 +178,10 @@ class WrongPassword(PermissionError):
 
 class StoreConflict(ValueError):
     """The accounts changed on another replica between reading and saving."""
+
+
+class StoreFull(ValueError):
+    """Saving would take the accounts past what a Secret holds."""
 
 
 def _wait_bound(in_request):
@@ -288,11 +306,29 @@ def _read_store(started):
     return data
 
 
+def _fitting(data):
+    """store.json for data, within SECRET_LIMIT. When it is over, ended sessions
+    that ran out or whose account is gone are dropped first, as no token of
+    theirs can be valid; StoreFull when that is not enough."""
+    encoded = json.dumps({k: v for k, v in data.items() if k != "_rv"}).encode()
+    if len(encoded) <= SECRET_LIMIT:
+        return encoded
+    if data.get("ended_sessions"):
+        now = int(time.time())
+        here = {_account_id(data, name, user) for name, user in (data.get("users") or {}).items()}
+        ended = {account: [row for row in rows if row[2] > now]
+                 for account, rows in data["ended_sessions"].items() if account in here}
+        data["ended_sessions"] = {account: rows for account, rows in ended.items() if rows}
+        encoded = json.dumps({k: v for k, v in data.items() if k != "_rv"}).encode()
+        if len(encoded) <= SECRET_LIMIT:
+            return encoded
+    raise StoreFull(STORE_FULL)
+
+
 def _save(data):
-    stored = {k: v for k, v in data.items() if k != "_rv"}
     body = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
             "metadata": {"name": SECRET_NAME(), "namespace": NS},
-            "data": {"store.json": base64.b64encode(json.dumps(stored).encode()).decode()}}
+            "data": {"store.json": base64.b64encode(_fitting(data)).decode()}}
     if data.get("_rv"):
         body["metadata"]["resourceVersion"] = data["_rv"]
     try:
@@ -505,12 +541,13 @@ def change_password(username, old, new, addr="", browser=None):
     except WrongPassword:
         raise PermissionError("current password is incorrect") from None
     identity = (_account_id(checked, username, u), u.get("ver", 1))
-    data = _load(force=True, allow_stale=False)
+    data = copy.deepcopy(_load(force=True, allow_stale=False))   # changed only once saved
     u = data.get("users", {}).get(username)
     if not u or identity != (_account_id(data, username, u), u.get("ver", 1)):
         raise PermissionError("The account changed at the same moment. Try again.")
     salt = base64.b64encode(secrets.token_bytes(16)).decode()
-    u.update(salt=salt, hash=_hash(new, salt), ver=u.get("ver", 1) + 1)
+    _raise_version(data, username)
+    u.update(salt=salt, hash=_hash(new, salt))
     _save(data)
     SESSIONS.revoke(username)
     return {"ok": True, "note": "other sessions signed out"}
@@ -703,9 +740,11 @@ def _sign(payload_b64, key):
         hmac.new(key, payload_b64.encode(), hashlib.sha256).digest()).decode().rstrip("=")
 
 
-def issue_token(username, remember=False, started=None, identity=None):
+def issue_token(username, remember=False, started=None, identity=None, sid=None):
     """A signed session. `started` carries the original sign-in time forward
-    through every refresh, so the absolute window cannot be extended by use."""
+    through every refresh, so the absolute window cannot be extended by use.
+    So does `sid`, the session's id. A session from before ids had none, and
+    is known by its account and sign-in time (_ended)."""
     data = _load()
     u = data["users"][username]
     if identity is not None and identity != (_account_id(data, username, u), u.get("ver", 1)):
@@ -715,8 +754,61 @@ def issue_token(username, remember=False, started=None, identity=None):
                "format": 2, "r": u.get("role", "admin"),
                "iat": int(started or now), "rem": bool(remember),
                "exp": now + idle_ttl(remember)}
+    sid = sid or (None if started else secrets.token_urlsafe(12))
+    if sid:
+        payload["sid"] = sid        # a release that does not know it ignores it
     raw = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     return f"{raw}.{_sign(raw, _signing_key(data))}"
+
+
+def refresh_token(who):
+    """The same session (verify_token's answer), its idle window begun again."""
+    return issue_token(who["user"], who["remember"], who["started"], sid=who.get("sid"))
+
+
+def _ended(data, account, started, sid):
+    """Whether someone signed out of this session. Only an id tells apart two
+    sessions begun in the same second. One side may have none: a session from
+    before ids, or one that an older copy extended, which drops the id."""
+    return any(began == started and (not sid or not gone or gone == sid)
+               for began, gone, _ in (data.get("ended_sessions") or {}).get(account, ()))
+
+
+def _raise_version(data, username):
+    """End every session of username: their tokens carry the version before."""
+    u = data["users"][username]
+    (data.get("ended_sessions") or {}).pop(_account_id(data, username, u), None)
+    u["ver"] = u.get("ver", 1) + 1
+
+
+def end_session(who):
+    """Sign out of one session (verify_token's answer), on every copy. Kept with
+    the accounts until any token of it has run out. When the list is full, every
+    session of the account ends instead, which needs no list: then True."""
+    for _ in range(4):
+        data = copy.deepcopy(_load(force=True, allow_stale=False))
+        users, now = data.get("users", {}), int(time.time())
+        u = users.get(who["user"])
+        if not u or _account_id(data, who["user"], u) != who["account"]:
+            return              # the account is gone, and its sessions with it
+        here = {_account_id(data, name, user) for name, user in users.items()}
+        ended = {account: [row for row in rows if row[2] > now]
+                 for account, rows in (data.get("ended_sessions") or {}).items() if account in here}
+        data["ended_sessions"] = ended = {account: rows for account, rows in ended.items() if rows}
+        if (len(ended.get(who["account"], ())) >= ENDED_PER_ACCOUNT
+                or sum(map(len, ended.values())) >= ENDED_TOTAL):
+            _raise_version(data, who["user"])
+            everywhere = True
+        else:
+            everywhere = False
+            until = max(who["expires"], now + idle_ttl(who["remember"])) + ENDED_SPARE
+            ended.setdefault(who["account"], []).append([who["started"], who.get("sid") or "", until])
+        try:
+            _save(data)
+            return everywhere
+        except StoreConflict:
+            continue
+    raise StoreConflict("The accounts are busy. Try signing out again.")
 
 
 def verify_token(token, force=False):
@@ -749,11 +841,15 @@ def verify_token(token, force=False):
     if (not u or u.get("ver", 1) != payload.get("v") or
             payload.get("account") != _account_id(data, payload["u"], u)):
         return None          # password changed or user removed
+    sid = payload.get("sid") if isinstance(payload.get("sid"), str) else ""
+    if _ended(data, payload["account"], started, sid):
+        return None          # signed out
     window = idle_ttl(remember)
     # role is re-read from the store, never trusted from the token, so a
     # demotion takes effect immediately rather than at the next sign-in
     return {"user": payload["u"], "role": u.get("role", "admin"),
             "remember": remember, "started": started or int(now),
+            "account": payload["account"], "sid": sid,
             "expires": int(payload["exp"]),
             "stale": (payload["exp"] - now) < window * REFRESH_AFTER}
 
@@ -821,10 +917,11 @@ def login_read_only(username, password, addr, remember=False, browser=None):
 
 
 def logout_everywhere(username):
-    data = _load(force=True)
+    # A copy: the accounts this copy holds change only once the save succeeds.
+    data = copy.deepcopy(_load(force=True))
     u = data.get("users", {}).get(username)
     if u:
-        u["ver"] = u.get("ver", 1) + 1
+        _raise_version(data, username)
         _save(data)
         SESSIONS.revoke(username)
     return {"ok": True}

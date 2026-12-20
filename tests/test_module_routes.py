@@ -39,6 +39,7 @@ INLINE_ROUTES = (
     ("ANY", "/api/fleet/home", "not a route here: the guard checks it before routing"),
     ("ANY", "/api/v1/", "not a route here: the guard checks it before routing"),
     ("ANY", "/api/auth/login", "not a route here: the guard checks it before routing"),
+    ("ANY", "/api/auth/logout", "not a route here: _guard signs out while boot is pending; the route is in homestead_auth_routes"),
     ("ANY", "/api/auth/setup", "not a route here: the guard checks it before routing"),
     ("ANY", "/api/auth/state", "not a route here: the guard checks it before routing"),
     ("ANY", "/api/auth/", "not a route: a prefix _send tests before it hides a diagnostic report"),
