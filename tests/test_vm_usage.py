@@ -114,8 +114,8 @@ from rebind import keep_bound
 
 
 class HandlerPoolTests(unittest.TestCase):
-    """virt-handlers are read at the same time with a short timeout, so one
-    that does not answer adds at most that timeout to the sampler (#976)."""
+    """virt-handlers are read two at a time with a short timeout, so one that
+    does not answer does not hold up the others (#976)."""
 
     def setUp(self):
         hosts = [(f"node-{i}", f"192.0.2.{i + 1}") for i in range(3)]
@@ -123,7 +123,7 @@ class HandlerPoolTests(unittest.TestCase):
         U.bind(lambda path: kubevirt_pods(path, hosts) or {"items": []})
         U._readings.clear()
 
-    def test_handlers_are_read_at_the_same_time(self):
+    def test_a_silent_handler_does_not_hold_up_the_others(self):
         lock, running, most = threading.Lock(), [0], [0]
 
         def fetch(ip):
@@ -138,8 +138,8 @@ class HandlerPoolTests(unittest.TestCase):
             return metrics(1, 1, 1)
         started = time.monotonic()
         U.sample(fetch=fetch, now=1000)
-        self.assertLess(time.monotonic() - started, 0.9, "three handlers at 0.4 s were read one after another")
-        self.assertEqual(3, most[0])
+        self.assertLess(time.monotonic() - started, 1.1, "three handlers at 0.4 s were read one after another")
+        self.assertEqual(2, most[0])
         self.assertIn("node-1", U.usage(now=1000)[1], "the one that did not answer is named")
 
     def test_the_timeout_is_short_but_not_too_short(self):

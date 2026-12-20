@@ -63,6 +63,7 @@ COVERED = {
     "homestead_ipam": "OutboundFetchTests.test_unifi_console",
     "homestead_move": "OutboundFetchTests.test_another_homestead",
     "homestead_validated": "OutboundFetchTests.test_validated_versions_list",
+    "homestead_vmusage": "test_vm_usage_reads.py OverASocketTests",
 }
 
 TOKEN = "t0ken"

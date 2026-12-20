@@ -7,8 +7,8 @@ asked for, with that reading's state, so neither lags behind it (#928). Disk
 traffic is not in the metrics API: KubeVirt's virt-handler on each node
 counts every VM's reads and writes, and publishes the counts on its metrics
 endpoint. A count becomes a rate between two readings, so readings are taken
-in the background every half minute, and the page shows the rate between the
-last two.
+in the background every half minute, on a thread of their own (sample_apart),
+and the page shows the rate between the last two.
 
 Each part is best effort: a cluster without metrics-server has no CPU or
 memory figures, and one whose virt-handler cannot be reached from Homestead
@@ -19,9 +19,9 @@ import ssl
 import threading
 import time
 import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import homestead_fetch as FETCH
 import homestead_kube as KUBE
 import homestead_kube_metrics as KUBE_METRICS
 from homestead_kubevirt_cr import KUBEVIRTS
@@ -30,17 +30,24 @@ import homestead_memory as MEMORY
 kget = None
 HANDLER = "virt-handler"
 PORT = 8443
-TIMEOUT = 3
-MAX_WORKERS = 8
-READ = "kubevirt_vmi_storage_read_traffic_bytes_total"
-WRITE = "kubevirt_vmi_storage_write_traffic_bytes_total"
+TIMEOUT = 3           # seconds one wait on the socket may take
+SECONDS = 5           # and the whole answer, from connecting to its last byte
+# Not measured on a real host: an estimate of 200 bytes a series and 200 series
+# a VM gives 8 MB for 200 VMs, on a host set to take that many pods.
+LIMIT = 16 << 20
+# Answers held at once. Together with LIMIT this bounds the memory a sample
+# takes: homestead_fetch holds an answer twice while it joins the pieces.
+MAX_WORKERS = 2
+READ = b"kubevirt_vmi_storage_read_traffic_bytes_total"
+WRITE = b"kubevirt_vmi_storage_write_traffic_bytes_total"
 # Rates from readings further apart than this say little about now.
 STALE = 180
 _lock = threading.Lock()
+_turn = threading.Lock()    # held while sample_apart's thread runs
 _readings = []        # the last two: {"at": time, "io": {(ns, vm): [read, write]}}
 _note = {"io": ""}
-LINE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)\{([^}]*)\}\s+([-+0-9.eE]+|NaN)')
-LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+LINE = re.compile(rb'^(' + READ + b'|' + WRITE + rb')\{([^}\n]*)\}[ \t]+([-+0-9.eE]+|NaN)', re.M)
+LABEL = re.compile(rb'(\w+)="((?:[^"\\]|\\.)*)"')
 
 
 def bind(_kget):
@@ -63,15 +70,15 @@ def _cores(value):
 _bytes = MEMORY.quantity_bytes
 
 
-def parse_io(text):
-    """Each VM's bytes read and written so far, summed over its drives."""
+def parse_io(answer):
+    """Each VM's bytes read and written so far, summed over its drives. The
+    answer stays bytes: as text it could take four times the memory."""
     out = {}
-    for line in str(text or "").splitlines():
-        match = LINE.match(line)
-        if not match or match.group(1) not in (READ, WRITE) or match.group(3) == "NaN":
+    for match in LINE.finditer(answer if isinstance(answer, bytes) else str(answer or "").encode()):
+        if match.group(3) == b"NaN":
             continue
         labels = dict(LABEL.findall(match.group(2)))
-        key = (labels.get("namespace", ""), labels.get("name", ""))
+        key = tuple(labels.get(name, b"").decode("utf-8", "replace") for name in (b"namespace", b"name"))
         if not key[1]:
             continue
         row = out.setdefault(key, [0.0, 0.0])
@@ -85,18 +92,19 @@ def _fetch(ip):
     # reads them; only counters come back, and nothing is sent.
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    with urllib.request.urlopen(f"https://{ip}:{PORT}/metrics", context=context, timeout=TIMEOUT) as response:
-        return response.read().decode("utf-8", "replace")
+    return FETCH.get(f"https://{ip}:{PORT}/metrics", context=context, limit=LIMIT, seconds=SECONDS,
+                     timeout=TIMEOUT, what="virt-handler's answer").body
 
 
 def _read_handlers(handlers, fetch):
-    """[(pod, its /metrics text or None)] for every handler, read at the same time."""
+    """[(pod, its VMs' counts or None)] for every handler, MAX_WORKERS
+    at a time. Each answer is dropped once its counts are out."""
     if not handlers:
         return []
 
     def one(pod):
         try:
-            return pod, fetch(pod["status"]["podIP"])
+            return pod, parse_io(fetch(pod["status"]["podIP"]))
         except Exception:
             return pod, None
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(handlers))) as pool:
@@ -157,13 +165,13 @@ def sample(fetch=None, now=None):
         handlers = _handlers()
     except Exception:
         handlers, unread = [], True
-    # Every handler at once (#976): one that does not answer adds TIMEOUT
-    # to the sampler's turn, not TIMEOUT for each one before it.
-    for pod, text in _read_handlers(handlers, fetch):
-        if text is None:
+    # MAX_WORKERS handlers at once (#976): one that does not answer holds up
+    # one of them, for SECONDS at most.
+    for pod, counts in _read_handlers(handlers, fetch):
+        if counts is None:
             failed.append((pod.get("spec") or {}).get("nodeName") or pod["status"]["podIP"])
         else:
-            io.update(parse_io(text))
+            io.update(counts)
     with _lock:
         if io or not failed:
             _readings.append({"at": now, "io": io})
@@ -172,6 +180,28 @@ def sample(fetch=None, now=None):
                        if failed else "" if handlers
                        else "KubeVirt's pods could not be read, so disk traffic is unknown" if unread
                        else "no virt-handler found to read disk traffic from")
+
+
+def sample_apart():
+    """sample() on a thread of its own, so a slow host does not hold up the
+    caller, which also builds the pages. One at a time: while the last one
+    still runs, nothing is started. Returns whether one was."""
+    if not _turn.acquire(blocking=False):
+        return False
+
+    def run():
+        try:
+            sample()
+        except Exception as error:
+            print(f"VM usage: {str(error)[:160]}", flush=True)
+        finally:
+            _turn.release()
+    try:
+        threading.Thread(target=run, name="vm-usage", daemon=True).start()
+    except RuntimeError:        # no thread to be had now: the next turn tries again
+        _turn.release()
+        return False
+    return True
 
 
 def usage(now=None):

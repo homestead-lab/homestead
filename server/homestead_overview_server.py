@@ -112,17 +112,14 @@ VMUSAGE_EVERY = 30
 
 def _sampler_round(state, now=None):
     """One turn of the sampler: each VM's disk traffic every VMUSAGE_EVERY s
-    on every replica, and on the leader the page snapshot's cycle (#705).
+    on every replica, on a thread of its own, and on the leader the page snapshot's cycle (#705).
     Returns how long to wait before the next turn."""
     now = time.monotonic() if now is None else now
     # Each VM's disk traffic is a count, and a rate needs two readings.
     # Every replica keeps its own, in memory, for the pages it answers.
     if now - state.get("usage", now - VMUSAGE_EVERY) >= VMUSAGE_EVERY:
         state["usage"] = now
-        try:
-            VMUSAGE.sample()
-        except Exception:
-            pass
+        VMUSAGE.sample_apart()
     # The pages' reads and the dashboard history are the leader's; a standby
     # replica's full scan of the cluster would be thrown away (#621).
     try:
