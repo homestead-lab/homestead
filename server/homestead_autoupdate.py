@@ -115,21 +115,33 @@ def offered(report, ns, name):
                   for i in entry.get("images") or [] if i.get("available"))
 
 
-def _snapshots_failed(status, phase, rows):
-    """Whether a job stopped on a snapshot Longhorn had already taken on."""
-    return status == "failed" and phase == "snapshotting" and any(row.get("asked") for row in rows or [])
+def _failed_for_this_window(status, phase, rows):
+    """Whether a job failed in a way that trying the same update again soon would
+    only repeat: it was rolled back, or stopped on a snapshot Longhorn had already
+    taken on (each try leaves another snapshot behind)."""
+    return status == "failed" and (phase in ("rolling-back", "rolled-back")
+                                   or phase == "snapshotting" and any(row.get("asked") for row in rows or []))
+
+
+def _held_said(ref, now):
+    """That a job which just failed holds its update off, for its message, or ""."""
+    if not _failed_for_this_window("failed", ref.get("phase"), ref.get("snapshots")) \
+            or (ref.get("window_closes") or 0) <= now:
+        return ""
+    return ("While this job stays in the job list, it is not tried again for this app until the update window "
+            "closes, unless a newer update appears.")
 
 
 def _held_here(operations, report, w, now):
     """Whether a person cancelled this app's update in this opening of the
     window (#1716), or it stopped because a snapshot did not become ready
-    (#1861: each try leaves another snapshot behind), and the same update still
-    waits: it is not started again until the window closes or a newer update
-    appears."""
+    or it was rolled back (#1861), and the same update still waits: it is not
+    started again until the window closes or a newer update appears. A person can
+    install it at any time."""
     said = offered(report, w["ns"], w["name"])
     for o in operations or []:
         view = o.get("auto_update") or {}
-        if (o.get("kind") == KIND and (o.get("status") == "cancelled" or _snapshots_failed(
+        if (o.get("kind") == KIND and (o.get("status") == "cancelled" or _failed_for_this_window(
                     o.get("status"), view.get("phase"), view.get("snapshots")))
                 and (view.get("namespace"), view.get("name")) == (w["ns"], w["name"])
                 and (view.get("window_closes") or 0) > now and view.get("offered") == said):
@@ -191,11 +203,8 @@ def _snapshot_state(row):
 
 def _not_updated(ref, now, why):
     """Stop before the install, saying when the update is tried again."""
-    said = f"Nothing was updated: {why}"
-    if _snapshots_failed("failed", ref.get("phase"), ref.get("snapshots")) and (ref.get("window_closes") or 0) > now:
-        said += (". While this job stays in the job list, it is not tried again for this app until the update window "
-                 "closes, unless a newer update appears")
-    return "failed", 10, said
+    held = _held_said(ref, now)
+    return "failed", 10, f"Nothing was updated: {why}" + (f". {held}" if held else "")
 
 
 def _take_snapshots(ref, to, now):
@@ -317,10 +326,10 @@ def resolve(item, checkpoint, now=None):
                     return ("failed", 100, f"Not rolled back: its new pods are still waiting for {apps} (Starts after), "
                             f"which the previous image would wait for too. They start once {apps} is ready. "
                             f"{_snapshots_said(ref)}")
-                return _roll_back(item, to, f"its new pods were not ready after {ROLLOUT_WAIT // 60} minutes")
+                return _roll_back(item, to, now, f"its new pods were not ready after {ROLLOUT_WAIT // 60} minutes")
             return "running", 55, "Waiting for the new pods to be ready"
         if not _rolled_out(dep):
-            return _roll_back(item, to, "its new pods stopped being ready")
+            return _roll_back(item, to, now, "its new pods stopped being ready")
         state = uptime_report().get(f"{ns}/{name}") or {}
         last = state.get("last") or {}
         fresh = (last.get("at") or 0) > ref["rolled_at"]
@@ -331,12 +340,12 @@ def resolve(item, checkpoint, now=None):
         if fresh and state.get("state") in ("up", "slow"):
             return _done(item, "it is answering again")
         if fresh and state.get("state") == "down":
-            return _roll_back(item, to, f"it stopped answering ({last.get('error') or 'no answer'})")
+            return _roll_back(item, to, now, f"it stopped answering ({last.get('error') or 'no answer'})")
         if now - ref["rolled_at"] > ANSWER_WAIT:
-            return _roll_back(item, to, f"it did not answer within {ANSWER_WAIT // 60} minutes of starting")
+            return _roll_back(item, to, now, f"it did not answer within {ANSWER_WAIT // 60} minutes of starting")
         return "running", 85, "Waiting for it to answer"
     if phase in ("rolling-back", "rolled-back"):     # the second: stopped before its result was saved
-        return _roll_back(item, to, ref.get("why") or "it failed after the update")
+        return _roll_back(item, to, now, ref.get("why") or "it failed after the update")
     return "failed", item.get("progress", 0), f"Unknown step {phase}"
 
 
@@ -385,7 +394,7 @@ def _snapshots_said(ref):
         + ([f"No usable snapshot from before the update could be confirmed for {', '.join(unsure)}."] if unsure else []))
 
 
-def _roll_back(item, to, why):
+def _roll_back(item, to, now, why):
     ref = item["ref"]
     if ref.get("phase") != "rolled-back":
         if ref.get("phase") != "rolling-back":
@@ -401,6 +410,9 @@ def _roll_back(item, to, why):
     said = _snapshots_said(ref)
     if any(row.get("ready") for row in ref.get("snapshots") or []):
         said += " Restore them from Data Protection if the update changed its data."
+    held = _held_said(ref, now)
+    if held:
+        said += f" {held} You can still install it from Containers."
     return "failed", 100, f"Rolled back: after the update {why}. The previous image is running again. {said}"
 
 

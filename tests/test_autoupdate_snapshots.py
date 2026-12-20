@@ -14,6 +14,9 @@ import homestead_kube as K
 import homestead_longhorn as LH
 import homestead_longhorn_volumes as LH_VOLUMES
 import homestead_names as NAMES
+import homestead_update_checks as CHECKS
+import homestead_update_registry as REGISTRY
+import homestead_updates as UPDATES
 from rebind import keep_bound
 from test_job_cancel import OPS, Store
 
@@ -335,6 +338,84 @@ class SnapshotsFirst(Store):
         self.stopped(item, "the snapshot of web-a could not be made")
         self.assertNotIn("not tried again", item["message"])
         self.assertIsNotNone(self.pick("sha256:one")[0])
+
+
+class RolledBackOnce(Store):
+    """The whole round trip with the real update check, rollout and roll-back on the
+    fake API: only the registry's answers and the app's pods are stand-ins."""
+    OLD, NEW = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+
+    def setUp(self):
+        super().setUp()
+        for module in (AU, UPDATES):
+            keep_bound(self, module)
+        for registry in (OPS.RESOLVERS, OPS.CANCEL_BLOCKS, OPS.CANCELLERS):
+            self.enterContext(mock.patch.dict(registry))
+        self.now, self.remote = 1_000_000.0, self.NEW
+        self.enterContext(mock.patch.object(AU.time, "time", lambda: self.now))
+        # A tag answers with its newest build, a digest with itself.
+        self.enterContext(mock.patch.object(REGISTRY, "manifest_info", lambda ref, *a, **k: {
+            "digest": ref.split("@")[1] if "@" in ref else self.remote, "children": []}))
+        self.enterContext(mock.patch.object(REGISTRY, "_secret_credentials", lambda *a, **k: {}))
+        self.enterContext(mock.patch.object(CHECKS, "refresh_soon", lambda ns, name: None))
+        self.enterContext(mock.patch.object(UPDATES, "refresh_soon", lambda ns, name: None))
+        UPDATES.bind(K.kget, K.ksend, "lab", self.tmp.name)
+        AU.bind(K.kget, K.ksend, UPDATES, lambda: {}, None, None, None, NAMES)
+        AU.register(OPS)
+        self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment",
+                       "metadata": {"namespace": "lab", "name": "web", "uid": "dep-web",
+                                    "annotations": {"homestead.io/update-mode": "auto",
+                                                    UPDATES.TRACKED: json.dumps({"app": f"{IMAGE}:latest"})}},
+                       "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "web"}}, "template": {
+                           "metadata": {"labels": {"app": "web"}},
+                           "spec": {"containers": [{"name": "app", "image": f"{IMAGE}@{self.OLD}"}]}}},
+                       "status": {"replicas": 1}})
+        self.closes = self.now + 4 * 3600
+
+    def a_minute(self):
+        """The leader's auto-update tick, then a round of the jobs loop."""
+        self.now += 60
+        row = {"ns": "lab", "name": "web", "update_mode": "auto", "desired": 1, "ready": 1}
+        report = {"workloads": [CHECKS._check_deployment(K.kget(DEP), [], True, persist=False)]}
+        if AU.pick([row], report, {}, OPS.snapshot(), self.now < self.closes, "maintenance_window"):
+            OPS.start(AU.KIND, "Update web automatically", {"kind": "Deployment", "name": "web", "namespace": "lab"}, "/",
+                      {"namespace": "lab", "name": "web", "phase": "snapshot",
+                       "offered": AU.offered(report, "lab", "web"), "window_closes": self.closes})
+        OPS.tick(lambda: True)
+
+    def images(self):
+        """The image of each rollout sent, in order."""
+        return [body["spec"]["template"]["spec"]["containers"][0]["image"].split("@")[1]
+                for path, body in self.sent("PUT") if path == DEP]
+
+    def test_an_update_that_was_rolled_back_is_not_installed_again_in_the_same_window(self):
+        for _ in range(60):          # its new pods never become ready
+            self.a_minute()
+        self.assertEqual([self.NEW, self.OLD], self.images(), "installed once and rolled back once")
+        jobs = [job for job in OPS.snapshot() if job["kind"] == AU.KIND]
+        self.assertEqual(["failed"], [job["status"] for job in jobs])
+        self.assertIn("Rolled back", jobs[0]["message"])
+        self.assertIn("not tried again for this app until the update window closes", jobs[0]["message"])
+        self.assertIn("You can still install it from Containers", jobs[0]["message"])
+        # A person still can.
+        UPDATES.commit_prepared(UPDATES.prepare_update("lab", "web"))
+        self.assertEqual(self.NEW, self.images()[-1])
+
+    def test_a_newer_update_or_the_next_window_goes_again(self):
+        for _ in range(20):
+            self.a_minute()
+        self.assertEqual([self.NEW, self.OLD], self.images())
+        self.remote = "sha256:" + "c" * 64
+        for _ in range(4):
+            self.a_minute()
+        self.assertEqual(self.remote, self.images()[-1], "a newer update is tried at once")
+        for _ in range(20):
+            self.a_minute()
+        self.now, self.closes = self.closes + 86400, self.closes + 2 * 86400
+        before = len(self.images())
+        for _ in range(4):
+            self.a_minute()
+        self.assertEqual([self.remote], self.images()[before:], "and the same one in the next window")
 
 
 if __name__ == "__main__":

@@ -551,7 +551,9 @@ a time that has an update waiting, and:
 3. waits for the new pods, then for the app to answer its
    [monitoring](#monitoring) check again;
 4. succeeds, or - if the rollout stalls or the app stops answering - rolls the
-   image back and says so in the job, an alert and a push.
+   image back and says so in the job, an alert and a push. The same update is
+   then not tried again until the window closes, unless a newer one appears. You
+   can still install it yourself with **Update**.
 
 No automatic update starts while a rebalance is moving containers. The same
 window can move containers back after a host returns
