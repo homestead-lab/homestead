@@ -4,7 +4,9 @@
    server gave and when this browser got it; paintLiveAges() (from every
    refresh tick, app.js noteRefresh) moves each one on by the browser's clock,
    and paintPart writes a span only when its words change. AGE_KINDS[kind]
-   (seconds, arg) is the html inside the span. */
+   (seconds, arg) is the html inside the span. liveAge(kind, source) takes
+   the object that carries `age_s`; its `readAt` (api() stamps it) says when
+   it was read. */
 const AGE_KINDS = {
   // The Dashboard's line under its title (#705 step 8).
   dash: age => {
@@ -22,12 +24,17 @@ const AGE_KINDS = {
   },
   // A host's probe: how old its last reading is.
   probe: age => `last reading ${esc(probeAge(age))} ago`,
+  // The Dashboard notice that the charts' last sample is old.
+  sampled: age => esc(fmtAgo(age)),
 };
-function liveAge(kind, ageS, arg = {}, readAt = Date.now()) {
-  const make = AGE_KINDS[kind];
+function liveAge(kind, source, arg = {}) {
+  const make = AGE_KINDS[kind], ageS = source?.age_s;
   if (!make) return "";
   if (typeof ageS !== "number") return make(ageS, arg);
-  return `<span data-live-age="${kind}" data-age-s="${ageS}" data-read-at="${readAt}" data-age-arg="${esc(JSON.stringify(arg))}">${make(ageS, arg)}</span>`;
+  const readAt = source.readAt ?? Date.now();
+  // Data held since it was read says how old it is now, not as it was read.
+  const age = ageS + Math.max(0, Math.floor((Date.now() - readAt) / 1000));
+  return `<span data-live-age="${kind}" data-age-s="${ageS}" data-read-at="${readAt}" data-age-arg="${esc(JSON.stringify(arg))}">${make(age, arg)}</span>`;
 }
 function paintLiveAges() {
   for (const el of document.querySelectorAll("[data-live-age]")) {
@@ -52,8 +59,9 @@ function nodeTemp(n) {
   const t = n.temps || {}, cpu = t.cpu_c ?? null, max = t.max_c ?? null;
   const value = cpu ?? max;
   if (value == null && n.probe?.state === "waiting") return { value, label: "CPU temp", text: "waiting for the probe", extra: "" };
-  const extra = [cpu != null && max != null && max > cpu ? `max ${max}°C${t.max_source ? `, ${t.max_source}` : ""}` : "",
-    value != null && ["stale", "unreachable"].includes(n.probe?.state) ? `last reading ${probeAge(n.probe.age_s)} ago` : ""].filter(Boolean).join(" · ");
+  // extra is html: its own words are escaped here, and the probe's age counts on (liveAge).
+  const extra = [cpu != null && max != null && max > cpu ? esc(`max ${max}°C${t.max_source ? `, ${t.max_source}` : ""}`) : "",
+    value != null && ["stale", "unreachable"].includes(n.probe?.state) ? liveAge("probe", n.probe) : ""].filter(Boolean).join(" · ");
   return { value, label: cpu != null || max == null ? "CPU temp" : "Max temp", text: value == null ? "—" : `${value}°C`, extra };
 }
 /* The node probe is read in the background (#705), so a host shows at once and
@@ -65,7 +73,8 @@ function probeAge(seconds) {
 function probeProblem(n) {
   const p = n.probe || {};
   if (p.state !== "unreachable") return "";
-  return `The probe on ${n.name} has not responded the last ${p.misses} times.` + (p.last_ok ? ` Its last reading is ${probeAge(p.age_s)} old.` : "");
+  // Plain text in tips and lists that are not rewritten on a tick, so no age here: the host's "last reading" line counts it.
+  return `The probe on ${n.name} has not responded the last ${p.misses} times.`;
 }
 /* The kubelet's filesystem, which may not be the system drive's. */
 const NODE_FS_TIP = "The host's own file system, as Kubernetes reports it. Storage lists each drive.";
@@ -102,8 +111,9 @@ function dashboardAlert(items) {
   const tone = list.some(item => item.tone === "bad") ? "bad" : "warn";
   // One short line per concern - each health issue, then the other notices -
   // in the summary bar (design.md, Notices); its buttons stay under it.
+  // An item's title may be html (titleHtml) when it holds an age that counts on; its other words stay escaped.
   const lines = [...(lead.lines?.length ? lead.lines : lead.text ? [lead.text] : []),
-    ...rest.map(item => `${item.title}. ${item.text || ""}`.trim())];
+    ...rest.map(item => item.titleHtml ? { html: `${item.titleHtml}. ${esc(item.text || "")}`.trim() } : `${item.title}. ${item.text || ""}`.trim())];
   const actions = list.map(item => item.action || "").join("");
   if (lead.diagnosis) {
     const issue = lead.diagnosis;
@@ -116,8 +126,8 @@ function dashboardAlert(items) {
   }
   // The health item leads when there is one; insights.js marks it
   // acknowledged once every issue in it has been.
-  return `<div class="dash-alert"${lead.health ? " data-health" : ""}>${UI.callout(tone, lead.title,
-    lines.length ? `<ul class="ui-list">${lines.map(line => `<li>${esc(line)}</li>`).join("")}</ul>` : "", { actions })}</div>`;
+  return `<div class="dash-alert"${lead.health ? " data-health" : ""}>${UI.callout(tone, lead.titleHtml ? { html: lead.titleHtml } : lead.title,
+    lines.length ? `<ul class="ui-list">${lines.map(line => `<li>${typeof line === "string" ? esc(line) : line.html}</li>`).join("")}</ul>` : "", { actions })}</div>`;
 }
 
 /* The sidebar's health pill, on every page (#940). The Dashboard paints it
@@ -180,7 +190,7 @@ async function viewDash() {
   if (Dashboard.editing() || STATE.view !== "dash" || requestedNavigation !== window.NAV_TOKEN) return;
   const [hist, st, cap] = [histRead, stRead, capRead].map(r => r?.unread ? null : r);
   noteNodeUptime(upRead);
-  STATE.data.ov = o; STATE.data.ovReadAt = Date.now(); STATE.data.stor = st; STATE.data.lhcap = cap || STATE.data.lhcap;
+  STATE.data.ov = o; STATE.data.stor = st; STATE.data.lhcap = cap || STATE.data.lhcap;
   window.HealthInsights?.seed?.("overview", o);
   // A node near its allocation limit takes no new replicas: said before it bites.
   const tight = (cap?.nodes || []).filter(n => n.level !== "ok");
@@ -194,6 +204,8 @@ async function viewDash() {
   const rx = H.net_rx || [], tx = H.net_tx || [];
   const sampledAt = H.last_sample || H.t?.at(-1) || 0;
   const sampleAge = sampledAt ? Math.max(0, Date.now() / 1000 - sampledAt) : 0;
+  // How old the last sample was when the history was read, for the notice to count on from.
+  const sampleAgeAtRead = sampledAt ? Math.max(0, (H.readAt ?? Date.now()) / 1000 - sampledAt) : 0;
   const chartWindow = H.step === 300 ? "Last hour · saved five-minute samples" : "Last hour · sampled every 30 seconds";
   const noChart = histRead?.unread
     ? `<div class="empty small">The recorded metrics could not be read. ${esc(histRead.unread)}</div>`
@@ -258,7 +270,7 @@ async function viewDash() {
   };
 
   paint(`
-  ${UI.pageHeader(`Cluster overview`, dashboardSummary(o) + dashboardAge(o, STATE.data.ovReadAt), `
+  ${UI.pageHeader(`Cluster overview`, dashboardSummary(o) + dashboardAge(o), `
       <button class="btn hide-sm" onclick="Dashboard.start()">${icon("edit")}Edit dashboard</button>
       <button class="btn pri hide-sm" onclick="go('deploy')">＋ Deploy</button>
     `, {mobileSummary:"omit",actionsClass:"hide-sm"})}
@@ -271,7 +283,7 @@ async function viewDash() {
         ? [x.headline, x.rebuild_progress].filter(Boolean).join(" ") : `${x.kind} ${x.name}: ${x.reason}`),
       action: `<button class="btn sm" onclick="HealthInsights.open('health')">Review</button>` },
     hist === null ? { title: "Chart history could not be loaded", text: "Current values are shown. The history is loaded again at the next refresh." }
-      : sampledAt && sampleAge > Math.max(120, (H.step || 30) * 2) ? { title: `Charts last sampled ${fmtAgo(sampleAge)}`, text: "Check Live charts in Settings → About." } : null,
+      : sampledAt && sampleAge > Math.max(120, (H.step || 30) * 2) ? { title: `Charts last sampled ${fmtAgo(sampleAge)}`, titleHtml: `Charts last sampled ${liveAge("sampled", { age_s: sampleAgeAtRead, readAt: H.readAt })}`, text: "Check Live charts in Settings → About." } : null,
     Dashboard.notice(),
   ])}
   ${Dashboard.render()}`);
@@ -288,10 +300,9 @@ async function viewDash() {
    normally at most one snapshot cycle old; a minute or more means the cluster
    has not answered since, and the page shows the last numbers it had. While
    Homestead itself gives no answer the line keeps counting by the browser's
-   clock from when the answer arrived, as the health pill does: readAt is that
-   moment (Date.now() when the overview was read). */
-function dashboardAge(o, readAt = Date.now()) {
-  return liveAge("dash", o?.age_s, {}, readAt);
+   clock from when the answer arrived, as the health pill does. */
+function dashboardAge(o) {
+  return liveAge("dash", o);
 }
 
 /* Whether metrics-server's CPU and memory figures on Hosts, Containers,
@@ -303,7 +314,7 @@ function metricsNotice(rows) {
   const m = (Array.isArray(rows) ? rows : []).find(r => r?.metrics)?.metrics;
   if (!m) return "";
   if (m.state === "stale" || m.state === "unavailable")
-    return liveAge("metrics", m.age_s, { state: m.state, detail: m.detail || "" });
+    return liveAge("metrics", m, { state: m.state, detail: m.detail || "" });
   if (m.state === "absent")
     return ` · <span class="dim" data-tip="metrics-server is not installed in this cluster, so there are no CPU or memory figures to show">no CPU or memory figures</span>`;
   if (m.state === "waiting")
@@ -410,7 +421,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["dash-host"] = name => {
     ["Memory", known(n.mem_pct) ? esc(`${n.mem_pct}% · ${sizePair(n.mem_used_gb, n.mem_cap_gb)}`) : "—", "memory"],
     ["Node filesystem", known(n.fs_pct) ? esc(`${n.fs_pct}%`) : "—", "disk"],
     ["Network", h.ready && known(n.rx_mbps) && known(n.tx_mbps) ? esc(ratePair(n.rx_mbps, n.tx_mbps).join(" ")) : "—", "network"],
-    temp && [temp.label, esc(temp.text + (temp.extra ? ` · ${temp.extra}` : "")), "thermo"],
+    temp && [temp.label, esc(temp.text) + (temp.extra ? ` · ${temp.extra}` : ""), "thermo"],
     ["Pods", esc(n.pods ?? "—"), "box"],
     ["Uptime", esc(nodeUpFor(n).replace(/^up /, "") || "—"), "clock"],
   ], link: { label: "Open host", onclick: `nodeDetail(${JSON.stringify(n.name)})` } });
@@ -421,7 +432,7 @@ function dashboardNodes(nodes, display="compact") {
   if(display==="detailed")return `<div class="card flat dashboard-nodes">${header}${nodeComparison(nodes,"dashboard")}</div>`;
   const known=value=>typeof value==="number" && Number.isFinite(value);
   const percent=(label,value,kind)=>`<div class="node-compact-metric"><span>${label}</span><b class="mono">${known(value)?esc(Math.round(value*10)/10)+"%":"—"}</b>${known(value)?meter(value,"",kind):'<span class="node-compact-no-data" title="Not reported">—</span>'}</div>`;
-  const line=(label,value,tip="")=>`<div class="node-compact-line"><span>${label}</span><b class="mono" title="${esc(tip)}">${esc(value)}</b></div>`;
+  const line=(label,value,tip="")=>`<div class="node-compact-line"><span>${label}</span><b class="mono" title="${esc(tip)}">${value}</b></div>`;
   return `<div class="card flat dashboard-nodes">${header}<div class="node-compact-grid">${nodes.map(n=>{
     const {issues,tone,status,ready}=nodeHealth(n);
     // A host that isn't answering has no current readings: dashes, not zeros.
@@ -435,7 +446,7 @@ function dashboardNodes(nodes, display="compact") {
       <div class="node-compact-heading">${UI.statusDot(tone,status)}<button class="linkish" onclick="nodeDetail(${jsq(n.name)})" title="${esc(n.name)}">${esc(n.name)}</button></div>
       <div class="node-compact-state ${tone==="bad"?"t-hot":tone==="warn"?"t-warm":"dim"}" tabindex="0" data-card="dash-host|${esc(n.name)}">${window.hostMaintenanceChip?.(n.name)||esc(status)}</div>
       ${percent("CPU",live(n.cpu_pct),"cpu")}${percent("Memory",live(n.mem_pct),"memory")}
-      ${tempNeeded?line(temp.label,temp.text+(temp.extra?` · ${temp.extra}`:""),"The CPU's temperature, and the hottest sensor when it runs hotter"):""}
+      ${tempNeeded?line(temp.label,esc(temp.text)+(temp.extra?` · ${temp.extra}`:""),"The CPU's temperature, and the hottest sensor when it runs hotter"):""}
       ${issues.length?`<button class="node-compact-warning" onclick="HealthInsights.open('health')" title="${esc(issues.join("; "))}">${esc(issues.join("; "))}</button>`:""}
     </article>`;
   }).join("") || '<div class="empty small">No hosts reported.</div>'}</div></div>`;
@@ -635,7 +646,7 @@ function nodeCard(n) {
           ${n.temps.max_c > n.temps.cpu_c ? `<span class="dim">max ${n.temps.max_c}°${tempSource(n.temps)}</span>` : ""}</span></div>`
         : n.probe?.state === "waiting" ? `<div class="between"><span class="dim xs">TEMP</span><span class="small dim">waiting for the probe</span></div>` : ""}
       ${["stale", "unreachable"].includes(n.probe?.state) && n.temps ? `<div class="between"><span class="dim xs">PROBE</span>
-        <span class="small ${n.probe.state === "unreachable" ? "t-warm" : "dim"}">${n.probe.state === "unreachable" ? "not answering · " : ""}${liveAge("probe", n.probe.age_s)}</span></div>` : ""}
+        <span class="small ${n.probe.state === "unreachable" ? "t-warm" : "dim"}">${n.probe.state === "unreachable" ? "not answering · " : ""}${liveAge("probe", n.probe)}</span></div>` : ""}
     </div>
     <div class="nodepods"><span class="small mono" data-tip="${n.pods_wl} app pods (bright) and ${n.pods_sys} system pods">
       <b>${n.pods}</b> <span class="dim">pods${n.vms ? ` · <b>${n.vms}</b> VM${n.vms === 1 ? "" : "s"}` : ""}</span></span>
@@ -712,7 +723,7 @@ function nodeComparisonRows(nodes) {
     metric("CPU temp", n => { const t = nodeTemp(n);
       return n.status === "Ready" && t.value == null && n.probe?.state === "waiting" ? `<span class="dim">${esc(t.text)}</span>`
         : n.status !== "Ready" || t.value == null ? '<span class="dim">—</span>'
-        : `<span class="mono ${tempCls(t.value)}">${esc(t.text)}</span>${t.extra ? `<span class="comparison-note">${esc(t.extra)}</span>` : ""}`; }),
+        : `<span class="mono ${tempCls(t.value)}">${esc(t.text)}</span>${t.extra ? `<span class="comparison-note">${t.extra}</span>` : ""}`; }),
     metric("Pods", n => `<b class="mono">${esc(n.pods ?? "—")}</b>${nodePodDots(n)}`),
     metric("VMs", n => `<span class="mono">${esc(n.vms ?? 0)}</span>`),
     metric("Uptime", n => `${nodeUptimeStrip(n)}<span class="comparison-note">${esc(nodeUpFor(n) || "—")}</span>`),
@@ -1020,7 +1031,7 @@ function nodePageSummary(n) {
     <span class="sumitem">CPU <b>${known(n.cpu_pct) ? `${esc(n.cpu_pct)}%` : "—"}</b> of ${esc(n.cpu_cap ?? "—")}</span>
     <span class="sumitem">RAM <b>${pair(n.mem_used_gb, n.mem_cap_gb)}</b></span>
     <span class="sumitem" data-tip="${esc(NODE_FS_TIP)}">Node filesystem <b>${pair(n.fs_used_gb, n.fs_cap_gb)}</b></span>
-    ${h.ready && nodeTemp(n).value != null ? `<span class="sumitem">${nodeTemp(n).label} <b class="${tempCls(nodeTemp(n).value)}">${esc(nodeTemp(n).text)}</b>${nodeTemp(n).extra ? ` <span class="dim xs">${esc(nodeTemp(n).extra)}</span>` : ""}</span>` : ""}
+    ${h.ready && nodeTemp(n).value != null ? `<span class="sumitem">${nodeTemp(n).label} <b class="${tempCls(nodeTemp(n).value)}">${esc(nodeTemp(n).text)}</b>${nodeTemp(n).extra ? ` <span class="dim xs">${nodeTemp(n).extra}</span>` : ""}</span>` : ""}
     ${n.schedulable ? "" : `<span class="sumitem">${UI.chip(byJob ? "cordoned by a job" : "cordoned", "warn", { tip: byJob })}</span>`}
     ${window.hostMaintenanceChip?.(n.name) ? `<span class="sumitem">${window.hostMaintenanceChip(n.name)}</span>` : ""}`;
 }

@@ -58,7 +58,7 @@ function hostProbeLines(n) {
       ${t.max_c > t.cpu_c ? `<span class="dim">max ${t.max_c}°${tempSource(t)}</span>` : ""}</span></div>`
     : probe.state === "waiting" ? `<div class="between"><span class="dim xs">TEMP</span><span class="small dim">waiting for the probe</span></div>` : ""}
     ${["stale", "unreachable"].includes(probe.state) && t ? `<div class="between"><span class="dim xs">PROBE</span>
-      <span class="small ${probe.state === "unreachable" ? "t-warm" : "dim"}">${probe.state === "unreachable" ? "not answering · " : ""}${liveAge("probe", probe.age_s)}</span></div>` : ""}`;
+      <span class="small ${probe.state === "unreachable" ? "t-warm" : "dim"}">${probe.state === "unreachable" ? "not answering · " : ""}${liveAge("probe", probe)}</span></div>` : ""}`;
 }
 
 /* A host at a glance (the mockup): its uptime, CPU, memory and disks, what

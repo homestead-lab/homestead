@@ -37,7 +37,7 @@ function world(clock) {
 test("the Dashboard's age counts on from when the answer was read", () => {
   const clock = { now: 1_000_000 }, ctx = world(clock);
   assert.equal(typeof ctx.paintLiveAges, "function");
-  const [el] = ctx.page(ctx.dashboardAge({ age_s: 3 }, clock.now));
+  const [el] = ctx.page(ctx.dashboardAge({ age_s: 3, readAt: clock.now }));
   assert.match(el.innerHTML, /updated just now/);
   clock.now += 77_000; ctx.paintLiveAges();
   assert.match(el.innerHTML, /ui-chip warn/);
@@ -60,7 +60,7 @@ test("metrics-server's figures say how old they are as time passes, in the chip 
 test("a host's probe says how long ago it last read, counting on", () => {
   const clock = { now: 3_000_000 }, ctx = world(clock);
   assert.equal(typeof ctx.liveAge, "function");
-  const [el] = ctx.page(ctx.liveAge("probe", 30));
+  const [el] = ctx.page(ctx.liveAge("probe", { age_s: 30, readAt: clock.now }));
   assert.equal(el.innerHTML, "last reading 30 s ago");
   clock.now += 90_000; ctx.paintLiveAges();
   assert.equal(el.innerHTML, "last reading 2 min ago");
@@ -71,15 +71,14 @@ test("only the age spans are looked at, and one with no known age is left as pla
   assert.equal(typeof ctx.paintLiveAges, "function");
   ctx.paintLiveAges();
   assert.equal(ctx.selector, "[data-live-age]");
-  assert.doesNotMatch(ctx.liveAge("probe", null), /data-live-age/);
+  assert.doesNotMatch(ctx.liveAge("probe", { age_s: null }), /data-live-age/);
   assert.equal(ctx.metricsNotice([{ metrics: { state: "ok", age_s: 1 } }]), "");
 });
 
 test("the wiring: each tick moves the ages on, and the pages write them as live ages", () => {
   assert.match(between(app, "function noteRefresh(", "\n}\n"), /window\.paintLiveAges\?\.\(\)/);
-  assert.match(between(overview, "async function viewDash", "historyPaint();"), /STATE\.data\.ovReadAt = Date\.now\(\)/);
-  assert.match(between(overview, "async function viewDash", "historyPaint();"), /dashboardAge\(o, STATE\.data\.ovReadAt\)/);
-  assert.match(hosts, /liveAge\("probe", probe\.age_s\)/);
-  assert.match(overview, /liveAge\("probe", n\.probe\.age_s\)/);
+  assert.match(between(overview, "async function viewDash", "historyPaint();"), /dashboardAge\(o\)/);
+  assert.match(hosts, /liveAge\("probe", probe\)/);
+  assert.match(overview, /liveAge\("probe", n\.probe\)/);
   assert.match(overview, /liveAge\("metrics"/);
 });
