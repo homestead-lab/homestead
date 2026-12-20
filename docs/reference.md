@@ -2196,6 +2196,7 @@ With the Helm chart, a setting that has no chart value of its own is set in
 | `FILES_IMAGE` | Homestead's own image | image of the helper pod that browses and edits files on a volume |
 | `FILES_SESSION_SECONDS` | `14400` | how long that helper pod may live (4 hours) |
 | `FILES_IDLE_SECONDS` | `60` | how long that helper pod stays after the last action in the file manager |
+| `ALLOWED_HOSTNAMES` | empty | the only hostnames Homestead answers to, separated by commas; empty answers every name. IP addresses, `localhost`, the Service's own names and the health checks always work. List every name people, linked clusters and API clients use |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | empty | require Cloudflare Access's signature on requests through a tunnel |
 | `HOMESTEAD_HELM_RELEASE` | empty | the Helm release Homestead was installed as; the chart sets it, so Settings gives the release's `helm upgrade` for permissions instead of `deploy/rbac.yaml` |
 | `HOMESTEAD_NODEPROBE_AUTO_INSTALL` | `true` | install the node probe at start; `false` leaves it to Cluster → Add-ons (the chart's `nodeprobe.enabled`) |

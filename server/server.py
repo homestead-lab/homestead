@@ -610,6 +610,7 @@ def _own_namespace():
 
 
 SELF.bind(kget, ksend, _own_namespace(), HOMESTEAD_VERSION, DATA_DIR)
+SOURCE.bind(os.environ.get("ALLOWED_HOSTNAMES", ""), SELF.NS, lambda: (SETUP.load().get("https_url"), FLEET.own_url()))
 
 
 DIAGNOSTICS.bind(DATA_DIR, _diagnostic_read, OPS, HOMESTEAD_VERSION, _own_namespace(), os.environ.get("HOSTNAME", ""))
@@ -1062,7 +1063,8 @@ class H(HTTP.LimitedHandler):
 
     def _client_ip(self):
         """Who is asking (homestead_request_source.Address)."""
-        return SOURCE.address(self.client_address, self.headers.get("Cf-Connecting-Ip"), getattr(self, "_access", None))
+        return SOURCE.address(self.client_address, self.headers.get("Cf-Connecting-Ip"), getattr(self, "_access", None),
+                              self.headers.get("Host"))
 
     def _file(self, path, ctype, cache=""):
         return STATIC.serve(self, path, ctype, cache, HOMESTEAD_VERSION, WEBROOT)
@@ -1130,6 +1132,9 @@ class H(HTTP.LimitedHandler):
 
     def _guard(self, path, enforce_role=True):
         """Returns None when the request may proceed, or sends the refusal."""
+        if SOURCE.refused(self.headers.get("Host"), path):
+            self._send(421, {"error": SOURCE.REFUSED})
+            return True
         # The app's name and icons are fetched by the browser's installer, which
         # may not send Access's cookie; they say nothing about the cluster.
         if CFACCESS.enabled() and self._via_cloudflare() and not is_app_identity(path):
