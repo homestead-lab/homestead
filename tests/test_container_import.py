@@ -256,6 +256,20 @@ class ImportJobRemovalTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             self.delete_with_service_answer(urllib.error.HTTPError("/x", 500, "busy", {}, None))
 
+    def test_removing_the_app_of_an_import_reads_its_services_before_deleting_anything(self):
+        self.annotated_job()
+        self.deployments = {"obsidian"}
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(imports.kget, lambda method, path, body=None, **kw: self.sent.append((method, path)) or {},
+                     lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        request = mock.Mock(body={"name": "homestead-import-obsidian", "namespace": "lab", "remove_workload": True})
+        unread = ValueError("Homestead could not read the cluster's Services, so nothing was changed.")
+        with mock.patch.object(imports, "guard_managed_smb", create=True), \
+                mock.patch.object(imports, "workload_service_names", side_effect=unread, create=True):
+            with self.assertRaises(ValueError):
+                imports._delete_import(request)
+        self.assertEqual([], self.sent, "not the Job, not the app")
+
     def test_cancelling_a_running_copy_kills_its_pod_before_returning(self):
         """Background deletion leaves rsync running, holding the volumes open."""
         pods = {"items": [{"metadata": {"name": "homestead-import-obsidian-x9f2"}}]}

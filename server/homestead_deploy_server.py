@@ -408,14 +408,15 @@ def delete_workload(ns, name):
     require_workload_target(ns, name)
     guard_self(ns, name, deleting=True)
     guard_managed_smb(ns, name)
+    # Every Service selecting these pods, not just the one sharing the
+    # workload's name: a sidecar or a hand-made listener is named
+    # differently and would otherwise keep its VIP port forever. Read before
+    # anything is deleted: Services that cannot be read stop the deletion.
+    services = set(SVC.workload_service_names(ns, name)) | {name}
     try:
         LAN.remove_nad(ns, name)       # its own LAN network, if it had one
     except Exception:
         pass
-    # Every Service selecting these pods, not just the one sharing the
-    # workload's name: a sidecar or a hand-made listener is named
-    # differently and would otherwise keep its VIP port forever.
-    services = set(SVC.workload_service_names(ns, name)) | {name}
     try:
         current = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
     except Exception:
@@ -432,8 +433,9 @@ def delete_workload(ns, name):
         try:
             ksend("DELETE", f"/api/v1/namespaces/{ns}/services/{service}")
             removed.append(service)
-        except urllib.error.HTTPError:
-            pass
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
     _cache.pop("wl", None); _cache.pop("ov", None); _cache.pop("network", None)
     return removed
 

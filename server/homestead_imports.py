@@ -658,13 +658,15 @@ def _delete_import(request):
                          "without creating it, so it will not delete it")
     if b.get("remove_workload") and plan["workload"]:
         guard_managed_smb(plan["namespace"], plan["workload"])
+    # The Services of the app are read before the Job or anything else is deleted.
+    services = (set(workload_service_names(plan["namespace"], plan["workload"])) | {plan["workload"]}
+                if b.get("remove_workload") and plan["workload"] else set())
     result = CONTAINER_IMPORT.delete_import(b.get("name"), b.get("namespace"))
     if result.get("journalled"):
         return {**result, "removed": [], "releasing": []}
     removed = []
     if b.get("remove_workload") and plan["workload"]:
         ns, name = plan["namespace"], plan["workload"]
-        services = set(workload_service_names(ns, name)) | {name}
         ksend("DELETE", f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
         for service in sorted(services):
             try:
