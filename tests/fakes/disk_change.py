@@ -10,11 +10,12 @@ SETTING_UP = "Setting up /dev/sdb"
 
 
 @contextlib.contextmanager
-def running(node="node-1", what=SETTING_UP):
+def running(node="node-1", what=SETTING_UP, disk=True):
+    """disk=False: another holder of the host's lock, such as an OS update's launch."""
     started, done = threading.Event(), threading.Event()
 
     def change():
-        with HOST_LOCK.held(node, what):
+        with HOST_LOCK.held(node, what, disk=disk):
             started.set()
             done.wait(60)
 

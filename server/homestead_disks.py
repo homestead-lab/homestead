@@ -80,7 +80,7 @@ def _checked(node, disk, device, what="A disk change", writes=False):
         raise ValueError("Disk safety checks are not set up (" + ", ".join(missing) + "); nothing was changed")
     # The host first, for the whole change; each guard then checks its saved
     # jobs under the job store's lock, which it does not keep.
-    with HOST_LOCK.held(node, what), contextlib.ExitStack() as stack:
+    with HOST_LOCK.held(node, what, disk=True), contextlib.ExitStack() as stack:
         # Runtime maintenance first, then storage allocation, then V2 preparation.
         for name in reversed(REQUIRED_GUARDS):
             stack.enter_context(GUARDS[name](node, disk, device))

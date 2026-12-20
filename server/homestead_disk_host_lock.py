@@ -18,6 +18,11 @@ OS update or promotion of that host, its removal, a cluster shutdown, and a
 Longhorn or Kubernetes upgrade or V2 clean-up (require_free, running). The
 other way round, a change that writes a drive is refused while one of the
 host's own, or one of those upgrades, is under way (host_job).
+
+A cluster shutdown asks what runs in its review. The UPS rule's waits a short
+while only (homestead_ups_rule.DISK_WAIT) for a disk change (change): a hold
+taken with disk=True. Anything else that holds a host (others), such as an OS
+update's launch, blocks it as before.
 """
 import contextlib
 import json
@@ -30,7 +35,8 @@ import zlib
 import homestead_operations as OPS
 import homestead_shared as SHARED
 
-BUSY = "{what} is running on {node}. Start this when it has finished."
+CHANGE = "{what} is running on {node}"
+BUSY = "{change}. Start this when it has finished."
 # Jobs that restart their host or stop what runs on it: never started while a
 # disk change runs there, and no drive there is written while one is under way.
 HOST_JOBS = ("node-power", "host-os", "host-promote")
@@ -45,6 +51,7 @@ _guard = threading.Lock()
 # another copy is looked at again once after LOOK_AGAIN.
 _looks = threading.Lock()
 LOOK_AGAIN = 0.05
+_mine = threading.local()       # .changes: what this thread's own disk changes are, by host
 
 
 def _name(node):
@@ -75,33 +82,50 @@ def _note(node):
     return os.path.join(OPS.DATA_DIR, ".locks", f"disk-host-{_name(node)}.json")
 
 
-def _busy(node):
-    """What the holder said it is doing, or plain words when that cannot be read."""
+def _said(node):
+    """What the holder said it is doing, and whether it is a disk change. Plain
+    words, and not a disk change, when that cannot be read."""
     try:
         with open(_note(node), encoding="utf-8") as handle:
             note = json.load(handle)
-        what, host = str(note.get("what") or ""), str(note.get("node") or "")
+        what, host, disk = str(note.get("what") or ""), str(note.get("node") or ""), note.get("disk") is True
     except (OSError, ValueError, AttributeError):
-        what = host = ""
-    return BUSY.format(what=what or "A disk change", node=host or node)
+        what, host, disk = "", "", False
+    return CHANGE.format(what=what or "A disk change", node=host or node), disk
+
+
+def _change(node):
+    return _said(node)[0]
+
+
+def mine(node):
+    """The disk change this thread makes on node, for the helper its script runs
+    in to carry (homestead_hostrun): the lock goes with a copy that stops, the
+    script it started may not. "" outside one."""
+    return getattr(_mine, "changes", {}).get(_name(node), "")
 
 
 @contextlib.contextmanager
-def held(node, what):
+def held(node, what, disk=False):
     """Hold node's disks for the block, or refuse at once if something else
-    does. what says what this is, for whoever is refused meanwhile."""
+    does. what says what this is, for whoever is refused meanwhile. disk: it
+    changes a disk itself (homestead_disks), which a cluster shutdown on UPS
+    power may stop waiting for; other holds it never passes over."""
     lock = _lock(node)
     if not _enter(lock):
-        raise Busy(_busy(node))
+        raise Busy(BUSY.format(change=_change(node)))
     outermost = lock._depth == 1       # a hold inside this thread's own keeps the outer one's note
     try:
         # Only the wording for someone refused depends on the note.
         if outermost:
+            if disk:
+                _mine.changes = {**getattr(_mine, "changes", {}), _name(node): CHANGE.format(what=what, node=node)}
             with contextlib.suppress(OSError), open(_note(node), "w", encoding="utf-8") as handle:
-                json.dump({"what": what, "node": node, "at": time.time()}, handle)
+                json.dump({"what": what, "node": node, "at": time.time(), "disk": disk}, handle)
         yield
     finally:
         if outermost:
+            _mine.changes = {k: v for k, v in getattr(_mine, "changes", {}).items() if k != _name(node)}
             with contextlib.suppress(OSError):
                 os.unlink(_note(node))
         lock.__exit__(None, None, None)
@@ -138,23 +162,42 @@ def _held_elsewhere(name):
     return True
 
 
-def running(node=None):
-    """The disk change running on node, or with none given on any host, in the
-    words a refused request gets; "" when there is none. A lock that cannot be
-    read raises: it is no proof that nothing runs. Asked inside the job store's
-    lock, its answer holds until the asker's job is saved: a disk change that
-    takes the host after it reads the saved jobs under that lock."""
+def _holders(node=None):
+    """Each hold of node, or with none given of any host, as (words, disk). A
+    lock that cannot be read raises: it is no proof that nothing runs. Asked
+    inside the job store's lock, the answer holds until the asker's job is
+    saved: a disk change takes the host, then reads the saved jobs under that lock."""
     if node:
-        return _busy(node) if _held_elsewhere(_name(node)) else ""
+        if _held_elsewhere(_name(node)):
+            yield _said(node)
+        return
     try:
         files = sorted(os.listdir(os.path.join(OPS.DATA_DIR, ".locks")))
     except FileNotFoundError:
-        return ""
+        return
     for file in files:
         found = re.fullmatch(r"disk-host-(.+)\.lock", file)
         if found and _held_elsewhere(found[1]):
-            return _busy(found[1])
-    return ""
+            yield _said(found[1])
+
+
+def change(node=None):
+    """The disk change running on node, or with none given on any host, as
+    "Setting up /dev/sdb is running on node-1"; "" when there is none."""
+    return next((words for words, disk in _holders(node) if disk), "")
+
+
+def others():
+    """Every other hold of a host, such as an OS update's launch, in the words a
+    refused request gets."""
+    return [BUSY.format(change=words) for words, disk in _holders() if not disk]
+
+
+def running(node=None):
+    """What holds node, or with none given any host, in the words a refused
+    request gets; "" when nothing does."""
+    what = next((words for words, _ in _holders(node)), "")
+    return BUSY.format(change=what) if what else ""
 
 
 def _upgrades(kind, ref):

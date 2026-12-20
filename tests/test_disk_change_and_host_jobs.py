@@ -110,6 +110,7 @@ class StartsDuringADiskChangeTests(Base):
             thread.start()
             thread.join(10)
             self.assertEqual(["The start of an OS update is running on node-1. Start this when it has finished."], refused)
+            self.assertEqual(("", ""), (HOST_LOCK.change("node-1"), HOST_LOCK.change()), "no disk change: never waited out")
             return start("host-os", node)
         with mock.patch.object(HOST_OS, "upgrade_start", launch), mock.patch.object(HOST_OS, "_host", lambda body: body["node"]):
             HOST_OS.upgrade_now({"node": "node-1", "reviewed_kernel": {}})

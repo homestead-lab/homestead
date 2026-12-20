@@ -21,6 +21,8 @@ import homestead_capacity_review as CAPACITY_REVIEW
 import homestead_cluster_shutdown as CLUSTER_SHUTDOWN
 import homestead_container_rebalance as CREBALANCE
 import homestead_disk_host_lock as HOST_LOCK
+import homestead_hostrun as HOSTRUN
+import homestead_storage_conflicts as CONFLICTS
 import homestead_helper_sweep as HELPER_SWEEP
 import homestead_host_console as HOST_CONSOLE
 import homestead_image_cache as IMAGES
@@ -395,11 +397,24 @@ def cluster_shutdown(review=False):
             # would refuse that for - a failed one not yet cleaned up too.
             listed = {j["id"] for j in jobs}
             moves = [m for m in STORAGE_GUARD.active_moves(OPS.stored()) if m["id"] not in listed]
+            saved = []
+            if not jobs and not moves:
+                # What the job's own start would refuse, such as a failed disk job
+                # not yet recovered: named here, so it never ends the start late.
+                try:
+                    CONFLICTS.require_clear(OPS.stored(), CLUSTER_SHUTDOWN.KIND, {"namespace": SELF.NS},
+                                            {"kind": "Cluster", "name": "cluster"})
+                except ValueError as refused:
+                    saved = [str(refused)]
+            try:
+                held = HOST_LOCK.others()
+            except OSError:
+                held = []       # unreadable: the disk change check says so
         return (["Finish or recover job: " + j["title"] for j in jobs] +
-                ["Recover the storage move first: " + (m.get("title") or m["id"]) for m in moves] +
-                [why for why in [HOST_LOCK.running()] if why])
+                ["Recover the storage move first: " + (m.get("title") or m["id"]) for m in moves] + saved + held)
     return CLUSTER_SHUTDOWN.Shutdown(kget, _shutdown_send, SELF.NS, SELF.POD, image,
-                                      enabled=LC.NODE_POWER_ENABLED, busy=busy)
+                                      enabled=LC.NODE_POWER_ENABLED, busy=busy, disk_change=HOST_LOCK.change,
+                                      helpers=HOSTRUN.NS)
 
 
 def _shutdown_send(method, path, body=None, **kwargs):

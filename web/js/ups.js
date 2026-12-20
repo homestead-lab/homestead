@@ -61,6 +61,10 @@ function upsRuleNotice(s, now) {
       `The cluster shutdown is blocked by ${n === 1 ? "1 check" : `${esc(n)} checks`}. Homestead checks again every 30 seconds and never forces the shutdown.`,
       { actions: UI.button("Check shutdown", "clusterShutdown()", { attrs: 'data-need="admin"' }) + cancel });
   }
+  if (r.hold === "disk") {
+    return UI.callout("bad", "The cluster runs on battery",
+      "A disk is being changed. The cluster shutdown starts when that ends, and after 2 minutes at the latest.", { actions: cancel });
+  }
   if (r.hold === "changed") {
     return UI.callout("bad", "The cluster runs on battery", "The plan changed. Homestead reviews it again in 30 seconds.",
       { actions: cancel });

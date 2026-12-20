@@ -494,7 +494,9 @@ host, then leaves the restart to you. While a host restarts, is promoted or
 updates on its own, no disk is set up there, and none on any host while the
 cluster shuts down, Longhorn, Kubernetes or Harvester is upgraded or a V2
 clean-up runs. An OS rollout installing updates on a host does not stop a disk
-from being set up there. Other jobs start and stop as
+from being set up there. In a power cut, the
+[UPS rule's shutdown](Cluster-shutdown#in-a-power-cut) waits for a disk change
+at most 2 minutes. Other jobs start and stop as
 usual. V2 disks added by their stable name show on the drive
 they are on once the host's node probe has been updated with Homestead.
 
