@@ -103,3 +103,22 @@ test("active copy recovery has no submit button",async()=>{
   assert.match(t.modal.body,/paused copy cannot be released yet/);
   assert.doesNotMatch(t.modal.body,/id="oc_go"/);
 });
+
+test("a review that could not be read says so in neutral words and offers Try again while the job can be reviewed",async()=>{
+  const t=setup();
+  t.ctx.api=async()=>{throw new Error("Homestead could not read this import, so nothing was cancelled or deleted.");};
+  await t.ctx.cancelOperation("old");
+  assert.equal(t.modal.title,"Review · Legacy build");
+  assert.match(t.modal.body,/could not read what this would do/);
+  assert.doesNotMatch(t.modal.body,/Nothing was cancelled<|Cancel job/, "the title does not claim what the review was for");
+  assert.match(t.modal.body,/nothing was cancelled or deleted/, "the server's own words are shown");
+  assert.match(t.modal.body.replaceAll("&quot;",'"'),/onclick="cancelOperation\("old"\)"[^>]*data-dialog-retry/);
+});
+test("no Try again for a job that has ended meanwhile",async()=>{
+  const t=setup();
+  t.ctx.STATE.data.operations[0].cleanable=false;t.ctx.STATE.data.operations[0].cancellable=false;
+  t.ctx.api=async()=>{throw new Error("it has cancelled already, so there is nothing left to cancel");};
+  await t.ctx.cancelOperation("old");
+  assert.match(t.modal.body,/nothing left to cancel/);
+  assert.doesNotMatch(t.modal.body,/Try again|data-dialog-retry/);
+});
