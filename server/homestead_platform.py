@@ -107,7 +107,9 @@ def detect(force=False):
     that fails is never kept as the answer: the last good one is used, and
     the cluster is asked again after RETRY seconds. With no good answer yet
     it raises, rather than guess that KubeVirt, Longhorn or a load balancer
-    is not there.
+    is not there. Only Multus may be unread in an answer that is served: it
+    then keeps what was last known of it (None: nothing yet), and the cluster
+    is asked again after RETRY seconds as well.
 
     force=True reads again: only for a step about to change the cluster from
     what it has (tests/test_platform_forced.py keeps the list). A number is
@@ -137,8 +139,20 @@ def detect(force=False):
                 return good
             raise ValueError(f"Homestead could not read what this cluster runs ({str(error)[:160]}); "
                              "try again in a moment") from error
-        _cached.update(at=now, value=value, failed_at=0.0)
+        if "multus" in value and value["multus"] is None:
+            value["multus"] = (good or {}).get("multus")
+            _cached.update(at=now - TTL, value=value, failed_at=time.time())
+        else:
+            _cached.update(at=now, value=value, failed_at=0.0)
         return value
+
+
+def _multus_ready():
+    """Whether Multus is ready, or None when that could not be read. The rest
+    of the platform does not hang on it, so it fails no detection: detect()
+    keeps what it knew."""
+    state = MULTUS.inspect(kget)
+    return None if state["unread"] else state["ready"]
 
 
 def _read():
@@ -186,7 +200,7 @@ def _read():
         "cdi": "cdi.kubevirt.io" in groups,
         "helm_controller": "helm.cattle.io" in groups,
         # Second networks for pods, which LAN networks need.
-        "multus": harvester or ("k8s.cni.cncf.io" in groups and MULTUS.inspect(kget)["ready"]),
+        "multus": harvester or ("k8s.cni.cncf.io" in groups and _multus_ready()),
         "metrics": "metrics.k8s.io" in groups,
         "load_balancer": load_balancer,
         # k3s's own node-address load balancer, which stays beside kube-vip

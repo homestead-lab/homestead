@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import homestead_multus as MULTUS
 import homestead_platform as PLATFORM
 from rebind import keep_bound
 
@@ -34,10 +35,10 @@ def fake(groups, kubelet, daemonsets=(), extra=None):
             return {"items": [{"metadata": {"name": "n1", "labels": {"node-role.kubernetes.io/control-plane": "true"}},
                                "status": {"nodeInfo": {"kubeletVersion": kubelet, "architecture": "amd64"},
                                           "addresses": [{"type": "InternalIP", "address": "10.0.0.5"}]}}]}
-        if path == "/apis/apps/v1/namespaces/kube-system/daemonsets":
-            return {"items": [{"metadata": {"name": d}} for d in daemonsets]}
         if path in extra:
             return extra[path]
+        if path == "/apis/apps/v1/namespaces/kube-system/daemonsets":
+            return {"items": [{"metadata": {"name": d}} for d in daemonsets]}
         raise urllib.error.HTTPError(path, 404, "missing", None, None)
     return get
 
@@ -251,6 +252,81 @@ class FailedReadTests(unittest.TestCase):
         PLATFORM.bind(failing("/apis/apps/v1/namespaces/kube-system/daemonsets", base))
         with self.assertRaisesRegex(ValueError, "could not read"):
             PLATFORM.detect()
+
+
+
+class MultusUnreadTests(unittest.TestCase):
+    """Multus's status could not be read: that is not "Multus is not ready", and what is known stands."""
+    GROUPS = {"helm.cattle.io", "k8s.cni.cncf.io"}
+    KUBELET = "v1.31.4+k3s1"
+    READY = {"metadata": {"name": "multus", "generation": 1},
+             "status": {"desiredNumberScheduled": 2, "numberAvailable": 2, "updatedNumberScheduled": 2,
+                        "observedGeneration": 1}}
+
+    def setUp(self):
+        isolate(self)
+        self.clock = [100000.0]
+        self.enterContext(mock.patch.object(PLATFORM.time, "time", lambda: self.clock[0]))
+
+    def cluster(self, *groups, agents=None):
+        return fake(self.GROUPS | set(groups), self.KUBELET, extra={
+            MULTUS.NAD_LIST: {"items": []}, MULTUS.DAEMONSETS: {"items": [self.READY] if agents is None else agents}})
+
+    def unread(self, path, *groups):
+        # k3s reads these DaemonSets only for Multus, so nothing else fails with them.
+        return failing(path, self.cluster(*groups))
+
+    def test_a_known_ready_multus_stays_when_its_status_cannot_be_read(self):
+        for path in (MULTUS.NAD_LIST, MULTUS.DAEMONSETS):
+            with self.subTest(path=path):
+                PLATFORM._cached.update(at=0.0, value=None, failed_at=0.0)
+                PLATFORM.bind(self.cluster())
+                self.assertTrue(PLATFORM.detect()["multus"])
+                self.clock[0] += PLATFORM.TTL + 1
+                PLATFORM.bind(self.unread(path, "cdi.kubevirt.io"))
+                p = PLATFORM.detect()
+                self.assertTrue(p["multus"], "could not read became not there")
+                self.assertTrue(p["cdi"], "what could be read is taken")
+
+    def test_the_cluster_is_asked_again_soon_not_after_five_minutes(self):
+        PLATFORM.bind(self.unread(MULTUS.DAEMONSETS))
+        self.assertIsNone(PLATFORM.detect()["multus"], "not known, rather than not there")
+        calls, whole = [], self.cluster()
+        PLATFORM.bind(lambda path: calls.append(path) or whole(path))
+        self.clock[0] += PLATFORM.RETRY - 1
+        PLATFORM.detect()
+        self.assertEqual([], calls, "asked again at once")
+        self.clock[0] += 2
+        self.assertTrue(PLATFORM.detect()["multus"])
+        self.clock[0] += PLATFORM.TTL - 1
+        asked = len(calls)
+        PLATFORM.detect()
+        self.assertEqual(asked, len(calls), "a whole answer is kept its five minutes")
+
+    def test_an_incomplete_list_of_agents_is_not_no_agents(self):
+        PLATFORM.bind(self.cluster())
+        PLATFORM.detect()
+        self.clock[0] += PLATFORM.TTL + 1
+        base = self.cluster()
+        for answer in ({}, {"items": [], "metadata": {"continue": "more"}}):
+            with self.subTest(answer=answer):
+                PLATFORM._cached["failed_at"] = 0.0
+                PLATFORM.bind(lambda path: answer if path == MULTUS.DAEMONSETS else base(path))
+                self.assertTrue(PLATFORM.detect()["multus"])
+
+    def test_agents_that_were_read_and_are_not_ready_are_kept_as_that(self):
+        stopped = {**self.READY, "status": {**self.READY["status"], "numberAvailable": 1}}
+        for agents in ([stopped], []):
+            with self.subTest(agents=len(agents)):
+                PLATFORM._cached.update(at=0.0, value=None, failed_at=0.0)
+                PLATFORM.bind(self.cluster(agents=agents))
+                self.assertIs(False, PLATFORM.detect()["multus"])
+                calls = []
+                PLATFORM.bind(lambda path: calls.append(path) or self.cluster()(path))
+                self.clock[0] += PLATFORM.TTL - 1
+                PLATFORM.detect()
+                self.assertEqual([], calls, "an answer that was read is kept its five minutes")
+
 
 def setUpModule():
     """These tests leave the platform unbound with an empty cache. Other modules hold server.py's
