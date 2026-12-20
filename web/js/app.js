@@ -364,7 +364,7 @@ function noteRefresh(page, worked, unanswered) {
   if (worked) Object.assign(staleRefresh, { fails: 0, since: Date.now() });
   else Object.assign(staleRefresh, { fails: staleRefresh.fails + 1, since: staleRefresh.since || Date.now(), unanswered });
   paintStaleNotice();
-  if (STATE.view === "dash") window.paintDashboardAge?.();
+  window.paintLiveAges?.();
 }
 function paintStaleNotice() {
   const show = staleRefresh.fails >= STALE_AFTER;

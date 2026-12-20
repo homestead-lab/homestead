@@ -1,3 +1,47 @@
+/* An age that goes on counting while Homestead gives no answer. A page that
+   fails to refresh is left as it was, so "3 s ago" would stay "3 s ago" for
+   the whole outage. liveAge() writes the age as a span carrying the age the
+   server gave and when this browser got it; paintLiveAges() (from every
+   refresh tick, app.js noteRefresh) moves each one on by the browser's clock,
+   and paintPart writes a span only when its words change. AGE_KINDS[kind]
+   (seconds, arg) is the html inside the span. */
+const AGE_KINDS = {
+  // The Dashboard's line under its title (#705 step 8).
+  dash: age => {
+    if (typeof age !== "number") return "";
+    if (age < 10) return ` · <span class="dim">updated just now</span>`;
+    if (age < 60) return ` · <span class="dim">updated ${age}s ago</span>`;
+    return ` · ${UI.chip(`updated ${fmtAgo(age)}`, "warn", { tip: "The cluster has not responded since then. These are the last figures Homestead read." })}`;
+  },
+  // metrics-server's figures, on Hosts, Apps, Architecture and Virtual machines (#906).
+  metrics: (age, { state, detail }) => {
+    const why = detail ? ` (${detail})` : "";
+    if (state === "stale")
+      return ` · ${UI.chip(`CPU and memory from ${fmtAgo(age)}`, "warn", { tip: `metrics-server has not answered since then${why}: these are its last figures` })}`;
+    return ` · ${UI.chip("no CPU or memory figures", "warn", { tip: `metrics-server is not answering${why}${age ? `; it last answered ${fmtAgo(age)}` : ""}` })}`;
+  },
+  // A host's probe: how old its last reading is.
+  probe: age => `last reading ${esc(probeAge(age))} ago`,
+};
+function liveAge(kind, ageS, arg = {}, readAt = Date.now()) {
+  const make = AGE_KINDS[kind];
+  if (!make) return "";
+  if (typeof ageS !== "number") return make(ageS, arg);
+  return `<span data-live-age="${kind}" data-age-s="${ageS}" data-read-at="${readAt}" data-age-arg="${esc(JSON.stringify(arg))}">${make(ageS, arg)}</span>`;
+}
+function paintLiveAges() {
+  for (const el of document.querySelectorAll("[data-live-age]")) {
+    const make = AGE_KINDS[el.dataset.liveAge];
+    if (!make) continue;
+    let arg = {};
+    try { arg = JSON.parse(el.dataset.ageArg || "{}"); } catch { /* an unreadable arg is kept as none */ }
+    const age = +el.dataset.ageS + Math.max(0, Math.floor((Date.now() - +el.dataset.readAt) / 1000));
+    paintPart(el, make(age, arg));
+  }
+}
+window.paintLiveAges = paintLiveAges;
+// end of live ages
+
 const tempCls = c => c == null ? "" : sev(c, "temperature") === "b" ? "t-hot" : sev(c, "temperature") === "w" ? "t-warm" : "t-ok";
 const tempTag = c => c == null ? "" : sev(c, "temperature") === "b" ? "bad" : sev(c, "temperature") === "w" ? "warn" : "";
 /* The sensor a maximum came from, in brackets: "71° (NVMe nvme0)". */
@@ -246,24 +290,9 @@ async function viewDash() {
    Homestead itself gives no answer the line keeps counting by the browser's
    clock from when the answer arrived, as the health pill does: readAt is that
    moment (Date.now() when the overview was read). */
-function dashboardAgeText(o, readAt = Date.now()) {
-  if (typeof o?.age_s !== "number") return "";
-  const age = o.age_s + Math.max(0, Math.floor((Date.now() - readAt) / 1000));
-  if (age < 10) return ` · <span class="dim">updated just now</span>`;
-  if (age < 60) return ` · <span class="dim">updated ${age}s ago</span>`;
-  return ` · ${UI.chip(`updated ${fmtAgo(age)}`, "warn", { tip: "The cluster has not responded since then. These are the last figures Homestead read." })}`;
-}
 function dashboardAge(o, readAt = Date.now()) {
-  const text = dashboardAgeText(o, readAt);
-  return text ? `<span data-dash-age>${text}</span>` : "";
+  return liveAge("dash", o?.age_s, {}, readAt);
 }
-/* Moves only the age line on: from each refresh tick, whether it worked or
-   not (app.js noteRefresh). paintPart writes it only when its words change. */
-function paintDashboardAge() {
-  const slot = document.querySelector("[data-dash-age]"), o = STATE.data.ov;
-  if (slot && o) paintPart(slot, dashboardAgeText(o, STATE.data.ovReadAt));
-}
-window.paintDashboardAge = paintDashboardAge;
 
 /* Whether metrics-server's CPU and memory figures on Hosts, Containers,
    Architecture and Virtual machines are current (#906, #928). The server
@@ -273,11 +302,8 @@ window.paintDashboardAge = paintDashboardAge;
 function metricsNotice(rows) {
   const m = (Array.isArray(rows) ? rows : []).find(r => r?.metrics)?.metrics;
   if (!m) return "";
-  const why = m.detail ? ` (${m.detail})` : "";
-  if (m.state === "stale")
-    return ` · ${UI.chip(`CPU and memory from ${fmtAgo(m.age_s)}`, "warn", { tip: `metrics-server has not answered since then${why}: these are its last figures` })}`;
-  if (m.state === "unavailable")
-    return ` · ${UI.chip("no CPU or memory figures", "warn", { tip: `metrics-server is not answering${why}${m.age_s ? `; it last answered ${fmtAgo(m.age_s)}` : ""}` })}`;
+  if (m.state === "stale" || m.state === "unavailable")
+    return liveAge("metrics", m.age_s, { state: m.state, detail: m.detail || "" });
   if (m.state === "absent")
     return ` · <span class="dim" data-tip="metrics-server is not installed in this cluster, so there are no CPU or memory figures to show">no CPU or memory figures</span>`;
   if (m.state === "waiting")
@@ -609,7 +635,7 @@ function nodeCard(n) {
           ${n.temps.max_c > n.temps.cpu_c ? `<span class="dim">max ${n.temps.max_c}°${tempSource(n.temps)}</span>` : ""}</span></div>`
         : n.probe?.state === "waiting" ? `<div class="between"><span class="dim xs">TEMP</span><span class="small dim">waiting for the probe</span></div>` : ""}
       ${["stale", "unreachable"].includes(n.probe?.state) && n.temps ? `<div class="between"><span class="dim xs">PROBE</span>
-        <span class="small ${n.probe.state === "unreachable" ? "t-warm" : "dim"}">${n.probe.state === "unreachable" ? "not answering · " : ""}last reading ${esc(probeAge(n.probe.age_s))} ago</span></div>` : ""}
+        <span class="small ${n.probe.state === "unreachable" ? "t-warm" : "dim"}">${n.probe.state === "unreachable" ? "not answering · " : ""}${liveAge("probe", n.probe.age_s)}</span></div>` : ""}
     </div>
     <div class="nodepods"><span class="small mono" data-tip="${n.pods_wl} app pods (bright) and ${n.pods_sys} system pods">
       <b>${n.pods}</b> <span class="dim">pods${n.vms ? ` · <b>${n.vms}</b> VM${n.vms === 1 ? "" : "s"}` : ""}</span></span>
