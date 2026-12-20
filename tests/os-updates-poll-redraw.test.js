@@ -30,3 +30,24 @@ test("OS updates dialog: a read that changes nothing leaves the status and host 
   assert.equal(sets().status, afterFirst.status + 1, "a changed status is written");
   assert.match(w.fields["#osu_status"].innerHTML, /node-b/);
 });
+
+/* The Settings card's check poll (every 4 s while hosts are read again) follows the same rule. */
+test("Host updates card: a check read that changes nothing does not write the card again", async () => {
+  const w = world("host-os.js", { NAV_TOKEN: 0, STATE: { view: "settings", data: {} }, fmtAgo: s => `${s} s` });
+  let content = "", writes = 0;
+  w.fields["#settingsHostUpdates"] = { get innerHTML() { return content; }, set innerHTML(v) { writes++; content = v; } };
+  const report = done => ({ applies: true, every_s: 21600, hosts: {}, rollout: null, last: null, settings: {},
+    checking: { running: true, hosts: ["node-a", "node-b"], done, failed: {} } });
+  const checks = () => w.reads.filter(r => r.path === "/api/os-updates");
+  w.ctx.osUpdatesCardPaint(); await w.clock.settle();
+  checks()[0].answer(report(["node-a"])); await w.clock.settle();
+  assert.equal(writes, 1, "the first answer draws the card");
+  await w.clock.advance(4000);
+  checks()[1].answer(report(["node-a"])); await w.clock.settle();
+  await w.clock.advance(4000);
+  checks()[2].answer(report(["node-a"])); await w.clock.settle();
+  assert.equal(writes, 1, "the same answer is not written again");
+  await w.clock.advance(4000);
+  checks()[3].answer(report(["node-a", "node-b"])); await w.clock.settle();
+  assert.equal(writes, 2, "a changed answer is written");
+});
