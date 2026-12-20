@@ -289,7 +289,7 @@ class SignInAndSessions(Routes):
             with self.subTest(tls=tls), mock.patch.object(AUTH, "change_password") as change:
                 a = self.send("POST", "/api/auth/password", {"old": "Old-pw-0123456", "new": "New-pw-6543210"},
                               token=self.signed_in(), tls=tls)
-                change.assert_called_once_with("ada", "Old-pw-0123456", "New-pw-6543210")
+                change.assert_called_once_with("ada", "Old-pw-0123456", "New-pw-6543210", ADDR, browser=None)
                 self.assertEqual((200, {"ok": True}), (a.status, a.body))
                 self.assertEqual([("ada", False, None)], self.issued)
                 self.assertEqual([cookie("tok1", AUTH.SESSION_TTL, tls)], a.cookies)

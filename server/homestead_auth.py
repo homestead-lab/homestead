@@ -158,6 +158,10 @@ def unavailable_cause(error):
     return reason[:160]
 
 
+class WrongPassword(PermissionError):
+    """The name and password do not match an account."""
+
+
 class StoreConflict(ValueError):
     """The accounts changed on another replica between reading and saving."""
 
@@ -490,14 +494,21 @@ def create_user(username, password, first_only=False, role="operator"):
     return {"ok": True, "user": username, "role": role}
 
 
-def change_password(username, old, new):
-    data = _load(force=True)
-    u = data.get("users", {}).get(username)
-    if not u or not hmac.compare_digest(_hash(old, u["salt"]), u["hash"]):
-        raise PermissionError("current password is incorrect")
+def change_password(username, old, new, addr="", browser=None):
+    """addr and browser as for login(): the current password is checked under
+    the same limits as a sign-in, and after the new one's length."""
     if not new or len(new) < 10:
         raise ValueError("new password must be at least 10 characters")
     _not_too_long(new, "That new password")
+    try:
+        checked, u = _check_password(username, old, addr, browser=browser)
+    except WrongPassword:
+        raise PermissionError("current password is incorrect") from None
+    identity = (_account_id(checked, username, u), u.get("ver", 1))
+    data = _load(force=True, allow_stale=False)
+    u = data.get("users", {}).get(username)
+    if not u or identity != (_account_id(data, username, u), u.get("ver", 1)):
+        raise PermissionError("The account changed at the same moment. Try again.")
     salt = base64.b64encode(secrets.token_bytes(16)).decode()
     u.update(salt=salt, hash=_hash(new, salt), ver=u.get("ver", 1) + 1)
     _save(data)
@@ -668,7 +679,7 @@ def _check_password(username, password, addr, read_only=False, browser=None):
         salt = u["salt"] if u else base64.b64encode(b"\0" * 16).decode()
         calc = _hash(password or "", salt)
         if not u or not hmac.compare_digest(calc, u["hash"]):
-            raise PermissionError("incorrect username or password")
+            raise WrongPassword("incorrect username or password")
         _release_attempt(reservation)
         return data, u
     except StoreUnavailable:
