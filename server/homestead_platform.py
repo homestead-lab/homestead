@@ -20,7 +20,7 @@ import homestead_roles as ROLES
 from homestead_version import VERSION
 
 kget = None
-_cached = {"at": 0.0, "value": None, "failed_at": 0.0}
+_cached = {"at": 0.0, "value": None, "failed_at": 0.0, "multus_misses": 0}
 _reading = threading.Lock()
 TTL = 300
 RECENT = 30         # what a page that shows what the cluster has takes (detect(RECENT))
@@ -146,9 +146,13 @@ def detect(force=False):
                          "try again in a moment") from error
         if "multus" in value and value["multus"] is None:
             value["multus"] = (good or {}).get("multus")
-            _cached.update(at=now - TTL, value=value, failed_at=time.time())
+            # Asked again after RETRY, then less and less often up to TTL, so a
+            # lasting refusal (a 403) does not read the whole platform every 15 s.
+            misses = _cached.get("multus_misses", 0) + 1
+            wait = min(TTL, RETRY * 2 ** (misses - 1))
+            _cached.update(at=now - TTL, value=value, failed_at=time.time() + wait - RETRY, multus_misses=misses)
         else:
-            _cached.update(at=now, value=value, failed_at=0.0)
+            _cached.update(at=now, value=value, failed_at=0.0, multus_misses=0)
         return value
 
 

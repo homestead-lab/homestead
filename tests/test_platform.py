@@ -303,6 +303,32 @@ class MultusUnreadTests(unittest.TestCase):
         PLATFORM.detect()
         self.assertEqual(asked, len(calls), "a whole answer is kept its five minutes")
 
+    def test_a_lasting_refusal_is_asked_less_and_less_often_not_every_fifteen_seconds(self):
+        PLATFORM._cached.update(at=0.0, value=None, failed_at=0.0)
+        refused = urllib.error.HTTPError(MULTUS.DAEMONSETS, 403, "forbidden", {}, None)
+        calls, base = [], failing(MULTUS.DAEMONSETS, self.cluster(), refused)
+        PLATFORM.bind(lambda path: calls.append(path) or base(path))
+        PLATFORM.detect()
+        asked = []
+        for _ in range(40):                       # 40 x 15 s: ten minutes of pages asking
+            self.clock[0] += PLATFORM.RETRY
+            before = len(calls)
+            PLATFORM.detect()
+            asked.append(len(calls) > before)
+        self.assertLessEqual(sum(asked), 7, "asked again every 15 s")
+        self.assertTrue(any(asked[-20:]), "still asked again within five minutes")
+        PLATFORM.bind(self.cluster())
+        self.clock[0] += PLATFORM.TTL
+        self.assertTrue(PLATFORM.detect()["multus"])
+        PLATFORM.bind(failing(MULTUS.DAEMONSETS, self.cluster(), refused))
+        self.clock[0] += PLATFORM.TTL + 1
+        PLATFORM.detect()
+        calls.clear()
+        PLATFORM.bind(lambda path: calls.append(path) or self.cluster()(path))
+        self.clock[0] += PLATFORM.RETRY + 1
+        PLATFORM.detect()
+        self.assertTrue(calls, "a whole read starts the count again: the next miss is asked again after 15 s")
+
     def test_an_incomplete_list_of_agents_is_not_no_agents(self):
         PLATFORM.bind(self.cluster())
         PLATFORM.detect()
