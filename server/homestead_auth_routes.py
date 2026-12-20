@@ -38,6 +38,14 @@ def session(token, max_age):
     return Cookie(AUTH.COOKIE, token, max_age=max_age)
 
 
+def signed_in(username, token, max_age):
+    """The cookies that sign username in. The session comes first: a linked
+    Homestead signing in here reads the first cookie only."""
+    browser = AUTH.known_browser(username)
+    return (session(token, max_age),
+            *((Cookie(AUTH.BROWSER_COOKIE, browser, max_age=AUTH.BROWSER_TTL),) if browser else ()))
+
+
 SIGNED_OUT = Cookie(AUTH.COOKIE, "", max_age=0)
 
 
@@ -66,7 +74,7 @@ def setup(request):
     signin(request, "setup", first, detail="the first administrator")
     remember = bool(b.get("remember"))
     return Reply(200, {"ok": True, "user": b.get("username")},
-                 cookies=(session(AUTH.issue_token(first, remember), AUTH.idle_ttl(remember)),))
+                 cookies=signed_in(first, AUTH.issue_token(first, remember), AUTH.idle_ttl(remember)))
 
 
 def login(request):
@@ -75,14 +83,15 @@ def login(request):
     tried = (b.get("username") or "").strip().lower()
     try:
         remember = bool(b.get("remember"))
-        tok = AUTH.login(b.get("username"), b.get("password"), request.addr, remember)
+        tok = AUTH.login(b.get("username"), b.get("password"), request.addr, remember,
+                         browser=request.conn.cookies.get(AUTH.BROWSER_COOKIE))
     except PermissionError as e:
         blocked = "too many" in str(e)
         signin(request, "signin-blocked" if blocked else "signin-failed", tried, ok=False, detail=str(e))
         return Reply(401, {"error": str(e)})
     signin(request, "signin", tried, detail="kept signed in" if remember else "")
-    return Reply(200, {"ok": True, "remember": remember, "user": (b.get("username") or "").strip().lower()},
-                 cookies=(session(tok, AUTH.idle_ttl(remember)),))
+    return Reply(200, {"ok": True, "remember": remember, "user": tried},
+                 cookies=signed_in(tried, tok, AUTH.idle_ttl(remember)))
 
 
 def logout(request):
@@ -106,7 +115,7 @@ def password(request):
         signin(request, "password-failed", request.user, ok=False, detail=str(error))
         raise
     signin(request, "password", request.user)
-    return Reply(200, {"ok": True}, cookies=(session(AUTH.issue_token(request.user), AUTH.SESSION_TTL),))
+    return Reply(200, {"ok": True}, cookies=signed_in(request.user, AUTH.issue_token(request.user), AUTH.SESSION_TTL))
 
 
 def signout_everywhere(request):
@@ -160,8 +169,8 @@ def remove_user(request):
     return {"ok": True, "users": AUTH.list_users()}
 
 
-# The cookie only these routes set (homestead_routes.answer refuses it from any other).
-OWN_COOKIES = (AUTH.COOKIE,)
+# The cookies only these routes set (homestead_routes.answer refuses them from any other).
+OWN_COOKIES = (AUTH.COOKIE, AUTH.BROWSER_COOKIE)
 # Its routes and who may use them (homestead_routes.py). Setup and sign-in are
 # public paths: the guard lets them through before it reads a session.
 ROUTES = {

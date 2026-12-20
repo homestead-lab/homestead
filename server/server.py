@@ -399,6 +399,7 @@ import homestead_vmusage as VMUSAGE
 import homestead_cancel as CANCEL
 import homestead_joblogs as JOBLOGS
 import homestead_console as CONSOLE
+import homestead_cookies as COOKIES
 import homestead_files as FILES
 import homestead_snapshot_files as SNAPSHOT_FILES
 import homestead_icons as ICONS
@@ -1092,13 +1093,7 @@ class H(HTTP.LimitedHandler):
 
     # ---------------------------------------------------------- auth
     def _cookies(self):
-        raw = self.headers.get("Cookie") or ""
-        out = {}
-        for part in raw.split(";"):
-            if "=" in part:
-                k, v = part.strip().split("=", 1)
-                out[k] = v
-        return out
+        return COOKIES.read(self.headers.get("Cookie"))
 
     def _over_tls(self):
         """Whether this request reached us encrypted, directly or via a proxy."""
@@ -1182,13 +1177,14 @@ class H(HTTP.LimitedHandler):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
                     self._send(415, {"error": "application/json required"})
                     return True
-                if int(self.headers.get("Content-Length") or 0) > 4096:
+                if int(self.headers.get("Content-Length") or 0) > AUTH.BODY_LIMITS[path]:
                     self._send(413, {"error": "that request is larger than Homestead accepts"})
                     return True
                 b = self._body()
                 remember = bool(b.get("remember"))
                 try:
-                    token = AUTH.login_read_only(b.get("username"), b.get("password"), self._client_ip(), remember)
+                    token = AUTH.login_read_only(b.get("username"), b.get("password"), self._client_ip(), remember,
+                                                 browser=self._cookies().get(AUTH.BROWSER_COOKIE))
                 except PermissionError as error:
                     self._send(401, {"error": str(error)})
                     return True
@@ -1506,7 +1502,7 @@ class H(HTTP.LimitedHandler):
             CHANGES.REQUEST.user = getattr(self, "user", None)
             if p == MCP.PATH:
                 return MCP.reply(self._send, self._raw_body(), self.api_key and {**self.api_key, "role": self.role}, self._client_ip(), self.headers)
-            if int(self.headers.get("Content-Length") or 0) > MAX_BODY:
+            if int(self.headers.get("Content-Length") or 0) > AUTH.BODY_LIMITS.get(p, MAX_BODY):
                 return self._send(413, {"error": "that request is larger than Homestead accepts"})
             b = self._body()
             if not isinstance(b, dict):
