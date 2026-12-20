@@ -669,8 +669,9 @@ def _delete_import(request):
         for service in sorted(services):
             try:
                 ksend("DELETE", f"/api/v1/namespaces/{ns}/services/{service}")
-            except urllib.error.HTTPError:
-                pass
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise     # a Service that is still there is not "removed"
         removed.append(f"workload {name}")
         # Its pod holds the same claims the caller may be deleting
         # next, so wait for it to go rather than leaving them

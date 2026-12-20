@@ -947,6 +947,12 @@ def delete_import(name, ns=None, uid="", volumes=()):
             I._bust("wl", "ov")
             return result
         return IMPORT_JOB.remove_completed_job(ns, name, job, I.kget, I.ksend, OPS)
+    # Everything the removal needs to know is read before the first delete: a read that fails
+    # then stops it with the Job and its record still there to review again, and not halfway.
+    _job_pods_listed(name, ns)
+    app = re.sub(r"^homestead-import-", "", name)
+    pulls = [f"{prefix}{app}" for prefix in IMAGES.PREPULL_NAMES]
+    stopped_pulls = [pull for pull in pulls if _daemonset_exists(pull)]
     complete = any(c.get("type") == "Complete" and c.get("status") == "True"
                    for c in (job.get("status") or {}).get("conditions") or [])
     for owner in (job.get("metadata") or {}).get("ownerReferences") or []:
@@ -973,9 +979,6 @@ def delete_import(name, ns=None, uid="", volumes=()):
     _drop_source_copy(name, ns)
     # A pre-pull started for this app outlives the import that wanted it: it is
     # a DaemonSet, so deleting its pods only makes it build new ones.
-    app = re.sub(r"^homestead-import-", "", name)
-    pulls = [f"{prefix}{app}" for prefix in IMAGES.PREPULL_NAMES]
-    stopped_pulls = [pull for pull in pulls if _daemonset_exists(pull)]
     for pull in stopped_pulls:
         IMAGES.stop_prepull(pull)
     I._bust("wl", "ov")
@@ -985,22 +988,28 @@ def delete_import(name, ns=None, uid="", volumes=()):
 
 
 def _daemonset_exists(name):
-    try:
-        found = I.kget(f"/apis/apps/v1/namespaces/{I.NS}/daemonsets/{name}")
-    except Exception:
-        return False
-    return bool((found.get("metadata", {}) or {}).get("name"))
+    """Whether it is there: a 404 is no, any other failed read raises."""
+    found = KUBE.get_optional(f"/apis/apps/v1/namespaces/{I.NS}/daemonsets/{name}", read=I.kget)
+    return bool(((found or {}).get("metadata", {}) or {}).get("name"))
+
+
+def _job_pods_listed(job, ns):
+    """The pods of an import's copy Job. A namespace that is gone has none (404); a list
+    that cannot be read otherwise raises."""
+    listed = KUBE.get_optional(f"/api/v1/namespaces/{ns}/pods?labelSelector=job-name%3D{job}", read=I.kget)
+    return (listed or {}).get("items", [])
 
 
 def wait_for_pods_gone(namespace, selector, seconds=20):
-    """Wait for pods matching a selector to disappear, and say whether they did."""
+    """Wait for pods matching a selector to disappear, and say whether they did.
+    A list that cannot be read has not shown they are gone: False."""
     deadline = time.time() + max(0, seconds)
     while True:
         try:
             pods = I.kget(f"/api/v1/namespaces/{namespace}/pods"
                         f"?labelSelector={urllib.parse.quote(selector)}").get("items", [])
         except Exception:
-            return True
+            return False
         if not pods or time.time() >= deadline:
             return not pods
         time.sleep(1)
