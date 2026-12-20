@@ -249,14 +249,16 @@ def reconcile_node(name, labels, annotations, devices, definitions=None):
 
 
 def inventory(labels, devices, auto_ids=None, definitions=None):
-    """Resolve explicit node labels plus probe detection into feature state."""
+    """Resolve explicit node labels plus probe detection into feature state.
+    devices None: the host's probe has not been read, so a label Homestead
+    set still stands - the scheduler goes by it."""
     out = []
     auto_ids = set(auto_ids or [])
     for f in features() if definitions is None else definitions:
         val = labels.get(f["label"])
         explicit = None if f["id"] in auto_ids else True if val == "true" else False if val == "false" else None
-        detected = _detected(f, devices)
-        available = explicit is True or (explicit is not False and detected)
+        detected = _detected(f, devices or {})
+        available = explicit is True or (explicit is not False and (detected or (devices is None and val == "true")))
         out.append(dict(f, explicit=explicit, detected=detected, available=available))
     return out
 

@@ -1663,7 +1663,7 @@ files stay on the disk. Which physical disk holds which folder comes from the
 node probe, which reads the host's mount table.
 
 Hardware features - a Coral, a Zigbee stick - are checked on every host every
-30 seconds, so one plugged in later is found and labelled without a restart;
+20 seconds, so one plugged in later is found and labelled without a restart;
 **Rescan hosts** in Settings → Hardware and storage checks at once.
 
 ### A failed drive
