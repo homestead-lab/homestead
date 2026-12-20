@@ -255,16 +255,18 @@ class _Copies:
     on another host (homestead_whole_copy.why_not_counted): the one answer the
     review, the removal and the leftovers card share (#1862)."""
 
-    def __init__(self, replicas, volumes, nodes):
+    def __init__(self, replicas, volumes, nodes, lh_nodes):
         states = {(v.get("metadata") or {}).get("name"): (v.get("status") or {}).get("state") for v in volumes}
         self._claims = {(v.get("metadata") or {}).get("name"): (v.get("status") or {}).get("kubernetesStatus") or {} for v in volumes}
         ready = {n["metadata"]["name"]: WHOLE.ready(n) for n in nodes}
+        longhorn = {n["metadata"]["name"]: n for n in lh_nodes}
         self._on, self._of = {}, {}
         for replica in replicas:
             spec = replica.get("spec") or {}
             host, volume = spec.get("nodeID") or "", spec.get("volumeName") or ""
             at = "gone" if host not in ready else "ready" if ready[host] else "down"
-            why = WHOLE.why_not_counted(replica, volume_state=states.get(volume), host=at)
+            why = WHOLE.why_not_counted(replica, volume_state=states.get(volume), host=at,
+                                        longhorn=WHOLE.longhorn_holds(longhorn.get(host), spec.get("diskID")))
             self._on.setdefault(host, []).append(replica)
             self._of.setdefault(volume, []).append((host, at, why, bool(spec.get("healthyAt"))))
 
@@ -283,8 +285,19 @@ class _Copies:
         return [copy for copy in self._of.get(volume, ()) if copy[0] != host]
 
     def only_here(self, host):
-        """The volumes on host with no healthy copy on another host."""
-        return [v for v in self.volumes(host) if not any(not why for _, _, why, _ in self._others(v, host))]
+        """The volumes on host with no healthy copy on another host. An error
+        when that turns on a state Longhorn does not give: never a guess."""
+        found = []
+        for volume in self.volumes(host):
+            others = self._others(volume, host)
+            if any(not why for _, _, why, _ in others):
+                continue
+            unknown = sorted({other for other, _, why, _ in others if why == "unknown"})
+            if unknown:
+                raise ValueError(f"Longhorn does not say whether {unknown[0]} and its disks are Ready. "
+                                 f"{unknown[0]} holds a copy of {volume}, so what {host} alone holds is unknown. Try again.")
+            found.append(volume)
+        return found
 
     def why(self, volume, host):
         """Why no copy on another host counts, a sentence for each."""
@@ -300,13 +313,17 @@ class _Copies:
                          else f"The copy on {other} is still being rebuilt.",
                          "down": f"The copy on {other} is on a host that is also down.",
                          "gone": f"The copy on {other} is on a host that is no longer in the cluster.",
+                         "longhorn": f"The copy on {other} is on a host that Longhorn does not report as Ready.",
+                         "disk": f"The copy on {other} is on a disk that Longhorn does not report as Ready.",
                          "unconfirmed": f"Longhorn does not report the copy on {other} as healthy."}[why])
         return " ".join(said) or "No other copy is recorded."
 
-    def may_return(self, volume, host):
-        """The hosts that are down, not removed, and hold a copy that was whole."""
+    def may_return(self, volume, host, longhorn=False):
+        """The hosts that are down, not removed, and hold a copy that was whole;
+        with longhorn, the hosts that are up but that Longhorn does not report
+        as Ready (pressure on the host, its Longhorn manager restarting)."""
         return sorted({other for other, at, why, whole in self._others(volume, host)
-                       if at == "down" and whole and why != "deleting"})
+                       if whole and why != "deleting" and (at == "ready" and why == "longhorn" if longhorn else at == "down")})
 
     def rebuilding(self, volume, host):
         return any(why == "unfinished" and at == "ready" for _, at, why, _ in self._others(volume, host))
@@ -320,10 +337,11 @@ def _read_copies(nodes=None):
     try:
         replicas = KUBE.items(lh + "replicas", optional_group="longhorn.io", read=kget)
         volumes = KUBE.items(lh + "volumes", read=kget) if replicas else []
+        lh_nodes = KUBE.items(lh + "nodes", read=kget) if replicas else []
         nodes = KUBE.items("/api/v1/nodes", read=kget) if nodes is None else nodes
     except Exception as error:
         raise ValueError(COPIES_UNREAD) from error
-    return _Copies(replicas, volumes, nodes)
+    return _Copies(replicas, volumes, nodes, lh_nodes)
 
 
 def _age(stamp):
@@ -563,13 +581,18 @@ def _loss_warnings(copies, name, lost):
     warnings = [f"{_plural(len(lost), 'volume')} with no healthy copy on another host: "
                 f"{', '.join(lost[:6])}{' …' if len(lost) > 6 else ''}. "
                 f"Removing the node gives up on that data."]
-    away = {v: copies.may_return(v, name) for v in lost}
-    hosts = sorted({host for found in away.values() for host in found})
-    if hosts:
-        warnings.append(f"{', '.join(hosts)} {'is' if len(hosts) == 1 else 'are'} also down. "
-                        f"{'It holds' if len(hosts) == 1 else 'They hold'} a copy of "
-                        f"{_plural(sum(1 for found in away.values() if found), 'volume')} listed here and may come back, "
-                        f"so waiting is safer than accepting the loss.")
+    for longhorn in (False, True):
+        away = {v: copies.may_return(v, name, longhorn) for v in lost}
+        hosts = sorted({host for found in away.values() for host in found})
+        if not hosts:
+            continue
+        one, held = len(hosts) == 1, _plural(sum(1 for found in away.values() if found), "volume")
+        rest = (f"{'It holds' if one else 'They hold'} a copy of {held} listed here and may come back. "
+                f"Waiting is safer than accepting the loss.")
+        if longhorn:
+            warnings.append(f"Longhorn does not report {', '.join(hosts)} as Ready. {rest}")
+        else:
+            warnings.append(f"{', '.join(hosts)} {'is' if one else 'are'} also down. {rest}")
     unfinished = [v for v in lost if copies.rebuilding(v, name)]
     if unfinished:
         warnings.append(f"{_plural(len(unfinished), 'volume')} {'has' if len(unfinished) == 1 else 'have'} a copy that is still "
@@ -823,11 +846,12 @@ def _drop_records(name, lost):
     Returns what to log, and whether Longhorn still holds records of it."""
     try:
         copies = _read_copies()
+        only = copies.only_here(name)
     except ValueError:
         return [f"The volume copies could not be read again, so Longhorn's copy records of {name} were kept. "
                 f"Open Host cleanup on the Cluster page to finish."], True
     records, log = copies.records(name), []
-    kept = _of_volumes(records, {*lost, *copies.only_here(name)})
+    kept = _of_volumes(records, {*lost, *only})
     dropped, refused = _delete_records([r for r in records if r not in kept])
     if dropped:
         log.append(f"Deleted {_plural(dropped, 'volume copy record')}. "
@@ -896,11 +920,16 @@ def cleanup_report():
                 if n["metadata"]["name"] not in names]
         copies = _read_copies(nodes) if gone else None
         for name in gone:
-            only = copies.only_here(name)
+            try:
+                only = copies.only_here(name)
+            except ValueError as error:     # this host only: the others keep their rows
+                longhorn_unread = longhorn_unread or str(error)
+                continue
             stale_longhorn.append({"name": name, "replicas": len(copies.volumes(name)), "only_copies": only,
                                    "why": " ".join(f"{v}: {copies.why(v, name)}" for v in only)})
-    except Exception:
-        stale_longhorn, longhorn_unread = [], "Longhorn's records of removed hosts could not be read. Try again."
+    except Exception as error:
+        stale_longhorn = []
+        longhorn_unread = str(error) if isinstance(error, ValueError) else "Longhorn's records of removed hosts could not be read. Try again."
     passwords = []
     for secret in _list("/api/v1/namespaces/kube-system/secrets"):
         match = PASSWORD_SECRET.match(secret["metadata"]["name"])
@@ -982,10 +1011,8 @@ def cleanup(kind, name, force=False):
         return {"ok": True, "message": f"Deleted leftover machine {name}"}
     if kind == "longhorn":
         report = cleanup_report()
-        if report["longhorn_unread"]:
-            raise ValueError(report["longhorn_unread"])
         if name not in {n["name"] for n in report["stale_longhorn"]}:
-            raise ValueError("that Longhorn node still has a Kubernetes node")
+            raise ValueError(report["longhorn_unread"] or "that Longhorn node still has a Kubernetes node")
         path = f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/nodes/{name}"
         copies = _read_copies()
         only, held = copies.only_here(name), len(copies.volumes(name))

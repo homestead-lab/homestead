@@ -619,11 +619,13 @@ again - on the host come draining it and k3s's uninstall script
 the page gives the right one. Removing
 the last control-plane node, or one without which etcd loses quorum, is refused;
 volumes with no healthy copy on another host must be given up explicitly. A copy
-counts only when Longhorn has it whole and its host is in the cluster and Ready,
-so one still being rebuilt, or on a host that is also down, does not. The review
+counts only when Longhorn has it whole, its host is in the cluster and Ready, and
+Longhorn reports that host and the disk with the copy as Ready. One still being
+rebuilt, on a host that is also down, or on a failed disk does not. A host or
+disk that only takes no new copies still counts. The review
 says why each one does not count. A host that is down may come back, so waiting
-for it is safer than accepting the loss. When the hosts or the volume copies
-cannot be read, the check fails instead of showing that nothing is lost. It
+for it is safer than accepting the loss. When the hosts, the disks or the volume copies
+cannot be read, or Longhorn does not give the state this depends on, the check fails instead of showing that nothing is lost. It
 then follows the platform's order: Longhorn stops scheduling there, the
 Kubernetes node is deleted (k3s and RKE2 drop its etcd membership), then - on
 Harvester - its Cluster API machine, then Longhorn's node record once no

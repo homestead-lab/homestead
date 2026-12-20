@@ -594,7 +594,8 @@ lists offline hosts and resources left behind after a removal.
   the hosts, failed ones first, and checks before anything changes: etcd
   quorum, volumes with no healthy copy on another host (named by claim and the
   apps using them, with the reason another copy does not count: it is still being
-  rebuilt, or its host is also down and may come back), volumes kept on the host itself (k3s's `local-path`), and apps pinned
+  rebuilt, its host is also down and may come back, or its disk has failed),
+  volumes kept on the host itself (k3s's `local-path`), and apps pinned
   to it. Anything lost must be ticked as accepted. **It is gone for good**
   also force-stops what it held, lets pinned apps run elsewhere, and makes
   its local volumes again empty, so their apps can start on another host.

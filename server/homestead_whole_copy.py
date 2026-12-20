@@ -63,15 +63,41 @@ def whole_copy(replica, engine, *, detached_ok, volume_state=None, host_ready=No
     return bool(detached_ok) and volume_state == "detached" and status.get("currentState") == "stopped"
 
 
-def why_not_counted(replica, *, volume_state, host):
+def _says_ready(status):
+    """"ready", "down", or "unknown" when the Ready condition is not there. It
+    is a list on every Longhorn that serves v1beta2 (read 1.3 to 1.13), and
+    null until Longhorn has looked at a new disk."""
+    said = next((c.get("status") for c in (status or {}).get("conditions") or [] if c.get("type") == "Ready"), None)
+    return "unknown" if not said else "ready" if said == "True" else "down"
+
+
+def longhorn_holds(lh_node, disk_id):
+    """What Longhorn says of the host and the disk a copy is on: "" when both
+    are Ready, "longhorn" or "disk" when that one is not, "unknown" when it does
+    not say. A host or disk that takes no new copies is still Ready: scheduling
+    is not asked. A disk's diskUUID is kept when the disk fails."""
+    if lh_node is None:
+        return "unknown"
+    host = "down" if (lh_node.get("metadata") or {}).get("deletionTimestamp") else _says_ready(lh_node.get("status"))
+    if host != "ready":
+        return "longhorn" if host == "down" else "unknown"
+    found = [_says_ready(d) for d in ((lh_node.get("status") or {}).get("diskStatus") or {}).values()
+             if disk_id and (d or {}).get("diskUUID") == disk_id]
+    return "disk" if "down" in found else "unknown" if not found or "unknown" in found else ""
+
+
+def why_not_counted(replica, *, volume_state, host, longhorn):
     """Why this copy, on a host other than one that failed, is not known to
     hold the volume's data ("" when it is). whole_copy cannot answer that: the
     engine may have run on the failed host, and it then reads unknown and every
     good copy not whole. So this asks the copy itself and its host (#1862).
     host: "ready", "down" (not Ready) or "gone" (not in the cluster).
+    longhorn: what longhorn_holds says of the host and the disk it is on.
     Answers "deleting", "failed", "unfinished" (Longhorn has not had it whole:
-    a rebuild), "stale" (not healthy since it last failed), "gone", "down", or
-    "unconfirmed" (a copy that is not running, of a volume that is not detached)."""
+    a rebuild), "stale" (not healthy since it last failed), "gone", "down",
+    "longhorn", "disk", "unconfirmed" (a copy that is not running, of a volume
+    that is not detached), or "unknown": only Longhorn's state of the host or
+    the disk is missing, so nobody can say."""
     meta, spec, status = replica.get("metadata") or {}, replica.get("spec") or {}, replica.get("status") or {}
     state = status.get("currentState")
     if meta.get("deletionTimestamp"):
@@ -84,7 +110,11 @@ def why_not_counted(replica, *, volume_state, host):
         return "stale"
     if host != "ready":
         return "gone" if host == "gone" else "down"
-    return "" if state == "running" or (state == "stopped" and volume_state == "detached") else "unconfirmed"
+    if longhorn in ("longhorn", "disk"):
+        return longhorn
+    if not (state == "running" or (state == "stopped" and volume_state == "detached")):
+        return "unconfirmed"
+    return longhorn
 
 
 def _healthy_since_failed(spec):

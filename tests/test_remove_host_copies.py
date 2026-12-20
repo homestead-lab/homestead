@@ -4,7 +4,10 @@ The objects are the ones recorded on a Longhorn 1.13 cluster
 (tests/fixtures/longhorn_v1_13/): vol-a attached with running copies on node-b
 and node-a, vol-b detached with stopped ones. node-b is the host that failed;
 each case changes only the fields Longhorn or Kubernetes changes for it. A
-failed node-b leaves vol-a's engine, which ran there, unknown.
+failed node-b leaves vol-a's engine, which ran there, unknown. The recording
+left out each Longhorn host's disks; they are added here from the disks its
+copies name, as Longhorn 1.3 to 1.13 write them (diskStatus: by name, each with
+its diskUUID and conditions).
 """
 import contextlib
 import json
@@ -37,6 +40,20 @@ def recorded(name):
     return items
 
 
+def condition(kind, status="True"):
+    return {"type": kind, "status": status, "reason": "", "message": "", "lastProbeTime": "", "lastTransitionTime": "2026-11-01T09:06:31Z"}
+
+
+def longhorn_hosts():
+    hosts = recorded("lh-nodes.json")
+    for host in hosts:
+        uuids = sorted({r["spec"]["diskID"] for r in recorded("replicas.json") if r["spec"]["nodeID"] == host["metadata"]["name"]})
+        host["spec"]["disks"] = {f"disk-{uuid[-2:]}": {"allowScheduling": True, "path": "/var/lib/longhorn"} for uuid in uuids}
+        host["status"]["diskStatus"] = {f"disk-{uuid[-2:]}": {"diskUUID": uuid, "conditions": [condition("Ready"), condition("Schedulable")]}
+                                        for uuid in uuids}
+    return hosts
+
+
 class Jobs:
     TERMINAL = OPS.TERMINAL
 
@@ -57,8 +74,8 @@ class Case(unittest.TestCase):
     volume, here, other = "vol-a", "vol-a-r-1", "vol-a-r-2"
 
     def setUp(self):
-        self.kube = self.enterContext(Kube(*[item for name in ("nodes.json", "lh-nodes.json", "volumes.json", "engines.json", "replicas.json")
-                                             for item in recorded(name)]))
+        self.kube = self.enterContext(Kube(*longhorn_hosts(), *[item for name in ("nodes.json", "volumes.json", "engines.json", "replicas.json")
+                                                                for item in recorded(name)]))
         self.enterContext(mock.patch.object(OPS, "DATA_DIR", self.enterContext(tempfile.TemporaryDirectory())))
         keep_bound(self, onboard)
         self.jobs = Jobs()
@@ -76,6 +93,13 @@ class Case(unittest.TestCase):
 
     def copy(self, name, spec=(), state=None):
         self.edit(f"{REPLICAS}/{name}", lambda r: (r["spec"].update(spec), state and r["status"].update(currentState=state)))
+
+    def set_ready(self, status, disk=None):
+        """What Longhorn says of node-a, or of one disk there; None takes the condition away."""
+        def change(host):
+            held = host["status"]["diskStatus"][disk] if disk else host["status"]
+            held["conditions"] = [c for c in held["conditions"] if c["type"] != "Ready"] + ([condition("Ready", status)] if status else [])
+        self.edit(f"{LH_NODES}/node-a", change)
 
     def rebuilding(self):
         self.copy(self.other, {"healthyAt": ""})
@@ -116,7 +140,7 @@ class ReviewTests(Case):
         self.down("node-a")
         self.assertEqual(["vol-a", "vol-b"], self.lost())
         self.assertEqual("The copy on node-a is on a host that is also down.", self.why("vol-b"))
-        self.assertTrue(any(w.startswith("node-a is also down.") and "2 volumes" in w and "waiting is safer" in w
+        self.assertTrue(any(w.startswith("node-a is also down.") and "2 volumes" in w and "Waiting is safer" in w
                             for w in onboard.removal_plan("node-b")["warnings"]))
         self.refused_without_a_loss_accepted()
 
@@ -167,9 +191,63 @@ class ReviewTests(Case):
                 self.kube.discard(f"{REPLICAS}/vol-a-r-2")
                 self.kube.add(before)
 
+    def test_a_copy_on_a_disk_longhorn_does_not_report_as_ready_does_not_count(self):
+        """vol-b is detached: its copies stay finished and stopped whatever happens to the disk."""
+        for status in ("False", "Unknown"):
+            with self.subTest(status):
+                self.set_ready(status, "disk-10")
+                self.assertEqual(["vol-b"], self.lost(), "vol-a's copy is on the host's other disk")
+                self.assertEqual("The copy on node-a is on a disk that Longhorn does not report as Ready.", self.why("vol-b"))
+                self.refused_without_a_loss_accepted()
+
+    def test_copies_on_a_host_longhorn_does_not_report_as_ready_do_not_count(self):
+        for status in ("False", "Unknown"):
+            with self.subTest(status):
+                self.set_ready(status)
+                self.assertEqual(["vol-a", "vol-b"], self.lost())
+                self.assertEqual("The copy on node-a is on a host that Longhorn does not report as Ready.", self.why("vol-b"))
+                self.assertTrue(any(w.startswith("Longhorn does not report node-a as Ready.") and "2 volumes" in w
+                                    and "Waiting is safer" in w for w in onboard.removal_plan("node-b")["warnings"]))
+                self.refused_without_a_loss_accepted()
+
+    def test_a_host_and_disks_set_to_take_no_new_copies_still_hold_good_ones(self):
+        def no_new(host):
+            host["spec"]["allowScheduling"] = False
+            for disk in host["spec"]["disks"].values():
+                disk["allowScheduling"] = False
+            for held in (host["status"], *host["status"]["diskStatus"].values()):
+                next(c for c in held["conditions"] if c["type"] == "Schedulable")["status"] = "False"
+        self.edit(f"{LH_NODES}/node-a", no_new)
+        self.assertEqual([], self.lost())
+
+    def test_a_state_longhorn_does_not_give_stops_the_review(self):
+        def unlisted(host):
+            host["status"]["diskStatus"].pop("disk-10")
+        whole = self.kube.object(f"{LH_NODES}/node-a")
+        for said, change in (("no host condition", lambda: self.set_ready(None)),
+                             ("no disk condition", lambda: self.set_ready(None, "disk-10")),
+                             ("null conditions", lambda: self.edit(f"{LH_NODES}/node-a", lambda h: h["status"]["diskStatus"]["disk-10"].update(conditions=None))),
+                             ("disk not listed", lambda: self.edit(f"{LH_NODES}/node-a", unlisted)),
+                             ("host not listed", lambda: self.kube.discard(f"{LH_NODES}/node-a"))):
+            with self.subTest(said):
+                change()
+                with self.assertRaisesRegex(ValueError, "node-a.*Try again"):
+                    onboard.removal_plan("node-b")
+                with self.assertRaisesRegex(ValueError, "Try again"):
+                    onboard.remove_node("node-b", gone=True, accept_loss=True, reviewed_lost=["vol-a", "vol-b"])
+                self.assertEqual([], self.kube.writes)
+                self.kube.discard(f"{LH_NODES}/node-a")
+                self.kube.add(whole)
+
+    def test_a_missing_state_that_changes_nothing_does_not_stop_the_review(self):
+        """vol-a's copy there is not counted anyway, and vol-b's is on the other disk."""
+        self.rebuilding()
+        self.set_ready(None, "disk-07")
+        self.assertEqual(["vol-a"], self.lost())
+
     def test_a_failed_read_is_never_nothing_lost(self):
-        for path in (REPLICAS, VOLUMES, NODES, "/api/v1/persistentvolumes"):
-            for failure in (500, 403, TimeoutError("timed out")) + ((404,) if path in (REPLICAS, VOLUMES) else ()):
+        for path in (REPLICAS, VOLUMES, NODES, LH_NODES, "/api/v1/persistentvolumes"):
+            for failure in (500, 403, TimeoutError("timed out")) + ((404,) if path in (REPLICAS, VOLUMES, LH_NODES) else ()):
                 with self.subTest(path=path, failure=failure):
                     self.kube.fail(path, failure, times=9)
                     with self.assertRaises(Exception):
@@ -240,6 +318,16 @@ class GoneForGoodTests(Case):
         self.assertIn("with no healthy copy on another host (vol-a, vol-b)", self.remove())
         self.assertEqual(4, len(self.names(REPLICAS)))
 
+    def test_a_disk_that_fails_during_the_removal_keeps_the_record(self):
+        self.kube.react("DELETE", f"{NODES}/node-b", lambda *_: self.set_ready("False", "disk-10"))
+        self.assertIn("with no healthy copy on another host (vol-b)", self.remove())
+        self.assertIn("vol-b-r-2", self.names(REPLICAS))
+
+    def test_a_disk_state_that_goes_missing_during_the_removal_keeps_the_records(self):
+        self.kube.react("DELETE", f"{NODES}/node-b", lambda *_: self.set_ready(None, "disk-10"))
+        self.assertIn("could not be read again", self.remove())
+        self.assertEqual(4, len(self.names(REPLICAS)))
+
     def test_copies_that_cannot_be_read_again_keep_their_records(self):
         def unread(method, path, body):
             self.kube.fail(REPLICAS, 500, times=9)
@@ -267,6 +355,27 @@ class LeftoverTests(Case):
                     onboard.cleanup("longhorn", "node-b", force=True)
                 self.assertEqual([], self.kube.writes)
                 self.kube.stop_failing()
+
+    def test_a_disk_that_is_not_ready_or_has_no_state_keeps_the_record(self):
+        self.set_ready("False", "disk-10")
+        row = next(n for n in onboard.cleanup_report()["stale_longhorn"] if n["name"] == "node-b")
+        self.assertEqual(["vol-b"], row["only_copies"])
+        self.set_ready(None, "disk-10")
+        self.assertIn("node-a", onboard.cleanup_report()["longhorn_unread"])
+        with self.assertRaisesRegex(ValueError, "Try again"):
+            onboard.cleanup("longhorn", "node-b", force=True)
+        self.assertEqual([], self.kube.writes)
+
+    def test_a_copy_in_doubt_does_not_hide_a_clean_host(self):
+        self.kube.add({"apiVersion": "longhorn.io/v1beta2", "kind": "Node",
+                       "metadata": {"name": "node-x", "namespace": "longhorn-system"}, "spec": {}, "status": {"conditions": []}})
+        self.set_ready(None, "disk-10")
+        report = onboard.cleanup_report()
+        self.assertIn("node-a", report["longhorn_unread"])
+        self.assertEqual([("node-x", 0)], [(n["name"], n["replicas"]) for n in report["stale_longhorn"]])
+        self.assertIn("Deleted", onboard.cleanup("longhorn", "node-x")["message"])
+        with self.assertRaisesRegex(ValueError, "Try again"):
+            onboard.cleanup("longhorn", "node-b", force=True)
 
     def test_force_says_when_longhorn_refuses_and_keeps_the_rest(self):
         self.kube.fail(f"{REPLICAS}/vol-a-r-1", 400, method="DELETE")

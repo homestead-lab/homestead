@@ -37,13 +37,16 @@ def machine(name, node_name, phase="Running", **meta):
 
 
 def longhorn_node(name):
-    return {"apiVersion": "longhorn.io/v1beta2", "kind": "Node", "metadata": {"name": name, "namespace": "longhorn-system"}}
+    ready = [{"type": "Ready", "status": "True"}]
+    return {"apiVersion": "longhorn.io/v1beta2", "kind": "Node", "metadata": {"name": name, "namespace": "longhorn-system"},
+            "status": {"conditions": ready, "diskStatus": {"disk-1": {"diskUUID": f"uuid-{name}", "conditions": ready}}}}
 
 
 def replica(name, node_name, volume, state="running"):
     return {"apiVersion": "longhorn.io/v1beta2", "kind": "Replica", "metadata": {"name": name, "namespace": "longhorn-system"},
             # healthyAt: Longhorn has had the copy whole.
-            "spec": {"nodeID": node_name, "volumeName": volume, "healthyAt": "2026-09-01T10:00:00Z"}, "status": {"currentState": state}}
+            "spec": {"nodeID": node_name, "volumeName": volume, "diskID": f"uuid-{node_name}", "healthyAt": "2026-09-01T10:00:00Z"},
+            "status": {"currentState": state}}
 
 
 def setting(name, value):
@@ -225,7 +228,7 @@ class RemovalTests(Base):
         nothing is refused, gone for good deletes node3's record, and no leftover says "only copy"."""
         self.kill("node3")
         stopped = lambda name, node: {**replica(name, node, "vm-disk", state="stopped"),
-                                      "spec": {"nodeID": node, "volumeName": "vm-disk", "healthyAt": "2026-12-01T10:00:00Z"}}
+                                      "spec": {"nodeID": node, "volumeName": "vm-disk", "diskID": f"uuid-{node}", "healthyAt": "2026-12-01T10:00:00Z"}}
         self.cluster.kube.add(stopped("vm-disk-r-3", "node3"))
         self.cluster.kube.add(stopped("vm-disk-r-1", "node1"))
         self.cluster.kube.add({"apiVersion": "longhorn.io/v1beta2", "kind": "Volume",
@@ -244,7 +247,7 @@ class RemovalTests(Base):
         self.kill("node3")
         self.cluster.kube.add(replica("vol-r-3", "node3", "vol"))
         self.cluster.kube.add({**replica("vol-r-1", "node1", "vol", state="stopped"),
-                               "spec": {"nodeID": "node1", "volumeName": "vol", "healthyAt": "2026-12-01T10:00:00Z"}})
+                               "spec": {"nodeID": "node1", "volumeName": "vol", "diskID": "uuid-node1", "healthyAt": "2026-12-01T10:00:00Z"}})
         self.cluster.kube.add({"apiVersion": "longhorn.io/v1beta2", "kind": "Volume",
                                "metadata": {"name": "vol", "namespace": "longhorn-system"}, "status": {"state": "attached"}})
 
