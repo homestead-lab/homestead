@@ -326,10 +326,11 @@ def tidy(operations):
 
 
 def _prune(volume, keep_name):
-    """Keep the newest KEEP_SNAPSHOTS before-update snapshots of a volume."""
+    """Keep the newest KEEP_SNAPSHOTS before-update snapshots of a volume. One
+    that failed or never became ready takes no place from one that can be used."""
     rows = [s for s in snapshot_list(volume) or [] if str(s.get("name", "")).startswith("before-update-")
             and not s.get("removed") and not s.get("deleting")]
-    rows.sort(key=lambda s: s.get("created") or "", reverse=True)
+    rows.sort(key=lambda s: (bool(s.get("ready", True)) and not s.get("error"), s.get("created") or ""), reverse=True)
     for old in rows[KEEP_SNAPSHOTS:]:
         if old["name"] != keep_name:
             snapshot_prune(volume, old["name"])

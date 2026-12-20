@@ -314,6 +314,16 @@ class TidyTests(unittest.TestCase):
         AU.tidy(jobs)
         self.assertEqual(["pvc-1"], asked, "Longhorn is asked once, not every minute")
 
+    def test_a_failed_snapshot_takes_no_place_from_one_that_can_be_used(self):
+        removed = []
+        rows = [{"name": "before-update-1-0", "created": "2026-12-01T00:00:00Z", "ready": True, "error": ""},
+                {"name": "before-update-2-0", "created": "2026-12-02T00:00:00Z", "ready": False, "error": "lost"},
+                {"name": "before-update-3-0", "created": "2026-12-03T00:00:00Z", "ready": True, "error": ""}]
+        AU.bind(None, None, None, lambda: {}, None, lambda volume: rows, lambda volume, name: removed.append(name), NAMES)
+        AU.tidy([{"kind": AU.KIND, "status": "succeeded",
+                  "auto_update": {"snapshots": [{"volume": "pvc-a", "snapshot": "before-update-3-0"}]}}])
+        self.assertEqual(["before-update-2-0"], removed)
+
 
 class RealUpdatesTests(unittest.TestCase):
     def test_after_an_update_containers_is_refreshed_through_the_real_updates_module(self):
