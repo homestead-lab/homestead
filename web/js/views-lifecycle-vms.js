@@ -32,6 +32,9 @@ function vmLanNetworks(opts, forVm = false) {
 }
 function vmNetworkNote(opts, forVm = false) {
   if (vmLanNetworks(opts, forVm).length) return "";
+  // Networks that could not be read are not "no LAN network yet", and nothing is offered on that guess (#620).
+  const unread = opts.vm_network_options?.unread;
+  if (unread) return `<div class="note" style="margin-top:8px"><b>No LAN network can be chosen now.</b> ${esc(unread)}</div>`;
   const other = forVm && vmLanNetworks(opts).length;
   return `<div class="note" style="margin-top:8px"><b>${other ? "There is no LAN network that a VM can join yet." : "There is no LAN network yet."}</b>
     ${other ? "The existing networks use macvlan, which carries only apps. A VM needs a macvtap network or a network on a host bridge."

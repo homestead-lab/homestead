@@ -174,3 +174,40 @@ class HostInterfaceNetworkTests(HostInterfaceFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CreateOptionsUnreadNetworksTests(unittest.TestCase):
+    """New VM, New k3s cluster and an app's LAN address all start from these
+    options; a failed read of the VM networks said "There is no LAN network
+    yet" with a Create button there, although the networks were there."""
+
+    def options(self, nads):
+        import homestead_vm_server as VMS
+        whole = {"harvester": False, "cluster_networks": [], "multus": True, "unread": ""}
+        stubs = {"storage_classes": lambda: [], "selectable_storage_classes": lambda rows: [],
+                 "storage_class_facts": lambda rows: {}, "vm_default_class": lambda rows: "",
+                 "kget": lambda path: {"items": []}, "vm_networks": lambda: ["pod"],
+                 "vm_network_details": nads, "vm_subnets": lambda: [], "kubevirt_gates": lambda: []}
+        with mock.patch.multiple(VMS, create=True, **stubs), \
+                mock.patch.object(VMS.PLATFORM, "detect", return_value={"harvester": False, "cdi": False}), \
+                mock.patch.object(VMS.VMNET, "vm_network_options", return_value=dict(whole)), \
+                mock.patch.object(VMS.NODES, "node_temps", return_value={}), \
+                mock.patch.object(VMS.VM_HARDWARE, "cpu_models", return_value=[]), \
+                mock.patch.object(VMS.VM_HARDWARE, "read", return_value={}), \
+                mock.patch.object(VMS.ISOS, "volumes", return_value=[]):
+            return VMS.vm_create_options()
+
+    def test_networks_that_could_not_be_read_are_said_to_be_unread_not_none(self):
+        def nads(strict=False):
+            if strict:
+                raise urllib.error.HTTPError("nads", 503, "unavailable", {}, None)
+            return []
+        options = self.options(nads)
+        self.assertEqual(options["network_details"], [])
+        self.assertIn("could not read the LAN networks", options["vm_network_options"]["unread"])
+
+    def test_networks_read_whole_are_not_unread(self):
+        bridge = {"name": "lab/lan", "type": "bridge", "lan": True, "vms": True, "containers": True}
+        options = self.options(lambda strict=False: [bridge])
+        self.assertEqual(options["network_details"], [bridge])
+        self.assertEqual(options["vm_network_options"]["unread"], "")
