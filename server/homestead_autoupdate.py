@@ -34,7 +34,6 @@ import time
 import homestead_job_errors as ERRORS
 import homestead_kube as KUBE
 import homestead_longhorn as LH
-import homestead_longhorn_backups as LH_BACKUPS
 import homestead_start_order as START_ORDER
 
 KIND = "auto-update"
@@ -197,15 +196,38 @@ def _snapshot_state(row):
         return "failed", "it is no longer there"
     if (snap.get("spec") or {}).get("volume") != row["volume"]:
         return "failed", "a snapshot of another volume has its name"
-    # Longhorn attaches a detached volume by itself to snapshot it, and reports
-    # an error until it has: that one is a wait, not a failure.
-    problem = LH_BACKUPS.move_snapshot_error(snap)
-    if problem:
-        return "failed", problem
-    status = snap.get("status") or {}
-    if status.get("readyToUse") is True and not status.get("error"):
+    return snapshot_usable(snap.get("status") or {}, bool((snap.get("metadata") or {}).get("deletionTimestamp")))
+
+
+# Errors Longhorn (v1.13.0, controller/snapshot_controller.go) writes before it
+# takes a snapshot, and retries on its own: a wait, not a failure.
+_SNAPSHOT_WAITS = (
+    (re.compile(r"failed to take snapshot because the volume engine \S+ is not running\. "
+                r"Waiting for the volume to be attached"), "Longhorn was still attaching the volume"),
+    (re.compile(r"snapshot creation delayed: volume engine \S+ is upgrading from image .* to .*"),
+     "Longhorn is upgrading the volume's engine"))
+
+
+def snapshot_usable(status, deleting=False):
+    """("ready", ""), ("waiting", why) or ("failed", why) for a Longhorn
+    snapshot's status. Longhorn sets readyToUse and clears error in the same
+    step, once the engine holds the snapshot; an error written after that, such
+    as "snapshot deletion delayed", leaves it ready. One marked removed, or
+    being deleted, never counts. Any other error before it is ready is taken as
+    final, though Longhorn may retry a failed create: the update waits for the
+    next window rather than for a guess."""
+    if status.get("markRemoved") or deleting:
+        return "failed", "it was removed"
+    if status.get("readyToUse") is True:
         return "ready", ""
-    return "waiting", "Longhorn was still attaching the volume" if status.get("error") else ""
+    error = str(status.get("error") or "")
+    if not error:
+        return "waiting", ""
+    if not status.get("creationTime"):
+        for pattern, why in _SNAPSHOT_WAITS:
+            if pattern.fullmatch(error):
+                return "waiting", why
+    return "failed", error
 
 
 def _not_updated(ref, now, why):
@@ -579,7 +601,8 @@ def _prune(volume, keep_name):
     that failed or never became ready takes no place from one that can be used."""
     rows = [s for s in snapshot_list(volume) or [] if str(s.get("name", "")).startswith("before-update-")
             and not s.get("removed") and not s.get("deleting")]
-    rows.sort(key=lambda s: (bool(s.get("ready", True)) and not s.get("error"), s.get("created") or ""), reverse=True)
+    rows.sort(key=lambda s: (snapshot_usable({"readyToUse": s.get("ready", True), "error": s.get("error")})[0] == "ready",
+                             s.get("created") or ""), reverse=True)
     for old in rows[KEEP_SNAPSHOTS:]:
         if old["name"] != keep_name:
             snapshot_prune(volume, old["name"])

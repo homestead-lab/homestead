@@ -28,6 +28,13 @@ IMAGE = "registry.example.com/web"
 # What Longhorn says while it attaches a detached volume to snapshot it.
 ATTACHING = ("failed to take snapshot because the volume engine pvc-a-e-0 is not running. "
              "Waiting for the volume to be attached")
+# Longhorn v1.13.0, as read on a real cluster (names masked): a snapshot whose delete waits for an
+# engine upgrade keeps readyToUse true and gets this error; the same wait before a snapshot is taken.
+DELETE_DELAYED = ("snapshot deletion delayed: volume engine pvc-a-e-0 is upgrading from image  to "
+                  "registry.example.com/longhorn-engine:v1.13.0")
+CREATE_DELAYED = ("snapshot creation delayed: volume engine pvc-a-e-0 is upgrading from image  to "
+                  "registry.example.com/longhorn-engine:v1.13.0")
+LOST = "lost track of the corresponding snapshot info inside volume engine"
 
 
 def claim(name, volume):
@@ -147,12 +154,65 @@ class SnapshotsFirst(Store):
         self.longhorn(1, readyToUse=False, error="no space left on the disk")
         self.stopped(self.round(), "the snapshot of web-b failed (no space left on the disk)")
 
-    def test_a_snapshot_with_an_error_is_not_ready_whatever_else_it_says(self):
+    def test_a_ready_snapshot_with_an_error_left_over_is_ready(self):
+        # Longhorn clears the error when it marks a snapshot ready; one written after does not undo that.
         self.start()
         self.round()
         self.ready(0)
-        self.longhorn(1, readyToUse=True, creationTime="2026-12-20T10:00:00Z", error="lost track of the snapshot")
+        self.longhorn(1, readyToUse=True, creationTime="2026-12-20T10:00:00Z", error=DELETE_DELAYED)
+        self.round()
+        self.round()
+        self.assertEqual(1, self.updates.installed)
+
+    def test_a_ready_snapshot_that_is_being_deleted_stops_it(self):
+        # The real shape: its delete waits for an engine upgrade, so readyToUse is still true.
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=True, creationTime="2026-12-20T10:00:00Z", error=DELETE_DELAYED)
+        snap = K.kget(f"{SNAPSHOTS}/{self.name(1)}")
+        snap["metadata"]["deletionTimestamp"] = "2026-12-20T10:05:00Z"
+        self.kube.discard(f"{SNAPSHOTS}/{self.name(1)}")
+        self.kube.add(snap)
+        self.stopped(self.round(), "the snapshot of web-b failed (it was removed)")
+
+    def test_a_system_snapshot_shape_never_counts(self):
+        # Real: readyToUse false, markRemoved true, no error.
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=False, markRemoved=True, error="")
+        self.stopped(self.round(), "the snapshot of web-b failed (it was removed)")
+
+    def test_an_engine_upgrade_before_the_snapshot_is_a_wait(self):
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=False, error=CREATE_DELAYED)
+        item = self.round()
+        self.assertEqual("running", item["status"], item["message"])
+        self.ready(1)
+        self.round()
+        self.round()
+        self.assertEqual(1, self.updates.installed)
+
+    def test_a_snapshot_longhorn_lost_track_of_stops_it(self):
+        self.start()
+        self.round()
+        self.ready(0)
+        self.longhorn(1, readyToUse=False, creationTime="2026-12-20T10:00:00Z", error=LOST)
         self.stopped(self.round(), "web-b")
+
+    def test_the_finish_names_a_ready_snapshot_with_an_error_left_over(self):
+        # A job saved by the version before did not look: the message reads the snapshot then.
+        self.start()
+        self.round()
+        self.ready(0, 1)
+        self.longhorn(1, error=DELETE_DELAYED)
+        job = self.stored(self.op)
+        said = AU._snapshots_said({"snapshots": [{**row, "ready": False} for row in job["ref"]["snapshots"]]})
+        self.assertIn(self.name(1), said)
+        self.assertNotIn("could be confirmed", said)
 
     def test_one_that_is_removed_or_gone_stops_it(self):
         for gone in (False, True):
