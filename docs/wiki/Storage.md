@@ -676,6 +676,10 @@ disabled while V2 volumes or block disks remain.
 Open **Settings > Hardware and storage > Longhorn > Disable V2**. First move
 V2 volumes to V1 and remove the empty V2 disk registrations. The review lists
 each host's recoverable memory and explains reservations that must stay.
+Confirming it reads every host once more, which can take a minute or two on
+slow hosts. Other jobs go on meanwhile. If a host, a V2 volume, the V2 setting
+or another job changed since the review, nothing starts, and the message says
+what to look at before you review it again.
 
 Homestead disables the engine and waits for its instance managers to stop,
 releasing their polling CPU and process memory. For hugepages, new host
