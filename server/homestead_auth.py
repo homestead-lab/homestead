@@ -22,6 +22,7 @@ Design notes, because the choices matter more than the code:
 """
 import base64
 import copy
+import homestead_cookies as COOKIES
 import homestead_names as NAMES
 import homestead_read_deadline as DEADLINE
 import homestead_env as ENV
@@ -41,10 +42,10 @@ def SECRET_NAME():
     return NAMES.object_name("auth", NS, kind="secrets")
 
 ITERATIONS = 600_000
-COOKIE = "homestead_session"
+COOKIE = COOKIES.SESSION
 # Set at every sign-in, and kept after signing out: this browser has signed in
 # to that account before (known_browser). It signs nobody in.
-BROWSER_COOKIE = "homestead_browser"
+BROWSER_COOKIE = COOKIES.BROWSER
 BROWSER_TTL = 180 * 86400
 
 # A session has two clocks. The idle window is how long a session survives with
@@ -772,6 +773,14 @@ def issue_token(username, remember=False, started=None, identity=None, sid=None)
         payload["sid"] = sid        # a release that does not know it ignores it
     raw = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     return f"{raw}.{_sign(raw, _signing_key(data))}"
+
+
+def usable(token):
+    """Whether a session token holds now; False when that cannot be told."""
+    try:
+        return verify_token(token) is not None
+    except StoreUnavailable:
+        return False
 
 
 def refresh_token(who):

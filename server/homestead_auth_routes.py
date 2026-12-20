@@ -11,6 +11,7 @@ refreshes a stale session; its cookie comes before the route's own.
 import homestead_alerts as ALERTS
 import homestead_api_keys as API_KEYS
 import homestead_auth as AUTH
+import homestead_cookies as COOKIES
 import homestead_fleet as FLEET
 import homestead_quiet_hours as QUIET
 import homestead_routes as MODULE_ROUTES
@@ -81,6 +82,8 @@ def login(request):
     connected(request)          # refused in-process before anything changes
     b = request.body
     tried = (b.get("username") or "").strip().lower()
+    if request.conn.cookies.get(AUTH.COOKIE) == COOKIES.TWO_SESSIONS and not request.conn.tls:
+        return Reply(409, {"error": COOKIES.CLEAR_THEM})     # over HTTPS the __Host- one it gets wins
     try:
         remember = bool(b.get("remember"))
         tok = AUTH.login(b.get("username"), b.get("password"), request.addr, remember,

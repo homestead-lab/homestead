@@ -207,16 +207,16 @@ class ModuleList(unittest.TestCase):
 
 def cookie_calls(source):
     """The names a module calls that make or write one of Homestead's cookies:
-    Cookie(...) or cookie_header(...), bare or through a module."""
+    Cookie(...), cookie_header(...) or cookie_lines(...), bare or through a module."""
     return sorted({node.func.id if isinstance(node.func, ast.Name) else node.func.attr
                    for node in ast.walk(SS.tree(source)) if isinstance(node, ast.Call)
-                   and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) in ("Cookie", "cookie_header")})
+                   and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) in ("Cookie", "cookie_header", "cookie_lines")})
 
 
 class CookieOwnersInSource(unittest.TestCase):
     """Every cookie a module sets is one it owns (#936): the module that makes
     a Cookie declares OWN_COOKIES and is in MODULES, where table() reads it, and
-    only server.py writes a Set-Cookie line itself (cookie_header)."""
+    only server.py writes a Set-Cookie line itself (cookie_lines)."""
 
     def test_every_module_that_sets_a_cookie_owns_one(self):
         setters = {path.stem for path in SS.server_modules()
@@ -228,7 +228,7 @@ class CookieOwnersInSource(unittest.TestCase):
 
     def test_only_server_py_writes_a_set_cookie_line_itself(self):
         writers = [path.stem for path in SS.server_modules()
-                   if path.stem != "homestead_routes" and "cookie_header" in cookie_calls(path)]
+                   if path.stem != "homestead_routes" and {"cookie_header", "cookie_lines"} & set(cookie_calls(path))]
         self.assertEqual([], writers, "a module returns a Reply with cookies=(Cookie(...),); answer() checks its owner")
 
     def test_the_data_move_cookie_is_named_once(self):
