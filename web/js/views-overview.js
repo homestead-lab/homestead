@@ -136,7 +136,7 @@ async function viewDash() {
   if (Dashboard.editing() || STATE.view !== "dash" || requestedNavigation !== window.NAV_TOKEN) return;
   const [hist, st, cap] = [histRead, stRead, capRead].map(r => r?.unread ? null : r);
   noteNodeUptime(upRead);
-  STATE.data.ov = o; STATE.data.stor = st; STATE.data.lhcap = cap || STATE.data.lhcap;
+  STATE.data.ov = o; STATE.data.ovReadAt = Date.now(); STATE.data.stor = st; STATE.data.lhcap = cap || STATE.data.lhcap;
   window.HealthInsights?.seed?.("overview", o);
   // A node near its allocation limit takes no new replicas: said before it bites.
   const tight = (cap?.nodes || []).filter(n => n.level !== "ok");
@@ -214,7 +214,7 @@ async function viewDash() {
   };
 
   paint(`
-  ${UI.pageHeader(`Cluster overview`, dashboardSummary(o) + dashboardAge(o), `
+  ${UI.pageHeader(`Cluster overview`, dashboardSummary(o) + dashboardAge(o, STATE.data.ovReadAt), `
       <button class="btn hide-sm" onclick="Dashboard.start()">${icon("edit")}Edit dashboard</button>
       <button class="btn pri hide-sm" onclick="go('deploy')">＋ Deploy</button>
     `, {mobileSummary:"omit",actionsClass:"hide-sm"})}
@@ -242,14 +242,28 @@ async function viewDash() {
 /* How old the overview's numbers are (#705 step 8). age_s comes from the
    server, so a browser clock that is off does not skew it. The numbers are
    normally at most one snapshot cycle old; a minute or more means the cluster
-   has not answered since, and the page shows the last numbers it had. */
-function dashboardAge(o) {
-  const age = o.age_s;
-  if (typeof age !== "number") return "";
+   has not answered since, and the page shows the last numbers it had. While
+   Homestead itself gives no answer the line keeps counting by the browser's
+   clock from when the answer arrived, as the health pill does: readAt is that
+   moment (Date.now() when the overview was read). */
+function dashboardAgeText(o, readAt = Date.now()) {
+  if (typeof o?.age_s !== "number") return "";
+  const age = o.age_s + Math.max(0, Math.floor((Date.now() - readAt) / 1000));
   if (age < 10) return ` · <span class="dim">updated just now</span>`;
   if (age < 60) return ` · <span class="dim">updated ${age}s ago</span>`;
   return ` · ${UI.chip(`updated ${fmtAgo(age)}`, "warn", { tip: "The cluster has not responded since then. These are the last figures Homestead read." })}`;
 }
+function dashboardAge(o, readAt = Date.now()) {
+  const text = dashboardAgeText(o, readAt);
+  return text ? `<span data-dash-age>${text}</span>` : "";
+}
+/* Moves only the age line on: from each refresh tick, whether it worked or
+   not (app.js noteRefresh). paintPart writes it only when its words change. */
+function paintDashboardAge() {
+  const slot = document.querySelector("[data-dash-age]"), o = STATE.data.ov;
+  if (slot && o) paintPart(slot, dashboardAgeText(o, STATE.data.ovReadAt));
+}
+window.paintDashboardAge = paintDashboardAge;
 
 /* Whether metrics-server's CPU and memory figures on Hosts, Containers,
    Architecture and Virtual machines are current (#906, #928). The server
