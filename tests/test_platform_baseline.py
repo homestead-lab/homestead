@@ -405,6 +405,21 @@ class BaselineTests(unittest.TestCase):
         BASELINE.tick()
         self.assertEqual(["multus"], [part for part, _ in self.addons.installed])
 
+    def test_a_multus_that_could_not_be_read_is_neither_missing_nor_marked_as_seen(self):
+        multus = self.addons._status["multus"]
+        multus["unread"] = True
+        row = next(row for row in BASELINE.report()["parts"] if row["id"] == "multus")
+        self.assertFalse(row["missing"])
+        self.assertIn("could not read", row["unread"])
+        self.assertNotIn("multus", BASELINE.report()["missing"])
+        held = {row["id"]: row for row in BASELINE.tick()}["multus"]
+        self.assertEqual((False, True), (held["ok"], held["held"]))
+        self.assertEqual(["kube-vip"], [part for part, _ in self.addons.installed])
+        multus["unread"] = False
+        BASELINE.tick()
+        self.assertEqual(["kube-vip", "multus"], [part for part, _ in self.addons.installed],
+                         "the installer's request is tried once it can be read")
+
     def test_no_request_no_install(self):
         self.withdraw()
         self.assertEqual([], BASELINE.tick())

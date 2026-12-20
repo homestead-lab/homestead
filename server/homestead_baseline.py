@@ -89,11 +89,16 @@ def _needed(p):
     return [part for part in PARTS if part != "macvtap" or (p.get("kubevirt") and macvtap is not None)]
 
 
+MULTUS_UNREAD = "Homestead could not read whether Multus is installed. Try again in a moment."
+
+
 def parts(p, status):
-    """Each part: whether it is there, on its way, or missing."""
+    """Each part: whether it is there, on its way, or missing; or unread,
+    the reason, when that could not be read (it is then none of them)."""
     out = []
     kube_vip, multus = status.get("kube_vip") or {}, status.get("multus") or {}
     for part in _needed(p):
+        unread = ""
         if part == "kube-vip":
             # MetalLB gives VIPs too: then kube-vip is not needed.
             installed = p.get("load_balancer") in ("kube-vip", "metallb")
@@ -106,9 +111,10 @@ def parts(p, status):
             installed = bool(multus.get("ready") or multus.get("installed"))
             installing = bool(multus.get("installing"))
             by = "Multus"
+            unread = MULTUS_UNREAD if multus.get("unread") and not installed and not installing else ""
         out.append({"id": part, "name": NAMES[part], "why": WHY[part], "installed": installed,
                     "installing": installing and not installed, "by": by if installed else "",
-                    "missing": not installed and not installing})
+                    "missing": not installed and not installing and not unread, "unread": unread})
     return out
 
 
@@ -293,7 +299,10 @@ def install(which=None, versions=None, reason="asked"):
         installers = {"kube-vip": addons.install_kube_vip, "multus": addons.install_multus,
                       "macvtap": getattr(macvtap, "install", None)}
         state = _load()
-        done, results = state.setdefault("done", {}), []
+        done = state.setdefault("done", {})
+        # Not known to be missing, so not tried: held, and the next tick asks again.
+        results = [{"id": part, "ok": False, "held": True, "detail": rows[part]["unread"]}
+                   for part in (which or PARTS) if part in rows and rows[part]["unread"]]
         for part in wanted:
             cfg = {"version": versions[part]} if versions.get(part) else {}
             try:
