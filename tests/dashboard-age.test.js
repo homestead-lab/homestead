@@ -41,4 +41,3 @@ test("the Dashboard's subtitle carries the age", () => {
   // The summary names what needs attention, and says it shows this cluster only when All clusters is picked.
   assert.match(between(source, "function dashboardSummary", "\n}\n"), /if \(fleetAll\(\)\) return dashboardScope\(o\);/);
 });
-

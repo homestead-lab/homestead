@@ -75,10 +75,26 @@ test("only the age spans are looked at, and one with no known age is left as pla
   assert.equal(ctx.metricsNotice([{ metrics: { state: "ok", age_s: 1 } }]), "");
 });
 
-test("the wiring: each tick moves the ages on, and the pages write them as live ages", () => {
-  assert.match(between(app, "function noteRefresh(", "\n}\n"), /window\.paintLiveAges\?\.\(\)/);
-  assert.match(between(overview, "async function viewDash", "historyPaint();"), /dashboardAge\(o\)/);
-  assert.match(hosts, /liveAge\("probe", probe\)/);
-  assert.match(overview, /liveAge\("probe", n\.probe\)/);
-  assert.match(overview, /liveAge\("metrics"/);
+test("a refresh tick moves the ages on, a failed one too, once per tick", () => {
+  const app = fs.readFileSync("web/js/app.js", "utf8");
+  const calls = [], ctx = { staleRefresh: null, STATE: {}, $: () => null, UI: {}, esc: s => s, fmtClock: () => "", window: { NAV_TOKEN: 7, paintLiveAges: () => calls.push("tick") } };
+  vm.createContext(ctx);
+  vm.runInContext(`${between(app, "const STALE_AFTER", "/* The main refresh loop")}; this.noteRefresh = noteRefresh;`, ctx);
+  ctx.noteRefresh(7, true, false);
+  ctx.noteRefresh(7, false, true);
+  ctx.noteRefresh(7, false, true);
+  assert.equal(calls.length, 3);
+  ctx.noteRefresh(8, false, true);     // a page since left does not count
+  assert.equal(calls.length, 3);
+});
+
+test("a tick writes each age span once, with the new words; with no time passed the words are the ones already there", () => {
+  const clock = { now: 6_000_000 }, ctx = world(clock);
+  assert.equal(typeof ctx.paintLiveAges, "function");
+  const [el] = ctx.page(ctx.liveAge("probe", { age_s: 30, readAt: clock.now }));
+  ctx.paintLiveAges();
+  assert.deepEqual(el.writes, [el.innerHTML]);          // same words: the real paintPart skips this write
+  clock.now += 60_000; ctx.paintLiveAges();
+  assert.equal(el.writes.length, 2);
+  assert.equal(el.writes[1], "last reading 2 min ago");
 });

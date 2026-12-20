@@ -46,6 +46,44 @@ try {
     assert.match(await page.locator("#clusterHealth").textContent(), /Highest temperature 95°C \(node-b/, "not node-c's old 96°C");
     await page.evaluate(() => closeModal());
 
+    // No answer from Homestead: the probe's age goes on counting by the browser's clock when a refresh
+    // fails, moves only that text (the same nodes, focus kept), and writes nothing when its words are unchanged.
+    const counted = await page.evaluate(async () => {
+      if (STATE.view !== "dash") await go("dash");
+      await viewDash();                             // the Dashboard as the first step painted it
+      const card = [...document.querySelectorAll(".node-compact-host")].find(c => c.innerText.includes("node-b"));
+      const span = card.querySelector('[data-live-age="probe"]');
+      const before = span.textContent;
+      const name = card.querySelector("button.linkish");
+      name.focus();
+      const realFetch = window.fetch, realNow = Date.now;
+      let writes = [], ticks = 0;
+      const realTick = window.paintLiveAges;
+      window.paintLiveAges = () => { ticks++; return realTick(); };   // each failed refresh must reach the tick
+      const watch = new MutationObserver(list => writes.push(...list));
+      watch.observe(document.querySelector("#views"), {subtree: true, childList: true, characterData: true, attributes: true});
+      try {
+        window.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+        Date.now = () => realNow() + 120_000;
+        const worked = await refresh(true);
+        await new Promise(done => setTimeout(done, 100));
+        const moved = {worked, before, after: span.textContent, same: card.querySelector('[data-live-age="probe"]') === span,
+          focused: document.activeElement === name, wrote: writes.length, firstTicks: ticks};
+        writes = [];
+        await refresh(true);                       // a second failed tick, no time passing
+        await new Promise(done => setTimeout(done, 100));
+        moved.quiet = writes.length === 0;
+        moved.secondTicks = ticks - moved.firstTicks;
+        return moved;
+      } finally { watch.disconnect(); window.paintLiveAges = realTick; window.fetch = realFetch; Date.now = realNow; }
+    });
+    assert.equal(counted.worked, false, "the refresh got no answer");
+    assert.equal(counted.before, "last reading 45 s ago");
+    assert.equal(counted.after, "last reading 3 min ago", "the age counted on with no answer");
+    assert.ok(counted.same && counted.focused, "the same node, with focus kept");
+    assert.ok(counted.firstTicks === 1 && counted.secondTicks === 1, `each failed refresh reached the tick once (${JSON.stringify(counted)})`);
+    assert.ok(counted.wrote > 0 && counted.quiet, `a changed age is written, an unchanged one is not (${JSON.stringify(counted)})`);
+
     // Hosts as cards: the temperature line waits, and a PROBE line gives the age.
     await page.evaluate(async () => { localStorage.setItem("homestead.layout.nodes", "cards"); await viewNodes(); });
     await page.waitForFunction(() => document.querySelector(".phead h2")?.innerText.trim() === "Hosts");

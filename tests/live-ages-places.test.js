@@ -34,15 +34,19 @@ test("the temperature line's probe age counts on, and the sensor's name stays es
   assert.doesNotMatch(extra, /<img/);
 });
 
-test("every page that writes the temperature line takes it as markup, not as text to escape", () => {
-  const source = fs.readFileSync("web/js/views-overview.js", "utf8");
-  assert.doesNotMatch(source, /esc\(\s*(?:t|nodeTemp\(n\)|temp)\.extra\s*\)/);
-  assert.doesNotMatch(source, /esc\(temp\.text \+ \(temp\.extra/);
-  const c = context(), html = c.dashboardNodes([{ ...host, temps: { cpu_c: 30, max_c: 40, max_source: "<b>x</b>", disks: [] },
-    probe: { state: "stale", age_s: 30 } }]);
-  assert.match(html, /data-live-age="probe"/);
-  assert.match(html, /max 40°C, &lt;b&gt;x&lt;\/b&gt;/);
-  assert.doesNotMatch(html, /<b>x<\/b>/);
+test("every page that writes the temperature line takes it as markup: sensor names stay escaped, the age is live", () => {
+  const c = context(), n = { ...host, temps: { cpu_c: 30, max_c: 40, max_source: "<b>x</b>", disks: [] }, probe: { state: "stale", age_s: 30 } };
+  c.worstMetricClass = () => "";
+  for (const [where, html] of [
+    ["dashboard card", c.dashboardNodes([n])],
+    ["host page summary", c.nodePageSummary(n)],
+    ["comparison table", c.nodeComparisonRows([n]).find(r => r.label === "CPU temp").values.join("")],
+    ["hover card", (vm.runInContext("STATE.data.ov = null", c), vm.runInContext("STATE.data.ov = { nodes: [" + JSON.stringify(n) + "] }", c), c.HOVER_CARDS["dash-host"](n.name))],
+  ]) {
+    assert.match(html, /data-live-age="probe"/, where);
+    assert.match(html, /max 40°C, &lt;b&gt;x&lt;\/b&gt;/, where);
+    assert.doesNotMatch(html, /<b>x<\/b>/, where);
+  }
 });
 
 test("the probe's warning has no age to freeze, and a host name holding markup stays escaped", () => {
@@ -52,7 +56,7 @@ test("the probe's warning has no age to freeze, and a host name holding markup s
   const html = c.nodeAttention(n);
   assert.match(html, /&lt;i&gt;h&lt;\/i&gt;/);
   assert.doesNotMatch(html, /<i>h<\/i>/);
-  assert.doesNotMatch(html, /last reading is/);
+  assert.equal((html.match(/data-live-age="probeLast"/g) || []).length, 1);   // the age sits beside the warning, live
 });
 
 test("the notice that the charts are old counts on, in the lead and in the list, and escapes its other words", () => {
@@ -69,9 +73,12 @@ test("the notice that the charts are old counts on, in the lead and in the list,
   assert.match(listed, /&lt;u&gt;one&lt;\/u&gt;/);
 });
 
-test("the Dashboard builds that notice from the history's own read time", () => {
-  const source = fs.readFileSync("web/js/views-overview.js", "utf8");
-  assert.match(between(source, "async function viewDash", "historyPaint();"), /liveAge\("sampled", \{ age_s: sampleAgeAtRead, readAt: H\.readAt \}\)/);
+test("the charts' notice counts on from how old the last sample was when the history was read", () => {
+  const c = context(), read = Date.now() - 30_000, sampled = read / 1000 - 100;
+  const ages = c.chartSampleAges({ readAt: read }, sampled);
+  assert.ok(Math.abs(ages.atRead - 100) < 1, String(ages.atRead));
+  assert.ok(Math.abs(ages.age - 130) < 2, String(ages.age));
+  assert.deepEqual(JSON.parse(JSON.stringify(c.chartSampleAges({}, 0))), { age: 0, atRead: 0 });
 });
 
 test("an age counts from when the data was read, not from a repaint of data held since", () => {
@@ -94,4 +101,32 @@ test("api() stamps when an answer was read on it and on each part that has an ag
   assert.equal(JSON.stringify(body), before);                    // not enumerable: not in a copy or a save
   assert.deepEqual(Object.keys(body.nodes[0].probe), ["age_s"]);
   assert.equal({ ...body }.readAt, undefined);
+});
+
+/* The probe's age where the warning is shown with no temperature line beside it. */
+const probe = { state: "unreachable", misses: 4, last_ok: 1, age_s: 600, readAt: Date.now() - 60_000 };
+const cases = {
+  "a host that is down": { ...host, status: "NotReady", temps: { cpu_c: 51, max_c: 51, disks: [] }, probe },
+  "a host with no temperature": { ...host, temps: { disks: [] }, probe },
+  "a host that is ready with its temperature": { ...host, temps: { cpu_c: 51, max_c: 51, disks: [] }, probe },
+};
+for (const [name, n] of Object.entries(cases)) {
+  test(`${name}: the Dashboard card, the host page callout and the host page summary each say how old the last reading is, once`, () => {
+    const c = context();
+    const card = c.dashboardNodes([n]), callout = c.nodeAttention(n), summary = c.nodePageSummary(n);
+    for (const [where, html] of [["card", card], ["callout", callout], ["summary", summary]]) {
+      const spans = html.match(/data-live-age="probe(?:Last)?"/g) || [];
+      assert.equal(spans.length, 1, `${where}: ${spans.length} live ages`);
+      assert.match(html, /(?:last reading|Its last reading is) 11 min (?:ago|old)/, where);
+    }
+    assert.match(callout, /has not responded the last 4 times\. <span data-live-age="probeLast"/);
+  });
+}
+
+test("a probe that never read has no age to show, and one that is only stale shows it", () => {
+  const c = context();
+  const never = { ...host, status: "NotReady", temps: null, probe: { state: "unreachable", misses: 3, last_ok: null, age_s: null } };
+  assert.doesNotMatch(c.nodeAttention(never), /data-live-age|last reading/);
+  assert.doesNotMatch(c.nodePageSummary(never), /data-live-age/);
+  assert.match(c.nodePageSummary({ ...host, temps: null, probe: { state: "stale", misses: 1, last_ok: 1, age_s: 45 } }), /data-live-age="probe"/);
 });

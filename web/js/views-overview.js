@@ -24,6 +24,8 @@ const AGE_KINDS = {
   },
   // A host's probe: how old its last reading is.
   probe: age => `last reading ${esc(probeAge(age))} ago`,
+  // The same, as the sentence that follows the probe's warning.
+  probeLast: age => `Its last reading is ${esc(probeAge(age))} old.`,
   // The Dashboard notice that the charts' last sample is old.
   sampled: age => esc(fmtAgo(age)),
 };
@@ -31,7 +33,7 @@ function liveAge(kind, source, arg = {}) {
   const make = AGE_KINDS[kind], ageS = source?.age_s;
   if (!make) return "";
   if (typeof ageS !== "number") return make(ageS, arg);
-  const readAt = source.readAt ?? Date.now();
+  const readAt = Number(source.readAt) || Date.now();
   // Data held since it was read says how old it is now, not as it was read.
   const age = ageS + Math.max(0, Math.floor((Date.now() - readAt) / 1000));
   return `<span data-live-age="${kind}" data-age-s="${ageS}" data-read-at="${readAt}" data-age-arg="${esc(JSON.stringify(arg))}">${make(age, arg)}</span>`;
@@ -70,10 +72,20 @@ function probeAge(seconds) {
   if (seconds == null) return "";
   return seconds < 90 ? `${seconds} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${Math.round(seconds / 3600)} h`;
 }
+/* The probe's age, as a live span, for a host whose probe is stale or silent and which has a reading to age;
+   "" otherwise. kind: "probe" (last reading ... ago) or "probeLast" (a sentence for the warning). */
+function probeAgeFor(n, kind) {
+  const p = n.probe;
+  return ["stale", "unreachable"].includes(p?.state) && typeof p.age_s === "number" && (p.state === "stale" || p.last_ok)
+    ? liveAge(kind, p) : "";
+}
+/* Whether the host's temperature line carries that age already (nodeTemp). */
+const probeAgeInTemp = (n, ready) => ready && nodeTemp(n).value != null;
 function probeProblem(n) {
   const p = n.probe || {};
   if (p.state !== "unreachable") return "";
-  // Plain text in tips and lists that are not rewritten on a tick, so no age here: the host's "last reading" line counts it.
+  // Plain text in tips and lists that are not rewritten on a tick, so no age here: the places that show the warning
+  // add the age as a live span beside it (probeAgeFor).
   return `The probe on ${n.name} has not responded the last ${p.misses} times.`;
 }
 /* The kubelet's filesystem, which may not be the system drive's. */
@@ -173,6 +185,12 @@ function healthPillChecking() {
 window.paintHealthPill = paintHealthPill;
 window.healthPillChecking = healthPillChecking;
 
+/* How old the charts' last sample is now, and was when the history was read (the notice counts on from there). */
+function chartSampleAges(H, sampledAt) {
+  const now = Date.now() / 1000;
+  return sampledAt ? { age: Math.max(0, now - sampledAt), atRead: Math.max(0, (H.readAt ?? Date.now()) / 1000 - sampledAt) } : { age: 0, atRead: 0 };
+}
+
 async function viewDash() {
   if (Dashboard.editing()) return;
   const requestedNavigation = window.NAV_TOKEN;
@@ -203,9 +221,7 @@ async function viewDash() {
   const H = hist || {};
   const rx = H.net_rx || [], tx = H.net_tx || [];
   const sampledAt = H.last_sample || H.t?.at(-1) || 0;
-  const sampleAge = sampledAt ? Math.max(0, Date.now() / 1000 - sampledAt) : 0;
-  // How old the last sample was when the history was read, for the notice to count on from.
-  const sampleAgeAtRead = sampledAt ? Math.max(0, (H.readAt ?? Date.now()) / 1000 - sampledAt) : 0;
+  const { age: sampleAge, atRead: sampleAgeAtRead } = chartSampleAges(H, sampledAt);
   const chartWindow = H.step === 300 ? "Last hour · saved five-minute samples" : "Last hour · sampled every 30 seconds";
   const noChart = histRead?.unread
     ? `<div class="empty small">The recorded metrics could not be read. ${esc(histRead.unread)}</div>`
@@ -408,7 +424,7 @@ function nodeAttention(n) {
   const h = nodeHealth(n);
   if (h.tone === "ok" || (h.ready && !h.issues.length)) return "";
   const lines = [!h.ready ? `${n.name} is not answering, so its readings are not current.` : "", ...h.issues];
-  return UI.callout(h.tone === "bad" ? "bad" : "warn", h.status, `<ul class="ui-list">${lines.filter(Boolean).map(l => `<li>${esc(l)}</li>`).join("")}</ul>
+  return UI.callout(h.tone === "bad" ? "bad" : "warn", h.status, `<ul class="ui-list">${lines.filter(Boolean).map(l => `<li>${esc(l)}${l === probeProblem(n) ? ` ${probeAgeFor(n, "probeLast")}` : ""}</li>`).join("")}</ul>
     ${UI.actions(UI.button("Review in Health", "HealthInsights.open('health')"))}`);
 }
 /* A host's card on the Dashboard: what the compact summary leaves out. */
@@ -447,6 +463,7 @@ function dashboardNodes(nodes, display="compact") {
       <div class="node-compact-state ${tone==="bad"?"t-hot":tone==="warn"?"t-warm":"dim"}" tabindex="0" data-card="dash-host|${esc(n.name)}">${window.hostMaintenanceChip?.(n.name)||esc(status)}</div>
       ${percent("CPU",live(n.cpu_pct),"cpu")}${percent("Memory",live(n.mem_pct),"memory")}
       ${tempNeeded?line(temp.label,esc(temp.text)+(temp.extra?` · ${temp.extra}`:""),"The CPU's temperature, and the hottest sensor when it runs hotter"):""}
+      ${!probeAgeInTemp(n,ready)&&probeAgeFor(n,"probe")?line("Probe",probeAgeFor(n,"probe")):""}
       ${issues.length?`<button class="node-compact-warning" onclick="HealthInsights.open('health')" title="${esc(issues.join("; "))}">${esc(issues.join("; "))}</button>`:""}
     </article>`;
   }).join("") || '<div class="empty small">No hosts reported.</div>'}</div></div>`;
@@ -1032,6 +1049,7 @@ function nodePageSummary(n) {
     <span class="sumitem">RAM <b>${pair(n.mem_used_gb, n.mem_cap_gb)}</b></span>
     <span class="sumitem" data-tip="${esc(NODE_FS_TIP)}">Node filesystem <b>${pair(n.fs_used_gb, n.fs_cap_gb)}</b></span>
     ${h.ready && nodeTemp(n).value != null ? `<span class="sumitem">${nodeTemp(n).label} <b class="${tempCls(nodeTemp(n).value)}">${esc(nodeTemp(n).text)}</b>${nodeTemp(n).extra ? ` <span class="dim xs">${nodeTemp(n).extra}</span>` : ""}</span>` : ""}
+    ${!probeAgeInTemp(n, h.ready) && probeAgeFor(n, "probe") ? `<span class="sumitem">Probe <span class="dim xs">${probeAgeFor(n, "probe")}</span></span>` : ""}
     ${n.schedulable ? "" : `<span class="sumitem">${UI.chip(byJob ? "cordoned by a job" : "cordoned", "warn", { tip: byJob })}</span>`}
     ${window.hostMaintenanceChip?.(n.name) ? `<span class="sumitem">${window.hostMaintenanceChip(n.name)}</span>` : ""}`;
 }
