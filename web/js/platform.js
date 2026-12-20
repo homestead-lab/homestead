@@ -127,8 +127,8 @@ window.baselineInstallGo = async () => {
   try {
     const out = await api("/api/platform/baseline/install", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ parts: window.__baselineMissing || [] }) });
-    $("#bl_result").innerHTML = (out.results || []).map(row => UI.callout(row.ok ? "ok" : "bad",
-      `${esc(row.id)}: ${row.ok ? "installing" : "not installed"}`, esc(row.detail || ""))).join("") || UI.callout("ok", esc(out.detail || "Done"), "");
+    $("#bl_result").innerHTML = (out.results || []).map(row => UI.callout(row.ok ? "ok" : row.held ? "warn" : "bad",
+      `${esc(row.id)}: ${row.ok ? "installing" : row.held ? "not checked" : "not installed"}`, esc(row.detail || ""))).join("") || UI.callout("ok", esc(out.detail || "Done"), "");
     if (go) { go.textContent = out.ok ? "Started" : "Try again"; go.disabled = out.ok; }
     toast(out.detail, out.ok ? "ok" : "bad");
     if (window.refreshOperations) refreshOperations(true);

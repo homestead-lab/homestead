@@ -6,6 +6,8 @@ import tempfile
 import unittest
 import urllib.error
 from unittest.mock import patch
+from contextlib import nullcontext
+from types import SimpleNamespace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -419,6 +421,17 @@ class BaselineTests(unittest.TestCase):
         BASELINE.tick()
         self.assertEqual(["kube-vip", "multus"], [part for part, _ in self.addons.installed],
                          "the installer's request is tried once it can be read")
+
+    def test_install_says_a_multus_it_could_not_read_was_not_checked_not_that_all_are_installed(self):
+        self.addons._status["multus"]["unread"] = True
+        request = SimpleNamespace(body={"parts": ["multus"]})
+        with patch.object(BASELINE.VALIDATED, "addon_change", return_value=nullcontext()):
+            out = BASELINE.ROUTES[("POST", "/api/platform/baseline/install")][1](request)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("All required components are installed", out["detail"])
+        self.assertEqual("Multus could not be checked, so it was not installed: Homestead could not read whether "
+                         "Multus is installed. Try again in a moment.", out["detail"])
+        self.assertEqual([], self.addons.installed)
 
     def test_no_request_no_install(self):
         self.withdraw()

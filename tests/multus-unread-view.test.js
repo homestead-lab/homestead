@@ -59,3 +59,16 @@ test("Networking and the install dialog say Multus was not read, not that nothin
   assert.ok(body.innerHTML.includes(WHY));
   assert.doesNotMatch(body.innerHTML, /All required components are installed/);
 });
+
+test("Install titles a Multus it could not read as not checked, not as not installed", async () => {
+  const result = { innerHTML: "" }, go = { disabled: false, textContent: "" }, toasts = [];
+  const t = page({});
+  const why = `Multus could not be checked, so it was not installed: ${WHY}`;
+  t.ctx.api = async () => ({ ok: false, detail: why, results: [{ id: "multus", ok: false, held: true, detail: WHY }] });
+  t.ctx.$ = key => ({ "#bl_result": result, "#bl_go": go })[key] || null;
+  t.ctx.toast = (text, kind) => toasts.push([text, kind]);
+  await t.ctx.baselineInstallGo();
+  assert.match(result.innerHTML, /multus: not checked/);
+  assert.doesNotMatch(result.innerHTML, /not installed<|All required components are installed/);
+  assert.deepEqual(toasts, [[why, "bad"]]);
+});

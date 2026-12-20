@@ -382,10 +382,13 @@ def _install_route(request):
             if row["ok"] and row.get("job"):
                 row["operation"] = operation(row, "Install")
     done = [NAMES[row["id"]] for row in results if row["ok"]]
-    failed = [f"{NAMES[row['id']]}: {row['detail']}" for row in results if not row["ok"]]
-    return {"ok": not failed, "results": results,
-            "detail": (f"Installing {' and '.join(done)}" if done else "All required components are installed")
-                      + (f". Failed: {'; '.join(failed)}" if failed else "")}
+    held = [f"{NAMES[row['id']]} could not be checked, so it was not installed: {row['detail']}"
+            for row in results if row.get("held")]
+    failed = [f"{NAMES[row['id']]}: {row['detail']}" for row in results if not row["ok"] and not row.get("held")]
+    # "All required components are installed" only when nothing was held or failed.
+    said = ([f"Installing {' and '.join(done)}"] if done else []) + held + ([f"Failed: {'; '.join(failed)}"] if failed else [])
+    return {"ok": not held and not failed, "results": results,
+            "detail": ". ".join(said) or "All required components are installed"}
 
 
 # Its routes and who may use them (homestead_routes.py).
