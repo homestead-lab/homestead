@@ -110,7 +110,8 @@ def password(request):
     connected(request)          # refused in-process before anything changes
     b = request.body
     try:
-        AUTH.change_password(request.user, b.get("old"), b.get("new"))
+        AUTH.change_password(request.user, b.get("old"), b.get("new"), request.addr,
+                             browser=request.conn.cookies.get(AUTH.BROWSER_COOKIE))
     except (PermissionError, ValueError) as error:
         signin(request, "password-failed", request.user, ok=False, detail=str(error))
         raise

@@ -188,6 +188,52 @@ class PasswordLength(SignIn):
         user["hash"] = AUTH._hash(before, user["salt"])
         AUTH._save(data)
         self.assertEqual(200, Browser().sign_in("robin", before).status)
+class ChangingThePassword(SignIn):
+    NEW = "a-whole-new-passphrase"
+
+    def change(self, browser, old=PASSWORD, new=NEW):
+        answer = browser.send("POST", "/api/auth/password", {"old": old, "new": new})
+        return answer.status, answer.body.get("error")
+
+    def signed_in(self):
+        browser = Browser()
+        browser.sign_in()
+        return browser
+
+    def test_wrong_current_passwords_are_limited_as_sign_ins_are(self):
+        mine = self.signed_in()
+        self.assertEqual([(403, "current password is incorrect")] * 8,
+                         [self.change(mine, old=f"guess-{n}") for n in range(8)])
+        self.assertEqual((403, AUTH.TOO_MANY), self.change(mine))
+        self.assertEqual(AUTH.TOO_MANY, mine.sign_in().body["error"], "one limit for both")
+        self.assertEqual("ada", mine.signed_in(), "the session itself goes on")
+        self.assertEqual(200, Browser("192.0.2.77").sign_in().status, "the password is as it was")
+
+    def test_the_new_passwords_length_is_checked_first(self):
+        mine = self.signed_in()
+        with mock.patch.object(AUTH, "_hash", side_effect=AssertionError("nothing is hashed")):
+            answers = {self.change(mine, old=old, new="short") for old in (PASSWORD, "not-the-password")}
+        self.assertEqual({(400, "new password must be at least 10 characters")}, answers)
+        self.assertFalse(self.store().get("login_limits"))
+
+    def test_it_waits_for_a_hashing_slot_like_a_sign_in(self):
+        mine = self.signed_in()
+        for _ in range(4):
+            self.assertTrue(AUTH._password_slots.acquire(blocking=False))
+            self.addCleanup(AUTH._password_slots.release)
+        self.assertEqual((403, AUTH.TOO_MANY), self.change(mine))
+
+    def test_a_changed_password_keeps_this_browser_signed_in_and_known(self):
+        mine, elsewhere = self.signed_in(), self.signed_in()
+        self.assertEqual((200, None), self.change(mine))
+        self.assertEqual(("ada", None), (mine.signed_in(), elsewhere.signed_in()))
+        self.wrong(Browser(), 8)
+        self.assertEqual(200, mine.sign_in(password=self.NEW).status)
+
+    def test_a_browser_signed_in_before_the_update_can_change_it(self):
+        mine = self.signed_in()
+        del mine.cookies["homestead_browser"]
+        self.assertEqual((200, None), self.change(mine))
 
 
 class Recovery(SignIn):
