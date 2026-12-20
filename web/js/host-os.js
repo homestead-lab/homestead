@@ -939,8 +939,9 @@ function osUpdatesFollow(run) {
     try { r = await api("/api/os-updates", { keep: true, signal }); } catch (e) { return UI.pollCancelled(signal) ? false : undefined; }
     if (UI.pollCancelled(signal) || !$("#osu_status")) return false;
     const now = osUpdatesRunning(r);
-    $("#osu_status").innerHTML = osUpdatesStatusHtml(r);
-    $("#osu_hosts").innerHTML = osUpdatesHostsHtml(r, true);
+    // Only a part whose markup changed is written, so a button someone is on keeps focus.
+    paintPart($("#osu_status"), osUpdatesStatusHtml(r));
+    paintPart($("#osu_hosts"), osUpdatesHostsHtml(r, true));
     if (window.applyRole) applyRole();
     if (!now !== !run || !now?.node?.waiting !== !run?.node?.waiting) { $("#osu_run").innerHTML = osUpdatesRunActions(now, r); if (window.applyRole) applyRole(); }
     if (!now) { osUpdatesCardPaint(); return false; }
