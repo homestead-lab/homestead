@@ -1089,18 +1089,18 @@ class H(HTTP.LimitedHandler):
 
     # ---------------------------------------------------------- auth
     def _cookies(self):
-        return COOKIES.read(self.headers.get("Cookie"))
+        return COOKIES.read(self.headers.get("Cookie"), AUTH.usable)
 
     def _over_tls(self):
         """Whether this request reached us encrypted, directly or via a proxy."""
         forwarded = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return forwarded == "https" or bool(getattr(self.connection, "context", None))
 
-    def _set_cookie(self, token, max_age=None):
+    def _set_cookie(self, token, max_age, name=AUTH.COOKIE, extends=None):
         # Secure only behind TLS: Homestead is usually served over plain HTTP
         # on a LAN address, and a Secure cookie there would never be sent back.
-        self._extra_headers.append(("Set-Cookie", MODULE_ROUTES.cookie_header(MODULE_ROUTES.Cookie(
-            AUTH.COOKIE, token, max_age=AUTH.SESSION_TTL if max_age is None else max_age), self._over_tls())))
+        self._extra_headers += [("Set-Cookie", line) for line in MODULE_ROUTES.cookie_lines(
+            MODULE_ROUTES.Cookie(name, token, max_age=max_age), self._over_tls(), extends)]
 
     def _who(self):
         if FLEET.signed(self.headers):
@@ -1234,7 +1234,8 @@ class H(HTTP.LimitedHandler):
         # Used recently enough to be worth extending: the idle clock restarts,
         # the absolute one does not, so working never signs anyone out.
         if who.get("stale"):
-            self._set_cookie(AUTH.refresh_token(who), max_age=AUTH.idle_ttl(who["remember"]))
+            self._set_cookie(AUTH.refresh_token(who), max_age=AUTH.idle_ttl(who["remember"]),
+                             extends=self.headers.get("Cookie"))
         # CSRF: the cookie is SameSite=Strict, and mutations additionally require a
         # header that a cross-site form cannot set.
         if self.command in ("POST", "DELETE", "PUT", "PATCH"):
@@ -1380,8 +1381,7 @@ class H(HTTP.LimitedHandler):
             known = True        # cannot tell now: relay as before, rather than fail the page
         if not named and not known:
             if isinstance(getattr(self, "_extra_headers", None), list):
-                self._extra_headers.append(("Set-Cookie", MODULE_ROUTES.cookie_header(
-                    MODULE_ROUTES.Cookie(FLEET.COOKIE, "", max_age=0), self._over_tls())))
+                self._set_cookie("", max_age=0, name=FLEET.COOKIE)
             return ""
         return target
 

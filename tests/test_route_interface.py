@@ -399,7 +399,7 @@ class CookieOwners(unittest.TestCase):
                 with self.subTest(cookie=name, tls=tls):
                     handler = self.send(cookie, module, tls)
                     self.assertEqual((200, {"ok": True}, "application/json"), handler._send.call_args.args)
-                    self.assertEqual([("Set-Cookie", ROUTES.cookie_header(cookie, tls))], handler._extra_headers)
+                    self.assertEqual([("Set-Cookie", line) for line in ROUTES.cookie_lines(cookie, tls)], handler._extra_headers)
 
     def test_a_cookie_from_another_module_is_refused(self):
         for name, owner, cookie in OWNED:
