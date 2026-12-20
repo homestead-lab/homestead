@@ -145,7 +145,7 @@ class BootTests(unittest.TestCase):
                 mock.patch.object(server.AUTH, "login", side_effect=AssertionError("the writing login")), \
                 mock.patch.object(server.HISTORY, "add", side_effect=AssertionError("a sign-in log write"), create=True):
             self.assertTrue(h._guard("/api/auth/login"))
-        login.assert_called_once_with("admin", "right", "192.0.2.7", False)
+        login.assert_called_once_with("admin", "right", "192.0.2.7", False, browser=None)
         h._set_cookie.assert_called_once()
         self.assertEqual(200, h._send.call_args.args[0])
         h.headers = {}

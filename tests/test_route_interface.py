@@ -366,6 +366,7 @@ class Answering(unittest.TestCase):
 
 # Each of Homestead's cookies, the one module that may set it, and one it sets (#936).
 OWNED = (("homestead_session", "homestead_auth_routes", C("homestead_session", "t", max_age=60)),
+         ("homestead_browser", "homestead_auth_routes", C("homestead_browser", "t", max_age=60)),
          ("homestead_cluster", "homestead_fleet_routes", C("homestead_cluster", "node1", max_age=2592000)),
          ("homestead-data-move", "homestead_self_data_server",
           C("homestead-data-move", "t", "/api/self/data/handoff/", 86400)))

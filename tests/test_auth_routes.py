@@ -76,6 +76,7 @@ class Routes(unittest.TestCase):
 
         self.enterContext(mock.patch.object(AUTH, "verify_token", lambda token, force=False: self.sessions.get(token)))
         self.enterContext(mock.patch.object(AUTH, "issue_token", issue))
+        self.enterContext(mock.patch.object(AUTH, "known_browser", lambda username: ""))     # tests/test_signin_limits.py
         self.enterContext(mock.patch.object(AUTH, "needs_setup", lambda: False))
         self.enterContext(mock.patch.object(FLEET, "members", lambda: [{"id": "m1", "name": "Office", "handle": "office"}]))
 
@@ -127,7 +128,7 @@ class SignInAndSessions(Routes):
                         mock.patch.object(AUTH, "login", return_value="tok-in") as login:
                     a = self.send("POST", "/api/auth/login", {"username": " Ada ", "password": "Pw-0123456789",
                                                                "remember": remember}, tls=tls)
-                    login.assert_called_once_with(" Ada ", "Pw-0123456789", ADDR, remember)
+                    login.assert_called_once_with(" Ada ", "Pw-0123456789", ADDR, remember, browser=None)
                     self.assertEqual(200, a.status)
                     self.assertEqual({"ok": True, "remember": remember, "user": "ada"}, a.body)
                     self.assertEqual([cookie("tok-in", age, tls)], a.cookies)
@@ -161,7 +162,7 @@ class SignInAndSessions(Routes):
         headers = self.access()
         with mock.patch.object(AUTH, "login", return_value="tok-in") as login:
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"}, headers=headers)
-        login.assert_called_once_with("ada", "p", "203.0.113.9", False)
+        login.assert_called_once_with("ada", "p", "203.0.113.9", False, browser=None)
         self.assertEqual(200, a.status)
         self.assertEqual({**self.row("signin", "ada", via="Cloudflare"), "ip": "203.0.113.9"}, self.history()[0])
         with mock.patch.object(SETUP_CODE, "first_admin") as first:
