@@ -412,6 +412,11 @@ def multus_progress(item):
         age = time.time() - calendar.timegm(time.strptime(item["started_at"], "%Y-%m-%dT%H:%M:%SZ"))
     except (KeyError, ValueError):
         age = 0
+    if s.get("unread"):
+        # One read that failed is not "did not become ready": asked again on the next look, up to 30 minutes.
+        if age > 1800:
+            return "failed", 100, "Homestead could not read whether Multus became ready: " + s["detail"]
+        return "running", 60 if s["installed"] else 15, s["detail"]
     if age > 1200:
         return "failed", 100, "Multus did not become ready within 20 minutes: " + s["detail"]
     if s["issues"]:
