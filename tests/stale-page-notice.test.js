@@ -210,3 +210,15 @@ test("failures of a page since left do not count for the page shown now", async 
   await failTimes(w, 2);
   assert.equal(w.shown(), false, "the new page has failed twice, not four times");
 });
+
+test("answers from before, served because new ones were not ready in time, count as refreshes that did not work", async () => {
+  const w = world();
+  await w.refresh();
+  const fresh = w.now();
+  w.answers(() => Promise.resolve({ ok: true, status: 200, json: async () => ({}),
+    headers: { get: k => (k === "content-type" ? "application/json" : k === "x-homestead-old" ? "1" : null) } }));
+  await failTimes(w, 3);
+  assert.equal(w.shown(), true, "an answer from before is not a refresh that worked");
+  assert.match(w.notice().textContent, new RegExp(`This page could not be refreshed since clock\\(${fresh}\\)`));
+  assert.match(w.notice().textContent, /The page shows what was read then/);
+});

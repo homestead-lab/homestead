@@ -117,6 +117,7 @@ class _Flight:
         # The read's error when its value is the last kept copy instead: a
         # fresh caller waiting on it raises this rather than take that copy.
         self.stale = None
+        self.old = False   # it was given an answer from before in place of a new one (DEADLINE.olds)
 
 
 def _keep(key, epoch, value):
@@ -275,6 +276,8 @@ def cached(key, ttl, fn):
             raise flight.error
         if flight.stale is not None and _fresh_scope():
             raise flight.stale       # the read failed: a fresh caller takes no old copy (#1734)
+        if flight.old:
+            DEADLINE.note_old()      # the page says its answer is from before
         return flight.value
     _fly(key, fn, flight)
     if flight.error is not None:
@@ -327,6 +330,7 @@ def _fly(key, fn, flight, background=False):
     except BaseException as ex:
         flight.error = ex
     finally:
+        flight.old = background and DEADLINE.olds() > 0
         _land(key, flight)
         if background:
             _background.release()

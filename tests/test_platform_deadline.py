@@ -163,6 +163,16 @@ class SlowPlatformReadThroughPagesTests(SlowPlatformRead):
         self.assertEqual((OLD, 0), (asked.answer, asked.cuts))
         self.assertLess(asked.took, 1.2, "it waited its whole time although the answer was known")
 
+    def test_a_known_answer_served_in_place_of_a_new_one_says_it_is_old(self):
+        self.known()
+        self.slow_read()
+        with mock.patch.object(KUBE, "OBJECT_TIMEOUT", 0.1):
+            answer = self.request(self.page(), seconds=15).answer
+        self.assertEqual((200, OLD), (answer.code, answer.body))
+        self.assertIn(("X-Homestead-Old", "1"), answer.headers)
+        self.finish()
+        self.assertIsInstance(self.request(self.page(), seconds=15).answer, dict, "a new answer is not marked")
+
 
 if __name__ == "__main__":
     unittest.main()

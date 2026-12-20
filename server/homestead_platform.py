@@ -157,6 +157,7 @@ def detect(force=False):
     if not _may_read(good is not None, force):
         good = _cached["value"]
         if good is not None:
+            DEADLINE.note_old()     # the page says its answer is from before
             return good
         raise DEADLINE.spent()
     try:

@@ -46,13 +46,13 @@ class Spent(TimeoutError):
 def begin(seconds=None):
     """This thread's request has seconds (default SECONDS) for its reads."""
     _local.until = clock() + (SECONDS if seconds is None else seconds)
-    _local.cut = 0
+    _local.cut = _local.old = 0
 
 
 def end():
     """No deadline on this thread (between requests; background work)."""
     _local.until = None
-    _local.cut = 0
+    _local.cut = _local.old = 0
 
 
 def for_a_request():
@@ -64,6 +64,17 @@ def for_a_request():
 
 def is_for_a_request():
     return getattr(_local, "behalf", False)
+
+
+def note_old():
+    """Count an answer known from before, served because a new one was not
+    ready in time: the route says so (homestead_routes.call)."""
+    _local.old = olds() + 1
+
+
+def olds():
+    """How many answers from before this thread has been served in place of new ones."""
+    return getattr(_local, "old", 0)
 
 
 def lift():
