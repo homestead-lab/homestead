@@ -126,13 +126,17 @@ class FakeUpdates:
         proposed["metadata"]["annotations"][self.TRACKED] = json.dumps({"app": self.test.candidate})
         return {"current": current, "proposed": proposed, "before": {"app": "lscr.io/linuxserver/sonarr@sha256:" + "a" * 64}}
 
+    def prepare_rollback(self, ns, name):
+        return {"current": copy.deepcopy(self.test.dep), "action": "rollback"}
+
     def commit_prepared(self, prepared):
+        if prepared.get("action") == "rollback":
+            self.rolled_back += 1
+            return
+        self.test.dep["spec"] = copy.deepcopy(prepared["proposed"]["spec"])
         self.committed += 1
         self.available = False
         self.test.dep["metadata"]["generation"] += 1
-
-    def rollback(self, ns, name):
-        self.rolled_back += 1
 
 
 class JobTests(unittest.TestCase):
