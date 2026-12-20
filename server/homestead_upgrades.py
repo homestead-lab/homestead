@@ -186,13 +186,25 @@ def _report_route(request):
 
 def _start_route(request):
     version = str(request.body.get("version") or "")
-    name = COMPONENTS.start_harvester(version, offered())
+    import homestead_disk_host_lock as HOST_LOCK
+    # Harvester is asked for the upgrade only once no disk change runs, and its
+    # job is saved before one can start: a disk change reads the saved jobs
+    # under this lock before it writes a drive.
+    offers = offered()
+    with OPS.transaction():
+        if why := HOST_LOCK.running():
+            raise HOST_LOCK.Busy(why)
+        name = COMPONENTS.start_harvester(version, offers)
+        operation = _save(name, version)
     homestead_routes.forget("cluster", CLUSTER.VERSION_KEY)
-    operation = OPS.start("harvester-upgrade", f"Upgrade Harvester to {version}",
-                          {"kind": "Upgrade", "name": name, "namespace": "harvester-system"},
-                          "/system/cluster", {"upgrade": name, "version": version},
-                          "Harvester checks the cluster, then prepares each node")
     return {"ok": True, "upgrade": name, "operation": operation, "detail": f"Harvester is upgrading to {version}"}
+
+
+def _save(name, version):
+    return OPS.start("harvester-upgrade", f"Upgrade Harvester to {version}",
+                     {"kind": "Upgrade", "name": name, "namespace": "harvester-system"},
+                     "/system/cluster", {"upgrade": name, "version": version},
+                     "Harvester checks the cluster, then prepares each node")
 
 
 # Its routes and who may use them (homestead_routes.py).

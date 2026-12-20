@@ -68,10 +68,19 @@ class StartsDuringADiskChangeTests(Base):
     def test_an_upgrade_of_longhorn_or_kubernetes_and_a_v2_clean_up_wait_for_a_change_on_any_host(self):
         with disk_change.running():
             for kind, ref in (("platform-upgrade", {"component": "longhorn"}), ("platform-upgrade", {"component": "cluster"}),
-                              ("longhorn-v2-cleanup", {"nodes": []})):
+                              ("longhorn-v2-cleanup", {"nodes": []}), ("harvester-upgrade", {"upgrade": "hvst-1"})):
                 with self.subTest(kind=kind, ref=ref), self.assertRaisesRegex(ValueError, BUSY):
                     start(kind, "", **ref)
         self.assertEqual([], OPS.stored())
+
+    def test_a_harvester_upgrade_is_refused_before_harvester_is_asked_for_it(self):
+        import homestead_upgrades as UPGRADES
+        asked = []
+        with mock.patch.object(UPGRADES, "offered", lambda: [{"version": "v1.6.0"}]), \
+                mock.patch.object(UPGRADES.COMPONENTS, "start_harvester", lambda *a: asked.append(a) or "hvst-1"), \
+                disk_change.running(), self.assertRaisesRegex(ValueError, BUSY):
+            UPGRADES._start_route(types.SimpleNamespace(body={"version": "v1.6.0"}))
+        self.assertEqual(([], []), (asked, OPS.stored()))
 
     def test_v2_is_not_turned_off_while_a_disk_is_set_up(self):
         with mock.patch.object(V2, "ops", OPS), mock.patch.object(CAPACITY, "save", return_value={"ok": True}) as save:
@@ -155,6 +164,24 @@ class DiskChangesDuringAHostJobTests(Base):
             for name, change in self.writes.items():
                 with self.subTest(ended=kind, change=name), self.assertRaises(REACHED):
                     change()
+
+    def test_no_drive_is_written_while_longhorn_or_kubernetes_is_upgraded_or_v2_is_cleaned_up(self):
+        for kind, ref in (("platform-upgrade", {"component": "longhorn"}), ("platform-upgrade", {"component": "cluster"}),
+                          ("longhorn-v2-cleanup", {"nodes": []}), ("harvester-upgrade", {"upgrade": "hvst-1"})):
+            start(kind, "", **ref)
+            for name, change in self.writes.items():
+                with self.subTest(job=kind, ref=ref, change=name), \
+                        self.assertRaisesRegex(ValueError, f"^{kind}  is running. Change this host's disks when it has finished.$"):
+                    change()
+            self.end_all()
+            with self.subTest(ended=kind), self.assertRaises(REACHED):
+                self.writes["add"]()
+
+    def test_an_upgrade_that_disturbs_no_drive_refuses_nothing(self):
+        start("platform-upgrade", "", component="kube-vip")
+        for change in self.writes.values():
+            with self.assertRaises(REACHED):
+                change()
 
     def test_another_hosts_restart_refuses_nothing_here(self):
         start("node-power", "node-2", action="reboot")

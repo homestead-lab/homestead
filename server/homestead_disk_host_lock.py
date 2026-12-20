@@ -17,7 +17,7 @@ change. The ones that matter to a drive being written still may not: a restart,
 OS update or promotion of that host, its removal, a cluster shutdown, and a
 Longhorn or Kubernetes upgrade or V2 clean-up (require_free, running). The
 other way round, a change that writes a drive is refused while one of the
-host's own is under way (host_job).
+host's own, or one of those upgrades, is under way (host_job).
 """
 import contextlib
 import json
@@ -157,13 +157,20 @@ def running(node=None):
     return ""
 
 
+def _upgrades(kind, ref):
+    """Whether a job restarts what a disk change on any host is using. A
+    Harvester upgrade restarts every host in turn."""
+    return (kind in ("longhorn-v2-cleanup", "harvester-upgrade")
+            or kind == "platform-upgrade" and (ref or {}).get("component") in _UPGRADES)
+
+
 def require_free(kind, ref):
     """Refuse to start a job of kind while a disk change it would disturb runs.
     homestead_operations.start asks this under the job store's lock."""
     ref = ref or {}
     if kind in _FREE_HOST:
         why = running(ref.get("node"))
-    elif kind == "longhorn-v2-cleanup" or kind == "platform-upgrade" and ref.get("component") in _UPGRADES:
+    elif _upgrades(kind, ref):
         why = running()
     else:
         return
@@ -173,11 +180,12 @@ def require_free(kind, ref):
 
 def host_job(items, node):
     """Why no drive on node may be written now: a job under way that restarts the
-    host or shuts the cluster down. "" when none."""
+    host, shuts the cluster down, upgrades Longhorn or Kubernetes or cleans up
+    V2, or upgrades Harvester. "" when none."""
     for item in items:
         if item.get("status") in OPS.TERMINAL:
             continue
-        if item.get("kind") == "cluster-shutdown" or (
+        if item.get("kind") == "cluster-shutdown" or _upgrades(item.get("kind"), item.get("ref")) or (
                 item.get("kind") in HOST_JOBS and (item.get("ref") or {}).get("node") == node):
             return f"{item.get('title') or item.get('kind')} is running. Change this host's disks when it has finished."
     return ""
