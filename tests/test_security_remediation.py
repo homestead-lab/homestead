@@ -50,7 +50,8 @@ class AccountTests(unittest.TestCase):
         self.store = {"users": {"owner": {"id": "owner-id", "ver": 1, "role": "admin", "salt": "YQ==", "hash": "hash"}}, "signing_key": "k" * 48}
         self.stack = mock.patch.object(auth, "_load", side_effect=lambda **kw: self.store)
         self.stack.start()
-        self.save = mock.patch.object(auth, "_save").start()
+        # A save is what the next read sees, as with the accounts Secret.
+        self.save = mock.patch.object(auth, "_save", side_effect=self.store.update).start()
         self.hash = mock.patch.object(auth, "_hash", return_value="hash").start()
         self.addCleanup(mock.patch.stopall)
         auth._attempts.clear()

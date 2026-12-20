@@ -95,8 +95,24 @@ def login(request):
 
 
 def logout(request):
-    signin(request, "signout", request.user)
+    who = connected(request).who()
+    if who and not who.get("fleet") and AUTH.end_session(who):
+        signin(request, "signout-everywhere", request.user, detail=AUTH.ENDED_EVERYWHERE)
+    else:
+        signin(request, "signout", request.user)
     return Reply(200, {"ok": True}, cookies=(SIGNED_OUT,))
+
+
+def recovery_sign_out(handler):
+    """While a paused data move holds every write, signing out clears this
+    browser's cookie and no more, as signing in then writes nothing. Called by
+    server.py's guard, before a session is read."""
+    if handler.headers.get("X-Homestead-Auth") != "1":
+        handler._send(403, {"error": "missing X-Homestead-Auth header"})
+        return True
+    handler._set_cookie("", max_age=0)
+    handler._send(200, {"ok": True, "recovery": True})
+    return True
 
 
 def save_preferences(request):

@@ -1191,6 +1191,8 @@ class H(HTTP.LimitedHandler):
                 self._set_cookie(token, max_age=AUTH.idle_ttl(remember))
                 self._send(200, {"ok": True, "recovery": True})
                 return True
+            if self.command == "POST" and path == "/api/auth/logout" and boot_state.get("mode") == "recovery":
+                return AUTH_ROUTES.recovery_sign_out(self)
             recovery_action = self.command == "POST" and path == "/api/self/data/abandon" and boot_state.get("mode") == "recovery"
             if not recovery_action and (self.command != "GET" or not re.fullmatch(r"/api/self/data/handoff/[a-f0-9]{24}(?:/view)?", path)):
                 self._send(503, {"error": "Homestead is verifying its new data volume. Wait for the move to finish before changing anything.", "data_handoff": True})
@@ -1233,8 +1235,7 @@ class H(HTTP.LimitedHandler):
         # Used recently enough to be worth extending: the idle clock restarts,
         # the absolute one does not, so working never signs anyone out.
         if who.get("stale"):
-            self._set_cookie(AUTH.issue_token(who["user"], who["remember"], who["started"]),
-                             max_age=AUTH.idle_ttl(who["remember"]))
+            self._set_cookie(AUTH.refresh_token(who), max_age=AUTH.idle_ttl(who["remember"]))
         # CSRF: the cookie is SameSite=Strict, and mutations additionally require a
         # header that a cross-site form cannot set.
         if self.command in ("POST", "DELETE", "PUT", "PATCH"):

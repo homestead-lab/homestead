@@ -70,13 +70,14 @@ class Routes(unittest.TestCase):
         self.sessions = {}
         self.issued = []
 
-        def issue(user, remember=False, started=None, identity=None):
+        def issue(user, remember=False, started=None, identity=None, sid=None):
             self.issued.append((user, remember, started))
             return f"tok{len(self.issued)}"
 
         self.enterContext(mock.patch.object(AUTH, "verify_token", lambda token, force=False: self.sessions.get(token)))
         self.enterContext(mock.patch.object(AUTH, "issue_token", issue))
         self.enterContext(mock.patch.object(AUTH, "known_browser", lambda username: ""))     # tests/test_signin_limits.py
+        self.ended = self.enterContext(mock.patch.object(AUTH, "end_session", return_value=False))
         self.enterContext(mock.patch.object(AUTH, "needs_setup", lambda: False))
         self.enterContext(mock.patch.object(FLEET, "members", lambda: [{"id": "m1", "name": "Office", "handle": "office"}]))
 
@@ -269,6 +270,14 @@ class SignInAndSessions(Routes):
                 everywhere.assert_called_once_with("ada")
                 self.assertEqual((200, {"ok": True}, [cookie("", 0, tls)]), (a.status, a.body, a.cookies))
                 self.assertEqual(self.row("signout-everywhere", "ada"), self.history()[0])
+
+    def test_logout_ends_the_session_it_came_with(self):
+        self.send("POST", "/api/auth/logout", {}, token=self.signed_in())
+        self.ended.assert_called_once_with(self.sessions["s-ada"])
+        self.ended.reset_mock()
+        a = self.send("POST", "/api/auth/logout", {}, headers=self.relayed())
+        self.assertEqual(200, a.status)
+        self.ended.assert_not_called()      # a linked Homestead's person has no session here
 
     def test_session_routes_need_someone_signed_in(self):
         for method, path in (("POST", "/api/auth/logout"), ("POST", "/api/auth/signout-everywhere"),
