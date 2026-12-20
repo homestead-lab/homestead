@@ -55,6 +55,17 @@ def end():
     _local.cut = 0
 
 
+def for_a_request():
+    """This thread computes for a request, without its deadline
+    (homestead_cache): it may take an answer known from before rather than
+    wait on another caller's read (homestead_platform)."""
+    _local.behalf = True
+
+
+def is_for_a_request():
+    return getattr(_local, "behalf", False)
+
+
 def lift():
     """No deadline from here on in this request (a download being streamed),
     keeping the count of reads already cut."""

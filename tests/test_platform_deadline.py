@@ -10,6 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import homestead_cache as CACHE
+import homestead_forced as FORCED
 import homestead_kube as KUBE
 import homestead_platform as PLATFORM
 import homestead_read_deadline as DEADLINE
@@ -41,7 +43,7 @@ class Caller(threading.Thread):
             DEADLINE.end()
 
 
-class SlowPlatformReadTests(unittest.TestCase):
+class SlowPlatformRead(unittest.TestCase):
     def setUp(self):
         isolate(self)
         self.held, self.release, self.reads = threading.Event(), threading.Event(), []
@@ -74,6 +76,8 @@ class SlowPlatformReadTests(unittest.TestCase):
         self.assertFalse(caller.is_alive(), "the request still waits for the background read")
         return caller
 
+
+class SlowPlatformReadTests(SlowPlatformRead):
     def test_with_no_answer_yet_the_request_runs_out_of_its_own_time(self):
         self.slow_read()
         asked = self.request()
@@ -135,6 +139,29 @@ class SlowPlatformReadTests(unittest.TestCase):
         self.request(seconds=0.1)
         self.finish()
         self.assertEqual("k3s", self.request(seconds=15).answer["distribution"])
+
+
+class SlowPlatformReadThroughPagesTests(SlowPlatformRead):
+    """Pages whose answer Homestead computes for them (homestead_cache), "Check
+    now", and what a page served a known answer says."""
+
+    def setUp(self):
+        super().setUp()
+        FORCED.forget("platform")
+        self.addCleanup(FORCED.forget, "platform")
+        self.addCleanup(CACHE.forget_where, lambda key: key == "platform-deadline-test")
+
+    def page(self, request=None):
+        route = mock.Mock(handler=lambda _: PLATFORM._platform_route(request or mock.Mock(query={})))
+        return lambda: ROUTES.call(route, None)
+
+    def test_a_page_computed_for_a_request_takes_the_known_answer_too(self):
+        self.known()
+        self.slow_read()
+        with mock.patch.object(KUBE, "OBJECT_TIMEOUT", 0.3):
+            asked = self.request(lambda: CACHE.cached("platform-deadline-test", 10, PLATFORM.detect), seconds=2)
+        self.assertEqual((OLD, 0), (asked.answer, asked.cuts))
+        self.assertLess(asked.took, 1.2, "it waited its whole time although the answer was known")
 
 
 if __name__ == "__main__":

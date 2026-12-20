@@ -117,11 +117,14 @@ def _may_read(known, force):
     the rest of its page can still be read; a forced look waits on."""
     global _began
     left = DEADLINE.remaining()
-    if left is None:
+    patient = known and force is not True
+    if left is None and not (patient and DEADLINE.is_for_a_request()):
         _reading.acquire()
     else:
-        if known and force is not True:
-            left = min(left, _began + KUBE.OBJECT_TIMEOUT - DEADLINE.clock())
+        if patient:
+            # A computation a request started (homestead_cache) has no deadline of its own: it stops here too.
+            bound = _began + KUBE.OBJECT_TIMEOUT - DEADLINE.clock()
+            left = bound if left is None else min(left, bound)
         if not _reading.acquire(timeout=max(0, left)):
             return False
     _began = DEADLINE.clock()

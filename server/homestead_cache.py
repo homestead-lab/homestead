@@ -312,6 +312,8 @@ def _fly(key, fn, flight, background=False):
     /data, the overview's live history): a data move's freeze waits for it,
     and while one holds it does not run."""
     flight.owner = threading.get_ident()
+    if background:
+        DEADLINE.for_a_request()    # started by a request: an answer known from before may serve it
     compute = lambda: _compute(key, fn, flight.epoch, flight)
     if flight.fresh:
         compute = fresh(compute)    # the scope is per thread: carry it to this one
