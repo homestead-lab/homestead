@@ -294,6 +294,26 @@ def revoke(kid):
     return {"ok": True, "name": rec["name"]}
 
 
+# Networks no address on the internet is in.
+_PRIVATE = [ipaddress.ip_network(net) for net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8",
+    "fc00::/7", "fe80::/10", "::1/128")]
+
+
+def _network_address(addr):
+    """The address a key's networks are checked against. Cloudflare reports where
+    on the internet a request came from (homestead_request_source.Address); for a
+    private address, the connection's own is the one that counts."""
+    if not getattr(addr, "reported", False):
+        return addr
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return addr.peer
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return addr.peer if any(ip in net for net in _PRIVATE) else addr
+
+
 def _allowed_from(rec, addr):
     networks = rec.get("networks") or []
     if not networks:
@@ -319,9 +339,11 @@ def verify(token, addr, now=None, force=False):
     behind the cluster's load balancer many clients can share one address,
     and one misbehaving client must not lock Home Assistant out."""
     now = now or time.time()
-    rate_key = f"api-key:{addr}"
+    counted, addr = addr, _network_address(addr)
 
     def refuse(message):
+        # Who is counted is worked out only here: a right key needs none of it.
+        rate_key = f"api-key:{getattr(counted, 'source', counted)}"
         if not AUTH._rate_ok(rate_key, FAILURES_ALLOWED):
             message = "too many wrong API keys from this address. Wait a few minutes."
         AUTH._rate_hit(rate_key)

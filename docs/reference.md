@@ -695,8 +695,8 @@ cluster, so treat a published hostname as a way into the whole cluster:
 
 Every response forbids framing and scripts from elsewhere, sessions are signed and
 `Secure` behind TLS, requests over 8 MB are refused, and sign-in attempts are
-limited per address and per account, using Cloudflare's client address rather
-than a header the client can write.
+limited per account and per person: the one (or the service token) in the
+verified Access token, not the address Cloudflare reports.
 
 ## Long-term stats
 

@@ -165,24 +165,24 @@ class SignInAndSessions(Routes):
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"}, headers=headers)
         login.assert_called_once_with("ada", "p", "203.0.113.9", False, browser=None)
         self.assertEqual(200, a.status)
-        self.assertEqual({**self.row("signin", "ada", via="Cloudflare"), "ip": "203.0.113.9"}, self.history()[0])
+        self.assertEqual({**self.row("signin", "ada", via="Cloudflare"), "ip": "203.0.113.9", "peer": ADDR}, self.history()[0])
         with mock.patch.object(SETUP_CODE, "first_admin") as first:
             a = self.send("POST", "/api/auth/setup", {"username": "ada", "password": "p"}, headers=headers)
         self.assertEqual(403, a.status)
         first.assert_not_called()
 
-    def test_the_sign_in_limit_counts_the_address_that_signs_in(self):
+    def test_the_sign_in_limit_counts_who_signs_in(self):
         """The real limiter, not a mocked message: a full count for an address
-        blocks it before any password work; through Access it is Cloudflare's
-        address that is counted, not the proxy's."""
+        blocks it before any password work; through Access it is the person
+        who is counted, not the proxy's address."""
         headers = self.access()
         now = time.time()
-        AUTH._attempts["ip:203.0.113.9"] = [now] * AUTH.MAX_ATTEMPTS
+        AUTH._attempts["ip:access-email:ada@example.com"] = [now] * AUTH.MAX_ATTEMPTS
         with mock.patch.object(AUTH, "_load", side_effect=AssertionError("no store read when blocked")):
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"}, headers=headers)
         self.assertEqual((401, {"error": "too many attempts — wait a few minutes"}, []), (a.status, a.body, a.cookies))
         self.assertEqual({**self.row("signin-blocked", "ada", ok=False, detail="too many attempts — wait a few minutes",
-                                     via="Cloudflare"), "ip": "203.0.113.9"}, self.history()[0])
+                                     via="Cloudflare"), "ip": "203.0.113.9", "peer": ADDR}, self.history()[0])
         AUTH._attempts.clear()
         AUTH._attempts[f"ip:{ADDR}"] = [now] * AUTH.MAX_ATTEMPTS
         with mock.patch.object(AUTH, "_shared_attempt", lambda *a, **k: None), \
@@ -190,7 +190,7 @@ class SignInAndSessions(Routes):
                 mock.patch.object(AUTH, "ITERATIONS", 1000):
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"}, headers=headers)
             self.assertEqual((401, {"error": "incorrect username or password"}), (a.status, a.body))
-            self.assertIn("ip:203.0.113.9", AUTH._attempts)
+            self.assertIn("ip:access-email:ada@example.com", AUTH._attempts)
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"})
             self.assertEqual((401, {"error": "too many attempts — wait a few minutes"}), (a.status, a.body))
 
