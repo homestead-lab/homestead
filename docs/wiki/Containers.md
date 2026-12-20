@@ -557,6 +557,13 @@ a time that has an update waiting, and:
    then not tried again until the window closes, unless a newer one appears. You
    can still install it yourself with **Update**.
 
+If you stop the app, remove it or change its image after the update is installed
+but before the job ends, Homestead leaves it as it is. It does not roll back and
+does not raise an alert, and the job says that the new version was never checked.
+A stopped app stays stopped on the new version, and is not watched when you start
+it again. An app you only restart is still watched, and its pods get their time
+again.
+
 No automatic update starts while a rebalance is moving containers. The same
 window can move containers back after a host returns
 ([Settings](Settings#when-a-host-comes-back)).

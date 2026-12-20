@@ -58,10 +58,13 @@ class Updates:
         return {"current": current, "proposed": proposed, "before": {"app": f"{IMAGE}:latest"}}
 
     def commit_prepared(self, prepared):
-        self.installed += 1
+        if prepared.get("action") == "rollback":
+            self.rolled_back += 1
+        else:
+            self.installed += 1
 
-    def rollback(self, ns, name):
-        self.rolled_back += 1
+    def prepare_rollback(self, ns, name):
+        return {"current": K.kget(DEP), "action": "rollback"}
 
 
 class SnapshotsFirst(Store):
@@ -425,7 +428,7 @@ class SnapshotsFirst(Store):
         self.assertIsNotNone(self.pick("sha256:one")[0])
 
 
-class RolledBackOnce(Store):
+class RealRollout(Store):
     """The whole round trip with the real update check, rollout and roll-back on the
     fake API: only the registry's answers and the app's pods are stand-ins."""
     OLD, NEW = "sha256:" + "a" * 64, "sha256:" + "b" * 64
@@ -473,6 +476,8 @@ class RolledBackOnce(Store):
         return [body["spec"]["template"]["spec"]["containers"][0]["image"].split("@")[1]
                 for path, body in self.sent("PUT") if path == DEP]
 
+
+class RolledBackOnce(RealRollout):
     def test_an_update_that_was_rolled_back_is_not_installed_again_in_the_same_window(self):
         for _ in range(60):          # its new pods never become ready
             self.a_minute()
@@ -501,6 +506,187 @@ class RolledBackOnce(Store):
         for _ in range(4):
             self.a_minute()
         self.assertEqual([self.remote], self.images()[before:], "and the same one in the next window")
+
+
+class ChangedWhileWatched(RealRollout):
+    """A person changes the app after the update is installed, while the job still
+    watches it. Their change stands: no roll-back over it, and no alert."""
+
+    def installed(self, rolled_out=False):
+        while not self.images():
+            self.a_minute()
+        if rolled_out:
+            self.pods()
+            self.a_minute()
+            self.assertIn("pods are ready", self.job_()["message"])
+
+    def pods(self, ready=1):
+        """The app's pods, as its Deployment tells them."""
+        generation = K.kget(DEP)["metadata"].get("generation", 0)
+        K.ksend("PATCH", DEP + "/status", {"status": {"observedGeneration": generation, **{key: ready for key in (
+            "replicas", "updatedReplicas", "readyReplicas", "availableReplicas")}}}, "application/merge-patch+json")
+
+    def change(self, **spec):
+        K.ksend("PATCH", DEP, {"spec": spec}, "application/strategic-merge-patch+json")
+
+    def set_image(self, image):
+        self.change(template={"spec": {"containers": [{"name": "app", "image": image}]}})
+
+    def job_(self):
+        jobs = [job for job in OPS.snapshot() if job["kind"] == AU.KIND]
+        self.assertEqual(1, len(jobs))
+        return jobs[0]
+
+    def left(self, *words):
+        """It ended by itself, over nobody's change and with no alert."""
+        job = self.job_()
+        self.assertEqual("cancelled", job["status"], job["message"])
+        self.assertIn("The new version of web was never checked", job["message"])
+        for word in words:
+            self.assertIn(word, job["message"])
+        self.assertEqual([self.NEW], self.images(), "not rolled back")
+        self.assertEqual([], [f for f in ALERTS.job_facts(OPS.snapshot()) if f["key"].startswith("jobs:")])
+
+    def test_an_app_stopped_before_its_new_pods_are_ready_is_left_stopped_on_the_new_version(self):
+        self.installed()
+        self.change(replicas=0)
+        self.pods(0)
+        for _ in range(15):
+            self.a_minute()
+        self.left("web was stopped", "left stopped, on the new version")
+        self.assertEqual(0, K.kget(DEP)["spec"]["replicas"])
+
+    def test_an_app_stopped_while_it_is_asked_to_answer_is_left_too(self):
+        self.installed(rolled_out=True)
+        self.change(replicas=0)
+        self.pods(0)
+        self.a_minute()
+        self.left("web was stopped")
+
+    def test_an_app_stopped_after_the_update_is_not_held_off(self):
+        self.installed()
+        self.change(replicas=0)
+        self.a_minute()
+        self.change(replicas=1)         # started again: nobody watches it any more, and nothing is waiting
+        for _ in range(15):
+            self.a_minute()
+        self.left("is not rolled back if it fails once you start it")
+        self.remote = "sha256:" + "c" * 64
+        for _ in range(3):
+            self.a_minute()
+        self.assertEqual(self.remote, self.images()[-1])
+
+    def test_stopped_and_started_between_two_looks_it_is_still_watched(self):
+        self.installed()
+        self.change(replicas=0)
+        self.change(replicas=1)
+        self.a_minute()
+        self.assertEqual("running", self.job_()["status"], self.job_()["message"])
+        self.pods()
+        for _ in range(4):
+            self.a_minute()
+        self.assertEqual("succeeded", self.job_()["status"], self.job_()["message"])
+
+    def test_restarted_by_hand_once_it_was_ready_it_is_given_its_time_again(self):
+        # A restart, or a stop and a start between two looks: no ready pod, but not a failure.
+        self.installed(rolled_out=True)
+        self.change(replicas=0)
+        self.change(replicas=1)
+        self.pods(0)
+        self.a_minute()
+        self.assertEqual("running", self.job_()["status"], self.job_()["message"])
+        self.assertEqual([self.NEW], self.images())
+        self.pods()
+        for _ in range(4):
+            self.a_minute()
+        self.assertEqual("succeeded", self.job_()["status"], self.job_()["message"])
+
+    def test_one_that_fails_after_that_restart_is_rolled_back(self):
+        self.installed(rolled_out=True)
+        self.change(replicas=0)
+        self.change(replicas=1)
+        self.pods(0)
+        for _ in range(15):
+            self.a_minute()
+        self.assertEqual("failed", self.job_()["status"])
+        self.assertEqual([self.NEW, self.OLD], self.images())
+
+    def test_changes_that_keep_coming_do_not_put_off_the_roll_back_for_ever(self):
+        self.installed(rolled_out=True)
+        for _ in range(60):
+            if self.job_()["status"] != "running":
+                break
+            self.pods()
+            self.a_minute()
+            self.change(minReadySeconds=self.now % 1000)      # something edits it over and over
+            self.pods(0)
+            self.a_minute()
+        self.assertEqual("failed", self.job_()["status"])
+
+    def test_a_failing_app_is_still_rolled_back(self):
+        # Wanted, but with no pod that stays ready: not something a person did.
+        self.installed(rolled_out=True)
+        self.pods(0)
+        self.a_minute()
+        self.assertEqual("failed", self.job_()["status"])
+        self.assertEqual([self.NEW, self.OLD], self.images())
+
+    def test_an_app_removed_is_not_a_failed_update(self):
+        self.installed()
+        self.kube.discard(DEP)
+        OPS.tick(lambda: True)
+        self.left("web was removed")
+
+    def test_an_app_made_again_under_the_same_name_is_not_touched(self):
+        self.installed()
+        dep = K.kget(DEP)
+        self.kube.discard(DEP)
+        dep["metadata"] = {"namespace": "lab", "name": "web", "uid": "dep-other"}
+        self.kube.add(dep)
+        OPS.tick(lambda: True)
+        self.left("web was removed and made again")
+
+    def test_an_image_a_person_set_stands(self):
+        self.installed()
+        self.set_image(f"{IMAGE}:mine")
+        for _ in range(15):
+            self.now += 60
+            OPS.tick(lambda: True)
+        self.left("the image of web was changed")
+        self.assertEqual(f"{IMAGE}:mine", K.kget(DEP)["spec"]["template"]["spec"]["containers"][0]["image"])
+
+    def test_a_person_who_rolled_it_back_does_not_get_it_again_in_the_same_window(self):
+        self.installed()
+        UPDATES.commit_prepared(UPDATES.prepare_rollback("lab", "web"))
+        for _ in range(30):
+            self.a_minute()
+        job = self.job_()
+        self.assertEqual("cancelled", job["status"], job["message"])
+        self.assertIn("not tried again for this app until the update window closes", job["message"])
+        self.assertEqual([self.NEW, self.OLD], self.images())
+
+    def test_a_change_just_before_the_roll_back_is_seen(self):
+        # Between the job's look and its roll-back, or while Homestead restarts in between.
+        real = OPS.checkpoint
+
+        def stopped_meanwhile(item, *args):
+            real(item, *args)
+            if item["ref"].get("phase") == "rolling-back":
+                self.change(replicas=0)
+        self.installed()
+        with mock.patch.object(OPS, "checkpoint", stopped_meanwhile):
+            for _ in range(12):
+                self.a_minute()
+        self.left("web was stopped")
+
+    def test_a_roll_back_whose_reply_was_lost_is_not_undone(self):
+        self.installed()
+        self.kube.fail(DEP, 500, method="PUT", applied=True)
+        for _ in range(15):
+            self.a_minute()
+        self.assertEqual("failed", self.job_()["status"])
+        self.assertIn("Rolled back", self.job_()["message"])
+        self.assertIn(self.OLD, K.kget(DEP)["spec"]["template"]["spec"]["containers"][0]["image"])
 
 
 if __name__ == "__main__":

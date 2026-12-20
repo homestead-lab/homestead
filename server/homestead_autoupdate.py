@@ -16,7 +16,8 @@ update waiting and starts an auto-update job for it. The job:
 4. succeeds, or - if the rollout stalls or the app stops answering - rolls the
    image back and fails, which raises an alert and a push like any failed job.
    The snapshots stay, and the job says which, since an update can change data
-   that rolling the image back does not change back.
+   that rolling the image back does not change back. An app that someone stops,
+   removes or gives another image meanwhile is left as it is.
 
 Only an update that keeps the app's tag is taken: a newer digest of :latest or
 :1.2, not 1.2 to 2.0. A new version always waits for someone to choose it.
@@ -128,8 +129,11 @@ def _failed_for_this_window(status, phase, rows):
 
 def _held_said(ref, now):
     """That a job which just failed holds its update off, for its message, or ""."""
-    if not _failed_for_this_window("failed", ref.get("phase"), ref.get("snapshots")) \
-            or (ref.get("window_closes") or 0) <= now:
+    return _until_said(ref, now) if _failed_for_this_window("failed", ref.get("phase"), ref.get("snapshots")) else ""
+
+
+def _until_said(ref, now):
+    if (ref.get("window_closes") or 0) <= now:
         return ""
     return ("While this job stays in the job list, it is not tried again for this app until the update window "
             "closes, unless a newer update appears.")
@@ -257,15 +261,31 @@ def _images(dep):
     return {c["name"]: c.get("image", "") for c in updates._pod_containers(dep)}
 
 
+def _runs(dep, wanted):
+    """Whether the app's containers have these images. A pinned one goes by its
+    digest: an admission webhook may put another registry in front of it."""
+    build = lambda image: str(image or "").rsplit("@", 1)[-1]
+    images = _images(dep)
+    return all(build(images.get(name)) == build(image) for name, image in wanted.items())
+
+
+def _gone(ref, dep):
+    """That the app the job began with is no longer there, or ""."""
+    if not dep or dep["metadata"].get("deletionTimestamp"):
+        return f"{ref['name']} was removed"
+    if ref.get("uid") and dep["metadata"].get("uid") != ref["uid"]:
+        return f"{ref['name']} was removed and made again"
+    return ""
+
+
 def _called_off(ref, dep):
     """Why the app should no longer be updated although its update still waits, or
     "": a person changed it since the job began. dep is the Deployment as it is
     now, None when it is gone."""
     app = ref["name"]
-    if not dep or dep["metadata"].get("deletionTimestamp"):
-        return f"{app} was removed"
-    if ref.get("uid") and dep["metadata"].get("uid") != ref["uid"]:
-        return f"{app} was removed and made again"
+    gone = _gone(ref, dep)
+    if gone:
+        return gone
     if int(dep["spec"].get("replicas", 1) or 0) == 0:
         return f"{app} is stopped"
     if mode(dep["metadata"].get("annotations")) != "auto":
@@ -281,6 +301,35 @@ def _call_off(ref, why):
     update, so pick does not hold it off: the app is updated as usual once it can be."""
     ref["phase"] = CALLED_OFF
     return "cancelled", 100, f"Nothing was updated: {why}"
+
+
+def _left_alone(ref, dep, now):
+    """The job's answer when a person changed the app after the update was
+    installed, or None: their change stands, so nothing is rolled back over it,
+    and it is no failed update, so no alert. dep is the Deployment as it is now,
+    None when it is gone.
+
+    Stopped is replicas 0 in its spec, which somebody set: an app that fails
+    still asks for its replicas and has no ready pod. The job ends at once, so
+    an app started again later is not watched; one started again before the job
+    looks is watched on as if nothing had happened."""
+    app, held = ref["name"], ""
+    why = _gone(ref, dep)
+    if why:
+        why += "."
+    elif int(dep["spec"].get("replicas", 1) or 0) == 0:
+        why = (f"{app} was stopped. It is left stopped, on the new version, and is not rolled back if it fails "
+               "once you start it.")
+    else:
+        # Unknown in a job saved by an earlier version. A container somebody added is no change of these.
+        if _runs(dep, ref.get("installed") or {}):
+            return None
+        why = f"the image of {app} was changed. It keeps the image it was given."
+        held = _until_said(ref, now)       # put back to the old one, the same update waits again
+    if not held:
+        ref["phase"] = CALLED_OFF
+    said = [f"The new version of {app} was never checked, because {why}", _snapshots_said(ref), held]
+    return "cancelled", 100, " ".join(part for part in said if part)
 
 
 def _rolled_out(dep):
@@ -361,16 +410,19 @@ def resolve(item, checkpoint, now=None):
             # Saved by a version that did not look at its snapshots (#1861), and not installed yet.
             to("snapshotting")
             return "running", 10, "Checking the snapshots before installing the update"
-        to("updating", before=prepared["before"])
+        to("updating", before=prepared["before"], installed=_images(prepared["proposed"]))
         updates.commit_prepared(prepared)
         _refresh(ns, name)
         to("watch", updated_at=now)
         return "running", 50, "Update installed. Waiting for the new pods."
     if phase == "watch":
-        dep = kget(path)
+        dep = KUBE.get_optional(path, read=kget)
+        left = _left_alone(ref, dep, now)
+        if left:
+            return left
         if not ref.get("rolled_at"):
             if _rolled_out(dep):
-                to("watch", rolled_at=now)
+                to("watch", rolled_at=now, generation=dep["metadata"].get("generation"))
                 return "running", 70, "The new pods are ready. Waiting for it to answer."
             if now - ref.get("updated_at", now) > ROLLOUT_WAIT:
                 # Starts after (#746): new pods waiting in their start gate are
@@ -388,6 +440,12 @@ def resolve(item, checkpoint, now=None):
                 return _roll_back(item, to, now, f"its new pods were not ready after {ROLLOUT_WAIT // 60} minutes")
             return "running", 55, "Waiting for the new pods to be ready"
         if not _rolled_out(dep):
+            # Restarted by hand, or stopped and started between two looks: not a failure, so its
+            # pods get their time again. A few times only, as a program may keep changing it.
+            again = ref.get("again") or 0
+            if again < 3 and ref.get("generation") not in (None, dep["metadata"].get("generation")):
+                to("watch", rolled_at=None, updated_at=now, again=again + 1)
+                return "running", 55, "The app was restarted or changed. Waiting for its pods to be ready."
             return _roll_back(item, to, now, "its new pods stopped being ready")
         state = uptime_report().get(f"{ns}/{name}") or {}
         last = state.get("last") or {}
@@ -453,18 +511,36 @@ def _snapshots_said(ref):
         + ([f"No usable snapshot from before the update could be confirmed for {', '.join(unsure)}."] if unsure else []))
 
 
+def _rolled_back(ref, dep):
+    """Whether the job's own roll-back is in place: every container has the image saved for it."""
+    return bool(ref.get("before")) and not _gone(ref, dep) and _runs(dep, ref["before"])
+
+
 def _roll_back(item, to, now, why):
     ref = item["ref"]
     if ref.get("phase") != "rolled-back":
         if ref.get("phase") != "rolling-back":
             to("rolling-back", why=why)
-        try:
-            updates.rollback(ref["namespace"], ref["name"])
-            _refresh(ref["namespace"], ref["name"])
-        except ValueError as error:
-            if "does not change" not in str(error):
-                return ("failed", 100, f"The update failed ({why}), and rolling back did not work either: "
-                        f"{str(error)[:160]}. Roll it back from Containers. {_snapshots_said(ref)}")
+        path = f"/apis/apps/v1/namespaces/{ref['namespace']}/deployments/{ref['name']}"
+        dep = KUBE.get_optional(path, read=kget)
+        # Sent before a restart, or its reply was lost: the app has its old image. Rolling
+        # back once more would put the new one back, as each roll-back can be undone.
+        if not dep or not _rolled_back(ref, dep):
+            left = _left_alone(ref, dep, now)
+            if left:
+                return left
+            try:
+                prepared = updates.prepare_rollback(ref["namespace"], ref["name"])
+                # Read again for the write, which is refused if the app changes after this read.
+                left = _left_alone(ref, prepared["current"], now)
+                if left:
+                    return left
+                updates.commit_prepared(prepared)
+                _refresh(ref["namespace"], ref["name"])
+            except ValueError as error:
+                if "does not change" not in str(error):
+                    return ("failed", 100, f"The update failed ({why}), and rolling back did not work either: "
+                            f"{str(error)[:160]}. Roll it back from Containers. {_snapshots_said(ref)}")
         to("rolled-back")
     said = _snapshots_said(ref)
     if any(row.get("ready") for row in ref.get("snapshots") or []):
