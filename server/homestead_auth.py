@@ -600,9 +600,15 @@ def _ip_key(addr):
     return f"ip:{getattr(addr, 'source', addr)}"
 
 
+def _name_key(kind, name, addr):
+    """The counter for a name; another one for attempts under a hostname
+    Homestead does not recognise, so those use up nobody's own."""
+    return f"{kind}{'-elsewhere' if getattr(addr, 'elsewhere', False) else ''}:{name}"
+
+
 def _reserve_attempt(username, addr, shared=True):
     """Count an attempt against the address and the name."""
-    return _reserve({_ip_key(addr): MAX_ATTEMPTS, f"user:{username}": MAX_USER_ATTEMPTS}, shared)
+    return _reserve({_ip_key(addr): MAX_ATTEMPTS, _name_key("user", username, addr): MAX_USER_ATTEMPTS}, shared)
 
 
 def _room(limits, size):
@@ -687,11 +693,11 @@ def _limits_for(username, addr, browser):
     known = _browser_id(browser, username, data)
     if known:
         return {f"browser:{known}": MAX_ATTEMPTS}
-    name = f"user:{username}"
+    name = _name_key("user", username, addr)
     if username not in data.get("users", {}):
         digest = hmac.new((data.get("signing_key") or "").encode(),
                           b"homestead-unknown-name-v1:" + username.encode(), hashlib.sha256).digest()
-        name = f"unknown:{int.from_bytes(digest[:4], 'big') % UNKNOWN_SLOTS}"
+        name = _name_key("unknown", int.from_bytes(digest[:4], "big") % UNKNOWN_SLOTS, addr)
     return {_ip_key(addr): MAX_ATTEMPTS, name: MAX_USER_ATTEMPTS}
 
 

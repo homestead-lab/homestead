@@ -372,6 +372,12 @@ def self_id():
     return _load()[0].get("self", "")
 
 
+def own_url():
+    """The address linked clusters reach this Homestead at; "" when it has no links."""
+    state = _load()[0]
+    return next((m.get("url") or "" for m in state.get("members", []) if m.get("id") == state.get("self")), "")
+
+
 def members():
     return list(_load()[0].get("members", []))
 
