@@ -7,6 +7,7 @@ the leader writes meanwhile."""
 import base64
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -58,9 +59,18 @@ def container(deployment):
 
 
 def served_password(deployment, user):
+    """The password the server signs this user in with: its login, from the
+    Secret its arguments name, with each \\0ooo turned back into its byte."""
     args = container(deployment)["args"]
-    return next(args[i + 1].split(";", 1)[1] for i, arg in enumerate(args)
+    text = next(args[i + 1].split(";", 1)[1] for i, arg in enumerate(args)
                 if arg == "-u" and args[i + 1].startswith(user + ";"))
+    named = re.fullmatch(r"\$\((\w+)\)", text)
+    if named:
+        ref = next(item["valueFrom"]["secretKeyRef"] for item in container(deployment)["env"]
+                   if item["name"] == named[1])
+        data = K.kget(f"/api/v1/namespaces/lab/secrets/{ref['name']}")["data"]
+        text = base64.b64decode(data[ref["key"]]).decode()
+    return re.sub(rb"\\0(\d{3})", lambda m: bytes([int(m[1], 8)]), text.encode()).decode()
 
 
 def saved_password(kube, user):

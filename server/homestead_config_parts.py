@@ -125,6 +125,7 @@ NOT_CONFIGURATION = {
     "objects": {
         "smb": WORKLOAD, "nfs": WORKLOAD, "isos": WORKLOAD, "smart-key": INSTALL,
         "shell-sessions": STATE, "outage-carry": STATE,
+        "share-logins": "the SMB server's copy of the share passwords, written again from the Network shares part",
     },
     "literals": {
         "homestead-fleet": LINKED, "homestead-fleet-key": LINKED,

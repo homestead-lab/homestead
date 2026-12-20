@@ -110,7 +110,9 @@ refused with the reason, rather than taking every share down.
 
 Removing a share keeps its volume and data. Share settings are in the
 `homestead-shares` ConfigMap; passwords in the `homestead-share-credentials`
-Secret, and never sent back to the browser.
+Secret, and never sent back to the browser. Homestead writes them for the SMB
+server to the `homestead-share-logins` Secret, which the server reads when it
+starts. Config backup leaves that Secret out, as Homestead writes it again.
 
 The Network Shares page shows the server's own address and whether its live
 mappings match the saved share list. If a Kubernetes update is rejected, the
