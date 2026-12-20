@@ -57,6 +57,13 @@ LONGHORN_NAMESPACE = "longhorn-system"
 # A Samba rollout is a container restart, not a download: if the pod is not
 # serving within this long, its mounts are not going to succeed.
 ROLLOUT_TIMEOUT = 45
+# How long a container may take to start (its startupProbe).
+START_SECONDS = 300
+# A background change that did not start, and when the server from before was put
+# back. The same change waits RETRY_SECONDS before it interrupts shares that are
+# served, and START_SECONDS while the server from before may still be starting.
+RETRY_SECONDS = 3600
+NOT_STARTED = {}
 
 
 def bind(_kget, _ksend, _create_pvc, namespace, cache):
@@ -728,7 +735,7 @@ def configured_deployment(deployment, rows, credentials, logins=None):
     # An explicit empty value also overrides image defaults and envFrom.
     # Include API-defaulted nonzero values so reconciliation is idempotent.
     container["startupProbe"] = {"tcpSocket": {"port": 445}, "periodSeconds": 5, "timeoutSeconds": 1,
-                                 "successThreshold": 1, "failureThreshold": 60}
+                                 "successThreshold": 1, "failureThreshold": START_SECONDS // 5}
     container["readinessProbe"] = {"tcpSocket": {"port": 445}, "periodSeconds": 5, "timeoutSeconds": 2,
                                    "successThreshold": 1, "failureThreshold": 2}
     # This is a dedicated Homestead workload. Every mount and share argument
@@ -845,18 +852,32 @@ def reconcile_samba(image="", retry_recovery=False):
     changed |= not SPECS.same(actual_spec.get("initContainers", []), desired_spec.get("initContainers", []))
     changed |= not SPECS.same(deployment["spec"].get("strategy"), desired["spec"].get("strategy"))
     if not changed:
+        NOT_STARTED.clear()
         _tidy_logins(deployment, rows, credentials, secret_obj)
         if (RECOVERY.read(deployment) != recovery or deployment["spec"].get("revisionHistoryLimit") != 0
                 or LOGINS.LAST_APPLIED in (deployment["metadata"].get("annotations") or {})):
             # Nothing in the pod: this must not restart SMB.
             ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", desired)
         return {"state": "current", "shares": len(rows)}
+    previous, was_serving = copy.deepcopy(deployment), _samba_ready()
+    # With the passwords and not the names of their logins, which are new each time.
+    wanted = hashlib.sha256(json.dumps([desired_spec, _accounts(rows, credentials)[0]],
+                                       sort_keys=True).encode()).hexdigest()
+    if not retry_recovery and NOT_STARTED.get("wanted") == wanted and time.time() < NOT_STARTED["at"] + (
+            RETRY_SECONDS if was_serving else START_SECONDS):
+        _tidy_logins(deployment, rows, credentials, secret_obj)
+        if RECOVERY.read(deployment) != recovery:
+            # Volumes that stop or start answering are counted meanwhile; the pod stays as it is.
+            noted = copy.deepcopy(deployment)
+            RECOVERY.write(noted, recovery)
+            ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", noted)
+        raise ValueError("The SMB server could not start with its new settings, so the previous server is kept. "
+                         "Homestead tries again in an hour at most. To try now, choose Repair SMB server.")
     if "" in logins.values():
         LOGINS.point(desired_container, save_logins(planned, rows, credentials))
     desired["spec"]["template"].setdefault("metadata", {}).setdefault(
         "annotations", {})[NAMES.key("share-update-at")] = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    previous, was_serving = copy.deepcopy(deployment), _samba_ready()
     restored = set(previous_recovery.get("suspended", {})) - set(recovery["suspended"])
     if restored:
         # If a seemingly recovered mount still cannot start, roll back to the
@@ -867,7 +888,13 @@ def reconcile_samba(image="", retry_recovery=False):
             rollback.setdefault("restore_failures", {})[claim] = "The recovered volume could not start SMB. Check its mounts, then retry recovery."
         RECOVERY.write(previous, rollback)
     written = ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", desired)
-    _guard_rollout(previous, was_serving, SAMBA_NAME, _template(written) or _template(desired))
+    try:
+        _guard_rollout(previous, was_serving, SAMBA_NAME, _template(written) or _template(desired))
+    except ChangedMeanwhile:
+        raise   # nothing was put back, so nothing is held: the next check starts from what runs now
+    except ValueError:
+        NOT_STARTED.update(wanted=wanted, at=time.time())
+        raise
     return {"state": "repaired", "shares": len(rows)}
 
 

@@ -169,6 +169,7 @@ class RecoveryTests(unittest.TestCase):
         self.dep = shares.configured_deployment(self.dep, self.rows, {})
         sent = []
         found = {"single": ("available", "returned"), "replicated": ("available", "ready")}
+        self.enterContext(mock.patch.dict(shares.NOT_STARTED, clear=True))
         def send(method, path, body, **kwargs):
             sent.append(copy.deepcopy(body))
             self.dep = copy.deepcopy(body)

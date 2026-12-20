@@ -131,7 +131,7 @@ COUNTS = {
     "homestead_self_data_anchor.py": 1,
     "homestead_self_data_server.py": 1,
     "homestead_share_servers.py": 10,
-    "homestead_shares.py": 5,
+    "homestead_shares.py": 6,   # reconcile_samba's recovery note while a change waits: the Deployment as _state read it, resourceVersion and all
     "homestead_storage.py": 2,
     "homestead_storage_classes.py": 2,
     "homestead_update_checks.py": 1,

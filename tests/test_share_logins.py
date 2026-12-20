@@ -136,6 +136,7 @@ class Case(unittest.TestCase):
 
     def does_not_start(self):
         """The server serves until the next write of it, which never becomes ready."""
+        self.enterContext(mock.patch.object(SHARES, "NOT_STARTED", {}, create=True))
         self.enterContext(mock.patch.object(SHARES, "ROLLOUT_TIMEOUT", 0))
 
     def cluster(self, *objects):
@@ -528,6 +529,63 @@ class EarlierLoginTests(Case):
         self.assertIn("login.0123.bob", kube.object(LOGINS)["data"])
 
 
+class RetryTests(Case):
+    """The background check, after a change that did not start was put back at 1000."""
+
+    def setUp(self):
+        super().setUp()
+        self.kube = self.existing()
+        self.does_not_start()
+        with self.assertRaisesRegex(ValueError, "previous shares were restored"):
+            self.check(1000)
+        self.enterContext(mock.patch.object(SHARES, "ROLLOUT_TIMEOUT", 45))
+        self.before = self.kube.object(DEPLOYMENT)
+
+    def waits(self, at):
+        with self.assertRaisesRegex(ValueError, "previous server is kept"):
+            self.check(at)
+        self.assertEqual(self.before["spec"], self.kube.object(DEPLOYMENT)["spec"], f"the server is not interrupted at {at}")
+
+    def test_shares_that_are_served_are_interrupted_at_most_once_an_hour(self):
+        for at in (1060, 1120, 4599):
+            self.waits(at)
+        self.assertEqual("repaired", self.check(4600))
+
+    def test_the_server_from_before_gets_its_time_to_start(self):
+        self.ready.return_value = False
+        for at in (1060, 1299):
+            self.waits(at)
+        self.ready.return_value = True      # it serves again after four and a half minutes
+        self.waits(1301)
+
+    def test_a_server_that_stays_down_after_that_is_repaired_at_once(self):
+        self.ready.return_value = False
+        self.waits(1060)
+        self.assertEqual("repaired", self.check(1300))
+
+    def test_repair_tries_at_once(self):
+        self.assertEqual("repaired", self.check(1060, retry_recovery=True))
+
+    def test_other_settings_are_not_held_up(self):
+        SHARES.edit_share("media", 10, "ada", "pw-new", False)
+        self.assertEqual("current", self.check(1060))
+        self.assertEqual({"ada": "pw-new"}, logins(self.kube))
+
+    def test_a_volume_that_stops_answering_is_still_counted_while_waiting(self):
+        self.enterContext(mock.patch.object(SHARES.RECOVERY, "observe", return_value=({"data": ("unavailable", "gone")}, "")))
+        for at in (1060, 1100):
+            self.waits(at)
+        self.assertIn("data", SHARES.RECOVERY.read(self.kube.object(DEPLOYMENT)).get("pending", {}))
+        self.assertEqual("repaired", self.check(1120), "a minute on, its shares are left out: another change")
+        self.assertIn("data", SHARES.RECOVERY.read(self.kube.object(DEPLOYMENT))["suspended"])
+
+    def test_waiting_adds_no_logins(self):
+        saved = self.kube.object(LOGINS)["data"]
+        for at in (1060, 1120):
+            self.waits(at)
+        self.assertEqual(saved, self.kube.object(LOGINS)["data"])
+
+
 class FailedChangeTests(Case):
     def two_copies(self, during):
         """during() runs, as another copy of Homestead would, right after each
@@ -615,6 +673,24 @@ class FailedChangeTests(Case):
         self.assertEqual("pw-new", saved["user:ada"]["password"])
         self.settle()
         self.assertEqual({"ada": "pw-new"}, logins(kube))
+
+    def test_a_change_refused_because_the_server_changed_elsewhere_is_not_held(self):
+        kube = self.existing()
+        earlier_template = kube.object(DEPLOYMENT)["spec"]["template"]
+        self.does_not_start()
+        done = []
+
+        def elsewhere():
+            if not done:    # another copy (an earlier release) writes the server while this change waits
+                done.append(True)
+                server = kube.object(DEPLOYMENT)
+                server["spec"]["template"] = earlier_template
+                K.send("PUT", DEPLOYMENT, server)
+        self.two_copies(elsewhere)
+        with self.assertRaisesRegex(ValueError, "changed elsewhere meanwhile"):
+            self.check(1000)
+        with self.assertRaisesRegex(ValueError, "previous shares were restored"):
+            self.check(1060)
 
     def test_a_refused_write_changes_nothing(self):
         kube = self.existing()
