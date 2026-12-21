@@ -27,6 +27,7 @@ import homestead_vm_hardware as HARDWARE
 import homestead_vm_profiles as PROFILES
 import homestead_routes
 import homestead_kube as KUBE
+import homestead_host_access as HOSTACCESS
 # Not used here since the split (#623); tests reach it through this module.
 import homestead_hvimage as HVIMAGE  # noqa: F401
 import homestead_lifecycle as LC
@@ -435,6 +436,7 @@ def _delete_route(request):
 def _migrate_route(request):
     b = request.body
     ns = b.get("ns", DEFAULT_NS)
+    HOSTACCESS.require_vm_target(ns, b["name"])
     result = LC.vm_migrate(ns, b["name"], b.get("target"))
     if result.get("migration"):
         result["operation"] = OPS.start(
