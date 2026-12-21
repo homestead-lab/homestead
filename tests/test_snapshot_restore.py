@@ -257,6 +257,21 @@ class RestoreTests(unittest.TestCase):
         if getattr(R, 'LEASE_CLOCK', None):   # before #1734 the claim's age was read from its stamps
             R.LEASE_CLOCK.forget()
 
+    def close_sends_to(self, fake):
+        """A stand-in for S.ksend while a test watches what closing sends. Any
+        restore claim thread still renewing (the running restore's own, or the
+        first copy's set aside by as_another_copy) writes its Lease through the
+        same S.ksend every RENEW_EVERY (0.01 s here): those writes go on to the
+        fake API server, so only what the close sends reaches fake. Without
+        this a slow close counted the renewals too."""
+        claims = R._claim_path('homestead-restore-')
+
+        def send(*a, **k):
+            if a[1].startswith(claims):
+                return K.ksend(*a, **k)
+            return fake(*a, **k)
+        return send
+
     def test_a_restore_in_another_copy_of_homestead_is_polled_here(self):
         token = R.restore_plan(self.body())['review_token']
         job = R.restore(self.body(review_token=token)).body['job']
@@ -272,7 +287,7 @@ class RestoreTests(unittest.TestCase):
         record = {'metadata': {'name': NAME, 'resourceVersion': '7', 'annotations': {}}}
         sent = []
         with mock.patch.object(S, '_record', return_value=record), \
-                mock.patch.object(S, 'ksend', side_effect=lambda *a, **k: sent.append(a)), \
+                mock.patch.object(S, 'ksend', side_effect=self.close_sends_to(lambda *a, **k: sent.append(a))), \
                 mock.patch.object(S, '_delete', side_effect=AssertionError('the restore is cut off')):
             self.assertEqual('closing', S.close('lab', NAME)['state'])
         # Marked closing, so the leader's cleanup closes it once the restore ends.
@@ -287,7 +302,7 @@ class RestoreTests(unittest.TestCase):
         def send(*a, **k):
             sent.append(a)
             return ksend(len(sent))
-        with mock.patch.object(S, '_record', return_value=record), mock.patch.object(S, 'ksend', side_effect=send), \
+        with mock.patch.object(S, '_record', return_value=record), mock.patch.object(S, 'ksend', side_effect=self.close_sends_to(send)), \
                 mock.patch.object(S, '_delete', side_effect=AssertionError('the restore is cut off')):
             self.assertEqual('closing', S.close('lab', NAME)['state'])
         return sent
