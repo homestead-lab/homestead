@@ -474,7 +474,7 @@ class ImageUpdateTests(unittest.TestCase):
             REGISTRY.registry_tags, REGISTRY.manifest_info = original_tags, original_manifest
             REGISTRY._secret_credentials = original_creds
 
-        self.assertIn("no release tag recorded", image["error"])
+        self.assertIn("This image has no tag to follow", image["error"])
 
     def _pinned(self, image, tags, now):
         """#874: an image pinned as tag@digest, run on that digest. The
