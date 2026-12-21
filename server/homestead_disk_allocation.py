@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 
 import homestead_capacity_review as REVIEW
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_routes
 import homestead_hostrun as HOST
 import homestead_storage_conflicts as CONFLICTS
@@ -280,8 +281,14 @@ def start(body):
     cfg = {key:body.get(key) for key in ('node', 'role', 'size_gib', 'request_id', 'capacity_token')}
     if body.get('confirm_capacity') is not True or not re.fullmatch(r'[a-f0-9]{24}', str(cfg['request_id'])):
         raise ValueError('Review and confirm the allocation first')
-    with ops.transaction():
-        for item in ops.stored():
+    # The host first, as a disk change takes it: none runs there while this starts.
+    # The job store's lock is let go before the host is read (up to 90 s): no job or
+    # disk change this one excludes can start while the host is held, and ops.start
+    # checks the saved jobs once more.
+    with HOST_LOCK.held(cfg['node'], 'The start of a storage allocation job'):
+        with ops.transaction():
+            saved = ops.stored()
+        for item in saved:
             if item.get('kind') == KIND and item.get('ref', {}).get('request_id') == cfg['request_id']:
                 if item['ref'].get('approval') != cfg['capacity_token']: raise ValueError('This request belongs to another review')
                 return public(item)
@@ -549,9 +556,11 @@ def finish(body, actor=''):
 def protect_mutations(disks):
     @contextmanager
     def scope(node, disk, device):
+        # The check only: the disk change holds the host (homestead_disk_host_lock),
+        # and starting this job takes the same lock, so none starts meanwhile.
         with ops.transaction():
             if _pending(node): raise ValueError('This host has a storage allocation job. Finish or recheck it before changing disks.')
-            yield
+        yield
     disks.add_guard('disk_allocation', scope)
 
 

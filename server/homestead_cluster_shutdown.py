@@ -12,6 +12,7 @@ was, the VMs and Homestead's copies started again - and removes itself.
 Homestead then starts on the uncordoned hosts.
 """
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ import uuid
 
 import homestead_kube as KUBE
 import homestead_maintenance as M
+import homestead_names as NAMES
 
 NAME = "homestead-cluster-shutdown"
 JOURNAL_TYPE = "homestead.io/cluster-shutdown"
@@ -95,8 +97,18 @@ def helper(pod, uid):
                             for o in pod.get("metadata", {}).get("ownerReferences", []))
 
 
-def consumer(pod):
-    return M.drainable(pod) and pod.get("metadata", {}).get("namespace") not in INFRA
+def disk_change_of(pod, namespace):
+    """The disk change whose script this pod runs, as homestead_hostrun marked it
+    ("" for any other pod). It holds no volume and is never drained: the review
+    asks about it instead, and a shutdown that goes ahead leaves it to finish."""
+    if not M.drainable(pod) or not M.own_host_command(pod) or pod["metadata"].get("namespace") != namespace:
+        return ""
+    return str(NAMES.annotation_of(pod["metadata"], "disk-change") or "")[:200]
+
+
+def consumer(pod, namespace=None):
+    return (M.drainable(pod) and pod.get("metadata", {}).get("namespace") not in INFRA
+            and not disk_change_of(pod, namespace))
 
 
 # How long a disruption budget may refuse an eviction, once every host is
@@ -145,11 +157,35 @@ def admission_pods(get, pods):
     return {p["metadata"]["uid"]: p for p in keep}
 
 
+DISK_CHANGE_FIRST = ". Start this when it has finished."
+
+
+def with_disk_change(state, message):
+    """The job's message, with the disk change the shutdown did not wait for."""
+    what = state.get("disk_change")
+    return f"{message} It started while a disk change was still running: {what}." if what else message
+
+
+@contextlib.contextmanager
+def _job_store(ops):
+    """The job store held for the block. Busy or unreadable is a refusal, before
+    anything is written: the UPS rule tries again after one."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(ops.transaction())
+        except OSError as error:        # TimeoutError is one
+            raise ValueError("The saved jobs could not be read or are in use. Try again.") from error
+        yield
+
+
 class Shutdown:
-    def __init__(self, get, send, namespace, pod, image, enabled=True, busy=lambda: [],
-                 clock=time.time, sleep=time.sleep):
+    def __init__(self, get, send, namespace, pod, image, enabled=True, busy=lambda: [], disk_change=lambda: "",
+                 helpers=None, clock=time.time, sleep=time.sleep):
         self.get, self.send, self.ns, self.pod = get, send, namespace, pod
-        self.image, self.enabled, self.busy = image, enabled, busy
+        # Where Homestead's host helpers run (homestead_hostrun): the apps'
+        # namespace, which on a Helm install is not Homestead's own.
+        self.helpers = helpers or namespace
+        self.image, self.enabled, self.busy, self.disk_change = image, enabled, busy, disk_change
         self.clock, self.sleep = clock, sleep
         self.path = f"/api/v1/namespaces/{namespace}/secrets/{NAME}"
 
@@ -204,12 +240,22 @@ class Shutdown:
                     raise
         raise ValueError("The shutdown record is busy. Check its progress.")
 
+    def disk_changes(self, pods=()):
+        """The disk changes running now, each once: the one that holds its host's
+        disks, and any whose script still runs in its pod after the copy of
+        Homestead that started it stopped."""
+        try:
+            held = self.disk_change()
+        except Exception:       # no proof that none runs
+            held = "Whether a disk change is running could not be read"
+        return list(dict.fromkeys(w for w in [held, *(disk_change_of(p, self.helpers) for p in pods)] if w))
+
     def review(self, journal_uid=None):
         nodes = sorted((node_row(n) for n in inventory(self.get, "/api/v1/nodes")), key=lambda n: n["name"])
         pods = inventory(self.get, "/api/v1/pods")
         own = self.get(f"/api/v1/namespaces/{self.ns}/pods/{self.pod}")
         admission = admission_pods(self.get, pods)
-        targets = [p for p in pods if consumer(p) and not helper(p, journal_uid) and p["metadata"]["uid"] not in admission]
+        targets = [p for p in pods if consumer(p, self.helpers) and not helper(p, journal_uid) and p["metadata"]["uid"] not in admission]
         problems = []
         if any(v.get("persistentVolumeClaim") for p in admission.values() for v in p.get("spec", {}).get("volumes", [])):
             problems.append("An admission webhook uses a persistent volume, so it needs its own shutdown plan")
@@ -241,6 +287,11 @@ class Shutdown:
         maintenance = M.inventory(self.get, targets, namespace=self.ns)
         problems.extend(maintenance["blockers"])
         problems.extend(str(v) for v in self.busy())
+        # Not for the coordinator's own review: none starts once the shutdown's job
+        # is saved, and one still running then was waited for long enough.
+        changes = [] if journal_uid else self.disk_changes(pods)
+        disk_blockers = [w + DISK_CHANGE_FIRST for w in changes]
+        problems.extend(disk_blockers)
         volumes = inventory(self.get, LH, True)
         pvs = inventory(self.get, "/api/v1/persistentvolumes")
         handles = {v["metadata"]["name"] for v in volumes}
@@ -261,12 +312,12 @@ class Shutdown:
                     "pull_secrets": own.get("spec", {}).get("imagePullSecrets", []),
                     "admission": M.pod_snapshot(list(admission.values())),
                     "volumes": sorted(identity(v) for v in volumes), "budgets": maintenance["budgets"],
-                    "copies": copies, "vms": sorted(identity(v) for v in managed)}
+                    "copies": copies, "vms": sorted(identity(v) for v in managed), "helpers": self.helpers}
         if not snapshot["service_account"] or not re.search(r"@sha256:[a-f0-9]{64}$", self.image):
             problems.append("A verified Homestead image digest and service account are required")
         if len(encode(snapshot)) > 400000:
             problems.append("This cluster exceeds the shutdown journal size limit")
-        return {"ready": not problems, "blockers": problems, "review_token": hashlib.sha256(encode(snapshot).encode()).hexdigest(),
+        return {"ready": not problems, "blockers": problems, "disk_blockers": disk_blockers, "review_token": hashlib.sha256(encode(snapshot).encode()).hexdigest(),
                 "confirm": CONFIRM, "nodes": nodes, "homestead_node": own_node, "pods": len(targets) - 1,
                 "vms": live_vms, "volumes": len(volumes), "local_storage": maintenance["local_storage"],
                 "homestead_copies": copies,
@@ -325,21 +376,25 @@ class Shutdown:
     def start(self, body, ops, origin=None):
         """origin: what started it when no person did ({"by": "ups", ...}),
         kept in the journal and named in the job; everything else is the
-        same review, token and start as the button's."""
+        same review, token and start as the button's. Its "past_disk_change"
+        says the UPS rule waited for a disk change long enough: one still
+        running no longer stops the shutdown, and the record names it."""
         if origin is not None and (not isinstance(origin, dict) or origin.get("by") not in ORIGINS):
             raise ValueError("The shutdown was asked for by something Homestead does not know.")
         if body.get("confirm") != CONFIRM:
             raise ValueError("Type " + CONFIRM + " to confirm the entire cluster outage")
+        past = bool(origin) and origin.get("past_disk_change") is True
         plan = self.review()
-        if not plan["ready"]:
-            raise ValueError("; ".join(plan["blockers"]))
+        blockers = [b for b in plan["blockers"] if not (past and b in plan["disk_blockers"])]
+        if blockers:
+            raise ValueError("; ".join(blockers))
         if body.get("review_token") != plan["review_token"]:
             raise ValueError("The effect on the cluster changed. Review the shutdown again.")
         state = {"run": uuid.uuid4().hex[:16], "phase": "preparing", "progress": 0,
                  "message": "Preparing the shutdown helpers. No host has been shut down.",
                  "deadline": self.clock() + LIFETIME, "plan": plan["snapshot"], "review_token": plan["review_token"]}
         if origin is not None:
-            state["origin"] = dict(origin)
+            state["origin"] = {k: v for k, v in origin.items() if k != "past_disk_change"}
         previous = self.read()
         journal = {"apiVersion": "v1", "kind": "Secret", "type": JOURNAL_TYPE,
               "metadata": {"name": NAME, "namespace": self.ns},
@@ -348,11 +403,27 @@ class Shutdown:
             if json.loads(previous["data"]["state"])["phase"] != "released":
                 raise ValueError("A shutdown already exists. Check it before trying again.")
             journal["metadata"]["resourceVersion"] = previous["metadata"]["resourceVersion"]
-        journal = self.write("PUT" if previous else "POST", self.path if previous else self.path.rsplit("/", 1)[0], journal)
-        uid = journal["metadata"]["uid"]
         title = "Shut down cluster" + (f" · started by {ORIGINS[origin['by']]}" if origin else "")
         ref = {"run": state["run"], "namespace": self.ns, **({"started_by": origin["by"]} if origin else {})}
-        op = ops.start(KIND, title, {"kind": "Cluster", "name": "cluster"}, "/cluster", ref, state["message"])
+        with _job_store(ops):
+            # Asked again with the store held until the job is saved: a job cannot
+            # start meanwhile, and a disk change reads the saved jobs before it
+            # writes a drive. Refused here, nothing has been written.
+            changes = [b.removesuffix(DISK_CHANGE_FIRST) for b in plan["disk_blockers"]]
+            late = [w for w in self.disk_changes() if w not in changes]
+            if past:
+                changes += late
+            elif late:
+                raise ValueError("; ".join(w + DISK_CHANGE_FIRST for w in late))
+            if jobs := [str(v) for v in self.busy()]:
+                raise ValueError("; ".join(jobs))
+            if changes:
+                state["disk_change"] = "; ".join(changes)
+                journal["data"]["state"] = encode(state)
+            journal = self.write("PUT" if previous else "POST", self.path if previous else self.path.rsplit("/", 1)[0], journal)
+            uid = journal["metadata"]["uid"]
+            op = ops.start(KIND, title, {"kind": "Cluster", "name": "cluster"}, "/cluster", ref,
+                           with_disk_change(state, state["message"]))
         # The singleton journal is retained even if submission/its reply is lost.
         self.send("POST", f"/api/v1/namespaces/{self.ns}/pods",
                   self.pod_body(state, uid, "coordinator", plan["homestead_node"]))
@@ -519,7 +590,7 @@ class Shutdown:
         message = state["message"]
         if self.clock() > state["deadline"] and phase not in ("released", "failed"):
             message = "Homestead stopped watching the shutdown. Check whether the hosts are off, and open Cluster → Shut down cluster to recover."
-        return status, state["progress"], message
+        return status, state["progress"], with_disk_change(state, message)
 
 
 def _maintenance(write):
@@ -576,7 +647,7 @@ class Coordinator:
         admission = admission_pods(self.s.get, pods)
         if M.pod_snapshot(list(admission.values())) != [tuple(row) for row in self.plan["admission"]]:
             raise ValueError("Admission webhook dependencies changed during shutdown")
-        return [p for p in pods if consumer(p) and not helper(p, self.uid) and p["metadata"]["uid"] not in admission]
+        return [p for p in pods if consumer(p, self.s.helpers) and not helper(p, self.uid) and p["metadata"]["uid"] not in admission]
 
     def hold(self):
         """Shut the VMs down from inside and run Homestead as one copy -
@@ -704,6 +775,8 @@ class Coordinator:
         if state["run"] != self.run:
             raise ValueError("Shutdown identity changed")
         self.plan = state["plan"]
+        # The helper pod knows Homestead's namespace only; the review saved the helpers'.
+        self.s.helpers = self.plan.get("helpers") or self.s.ns
         try:
             self.current()
             review = self.s.review(self.uid)

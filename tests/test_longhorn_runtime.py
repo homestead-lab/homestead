@@ -47,6 +47,17 @@ class Store(JobStore):
         self.items[index]=copy.deepcopy(item)
 
 
+def setUpModule():
+    # Starting a job takes its host's disk lock (homestead_disk_host_lock),
+    # whose file lives in the data folder: a temporary one, never /data.
+    import tempfile
+    import homestead_operations
+    folder = tempfile.TemporaryDirectory()
+    patch = mock.patch.object(homestead_operations, "DATA_DIR", folder.name)
+    patch.start()
+    unittest.addModuleCleanup(folder.cleanup)
+    unittest.addModuleCleanup(patch.stop)
+
 class RuntimeContentsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
@@ -380,6 +391,24 @@ class RuntimeReviewTests(unittest.TestCase):
         one = R.start({**plan,'confirm_capacity':True})
         two = R.start({**plan,'confirm_capacity':True})
         self.assertEqual(one['id'],two['id']); self.assertEqual(len(self.store.items),1)
+
+    def test_the_job_store_is_free_while_the_start_reads_the_host(self):
+        plan, held = R.review({'node':'host-1','disk':'store-1'}), []
+        def read(node, disk, request):
+            held.append(self.store._lock._is_owned())
+            return {**copy.deepcopy(self.plan), 'request_id':request}
+        with patch.object(R, '_plan', side_effect=read):
+            R.start({**plan, 'confirm_capacity':True})
+        self.assertEqual([False], held)
+
+    def test_a_storage_job_saved_while_the_start_reads_the_host_still_refuses_it(self):
+        plan = R.review({'node':'host-1','disk':'store-1'})
+        def read(node, disk, request):
+            self.store.items.append({'id':'copy','kind':'workload-copy','status':'running','ref':{}})
+            return {**copy.deepcopy(self.plan), 'request_id':request}
+        with patch.object(R, '_plan', side_effect=read), self.assertRaisesRegex(ValueError, 'Finish other storage'):
+            R.start({**plan, 'confirm_capacity':True})
+        self.assertEqual(['copy'], [i['id'] for i in self.store.items])
 
     def test_lost_staging_is_never_automatically_repeated(self):
         item={'ref':{**self.plan,'phase':'staging'},'progress':0}

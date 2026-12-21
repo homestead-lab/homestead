@@ -1337,7 +1337,7 @@ class RealShutdown(unittest.TestCase):
         import test_cluster_shutdown as TCS
         TCS.S.Shutdown._legacy_absent.clear()
         fake = TCS.Fake()
-        ops = mock.Mock()
+        ops = mock.MagicMock()
         ops.start.return_value = {"id": "job"}
         UPS.reset()
         RULE.forget()

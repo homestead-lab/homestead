@@ -77,6 +77,7 @@ function shutdownPaint(state, disconnected = false) {
     : state.message;
   box.innerHTML = UI.lead(esc(lead)) +
     (state.origin?.by === 'ups' ? '<p class="dim small">Started by the UPS rule.</p>' : '') +
+    (state.disk_change ? UI.callout('warn', 'A disk change was still running', `The shutdown started anyway: ${esc(state.disk_change)}. Check that disk when the hosts are back.`) : '') +
     UI.progress(state.progress, {label: drain ? `${drain.done} of ${drain.total} pod${drain.total === 1 ? '' : 's'} stopped` : 'Last verified stage', detail:state.phase}) +
     (final ? UI.callout('info', disconnected ? 'Final stage · disconnected, as expected' : 'Final stage · this page will disconnect',
         "Homestead stops itself so that its storage is released, and the separate shutdown helper finishes without it. It waits for the last volumes to be released, then turns off the hosts, with Homestead's host last. This takes up to 5 minutes from here. Once the hosts are off, this page cannot reach them, so check a host's console or power light to confirm.")

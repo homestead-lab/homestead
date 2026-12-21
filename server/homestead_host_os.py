@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.error
 
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_host_reads as READS
 import homestead_job_cadence as CADENCE
 import homestead_operations as OPS
@@ -780,7 +781,11 @@ def upgrade_now(body):
     reviewed = body.get("reviewed_kernel")
     if reviewed is None and VALIDATED.settings()["host"] == "validated":
         reviewed = {}
-    return {"ok": True, "operation": upgrade_start(node, OPS, reviewed),
+    # Held from before the install is launched until its job is saved: refused
+    # after the launch, the install would run with no job following it.
+    with HOST_LOCK.held(node, "The start of an OS update"):
+        operation = upgrade_start(node, OPS, reviewed)
+    return {"ok": True, "operation": operation,
             "detail": f"Installing updates on {node}. Follow it under Jobs."}
 
 

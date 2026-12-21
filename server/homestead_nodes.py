@@ -92,33 +92,46 @@ def reconcile_hardware(fresh=False):
 
     The scheduler places a workload that needs a Coral by these labels, so
     they have to follow a device plugged in later - not wait until someone
-    opens the Nodes page."""
+    opens the Nodes page. Only the leader's hardware loop and Rescan hosts
+    come here: reading the host list (get_nodes) never writes. A host whose
+    labels could not be written does not hold up the others; its error is
+    raised once they are done."""
     if fresh:
         try:
             PROBES.run_round()
         except Exception:
             pass             # the probe pods could not be listed: use what is known
     temps = node_temps()
-    found = {}
-    definitions = None               # read once, at the first host with a probe (#977)
+    found, failed = {}, None
+    definitions, unread = None, False    # read once, at the first host with a probe (#977)
     for n in kget("/api/v1/nodes").get("items", []):
         name = n["metadata"]["name"]
-        nfs_facts = (temps.get(name) or {}).get("nfs") or {}
-        if isinstance(nfs_facts.get("server"), bool):
-            wanted = "true" if nfs_facts["server"] else None
-            if (n["metadata"].get("labels") or {}).get(NFS.HOST_LABEL) != wanted:
-                ksend("PATCH", f"/api/v1/nodes/{name}", {"metadata": {"labels": {NFS.HOST_LABEL: wanted}}},
-                      ctype="application/merge-patch+json")
         devices = (temps.get(name) or {}).get("devices")
-        if devices is None:
-            continue                 # no probe here: nothing to say either way
-        if definitions is None:
-            definitions = HW.features()
-        labels, auto = HW.reconcile_node(name, n["metadata"].get("labels", {}) or {},
-                                         n["metadata"].get("annotations", {}) or {}, devices, definitions)
+        try:
+            nfs_facts = (temps.get(name) or {}).get("nfs") or {}
+            if isinstance(nfs_facts.get("server"), bool):
+                wanted = "true" if nfs_facts["server"] else None
+                if (n["metadata"].get("labels") or {}).get(NFS.HOST_LABEL) != wanted:
+                    ksend("PATCH", f"/api/v1/nodes/{name}", {"metadata": {"labels": {NFS.HOST_LABEL: wanted}}},
+                          ctype="application/merge-patch+json")
+            if devices is None or unread:
+                continue             # no probe here: nothing to say either way
+            if definitions is None:
+                # Never the defaults because the saved list could not be read: a
+                # label for a feature not defined here is never taken off again.
+                unread = True
+                definitions = HW.features(strict=True)
+                unread = False
+            labels, auto = HW.reconcile_node(name, n["metadata"].get("labels", {}) or {},
+                                             n["metadata"].get("annotations", {}) or {}, devices, definitions)
+        except Exception as error:
+            failed = failed or error
+            continue
         found[name] = sorted(x["id"] for x in HW.inventory(labels, devices, auto, definitions) if x["detected"])
     if fresh:
         ROUTER.forget("nodes", "ov")
+    if failed:
+        raise failed
     return found
 
 
@@ -412,7 +425,8 @@ def _maintenance_job(kind, ident, item, node):
 def get_nodes(pods=None, vols=None):
     """Every host for the Hosts page. pods (the pod list) and vols
     (get_volumes()): when the caller has read them already (the leader's
-    page snapshot)."""
+    page snapshot). Any page or preview may start this, so it only reads:
+    the hardware labels are reconcile_hardware's to change."""
     nodes = kget("/api/v1/nodes")
     # The loop's last reading, with its state: never waits on metrics-server (#906).
     usage, metrics_state = KUBE_METRICS.read("nodes", kget)
@@ -465,12 +479,9 @@ def get_nodes(pods=None, vols=None):
         cmem = parse_mem(cap.get("memory"))
         npods = [p for p in pods.get("items", []) if p.get("spec", {}).get("nodeName") == name]
         wl, wl_ids = workload_names(npods, SYS_NS)
-        probed = (temps.get(name) or {}).get("devices") or {}
+        probed = (temps.get(name) or {}).get("devices")     # None: no reading, so not "no devices"
         annotations = n["metadata"].get("annotations", {}) or {}
-        try:
-            labels, auto_hardware = HW.reconcile_node(name, labels, annotations, probed, hardware_definitions)
-        except Exception:
-            auto_hardware = {x for x in NAMES.read(annotations, "auto-hardware").split(",") if x}
+        auto_hardware = {x for x in NAMES.read(annotations, "auto-hardware").split(",") if x}
         hardware_inventory = HW.inventory(labels, probed, auto_hardware, hardware_definitions)
         hardware = {x["id"]: x["available"] for x in hardware_inventory}
         temp_payload = temps.get(name)
