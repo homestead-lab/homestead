@@ -29,7 +29,6 @@ import threading
 import time
 import urllib.error
 
-import homestead_disk_host_lock as HOST_LOCK
 import homestead_host_reads as READS
 import homestead_job_cadence as CADENCE
 import homestead_operations as OPS
@@ -776,23 +775,9 @@ def check_now(body):
     return {"ok": True, "facts": report(name)["hosts"][name]}
 
 
-def upgrade_now(body):
-    node = _host(body)
-    reviewed = body.get("reviewed_kernel")
-    if reviewed is None and VALIDATED.settings()["host"] == "validated":
-        reviewed = {}
-    # Held from before the install is launched until its job is saved: refused
-    # after the launch, the install would run with no job following it.
-    with HOST_LOCK.held(node, "The start of an OS update"):
-        operation = upgrade_start(node, OPS, reviewed)
-    return {"ok": True, "operation": operation,
-            "detail": f"Installing updates on {node}. Follow it under Jobs."}
-
-
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
     ("POST", "/api/node/os/check"): ("admin", lambda request: check_now(request.body)),
-    ("POST", "/api/node/os/upgrade"): ("admin", lambda request: upgrade_now(request.body)),
     ("GET", "/api/node/os"): ("viewer", lambda request: report((request.query.get("name") or [""])[0] or None)),
     # Every Ready host read again now (#371); the card follows it.
     ("POST", "/api/os-updates/check"): ("admin", lambda request: {"ok": True, "checking": check_all()}),

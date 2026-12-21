@@ -244,7 +244,7 @@ class WaitTests(Base):
 
 class OtherHoldersTests(Base):
     """Only a disk change is waited out. Anything else that holds a host's disk
-    lock, such as an OS update's launch, blocks the shutdown as before."""
+    lock, such as a host's removal, blocks the shutdown as before."""
     LAUNCH = "The start of an OS update is running on b. Start this when it has finished."
 
     def test_an_os_updates_launch_is_never_passed_over(self):
