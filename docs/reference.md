@@ -1860,7 +1860,10 @@ therefore take every working share down with it, so a change is guarded: the
 claim must be Bound and mountable before the Deployment is written, and if the
 pod does not become ready the previous shares are restored and the change is
 refused with the mount error. The guard only reverts when Samba was serving
-beforehand, so a repair still applies to an already-broken Samba.
+beforehand, so a repair still applies to an already-broken Samba. With two
+copies of Homestead, the other copy can change the shares while a change waits
+to start. The previous shares are then not put back over that change, and the
+refusal says so.
 
 A password belongs to the Samba account, not to one share, because Samba keeps
 a single password per user. A second private share for an existing username
