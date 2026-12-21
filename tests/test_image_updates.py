@@ -352,7 +352,7 @@ class ImageUpdateTests(unittest.TestCase):
                          previous["images"]["demo"])
         self.assertEqual("ready", result["phase"])
 
-        ROLLOUTS.rollback("lab", "demo")
+        ROLLOUTS.commit_prepared(ROLLOUTS.prepare_rollback("lab", "demo"))
         restored = self.dep["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertEqual("docker.io/library/nginx@sha256:" + "d" * 64, restored)
 
@@ -397,7 +397,7 @@ class ImageUpdateTests(unittest.TestCase):
         self.assertEqual([{"name": "PORT", "value": "8080"}], spec["containers"][0]["env"],
                          "a pinned version env var would now be a lie")
 
-        ROLLOUTS.rollback("lab", "demo")
+        ROLLOUTS.commit_prepared(ROLLOUTS.prepare_rollback("lab", "demo"))
         spec = self.dep["spec"]["template"]["spec"]
         was = "ghcr.io/homestead-lab/homestead@" + old_digest
         self.assertEqual(was, spec["containers"][0]["image"])
@@ -474,7 +474,7 @@ class ImageUpdateTests(unittest.TestCase):
             REGISTRY.registry_tags, REGISTRY.manifest_info = original_tags, original_manifest
             REGISTRY._secret_credentials = original_creds
 
-        self.assertIn("no release tag recorded", image["error"])
+        self.assertIn("This image has no tag to follow", image["error"])
 
     def _pinned(self, image, tags, now):
         """#874: an image pinned as tag@digest, run on that digest. The

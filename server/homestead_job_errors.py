@@ -135,7 +135,7 @@ DEADLINES = {
     "combination-move": ("homestead_combination_move", "RUN_SECONDS"),
     "volume-rename": ("homestead_volume_rename","PHASE_TIMEOUT"),
     "addon-remove": ("homestead_addon_removal", "WAIT_LIMIT"),  # each step's wait; counted while Homestead looks (GAP)
-    "auto-update": ("homestead_autoupdate", "ROLLOUT_WAIT"),  # then ANSWER_WAIT
+    "auto-update": ("homestead_autoupdate", "ROLLOUT_WAIT"),  # after SNAPSHOT_WAIT; ANSWER_WAIT; HOLD_WAIT (held)
     "cluster-shutdown": ("homestead_cluster_shutdown", "LIFETIME"),
     "container-rebalance": ("homestead_container_rebalance", "status", 600),  # each app's restart; pulls: PULL_WAIT
     "disk-allocation": ("homestead_disk_allocation", "_job_body", 900),  # the helper Job's activeDeadlineSeconds

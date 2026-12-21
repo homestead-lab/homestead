@@ -59,6 +59,44 @@ def _history(event):
                 handle.write(json.dumps(event, separators=(",", ":")) + "\n")
     except OSError:
         pass
+def rolled_back_from(dep, container, deployed):
+    """The reference an app followed while it ran the update that was then rolled
+    back, when the saved records show that the roll-back put deployed in place;
+    else "". Roll-backs before #1867 left an app's first update with no tag to
+    follow, and this is what is left of it."""
+    recorded = (U._annotation_json(dep, U.PREVIOUS).get("sources") or {}).get(container)
+    if not isinstance(recorded, str) or not CHECKS._names_tag(recorded) or not _same_repository(recorded, deployed):
+        return ""
+    own = {"namespace": dep["metadata"]["namespace"], "deployment": dep["metadata"]["name"]}
+    last = None
+    try:
+        with open(os.path.join(U.DATA_DIR, "image-update-history.jsonl"), encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and own.items() <= event.items():
+                    last = event
+    except OSError:
+        return ""
+    put_back = last and last.get("action") == "rollback" and (last.get("after") or {}).get(container) == deployed
+    return recorded if put_back else ""
+def _sources_before(current, proposed, chosen):
+    """What each container the update changes followed before it, over the records
+    there were, for its roll-back to put back. Before an app's first update there
+    are no records: its image named the tag, and the roll-back pins that image by
+    digest (#1867)."""
+    tracked = U._annotation_json(current, U.TRACKED)
+    sources, after = dict(tracked), {c["name"]: c.get("image", "") for c in _pod_containers(proposed)}
+    for container in _pod_containers(current):
+        name = container["name"]
+        if container.get("image", "") == after.get(name):
+            continue
+        source = (chosen.get(name) or {}).get("source") or CHECKS.followed(tracked.get(name), container.get("image", ""))
+        if CHECKS._names_tag(source):
+            sources[name] = source
+    return sources
 def _review_pods(dep):
     inventory = U.kget("/api/v1/pods")
     if not isinstance(inventory.get("items"), list) or (inventory.get("metadata") or {}).get("continue"):
@@ -212,10 +250,10 @@ def prepare_update(ns, name, version=None):
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", parse_image(container["image"]).get("digest", ""))                     and not (version and container["image"] == next(iter(chosen.values()))["candidate"]):
                 raise ValueError("registry returned an invalid image digest")
     # Init rollback references were resolved after the initial app mapping.
-    U._write(annotations, U.PREVIOUS, json.dumps({"images": before, "sources": U._annotation_json(current, U.TRACKED)},
-                                           separators=(",", ":")))
+    sources = _sources_before(current, dep, chosen)
+    U._write(annotations, U.PREVIOUS, json.dumps({"images": before, "sources": sources}, separators=(",", ":")))
     U._write(annotations, U.TRACKED, json.dumps(tracked, separators=(",", ":")))
-    prepared = {"current": current, "proposed": dep, "before": before, "action": "update"}
+    prepared = {"current": current, "proposed": dep, "before": before, "sources": sources, "action": "update"}
     unread = next((u.get("unread") for u in chosen.values() if u.get("unread")), "")
     if unread:
         prepared["unread"] = unread
@@ -289,8 +327,6 @@ def _refresh_spares(prepared, result):
     except Exception as error:
         print(f"spare image copies were not refreshed: {error}", flush=True)
         return []
-def rollback(ns, name):
-    return commit_prepared(prepare_rollback(ns, name))
 PULL_IMAGE = re.compile(r'image\s+"([^"]+)"')
 PULL_TOOK = re.compile(r"\sin\s+([0-9hms.]+)")
 def _event_age(event):
