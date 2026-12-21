@@ -97,7 +97,11 @@ def _kvm():
 
 
 def _multus():
-    return MULTUS.inspect(kget).get("agents_present", False)
+    state = MULTUS.inspect(kget)
+    if state["unread"]:
+        raise Unread("Homestead could not read whether Multus is installed already, so nothing was installed. "
+                   "Try again in a moment.")
+    return state.get("agents_present", False)
 
 
 def _kubevirt_emulation():
@@ -193,6 +197,11 @@ def _can_install(what):
 
 class Held(ValueError):
     """Not now, and nothing was changed: asking again later can succeed."""
+
+
+class Unread(Held):
+    """Held because what is there could not be read: said to be unchecked,
+    not waiting (homestead_baseline)."""
 
 
 # The Helm controller runs each chart's install Job at system-cluster-critical,
@@ -408,6 +417,11 @@ def multus_progress(item):
         age = time.time() - calendar.timegm(time.strptime(item["started_at"], "%Y-%m-%dT%H:%M:%SZ"))
     except (KeyError, ValueError):
         age = 0
+    if s.get("unread"):
+        # One read that failed is not "did not become ready": asked again on the next look, up to 30 minutes.
+        if age > 1800:
+            return "failed", 100, "Homestead could not read whether Multus became ready: " + s["detail"]
+        return "running", 60 if s["installed"] else 15, s["detail"]
     if age > 1200:
         return "failed", 100, "Multus did not become ready within 20 minutes: " + s["detail"]
     if s["issues"]:

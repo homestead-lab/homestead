@@ -17,6 +17,7 @@ import homestead_network_state as STATE
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakes.kube import no_cluster
 from fakes.storage_classes import storage_classes
+from fakes.platform import plain_platform
 
 
 def setUpModule():
@@ -28,6 +29,7 @@ def setUpModule():
 class ObjectStoreTests(unittest.TestCase):
     def setUp(self):
         storage_classes(self, "longhorn-r2")   # the class new volumes go on here
+        plain_platform(self, load_balancer="kube-vip")   # what the store's address is set up for
         self.objects = {}
         self.sent = []
         self.claims = []
@@ -222,6 +224,14 @@ class ObjectStoreTests(unittest.TestCase):
         self.assertEqual("LoadBalancer", service["spec"]["type"])
         self.assertEqual("192.0.2.243",
                          service["metadata"]["annotations"]["kube-vip.io/loadbalancerIPs"])
+
+    def test_an_address_of_its_own_is_not_half_set_up_when_the_platform_could_not_be_read(self):
+        unread = store.PLATFORM.Unread("Homestead could not read the cluster's platform. Try again in a moment.")
+        with mock.patch.object(store.PLATFORM, "detect", side_effect=unread):
+            with self.assertRaises(store.PLATFORM.Unread):
+                store.deploy({"size_gb": 100, "lb_ip": "192.0.2.243", "point_longhorn": False})
+        self.assertEqual([], self.sent, "nothing is written before the address's settings are known")
+        self.assertEqual([], self.claims)
 
     def test_the_store_keeps_one_copy_on_a_class_of_its_own(self):
         self.objects["/apis/storage.k8s.io/v1/storageclasses/longhorn-r2"] = {

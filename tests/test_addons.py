@@ -112,6 +112,8 @@ class Fake:
             return {"items": [{}] * self.nodes}
         if path == ADDONS.MULTUS.NAD_LIST:
             raise urllib.error.HTTPError(path, 404, "missing", {}, None)
+        if path == ADDONS.MULTUS.DAEMONSETS:
+            return {"items": []}
         raise AssertionError(path)
 
     def send(self, method, path, body=None, **kw):
@@ -332,6 +334,22 @@ class MultusTests(Kept):
         fake = Fake({"distribution": "rke2"})
         ADDONS.install_multus()
         self.assertNotIn("k3s", fake.sent[-1][2]["spec"]["valuesContent"])
+
+    def test_it_is_not_installed_over_one_that_could_not_be_read(self):
+        for unread in (ADDONS.MULTUS.NAD_LIST, ADDONS.MULTUS.DAEMONSETS):
+            with self.subTest(unread=unread):
+                fake = Fake()
+
+                def get(path, fake=fake, unread=unread):
+                    if path == unread:
+                        raise urllib.error.HTTPError(path, 503, "unavailable", {}, None)
+                    return fake.get(path)
+                ADDONS.bind(get, fake.send, lambda force=False: dict(fake.platform), lambda: {}, fake.fetch)
+                # Held: the installer's request for it is asked again, not recorded as tried.
+                # Unread, a Held: said to be unchecked, not waiting for CPU.
+                with self.assertRaisesRegex(ADDONS.Unread, "could not read whether Multus"):
+                    ADDONS.install_multus()
+                self.assertEqual([], fake.sent)
 
     def test_it_is_refused_where_it_is_there_or_cannot_go(self):
         with self.assertRaisesRegex(ValueError, "includes Multus"):
