@@ -350,9 +350,16 @@ def _save(data):
                             as_of=max(time.monotonic(), _store_cache.get("as_of", 0)))
 
 
+def for_change(**kw):
+    """The accounts, read now, as a copy to change and then save: what this
+    copy holds takes the change only once the save has succeeded (_save)."""
+    return copy.deepcopy(_load(force=True, **kw))
+
+
 def _signing_key(data=None):
     data = data or _load()
     if not data.get("signing_key"):
+        data = copy.deepcopy(data)
         data["signing_key"] = secrets.token_urlsafe(48)
         _save(data)
     return data["signing_key"].encode()
@@ -474,7 +481,7 @@ def role_of(username):
 def set_role(username, role, acting_as):
     if role not in ROLES:
         raise ValueError(f"role must be one of {', '.join(ROLES)}")
-    data = _load(force=True)
+    data = for_change()
     u = data.get("users", {}).get(username)
     if not u:
         raise ValueError("no such user")
@@ -512,7 +519,7 @@ def create_user(username, password, first_only=False, role="operator"):
     if not password or len(password) < 10:
         raise ValueError("password must be at least 10 characters")
     _not_too_long(password, "That password")
-    data = _load(force=True)
+    data = for_change()
     if first_only and data.get("users"):
         raise PermissionError("setup has already been completed")
     if first_only:
@@ -527,7 +534,8 @@ def create_user(username, password, first_only=False, role="operator"):
         "id": secrets.token_urlsafe(24),
         "created": time.strftime("%Y-%m-%d %H:%M"), "last_login": "",
     }
-    _signing_key(data)
+    if not data.get("signing_key"):
+        data["signing_key"] = secrets.token_urlsafe(48)      # saved with the account
     _save(data)
     return {"ok": True, "user": username, "role": role}
 
@@ -556,7 +564,7 @@ def change_password(username, old, new, addr="", browser=None):
 
 
 def delete_user(username, acting_as):
-    data = _load(force=True)
+    data = for_change()
     if username not in data.get("users", {}):
         raise ValueError("no such user")
     if len(data["users"]) == 1:
