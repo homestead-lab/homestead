@@ -244,13 +244,50 @@ class ImportJobRemovalTests(unittest.TestCase):
             self.assertTrue(CONTAINER_IMPORT.wait_for_pods_gone("lab", "app=obsidian"))
 
     def test_the_copy_pods_read_before_the_delete_are_the_ones_stopped(self):
-        """Not read again after the Job is gone: a second read that fails would take them for none."""
+        """The pods listed before the delete are the ones stopped, not a list read again after the Job
+        is gone. Without that list, the stop reads them itself, and a read that fails raises."""
         self.unreadable = {"/pods?": TimeoutError("read timed out")}
-        stopped = CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=0, ns="lab",
-                                                  pods=[{"metadata": {"name": "homestead-import-obsidian-x9f2"}}])
+        with mock.patch.object(CONTAINER_IMPORT, "_job_pods_listed", return_value=[]):
+            stopped = CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=5, ns="lab",
+                                                      pods=[{"metadata": {"name": "homestead-import-obsidian-x9f2"}}])
         self.assertEqual(["homestead-import-obsidian-x9f2"], stopped)
         with self.assertRaises(TimeoutError):
             CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=0, ns="lab")
+
+    def test_a_copy_pod_that_is_still_there_when_the_wait_runs_out_is_a_pod_left(self):
+        pod = [{"metadata": {"name": "homestead-import-obsidian-x9f2"}}]
+        clock = iter(range(0, 1000, 5))
+        fake_time = mock.Mock(time=lambda: next(clock), sleep=lambda _: None)
+        for still in (pod, None):     # still listed, or the list cannot be read
+            with self.subTest(still=still), mock.patch.object(CONTAINER_IMPORT, "time", fake_time), \
+                    mock.patch.object(CONTAINER_IMPORT, "_job_pods_listed",
+                                      **({"return_value": still} if still else {"side_effect": TimeoutError("read timed out")})):
+                with self.assertRaisesRegex(TimeoutError, "had not stopped"):
+                    CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=20, ns="lab", pods=pod)
+
+    def test_removing_an_import_whose_copy_pod_will_not_stop_names_the_pod_as_left(self):
+        """On the Imports page: the Job is deleted (as Kubernetes does) before the wait for the pod runs out."""
+        self.annotated_job()
+        pod = [{"metadata": {"name": "homestead-import-obsidian-x9f2"}}]
+
+        def send(method, path, body=None, **kw):
+            self.sent.append((method, path))
+            if method == "DELETE" and "/jobs/" in path:
+                self.job = {}
+            return {}
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(imports.kget, send, lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        clock = iter(range(0, 1000, 5))
+        request = mock.Mock(body={"name": "homestead-import-obsidian", "namespace": "lab"})
+        with mock.patch.object(CONTAINER_IMPORT, "time", mock.Mock(time=lambda: next(clock), sleep=lambda _: None)), \
+                mock.patch.object(CONTAINER_IMPORT, "_job_pods_listed", return_value=pod), \
+                mock.patch.object(CONTAINER_IMPORT, "_drop_source_copy"):
+            with self.assertRaises(ValueError) as caught:
+                imports._delete_import(request)
+        message = str(caught.exception)
+        self.assertIn("Import homestead-import-obsidian was removed, but not everything with it. Still there: "
+                      "its copy pod", message)
+        self.assertIn("homestead-import-obsidian-x9f2", message)
 
     def delete_with_service_answer(self, error):
         """The legacy removal of an app, its Service deletion answering with error."""

@@ -543,6 +543,7 @@ def _import_claims(plan):
 def import_cancel(item, options):
     # Read from the import Job, which goes first: saved, or a run cut off after that
     # would find nothing to remove and say it had finished.
+    left, copy_pod_left = [], False
     plan = _import_found(item)
     if not plan:
         plan = _import_read(item)
@@ -565,16 +566,26 @@ def import_cancel(item, options):
         # Its name used again since this cancel began: another import's copy.
         done = [f"{item['ref']['name']} was made again since, so the new one is kept"]
     else:
-        CONTAINER_IMPORT.delete_import(item["ref"]["name"], item["ref"].get("namespace"),
-                                       **({"uid": plan["job_uid"]} if plan.get("job_uid") else {}))
-        done = ["copy stopped"]
+        # The Job is gone once this answers or raises JobGoneButLeft: the app and the volumes
+        # are still removed, and what the Job's removal left is said with them at the end.
+        try:
+            CONTAINER_IMPORT.delete_import(item["ref"]["name"], item["ref"].get("namespace"),
+                                           **({"uid": plan["job_uid"]} if plan.get("job_uid") else {}))
+        except CONTAINER_IMPORT.JobGoneButLeft as error:
+            left, copy_pod_left = error.left, error.copy_pod_left
+        done = ["copy job removed" if copy_pod_left else "copy stopped"]
     if plan["workload"]:
         if _remove_workload_once(item, plan["namespace"], plan["workload"]) == "kept":
             done.append(f"{plan['workload']} was created again since, so the new one is kept")
         else:
             gone = CONTAINER_IMPORT.wait_for_pods_gone(plan["namespace"], f"app={plan['workload']}")
             done.append(f"{plan['workload']} removed" + ("" if gone else ", its pods had not stopped yet"))
-    if options.get("volumes"):
+    if options.get("volumes") and copy_pod_left:
+        # The copy may still be running and holding the volumes: they are deleted on the next try.
+        names = [row["name"] for row in plan["volumes"] if row["created"]]
+        if names:
+            done.append(f"{_names(names)} kept until the copy has stopped")
+    elif options.get("volumes"):
         claims = _import_claims(plan)
         _delete_saved(item, *claims)
         try:
@@ -588,6 +599,9 @@ def import_cancel(item, options):
         if kept:
             done.append(f"{_names(kept)} {'was' if len(kept) == 1 else 'were'} created again since, "
                         f"so the new {'one is' if len(kept) == 1 else 'ones are'} kept")
+    if left:
+        raise ValueError("The import's copy job is removed, but not everything with it. Done: " + ", ".join(done)
+                         + ". Still there: " + "; ".join(left) + ". Press Cancel again to try the rest.")
     return "Import cancelled: " + ", ".join(done)
 
 
