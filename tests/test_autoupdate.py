@@ -126,13 +126,17 @@ class FakeUpdates:
         proposed["metadata"]["annotations"][self.TRACKED] = json.dumps({"app": self.test.candidate})
         return {"current": current, "proposed": proposed, "before": {"app": "lscr.io/linuxserver/sonarr@sha256:" + "a" * 64}}
 
+    def prepare_rollback(self, ns, name):
+        return {"current": copy.deepcopy(self.test.dep), "action": "rollback"}
+
     def commit_prepared(self, prepared):
+        if prepared.get("action") == "rollback":
+            self.rolled_back += 1
+            return
+        self.test.dep["spec"] = copy.deepcopy(prepared["proposed"]["spec"])
         self.committed += 1
         self.available = False
         self.test.dep["metadata"]["generation"] += 1
-
-    def rollback(self, ns, name):
-        self.rolled_back += 1
 
 
 class JobTests(unittest.TestCase):
@@ -141,7 +145,7 @@ class JobTests(unittest.TestCase):
         keep_bound(self, AU)
         self.candidate = "lscr.io/linuxserver/sonarr:latest"
         self.dep = {"metadata": {"name": "sonarr", "namespace": "lab", "generation": 4,
-                                 "annotations": {"homestead.io/update-sources": json.dumps({"app": "lscr.io/linuxserver/sonarr:latest"})}},
+                                 "annotations": {"homestead.io/update-mode": "auto", "homestead.io/update-sources": json.dumps({"app": "lscr.io/linuxserver/sonarr:latest"})}},
                     "spec": {"replicas": 1, "template": {"spec": {
                         "containers": [{"name": "app", "image": "lscr.io/linuxserver/sonarr@sha256:" + "a" * 64}],
                         "volumes": [{"name": "config", "persistentVolumeClaim": {"claimName": "sonarr-config"}},
@@ -166,6 +170,9 @@ class JobTests(unittest.TestCase):
                 return {"spec": {"csi": {"driver": "driver.longhorn.io", "volumeHandle": "pvc-1"}}}
             if path.endswith("/persistentvolumes/pv-nfs"):
                 return {"spec": {"nfs": {"server": "192.0.2.5"}}}
+            if "/snapshots/" in path:          # ready at once; test_autoupdate_snapshots.py has the rest
+                volume = next(v for v, name, _ in self.snapshots if path.endswith(f"/snapshots/{name}"))
+                return {"metadata": {"name": path.rsplit("/", 1)[1]}, "spec": {"volume": volume}, "status": {"readyToUse": True}}
             raise AssertionError(path)
         AU.bind(kget, None, self.updates, lambda: self.answer,
                 lambda volume, name, annotations: self.snapshots.append((volume, name, annotations)),
@@ -313,6 +320,27 @@ class TidyTests(unittest.TestCase):
         AU.tidy(jobs)
         AU.tidy(jobs)
         self.assertEqual(["pvc-1"], asked, "Longhorn is asked once, not every minute")
+
+    def test_a_ready_snapshot_with_an_error_left_over_is_kept_as_usable(self):
+        removed = []
+        delayed = "snapshot deletion delayed: volume engine pvc-a-e-0 is upgrading from image  to v1.13.0"
+        rows = [{"name": "before-update-1-0", "created": "2026-12-01T00:00:00Z", "ready": True, "error": delayed},
+                {"name": "before-update-2-0", "created": "2026-12-02T00:00:00Z", "ready": False, "error": ""},
+                {"name": "before-update-3-0", "created": "2026-12-03T00:00:00Z", "ready": True, "error": ""}]
+        AU.bind(None, None, None, lambda: {}, None, lambda volume: rows, lambda volume, name: removed.append(name), NAMES)
+        AU.tidy([{"kind": AU.KIND, "status": "succeeded",
+                  "auto_update": {"snapshots": [{"volume": "pvc-a", "snapshot": "before-update-3-0"}]}}])
+        self.assertEqual(["before-update-2-0"], removed)
+
+    def test_a_failed_snapshot_takes_no_place_from_one_that_can_be_used(self):
+        removed = []
+        rows = [{"name": "before-update-1-0", "created": "2026-12-01T00:00:00Z", "ready": True, "error": ""},
+                {"name": "before-update-2-0", "created": "2026-12-02T00:00:00Z", "ready": False, "error": "lost"},
+                {"name": "before-update-3-0", "created": "2026-12-03T00:00:00Z", "ready": True, "error": ""}]
+        AU.bind(None, None, None, lambda: {}, None, lambda volume: rows, lambda volume, name: removed.append(name), NAMES)
+        AU.tidy([{"kind": AU.KIND, "status": "succeeded",
+                  "auto_update": {"snapshots": [{"volume": "pvc-a", "snapshot": "before-update-3-0"}]}}])
+        self.assertEqual(["before-update-2-0"], removed)
 
 
 class RealUpdatesTests(unittest.TestCase):

@@ -72,7 +72,7 @@ INTERFACE = {
                            "validate_restore_class"),
     "homestead_networking": ("create_service", "inventory", "service_plan", "servicelb_present",
                              "set_default_vip"),
-    "homestead_updates": ("_pod_containers", "commit_prepared", "prepare_update", "refresh_soon", "rollback"),
+    "homestead_updates": ("_pod_containers", "commit_prepared", "prepare_rollback", "prepare_update", "refresh_soon"),
     "homestead_imports": ("VM_DISK_LABEL", "_get_or_none", "_recheck_vm_creation", "_required_name", "commit_vm",
                           "prepare_vm", "vm_disk_import_plan"),
 }

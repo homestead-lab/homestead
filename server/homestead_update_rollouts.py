@@ -289,8 +289,6 @@ def _refresh_spares(prepared, result):
     except Exception as error:
         print(f"spare image copies were not refreshed: {error}", flush=True)
         return []
-def rollback(ns, name):
-    return commit_prepared(prepare_rollback(ns, name))
 PULL_IMAGE = re.compile(r'image\s+"([^"]+)"')
 PULL_TOOK = re.compile(r"\sin\s+([0-9hms.]+)")
 def _event_age(event):

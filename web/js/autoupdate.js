@@ -40,7 +40,7 @@ window.wlUpdateMode = (ns, name) => {
       ${option("auto", "Automatically", `In ${maintenanceWords(policy)}: a newer build of the tag it follows, never a new version. Its Longhorn volumes are snapshotted first. If it stops responding afterwards, the old image is restored and an alert is raised.`)}
     </div>
     ${blocked ? UI.callout("warn", "The cluster policy is notify only", "Nothing updates automatically until an admin changes it under Settings › Updates.") : ""}
-    ${last ? `<div class="dim small">Last automatic update: ${esc(last.status === "succeeded" ? "worked" : last.status === "failed" ? "rolled back or stopped" : "under way")} · ${esc(last.message || "")}</div>` : ""}
+    ${last ? `<div class="dim small">Last automatic update: ${esc(last.status === "succeeded" ? "worked" : last.status === "failed" ? "rolled back or stopped" : last.status === "cancelled" ? "stopped" : "under way")} · ${esc(last.message || "")}</div>` : ""}
     ${UI.actions(UI.cancel() + UI.button("Save", "updateModeSave()", { kind: "pri", id: "um_go", attrs: `data-need="operator" data-ns="${esc(ns)}" data-name="${esc(name)}"` }))}</div>`);
 };
 

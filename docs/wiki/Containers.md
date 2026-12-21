@@ -542,13 +542,35 @@ every app until you turn it on. Inside the cluster's maintenance window - and
 never while the cluster policy is notify only - Homestead takes one such app at
 a time that has an update waiting, and:
 
-1. snapshots each of its Longhorn volumes;
+1. snapshots each of its Longhorn volumes and waits until every snapshot is
+   ready, for up to 10 minutes. If one fails or is not ready by then, nothing
+   is updated, and the job says which volume. Homestead tries again in the next
+   window, or sooner if a newer update appears. If you stop or remove the app,
+   change its image or switch its automatic updates off meanwhile, nothing is
+   updated either, and that does not raise an alert;
 2. installs the update as **Update** does - pinned to the new digest, the old
    one kept for **Roll back**;
 3. waits for the new pods, then for the app to answer its
    [monitoring](#monitoring) check again;
 4. succeeds, or - if the rollout stalls or the app stops answering - rolls the
-   image back and says so in the job, an alert and a push.
+   image back and says so in the job, an alert and a push. The same update is
+   then not tried again until the window closes, unless a newer one appears. You
+   can still install it yourself with **Update**.
+
+If you stop the app, remove it or change its image after the update is installed
+but before the job ends, Homestead leaves it as it is. It does not roll back and
+does not raise an alert, and the job says that the new version was never checked.
+A stopped app stays stopped on the new version, and is not watched when you start
+it again. A stop by the app's schedule counts the same way. If you change other
+settings, such as its environment or memory, the job also ends without a
+roll-back. An app you only restart is still watched, and its pods get their time
+again.
+
+If Homestead stops the app itself because its host restarts, the job waits. Once
+Homestead starts the app again, the new version is watched from the start and
+rolled back if it fails. If the app is still stopped when the update window
+closes, the job ends without a roll-back and says the new version was not
+checked.
 
 No automatic update starts while a rebalance is moving containers. The same
 window can move containers back after a host returns
