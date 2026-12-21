@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -667,6 +668,144 @@ class OtherKindTests(Store):
             OPS.cancel(op, {"volumes": True})
         self.assertIsNone(self.kube.object("/api/v1/namespaces/lab/persistentvolumeclaims/frigate-appdata"))
         self.assertIsNotNone(self.kube.object("/api/v1/namespaces/lab/persistentvolumeclaims/media"))
+
+    def test_an_import_whose_job_cannot_be_read_says_nothing_was_cancelled_and_deletes_nothing(self):
+        CANCEL.bind(K.kget, K.ksend, lambda ns, name: None)
+        op = self.job("import", {"namespace": "lab", "name": "homestead-import-frigate"})
+        for error in (TimeoutError("read timed out"), urllib.error.HTTPError("/x", 500, "busy", {}, None)):
+            with self.subTest(error=repr(error)), \
+                    mock.patch.object(CONTAINER_IMPORT, "import_cleanup_plan", side_effect=error), \
+                    mock.patch.object(CONTAINER_IMPORT, "delete_import") as delete:
+                with self.assertRaisesRegex(ValueError, "could not read this import, so nothing was cancelled or deleted. Try Cancel again"):
+                    OPS.cancel_plan(op)
+                with self.assertRaisesRegex(ValueError, "nothing was cancelled"):
+                    OPS.cancel(op, {"volumes": True})
+                delete.assert_not_called()
+            self.assertNotEqual("cancelled", self.stored(op)["status"])
+
+    def test_a_second_try_after_unreadable_services_reads_them_again_before_the_job_is_deleted(self):
+        CANCEL.bind(K.kget, K.ksend, lambda ns, name: None)
+        plan = {"job": "homestead-import-frigate", "namespace": "lab", "workload": "frigate", "volumes": []}
+        self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"namespace": "lab", "name": "frigate", "uid": "u"}})
+        op = self.job("import", {"namespace": "lab", "name": "homestead-import-frigate"})
+        with mock.patch.object(CONTAINER_IMPORT, "import_cleanup_plan", lambda name, ns=None: dict(plan)), \
+                mock.patch.object(CANCEL.SERVICES, "workload_service_names", side_effect=ValueError("Services unread")), \
+                mock.patch.object(CONTAINER_IMPORT, "delete_import") as delete:
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "Services unread"):
+                    OPS.cancel(op)
+            delete.assert_not_called()
+        self.assertNotIn("cancel_found", self.stored(op)["ref"], "nothing was saved as found by a try that stopped")
+
+    def test_a_job_read_that_fails_beside_the_plan_is_in_words_too(self):
+        CANCEL.bind(K.kget, K.ksend, lambda ns, name: None)
+        plan = {"job": "homestead-import-frigate", "namespace": "lab", "workload": "", "volumes": []}
+        op = self.job("import", {"namespace": "lab", "name": "homestead-import-frigate"})
+        self.kube.fail("/apis/batch/v1/namespaces/lab/jobs/homestead-import-frigate", 500, method="GET", times=5)
+        with mock.patch.object(CONTAINER_IMPORT, "import_cleanup_plan", lambda name, ns=None: dict(plan)), \
+                mock.patch.object(CONTAINER_IMPORT, "delete_import") as delete:
+            with self.assertRaisesRegex(ValueError, "could not read this import, so nothing was cancelled or deleted"):
+                OPS.cancel(op)
+            delete.assert_not_called()
+
+    def cancel_import_with_something_left(self, volumes=True, pod_fails=False, op=None, retry=False, pod_stays=False):
+        """A cancel of an import whose app and volume exist, over the real removal of the Job, with the
+        pre-pull's stop failing (and, with pod_fails, the copy pod's too). A retry runs it again with
+        everything working. Returns the job and the error the person is shown, or None."""
+        import homestead_imports as imports
+        import homestead_image_cache as IMAGES
+        from rebind import keep_bound
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(K.kget, K.ksend, lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        plan = {"job": "homestead-import-frigate", "namespace": "lab", "workload": "frigate",
+                "volumes": [{"name": "frigate-appdata", "created": True}]}
+        if not retry:
+            self.kube.add({"apiVersion": "batch/v1", "kind": "Job",
+                           "metadata": {"namespace": "lab", "name": "homestead-import-frigate", "uid": "job-1"}})
+            self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment",
+                           "metadata": {"namespace": "lab", "name": "frigate", "uid": "dep-1"}})
+            self.kube.add({"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+                           "metadata": {"namespace": "lab", "name": "frigate-appdata"}})
+            op = self.job("import", {"namespace": "lab", "name": "homestead-import-frigate"})
+        broken = not retry
+        pods = [{"metadata": {"name": "homestead-import-frigate-x9f2"}}] if pod_stays and broken else []
+        if pods:
+            self.kube.add({"apiVersion": "v1", "kind": "Pod", "metadata": {"namespace": "lab", "name": pods[0]["metadata"]["name"]}})
+        clock = iter(range(0, 100000, 5))     # the 20 s wait for the pod to go runs out at once
+        with mock.patch.object(CONTAINER_IMPORT, "import_cleanup_plan", lambda name, ns=None: dict(plan)), \
+                mock.patch.object(CONTAINER_IMPORT, "_daemonset_exists", return_value=True), \
+                mock.patch.object(CONTAINER_IMPORT, "_job_pods_listed", return_value=pods), \
+                mock.patch.object(CONTAINER_IMPORT, "time", mock.Mock(time=lambda: next(clock), sleep=lambda _: None)), \
+                mock.patch.object(CONTAINER_IMPORT, "_drop_source_copy"), \
+                mock.patch.object(CONTAINER_IMPORT, "_stop_job_pods",
+                                  **({"side_effect": TimeoutError("busy")} if broken and pod_fails
+                                     else {"wraps": CONTAINER_IMPORT._stop_job_pods})), \
+                mock.patch.object(CONTAINER_IMPORT, "wait_for_pods_gone", lambda *a: True), \
+                mock.patch.object(CANCEL.SERVICES, "workload_service_names", return_value=[]), \
+                mock.patch.object(IMAGES, "stop_prepull",
+                                  side_effect=TimeoutError("busy") if broken else None):
+            if retry:
+                OPS.cancel(op, {"volumes": volumes})
+                return op, None
+            with self.assertRaises(ValueError) as caught:
+                OPS.cancel(op, {"volumes": volumes})
+        return op, str(caught.exception)
+
+    def test_a_cancel_whose_pre_pull_will_not_stop_still_removes_the_app_and_says_what_is_left(self):
+        op, message = self.cancel_import_with_something_left()
+        self.assertIn("homestead-pull-frigate", message, "the pre-pull is named")
+        self.assertIsNone(self.kube.object("/apis/apps/v1/namespaces/lab/deployments/frigate"))
+        self.assertIsNone(self.kube.object("/api/v1/namespaces/lab/persistentvolumeclaims/frigate-appdata"))
+        for removed in ("frigate removed", "frigate-appdata deleted"):
+            self.assertIn(removed, message, "what was removed is named, so nothing is left to guess")
+        self.assertIn("cancelling did not finish: The import's copy job is removed, but not everything with it.",
+                      message, "the whole text as the person sees it, prefix included")
+        self.assertNotIn("Import cancelled", message)
+        self.assertNotEqual("cancelled", self.stored(op)["status"], "Cancel can be pressed again")
+
+    def test_pressing_cancel_again_after_a_pre_pull_would_not_stop_finishes_the_cancel(self):
+        op, _message = self.cancel_import_with_something_left()
+        self.cancel_import_with_something_left(op=op, retry=True)
+        self.assertEqual("cancelled", self.stored(op)["status"])
+
+    def test_a_cancel_whose_pre_pull_will_not_stop_keeps_an_unticked_volume_and_still_removes_the_app(self):
+        _op, message = self.cancel_import_with_something_left(volumes=False)
+        self.assertIsNotNone(self.kube.object("/api/v1/namespaces/lab/persistentvolumeclaims/frigate-appdata"))
+        self.assertIsNone(self.kube.object("/apis/apps/v1/namespaces/lab/deployments/frigate"))
+        self.assertIn("homestead-pull-frigate", message)
+        self.assertNotIn("frigate-appdata deleted", message)
+
+    def test_a_copy_pod_that_will_not_stop_keeps_the_volumes_until_the_next_try(self):
+        """The copy may still be running and holding them: nothing says they are deleted or the copy stopped."""
+        op, message = self.cancel_import_with_something_left(pod_fails=True)
+        self.assertIsNotNone(self.kube.object("/api/v1/namespaces/lab/persistentvolumeclaims/frigate-appdata"))
+        self.assertIn("frigate-appdata kept until the copy has stopped", message)
+        self.assertIn("its copy pod", message)
+        self.assertNotIn("copy stopped", message)
+        self.assertNotIn("frigate-appdata deleted", message)
+        self.cancel_import_with_something_left(op=op, retry=True)
+        self.assertIsNone(self.kube.object("/api/v1/namespaces/lab/persistentvolumeclaims/frigate-appdata"))
+        self.assertEqual("cancelled", self.stored(op)["status"])
+
+    def test_a_copy_pod_still_there_when_the_wait_runs_out_keeps_the_volumes_and_the_job_open(self):
+        op, message = self.cancel_import_with_something_left(pod_stays=True)
+        self.assertIsNotNone(self.kube.object("/api/v1/namespaces/lab/persistentvolumeclaims/frigate-appdata"))
+        self.assertIn("frigate-appdata kept until the copy has stopped", message)
+        self.assertIn("its copy pod", message)
+        self.assertNotIn("copy stopped", message)
+        self.assertNotIn("frigate-appdata deleted", message)
+        self.assertNotEqual("cancelled", self.stored(op)["status"])
+
+    def test_pods_that_had_not_stopped_are_said_in_the_result(self):
+        CANCEL.bind(K.kget, K.ksend, lambda ns, name: None)
+        plan = {"job": "homestead-import-frigate", "namespace": "lab", "workload": "frigate", "volumes": []}
+        op = self.job("import", {"namespace": "lab", "name": "homestead-import-frigate"})
+        with mock.patch.object(CONTAINER_IMPORT, "import_cleanup_plan", lambda name, ns=None: dict(plan)), \
+                mock.patch.object(CONTAINER_IMPORT, "delete_import"), \
+                mock.patch.object(CANCEL, "_remove_workload_once", return_value="removed"), \
+                mock.patch.object(CONTAINER_IMPORT, "wait_for_pods_gone", lambda *a: False):
+            OPS.cancel(op)
+        self.assertIn("its pods had not stopped yet", str(self.stored(op)))
 
     def test_a_helm_upgrade_cancelled_puts_the_chart_back_as_it_was(self):
         path = f"/apis/helm.cattle.io/v1/namespaces/{HELM.CONTROLLER_NS}/helmcharts/grafana"

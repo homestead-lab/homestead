@@ -147,15 +147,19 @@ class ImportJobRemovalTests(unittest.TestCase):
         journal.start()
         self.addCleanup(journal.stop)
         self.deployments = set()
+        self.unreadable = {}    # path part -> the error a read of it fails with
 
         def get(path):
+            for part, error in self.unreadable.items():
+                if part in path:
+                    raise error
             if "/deployments/" in path:
                 if path.rsplit("/", 1)[-1] in self.deployments:
                     return {"metadata": {"name": path.rsplit("/", 1)[-1]}}
-                raise ValueError("not found")
+                raise urllib.error.HTTPError(path, 404, "not found", {}, None)
             if "/jobs/" in path:
                 if not self.job:
-                    raise ValueError("not found")
+                    raise urllib.error.HTTPError(path, 404, "not found", {}, None)
                 return self.job
             return {}
 
@@ -171,6 +175,159 @@ class ImportJobRemovalTests(unittest.TestCase):
         self.assertIn("/apis/batch/v1/namespaces/lab/jobs/homestead-import-obsidian"
                       "?propagationPolicy=Background", deleted)
         self.assertIn("removed", result["message"])
+
+    # A read that failed is not an object that is missing: the plan said "nothing made" and the
+    # clean-up then acted on whatever it found.
+    FAILURES = (urllib.error.HTTPError("/x", 500, "busy", {}, None),
+                urllib.error.HTTPError("/x", 403, "forbidden", {}, None),
+                TimeoutError("read timed out"), urllib.error.URLError("connection refused"))
+
+    def annotated_job(self):
+        self.job = {"metadata": {"name": "homestead-import-obsidian", "namespace": "lab",
+                                 "annotations": {"homestead.io/import-workload": "obsidian",
+                                                 "homestead.io/import-volume": "obsidian-appdata",
+                                                 "homestead.io/import-volume-created": "true"}}}
+
+    def test_a_job_that_could_not_be_read_fails_the_plan(self):
+        for error in self.FAILURES:
+            with self.subTest(error=repr(error)):
+                self.unreadable = {"/jobs/": error}
+                with self.assertRaises(type(error)):
+                    CONTAINER_IMPORT.import_cleanup_plan("homestead-import-obsidian")
+
+    def test_an_app_that_could_not_be_read_fails_the_plan(self):
+        self.annotated_job()
+        self.deployments = {"obsidian"}
+        for error in self.FAILURES:
+            with self.subTest(error=repr(error)):
+                self.unreadable = {"/deployments/": error}
+                with self.assertRaises(type(error)):
+                    CONTAINER_IMPORT.import_cleanup_plan("homestead-import-obsidian")
+
+    def test_a_job_that_is_not_there_is_an_import_it_knows_nothing_of(self):
+        plan = CONTAINER_IMPORT.import_cleanup_plan("homestead-import-obsidian")
+        self.assertEqual((False, ""), (plan["known"], plan["workload"]))
+
+    def test_cleaning_up_stops_before_deleting_when_the_copy_pods_cannot_be_listed(self):
+        for error in self.FAILURES:
+            with self.subTest(error=repr(error)):
+                self.sent.clear()
+                self.unreadable = {"/pods?": error}
+                with self.assertRaises(type(error)):
+                    CONTAINER_IMPORT.delete_import("homestead-import-obsidian")
+                self.assertEqual([], self.sent, "nothing is deleted on a guess")
+
+    def test_cleaning_up_stops_before_deleting_when_the_pre_pulls_cannot_be_listed(self):
+        self.unreadable = {"/daemonsets/": TimeoutError("read timed out")}
+        with self.assertRaises(TimeoutError):
+            CONTAINER_IMPORT.delete_import("homestead-import-obsidian")
+        self.assertEqual([], self.sent)
+
+    def test_a_pre_pull_that_is_not_there_is_not_stopped(self):
+        self.assertFalse(CONTAINER_IMPORT._daemonset_exists("pull-obsidian"))
+
+    def test_pods_that_cannot_be_read_are_not_reported_gone(self):
+        self.unreadable = {"/pods?": TimeoutError("read timed out")}
+        self.assertFalse(CONTAINER_IMPORT.wait_for_pods_gone("lab", "app=obsidian", seconds=0))
+
+    def test_a_pod_list_that_fails_once_is_asked_again_until_the_pods_are_gone(self):
+        answers = [TimeoutError("read timed out"), {"items": [{"metadata": {"name": "p"}}]}, {"items": []}]
+
+        def get(path):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(get, lambda *a, **k: {}, lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        with mock.patch.object(CONTAINER_IMPORT.time, "sleep"):
+            self.assertTrue(CONTAINER_IMPORT.wait_for_pods_gone("lab", "app=obsidian"))
+
+    def test_the_copy_pods_read_before_the_delete_are_the_ones_stopped(self):
+        """The pods listed before the delete are the ones stopped, not a list read again after the Job
+        is gone. Without that list, the stop reads them itself, and a read that fails raises."""
+        self.unreadable = {"/pods?": TimeoutError("read timed out")}
+        with mock.patch.object(CONTAINER_IMPORT, "_job_pods_listed", return_value=[]):
+            stopped = CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=5, ns="lab",
+                                                      pods=[{"metadata": {"name": "homestead-import-obsidian-x9f2"}}])
+        self.assertEqual(["homestead-import-obsidian-x9f2"], stopped)
+        with self.assertRaises(TimeoutError):
+            CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=0, ns="lab")
+
+    def test_a_copy_pod_that_is_still_there_when_the_wait_runs_out_is_a_pod_left(self):
+        pod = [{"metadata": {"name": "homestead-import-obsidian-x9f2"}}]
+        clock = iter(range(0, 1000, 5))
+        fake_time = mock.Mock(time=lambda: next(clock), sleep=lambda _: None)
+        for still in (pod, None):     # still listed, or the list cannot be read
+            with self.subTest(still=still), mock.patch.object(CONTAINER_IMPORT, "time", fake_time), \
+                    mock.patch.object(CONTAINER_IMPORT, "_job_pods_listed",
+                                      **({"return_value": still} if still else {"side_effect": TimeoutError("read timed out")})):
+                with self.assertRaisesRegex(TimeoutError, "had not stopped"):
+                    CONTAINER_IMPORT._stop_job_pods("homestead-import-obsidian", seconds=20, ns="lab", pods=pod)
+
+    def test_removing_an_import_whose_copy_pod_will_not_stop_names_the_pod_as_left(self):
+        """On the Imports page: the Job is deleted (as Kubernetes does) before the wait for the pod runs out."""
+        self.annotated_job()
+        pod = [{"metadata": {"name": "homestead-import-obsidian-x9f2"}}]
+
+        def send(method, path, body=None, **kw):
+            self.sent.append((method, path))
+            if method == "DELETE" and "/jobs/" in path:
+                self.job = {}
+            return {}
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(imports.kget, send, lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        clock = iter(range(0, 1000, 5))
+        request = mock.Mock(body={"name": "homestead-import-obsidian", "namespace": "lab"})
+        with mock.patch.object(CONTAINER_IMPORT, "time", mock.Mock(time=lambda: next(clock), sleep=lambda _: None)), \
+                mock.patch.object(CONTAINER_IMPORT, "_job_pods_listed", return_value=pod), \
+                mock.patch.object(CONTAINER_IMPORT, "_drop_source_copy"):
+            with self.assertRaises(ValueError) as caught:
+                imports._delete_import(request)
+        message = str(caught.exception)
+        self.assertIn("Import homestead-import-obsidian was removed, but not everything with it. Still there: "
+                      "its copy pod", message)
+        self.assertIn("homestead-import-obsidian-x9f2", message)
+
+    def delete_with_service_answer(self, error):
+        """The legacy removal of an app, its Service deletion answering with error."""
+        self.annotated_job()
+        self.deployments = {"obsidian"}
+
+        def send(method, path, body=None, **kw):
+            self.sent.append((method, path))
+            if "/services/" in path:
+                raise error
+            return {}
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(imports.kget, send, lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        request = mock.Mock(body={"name": "homestead-import-obsidian", "namespace": "lab", "remove_workload": True})
+        with mock.patch.object(imports, "guard_managed_smb", create=True), \
+                mock.patch.object(imports, "workload_service_names", return_value=[], create=True), \
+                mock.patch.object(CONTAINER_IMPORT, "wait_for_pods_gone"):
+            return imports._delete_import(request)
+
+    def test_a_service_that_was_already_gone_is_passed_over(self):
+        result = self.delete_with_service_answer(urllib.error.HTTPError("/x", 404, "gone", {}, None))
+        self.assertIn("workload obsidian", result["removed"])
+
+    def test_a_service_that_could_not_be_deleted_is_said_not_passed_over(self):
+        with self.assertRaisesRegex(ValueError, "Still there: address obsidian"):
+            self.delete_with_service_answer(urllib.error.HTTPError("/x", 500, "busy", {}, None))
+
+    def test_removing_the_app_of_an_import_reads_its_services_before_deleting_anything(self):
+        self.annotated_job()
+        self.deployments = {"obsidian"}
+        keep_bound(self, imports, imports.NAMES)
+        imports.bind(imports.kget, lambda method, path, body=None, **kw: self.sent.append((method, path)) or {},
+                     lambda *a, **k: {}, lambda cfg: ({}, None), "lab", {})
+        request = mock.Mock(body={"name": "homestead-import-obsidian", "namespace": "lab", "remove_workload": True})
+        unread = ValueError("Homestead could not read the cluster's Services, so nothing was changed.")
+        with mock.patch.object(imports, "guard_managed_smb", create=True), \
+                mock.patch.object(imports, "workload_service_names", side_effect=unread, create=True):
+            with self.assertRaises(ValueError):
+                imports._delete_import(request)
+        self.assertEqual([], self.sent, "not the Job, not the app")
 
     def test_cancelling_a_running_copy_kills_its_pod_before_returning(self):
         """Background deletion leaves rsync running, holding the volumes open."""

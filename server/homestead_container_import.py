@@ -881,9 +881,10 @@ def import_cleanup_plan(name, ns=None):
     if not re.fullmatch(r"homestead-import-[a-z0-9][a-z0-9-]{0,60}", str(name or "")):
         raise ValueError("unknown import job")
     ns = _job_ns(ns)
-    try:
-        job = I.kget(f"/apis/batch/v1/namespaces/{ns}/jobs/{name}")
-    except Exception:
+    # Only a 404 is "not there". A read that failed says nothing about the Job or the app, so it
+    # fails the plan: a plan that leaves out the app it would delete is a wrong review.
+    job = KUBE.get_optional(f"/apis/batch/v1/namespaces/{ns}/jobs/{name}", read=I.kget)
+    if job is None:
         if IMPORT_JOB.journalled(ns, name, {}, OPS):
             return IMPORT_JOB.cleanup_plan(ns, name, {}, I.kget, OPS)
         return {"job": name, "workload": "", "volume": "", "volume_created": False,
@@ -896,13 +897,8 @@ def import_cleanup_plan(name, ns=None):
     workload = annotations.get("homestead.io/import-workload", app)
     volume = annotations.get("homestead.io/import-volume", "")
     created = str(annotations.get("homestead.io/import-volume-created", "")).lower() == "true"
-    exists = False
-    if workload:
-        try:
-            I.kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{workload}")
-            exists = True
-        except Exception:
-            exists = False
+    exists = bool(workload) and KUBE.get_optional(
+        f"/apis/apps/v1/namespaces/{ns}/deployments/{workload}", read=I.kget) is not None
     return {"job": name, "namespace": ns, "workload": workload if exists else "",
             "volume": volume, "volume_created": created,
             # An import can fill several volumes - appdata on one, recordings on
@@ -928,13 +924,36 @@ def _plan_volumes(annotations, volume, created):
     return [{"name": claim, "created": claim in made} for claim in used]
 
 
-def delete_import(name, ns=None, uid="", volumes=()):
+class JobGoneButLeft(ValueError):
+    """The Job is deleted, and what goes with it could not all be: .items is each piece
+    as (kind, words), kind "copy_pod", "source_password" or "pre_pull". A caller with more
+    to remove after the Job goes on with it and says all of it."""
+
+    def __init__(self, message, items):
+        super().__init__(message)
+        self.items = list(items)
+
+    @property
+    def left(self):
+        return [words for _kind, words in self.items]
+
+    @property
+    def copy_pod_left(self):
+        return any(kind == "copy_pod" for kind, _words in self.items)
+
+
+def delete_import(name, ns=None, uid="", volumes=(), before_job=None):
     """Remove an import Job, cancelling the copy if it is still running. uid: only
     that Job, from a cancel run again, which must not take a new import of the name.
 
     A failed import leaves its Job behind, and while that Job exists it still
     references the appdata claim - which used to leave both the import and the
     volume it was filling unremovable from the UI.
+
+    before_job: what the caller removes with the Job (the app, its Services, its
+    volumes), run after everything is read and before the Job is deleted. It
+    raises when something is left, and then the Job stays: it holds the record
+    that lets the next try find what is left.
     """
     if not re.fullmatch(r"homestead-import-[a-z0-9][a-z0-9-]{0,60}", str(name or "")):
         raise ValueError("unknown import job")
@@ -951,6 +970,14 @@ def delete_import(name, ns=None, uid="", volumes=()):
             I._bust("wl", "ov")
             return result
         return IMPORT_JOB.remove_completed_job(ns, name, job, I.kget, I.ksend, OPS)
+    # Everything the removal needs to know is read before the first delete: a read that fails
+    # then stops it with the Job and its record still there to review again, and not halfway.
+    pods = _job_pods_listed(name, ns)
+    app = re.sub(r"^homestead-import-", "", name)
+    pulls = [f"{prefix}{app}" for prefix in IMAGES.PREPULL_NAMES]
+    stopped_pulls = [pull for pull in pulls if _daemonset_exists(pull)]
+    if before_job:
+        before_job()
     complete = any(c.get("type") == "Complete" and c.get("status") == "True"
                    for c in (job.get("status") or {}).get("conditions") or [])
     for owner in (job.get("metadata") or {}).get("ownerReferences") or []:
@@ -973,44 +1000,64 @@ def delete_import(name, ns=None, uid="", volumes=()):
     else:
         KUBE.delete_if_present(f"/apis/batch/v1/namespaces/{ns}/jobs/{name}?propagationPolicy=Background",
                                send=I.ksend)
-    stopped = _stop_job_pods(name, ns=ns)
-    _drop_source_copy(name, ns)
-    # A pre-pull started for this app outlives the import that wanted it: it is
-    # a DaemonSet, so deleting its pods only makes it build new ones.
-    app = re.sub(r"^homestead-import-", "", name)
-    pulls = [f"{prefix}{app}" for prefix in IMAGES.PREPULL_NAMES]
-    stopped_pulls = [pull for pull in pulls if _daemonset_exists(pull)]
+    # The Job is gone from here on: the import no longer shows on the page, so a step that fails now
+    # is said by name, with what the person can do, and the others are still tried.
+    left, stopped = [], []
+    try:
+        stopped = _stop_job_pods(name, ns=ns, pods=pods)
+    except Exception:
+        left.append(("copy_pod", "its copy pod (Kubernetes removes it with the Job; if it is still running, delete the pod "
+                    f"{', '.join(p['metadata']['name'] for p in pods) or name} in Kubernetes)"))
+    try:
+        _drop_source_copy(name, ns)
+    except Exception:
+        left.append(("source_password", f"the borrowed source password {name}-source in {ns} (delete that Secret in Kubernetes)"))
     for pull in stopped_pulls:
-        IMAGES.stop_prepull(pull)
+        try:
+            IMAGES.stop_prepull(pull)
+        except Exception:
+            left.append(("pre_pull", f"the image pre-pull {pull} (stop it from the image cache page)"))
     I._bust("wl", "ov")
+    if left:
+        raise JobGoneButLeft(f"Import {name} was removed, but not everything with it. Still there: "
+                             + "; ".join(words for _kind, words in left) + ".", left)
     return {"ok": True, "name": name, "pods_removed": stopped,
             "prepulls_removed": stopped_pulls,
             "message": f"Import {name} removed"}
 
 
 def _daemonset_exists(name):
-    try:
-        found = I.kget(f"/apis/apps/v1/namespaces/{I.NS}/daemonsets/{name}")
-    except Exception:
-        return False
-    return bool((found.get("metadata", {}) or {}).get("name"))
+    """Whether it is there: a 404 is no, any other failed read raises."""
+    found = KUBE.get_optional(f"/apis/apps/v1/namespaces/{I.NS}/daemonsets/{name}", read=I.kget)
+    return bool(((found or {}).get("metadata", {}) or {}).get("name"))
+
+
+def _job_pods_listed(job, ns):
+    """The pods of an import's copy Job. A namespace that is gone has none (404); a list
+    that cannot be read otherwise raises."""
+    listed = KUBE.get_optional(f"/api/v1/namespaces/{ns}/pods?labelSelector=job-name%3D{job}", read=I.kget)
+    return (listed or {}).get("items", [])
 
 
 def wait_for_pods_gone(namespace, selector, seconds=20):
-    """Wait for pods matching a selector to disappear, and say whether they did."""
+    """Wait for pods matching a selector to disappear, and say whether they did.
+    A list that cannot be read has not shown they are gone: it is asked again
+    until the time is up, and then the answer is False."""
     deadline = time.time() + max(0, seconds)
     while True:
         try:
             pods = I.kget(f"/api/v1/namespaces/{namespace}/pods"
                         f"?labelSelector={urllib.parse.quote(selector)}").get("items", [])
         except Exception:
+            pods = None
+        if pods == []:
             return True
-        if not pods or time.time() >= deadline:
-            return not pods
+        if time.time() >= deadline:
+            return False
         time.sleep(1)
 
 
-def _stop_job_pods(job, seconds=20, ns=None):
+def _stop_job_pods(job, seconds=20, ns=None, pods=None):
     """Kill the copy pod now, and wait for it to actually be gone.
 
     Deleting the Job in the background hands the pod to the garbage collector
@@ -1020,10 +1067,8 @@ def _stop_job_pods(job, seconds=20, ns=None):
     cancelling it, so the pod goes first and the claims are free afterwards.
     """
     removed, ns = [], ns or I.NS
-    try:
-        pods = I.kget(f"/api/v1/namespaces/{ns}/pods?labelSelector=job-name%3D{job}").get("items", [])
-    except Exception:
-        return removed
+    if pods is None:
+        pods = _job_pods_listed(job, ns)     # one that cannot be read raises: it is not "no pods"
     for pod in pods:
         pod_name = pod["metadata"]["name"]
         try:
@@ -1033,14 +1078,19 @@ def _stop_job_pods(job, seconds=20, ns=None):
             if error.code != 404:
                 raise
     deadline = time.time() + max(0, seconds)
-    while removed and time.time() < deadline:
+    gone = not removed
+    while not gone and time.time() < deadline:
         try:
-            left = I.kget(f"/api/v1/namespaces/{ns}/pods?labelSelector=job-name%3D{job}").get("items", [])
+            left = _job_pods_listed(job, ns)
         except Exception:
-            break
-        if not left:
+            left = None          # not known: asked again until the time is up
+        if left == []:
+            gone = True
             break
         time.sleep(1)
+    if not gone:
+        # Not shown gone in time: the copy may still hold the claims, so this is a pod left, as when the stop fails.
+        raise TimeoutError(f"the copy pod {', '.join(removed)} had not stopped after {seconds} s")
     return removed
 
 

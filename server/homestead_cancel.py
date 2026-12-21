@@ -483,12 +483,37 @@ def _import_found(item):
     found = item["ref"].get("cancel_found")
     if not found or _running_again(item):
         return found
-    job = KUBE.get_optional(_import_job_path(item, found), read=kget)
+    job = _import_job(item, found, again=True)
     return None if job and job["metadata"].get("uid") != found.get("job_uid") else found
 
 
+def _read_import(item, read, again=False):
+    """read(), with a failure in words: a read that failed means this try changed
+    nothing, and Cancel can be pressed again. A later try of a cancel that began
+    earlier says only that this try changed nothing."""
+    try:
+        return read()
+    except ValueError:
+        raise
+    except Exception as error:
+        what = ("this try changed nothing" if again
+                else "nothing was cancelled or deleted")
+        raise ValueError(f"Homestead could not read this import, so {what}. "
+                         f"Try Cancel again in a moment. ({str(error)[:120]})") from error
+
+
+def _import_read(item):
+    return _read_import(item, lambda: CONTAINER_IMPORT.import_cleanup_plan(
+        item["ref"]["name"], item["ref"].get("namespace")))
+
+
+def _import_job(item, plan, again=False):
+    """The import's Job as it is now, or None when it is gone (404)."""
+    return _read_import(item, lambda: KUBE.get_optional(_import_job_path(item, plan), read=kget), again)
+
+
 def import_plan(item):
-    plan = _import_found(item) or CONTAINER_IMPORT.import_cleanup_plan(item["ref"]["name"], item["ref"].get("namespace"))
+    plan = _import_found(item) or _import_read(item)
     made = [row["name"] for row in plan["volumes"] if row["created"]]
     borrowed = [row["name"] for row in plan["volumes"] if not row["created"]]
     keeps = ["The source is not touched"]
@@ -518,32 +543,49 @@ def _import_claims(plan):
 def import_cancel(item, options):
     # Read from the import Job, which goes first: saved, or a run cut off after that
     # would find nothing to remove and say it had finished.
+    left, copy_pod_left = [], False
     plan = _import_found(item)
     if not plan:
-        plan = CONTAINER_IMPORT.import_cleanup_plan(item["ref"]["name"], item["ref"].get("namespace"))
-        job = KUBE.get_optional(_import_job_path(item, plan), read=kget)
+        plan = _import_read(item)
+        job = _import_job(item, plan)
         plan["job_uid"] = ((job or {}).get("metadata") or {}).get("uid")
         item["ref"]["cancel_found"] = plan
-        dep = KUBE.get_optional(_deployment_path(plan["namespace"], plan["workload"]), read=kget) if plan["workload"] else None
-        if dep:
-            _note_workload(item, plan["namespace"], plan["workload"], dep)
-        RERUN.remember(item, kget, *_import_claims(plan))
+        try:
+            dep = _read_import(item, lambda: KUBE.get_optional(
+                _deployment_path(plan["namespace"], plan["workload"]), read=kget)) if plan["workload"] else None
+            if dep:
+                _note_workload(item, plan["namespace"], plan["workload"], dep)
+            RERUN.remember(item, kget, *_import_claims(plan))
+        except Exception:
+            # Not saved: a later try reads the import again, before the Job is deleted.
+            item["ref"].pop("cancel_found", None)
+            raise
         OPS.keep_cancel_ref(item)
-    job = KUBE.get_optional(_import_job_path(item, plan), read=kget)
+    job = _import_job(item, plan, again=True)
     if job and job["metadata"].get("uid") != plan.get("job_uid"):
         # Its name used again since this cancel began: another import's copy.
         done = [f"{item['ref']['name']} was made again since, so the new one is kept"]
     else:
-        CONTAINER_IMPORT.delete_import(item["ref"]["name"], item["ref"].get("namespace"),
-                                       **({"uid": plan["job_uid"]} if plan.get("job_uid") else {}))
-        done = ["copy stopped"]
+        # The Job is gone once this answers or raises JobGoneButLeft: the app and the volumes
+        # are still removed, and what the Job's removal left is said with them at the end.
+        try:
+            CONTAINER_IMPORT.delete_import(item["ref"]["name"], item["ref"].get("namespace"),
+                                           **({"uid": plan["job_uid"]} if plan.get("job_uid") else {}))
+        except CONTAINER_IMPORT.JobGoneButLeft as error:
+            left, copy_pod_left = error.left, error.copy_pod_left
+        done = ["copy job removed" if copy_pod_left else "copy stopped"]
     if plan["workload"]:
         if _remove_workload_once(item, plan["namespace"], plan["workload"]) == "kept":
             done.append(f"{plan['workload']} was created again since, so the new one is kept")
         else:
-            CONTAINER_IMPORT.wait_for_pods_gone(plan["namespace"], f"app={plan['workload']}")
-            done.append(f"{plan['workload']} removed")
-    if options.get("volumes"):
+            gone = CONTAINER_IMPORT.wait_for_pods_gone(plan["namespace"], f"app={plan['workload']}")
+            done.append(f"{plan['workload']} removed" + ("" if gone else ", its pods had not stopped yet"))
+    if options.get("volumes") and copy_pod_left:
+        # The copy may still be running and holding the volumes: they are deleted on the next try.
+        names = [row["name"] for row in plan["volumes"] if row["created"]]
+        if names:
+            done.append(f"{_names(names)} kept until the copy has stopped")
+    elif options.get("volumes"):
         claims = _import_claims(plan)
         _delete_saved(item, *claims)
         try:
@@ -557,6 +599,9 @@ def import_cancel(item, options):
         if kept:
             done.append(f"{_names(kept)} {'was' if len(kept) == 1 else 'were'} created again since, "
                         f"so the new {'one is' if len(kept) == 1 else 'ones are'} kept")
+    if left:
+        raise ValueError("The import's copy job is removed, but not everything with it. Done: " + ", ".join(done)
+                         + ". Still there: " + "; ".join(left) + ". Press Cancel again to try the rest.")
     return "Import cancelled: " + ", ".join(done)
 
 
