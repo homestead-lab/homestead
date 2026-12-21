@@ -188,7 +188,7 @@ def change(node=None):
 
 
 def others():
-    """Every other hold of a host, such as an OS update's launch, in the words a
+    """Every other hold of a host, such as a host's removal, in the words a
     refused request gets."""
     return [BUSY.format(change=words) for words, disk in _holders() if not disk]
 

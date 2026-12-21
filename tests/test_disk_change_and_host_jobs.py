@@ -20,7 +20,6 @@ import homestead_disk_host_lock as HOST_LOCK
 import homestead_disk_v2 as V2
 import homestead_disks as DISKS
 import homestead_drain_blockers as BLOCKERS
-import homestead_host_os as HOST_OS
 import homestead_lhcapacity as CAPACITY
 import homestead_longhorn_runtime as RUNTIME
 import homestead_operations as OPS
@@ -89,32 +88,6 @@ class StartsDuringADiskChangeTests(Base):
             save.assert_not_called()
             CAPACITY.save_checked({"v2": False})
             save.assert_called_once()
-
-    def test_an_os_update_is_refused_before_anything_is_launched_on_the_host(self):
-        with mock.patch.object(HOST_OS, "upgrade_start") as launch, \
-                mock.patch.object(HOST_OS, "_host", lambda body: body["node"]), \
-                disk_change.running(), self.assertRaisesRegex(ValueError, BUSY):
-            HOST_OS.upgrade_now({"node": "node-1", "reviewed_kernel": {}})
-        launch.assert_not_called()
-
-    def test_no_disk_change_starts_between_an_os_updates_launch_and_its_saved_job(self):
-        def launch(node, ops, reviewed):
-            refused = []
-            def change():
-                try:
-                    with HOST_LOCK.held(node, "Setting up /dev/sdb"):
-                        pass
-                except ValueError as error:
-                    refused.append(str(error))
-            thread = threading.Thread(target=change)
-            thread.start()
-            thread.join(10)
-            self.assertEqual(["The start of an OS update is running on node-1. Start this when it has finished."], refused)
-            self.assertEqual(("", ""), (HOST_LOCK.change("node-1"), HOST_LOCK.change()), "no disk change: never waited out")
-            return start("host-os", node)
-        with mock.patch.object(HOST_OS, "upgrade_start", launch), mock.patch.object(HOST_OS, "_host", lambda body: body["node"]):
-            HOST_OS.upgrade_now({"node": "node-1", "reviewed_kernel": {}})
-        self.assertEqual(["host-os"], [job["kind"] for job in OPS.stored()])
 
     def test_an_os_updates_restart_waits_for_the_disk_change_rather_than_leaving_the_host_to_a_person(self):
         plan = {"node": "node-1", "action": "reboot", "node_uid": "u", "boot_id": "b", "volumes": []}

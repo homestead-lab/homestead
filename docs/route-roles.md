@@ -385,7 +385,6 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/node/orphans/remove` | admin |  | homestead_drain_blockers |
 | GET | `/api/node/os` | viewer |  | homestead_host_os |
 | POST | `/api/node/os/check` | admin |  | homestead_host_os |
-| POST | `/api/node/os/upgrade` | admin |  | homestead_host_os |
 | POST | `/api/node/power` | admin |  | homestead_power_jobs |
 | GET | `/api/node/power/plan` | viewer |  | homestead_power_jobs |
 | POST | `/api/node/power/release` | operator |  | homestead_power_jobs |
