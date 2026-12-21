@@ -569,7 +569,7 @@ unsupported, not failed.
 
 **Settings → Hardware and storage** names devices on your hosts - a Coral TPU, a Zigbee
 stick, an Intel iGPU - as hardware features containers can ask for. Hosts are
-checked every 30 seconds, so a device plugged in later is found without a
+checked every 20 seconds, so a device plugged in later is found without a
 restart; **Rescan hosts** checks at once. A container given a feature is kept
 on a host that has it. See [Containers](Containers#hardware).
 

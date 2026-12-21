@@ -90,7 +90,11 @@ def _hardware_map():
     return NAMES.object_name("hardware", NS)
 
 
-def custom_features():
+def custom_features(strict=False):
+    """The custom definitions, or the defaults when none were saved. strict,
+    for a caller about to change a host by them: the defaults only when there
+    is no saved list (404); one that cannot be read raises."""
+    cm = None
     try:
         cm = kget(f"/api/v1/namespaces/{NS}/configmaps/{_hardware_map()}")
         raw = json.loads(cm.get("data", {}).get("features.json", "[]"))
@@ -100,16 +104,20 @@ def custom_features():
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
-    except Exception:
+    except Exception as error:
         # Custom hardware definitions are an extra: a cluster that cannot be
         # reached, or a ConfigMap that will not parse, leaves the built-in set
         # rather than stopping a deployment being built at all.
-        pass
+        if strict and cm is None:
+            raise
+        if strict:
+            raise ValueError("The saved hardware features are not valid. Hosts' hardware labels were left as they "
+                             f"are. Correct ConfigMap {NS}/{_hardware_map()}: {str(error)[:80]}") from error
     return [dict(x, builtin=False) for x in DEFAULT_CUSTOM]
 
 
-def features():
-    return [dict(IGPU)] + custom_features()
+def features(strict=False):
+    return [dict(IGPU)] + custom_features(strict)
 
 
 CHANGED_ELSEWHERE = ("The hardware features were changed elsewhere since this list was opened (another admin "
@@ -249,14 +257,16 @@ def reconcile_node(name, labels, annotations, devices, definitions=None):
 
 
 def inventory(labels, devices, auto_ids=None, definitions=None):
-    """Resolve explicit node labels plus probe detection into feature state."""
+    """Resolve explicit node labels plus probe detection into feature state.
+    devices None: the host's probe has not been read, so a label Homestead
+    set still stands - the scheduler goes by it."""
     out = []
     auto_ids = set(auto_ids or [])
     for f in features() if definitions is None else definitions:
         val = labels.get(f["label"])
         explicit = None if f["id"] in auto_ids else True if val == "true" else False if val == "false" else None
-        detected = _detected(f, devices)
-        available = explicit is True or (explicit is not False and detected)
+        detected = _detected(f, devices or {})
+        available = explicit is True or (explicit is not False and (detected or (devices is None and val == "true")))
         out.append(dict(f, explicit=explicit, detected=detected, available=available))
     return out
 
