@@ -61,3 +61,23 @@ test("Networking keeps the last whole list when the networks could not be read, 
   assert.match(host.innerHTML, /The LAN networks could not be read/);
   assert.doesNotMatch(host.innerHTML, /There are no LAN networks yet/);
 });
+
+test("Edit VM's new network card says the LAN networks could not be read, not only the pod network silently", () => {
+  const { ctx } = page(UNREAD);
+  const vms = fs.readFileSync("web/js/views-vms.js", "utf8");
+  vm.runInContext(between(vms, "const VM_BUSES", "/* Where a disk's contents"), ctx);
+  vm.runInContext(between(vms, "window.vmAddNic =", "/* What the edit form would send"), ctx);
+  let added = "";
+  ctx.$ = key => (key === "#ve_nics" ? { insertAdjacentHTML: (_, html) => { added += html; } } : null);
+  ctx.toast = () => {};
+  ctx.__vmEdit = { o: { networks: ["pod"], ...UNREAD } };
+  ctx.vmAddNic();
+  assert.match(added, /pod network/);
+  assert.ok(added.includes(`Only the pod network can be chosen now. ${WHY}`), "one sentence, then the reason, said once");
+  assert.ok(added.includes(WHY));
+  added = "";
+  ctx.__vmEdit = { o: { networks: ["pod", "lab/lan"], ...WHOLE } };
+  ctx.vmAddNic();
+  assert.match(added, /lab\/lan/);
+  assert.doesNotMatch(added, /could not read|can be chosen now/);
+});

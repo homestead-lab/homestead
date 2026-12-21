@@ -602,7 +602,8 @@ window.vmAddNic = () => {
   const { o } = window.__vmEdit;
   $("#ve_nics").insertAdjacentHTML("beforeend", `<tr class="vn-add"><td><b>new</b></td>
     <td><select class="vn_model">${VM_MODELS.map(m => vmOpt(m, m, "virtio")).join("")}</select></td>
-    <td><select class="vn_net">${vmJoinable(o).map(x => vmOpt(x, vmNetLabel(o, x), vmJoinable(o)[1] || "pod")).join("")}</select></td>
+    <td><select class="vn_net">${vmJoinable(o).map(x => vmOpt(x, vmNetLabel(o, x), vmJoinable(o)[1] || "pod")).join("")}</select>
+      ${o.vm_network_options?.unread && !(o.network_details || []).length ? `<div class="dim xs">Only the pod network can be chosen now. ${esc(o.vm_network_options.unread)}</div>` : ""}</td>
     <td class="dim xs">automatic</td><td><button class="btn sm" data-form-row aria-label="Remove this row" onclick="this.closest('tr').remove()">✕</button></td></tr>`);
 };
 /* What the edit form would send, without passthrough and hardware, which
