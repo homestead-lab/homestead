@@ -187,7 +187,7 @@ def create(name, scopes, ttl_seconds, networks, owner, mcp=False, unattended=Fal
     if AUTH.role_of(owner) != "admin":
         raise PermissionError("only an administrator can make API keys")
     now = int(time.time())
-    data = AUTH._load(force=True)
+    data = AUTH.for_change()
     keys = data.setdefault("api_keys", {})
     for kid in [k for k, rec in keys.items() if rec.get("expires", 0) + KEEP_EXPIRED < now]:
         keys.pop(kid)
@@ -213,7 +213,7 @@ def edit(kid, changes, editor):
     if AUTH.role_of(editor) != "admin":
         raise PermissionError("only an administrator can change API keys")
     changes = changes or {}
-    data = AUTH._load(force=True)
+    data = AUTH.for_change()
     keys = data.get("api_keys") or {}
     rec = keys.get(str(kid or ""))
     if not rec:
@@ -286,7 +286,7 @@ def list_keys():
 
 
 def revoke(kid):
-    data = AUTH._load(force=True)
+    data = AUTH.for_change()
     rec = (data.get("api_keys") or {}).pop(str(kid or ""), None)
     if not rec:
         raise ValueError("no such key")

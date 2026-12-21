@@ -79,7 +79,8 @@ class UnattendedKeyTests(M.Base):
 class KeyRecordTests(unittest.TestCase):
     def setUp(self):
         self.data = {"users": {"ada": {"role": "admin"}}, "api_keys": {}}
-        for name, value in (("_load", lambda **_: self.data), ("_save", lambda data: None),
+        # A save is what the next read sees, as with the accounts Secret.
+        for name, value in (("_load", lambda **_: self.data), ("_save", self.data.update),
                             ("role_of", lambda user: self.data["users"].get(user, {}).get("role"))):
             patch = mock.patch.object(KEYS.AUTH, name, value)
             patch.start()
