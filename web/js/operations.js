@@ -275,8 +275,7 @@ function operationCard(operation, previous) { return `<article class="jobitem${o
     ${imageQueueProgress(operation.image_queue)}
     ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
     <div class="jobfoot"><span>${operation.move && operationActive(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
-    ${operation.kind === "os-rollout" && operation.status === "running" && operation.cancellable !== false
-      ? osMonitoringAction(operation.os_monitoring) : ""}
+    ${operation.kind === "os-rollout" && operation.status === "running" ? osMonitoringAction(operation.os_monitoring) : ""}
     <div class="jobactions">
       ${operation.image_queue?.some(row => row.phase === "not started") ? `<button class="btn sm" data-need="operator" onclick="reviewRemainingApps(${jsq(operation.id)})">Review remaining apps</button>` : ""}
       <span class="jobactions-side"><button class="btn sm" data-tip="Every step the job has taken, and the output of the process doing the work" onclick="operationLog(${jsq(operation.id)})">${icon("log")}Log</button>${operationActive(operation) || operation.dismissible === false ? "" : `<button class="btn sm" data-need="operator" data-tip="Remove this finished job from the list. Volumes and the records needed for recovery are kept." onclick="dismissOperation(${jsq(operation.id)})">Dismiss</button>`}</span>

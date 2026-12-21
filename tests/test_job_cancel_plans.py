@@ -64,8 +64,8 @@ def reference_plan(item):
     return plan
 
 
-# The kinds _plan_for refused before the move, then those added since (#1716).
-LATER = ["auto-update", "node-power"]
+# The kinds _plan_for refused before the move, then those added since (#1716, and a running OS update).
+LATER = ["auto-update", "node-power", "os-rollout"]
 BLOCKED = ["volume-rename", "self-data-handoff", "reclass", "longhorn-v2-prepare", "longhorn-v2-cleanup", "snapshot-delete", "disk-allocation", "longhorn-runtime"]
 # Every blocked kind, a kind cancellable while its CDI receipt is held, kinds
 # with and without a canceller of their own, and one no registry knows.
