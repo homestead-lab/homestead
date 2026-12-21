@@ -1313,8 +1313,8 @@ def _resolver_failed(item, error, unavailable, before):
 
 
 def _attention_action(item):
-    """What a person can do about a job that needs attention, read from the job
-    only (as _public's cancel refusals are)."""
+    """What a person can do about a job that needs attention, from its kind's cancel
+    refusal (the one _public gives, which reads no Kubernetes; see CANCEL_BLOCKS)."""
     block = CANCEL_BLOCKS.get(item.get("kind"))
     why_not = block(item) if block else ""
     if why_not:
@@ -1913,11 +1913,32 @@ def _block_snapshot_delete(item):
     return "Longhorn snapshot removal cannot be undone or safely cancelled"
 
 
+OS_UPDATE_STOP = ("A running OS update is not cancelled from the job list. Its job ends when the update ends. "
+                  "To end an update of several hosts sooner, an admin uses Stop in OS updates on the Hosts page. "
+                  "The host being updated finishes first.")
+
+
+def _block_os_rollout(item):
+    """While its run goes on, an OS update ends only through Stop, which finishes
+    the host it is on first. Its run's saved record says whether it goes on: one
+    that has ended, or whose record is gone, is cleared as any other job. A
+    record that cannot be read counts as a run going on."""
+    if item.get("status") in TERMINAL:
+        return ""
+    import homestead_os_rollout as OS_ROLLOUT  # it imports this module
+    try:
+        live = OS_ROLLOUT.status(item)[0] == "running"
+    except Exception:
+        live = True
+    return OS_UPDATE_STOP if live else ""
+
+
 # Why a kind's job cannot be cancelled where it is: kind -> function(item)
 # returning the reason, or "" when it can be. Checked after the import's CDI
 # receipt and before the kind's own canceller plans anything. _public asks them
-# too, on every poll of the job tray, so a refusal must read only the job and
-# must not raise. These were branches of _plan_for; they move to the modules
+# too, on every poll of the job tray, so a refusal must not read Kubernetes and
+# must not raise: each reads only the job, but os-rollout's, which reads its
+# run's saved file. These were branches of _plan_for; they move to the modules
 # that own each kind later (#622).
 CANCEL_BLOCKS = {
     "volume-rename": lambda item: "This claim handover owns the retained disk and workload restarts until it finishes.",
@@ -1925,6 +1946,7 @@ CANCEL_BLOCKS = {
     "reclass": _block_reclass,
     "longhorn-v2-prepare": _block_longhorn_v2_prepare,
     "snapshot-delete": _block_snapshot_delete,
+    "os-rollout": _block_os_rollout,
 }
 
 
