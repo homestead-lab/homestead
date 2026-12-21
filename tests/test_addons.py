@@ -346,7 +346,8 @@ class MultusTests(Kept):
                     return fake.get(path)
                 ADDONS.bind(get, fake.send, lambda force=False: dict(fake.platform), lambda: {}, fake.fetch)
                 # Held: the installer's request for it is asked again, not recorded as tried.
-                with self.assertRaisesRegex(ADDONS.Held, "could not read whether Multus"):
+                # Unread, a Held: said to be unchecked, not waiting for CPU.
+                with self.assertRaisesRegex(ADDONS.Unread, "could not read whether Multus"):
                     ADDONS.install_multus()
                 self.assertEqual([], fake.sent)
 

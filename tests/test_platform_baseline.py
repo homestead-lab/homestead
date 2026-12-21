@@ -346,6 +346,7 @@ class NetworkUpgradeStatusTests(unittest.TestCase):
 
 class FakeAddons:
     Held = type("Held", (ValueError,), {})
+    Unread = type("Unread", (Held,), {})
 
     def __init__(self, status):
         self._status, self.installed = status, []
@@ -432,6 +433,42 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual("Multus could not be checked, so it was not installed: Homestead could not read whether "
                          "Multus is installed. Try again in a moment.", out["detail"])
         self.assertEqual([], self.addons.installed)
+
+    def install_route(self, *parts):
+        with patch.object(BASELINE.VALIDATED, "addon_change", return_value=nullcontext()):
+            return BASELINE.ROUTES[("POST", "/api/platform/baseline/install")][1](SimpleNamespace(body={"parts": list(parts)}))
+
+    def test_a_part_waiting_for_cpu_is_said_to_be_waiting_not_unchecked(self):
+        wait = ("multus is waiting: n1 has 0m CPU unrequested, and installing a chart there now could stop the "
+                "Longhorn instance manager.")
+        def install_multus(cfg):
+            raise self.addons.Held(wait)
+        self.addons.install_multus = install_multus
+        out = self.install_route("multus")
+        self.assertFalse(out["ok"])
+        self.assertEqual(f"Multus was not installed now: {wait}", out["detail"])
+        self.assertNotIn("checked", out["detail"])
+        row = out["results"][0]
+        self.assertEqual((True, False), (row["held"], row["unread"]))
+
+    def test_an_install_that_could_not_read_multus_is_said_to_be_unchecked(self):
+        def install_multus(cfg):
+            raise self.addons.Unread("Homestead could not read whether Multus is installed already, so nothing was installed.")
+        self.addons.install_multus = install_multus
+        out = self.install_route("multus")
+        self.assertEqual("Multus could not be checked, so it was not installed: Homestead could not read whether "
+                         "Multus is installed already, so nothing was installed.", out["detail"])
+        self.assertEqual((True, True), (out["results"][0]["held"], out["results"][0]["unread"]))
+
+    def test_reasons_that_end_in_a_full_stop_are_not_given_another(self):
+        self.addons._status["multus"]["unread"] = True
+        def install_kube_vip(cfg):
+            raise ValueError("boom.")
+        self.addons.install_kube_vip = install_kube_vip
+        out = self.install_route("kube-vip", "multus")
+        self.assertNotIn("..", out["detail"])
+        self.assertEqual("Multus could not be checked, so it was not installed: Homestead could not read whether "
+                         "Multus is installed. Try again in a moment. Failed: kube-vip: boom.", out["detail"])
 
     def test_no_request_no_install(self):
         self.withdraw()

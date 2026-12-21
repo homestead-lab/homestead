@@ -64,11 +64,23 @@ test("Install titles a Multus it could not read as not checked, not as not insta
   const result = { innerHTML: "" }, go = { disabled: false, textContent: "" }, toasts = [];
   const t = page({});
   const why = `Multus could not be checked, so it was not installed: ${WHY}`;
-  t.ctx.api = async () => ({ ok: false, detail: why, results: [{ id: "multus", ok: false, held: true, detail: WHY }] });
+  t.ctx.api = async () => ({ ok: false, detail: why, results: [{ id: "multus", ok: false, held: true, unread: true, detail: WHY }] });
   t.ctx.$ = key => ({ "#bl_result": result, "#bl_go": go })[key] || null;
   t.ctx.toast = (text, kind) => toasts.push([text, kind]);
   await t.ctx.baselineInstallGo();
   assert.match(result.innerHTML, /multus: not checked/);
   assert.doesNotMatch(result.innerHTML, /not installed<|All required components are installed/);
   assert.deepEqual(toasts, [[why, "bad"]]);
+});
+
+test("Install titles a component waiting for CPU as waiting, not as not checked", async () => {
+  const result = { innerHTML: "" }, go = { disabled: false, textContent: "" };
+  const t = page({});
+  const wait = "multus is waiting: n1 has 0m CPU unrequested.";
+  t.ctx.api = async () => ({ ok: false, detail: `Multus was not installed now: ${wait}`,
+    results: [{ id: "multus", ok: false, held: true, unread: false, detail: wait }] });
+  t.ctx.$ = key => ({ "#bl_result": result, "#bl_go": go })[key] || null;
+  await t.ctx.baselineInstallGo();
+  assert.match(result.innerHTML, /multus: waiting/);
+  assert.doesNotMatch(result.innerHTML, /not checked/);
 });

@@ -99,7 +99,7 @@ def _kvm():
 def _multus():
     state = MULTUS.inspect(kget)
     if state["unread"]:
-        raise Held("Homestead could not read whether Multus is installed already, so nothing was installed. "
+        raise Unread("Homestead could not read whether Multus is installed already, so nothing was installed. "
                    "Try again in a moment.")
     return state.get("agents_present", False)
 
@@ -197,6 +197,11 @@ def _can_install(what):
 
 class Held(ValueError):
     """Not now, and nothing was changed: asking again later can succeed."""
+
+
+class Unread(Held):
+    """Held because what is there could not be read: said to be unchecked,
+    not waiting (homestead_baseline)."""
 
 
 # The Helm controller runs each chart's install Job at system-cluster-critical,
