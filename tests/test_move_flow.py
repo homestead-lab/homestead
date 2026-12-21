@@ -20,6 +20,7 @@ import homestead_move_engine as engine
 import homestead_move_state as STATE
 import homestead_move_plan as PLAN
 import homestead_move_phases as PHASE
+import homestead_platform as PLATFORM
 import homestead_move_actions as ACT
 import homestead_transfer_cleanup as CLEANUP
 import homestead_move_source as source
@@ -28,6 +29,7 @@ from fakes.storage_classes import storage_classes
 from rebind import keep_bound
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakes.kube import no_cluster
+from fakes.platform import plain_platform
 
 
 def setUpModule():
@@ -473,6 +475,7 @@ class EngineTests(unittest.TestCase):
     def setUp(self):
 
         storage_classes(self, "longhorn-r2")   # the class new volumes go on here
+        plain_platform(self, load_balancer="kube-vip")   # what the moved Service's address is asked for with
         # Fake clusters must not invoke server.py's live API cleanup hook.
         cleanup = mock.patch.object(engine, "after_finish", None)
         cleanup.start()
@@ -810,6 +813,27 @@ class EngineTests(unittest.TestCase):
 
         self.unreachable = False
         self.assertEqual("succeeded", self.run_until_settled()["status"])
+
+    def test_a_platform_that_could_not_be_read_is_waited_out_not_guessed(self):
+        PLAN.start("shed", "container", "frigate", "moved", "automatic")
+        path = "/api/v1/namespaces/moved/services/frigate"
+        unread = PLATFORM.Unread("Homestead could not read what this cluster runs (timed out); try again in a moment")
+        for _ in range(40):
+            if STATE.moves()[0]["phase"] == "creating":
+                break
+            if STATE.moves()[0]["phase"] == "quiescing":
+                self.cluster.objects.pop("/api/v1/namespaces/lab/pods/frigate-1", None)
+            PHASE.tick_all()
+        self.assertEqual("creating", STATE.moves()[0]["phase"])
+        with mock.patch.object(PLATFORM, "detect", side_effect=unread):
+            PHASE.tick_all()
+        move = STATE.moves()[0]
+        self.assertEqual("running", move["status"], move["message"])
+        self.assertIn("could not read what this cluster runs", move["message"])
+        self.assertNotIn(path, self.cluster.objects, "no Service made on a guess")
+
+        self.assertEqual("succeeded", self.run_until_settled()["status"])
+        self.assertIn("kube-vip.io/loadbalancerIPs", self.cluster.objects[path]["metadata"]["annotations"])
 
     def test_a_refusal_fails_the_move_and_retry_resumes_it(self):
         PLAN.start("shed", "container", "frigate", "moved", "automatic")

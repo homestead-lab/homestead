@@ -1,5 +1,6 @@
 import copy, json, sys, unittest, urllib.error
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_networking as NET
 import homestead_network_vms as VMNET
@@ -28,8 +29,8 @@ class VmNetworkFixture(unittest.TestCase):
                 return {"items": [{"metadata": {"name": "mgmt"}}]}
             if path == VMNET.NAD_API + "/network-attachment-definitions" and self.multus:
                 return {"resources": []}
-            if path == "/apis/apps/v1/namespaces/kube-system/daemonsets" and self.multus:
-                return {"items": [{"metadata": {"name": "multus", "generation": 1}, "status": {
+            if path == "/apis/apps/v1/namespaces/kube-system/daemonsets":
+                return {"items": [] if not self.multus else [{"metadata": {"name": "multus", "generation": 1}, "status": {
                     "observedGeneration": 1, "desiredNumberScheduled": 2, "updatedNumberScheduled": 2, "numberAvailable": 2}}]}
             raise urllib.error.HTTPError(path, 404, "missing", {}, None)
         keep_bound(self, NET)   # put back what NET.bind() sets
@@ -89,6 +90,29 @@ class HostInterfaceNetworkTests(HostInterfaceFixture):
         self.assertTrue(options["multus"])
         self.assertEqual(["eth0", "br0", "enp2s0"], [row["name"] for row in options["interfaces"]])
         self.assertEqual(["n1", "n2"], options["interfaces"][0]["nodes"])
+
+    def test_what_could_not_be_read_is_not_said_to_be_missing(self):
+        whole = VMNET.STATE.kget
+        for unread in (VMNET.CLUSTER_NETWORKS, VMNET.NAD_API + "/network-attachment-definitions",
+                       "/apis/apps/v1/namespaces/kube-system/daemonsets"):
+            with self.subTest(unread=unread):
+                def get(path, unread=unread):
+                    if path == unread:
+                        raise urllib.error.HTTPError(path, 503, "unavailable", {}, None)
+                    return whole(path)
+                with mock.patch.object(VMNET.STATE, "kget", get):
+                    self.assertIn("could not read", VMNET.vm_network_options(self.PROBES)["unread"])
+                    with self.assertRaisesRegex(ValueError, "could not read"):
+                        self.make(interface="eth0")
+                self.assertEqual([], self.sent)
+
+    def test_options_that_were_read_say_nothing_is_unread(self):
+        self.assertEqual("", VMNET.vm_network_options(self.PROBES)["unread"])
+        self.multus = False
+        options = VMNET.vm_network_options(self.PROBES)
+        self.assertEqual(("", False), (options["unread"], options["multus"]))
+        with self.assertRaisesRegex(ValueError, "Multus is not installed"):
+            self.make(interface="eth0")
 
     def test_a_host_bridge_carries_vms_and_containers(self):
         self.bridge_everywhere()
@@ -150,3 +174,40 @@ class HostInterfaceNetworkTests(HostInterfaceFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CreateOptionsUnreadNetworksTests(unittest.TestCase):
+    """New VM, New k3s cluster and an app's LAN address all start from these
+    options; a failed read of the VM networks said "There is no LAN network
+    yet" with a Create button there, although the networks were there."""
+
+    def options(self, nads):
+        import homestead_vm_server as VMS
+        whole = {"harvester": False, "cluster_networks": [], "multus": True, "unread": ""}
+        stubs = {"storage_classes": lambda: [], "selectable_storage_classes": lambda rows: [],
+                 "storage_class_facts": lambda rows: {}, "vm_default_class": lambda rows: "",
+                 "kget": lambda path: {"items": []}, "vm_networks": lambda: ["pod"],
+                 "vm_network_details": nads, "vm_subnets": lambda: [], "kubevirt_gates": lambda: []}
+        with mock.patch.multiple(VMS, create=True, **stubs), \
+                mock.patch.object(VMS.PLATFORM, "detect", return_value={"harvester": False, "cdi": False}), \
+                mock.patch.object(VMS.VMNET, "vm_network_options", return_value=dict(whole)), \
+                mock.patch.object(VMS.NODES, "node_temps", return_value={}), \
+                mock.patch.object(VMS.VM_HARDWARE, "cpu_models", return_value=[]), \
+                mock.patch.object(VMS.VM_HARDWARE, "read", return_value={}), \
+                mock.patch.object(VMS.ISOS, "volumes", return_value=[]):
+            return VMS.vm_create_options()
+
+    def test_networks_that_could_not_be_read_are_said_to_be_unread_not_none(self):
+        def nads(strict=False):
+            if strict:
+                raise urllib.error.HTTPError("nads", 503, "unavailable", {}, None)
+            return []
+        options = self.options(nads)
+        self.assertEqual(options["network_details"], [])
+        self.assertIn("could not read the LAN networks", options["vm_network_options"]["unread"])
+
+    def test_networks_read_whole_are_not_unread(self):
+        bridge = {"name": "lab/lan", "type": "bridge", "lan": True, "vms": True, "containers": True}
+        options = self.options(lambda strict=False: [bridge])
+        self.assertEqual(options["network_details"], [bridge])
+        self.assertEqual(options["vm_network_options"]["unread"], "")
