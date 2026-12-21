@@ -932,5 +932,17 @@ class ChangedOtherwise(Watched):
         self.assertEqual("succeeded", self.job_()["status"], self.job_()["message"])
 
 
+class TagLost(RealRollout):
+    def test_an_app_whose_tag_was_found_again_is_updated_as_the_same_tag(self):
+        # #1867: rolled back by an earlier version, so with no tag of its own recorded.
+        old = f"{IMAGE}@{self.OLD}"
+        K.ksend("PATCH", DEP, {"metadata": {"annotations": {UPDATES.TRACKED: "{}", UPDATES.PREVIOUS: json.dumps(
+            {"images": {"app": f"{IMAGE}@{self.NEW}"}, "sources": {"app": f"{IMAGE}:latest"}})}}}, "application/merge-patch+json")
+        UPDATES.ROLLOUTS._history({"action": "rollback", "namespace": "lab", "deployment": "web", "after": {"app": old}})
+        for _ in range(4):
+            self.a_minute()
+        self.assertEqual([self.NEW], self.images(), [job["message"] for job in OPS.snapshot()])
+
+
 if __name__ == "__main__":
     unittest.main()

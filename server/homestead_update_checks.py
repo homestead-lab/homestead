@@ -92,7 +92,14 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
     images = []
     for container in dep["spec"]["template"]["spec"].get("containers", []):
         deployed = container.get("image", "")
-        source = followed(tracked.get(container["name"]), deployed)
+        source, rolled_back = followed(tracked.get(container["name"]), deployed), ""
+        if "@" in source and not _names_tag(source):
+            # Only a digest to go by. A tag that is not a version (latest, 16) is the
+            # same before and after an update, so the one saved with the update is the
+            # app's own. A version may have moved with the update, so it is only named.
+            rolled_back = U.ROLLOUTS.rolled_back_from(dep, container["name"], deployed)
+            if rolled_back and not REGISTRY.version(parse_image(rolled_back)["tag"]):
+                source = rolled_back
         item = {"container": container["name"], "deployed": deployed, "source": source,
                 "available": False, "current_digest": "", "remote_digest": "",
                 "candidate": source, "candidate_tag": "", "error": "", "running": running}
@@ -176,8 +183,10 @@ def _check_deployment(dep, pods, force=False, persist=True, channel=None):
             elif not own and parsed["digest"] and not _names_tag(source):
                 # Pinned to a digest with no tag recorded to follow. Saying
                 # nothing here reads as "up to date", which is not what it means.
-                item["error"] = ("no release tag recorded for this image, so newer "
-                                 "versions cannot be found — redeploy it from a tag")
+                item["error"] = (
+                    "This image has no tag to follow, so updates cannot be found. To get them again, open Edit and set "
+                    f"Image to {parsed['base']} with a tag in place of the digest. Saving restarts the app."
+                    + (f" It was rolled back from {rolled_back}." if rolled_back else ""))
             if tags_error and not item["error"]:
                 # The tag list failed: a new build of this same tag was still
                 # looked for, but newer versions were not. Not "up to date".

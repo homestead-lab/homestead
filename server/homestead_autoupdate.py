@@ -601,7 +601,8 @@ def _waiting(prepared):
     for c in updates._pod_containers(prepared["proposed"]):
         if c.get("image") == current.get(c["name"]):
             continue
-        source = tracked_before.get(c["name"]) or current.get(c["name"], "")
+        # sources: what it followed, also when no record said so yet (#1867).
+        source = (prepared.get("sources") or tracked_before).get(c["name"]) or current.get(c["name"], "")
         candidate = tracked_after.get(c["name"], "")
         out.append({"candidate": _tagged(candidate), "source": _tagged(source)})
     return out
