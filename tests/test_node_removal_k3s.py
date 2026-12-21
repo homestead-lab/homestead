@@ -110,10 +110,36 @@ class K3sRemovalTests(unittest.TestCase):
         self.assertTrue(any("node-password Secret" in step for step in plan["steps"]))
         self.assertFalse(any("Cluster API" in step for step in plan["steps"]), "k3s has no Cluster API machines")
 
+    def test_unread_volumes_are_not_volumes_that_lose_nothing(self):
+        """A failed read of the volumes left local-path data out of the review, which then said nothing is lost (#1862)."""
+        read = self.c.get
+        def unread(path, **kw):
+            if path == "/api/v1/persistentvolumes":
+                raise urllib.error.HTTPError(path, 500, "broken", {}, None)
+            return read(path, **kw)
+        with mock.patch.object(onboard, "kget", unread):
+            with self.assertRaisesRegex(ValueError, "could not be read"):
+                onboard.removal_plan("node-2")
+            with self.assertRaisesRegex(ValueError, "could not be read"):
+                onboard.remove_node("node-2", gone=True)
+        self.assertEqual([], self.c.sent)
+
     def test_gone_for_good_needs_the_loss_accepted(self):
         with self.assertRaisesRegex(ValueError, "created again empty. Confirm"):
             onboard.remove_node("node-2", gone=True)
         self.assertEqual([], self.c.sent)
+
+    @mock.patch.object(onboard.time, "sleep", lambda s: None)
+    def test_a_volume_that_could_not_be_created_again_is_named_and_the_removal_finishes(self):
+        send = self.c.send
+        def refuse(method, path, body=None, *args, **kw):
+            if method == "POST" and path.endswith("/persistentvolumeclaims"):
+                raise TimeoutError("timed out")
+            return send(method, path, body, *args, **kw)
+        with mock.patch.object(onboard, "ksend", refuse):
+            log = " | ".join(onboard.remove_node("node-2", accept_loss=True, gone=True)["log"])
+        self.assertIn("lab/paperless-data could not be created again empty. Create it by hand", log)
+        self.assertNotIn("Made lab/paperless-data again", log)
 
     @mock.patch.object(onboard.time, "sleep", lambda s: None)
     def test_gone_for_good_leaves_a_clean_cluster(self):
