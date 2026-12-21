@@ -389,7 +389,8 @@ def reviewed_vm_edit(body):
 def vm_cluster_configuration(body, *, preview=False):
     cfg = copy.deepcopy(body)
     cfg["namespace"] = _dns_name(cfg.get("namespace") or DEFAULT_NS, "namespace")
-    HOSTACCESS.require_vm_target(cfg["namespace"], str(cfg.get("name") or ""))
+    # K3SC.plan names the VMs after the name trimmed and lowercased: check that.
+    HOSTACCESS.require_vm_target(cfg["namespace"], str(cfg.get("name") or "").strip().lower())
     built = K3SC.plan(cfg)
     cfg["name"] = built["name"]
     if preview:
@@ -513,7 +514,7 @@ def reviewed_vm_cluster(body):
 
 def _power_preview_route(request):
     b = request.body
-    HOSTACCESS.require_vm_target(str(b.get("ns") or DEFAULT_NS), str(b.get("name") or ""))
+    HOSTACCESS.require_vm_target(_dns_name(b.get("ns") or DEFAULT_NS, "namespace"), _dns_name(b.get("name"), "VM name"))
     if b.get("action") in ("start", "restart", "reset"):
         ISOS.unlock(b.get("ns") or DEFAULT_NS)      # before it is reviewed, so the review sees it
     return preview_vm_power(b)

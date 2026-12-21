@@ -435,13 +435,13 @@ def _delete_route(request):
 
 def _migrate_route(request):
     b = request.body
-    ns = b.get("ns", DEFAULT_NS)
-    HOSTACCESS.require_vm_target(ns, b["name"])
-    result = LC.vm_migrate(ns, b["name"], b.get("target"))
+    ns, name = _name(b.get("ns", DEFAULT_NS), "namespace"), _name(b.get("name"), "VM name")
+    HOSTACCESS.require_vm_target(ns, name)
+    result = LC.vm_migrate(ns, name, b.get("target"))
     if result.get("migration"):
         result["operation"] = OPS.start(
-            "vm-migration", f"Migrate {b['name']}",
-            {"kind": "VirtualMachine", "name": b["name"], "namespace": ns},
+            "vm-migration", f"Migrate {name}",
+            {"kind": "VirtualMachine", "name": name, "namespace": ns},
             "/vms", {"namespace": ns, "name": result["migration"]})
     return result
 

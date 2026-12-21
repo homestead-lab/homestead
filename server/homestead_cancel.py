@@ -35,6 +35,7 @@ import homestead_cdi_cleanup as CDI_CLEANUP
 import homestead_disks as DISKS
 import homestead_env_secrets as ENV_SECRETS
 import homestead_helm as HELM
+import homestead_host_access as HOSTACCESS
 import homestead_container_import as CONTAINER_IMPORT
 import homestead_image_cache as IMAGES
 import homestead_kube as KUBE
@@ -646,12 +647,14 @@ def disk_import_cancel(item, _options):
 # --------------------------------------------------------------------- VMs
 def migration_plan(item):
     vm = item["resource"].get("name", "the VM")
+    # Only an admin may move this VM (homestead_host_access), so only an admin may stop its move.
+    needs = {"needs": "admin"} if HOSTACCESS.vm_needs_admin(item["ref"].get("namespace", ""), vm) else {}
     vmi = KUBE.get_optional(f"/apis/kubevirt.io/v1/namespaces/{_q(item['ref']['namespace'])}"
                f"/virtualmachineinstances/{_q(vm)}", read=kget) or {}
     node = (vmi.get("status") or {}).get("nodeName", "")
     return {"mode": "rollback", "undo": [f"Aborts the migration: {vm} keeps running"
                                          + (f" on {node}" if node else " where it is")],
-            "keeps": [f"{vm} is not restarted"]}
+            "keeps": [f"{vm} is not restarted"], **needs}
 
 
 def migration_cancel(item, _options):

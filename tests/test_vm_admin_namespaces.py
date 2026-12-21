@@ -16,8 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import server  # noqa: F401  (binds the modules the routes use)
 import homestead_host_access as HOSTACCESS
 import homestead_routes as ROUTES
+import homestead_cancel as CANCEL
+import homestead_mqtt as MQTT
+import homestead_api_v1 as API_V1
 import homestead_vm_server as VM_SERVER
-from fakes.kube import no_cluster, no_cluster_reads
+import homestead_vmconsole as VMCONSOLE
+from fakes.kube import Kube, no_cluster, no_cluster_reads
+from unittest import mock
 
 
 def setUpModule():
@@ -46,6 +51,7 @@ def requests(ns, name="guest"):
         ("POST", "/api/vms/logo", {"items": [{**vm, "os": ""}]}),
         ("POST", "/api/vms/monitoring", {**vm, "mode": "off"}),
         ("POST", "/api/power-schedules/set", {**vm, "kind": "vm", "schedule": None}),
+        ("POST", "/api/monitoring/actions", {**vm, "kind": "vm", "actions": {}}),
         ("POST", "/api/vm/k3s-cluster/plan", cluster),
         ("POST", "/api/vm/k3s-cluster", cluster),
     ]
@@ -91,6 +97,53 @@ class VMNamespaceRoleTests(unittest.TestCase):
             for method, path, body in requests("lab", name):
                 with self.subTest(name=name, path=path, action=body.get("action")):
                     self.refused(method, path, body, "operator", name)
+
+    def test_k3s_cluster_name_is_checked_as_its_vms_will_be_named(self):
+        # The cluster's name is trimmed and lowercased before its VMs are named after it.
+        for name in ("Homestead", " homestead", "HOMESTEAD-x", "homestead ", "Homestead-Lab"):
+            for path in ("/api/vm/k3s-cluster/plan", "/api/vm/k3s-cluster"):
+                body = {"namespace": "lab", "name": name, "servers": 1, "agents": 0, "network": "lan-bridge"}
+                with self.subTest(name=name, path=path):
+                    self.refused("POST", path, body, "operator", "homestead")
+
+    def test_a_namespace_or_name_that_is_not_text_is_a_bad_request(self):
+        for path, body in (("/api/vm/migrate", {"ns": ["kube-system"], "name": "guest"}),
+                           ("/api/vm/migrate", {"ns": "lab", "name": {"x": 1}}),
+                           ("/api/vm/power/preview", {"ns": ["kube-system"], "name": "guest", "action": "start"}),
+                           ("/api/vm/power/preview", {"ns": "lab", "name": 7, "action": "start"})):
+            with self.subTest(path=path, body=body):
+                before = len(no_cluster_reads())
+                with self.assertRaises(ValueError):
+                    answer("POST", path, body, "operator")
+                self.assertEqual(before, len(no_cluster_reads()))
+
+    def test_vm_console_of_homesteads_own_vm_is_for_admins(self):
+        console = VMCONSOLE.VmConsole(None, server.SYS_NS, mock.Mock(side_effect=AssertionError("no read")))
+        handler = mock.Mock()
+        for name in ("homestead", "homestead-guest"):
+            with self.subTest(name=name), HOSTACCESS.acting_as("operator"):
+                with self.assertRaisesRegex(HOSTACCESS.Refused, "only an admin"):
+                    console.handle(handler, "someone", {"ns": ["lab"], "vm": [name], "kind": ["vnc"]})
+        handler._send.assert_not_called()
+
+    def test_cancelling_a_migration_needs_an_admin_where_the_vm_does(self):
+        def plan(ns, name):
+            item = {"kind": "vm-migration", "ref": {"namespace": ns, "name": name + "-migration"},
+                    "resource": {"kind": "VirtualMachine", "namespace": ns, "name": name}}
+            with Kube():
+                return CANCEL.migration_plan(item)
+        self.assertEqual("admin", plan(SYSTEM, "guest").get("needs"))
+        self.assertEqual("admin", plan("lab", "homestead-guest").get("needs"))
+        self.assertNotIn("needs", plan("lab", "guest"))
+
+    def test_home_assistant_control_does_not_offer_vms_it_would_refuse(self):
+        vms = [{"ns": "lab", "name": "guest", "running": True}, {"ns": "lab", "name": "homestead-guest", "running": True},
+               {"ns": SYSTEM, "name": "guest", "running": False}]
+        with mock.patch.dict(API_V1.ctx, {"workloads": lambda: [], "vms": lambda: vms}):
+            items = {item["id"]: item["refused"] for item in MQTT.control_items() if item["kind"] == "vm"}
+        self.assertEqual("", items["vm:lab/guest"])
+        self.assertTrue(items["vm:lab/homestead-guest"])
+        self.assertTrue(items[f"vm:{SYSTEM}/guest"])
 
     def test_admin_goes_on_in_a_system_namespace(self):
         for method, path, body in requests(SYSTEM):

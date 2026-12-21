@@ -99,12 +99,24 @@ def require_vm_target(namespace, name=""):
     Every VM route asks this on the request, in the preview and again at save;
     work with no person behind it (a job already started, a loop) is not
     checked. A k3s cluster's name is the start of each of its VMs' names."""
+    if not isinstance(namespace, str) or not isinstance(name, str):
+        raise ValueError("a VM's namespace and name are text")
     if _allowed():
         return
     if namespace in _system_namespaces:
         raise Refused(f"{namespace} is a system namespace: only an admin can create, change, start or stop VMs there")
-    if name == NAMES.BRAND or str(name).startswith(NAMES.BRAND + "-"):
+    if reserved_name(name):
         raise Refused(f"{name} is a name Homestead keeps for its own: only an admin can create, change, start or stop it")
+
+
+def reserved_name(name):
+    """Whether name is one Homestead keeps for its own: homestead, homestead-*."""
+    return name == NAMES.BRAND or str(name).startswith(NAMES.BRAND + "-")
+
+
+def vm_needs_admin(namespace, name):
+    """Whether only an admin may act on this VM (require_vm_target), whoever asks."""
+    return namespace in _system_namespaces or reserved_name(name)
 
 
 def require_vm_devices():
