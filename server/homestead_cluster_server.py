@@ -20,6 +20,9 @@ import homestead_baseline as BASELINE
 import homestead_capacity_review as CAPACITY_REVIEW
 import homestead_cluster_shutdown as CLUSTER_SHUTDOWN
 import homestead_container_rebalance as CREBALANCE
+import homestead_disk_host_lock as HOST_LOCK
+import homestead_hostrun as HOSTRUN
+import homestead_storage_conflicts as CONFLICTS
 import homestead_helper_sweep as HELPER_SWEEP
 import homestead_host_console as HOST_CONSOLE
 import homestead_image_cache as IMAGES
@@ -74,18 +77,25 @@ def bind_routes(helpers, **values):
 
 
 # ---------------------------------------------------------------- collectors
+# As often as the leader reads the host list for the pages (PAGE_SECONDS):
+# that read labelled the hosts too, before reading one stopped writing.
+HARDWARE_EVERY = 20
+
+
 def _hardware_loop():
     while True:
         if LEADER.is_leader():
             try:
                 with self_data_activity():
-                    NODES.reconcile_hardware()
-                    PORTS.observe(NODES.node_temps())
-                beat("hardware", 30, leader_only=True)
+                    try:
+                        NODES.reconcile_hardware()
+                    finally:     # a host that was not labelled does not stop the ports' watch
+                        PORTS.observe(NODES.node_temps())
+                beat("hardware", HARDWARE_EVERY, leader_only=True)
             except Exception as error:
-                beat("hardware", 30, error, leader_only=True)
+                beat("hardware", HARDWARE_EVERY, error, leader_only=True)
                 print(f"hardware: {str(error)[:160]}", flush=True)
-        time.sleep(30)
+        time.sleep(HARDWARE_EVERY)
 
 
 def _housekeeping_loop():
@@ -387,10 +397,24 @@ def cluster_shutdown(review=False):
             # would refuse that for - a failed one not yet cleaned up too.
             listed = {j["id"] for j in jobs}
             moves = [m for m in STORAGE_GUARD.active_moves(OPS.stored()) if m["id"] not in listed]
+            saved = []
+            if not jobs and not moves:
+                # What the job's own start would refuse, such as a failed disk job
+                # not yet recovered: named here, so it never ends the start late.
+                try:
+                    CONFLICTS.require_clear(OPS.stored(), CLUSTER_SHUTDOWN.KIND, {"namespace": SELF.NS},
+                                            {"kind": "Cluster", "name": "cluster"})
+                except ValueError as refused:
+                    saved = [str(refused)]
+            try:
+                held = HOST_LOCK.others()
+            except OSError:
+                held = []       # unreadable: the disk change check says so
         return (["Finish or recover job: " + j["title"] for j in jobs] +
-                ["Recover the storage move first: " + (m.get("title") or m["id"]) for m in moves])
+                ["Recover the storage move first: " + (m.get("title") or m["id"]) for m in moves] + saved + held)
     return CLUSTER_SHUTDOWN.Shutdown(kget, _shutdown_send, SELF.NS, SELF.POD, image,
-                                      enabled=LC.NODE_POWER_ENABLED, busy=busy)
+                                      enabled=LC.NODE_POWER_ENABLED, busy=busy, disk_change=HOST_LOCK.change,
+                                      helpers=HOSTRUN.NS)
 
 
 def _shutdown_send(method, path, body=None, **kwargs):
