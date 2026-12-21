@@ -7,7 +7,7 @@ const settle = () => new Promise(r => setImmediate(r));
 
 function world(plan) {
   const log = [], boxes = [];
-  const ctx = { console, URLSearchParams, Map, Set, Date, Promise, encodeURIComponent,
+  const ctx = { console, URLSearchParams, Map, Set, Date, Promise, encodeURIComponent, icon: name => `<i data-icon="${name}"></i>`,
     document: { addEventListener() {}, getElementById: () => null }, STATE: { data: {} },
     $: key => key === "#imr_workload" ? null : null, $$: sel => sel === ".imr-volume" ? boxes : [],
     esc: value => String(value).replaceAll("<", "&lt;"), defaultNamespace: () => "lab", tip: t => t,
@@ -49,4 +49,20 @@ test("the copy job is listed only when it exists, and an app without the stamp i
   const html = w.log.find(e => e[0] === "modal")[2];
   assert.doesNotMatch(html, /The copy job/);
   assert.match(html, /The app · notes is kept, since it does not carry this import's stamp/);
+});
+
+test("a plan that could not be read says so and offers Try again, never a review", async () => {
+  const w = world(PLAN);
+  w.ctx.api = async (path, opts) => { w.log.push(["api", path]); throw new Error("The cluster did not answer in time"); };
+  await w.ctx.importRemove("homestead-import-notes", "failed", "lab");
+  const html = w.log.find(e => e[0] === "modal")[2];
+  assert.match(html, /could not read what this import created/);
+  assert.match(html, /The cluster did not answer in time/);
+  assert.match(html, /Try again/);
+  assert.doesNotMatch(html, /Remove import<\/button>|imr-volume/, "nothing to remove is offered without a plan");
+  const retry = /onclick="(importRemove\(.*?\))"[^>]*data-dialog-retry/.exec(html);
+  assert.ok(retry, "Try again reads the plan again");
+  w.log.length = 0; w.ctx.api = async (path) => { w.log.push(["api", path]); return PLAN; };
+  vm.runInContext(retry[1].replaceAll("&quot;", '"'), w.ctx); await settle();
+  assert.ok(w.log.some(e => e[0] === "modal" && /The app · notes/.test(e[2])), "the second read shows the review");
 });

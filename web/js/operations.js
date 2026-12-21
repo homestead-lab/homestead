@@ -862,7 +862,14 @@ window.cancelOperation = async id => {
   try {
     plan = await api("/api/operations/cancel-plan", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id }) });
-  } catch (e) { toast(e.message, "bad"); refreshOperations(true); return; }
+  } catch (e) {
+    // Said in the dialog, with Try again while the job can still be reviewed: a toast goes, and
+    // the server's words (what was and was not changed) would be missed.
+    const job = (STATE.data.operations || []).find(o => o.id === id);
+    const again = job && (job.cancellable || job.cleanable) ? { retry: `cancelOperation(${jsArg(id)})` } : {};
+    modal(`Review · ${job?.title || "job"}`, UI.error(e, { dialog: true, title: "Homestead could not read what this would do", ...again }));
+    refreshOperations(true); return;
+  }
   operationPanelOpen = false;
   renderOperations();
   if (plan.image_review) return imageRollback(plan.image_review.ns, plan.image_review.name);
