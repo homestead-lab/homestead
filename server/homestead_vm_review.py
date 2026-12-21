@@ -13,6 +13,7 @@ import urllib.error
 
 import homestead_capacity_review as CAPACITY_REVIEW
 import homestead_host_access as HOSTACCESS
+import homestead_image_address as IMAGE_ADDRESS
 import homestead_imports as IMP
 import homestead_vm_create as VM_CREATE
 import homestead_ipam as IPAM
@@ -148,6 +149,9 @@ def vm_create_configuration(body, *, preview=False):
     cfg["namespace"] = _dns_name(cfg.get("namespace", DEFAULT_NS), "namespace")
     cfg["name"] = _dns_name(cfg.get("name"), "VM name")
     HOSTACCESS.require_vm_target(cfg["namespace"], cfg["name"])
+    if not cfg.get("store_id"):
+        # A catalogue image's address is Homestead's choice; one typed in is checked.
+        IMAGE_ADDRESS.require(cfg.get("image_url"), cfg["namespace"])
     if cfg.get("isolated") is not True and not cfg.get("mac"):
         if not preview:
             raise ValueError("Review VM creation first so its generated MAC is fixed")
@@ -391,6 +395,8 @@ def vm_cluster_configuration(body, *, preview=False):
     cfg["namespace"] = _dns_name(cfg.get("namespace") or DEFAULT_NS, "namespace")
     # K3SC.plan names the VMs after the name trimmed and lowercased: check that.
     HOSTACCESS.require_vm_target(cfg["namespace"], str(cfg.get("name") or "").strip().lower())
+    if not cfg.get("image_id") and cfg.get("image_url") not in (None, "", K3SC.UBUNTU):
+        IMAGE_ADDRESS.require(cfg["image_url"], cfg["namespace"])
     built = K3SC.plan(cfg)
     cfg["name"] = built["name"]
     if preview:
