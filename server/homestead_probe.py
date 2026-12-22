@@ -315,6 +315,19 @@ MANAGED_IMAGES = ("python:3.12-alpine",)
 EARLIER_IMAGES = ("ghcr.io/wjcloudy/homestead:",)
 
 
+# No release has renamed or dropped a container or volume of the probe so far.
+# One that does has to take the old name away here, or it stays for good.
+def _kept(want, have):
+    """The pod spec to write: this release's, with what the installed one has
+    besides it - a node selector, a priority, and containers and volumes of
+    other names, such as the VM placement helper's (homestead_allocation_probe)."""
+    spec = {**have, **want}
+    for field in ("containers", "volumes"):
+        ours = {row["name"] for row in want[field]}
+        spec[field] = want[field] + [row for row in have.get(field) or [] if row.get("name") not in ours]
+    return spec
+
+
 def _template(name, version):
     """Bring the installed DaemonSet's pod spec up to this release: its
     images, the watchdog's record folder, and whatever comes next. A probe
@@ -332,12 +345,12 @@ def _template(name, version):
     for volume in want["volumes"]:
         if volume["name"] == "auth":
             volume["secret"]["secretName"] = NAMES.object_name("smart-key")
+    want = _kept(want, have)
     if _within(want, have):
         return ""
-    # What someone added to the pod spec (a node selector, a priority) stays.
     ksend("PATCH", path, [
         {"op": "test", "path": "/metadata/resourceVersion", "value": (ds.get("metadata") or {}).get("resourceVersion")},
-        {"op": "replace", "path": "/spec/template/spec", "value": {**have, **want}}],
+        {"op": "replace", "path": "/spec/template/spec", "value": want}],
         ctype="application/json-patch+json")
     return "pod spec updated to this release"
 
