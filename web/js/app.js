@@ -127,7 +127,7 @@ async function applyDeepLink(v, params) {
     detail = params.workload;
     open = () => wlEdit(params.ns, params.workload, true);
   } else if (v === "workloads" && params.panel === "logs" && params.ns && params.workload) {
-    const workload = (STATE.data.wl || []).find(x => x.ns === params.ns && x.name === params.workload);
+    const workload = fleetRow(STATE.data.wl, params.workload, params.ns);
     const pod = workload?.pods?.[0]?.name || "";
     if (workload) {
       detail = params.workload + " logs";
@@ -146,7 +146,7 @@ async function applyDeepLink(v, params) {
     detail = params.workload + " monitoring";
     open = () => wlMonitoring(params.ns, params.workload);
   } else if (v === "workloads" && params.panel === "console" && params.ns && params.workload) {
-    const workload = (STATE.data.wl || []).find(x => x.ns === params.ns && x.name === params.workload);
+    const workload = fleetRow(STATE.data.wl, params.workload, params.ns);
     if (workload) {
       detail = params.workload + " console";
       open = () => wlConsole(params.ns, params.workload, true);
@@ -168,7 +168,7 @@ async function applyDeepLink(v, params) {
     detail = "Balance hosts";
     open = () => containerRebalance();
   } else if (v === "storage" && params.panel === "edit" && params.ns && params.volume) {
-    const volume = (STATE.data.vols || []).find(x =>
+    const volume = fleetRows(STATE.data.vols).find(x =>
       (x.namespace || "lab") === params.ns && (x.pvc_name || x.name) === params.volume);
     if (volume) {
       detail = params.volume;
@@ -429,7 +429,7 @@ function searchMark(index) {
   if (option) { input.setAttribute("aria-activedescendant", option.id); option.scrollIntoView({ block: "nearest" }); }
   else input.removeAttribute("aria-activedescendant");
 }
-// A result opens its own item, not only the page it is on.
+// A result opens its own item, not only the page it is on, and on its own cluster.
 async function searchOpen(index) {
   const hit = searchHits[index];
   if (!hit) return;
@@ -438,9 +438,9 @@ async function searchOpen(index) {
   if (!$("#modal").classList.contains("hidden")) closeModal(false);
   window.fleetLetGo?.();
   const open = hit.open;
-  if (open.type === "workload") return openUpdateWorkload(open.name);
-  if (open.type === "vm") { go("vms"); return vmOpen(open.ns, open.name); }
-  if (open.type === "node") { go("nodes"); return nodeDetail(open.name); }
+  if (open.type === "workload") return openUpdateWorkload(open.name, open.cluster);
+  if (open.type === "vm") { go("vms"); window.fleetHold?.(open.cluster); return vmOpen(open.ns, open.name); }
+  if (open.type === "node") { go("nodes"); window.fleetHold?.(open.cluster); return nodeDetail(open.name); }
   if (open.type === "volume") return openWorkloadVolume(open.name);
   if (open.type === "share") { go("shares"); return highlightInPage(open.name); }
   if (open.type === "store") { STORE_APPS.set(storeKey(open.app), open.app); go("store"); return storeDetails(storeKey(open.app)); }
@@ -457,7 +457,9 @@ async function globalSearch(q) {
   input.setAttribute("aria-expanded", "true");
   out.innerHTML = '<div class="searchloading" role="presentation"><span class="spin2"></span> searching…</div>';
   try {
-    const cached = (key, path) => STATE.data[key] ? Promise.resolve(STATE.data[key]) : api(path, {signal, home:true});
+    // Hosts left by a linked row's dialog alone are not this cluster's (fleetKeepNodes).
+    const linkedOnly = rows => rows.length > 0 && rows.every(row => row.site && !row.site.self);
+    const cached = (key, path) => STATE.data[key] && !linkedOnly(STATE.data[key]) ? Promise.resolve(STATE.data[key]) : api(path, {signal, home:true});
     // Optional parts: one that could not be read is said under the results, and
     // the rest is still searched; it is not kept as none for the pages (#620).
     const unread = [];

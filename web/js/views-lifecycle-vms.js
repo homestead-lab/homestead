@@ -1,7 +1,7 @@
 /* Homestead views: moving and creating VMs, and a VM's own address (the page is views-vms.js). Split from views-lifecycle.js (#911); a classic script. */
 /* ---------------- VMs: the page is views-vms.js; moving and creating stay here ---------------- */
 window.vmMove = (ns, name) => {
-  const nodes = STATE.data.nodes || [];
+  const nodes = fleetRows(STATE.data.nodes);
   modal("Move to another host · " + name, `
     <p class="muted small">KubeVirt moves the VM while it runs. Its memory is copied while it keeps running,
     so there is no downtime.</p>

@@ -28,7 +28,7 @@ const hardwareTags = (ids, site) => (ids || []).map(id => {
 }).join(" "); // a space, as .tag's margin gave, where the row has no gap
 function hardwareChoices(cls, selected = []) {
   const chosen = new Set(selected || []);
-  const nodes = STATE.data.nodes || STATE.data.ov?.nodes || [];
+  const nodes = window.fleetHosts?.() || STATE.data.nodes || STATE.data.ov?.nodes || [];
   const choices = hardwareFeatures().map(f => {
     const hosts = nodes.filter(n => (n.hardware || {})[f.id]).map(n => n.name);
     return `<label class="switch hwchoice">

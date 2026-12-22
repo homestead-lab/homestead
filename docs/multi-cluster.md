@@ -133,15 +133,15 @@ target cluster until another row, the navigation or anything else on that page
 is clicked, or another page opens. A page opened from the row, such as a
 host's, keeps it: the `node` in the address tells the two apart, and nothing
 else there does, as a search or a closed dialog rewrites the rest. A search
-result, clicked or opened with Enter, is this cluster's. The bell, the job tray
-and the sidebar are too: on a linked host's page they set its cluster aside, and
-the next click in the page, its buttons in the top bar included, takes it up
-again. What the page reads or draws for itself later, after a wait or on a
-timer, goes through `fleetOwnPage()`, so the bell does not change whose it is.
-An action of several requests keeps the cluster it began on (`cancelTo` in
-`operations.js`). What a dialog adds straight to the page's body, such as the
-list of free addresses or a download's link, is named in `FLEET_FLOATING`, or a
-click there ends the hold.
+result, clicked or opened with Enter, ends it and holds the cluster its own item
+is on. The bell, the job tray and the sidebar are this cluster's: on a linked
+host's page they set its cluster aside, and the next click in the page, its
+buttons in the top bar included, takes it up again. What the page reads or draws
+for itself later, after a wait or on a timer, goes through `fleetOwnPage()`, so
+the bell does not change whose it is. An action of several requests keeps the
+cluster it began on (`cancelTo` in `operations.js`). What a dialog adds straight
+to the page's body, such as the list of free addresses or a download's link, is
+named in `FLEET_FLOATING`, or a click there ends the hold.
 
 While a linked cluster is the target, the caller says whose a request is, and
 `fleetRoute` in `api()` sends it there:
@@ -159,6 +159,11 @@ So a new read in a page's `view…()` or in a timer needs `home: true`, and one
 opened from a row must not have it. `tests/fleet-whose-request.test.js` and
 `tests/integration/linked-row-page-reads.mjs` fail on a missing mark, and the
 first lists every marked path.
+
+A list for all clusters can hold two apps, VMs or hosts of one name. A dialog
+finds its row with `fleetRow(list, name, ns)`, which also compares the cluster,
+and takes that cluster's part of a list with `fleetRows(list)`. Both are in
+`ui.js`, so a dialog tested without `fleet.js` still finds them.
 
 An answer kept for reuse belongs to one cluster. `api()` notes which linked
 cluster an answer came from, and `fleetKept(answer)` gives it back only while

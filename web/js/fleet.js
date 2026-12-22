@@ -10,7 +10,7 @@
 // Each collection/graph, and its combined-cluster page. Elsewhere - a
 // deploy placing pods, say - a list means this cluster's own.
 const FLEET_LISTS = { "/api/workloads": "workloads", "/api/vms": "vms", "/api/nodes": "nodes", "/api/volumes": "storage", "/api/flow": "flow" };
-window.FLEET = { view: null, target: "", missingSaid: new Set() };
+window.FLEET = { view: null, target: "", missingSaid: new Set(), platforms: {} };
 
 /* Linking sends the admin password there, then the clusters' shared key, to
    the address typed; a key change sends the new key to every member. Over
@@ -124,7 +124,7 @@ window.fleetNoteMissing = header => {
 // clicked by script), a page of its own such as a host's - stays with that
 // row's cluster; on a list, a click anywhere else (sidebar, phone bar, search,
 // the breadcrumb, the list page's own buttons) is about this cluster again (#598).
-const FLEET_FLOATING = "#modal, .askdlg, .actionmenu-portal, .actionmenu-pop, .suggest-pop, .ipam-pop, a[download], #uiTooltip, #toast";
+const FLEET_FLOATING = "#modal, .askdlg, .actionmenu-portal, .actionmenu-pop, .suggest-pop, #searchResults, .ipam-pop, a[download], #uiTooltip, #toast";
 // This cluster's own, whatever page is open: the bell, the job tray, the sidebar
 // and what leads to other pages. What they open is about this cluster; a linked
 // host's page under them stays its cluster's until another page opens (go).
@@ -132,13 +132,14 @@ const FLEET_ASIDE = "#bell, #jobTray, .side, #bottombar, #crumb, .fleet-menu";
 // A page of its own is everything else in the page: its content, its title and
 // its buttons in the top bar (core-paint.js moves them there on a computer, and
 // the main one on a phone), Refresh, the search field, the notices of old data and of a sign-in that ended.
-// A result opened from the search lets go itself (searchOpen).
 const FLEET_OWN_PAGE = ".main, #navscrim, .backtop, .signin-lapsed, #uiCard";
 /* Which page of its own is open: a host's, the only one a row opens within the
    same view, named by `node` in the address. The rest of the address is the
    same page's: a search, a filter or a closed dialog rewrites it (#1905). */
 const fleetPage = () => new URLSearchParams(location.search).get("node") || "";
-// The hold ends without a click on the page: a search result, which is not part of the row.
+// The hold moves without a click on a row: a search result lets go of the row
+// before it, and holds the linked cluster its own item is on (searchOpen).
+window.fleetHold = id => { if (id && fleetAll() && id !== FLEET.view?.self) { FLEET.aside = false; FLEET.target = id; FLEET.targetView = STATE.view; FLEET.targetFrom = fleetPage(); } };
 window.fleetLetGo = () => { FLEET.aside = false; FLEET.target = ""; FLEET.targetView = ""; FLEET.targetFrom = ""; };
 const fleetOpened = () => !!FLEET.target && fleetPage() !== FLEET.targetFrom;
 // What follows is about this cluster, with no click on the page to say so: a tapped notification (pwa.js).

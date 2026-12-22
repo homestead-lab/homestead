@@ -132,8 +132,8 @@ async function hostsReadImpact(nodes) {
 
 /* The disks' card: each disk, what it holds and how full, the space Longhorn
    keeps for rebuilds, and the temperature. */
-if (typeof HOVER_CARDS === "object") HOVER_CARDS["host-disks"] = name => {
-  const n = (STATE.data.nodes || []).find(x => x.name === name);
+if (typeof HOVER_CARDS === "object") HOVER_CARDS["host-disks"] = (name, el) => {
+  const n = fleetRow(STATE.data.nodes, name, null, fleetOfElement(el));
   if (!n) return "";
   const disks = n.disks || [];
   // What Longhorn keeps free on each disk, so a copy can be rebuilt there.

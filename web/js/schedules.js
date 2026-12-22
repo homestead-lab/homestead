@@ -49,7 +49,7 @@ function scheduleTag(row) {
 
 function schedRow(kind, ns, name) {
   const list = kind === "vm" ? STATE.data.vms : STATE.data.wl;
-  return (list || []).find(x => x.ns === ns && x.name === name) || null;
+  return fleetRow(list, name, ns);
 }
 
 function schedPreview() {

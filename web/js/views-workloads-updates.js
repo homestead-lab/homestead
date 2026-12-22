@@ -684,7 +684,7 @@ window.imageRollback = (ns, name) => reviewImageActions([{ns, name}], "rollback"
 window.wlLogs = (ns, pod, workload = "", fromRoute = false) => {
   if (!fromRoute && window.setModalRoute) setModalRoute({ panel: "logs", ns, workload: workload || pod }, (workload || pod) + " logs");
   if (!pod) return modal("Logs unavailable", '<div class="empty"><b>No running copy</b><br><span class="dim small">Start the container and wait for Kubernetes to start it.</span></div>');
-  const workloadRow = (STATE.data.wl || []).find(x => x.ns === ns && x.name === workload);
+  const workloadRow = fleetRow(STATE.data.wl, workload, ns);
   openLogs(workload || pod, `/api/logs?ns=${encodeURIComponent(ns)}&pod=${encodeURIComponent(pod)}`,
     workloadRow?.pods || null, ns);
 };

@@ -83,6 +83,40 @@ try {
     assert.deepEqual([...new Set(reads.map(r => r.cluster))], [LINKED], `${path} is the linked host's`);
   }
 
+  // A search result says whose it is; a click on a linked host opens and holds it (#1906).
+  await page.evaluate(() => { closeModal(); go("nodes"); });
+  await page.waitForSelector(`#views [data-cluster="${LINKED}"]`);
+  await page.click("#globalSearch");
+  await page.keyboard.type("branch-node2");
+  await page.clock.runFor(1000);
+  const result = page.locator("#searchResults .sresult", {hasText: "branch-node2"}).first();
+  assert.match(await result.innerText(), /Branch office/);
+  await sent();
+  await result.click();
+  await page.waitForFunction(() => new URL(location.href).searchParams.get("node") === "branch-node2");
+  assert.equal(await page.evaluate(() => fleetTarget()), LINKED, "the result's cluster is held");
+  assert.deepEqual((await sent()).filter(r => r.path.startsWith("/api/node?")).map(r => r.cluster), [LINKED]);
+
+  // An app searched from another page is this cluster's, though a linked one has its name too.
+  const name = await page.evaluate(async () => (await api("/api/workloads")).find(w => !w.platform && !w.self).name);
+  for (const how of ["Enter", "a click"]) {
+    await page.evaluate(() => { closeModal(); go("shares"); });
+    await page.evaluate(() => { STATE.data.wl = null; });
+    await page.fill("#globalSearch", "");
+    await page.click("#globalSearch");
+    await page.keyboard.type(name);
+    await page.clock.runFor(1000);
+    const found = page.locator("#searchResults .sresult").first();
+    await found.waitFor();
+    assert.match(await found.innerText(), new RegExp(name));
+    await page.evaluate(() => { const real = window.__mark ||= window.highlightInPage; window.__marked = null;
+      window.highlightInPage = (n, tries, cluster) => { window.__marked ??= [n, cluster]; return real(n, tries, cluster); }; });
+    if (how === "Enter") await page.keyboard.press("Enter"); else await found.click();
+    await page.waitForFunction(() => window.__marked);
+    assert.deepEqual(await page.evaluate(() => [window.__marked, FLEET.view.self]).then(([[n, cluster], self]) => [n, cluster === self]), [name, true], `${how}: this cluster's ${name} is marked`);
+    assert.equal(await page.evaluate(() => fleetTarget()), "", `${how}: and no linked cluster is held`);
+  }
+
   assert.deepEqual(errors, []);
   console.log("a linked host's page and its actions read their own cluster");
   await context.close();

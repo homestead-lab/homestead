@@ -634,7 +634,7 @@ window.wlScale = async (ns, name, n) => {
       const waits = plan.waits_for || [];
       if (plan.requires_confirmation || plan.blocked || waits.length || plan.waits_for_error) {
         const pods = plan.additional > 1 ? `${plan.additional} copies of` : "";
-        const row = waits.length ? (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) : null, setting = row?.start_setting;
+        const row = waits.length ? fleetRow(STATE.data.wl, name, ns) : null, setting = row?.start_setting;
         modal(`Start · ${name}`, startReview(plan, { what: `Starts ${pods}`.trim(), name, where: ns, ackId: "wl_capacity_ok",
           extra: esc(startWaitsLine(name, waits, setting?.timeout, setting?.on_timeout, plan.waits_for_error)),
           actions: { dismiss: plan.blocked ? "Close" : "Cancel",

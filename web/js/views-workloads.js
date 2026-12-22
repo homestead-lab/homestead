@@ -335,10 +335,11 @@ window.toggleImageUpdateSelection = checked => {
   document.querySelectorAll("#mbody .update-select").forEach(box => { box.checked = checked; });
   return syncImageUpdateSelection();
 };
-window.openUpdateWorkload = name => {
+window.openUpdateWorkload = (name, cluster = "") => {
   closeModal();
   go("workloads");
-  highlightInPage(name);
+  // Not said whose, it is this cluster's: a search from another page, or Image updates.
+  highlightInPage(name, 8, cluster || (window.fleetAll?.() && FLEET.view.self) || "");
 };
 
 // Node only (tests): the same names, for require(). The browser has no `module`.

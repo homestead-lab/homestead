@@ -11,9 +11,9 @@ window.nodeActions = async name => {
   const declared = await api(`/api/node/maintenance?node=${encodeURIComponent(name)}`).then(r => r.declared).catch(() => undefined);
   const isEtcd = (qr.members || []).includes(name);
   const off = qr.power_enabled === false;
-  const host = ((typeof STATE !== "undefined" && STATE.data.nodes) || []).find(n => n.name === name) || {};
+  const host = (typeof STATE !== "undefined" && fleetRow(STATE.data.nodes, name)) || {};
   const cordoned = host.schedulable === false;
-  const platform = (typeof STATE !== "undefined" && STATE.platform) || {};
+  const platform = await fleetPlatform();
   // An app host on k3s with etcd can be made a server in place (#364).
   const promotable = platform.distribution === "k3s" && !platform.harvester && (qr.members || []).length > 0
     && !(host.roles || []).some(r => ["control-plane", "etcd", "master"].includes(r));

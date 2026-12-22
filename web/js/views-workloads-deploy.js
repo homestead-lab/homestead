@@ -81,12 +81,12 @@ async function viewDeploy(pre) {
   // without one it would offer a guess (#620). The page shows the error instead.
   const [, liveNodes, nss, network, others] = await Promise.all([loadHardwareFeatures(), mustRead("/api/nodes", "the hosts"),
     mustRead("/api/namespaces", "the namespaces"), mustRead("/api/network", "the network"),
-    STATE.data.wl ? Promise.resolve(STATE.data.wl) : mustRead("/api/workloads", "the other apps")]);
+    STATE.data.wl ? fleetRows(STATE.data.wl) : mustRead("/api/workloads", "the other apps")]);
   // Every read is done before the form's settings change, so a failure leaves them as they were.
   const next = Object.assign(deployDefaults(), pre || {});
   if (!nss.includes(next.namespace)) next.namespace = nss.includes("lab") ? "lab" : nss[0];
   const options = await mustRead("/api/deploy/options?ns=" + encodeURIComponent(next.namespace), "the storage options");
-  if (liveNodes.length) STATE.data.nodes = liveNodes;
+  if (liveNodes.length) fleetKeepNodes(liveNodes);
   DCFG = next;
   DOPT = options;
   // Cleared only now, so Retry after a failed read opens the same template.

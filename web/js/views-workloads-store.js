@@ -202,7 +202,8 @@ function storeDetailsPaint(key, app) {
 
 /* The port a card links to first: the app's web UI, usually. */
 window.wlPrimaryPort = (ns, name) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) || { ports: [] };
+  const w = fleetRow(STATE.data.wl, name, ns);
+  if (!w) return rowGone(`Main port · ${name}`, name);
   const current = (w.ports.find(p => p.primary) || {}).port || 0;
   modal(`Main port · ${name}`, `<p class="small">The card links to this port first. It is usually the app's web interface.</p>
     <div class="primary-ports">${w.ports.map(p => `<label class="switch"><input type="radio" name="pp" value="${p.port}" ${p.port === current ? "checked" : ""}>

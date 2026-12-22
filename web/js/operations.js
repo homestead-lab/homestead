@@ -480,19 +480,21 @@ window.openOperation = (href, id = "", savedOperation = null) => {
 };
 /* Bring the row or card that mentions this name into view and mark it for a
    moment, once the page has drawn. The name must match a whole word, so
-   "frigate" does not land on "frigate-config". */
+   "frigate" does not land on "frigate-config". With a cluster given, another
+   cluster's row of that name is passed over (#1906). */
 const wholeWord = name => new RegExp(`(^|[^a-z0-9-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9-])`, "i");
 const flashFound = el => {
   el.classList.add("flash-find");
   setTimeout(() => el.classList.remove("flash-find"), 2600);
 };
-function highlightInPage(name, tries = 8) {
+function highlightInPage(name, tries = 8, cluster = "") {
   const words = wholeWord(name);
   const find = () => [...document.querySelectorAll("#views tr, #views .card, #views [data-vol], #views .wlcard, #views .row-item")]
-    .filter(el => el.offsetParent !== null && words.test(el.innerText || ""))
+    .filter(el => el.offsetParent !== null && words.test(el.innerText || "")
+      && (!cluster || (el.closest("[data-cluster]")?.dataset.cluster ?? cluster) === cluster))
     .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length)[0];
   const el = find();
-  if (!el) { if (tries > 0) setTimeout(() => highlightInPage(name, tries - 1), 400); return; }
+  if (!el) { if (tries > 0) setTimeout(() => highlightInPage(name, tries - 1, cluster), 400); return; }
   el.scrollIntoView({ block: "center", behavior: "smooth" });
   flashFound(el);
 }
