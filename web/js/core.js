@@ -89,7 +89,7 @@ const worstMetricClass = metrics => {
 };
 async function loadHealthSettings(force = false) {
   if (STATE.data.appSettings && !force) return STATE.data.appSettings;
-  const s = await api("/api/settings").catch(() => HEALTH_DEFAULTS);
+  const s = await api("/api/settings", { home: true }).catch(() => HEALTH_DEFAULTS);
   HEALTH = { thresholds: { ...HEALTH_DEFAULTS.thresholds, ...(s.thresholds || {}) } };
   STATE.data.appSettings = s;
   paintBrand(s);

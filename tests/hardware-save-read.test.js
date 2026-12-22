@@ -18,7 +18,8 @@ function page(fields) {
   c.window = c; vm.createContext(c);
   c.jsArg = s => JSON.stringify(String(s ?? "")); c.jsq = s => c.esc(c.jsArg(s));
   for (const f of ["web/js/ui.js", "web/js/views-overview.js"]) vm.runInContext(fs.readFileSync(f, "utf8"), c);
-  Object.assign(c, { hardwareFeatureSettings: async () => {}, hardwareDef: id => [IGPU, CORAL].find(x => x.id === id) });
+  Object.assign(c, { hardwareFeatureSettings: async () => {}, hardwareDef: id => [IGPU, CORAL].find(x => x.id === id),
+    hardwareFeatures: () => c.STATE.data.hardwareFeatures || [], hardwareCluster: () => "", hardwareKeep: (cluster, list) => { c.STATE.data.hardwareFeatures = list; } });
   return { c, posts };
 }
 
