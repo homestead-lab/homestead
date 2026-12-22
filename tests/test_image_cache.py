@@ -123,6 +123,10 @@ class ImageCacheTests(unittest.TestCase):
         self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
         self.assertEqual(["ALL"], container["securityContext"]["capabilities"]["drop"])
 
+    def test_a_cleaner_pod_starts_without_a_cluster_token(self):
+        IMAGES.cleanup_image(self.unused, ["node1"])
+        self.assertIs(False, self.sent[-1][2]["spec"].get("automountServiceAccountToken"))
+
     def test_a_cleaner_pod_has_a_deadline(self):
         """A removal that hangs (containerd not answering) ends at its deadline,
         so its job fails instead of waiting for ever."""
