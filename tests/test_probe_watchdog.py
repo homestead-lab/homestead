@@ -1,11 +1,16 @@
 """The probe explains pressure blocks offline and resets a stale Homestead engine."""
+import contextlib
 import copy
+import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server" / "probe"))
@@ -346,6 +351,311 @@ class ResetAlertTests(unittest.TestCase):
         self.assertIn("did not detach within 10 minutes", fact["body"])
         self.assertEqual([], self.facts(dict(self.entry, phase="stopped")))
         self.assertEqual([], self.facts(self.entry, now=self.entry["at"] + 8 * 86400))
+
+
+class HelmInstallTests(unittest.TestCase):
+    """The chart's defaults: Homestead in the release's namespace and the
+    probe in the apps' (#1897). Homestead starts, the watchdog reads what it
+    was told, and each request of both is checked against the chart's roles."""
+    CM = "/api/v1/namespaces/lab/configmaps/homestead-nodeprobe"
+    DS = "/apis/apps/v1/namespaces/lab/daemonsets/homestead-nodeprobe"
+    POD = "/api/v1/namespaces/homestead/pods/homestead-7d9f8-new"
+
+    def setUp(self):
+        for folder in ("server", "scripts", "tests"):
+            sys.path.insert(0, str(ROOT / folder))
+        import homestead_kube as K
+        import homestead_probe
+        import homestead_self
+        from fakes.kube import Kube as Cluster
+        from rebind import keep, keep_bound, rebind
+        self.K, self.probe, self.SELF = K, homestead_probe, homestead_self
+        self.kube = self.enterContext(Cluster())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "boot_id").write_text("boot-1\n")
+        (self.dir / "namespace").write_text("homestead")
+        keep_bound(self, homestead_probe, homestead_probe.NAMES)
+        keep(self, homestead_probe, ("LAST", "ACCOUNT", "WATCHDOG", "WATCHDOG_READ", "POD_UNREAD", "IN_CLUSTER"))
+        homestead_probe.LAST, homestead_probe.ACCOUNT, homestead_probe.WATCHDOG = {}, [None], [""]
+        homestead_probe.WATCHDOG_READ, homestead_probe.POD_UNREAD = [0.0], [""]
+        homestead_probe.IN_CLUSTER = str(self.dir / "namespace")
+        homestead_probe.bind(K.kget, K.ksend, "lab", lambda: b"k" * 32)
+        rebind(self, homestead_self, K.kget, K.ksend, "homestead", "2.8.49", str(self.dir))
+        self.enterContext(mock.patch.dict(os.environ, {"HOSTNAME": "homestead-7d9f8-new"}))
+        self.kube.add({"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "homestead-nodeprobe", "namespace": "lab"}})
+        self.kube.add({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "homestead", "namespace": "homestead"},
+                       "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "homestead"}}, "template": {"metadata": {}, "spec": {}}}})
+        for name, app in (("homestead-7d9f8", "homestead"), ("web-5f6", "web")):
+            self.kube.add({"apiVersion": "apps/v1", "kind": "ReplicaSet", "metadata": {"name": name, "namespace": "homestead", "uid": "rs-" + app}})
+        for name, app in (("homestead-7d9f8-old", "homestead"), ("homestead-7d9f8-new", "homestead"), ("web-5f6-1", "web")):
+            self.kube.add(self.pod(name, app))
+        self.installed_by_the_chart()
+
+    @staticmethod
+    def pod(name, app, claim="homestead-data"):
+        return {"apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": name, "namespace": "homestead", "labels": {"app": app},
+                             "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "uid": "rs-" + app, "controller": True,
+                                                  "name": name.rsplit("-", 1)[0]}]},
+                "spec": {"volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim}} if claim
+                                     else {"name": "data", "emptyDir": {}}]},
+                "status": {"conditions": [{"type": "Ready", "status": "False"}]}}
+
+    def installed_by_the_chart(self):
+        """The probe at this release, as Helm puts it there: told nothing."""
+        self.probe.ensure_helper_key()
+        configmap, daemonset = self.probe.manifest("2.8.49")
+        spec = daemonset["spec"]["template"]["spec"]
+        spec["serviceAccountName"] = "homestead-nodeprobe"
+        spec["volumes"][-1]["secret"]["secretName"] = self.probe.NAMES.object_name("smart-key")
+        self.kube.add(configmap)
+        self.kube.add(daemonset)
+
+    def start(self):
+        """One start of Homestead: the writes it made."""
+        before = len(self.kube.writes)
+        self.probe.reconcile("2.8.49")
+        return [(method, path) for method, path, *_ in self.kube.writes[before:]]
+
+    def told(self):
+        return json.loads(self.kube.object(self.CM)["data"].get("homestead.json", "{}"))
+
+    def allowed(self, account, namespace, method, path):
+        """Whether the chart, installed with its defaults, lets the account do this."""
+        import render_chart
+        text = render_chart.rbac().replace(render_chart.APPS, "lab").replace(render_chart.SELF, "homestead")
+        text = "\n".join(line for line in text.splitlines() if not line.startswith("{{"))      # the if and the end round it all
+        docs = [self.SELF.YAML.loads(doc) for doc in text.split("\n---\n")]
+        bound = {(doc["roleRef"]["kind"], doc["roleRef"]["name"], doc["metadata"].get("namespace")) for doc in docs if "roleRef" in doc
+                 and {"kind": "ServiceAccount", "name": account, "namespace": namespace} in doc["subjects"]}
+        parts = path.split("?")[0].strip("/").split("/")
+        group, rest = ("", parts[2:]) if parts[0] == "api" else (parts[1], parts[3:])
+        where, resource, name = rest[1], rest[2], (rest[3:] or [None])[0]
+        verb = {"GET": "get" if name else "list", "POST": "create", "PUT": "update", "PATCH": "patch", "DELETE": "delete"}[method]
+        return any(self.SELF._covers(rule, (group, resource, verb, name)) for doc in docs if doc["kind"] in ("Role", "ClusterRole")
+                   and (doc["kind"], doc["metadata"]["name"], doc["metadata"].get("namespace")) in bound
+                   and doc["metadata"].get("namespace") in (None, where) for rule in doc["rules"])
+
+    def test_the_next_start_names_homesteads_data_in_its_own_namespace_and_restarts_nothing(self):
+        self.kube.reads.clear()
+        self.assertEqual([("PUT", self.CM)], self.start(), "a write to the DaemonSet would restart the probe on every host")
+        self.assertEqual({"namespace": "homestead", "deployment": "homestead", "claims": ["homestead-data"]}, self.told())
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"])
+        for method, path in [("GET", path) for path, *_ in self.kube.reads] + [("PUT", self.CM)]:
+            self.assertTrue(self.allowed("homestead", "homestead", method, path), f"{method} {path}")
+        self.assertEqual([], self.start(), "told once")
+
+    def test_the_watchdog_frees_homesteads_volume_with_the_rights_the_chart_gives(self):
+        self.start()
+        (self.dir / "conf.json").write_text(self.kube.object(self.CM)["data"].get("homestead.json", "{}"))
+        stuck = attached()
+        stuck["kubernetesStatus"]["namespace"] = "homestead"
+        longhorn, now, asked = Longhorn(), [1000.0], []
+        longhorn.volumes = [stuck]
+
+        def kube(method, path, body=None, ctype="application/json"):
+            asked.append((method, path))
+            self.assertTrue(self.allowed("homestead-nodeprobe", "lab", method, path), f"refused: {method} {path}")
+            return self.kube(method, path, body, ctype)
+        dog = W.Watchdog("node1", get=longhorn.get, clock=lambda: now[0], kube=kube, conf=str(self.dir / "conf.json"),
+                         state=str(self.dir / "state.json"), boot_id=str(self.dir / "boot_id"))
+
+        def replicas():
+            return self.kube.object("/apis/apps/v1/namespaces/homestead/deployments/homestead")["spec"]["replicas"]
+        self.assertEqual("waiting", dog.step())
+        now[0] += W.STALE_PATIENCE
+        dog.step()
+        self.assertEqual(0, replicas(), dog.snapshot())
+        now[0] += W.POD_GRACE
+        dog.step()
+        self.assertEqual(["homestead-7d9f8-new", "homestead-7d9f8-old"], sorted(p.rsplit("/", 1)[1] for m, p in asked if m == "DELETE"))
+        self.assertIsNotNone(self.kube.object("/api/v1/namespaces/homestead/pods/web-5f6-1"), "another app's pod beside it stays")
+        longhorn.volumes = [dict(stuck, state="detached", controllers=[])]
+        self.assertEqual("reset", dog.step())
+        self.assertEqual(1, replicas())
+        (entry,) = dog.snapshot()["reset"]
+        self.assertEqual(("homestead/homestead-data", "accepted"), (entry["claim"], entry["result"]))
+        self.assertEqual(1, len(self.probe.watchdog_alert_facts({"node1": {"watchdog": dog.snapshot()}}, now[0] + 60)))
+
+    def test_status_says_when_the_watchdog_has_nothing_to_look_after(self):
+        def refused():
+            self.kube.fail(self.POD, 403)
+
+        def no_claim():
+            self.kube.add(self.pod("homestead-7d9f8-new", "homestead", claim=None))
+
+        def no_deployment():
+            pod = self.pod("homestead-7d9f8-new", "homestead")
+            pod["metadata"]["ownerReferences"][0]["controller"] = False
+            self.kube.add(pod)
+        for change, why in ((no_deployment, "Homestead's pod has no volume claim, or no Deployment runs it."),
+                            (refused, "Homestead's own pod could not be read (HTTP 403)."), (no_claim, "Homestead's pod has no volume claim")):
+            with self.subTest(why):
+                change()
+                self.assertEqual([], self.start())
+                detail = self.probe.status()["detail"]
+                self.assertIn("has nothing to look after. " + why, detail)
+                self.assertTrue(detail.startswith("homestead-nodeprobe is running this release's scripts. The watchdog"), detail)
+        self.kube.add(self.pod("homestead-7d9f8-new", "homestead"))
+        self.start()
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"], "gone once it is told")
+        refused()
+        self.assertEqual([], self.start())
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"], "it still has what it was told before")
+
+    def test_outside_the_cluster_or_without_a_probe_status_raises_no_alarm(self):
+        self.kube.discard(self.POD)
+        self.start()
+        self.assertIn("could not be read (HTTP 404)", self.probe.status()["detail"], "in the cluster it is said")
+        (self.dir / "namespace").unlink()
+        self.start()
+        self.assertEqual("homestead-nodeprobe is running this release's scripts", self.probe.status()["detail"])
+        (self.dir / "namespace").write_text("homestead")
+        self.kube.discard(self.DS)
+        self.start()
+        self.assertEqual("the node probe is not installed", self.probe.status()["detail"])
+
+    def test_a_probe_installed_while_homestead_runs_is_told_at_once(self):
+        import homestead_baseline as BASELINE
+        from rebind import rebind
+
+        def from_settings():
+            BASELINE.ROUTES["POST", "/api/node/probe/install"][1](SimpleNamespace(body={}))
+        for how, install in (("automatic", BASELINE.probe_tick), ("Settings", from_settings)):
+            for own in ("homestead", "lab"):
+                with self.subTest(how, own=own):
+                    self.probe.remove()
+                    data = self.dir / f"{how}-{own}"
+                    data.mkdir()
+                    rebind(self, BASELINE, self.K.kget, None, lambda: {}, "lab", str(data), None, self.probe, "2.8.49")
+                    self.SELF.NS = own
+                    for name in ("homestead-7d9f8", "homestead-7d9f8-new"):
+                        kind = "pods" if name.endswith("new") else "replicasets"
+                        base = f"/{'api' if kind == 'pods' else 'apis/apps'}/v1/namespaces"
+                        obj = self.kube.object(f"{base}/homestead/{kind}/{name}")
+                        obj["metadata"].update(namespace=own)
+                        self.kube.add(obj)
+                    before = len(self.kube.writes)
+                    install()
+                    self.assertEqual({"namespace": own, "deployment": "homestead", "claims": ["homestead-data"]}, self.told())
+                    self.assertEqual("homestead-nodeprobe installed. Each host reports once its pod is ready.", self.probe.status()["detail"])
+                    self.assertEqual([("POST", self.CM.rsplit("/", 1)[0]), ("POST", self.DS.rsplit("/", 1)[0])],
+                                     [(m, p) for m, p, *_ in self.kube.writes[before:]], "rolled out once")
+                    self.assertEqual([], self.start(), "nothing is left for the next start")
+
+    def test_an_install_that_cannot_read_homesteads_pod_succeeds_and_says_so(self):
+        self.probe.remove()
+        self.assertEqual("the node probe was removed", self.probe.status()["detail"])
+        self.kube.fail(self.POD, 403)
+        self.assertEqual("installed", self.probe.install("2.8.49")["state"], "the read does not stop the install")
+        with self.assertRaisesRegex(ValueError, "already installed"):
+            self.probe.install("2.8.49")
+        self.assertIn("ready. The watchdog", self.probe.status()["detail"])
+        self.assertIn("has nothing to look after. Homestead's own pod could not be read (HTTP 403).", self.probe.status()["detail"])
+        self.assertEqual([("PUT", self.CM)], self.start(), "told at the next start, without a rollout")
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"])
+
+    def test_an_install_over_a_configmap_left_from_before_says_what_that_one_tells_the_watchdog(self):
+        self.kube.discard(self.DS)
+        self.probe.install("2.8.49")
+        self.assertIn("has nothing to look after. Homestead names its data volume when it next starts.", self.probe.status()["detail"])
+        for change, why in ((lambda: self.kube.fail(self.POD, 403), "could not be read (HTTP 403)"),
+                            (lambda: self.kube.add(self.pod("homestead-7d9f8-new", "homestead", claim=None)), "has no volume claim")):
+            self.kube.discard(self.DS)
+            change()
+            self.probe.install("2.8.49")
+            self.assertIn(why, self.probe.status()["detail"], "the reason at hand, not a promise")
+        self.kube.discard(self.DS)
+        self.kube.fail(self.CM, 500, method="GET", times=9)
+        self.probe.install("2.8.49")
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"], "unread: nothing is claimed of it")
+        self.kube.stop_failing()
+        self.kube.add(self.pod("homestead-7d9f8-new", "homestead"))
+        self.start()
+        self.kube.discard(self.DS)
+        self.probe.install("2.8.49")
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"])
+
+    def untold(self):
+        """A start that could not read Homestead's pod, for good."""
+        self.kube.fail(self.POD, 403)
+        self.start()
+        self.assertIn("nothing to look after", self.probe.status()["detail"])
+
+    def test_the_status_forgets_it_once_the_probe_is_removed_or_installed_again(self):
+        self.untold()
+        self.probe.remove()
+        self.assertEqual("the node probe was removed", self.probe.status()["detail"])
+        self.probe.install("2.8.49")
+        configmap = self.kube.object(self.CM)
+        configmap["data"].pop("homestead.json")
+        self.kube.add(configmap)
+        self.untold()
+        for path in (self.DS, self.CM):      # with kubectl
+            self.kube.discard(path)
+        self.probe.install("2.8.49")
+        self.assertEqual("homestead-nodeprobe installed. Each host reports once its pod is ready.", self.probe.status()["detail"])
+
+    def test_the_status_follows_what_another_copy_of_homestead_told_the_probe(self):
+        now = [5000.0]
+        self.enterContext(mock.patch.object(self.probe.time, "monotonic", lambda: now[0]))
+        self.untold()
+        configmap = self.kube.object(self.CM)
+        configmap["data"]["homestead.json"] = json.dumps(dict(CONF, namespace="homestead"))
+        self.kube.add(configmap)
+        self.kube.reads.clear()
+        self.probe.status()
+        self.assertEqual([], self.kube.reads, "not read again at each call")
+        now[0] += self.probe.WATCHDOG_STANDS
+        self.kube.fail(self.CM, 500, method="GET", times=9)
+        self.assertIn("nothing to look after", self.probe.status()["detail"], "unread: it stands")
+        self.kube.stop_failing()
+        self.kube.reads.clear()
+        self.assertIn("nothing to look after", self.probe.status()["detail"])
+        self.assertEqual([], self.kube.reads, "a failed look waits its turn too")
+        now[0] += self.probe.WATCHDOG_STANDS
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"])
+        self.probe.status()
+        self.assertEqual([self.CM], [path for path, *_ in self.kube.reads], "read once, then no more")
+
+    def at_start(self):
+        """Homestead's start-up thread: how long it waited between its looks."""
+        import homestead_cluster_server as CLUSTER
+        waits = []
+        with mock.patch.object(CLUSTER, "self_data_activity", contextlib.nullcontext, create=True), \
+                mock.patch.object(CLUSTER, "HOMESTEAD_VERSION", "2.8.49", create=True), \
+                mock.patch.object(CLUSTER.NODES, "start_probes"), \
+                mock.patch.object(CLUSTER.ALLOCATION_PROBE, "reconcile", return_value={"state": "current", "detail": ""}) as helper, \
+                mock.patch.object(CLUSTER.SETTLE.time, "sleep", waits.append), contextlib.redirect_stdout(io.StringIO()):
+            CLUSTER._upgrade_node_probe()
+        helper.assert_called_once()
+        return waits
+
+    def test_a_start_asks_again_for_a_pod_it_could_not_read(self):
+        self.kube.fail(self.POD, 500, times=1)
+        self.assertEqual([30], self.at_start())
+        self.assertEqual("homestead", self.told()["namespace"])
+        self.assertNotIn("nothing to look after", self.probe.status()["detail"])
+
+    def test_a_start_stops_asking_for_a_pod_it_never_reads(self):
+        for code, waits in ((500, [30, 60, 120]), (403, []), (404, [])):
+            with self.subTest(code):
+                self.kube.fail(self.POD, code, times=99)
+                self.assertEqual(waits, self.at_start(), "a refusal is an answer, and the rest of the start goes on")
+                self.assertIn(f"could not be read (HTTP {code})", self.probe.status()["detail"])
+                self.kube.stop_failing()
+
+    def test_what_helm_wrote_on_the_configmap_stays(self):
+        configmap = self.kube.object(self.CM)
+        helm = {"meta.helm.sh/release-name": "homestead", "meta.helm.sh/release-namespace": "homestead"}
+        configmap["metadata"].update(labels={"app.kubernetes.io/managed-by": "Helm"}, annotations=dict(helm))
+        self.kube.add(configmap)
+        self.assertEqual([("PUT", self.CM)], self.start())
+        meta = self.kube.object(self.CM)["metadata"]
+        self.assertEqual({"app.kubernetes.io/managed-by": "Helm"}, meta.get("labels"))
+        self.assertEqual({**helm, "homestead.io/probe-scripts": "2.8.49"}, meta["annotations"])
 
 
 if __name__ == "__main__":
