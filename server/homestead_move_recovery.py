@@ -1,6 +1,5 @@
 """Review recoverable stops in an approved cluster upgrade."""
 import copy
-import re
 import time
 from contextlib import contextmanager
 
@@ -149,7 +148,7 @@ def _alerts(obs, *, probe_stop=False):
 
 
 def _security(row):
-    return row.get("severity") == "degraded" and re.fullmatch(r"hostos:[^:]+:security", row["key"])
+    return row.get("severity") == "degraded" and CANARY.waiting_updates(row)
 
 
 def _idle(items, item):
