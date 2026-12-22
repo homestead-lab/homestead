@@ -182,15 +182,17 @@ test("VM choices and added cards show model, address, group, selector and live a
 
 test("hosts with the same name in different clusters never share their cached devices", async () => {
   const t = setup();
-  t.ctx.FLEET = {target: "", view: {self: "home"}};
+  // fleetHeld() is fleet.js's: the linked cluster a request goes to, "" for this one.
+  let held = "";
+  t.ctx.window.fleetHeld = () => held;
   t.answers["/api/passthrough/inventory?node=node1"] = {facts: hostFacts};
   await t.ctx.nodeDevicesPaint("node1");
-  t.ctx.FLEET.target = "branch";
+  held = "branch";
   t.answers["/api/passthrough/inventory?node=node1"] = {facts: null};
   await t.ctx.nodeDevicesPaint("node1");
   assert.ok(!t.body.innerHTML.includes("Named GPU"));
   assert.match(t.body.innerHTML, /Look at its devices/);
-  t.ctx.FLEET.target = "home";
+  held = "";
   await t.ctx.nodeDevicesPaint("node1");
   assert.match(t.body.innerHTML, /Named GPU/);
   assert.equal(t.requests.length, 2);

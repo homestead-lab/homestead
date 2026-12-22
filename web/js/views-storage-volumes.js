@@ -173,7 +173,7 @@ function volumeProgressWatch() {
   if (live) return;
   volumeProgressPoll?.stop();
   volumeProgressPoll = UI.poll(async signal => {
-    const vols = await api("/api/volumes", { signal });
+    const vols = await api("/api/volumes", { signal, home: true });
     STATE.data.vols = vols;
     for (const x of vols) {
       const row = document.querySelector(`#views tr[data-vol="${CSS.escape(x.name)}"]`);
@@ -265,7 +265,7 @@ async function viewStorage() {
   // A paint that throws fails the load, as before, rather than leaving it unsettled.
   const drawn = async () => { while (queued) await queued; if (broken) throw broken; };
   // The path comes first and is written out, so the API contract test reads it.
-  const part = (path, key, label, fallback) => api(path)
+  const part = (path, key, label, fallback) => api(path, { home: true })
     .then(answer => { delete load.missed[key]; return answer; },
       e => { load.missed[key] = `${label}: ${e.message}`; return fallback; })
     .then(answer => { load.parts[key] = answer; draw(); });
@@ -274,7 +274,7 @@ async function viewStorage() {
   const parts = [part("/api/storage", "st", "totals", null),
     part("/api/storage/forecast", "forecast", "the forecast", null), part("/api/volumes/old-copies", "oldCopies", "old copies", []),
     part("/api/volumes/other", "others", "other volumes", [])];
-  volumes = await api("/api/volumes");
+  volumes = await api("/api/volumes", { home: true });
   if (!current()) return;
   load.volumes = volumes;
   draw();

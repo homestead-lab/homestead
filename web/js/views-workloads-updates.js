@@ -12,7 +12,7 @@ window.checkImageUpdates = async () => {
     while (watching) {
       await new Promise(r => setTimeout(r, 500));
       if (!watching) break;
-      const at = await api("/api/image-updates/scan-progress", { keep: true }).catch(e => ({ unread: e.message }));
+      const at = await api("/api/image-updates/scan-progress", { keep: true, home: true }).catch(e => ({ unread: e.message }));
       // The check goes on; the bar says this read failed, until the next one answers.
       if (at?.unread) {
         const bar = $("#scanprogress");
@@ -490,7 +490,7 @@ function reviewChanged(reviewed, fresh) {
    this app; the page repaints when its dialog is closed, or at once if not. */
 async function refreshAfterRollout() {
   try {
-    const [wl] = await Promise.all([api("/api/workloads"), new Promise(r => setTimeout(r, 1500)).then(() => loadImageUpdates(false, true))]);
+    const [wl] = await Promise.all([api("/api/workloads", { home: true }), new Promise(r => setTimeout(r, 1500)).then(() => loadImageUpdates(false, true))]);
     STATE.data.wl = wl;
   } catch (e) { return; }
   if (STATE.view !== "workloads") return;

@@ -104,6 +104,7 @@ async function api(path, opts) {
   diagnostic?.done(r.status, b?.operation?.id);
   if (readOnly && startedAt !== window.NAV_TOKEN) return abandoned();
   if (!r.ok) throw Object.assign(new Error((b && b.error) || r.statusText), { status: r.status, body: b });
+  window.fleetNote?.(b, opts);   // which cluster it is from, for what is kept
   if (b && b.operation && window.noteOperation) window.noteOperation(b.operation);
   return b;
 }
