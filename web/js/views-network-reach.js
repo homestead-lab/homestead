@@ -14,8 +14,9 @@
 const REACH_UNSEEN = "A proxy app, a tunnel found by no known image name, or one running on a host can also reach these apps. Homestead does not see those.";
 // Each group: its heading and its line, from the answer.
 const REACH_GROUPS = {
-  internet: [() => "Internet", () => "A tunnel route sends requests from the internet to these apps."],
+  internet: [() => "Internet", () => "A tunnel route or Tailscale Funnel sends requests from the internet to these apps."],
   lan: [() => "LAN", () => "Devices on the LAN can connect to these apps. The internet can too if the router forwards their ports."],
+  tailnet: [() => "Tailscale network", () => "Devices on the Tailscale network can connect to these apps when its access rules allow it."],
   unknown: [() => "Not known", () => "No path from outside was found, but some sources were not read. These apps may be reachable."],
   tunnel: [d => `No path found besides the ${reachTunnels(d).length > 1 ? "tunnels" : "tunnel"}`, d => reachTunnelLine(d)],
   cluster: [() => "No outside path found", () => `Homestead found no path from outside the cluster to these apps. It counts the routes of Traefik, Gateway API, Contour, Istio, Kong, OpenShift and APISIX without reading them, and does not look at any other ingress controller's own routes. Tunnels are found only by the image names cloudflared, tailscale, ngrok and newt, and only in the cluster. ${REACH_UNSEEN}`],
@@ -37,7 +38,7 @@ const REACH_SOURCE = { deployments: "Deployments", statefulsets: "StatefulSets",
 const REACH_KIND = { Deployment: "App", StatefulSet: "App", DaemonSet: "App on each host", VirtualMachine: "VM" };
 const REACH_ORPHAN = { none: "Service, no Deployment, StatefulSet, DaemonSet or VM matches",
   not_known: "Service, app not known", manual: "Service with no selector" };
-const REACH_NOT_READ = ["Tailscale Serve and Funnel", "any other ingress controller's own routes",
+const REACH_NOT_READ = ["Tailscale Serve and Funnel set up without an Ingress", "any other ingress controller's own routes",
   "pods that no Deployment, StatefulSet, DaemonSet or VM starts"];
 
 // "8080/TCP" shows as 8080; another protocol keeps its name.
@@ -47,6 +48,10 @@ const reachNumbers = ports => ports.map(reachPort).join(", ");
 const reachHostPort = (address, port) => `${address.includes(":") ? `[${address}]` : address}:${port}`;
 const reachAt = p => p.ports.length ? p.ports.map(port => reachHostPort(p.address, reachPort(port))).join(", ") : p.address;
 const reachOnHost = (p, any) => p.ports.length ? `${p.ports.length === 1 ? "Port" : "Ports"} ${reachNumbers(p.ports)} on ${any}` : "";
+
+const reachFunnel = p => p.funnel === "not_known" ? " · Funnel to the internet not known" : "";
+// The Tailscale operator serves an Ingress under its own name: a rule's host is not the address.
+const reachTailscaleIngress = p => `${p.address || "Address pending"}${p.path}`;
 
 /* Each kind of path: what it says, and the quiet line naming the object
    Homestead read to know it. */
@@ -60,6 +65,10 @@ const REACH_PATH = {
   lan_network: { main: p => `On LAN network ${p.network}`, how: p => `${p.via.name} · extra network card` },
   ingress: { main: p => `${p.host === "*" ? "Any host name" : p.host}${p.path}`,
     how: p => `Ingress ${p.via.name} · ${p.address || "address pending"}` },
+  tailnet: { main: p => p.address ? reachAt(p) : reachOnHost(p, "a Tailscale address") || "A Tailscale address",
+    how: p => `Service ${p.via.name} · Tailscale` },
+  tailnet_ingress: { main: reachTailscaleIngress, how: p => `Ingress ${p.via.name} · Tailscale${reachFunnel(p)}` },
+  funnel: { main: reachTailscaleIngress, how: p => `Ingress ${p.via.name} · Tailscale Funnel` },
   cluster_address: { main: p => p.address ? `Cluster address ${reachAt(p)}` : "No single cluster address",
     how: p => `Service ${p.via.name}` },
 };
@@ -75,6 +84,8 @@ const REACH_FIREWALL = {
 const REACH_NOT_COVERED = { host_network: "Firewall rules do not cover the host network.",
   lan: "Firewall rules do not cover LAN network cards." };
 
+// The groups of apps with a path from outside the cluster.
+const REACH_OUTSIDE = ["internet", "lan", "tailnet"];
 const reachKey = r => `${r.kind}/${r.namespace}/${r.name}`;
 const reachList = words => words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}` : words.join("");
 // The server's group, or Not known for a group this page does not know.
@@ -134,7 +145,7 @@ function reachRows(d) {
    app cannot be reached: some paths are not read at all. With system apps
    hidden it speaks of the apps shown only. */
 function reachHead(rows, d) {
-  const reachable = rows.filter(r => r.group === "internet" || r.group === "lan").length;
+  const reachable = rows.filter(r => REACH_OUTSIDE.includes(r.group)).length;
   if (reachable) return `${plural(reachable, "app")} can be reached from outside the cluster.`;
   return (d.apps || []).length > rows.length ? "Homestead found no path from outside the cluster to the apps shown."
     : "Homestead found no path from outside the cluster.";
@@ -146,7 +157,7 @@ function reachHead(rows, d) {
 function reachLine(d) {
   if (d?.error) return "Could not be read";
   const rows = reachVisible(d), count = test => rows.filter(test).length;
-  const reachable = count(r => r.group === "internet" || r.group === "lan");
+  const reachable = count(r => REACH_OUTSIDE.includes(r.group));
   const unknown = count(r => reachGroupOf(r) === "unknown"), tunnel = count(r => reachGroupOf(r) === "tunnel");
   const said = [reachable && `${reachable} reachable from outside`, unknown && `${unknown} not known`,
     tunnel && `${tunnel} with no path found besides the ${reachTunnels(d).length > 1 ? "tunnels" : "tunnel"}`].filter(Boolean).join(" · ");
@@ -162,7 +173,7 @@ function reachLine(d) {
    section, or any source that can hide a path, could not be read. */
 const REACH_ATTENTION = {
   node_port: [p => `${p.ports.length === 1 ? "port" : "ports"} ${reachNumbers(p.ports)} on every host`,
-    "A NodePort Service opens this port on every host's address. Check that this is meant."],
+    "The Service opens this port on every host's address. Check that this is meant."],
   host_port: [p => `${p.ports.length === 1 ? "port" : "ports"} ${reachNumbers(p.ports)} on its host`,
     "The app takes this port on its host's own address. Check that this is meant."],
   host_network: [() => "uses the host's network", "The app listens on its host's own addresses, outside the firewall rules."],
@@ -256,7 +267,7 @@ function reachGroupsHtml(rows, d) {
   return Object.entries(REACH_GROUPS).map(([key, [heading, said]]) => {
     const inGroup = rows.filter(r => reachGroupOf(r) === key);
     if (!inGroup.length) return "";
-    const caveat = key !== "lan" ? "" : reachRouteKinds(d).length ? ` ${REACH_ROUTE_CAVEAT}`
+    const caveat = !["lan", "tailnet"].includes(key) ? "" : reachRouteKinds(d).length ? ` ${REACH_ROUTE_CAVEAT}`
       : reachTunnels(d).length ? ` ${REACH_TUNNEL_CAVEAT}` : "";
     return `<div data-reach-group="${key}">${UI.section(heading(d), `<div class="dim small">${esc(said(d) + caveat)}</div>
       ${UI.table([{ label: "App" }, { label: "Paths in" }, { label: "Firewall" }, { label: "" }],
@@ -267,7 +278,8 @@ function reachGroupsHtml(rows, d) {
 function reachGuide() {
   return UI.guide("Where this comes from", `<p>Homestead reads Services, Ingresses, firewall rules and each app's settings: host ports, the host network and LAN addresses. It changes nothing and sends no request outside the cluster.</p>
     <p>Homestead cannot see the router, so it does not know which ports the router forwards from the internet.</p>
-    <p>A load balancer Service also opens its ports on every host's address, as a NodePort Service does. These are not listed apart.</p>
+    <p>A load balancer Service normally also opens its ports on every host's address, as a NodePort Service does. For a load balancer, these are listed only when its class is named tailscale.</p>
+    <p>A Service or an Ingress of the class named tailscale is shown on the Tailscale network, as is a Service marked tailscale.com/expose. Funnel is read from an Ingress only.</p>
     <p>Tunnels are found by their image's name: cloudflared, tailscale, ngrok and newt. A tunnel scaled to 0 still counts.</p>
     <p>Not read: ${esc(reachList(REACH_NOT_READ))}. Routes of Traefik, Gateway API, Contour, Istio, Kong, OpenShift and APISIX are counted, not read. When one exists or a count fails, apps with no other path are listed under Not known.</p>
     <p>Only Kubernetes NetworkPolicies are read as firewall rules. Cilium and Calico policies are not. Firewall rules filter traffic only when the network plugin enforces them. Homestead has not tested that here.</p>`);
@@ -275,9 +287,10 @@ function reachGuide() {
 
 function reachSummary(rows, d) {
   const count = group => rows.filter(r => reachGroupOf(r) === group).length;
-  const internet = count("internet"), unknown = count("unknown"), tunnel = count("tunnel");
+  const internet = count("internet"), tailnet = count("tailnet"), unknown = count("unknown"), tunnel = count("tunnel");
   return UI.summary({ head: `<b>${esc(reachHead(rows, d))}</b>`, parts: [
     internet ? { text: `${internet} from the internet`, note: true } : null,
+    tailnet ? { text: `${tailnet} from the Tailscale network`, note: true } : null,
     unknown ? { text: `${unknown} not known`, tone: reachDoubts(d).soft ? "" : "warn", run: `networkShow('reach',${jsq('[data-reach-group="unknown"]')})` } : null,
     // Information, not a warning: no path from the LAN was found.
     tunnel ? { text: `${tunnel} with no path found besides the ${reachTunnels(d).length > 1 ? "tunnels" : "tunnel"}`,

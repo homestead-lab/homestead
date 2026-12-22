@@ -98,9 +98,11 @@ linked cluster, which applies its own rules to them.
   Services that match no app; load balancer addresses, external IPs, cluster
   IPs, NodePort numbers, host ports and their host addresses, which apps use
   the host network, LAN addresses and network names; Ingress names, host
-  names, paths and addresses; the NetworkPolicies that select each app, and
-  which of them allow everything; which route groups hold any route or could
-  not be counted; and tunnel connectors by name, kind and tunnel type.
+  names, paths and addresses, and which Services and Ingresses open an app to
+  a Tailscale network or, with Funnel, the internet; the NetworkPolicies that
+  select each app, and which of them allow everything; which route groups hold
+  any route or could not be counted; and tunnel connectors by name, kind and
+  tunnel type.
   A read that failed is named with a fixed sentence, the error's type and,
   for an HTTP error, its status code; no error text from the cluster reaches
   a viewer or the log.
