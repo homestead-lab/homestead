@@ -226,9 +226,13 @@ def _path_names(ns, name):
 
 
 def workloads_page(request):
+    """The Apps list, as the role asking reads it."""
+    return rows_for_role(request.role if request else None, ROUTER.page("wl", get_workloads))
+
+
+def rows_for_role(role, rows):
     """The Apps list, with the path each app is checked at as the Edit form
     shows it to the role."""
-    rows, role = ROUTER.page("wl", get_workloads), request.role if request else None
     if LOG_VIEW.reads_as_written(role) or not isinstance(rows, list):
         return rows
     return [{**row, "answer_check": LOG_VIEW.named("", row["answer_check"])} if row.get("answer_check") else row

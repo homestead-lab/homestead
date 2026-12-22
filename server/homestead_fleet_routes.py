@@ -14,6 +14,7 @@ import homestead_nodes as NODES
 import homestead_routes as MODULE_ROUTES
 import homestead_storage as STORAGE
 import homestead_vm_list as VM_LIST
+import homestead_vms as VMS
 import homestead_workloads as WORKLOADS
 
 Reply, Cookie = MODULE_ROUTES.Reply, MODULE_ROUTES.Cookie
@@ -27,6 +28,9 @@ FLEET_LISTS = {
     "volumes": lambda: CACHE.cached("vol", 8, STORAGE.get_volumes),
     "flow": lambda: FLOW.view(),
 }
+# What a role reads of them, as the cluster's own list (/api/<what>) shows it.
+# A linked cluster is asked for that list with the role, so its rows are so too.
+FOR_ROLE = {"workloads": WORKLOADS.rows_for_role, "vms": VMS.for_role}
 
 
 def summary(request):
@@ -56,7 +60,8 @@ def gathered(what):
     """GET /api/fleet/all/<what>: the list from every linked cluster, and
     which of them did not answer."""
     def route(request):
-        rows, missing = FLEET.gather(what, FLEET_LISTS[what], request.user, request.role)
+        shown = FOR_ROLE.get(what, lambda role, rows: rows)
+        rows, missing = FLEET.gather(what, lambda: shown(request.role, FLEET_LISTS[what]()), request.user, request.role)
         return Reply(200, rows, headers=(("X-Homestead-Fleet-Missing", urllib.parse.quote(json.dumps(missing))),)
                      if missing else ())
     return route
