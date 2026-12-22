@@ -197,9 +197,10 @@ class ExpressionTimeTests(unittest.TestCase):
         self.assertEqual(3, len(d["errors"]))
         self.assertIn("the expression could not be run", d["errors"][0])
 
-    def test_an_expression_search_reads_few_containers_at_once(self):
-        # Matching is one child at a time; more readers would only hold
-        # their logs in memory while they wait (256Mi pod).
+    def test_a_search_reads_few_containers_at_once(self):
+        # Matching is one at a time for an expression; more readers would
+        # only hold their logs in memory while they wait (256Mi pod), and
+        # two searches can run together (a viewer's and an operator's).
         many = [app(f"a{i}", [pod(f"a{i}-1", (f"a{i}", "app"))]) for i in range(12)]
         lock, now, most = threading.Lock(), [0], [0]
 
@@ -211,11 +212,10 @@ class ExpressionTimeTests(unittest.TestCase):
             with lock:
                 now[0] -= 1
             return "2026-10-07T09:00:00Z hit\n"
-        LS.search(many, "h.t", read, regex=True)
-        self.assertLessEqual(most[0], LS.REGEX_READERS)
-        most[0] = 0
-        LS.search(many, "hit", read)
-        self.assertGreater(most[0], LS.REGEX_READERS, "plain text reads as many at once as before")
+        for query, regex in (("h.t", True), ("hit", False)):
+            most[0] = 0
+            LS.search(many, query, read, regex=regex)
+            self.assertLessEqual(most[0], LS.READERS, query)
 
 
 class OneAtATimeTests(unittest.TestCase):

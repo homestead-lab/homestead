@@ -18,6 +18,7 @@ import homestead_cdi_cleanup as CDI_CLEANUP
 import homestead_counters as COUNTERS
 import homestead_storage_journal as STORAGE_JOURNAL
 import homestead_job_steps as STEPS
+import homestead_log_view as LOG_VIEW
 import homestead_value_masks as MASKS
 import json
 import re
@@ -2491,8 +2492,8 @@ ROUTES = {
     ("POST", "/api/operations/storage-recovery/preview"): ("admin", _recover("storage", "preview")),
     ("POST", "/api/operations/storage-recovery/act"): ("admin", _recover("storage", "act")),
     ("GET", "/api/operations"): ("viewer", lambda request: snapshot()),
-    ("GET", "/api/operations/log"): ("viewer", lambda request: log((request.query.get("id") or [""])[0],
-                                                                 see_values=MASKS.sees_values(request.role))),
+    ("GET", "/api/operations/log"): ("viewer", lambda request: LOG_VIEW.for_role(request.role, log(
+        (request.query.get("id") or [""])[0], see_values=MASKS.sees_values(request.role)))),
     ("POST", "/api/operations/resume"): ("admin", lambda request: resume(request.body.get("id", ""))),
     ("POST", "/api/operations/cancel-plan"): ("operator", lambda request: cancel_plan(request.body.get("id", ""))),
 }
