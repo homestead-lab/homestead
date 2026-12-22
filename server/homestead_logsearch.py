@@ -15,7 +15,10 @@ and Python cannot stop a regular expression mid-match in a thread, so an
 expression is matched in a child process (run_regex), one at a time, within
 REGEX_SECONDS of matching for the whole search (a child's start-up is free).
 Each container's newest lines go first; when the time runs out the child is killed, what it matched so far is kept,
-and the answer names the apps that were only partly searched ("cut").
+and the answer names the apps that were only partly searched ("cut"). A role
+that reads logs with passwords hidden has a limit (SHOWN_SECONDS) for any search,
+and its searches take turns among themselves (_turn), never with those of a
+role that reads logs as written.
 """
 import contextlib
 import json
@@ -32,12 +35,16 @@ MAX_BYTES = 2 * 1024 * 1024        # per container
 MAX_LINE = 2000
 MAX_MATCHES = 500
 REGEX_SECONDS = 10                 # matching time an expression may take, per search
+SHOWN_SECONDS = 5                  # the same for a role that reads hidden lines, hiding them included
+TURN_SECONDS, TURNS = 15, 5        # its searches wait this long for their turn, this many at most
 READY_SECONDS = 5                  # a child not up by then could not be run
 STARTUP_FREE = 2                   # seconds of a child's start-up not charged to the search; the rest is
-REGEX_READERS = 2                  # containers read at once for an expression: matching is one at a time
+READERS = 2                        # containers read at once: each log held is some 12 MiB of memory, and a
+                                   # viewer's and an operator's search can run together
 WINDOWS = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
 _SLOW = re.compile(r"\([^)]*[*+|][^)]*\)\s*[*+{]")   # (a+)+, (a|aa)* and the like
 _ONE_AT_A_TIME = threading.Lock()   # each search reads up to MAX_PODS x MAX_BYTES
+_turns, _turn_ended = [], threading.Condition()
 _STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)$")
 
 
@@ -173,24 +180,33 @@ def targets(workloads, apps=None):
     return out
 
 
-def search(workloads, query, read, window="1h", apps=None, regex=False, case=False, now=None):
+def search(workloads, query, read, window="1h", apps=None, regex=False, case=False, now=None, shown=None, who=""):
     """Matching lines, newest first. read(ns, pod, container, since_seconds,
-    limit_bytes) returns that container's log text with timestamps."""
+    limit_bytes) returns that container's log text with timestamps. shown,
+    when given, is a line as the person asking reads it (homestead_log_view):
+    every line is put through it, newest first, and the text as shown is
+    matched. That and the matching share SHOWN_SECONDS, and who asks waits
+    for a turn (exclusive)."""
     match = matcher(query, regex, case)
     since = WINDOWS.get(window)
     if not since:
         raise ValueError("choose 15m, 1h, 6h or 24h")
-    with exclusive():
-        return _search(workloads, match, since, read, window, apps, now, _Budget(query, case) if regex else None)
+    limit = REGEX_SECONDS if shown is None else min(SHOWN_SECONDS, REGEX_SECONDS)
+    with exclusive(None if shown is None else who or ""):
+        return _search(workloads, match, since, read, window, apps, now,
+                       _Budget(query, case, limit) if regex or shown is not None else None, regex=regex, shown=shown,
+                       limit=limit)
 
 
 class _Budget:
-    """One search's REGEX_SECONDS of expression matching, one child at a
-    time: a thread waiting for its turn spends none of it, and once it is
-    spent nothing more is started."""
+    """One search's seconds (limit) of expression matching, and of putting
+    lines as the person asking reads them, one container at a time: a thread
+    waiting for its turn spends none of it, and once it is spent nothing
+    more is started."""
 
-    def __init__(self, query, case):
-        self.query, self.case, self.left, self.lane = query, case, REGEX_SECONDS, threading.Lock()
+    def __init__(self, query, case, limit=None):
+        self.query, self.case, self.lane = query, case, threading.Lock()
+        self.left = REGEX_SECONDS if limit is None else limit
 
     def run(self, lines):
         with self.lane:
@@ -202,12 +218,32 @@ class _Budget:
             self.left -= spent             # matching time, and start-up beyond STARTUP_FREE
             return hits, checked
 
+    def shown(self, lines, show, match=None):
+        """(the first of lines, each as show(line) and cut to MAX_LINE, that
+        the time left is enough for; the indexes of those that match)."""
+        out, hits = [], []
+        with self.lane:
+            began = time.monotonic()
+            for line in lines:
+                if time.monotonic() - began >= self.left:
+                    break
+                out.append(show(line)[:MAX_LINE])     # before it is cut: a cut never shows more
+                if match is not None and match(out[-1]):
+                    hits.append(len(out) - 1)
+            self.left -= time.monotonic() - began
+        return out, hits
+
 
 @contextlib.contextmanager
-def exclusive():
+def exclusive(who=None):
     """One log search at a time, shared with whatever else reads logs on
     someone's request (a log alert's preview): it refuses at once rather
-    than queueing behind a running search."""
+    than queueing behind a running search. For someone whose role reads
+    hidden lines, who names them and they take turns instead (_turn)."""
+    if who is not None:
+        with _turn(who):
+            yield
+        return
     if not _ONE_AT_A_TIME.acquire(blocking=False):
         raise ValueError("Another log search is running. Try again in a moment.")
     try:
@@ -216,7 +252,30 @@ def exclusive():
         _ONE_AT_A_TIME.release()
 
 
-def _search(workloads, match, since, read, window, apps, now, budget=None):
+@contextlib.contextmanager
+def _turn(who):
+    """One at a time, in the order they asked, each person at most once: one
+    who searches again and again is behind everyone already waiting. Refused
+    after TURN_SECONDS, or when TURNS are running and waiting."""
+    with _turn_ended:
+        if who in _turns:
+            raise ValueError("Your earlier log search is still running. Try again in a moment.")
+        if len(_turns) >= TURNS:
+            raise ValueError("Several log searches are running. Try again in a moment.")
+        _turns.append(who)
+    try:
+        with _turn_ended:
+            if not _turn_ended.wait_for(lambda: _turns[0] == who, TURN_SECONDS):
+                raise ValueError("Another log search is running. Try again in a moment.")
+        yield
+    finally:
+        with _turn_ended:
+            _turns.remove(who)
+            _turn_ended.notify_all()
+
+
+def _search(workloads, match, since, read, window, apps, now, budget=None, regex=False, shown=None,
+            limit=REGEX_SECONDS):
     every = targets(workloads, apps)
     asked, skipped = every[:MAX_PODS], max(0, len(every) - MAX_PODS)
     errors, full, cut = [], [], []
@@ -234,25 +293,32 @@ def _search(workloads, match, since, read, window, apps, now, budget=None):
         for raw in text.splitlines():
             stamp = _STAMP.match(raw)
             at, line = (stamp.group(1), stamp.group(2)) if stamp else ("", raw)
-            lines.append((at, line[:MAX_LINE]))
-        if budget is None:
-            hits = [i for i, (_at, line) in enumerate(lines) if match(line)]
-        else:
+            lines.append((at, line if shown is not None else line[:MAX_LINE]))
+        if budget is not None:
             lines.reverse()            # newest first: a cut keeps the newest
+        partly = False
+        if shown is not None:
+            seen, hits = budget.shown([line for _at, line in lines], shown, None if regex else match)
+            partly = len(seen) < len(lines)
+            lines = [(at, line) for (at, _line), line in zip(lines, seen)]
+        if shown is None and not regex:
+            hits = [i for i, (_at, line) in enumerate(lines) if match(line)]
+        elif regex:
             try:
                 hits, checked = budget.run([line for _at, line in lines])
             except ValueError as error:
                 errors.append(f"{app} ({pod}): {error}")
                 return []
-            if checked < len(lines):
-                cut.append(app)
+            partly = partly or checked < len(lines)
+        if partly:
+            cut.append(app)
         return [{"at": lines[i][0], "ns": ns, "app": app, "pod": pod, "container": container, "line": lines[i][1]}
                 for i in hits]
 
-    with ThreadPoolExecutor(max_workers=8 if budget is None else REGEX_READERS) as pool:
+    with ThreadPoolExecutor(max_workers=READERS) as pool:
         found = [row for rows in pool.map(one, asked) for row in rows]
     found.sort(key=lambda r: stamp_key(r["at"]), reverse=True)
     return {"matches": found[:MAX_MATCHES], "total": len(found), "truncated": len(found) > MAX_MATCHES,
             "asked": len(asked), "skipped_pods": skipped, "errors": errors, "capped": sorted(set(full)),
-            "cut": sorted(set(cut)), "cut_seconds": REGEX_SECONDS,
+            "cut": sorted(set(cut)), "cut_seconds": limit,
             "window": window, "searched_at": round(now or time.time())}

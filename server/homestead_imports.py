@@ -44,6 +44,7 @@ import homestead_capacity_review as SOURCE_REVIEW
 import homestead_passthrough as PASSTHROUGH
 import homestead_vm_network as VMNETWORK
 import homestead_routes
+import homestead_log_view as LOG_VIEW
 import homestead_value_masks as MASKS
 
 kget = ksend = create_pvc = build_deployment = None
@@ -739,7 +740,8 @@ ROUTES = {
     ("GET", "/api/images/vm"): ("viewer", lambda request: MASKS.for_role(
         request.role, homestead_routes.cached("vmimages", 15, VM_CREATE.vm_image_cache))),
     ("GET", "/api/images"): ("viewer", lambda request: homestead_routes.cached("imgcache", 30, IMAGES.image_cache)),
-    ("GET", "/api/schedules"): ("viewer", lambda request: homestead_routes.cached("cron", 8, SCHEDULED_JOBS.list_jobs)),
+    ("GET", "/api/schedules"): ("viewer", lambda request: LOG_VIEW.for_role(
+        request.role, homestead_routes.cached("cron", 8, SCHEDULED_JOBS.list_jobs))),
     ("POST", "/api/sources/measure"): ("admin", lambda request: CONTAINER_IMPORT.measure_source_paths(request.body.get("name"), request.body.get("paths") or [], request.body.get("seconds", 25))),
     ("POST", "/api/sources"): ("admin", lambda request: {"ok": True, "sources": add_source(request.body["name"], request.body["host"], request.body["user"], request.body.get("password"), request.body.get("kind", "unraid"), request.body.get("base_path", "/mnt/user/appdata"), request.body.get("port", 22))}),
     ("POST", "/api/sources/delete"): ("admin", lambda request: {"ok": True, "sources": del_source(request.body["name"])}),

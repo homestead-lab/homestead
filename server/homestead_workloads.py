@@ -39,6 +39,7 @@ import homestead_network_inventory as INV
 import homestead_operations as OPS
 import homestead_outage as OUTAGE
 import homestead_value_masks as MASKS
+import homestead_log_view as LOG_VIEW
 import homestead_place as PLACE
 import homestead_priority as PRIORITY
 import homestead_privileges as PRIV
@@ -178,6 +179,11 @@ def logs(request):
         need = MASKS.reveal_role()
         return ROUTER.Reply(403, {"error": f"Helm's install logs can show a chart's values, so they need the {need} role.",
                                   "role": need})
+    # Below the role that may edit apps: no system namespace's log, and
+    # every line with its passwords and tokens hidden (homestead_log_view).
+    as_written = LOG_VIEW.reads_as_written(request.role)
+    if not as_written and LOG_VIEW.system(ns):
+        return ROUTER.Reply(403, LOG_VIEW.refusal(ns))
     if not container:
         # A pod with more than one container has to be told which;
         # asking without a name is a 400 from Kubernetes.
@@ -185,7 +191,8 @@ def logs(request):
         names = [c.get("name") for c in spec.get("containers", []) or []]
         container = names[0] if names else ""
     try:
-        return ROUTER.Reply(200, _tail(ns, pod, container, tail), "text/plain; charset=utf-8")
+        text = _tail(ns, pod, container, tail)
+        return ROUTER.Reply(200, text if as_written else LOG_VIEW.viewed(text, (ns, pod, container)), "text/plain; charset=utf-8")
     except urllib.error.HTTPError as error:
         return ROUTER.Reply(409 if error.code in (400, 404) else error.code,
                             {"error": logs_refusal(error, pod, container)})
@@ -196,11 +203,20 @@ def logs(request):
 
 
 def search_logs(request):
+    """Matching lines across apps. Below the role that may edit apps the
+    lines are matched as that role reads them (homestead_log_view), and
+    system namespaces are left out."""
     apps = [a for a in _arg(request, "apps").split(",") if a]
-    return LOGSEARCH.search(
-        ROUTER.cached("wl", 5, get_workloads), _arg(request, "q"), logsearch_read,
+    workloads, shown, gone = ROUTER.cached("wl", 5, get_workloads), None, []
+    if not LOG_VIEW.reads_as_written(request.role):
+        (workloads, gone), shown = LOG_VIEW.viewable(workloads, request.role, apps), LOG_VIEW.line
+    answer = LOGSEARCH.search(
+        workloads, _arg(request, "q"), logsearch_read,
         window=_arg(request, "window", "1h"), apps=apps,
-        regex=_arg(request, "regex") == "1", case=_arg(request, "case") == "1")
+        regex=_arg(request, "regex") == "1", case=_arg(request, "case") == "1", shown=shown, who=request.user)
+    if gone:
+        answer["errors"] = [LOG_VIEW.left_out(app) for app in gone] + answer["errors"]
+    return answer
 
 
 def _path_names(ns, name):
