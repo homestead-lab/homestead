@@ -23,7 +23,9 @@ with no such mark from the minute before it was made outside Homestead
 
 Values that may be secret are never kept in the readable summary: an
 environment variable from a Secret is "from Secret x", and a plain one whose
-name looks like a password or token is "(hidden)". The settings kept for undo
+name looks like a password or token is "(hidden)"; below the reveal role
+an address in a value is shown as Resources shows it, its login hidden
+(homestead_value_masks). The settings kept for undo
 are the pod template as it was, which is what Kubernetes itself already holds.
 
 The history is a file on the data volume, written only when something changed,
@@ -46,6 +48,7 @@ import time
 import homestead_names as NAMES
 import homestead_routes
 import homestead_shared as SHARED
+import homestead_value_masks as MASKS
 
 DATA_DIR = "/data"
 TEMPLATES = "change-templates"      # the settings kept for undo, a file each, named by digest
@@ -652,7 +655,9 @@ def undo(body):
 ROUTES = {
     ("POST", "/api/changes/undo/preview"): ("operator", lambda request: undo_preview(request.body)),
     ("POST", "/api/changes/undo"): ("operator", lambda request: undo(request.body)),
-    ("GET", "/api/changes"): ("viewer", lambda request: {"entries": history((request.query.get("ns") or [""])[0] or None, (request.query.get("name") or [""])[0] or None)}),
+    # A plain value's before and after, as Resources shows it to the role (an address's login hidden).
+    ("GET", "/api/changes"): ("viewer", lambda request: MASKS.for_role(request.role, {"entries": history(
+        (request.query.get("ns") or [""])[0] or None, (request.query.get("name") or [""])[0] or None)})),
 }
 
 

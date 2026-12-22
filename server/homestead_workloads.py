@@ -213,13 +213,15 @@ def edit_form(request):
     ns, name = _path_names(request.query["ns"][0], request.query["name"][0])
     deployment = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
     payload = workload_edit_payload(ns, name, deployment)
-    return payload if may_see_secret_values(request.role, deployment, ns) else ENVSEC.mask(payload)
+    return payload if may_see_secret_values(request.role, deployment, ns) else ENVSEC.read_only(payload)
 
 
 def may_see_secret_values(role, deployment, ns):
-    """Values the app keeps in its own Secret go only to someone who could
-    save the form (POST /api/edit) for this workload. Revealing a Secret
-    anywhere else is admin-only; everyone else gets the names, masked."""
+    """Values the app keeps in its own Secret, and addresses with their
+    logins, go only to someone who could save the form (POST /api/edit) for
+    this workload, so a mask is never saved over a value. Revealing a Secret
+    anywhere else is admin-only; everyone else gets the names, masked, and
+    the addresses as Resources shows them."""
     if not AUTH.allows(role, ROUTES[("POST", "/api/edit")][0]):
         return False
     try:

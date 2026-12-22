@@ -17,6 +17,8 @@ import re
 import sys
 import urllib.error
 
+import homestead_value_masks as MASKS
+
 ANNOTATION = "homestead.io/env-secret"
 LABEL = "homestead.io/env-for"
 # A name ending in PASS is a password written as one word (DBPASS, ROOTPASS,
@@ -436,6 +438,16 @@ def mask(payload):
         container["secret_env_hidden"] = bool(held)
     if payload.get("containers") and "env" in payload:
         payload["env"] = payload["containers"][0]["env"]
+    return payload
+
+
+def read_only(payload):
+    """The Edit form as someone who may not save it sees it, in place;
+    returns it: Secret-held values masked (mask()), and every address
+    anywhere in it - plain environment values, seed files, an init
+    container's command line - without its login and credentials, as
+    Resources shows them below the reveal role (homestead_value_masks)."""
+    MASKS.strip_in_place(mask(payload))
     return payload
 
 
