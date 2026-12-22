@@ -125,7 +125,12 @@ def check_first(first):
                          "Review the upgrade again to choose a different first host.")
 
 
-def preflight(steps, *, downtime=None):
+def preflight(steps, *, downtime=None, stopping=None):
+    """What would stop each kernel step's restart, and the one-copy volumes it
+    may leave. stopping, when given, gets each host's apps marked to stop while
+    it restarts (homestead_host_restart): {host: {"names", "text"}}, which the
+    move's review says and its token covers. They are never a reason here."""
+    import homestead_host_restart as HOST_RESTART
     import homestead_os_rollout as rollout
     blocked = []
     remaining = {}
@@ -134,7 +139,9 @@ def preflight(steps, *, downtime=None):
             continue
         name = step["node"]
         why, _, reasons = rollout.restart_check(name, False)
-        # Apps marked to stop while their host restarts are said, never a reason (homestead_host_restart).
+        names = [n for r in reasons if r.get("kind") == "will-stop" for n in r.get("names") or []]
+        if names and stopping is not None:
+            stopping[name] = {"names": names, "text": HOST_RESTART.said(names)}
         reasons = [r for r in reasons if r.get("kind") != "will-stop"]
         if why and reasons and all(
                 (r.get("kind") == "one-copy-left" and r.get("remaining"))
@@ -154,10 +161,13 @@ def preflight(steps, *, downtime=None):
 
 
 def check_restarts(plan, steps):
-    downtime = {}
-    blocked, remaining = preflight(steps, downtime=downtime)
+    downtime, stopping = {}, {}
+    blocked, remaining = preflight(steps, downtime=downtime, stopping=stopping)
     if blocked:
         raise ValueError(blocked[0]["reason"])
+    if any(plan.get("will_stop", {}).get(step["node"]) != stopping.get(step["node"])
+           for step in steps if step["part"] == "kernel"):
+        raise ValueError("The apps that stop while a host restarts changed. Review the move again.")
     if any(plan.get("downtime", {}).get(step["node"]) != downtime.get(step["node"])
            for step in steps if step["part"] == "kernel"):
         raise ValueError("The disks or apps affected by downtime changed. Review the move again.")
