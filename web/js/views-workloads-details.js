@@ -20,7 +20,7 @@ function workloadDetailNotice(w, update) {
   if (problem) parts.push(UI.callout(problem.tone, `${w.name} ${problem.word}`, esc(problem.line)));
   if (pull) parts.push(pullBar(pull));
   if (update?.available && !updateOwner(update)) parts.push(UI.callout("info", "An image update is ready",
-    `${esc(imageShortHtml(w.images))} has a newer build. <button type="button" class="linkish" data-need="operator" onclick="imageUpdateReview(${ns},${name})">Review the update ›</button>`));
+    `${imageShortHtml(w.images)} has a newer build. <button type="button" class="linkish" data-need="operator" onclick="imageUpdateReview(${ns},${name})">Review the update ›</button>`));
   return parts.join("");
 }
 

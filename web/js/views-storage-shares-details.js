@@ -76,15 +76,16 @@ function shareActionItems(s) {
   ].filter(Boolean);
 }
 
-/* Who can use a share, in words: guests or a user, read or write, the bin, NFS. */
+/* Who can use a share, in words: guests or a user, read or write, the bin, NFS.
+   A value is HTML, as UI.facts takes it. */
 function shareAccessRows(s) {
   const writes = s.read_only ? "Read only" : "Read and write";
   return [
     s.public ? ["Guests", `${writes}, no password`, "user"] : [`${s.user} users`, writes, "user"],
     s.public && s.user && [`${s.user} users`, writes, "user"],
-    !s.read_only && ["Recycle bin", !s.recycle ? "Off: deleted files are gone at once" : s.recycle_days ? `Deleted files kept ${s.recycle_days} days` : "Deleted files kept until the bin is emptied", "trash"],
+    !s.read_only && ["Recycle bin", !s.recycle ? "Off: deleted files are gone at once" : s.recycle_days ? `Deleted files kept ${esc(s.recycle_days)} days` : "Deleted files kept until the bin is emptied", "trash"],
     s.nfs_clients && ["Also over NFS", `<span class="mono">${esc(shareNfsPath(s) || s.nfs_clients)}</span>`, "network"],
-  ].filter(Boolean).map(([label, value, iconName]) => [label, value.startsWith("<") ? value : esc(value), iconName]);
+  ].filter(Boolean);
 }
 
 /* Overview (the mockup): what to look at first, then where it is reached and stored. */

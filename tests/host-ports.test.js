@@ -38,7 +38,7 @@ test("a plain host with one NIC draws without a bond or bridge", () => {
   assert.ok(out.includes("eth0"));
   assert.ok(!out.includes("dg-bond"));
   assert.ok(!out.includes("dg-bridge"));
-  assert.ok(out.includes("this host's address"));
+  assert.ok(out.includes("this host&#39;s address"));
 });
 
 test("an LACP bond draws both members as active", () => {
