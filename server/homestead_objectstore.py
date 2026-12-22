@@ -65,6 +65,7 @@ _target_lock = threading.RLock()
 import homestead_platform as PLATFORM
 import homestead_network_services as SVC
 import homestead_network_inventory as INV
+import homestead_log_view as LOG_VIEW
 import homestead_longhorn as LH
 import homestead_longhorn_target as BACKUP_TARGET
 import homestead_move as MOVE
@@ -198,7 +199,7 @@ def _volume_problem(claim):
         return ""
     for condition in (item.get("status") or {}).get("conditions") or []:
         if condition.get("type") == "Scheduled" and condition.get("status") == "False":
-            return condition.get("message") or condition.get("reason") or "Longhorn cannot place its copies"
+            return LOG_VIEW.outside(condition.get("message") or condition.get("reason")) or "Longhorn cannot place its copies"
     return ""
 
 

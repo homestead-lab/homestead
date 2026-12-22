@@ -15,6 +15,7 @@ from functools import wraps
 import urllib.error
 
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_csi_restore as CSI
 import homestead_files as FILES
 import homestead_pod_exec as POD_EXEC
@@ -265,7 +266,7 @@ def status(namespace, name):
     for obj in (record, snapshot):
         error = (obj or {}).get("status", {}).get("error", {}) or {}
         if error:
-            return {**result, "state": "failed", "message": str(error.get("message", error))}
+            return {**result, "state": "failed", "message": LOG_VIEW.outside(error.get("message", error))}
     phase = (pod or {}).get("status", {}).get("phase")
     if phase in ("Failed", "Succeeded"):
         return {**result, "state": "failed", "message": "The temporary file browser stopped. Close it to clean up."}
@@ -293,7 +294,7 @@ def status(namespace, name):
             waiting = c.get("message") or waiting
     for c in (pod or {}).get("status", {}).get("containerStatuses", []):
         waiting = c.get("state", {}).get("waiting", {}).get("message") or waiting
-    return {**result, "state": "preparing", "stage": stage, "percent": percent, "message": waiting}
+    return {**result, "state": "preparing", "stage": stage, "percent": percent, "message": LOG_VIEW.outside(waiting)}
 
 
 def _clone(pvc, plan, name, require_method=True):

@@ -42,6 +42,7 @@ import homestead_automatic_updates as AUTO
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_history as HISTORY
 import homestead_kernel_combination as KERNEL_COMBINATION
+import homestead_log_view as LOG_VIEW
 import homestead_os_package_policy as PACKAGE_POLICY
 import homestead_lhcapacity as LHCAP
 import homestead_os_canary as CANARY
@@ -1647,8 +1648,10 @@ def report(choices=False):
     p = platform(30) or {}
     hosts = host_os.report()
     found = {"applies": not p.get("harvester") and p.get("distribution") in ("k3s", "rke2"),
-             "settings": settings(state), "automatic": AUTO.view(state), "rollout": state.get("rollout"), "last": state.get("last_rollout"),
-             "window_skip": state.get("window_skip") if settings(state)["schedule"]["enabled"] else None,
+             "settings": settings(state), "automatic": LOG_VIEW.everywhere(AUTO.view(state)),
+             # Shown to viewers: what a host or Kubernetes said in it reads as in the job.
+             "rollout": LOG_VIEW.everywhere(state.get("rollout")), "last": LOG_VIEW.everywhere(state.get("last_rollout")),
+             "window_skip": LOG_VIEW.everywhere(state.get("window_skip")) if settings(state)["schedule"]["enabled"] else None,
              **{k: v for k, v in hosts.items() if k in ("hosts", "every_s", "checking")}}
     if found.get("rollout") and "security_health" in found["rollout"]:
         found["rollout"] = {key: val for key, val in found["rollout"].items() if key != "security_health"}
@@ -1677,7 +1680,7 @@ def title(rollout):
 def stop_asked():
     rollout = stop()
     node = rollout.get("node") or {}
-    return {"ok": True, "rollout": rollout,
+    return {"ok": True, "rollout": LOG_VIEW.everywhere(rollout),
             "detail": (f"Stopping now. {node.get('name')} does not restart by itself. It keeps its updates and waits to be restarted."
                        if node.get("waiting") else "Stopping once the host being updated is done")}
 
@@ -1882,7 +1885,7 @@ def continue_preview(now=None, fresh=False):
     review = preview([canary] + rest, first=canary, source="the stopped update's first host", soak=soak, fresh=fresh)
     first = review["first_host"]["name"] or canary
     review.update(canary=first, credit_s=_credit(canary, now or time.time(), soak) if first == canary else 0,
-                  stopped=rollout.get("message") or "", continues=rollout.get("id"))
+                  stopped=LOG_VIEW.outside(rollout.get("message")), continues=rollout.get("id"))
     return review
 
 

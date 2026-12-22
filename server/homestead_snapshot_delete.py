@@ -8,6 +8,7 @@ import re
 import time
 
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_operations as OPS
 import homestead_storage_guard as STORAGE_GUARD
 
@@ -109,7 +110,7 @@ def engine_progress(volume, engines):
             except (ValueError, TypeError, KeyError):
                 pct = None
             replicas.append({"replica": name, "active": bool(row.get("isPurging")),
-                             "percent": pct, "error": str(row.get("error") or "")})
+                             "percent": pct, "error": LOG_VIEW.outside(row.get("error"))})
     active = [r for r in replicas if r["active"]]
     return {"volume": volume, "known": bool(engines), "active": bool(active),
             "percent": min(r["percent"] for r in active) if active and all(r["percent"] is not None for r in active) else None,

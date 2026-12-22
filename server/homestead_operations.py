@@ -265,8 +265,8 @@ def transaction():
 # A job's message and the steps of its Log are shown in the job tray, the
 # API and alerts. Text from outside Homestead in them (a disk import's status,
 # a status check's error) is shown as /api/vm-disks shows a disk import's
-# status (MASKS.strip_url_secrets) and as alerts show an error
-# (homestead_alerts' rules for values named like a password, key or token);
+# status (homestead_log_view's rule, here for every role) and as alerts show an
+# error (homestead_alerts' rules for values named like a password, key or token);
 # names, addresses and the reason stay. Both are best effort. Whitespace is
 # squeezed first, as the rules read words; only the first MESSAGE_READ
 # characters are read, so a long text costs no more than a short one, and a
@@ -278,7 +278,8 @@ MESSAGE_READ = 4 * MESSAGE_CUT
 @functools.lru_cache(maxsize=1024)
 def _plain(text):
     import homestead_alerts as ALERTS
-    return ALERTS._hidden_more(MASKS.strip_url_secrets(text))
+    # A private key first: its first line is not read as the value of a name before it.
+    return LOG_VIEW.outside(ALERTS._hidden_more(MASKS.strip_url_secrets(LOG_VIEW.blocks(text)), shared=True))
 
 
 def plain_message(message):
@@ -295,9 +296,10 @@ _NAME_ENDS = re.compile(r"[:=](?:\s*[|>][-+]?)?$")
 def output_lines(lines, keep=None):
     """What a host or pod printed, as the lines a job's Log shows: each on one
     line, blank ones left out, a line ending in a name and its separator joined
-    to the next; the last keep of them."""
+    to the next; the last keep of them. The inside of a private key is hidden
+    here, while its lines are together."""
     out, carry = [], ""
-    for line in (part for given in lines or () for part in str(given or "").splitlines()):
+    for line in LOG_VIEW.blocks("\n".join(str(given or "") for given in lines or ())).splitlines():
         line = " ".join(line.split())
         if not line:
             continue
@@ -1987,7 +1989,7 @@ def cancel_plan(operation_id):
     plan = _plan_for(item)
     return {"id": item["id"], "kind": item.get("kind", ""), "title": item.get("title", ""),
             "status": item.get("status", ""), "progress": item.get("progress", 0),
-            "message": item.get("message", ""), "resource": item.get("resource") or {},
+            "message": plain_message(item.get("message", "")), "resource": item.get("resource") or {},
             "cleanup": item.get("status") == "failed", **plan}
 
 
@@ -2392,7 +2394,7 @@ def _run_cancel(operation_id, work, plan, chosen, before, by, lead=""):
                 _finish(match, "cancelled", match.get("progress", 0), message)
             _write(items)
     advance_soon()
-    return {"ok": True, "id": operation_id, "detail": message,
+    return {"ok": True, "id": operation_id, "detail": plain_message(message),
             "operation": _public(match) if match else None}
 
 
@@ -2430,7 +2432,7 @@ def log(operation_id, see_values=True):
         try:
             sources = reader(item) or []
         except Exception as error:
-            sources = [{"title": "Output", "text": "", "note": f"could not be read: {error}"[:300]}]
+            sources = [{"title": "Output", "text": "", "note": f"could not be read: {plain_message(str(error))}"[:300]}]
     for source in sources:
         if (source.pop("helm_values", False) or item.get("kind") == "helm") and not see_values and source.get("text"):
             source.update(text="", note=f"Helm's output can show the chart's values, so it needs the "

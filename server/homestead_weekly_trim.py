@@ -31,6 +31,7 @@ import time
 import urllib.error
 
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_longhorn as LH
 import homestead_longhorn_jobs as LH_JOBS
 import homestead_names as NAMES
@@ -318,7 +319,7 @@ def _finish(ref):
             "skipped": list(ref.get("skipped") or []) + [{**row(d), "why": d["why"]} for d in done
                                                           if d["outcome"] == "skipped"],
             "unconfirmed": [{**row(d), "why": d["why"]} for d in done if d["outcome"] == "unconfirmed"],
-            "failed": [{**row(d), "message": d["why"]} for d in done if d["outcome"] == "failed"]}
+            "failed": [{**row(d), "message": LOG_VIEW.outside(d["why"])} for d in done if d["outcome"] == "failed"]}
     if ref.get("only"):
         return _finish_one(ref, last)
     _update(lambda state: state.update(last=last))
@@ -506,7 +507,7 @@ def view():
         upcoming += WEEK                    # that week has had its run (due())
     rows = state.get("left_out") if isinstance(state.get("left_out"), dict) else {}
     return {"enabled": enabled, "next": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(upcoming)) if enabled else "",
-            "last": state.get("last"), "running": _running(), "theirs": mine, "weekday": weekday, "hour": hour,
+            "last": LOG_VIEW.everywhere(state.get("last")), "running": _running(), "theirs": mine, "weekday": weekday, "hour": hour,
             "left_out": [{"volume": name, "pvc": (row or {}).get("pvc", "")} for name, row in sorted(rows.items())]}
 
 
@@ -639,7 +640,7 @@ def issues(state):
             continue                    # left out since: an admin's choice, not a fault
         name = failed.get("pvc") or failed.get("volume") or "a volume"
         out.append({"severity": "degraded", "kind": "Trim", "name": name,
-                    "reason": weekly_trim_reason(failed.get("message"), DAY_NAMES[slot_of(state)[0]])})
+                    "reason": LOG_VIEW.outside(weekly_trim_reason(failed.get("message"), DAY_NAMES[slot_of(state)[0]]))})
     return out
 
 

@@ -8,6 +8,7 @@ and the routes stay there.
 """
 import json
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_longhorn_access as ACCESS
 import homestead_names as NAMES
 import homestead_self as SELF
@@ -231,7 +232,7 @@ def refusal(body, fallback=""):
     except ValueError:
         found = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)', text)
         full = found.group(1).replace('\\"', '"') if found else ("" if text.lstrip().startswith(("{", "[")) else text)
-    full = re.sub(r"\s+", " ", full).strip()
+    full = LOG_VIEW.outside(re.sub(r"\s+", " ", full).strip())
     said = re.sub(r"^unable to trim filesystem for volume \S+:\s*", "", full)
     if re.search(r"DeadlineExceed|deadline exceeded|context deadline", said, re.I):
         summary = "it timed out"

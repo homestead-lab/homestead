@@ -14,6 +14,7 @@ import copy
 import time
 
 import homestead_capacity_review as REVIEW
+import homestead_log_view as LOG_VIEW
 import homestead_reclass_handoff as HANDOFF
 import homestead_storage_journal as JOURNAL
 import homestead_storage_workflow as WORKFLOW
@@ -112,7 +113,7 @@ def _snapshot(item, read, actor, helper_admission, restart_admission, runtime_ch
         trial = _set_aside(copy.deepcopy(item))
         trial["ref"]["handoff_phase"] = "rollback"
         found = WORKFLOW.inspect(trial, helper_admission, restart_admission, runtime_check=runtime_check)
-        rollback.update(next_write=found["next_write"], decisions=found["decisions"], message=found.get("message", ""),
+        rollback.update(next_write=found["next_write"], decisions=found["decisions"], message=LOG_VIEW.outside(found.get("message", "")),
                         blockers=sorted(set(common + found["blockers"] +
                                             [r for d in found["decisions"] for r in d["blockers"]])))
         warnings.extend(sorted({w for d in found["decisions"] for w in d["warnings"]} - set(warnings)))
@@ -124,7 +125,7 @@ def _snapshot(item, read, actor, helper_admission, restart_admission, runtime_ch
                "rollback": can_rollback, "pause": can_pause}
     plan = {"id": item["id"], "claim": ref["claim"], "namespace": ref["namespace"],
             "from_class": ref.get("from_class"), "to_class": ref["target"],
-            "phase": phase, "awaiting_cutover": bool(ref.get("awaiting_cutover")), "status": item.get("status"), "message": ref.get("storage_hold") or inspection.get("message", ""),
+            "phase": phase, "awaiting_cutover": bool(ref.get("awaiting_cutover")), "status": item.get("status"), "message": LOG_VIEW.outside(ref.get("storage_hold") or inspection.get("message", "")),
             **{"can_" + action: value for action, value in allowed.items()},
             "blockers": sorted(set(blockers)), "warnings": warnings, "resources": rows, "requires_confirmation": True,
             "next_write": inspection["next_write"],

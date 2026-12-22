@@ -73,7 +73,7 @@ def _volume_health_reason(volume):
         conditions.append({"type": condition.get("type", ""),
                            "status": condition.get("status", ""),
                            "reason": condition.get("reason", ""),
-                           "message": (condition.get("message") or "")[:300]})
+                           "message": LOG_VIEW.outside(condition.get("message"), 300)})
     # Longhorn's volume conditions do not share a polarity: Scheduled is False
     # when replicas cannot be placed, while WaitForBackingImage is False in the
     # ordinary case of a volume that has no backing image to wait for. Reading
@@ -82,7 +82,7 @@ def _volume_health_reason(volume):
                if (row["status"] == "False" and row["type"] == "Scheduled")
                or (row["status"] == "True" and row["type"] in ("TooManySnapshots",
                                                                "WaitForBackingImage"))]
-    scheduling = annotations.get("longhorn.io/volume-scheduling-error", "") or ""
+    scheduling = LOG_VIEW.outside(annotations.get("longhorn.io/volume-scheduling-error"))
     robustness = str(status.get("robustness", "") or "").lower()
     reason = ""
     if failing:
@@ -136,14 +136,14 @@ def _engine_progress(engines):
             entry["rebuild"] = {
                 "pct": min(int(row.get("progress") or 0) for row in rebuilding),
                 "replicas": len(rebuilding),
-                "error": next((str(row["error"])[:300] for row in rebuilding if row.get("error")), ""),
+                "error": next((LOG_VIEW.outside(row["error"], 300) for row in rebuilding if row.get("error")), ""),
             }
         restoring = [row for row in (status.get("restoreStatus") or {}).values()
                      if row and (row.get("isRestoring") or row.get("error"))]
         if restoring:
             entry["restore"] = {
                 "pct": min(int(row.get("progress") or 0) for row in restoring),
-                "error": next((str(row["error"])[:300] for row in restoring if row.get("error")), ""),
+                "error": next((LOG_VIEW.outside(row["error"], 300) for row in restoring if row.get("error")), ""),
             }
     for volume, rows in purging.items():
         cleanup = SNAPSHOT_DELETE.engine_progress(volume, rows)

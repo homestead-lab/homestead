@@ -44,7 +44,7 @@ def _job(items, ident):
 
 def _public(item):
     ref = item["ref"]
-    return {"operation": item["id"], "status": item["status"], "phase": ref["stage"], "message": item["message"],
+    return {"operation": item["id"], "status": item["status"], "phase": ref["stage"], "message": OPS.plain_message(item["message"]),
             "step": ref["idx"], "total": len(ref["plan"]["steps"]), "child": ref.get("child"),
             "expires": ref.get("deadline", ref["plan"]["expires"])}
 

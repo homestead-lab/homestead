@@ -88,7 +88,12 @@ def _row(raw):
             and isinstance(row["held"], list) and all(_shaped(e, _COPY) for e in row["held"])
             and isinstance(row["nights"], list) and all(_shaped(n, _NIGHT) for n in row["nights"])
             and (row["sent_at"] is None or type(row["sent_at"]) is int) and isinstance(row["result"], str))
-    return copy.deepcopy(row) if good else None
+    if not good:
+        return None
+    row = copy.deepcopy(row)
+    for held in row["held"]:        # one held by an earlier version is told as the alert log shows it now
+        held["title"] = ALERTS._plain_fact(held)["title"]
+    return row
 
 
 # ------------------------------------------------------------ the window

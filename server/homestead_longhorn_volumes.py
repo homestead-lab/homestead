@@ -7,6 +7,7 @@ Split out of homestead_longhorn (#623); what bind() sets, the shared helpers
 and the routes stay there.
 """
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import homestead_snapshot_delete as SNAPSHOT_DELETE
 import secrets
@@ -160,7 +161,7 @@ def bulk_assign(volumes_list, name, kind="group", enabled=True):
             assign(v, name, kind, enabled)
             done.append(v)
         except Exception as e:
-            failed.append(f"{v}: {e}")
+            failed.append(f"{v}: {LOG_VIEW.outside(e)}")
     if not done:   # every volume failed: not ok, as the caller would otherwise read success (#1709)
         return {"ok": False, "updated": done, "failed": failed,
                 "error": "No volume was changed. " + "; ".join(failed) if failed else "No volume was given."}
@@ -326,7 +327,7 @@ def snapshots(volume=None):
             "source": SNAPSHOT_DELETE.source(s),
             "removed": bool(st.get("markRemoved")),
             "deleting": bool(s["metadata"].get("deletionTimestamp")),
-            "parent": st.get("parent", ""), "error": st.get("error", ""),
+            "parent": st.get("parent", ""), "error": LOG_VIEW.outside(st.get("error")),
             "children": list((st.get("children") or {}).keys()),
         })
     return sorted(out, key=lambda x: x["created"], reverse=True)

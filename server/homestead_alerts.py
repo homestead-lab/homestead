@@ -5,6 +5,7 @@ finding. New signals, higher severity or worse measurements re-arm an incident.
 Source failures retain prior observations; only confirmed absence resolves it.
 """
 import bisect
+import functools
 import hashlib
 import http.client
 import json
@@ -13,6 +14,7 @@ import re
 import time
 import urllib.error
 import homestead_history as HISTORY
+import homestead_log_view as LOG_VIEW
 import homestead_read_deadline as DEADLINE
 import homestead_restart_hold as RESTART
 import homestead_shared as SHARED
@@ -78,6 +80,80 @@ def _load(strict=False):
             state = {}
     for key, default in (("seq", 0), ("active", {}), ("log", []), ("acknowledgements", {})):
         state.setdefault(key, default)
+    return _plain_state(state)
+
+
+@functools.lru_cache(maxsize=4096)
+def _plain_text(text):
+    """text as it is kept and sent. Reading its own output again changes
+    nothing, so a kept error compares equal to the same error reported anew."""
+    for _ in range(4):
+        shown = LOG_VIEW.outside(text)
+        if shown == text:
+            break
+        text = shown
+    return text
+
+
+# Where Homestead itself writes a name or an address and ": " in an alert, by
+# how its key starts. An app can be named web-auth or token: what follows its
+# name there is no password of that name.
+_FIRST = re.compile(r"^.{1,300}?: ")
+_NAMED = {"uptime:": (("body",), _FIRST), "agents:": (("body",), _FIRST),
+          "hostos:": (("title",), re.compile(r"^[A-Za-z0-9.-]{1,253}: ")),
+          "logs:": (("title", "resolved"), re.compile(r"^.{1,300}: (?=[0-9]+ matching lines|paused by Homestead|back under [0-9])")),
+          "recovery:rebalance": (("body",), re.compile(r"(?:(?<=: )|(?<=; ))[a-z0-9.-]{1,253}/[a-z0-9.-]{1,253}: "))}
+_TARGET = re.compile(r"([a-z]+://[^/?#\s]*|[^\s/?#]+?(?: [^\s/?#]+?){0,4})(:[0-9]{1,5})?((?:[/?#].*)?)")
+
+
+def _plain_name(name):
+    """The name or address an app is asked at, in front of its error. Its host
+    and port stay; a login, a path or a token in it is hidden as anywhere else."""
+    found = _TARGET.fullmatch(name)
+    if not found:
+        return _plain_text(name)
+    at, port, rest = MASKS.strip_url_secrets(found.group(1)), found.group(2) or "", found.group(3)
+    return (at if "://" in at else _plain_text(at)) + port + _plain_text(rest)
+
+
+def _plain_words(key, field, text):
+    """An alert's title or text, plain. A name Homestead put in front (_NAMED)
+    is read as an address only, and what stands between the names by itself."""
+    fields, names = next((row for start, row in _NAMED.items() if key.startswith(start)), ((), None))
+    if field not in fields:
+        return _plain_text(text)
+    out, at = [], 0
+    for found in names.finditer(text):
+        out += [_plain_text(text[at:found.start()]), (_plain_name if key.startswith("uptime:") else _plain_text)(found.group(0)[:-2]) + ": "]
+        at = found.end()
+    return "".join(out) + _plain_text(text[at:])
+
+
+def _plain_fact(fact):
+    """A copy of an alert, or of a line of the log, with the values of
+    passwords and tokens in its words hidden for everyone. Its key stays as it is."""
+    key = str(fact.get("key") or "")
+    out = {**fact, **{name: _plain_words(key, name, fact[name]) for name in ("title", "body", "more", "resolved")
+                      if isinstance(fact.get(name), str)}}
+    if isinstance(fact.get("signals"), dict):
+        out["signals"] = {name: _plain_text(value) if isinstance(value, str) else value
+                          for name, value in fact["signals"].items()}
+    if isinstance(fact.get("notice"), dict):
+        out["notice"] = _plain_fact(fact["notice"])
+    return out
+
+
+def _plain_state(state):
+    """The alert state with every text plain, one kept by an earlier version
+    too: also what a new look is compared with, so an alert is not raised
+    again because its words are hidden now."""
+    plain = lambda row: _plain_fact(row) if isinstance(row, dict) else row
+    state["active"] = {key: plain(row) for key, row in state["active"].items()}
+    state["log"] = [plain(entry) for entry in state["log"]]
+    for account in state["acknowledgements"].values():
+        for ack in account.values():
+            if isinstance(ack, dict) and isinstance(ack.get("baseline"), dict):
+                ack["baseline"] = _plain_fact(ack["baseline"])
     return state
 
 
@@ -117,6 +193,7 @@ def _acknowledged(state, user, row):
 
 
 def _append(state, fact, phase, now):
+    fact = _plain_fact(fact)
     state["seq"] += 1
     resolved = phase == "resolved"
     entry = {"id": state["seq"], "at": int(now), "phase": phase, "key": fact["key"],
@@ -191,7 +268,7 @@ def observe(results, now=None, *, cluster_revision=None):
                             if not row["announced"] and not row.get("restart_hold"):
                                 row["since"] = now
                     continue
-                fact = dict(fact)
+                fact = _plain_fact(fact)
                 collected = fact.pop("collected", None)
                 if collected is not None and collected <= state.get("withdrawn", {}).get(fact["key"], -1):
                     continue   # taken before its source withdrew it (homestead_alerts.withdraw)
@@ -283,7 +360,7 @@ def withdraw(key, title, body, now=None):
         entry = None
         if row and row.get("announced", 0) > 0 and not row.get("event"):
             entry = _append(state, {**row, "resolved": title}, "resolved", now)
-            entry["body"] = body
+            entry["body"] = _plain_text(body)
         for account in state["acknowledgements"].values():
             account.pop(key, None)
         withdrawn = state.setdefault("withdrawn", {})
@@ -554,8 +631,7 @@ _QUOTED = {q: re.compile(q + r"(?:[^" + q + r"\\]|\\.)*" + q + "?") for q in "'\
 _SCHEME = re.compile(r"(?i:basic|bearer|digest|negotiate|ntlm|token|apikey|hoba|mutual|oauth|dpop|kerberos"
                      r"|aws4-hmac-sha256) (?=\S)")
 # Kubernetes' field error types: the type stays shown, a value it repeats is hidden.
-_FIELD_ERROR = re.compile(r"(?:(?:Invalid|Unsupported|Duplicate) value|Not found)(: )"
-                          r"|(?:Required value|Forbidden:|Too long:|Too many:|Internal error:)(?= |$)")
+_FIELD_ERROR = LOG_VIEW.FIELD_ERROR
 _BLOCK = re.compile(r"[|>][-+]?(?= |$)")
 _SIGNED = re.compile(r"eyJ[A-Za-z0-9_-]*(\.)?"
                      r"|<hidden>\.((?:<hidden>|[A-Za-z0-9_-])+\.(?:<hidden>|[A-Za-z0-9_-])+)(?![A-Za-z0-9_.-])")
@@ -631,6 +707,13 @@ def _value_end(text, at, name, seen, typed=True):
         if close < 0 or -1 < inner < close:             # not closed, or a list in a list: to the end
             return at, len(text)
         return at, _space(text, close + 1)
+    if text.startswith("{", at):                        # a map, whole: its value may stand after a space
+        if "{" not in seen:                             # one not closed runs to the end, with all after it
+            end = _space(text, LOG_VIEW.value_at(text, at)[1])
+            if end == len(text):
+                seen["{"] = end
+            return at, end
+        return at, seen["{"]
     if _BLOCK.match(text, at):
         return at, len(text)
     error = _FIELD_ERROR.match(text, at) if typed else None
@@ -648,14 +731,15 @@ def _value_end(text, at, name, seen, typed=True):
     return at, end
 
 
-def _hidden_more(text):
+def _hidden_more(text, shared=False):
     """text, already through _PLAIN, with more of it hidden: the value of a
     field named like a password, key or token, a login before an @, a signed
     token, a join token and a long key. It only turns parts of text into the
-    marker, so nothing _PLAIN hid can show again."""
+    marker, so nothing _PLAIN hid can show again. shared: also what the rule
+    of the logs hides, read while the names in the text still stand."""
     seen = {}
     spans = [_value_end(text, m.end(), m.group(2), seen) for m in _FIELD.finditer(text)
-             if MASKS.SECRET_WORD.search(m.group(2))]
+             if MASKS.SECRET_WORD.search(m.group(2)) and not (shared and LOG_VIEW.host(text, *m.span(2)))]
     for word in _WORD.finditer(text):
         colon, at = word.group(0).find(":"), len(word.group(0))
         while colon >= 0 and (at := word.group(0).rfind("@", colon, at)) > colon:
@@ -675,10 +759,19 @@ def _hidden_more(text):
                 end += 1
             spans.append((start, end))
             floor = at = end
+    logs = set()
+    if shared:
+        logs = {span for span in LOG_VIEW.spans(text) if text[slice(*span)].strip("<>") not in ("hidden", "address")}
+        logs -= set(spans)
+        spans += logs
     out, shown = [], 0
     for start, end in sorted(s for s in spans if s[1] > s[0]):
+        # What both rules hide in one stretch keeps this module's marker.
+        word = LOG_VIEW.HIDDEN if (start, end) in logs else "<hidden>"
         if start > shown or not out:
-            out += [text[shown:start], "<hidden>"]
+            out += [text[shown:start], word]
+        elif word == "<hidden>":
+            out[-1] = word
         shown = max(shown, end)
     return "".join(out) + text[shown:]
 
@@ -781,7 +874,18 @@ def _head(text):
 
 
 def plain_error(text, limit=160):
-    """An error as it may go to a notification channel: one short line,
+    """An error as it may go to a notification channel: one short line, by
+    these rules and then by the one logs are read by, cut at limit. A private
+    key is hidden first, so its first line is not read as a name's value."""
+    return _limited(LOG_VIEW.outside(alert_rules(LOG_VIEW.blocks(str(text or "")), shared=True)), limit)
+
+
+def _limited(plain, limit):
+    return plain if limit is None or len(plain) <= limit else plain[:limit - 1] + "…"
+
+
+def alert_rules(text, limit=None, shared=False):
+    """An error by the rules of this module alone: one line, with
     addresses, URLs and token-shaped strings replaced, cut at limit; a
     Longhorn volume's name and Homestead's API groups kept (above). Of a
     text longer than _HEAD characters only its head is read (_head), and
@@ -790,19 +894,19 @@ def plain_error(text, limit=160):
     slotted, kept = _SLOTS.sub("\ufffd", text), []
     for index in range(len(_PLAIN)):
         slotted = _apply(index, slotted, kept)
-    slotted = _hidden_more(slotted)
+    slotted = _hidden_more(slotted, shared)
     if not kept and not _SLOTS.search(text):
         plain = slotted                    # nothing set aside or cleared: the rules' own output
     else:
         plain = text
         for pattern, word in _PLAIN:
             plain = pattern.sub(word, plain)
-        plain = _hidden_more(plain)
+        plain = _hidden_more(plain, shared)
         if kept and _SLOTS.sub(lambda m: kept[ord(m.group(0)) - 0xe000][1], slotted) == plain:
             plain = _SLOTS.sub(lambda m: kept[ord(m.group(0)) - 0xe000][0], slotted)
     if cut:
         plain = f"{plain} …".lstrip()
-    return plain if len(plain) <= limit else plain[:limit - 1] + "…"
+    return _limited(plain, limit)
 
 
 # Failures that mean the API server did not answer: on this path every

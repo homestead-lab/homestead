@@ -66,6 +66,7 @@ import urllib.parse
 import homestead_counters as COUNTERS
 import homestead_kube as KUBE
 import homestead_leader_state as LEADER_STATE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import homestead_outage_secret as SECRET
 import homestead_routes as ROUTER
@@ -533,7 +534,7 @@ def tick(scheduled, report, restart, busy, operations=(), send=None, now=None):
                             did.append({"key": key, "action": "restart", "detail": detail})
                             tell("restarted", detail)
                         except Exception as error:
-                            mine["last_restart"], mine["last_error"] = round(now), str(error)[:200]
+                            mine["last_restart"], mine["last_error"] = round(now), LOG_VIEW.outside(error, 200)
                             did.append({"key": key, "action": "restart", "error": mine["last_error"]})
                         changed = True
                     elif due and not mine.get("gave_up") and mine.get("restarts", 0) >= plan["max"]:
@@ -754,7 +755,7 @@ def report():
         if (hook or {}).get("at", 0) >= ((hooks.get(key) or {}).get("at", 0)):
             hooks[key] = hook
     return {key: {"restarts": s.get("restarts", 0), "gave_up": bool(s.get("gave_up")), "last_restart": s.get("last_restart"),
-                  "last_error": s.get("last_error", ""), "webhook": hooks.get(key)}
+                  "last_error": LOG_VIEW.outside(s.get("last_error")), "webhook": hooks.get(key)}
             for key, s in data.items()} | {key: {"restarts": 0, "webhook": hook}
                                             for key, hook in hooks.items() if key not in data}
 

@@ -7,6 +7,7 @@ and the routes stay there.
 """
 import json
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import math
 import urllib.error
@@ -42,7 +43,7 @@ def backups(volume=None, strict=False):
             "size_mb": round(int(st.get("size", 0) or 0) / 1048576, 1),
             "volume_size_gb": max(1, math.ceil(int(st.get("volumeSize", 0) or 0) / 1073741824)),
             "created": st.get("backupCreatedAt", ""),
-            "error": st.get("error", ""),
+            "error": LOG_VIEW.outside(st.get("error")),
             "target": st.get("backupTargetName", "default") or "default",
             "restorable": str(st.get("state", "")).lower() == "completed" and bool(st.get("url")),
         })
