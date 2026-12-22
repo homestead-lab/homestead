@@ -122,7 +122,7 @@ test("each path says how Homestead knows", async () => {
       path("ingress", "lan", { kind: "Ingress", name: "lab/all" }, { host: "*" })])];
   const { all } = await shown(answer({ apps }));
   for (const words of ["192.0.2.10:8080", "Service lab/web · load balancer address", "Port 30080 on every host",
-    "Service lab/np · NodePort", "Port 8123 on its host", "lab/ha · host network", "Cluster address 10.43.0.10:5432",
+    "Service lab/np · NodePort", "Any port on its host", "lab/ha · host network · known port 8123", "Cluster address 10.43.0.10:5432",
     "Service lab/db", "192.0.2.70 on lab/vlan20", "lab/cam · own LAN address", "On LAN network lab/vlan30",
     "lab/nvr · extra network card", "Port 18080 on its host", "lab/hp · host port", "Address pending",
     "192.0.2.12:53/UDP", "Service lab/ext · external address", "docs.example.com/", "Ingress lab/docs · 192.0.2.30",
@@ -131,9 +131,14 @@ test("each path says how Homestead knows", async () => {
   }
 });
 
-test("the host network with no declared port says any port", async () => {
-  const { all } = await shown(answer({ apps: [appRow("agent", "lan", [path("host_network", "lan", { kind: "App", name: "lab/agent" })])] }));
-  assert.match(all, /Any port on its host/);
+test("an app on the host network can use any port, and the ports it declares are the known ones", async () => {
+  const onHost = (name, ports, more = []) => appRow(name, "lan", [path("host_network", "lan", { kind: "App", name: `lab/${name}` }, { ports }), ...more]);
+  const none = (await shown(answer({ apps: [onHost("agent", [])] }))).all;
+  assert.match(none, /Any port on its host lab\/agent · host network No firewall/);
+  // Beside another path: each keeps its own ports.
+  const { all } = await shown(answer({ apps: [onHost("dns", ["53/TCP", "53/UDP", "8080/TCP"], [TAILNET])] }));
+  assert.match(all, /Any port on its host lab\/dns · host network · known ports 53, 53\/UDP, 8080 photos\.example\.ts\.net:80/);
+  assert.doesNotMatch(all, /Ports? 53[^<]* on its host/);
 });
 
 test("the row names what it is, and a Service row whether its app is known", async () => {
@@ -358,7 +363,7 @@ test("an app on a NodePort, a host port or the host network is an attention item
     ["reach", "reach", "lab/web · port 18080 on its host"]]);
   assert.equal(items[0].where, '[data-reach="Deployment/lab/paperless"]');
   assert.equal(items[0].why, "The Service opens this port on every host's address. Check that this is meant.");
-  assert.equal(items[1].why, "The app listens on its host's own addresses, outside the firewall rules.");
+  assert.equal(items[1].why, "The app can use any port on its host's own addresses, outside the firewall rules.");
   assert.equal(items[2].why, "The app takes this port on its host's own address. Check that this is meant.");
 });
 
@@ -461,7 +466,7 @@ test("rows that need attention carry a chip and a reason", async () => {
   const { out, all } = await shown(answer({ apps: [nodePortRow("np", 30080), hostNetRow("ha"), unknownRow("db"), lanRow("web")],
     connectors: [connector("edge-tunnel")], unread: [{ source: "services", error: "x" }] }));
   assert.match(all, /On every host .*The Service opens this port on every host's address/);
-  assert.match(all, /Host network .*The app listens on its host's own addresses/);
+  assert.match(all, /Host network .*The app can use any port on its host's own addresses/);
   assert.match(all, /Not known Services and lab\/edge-tunnel \(cloudflared\)/);
   assert.equal((out.html.match(/class="ui-chip warn/g) || []).length, 3);
 });

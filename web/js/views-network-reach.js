@@ -60,7 +60,9 @@ const REACH_PATH = {
   external_ip: { main: p => reachAt(p), how: p => `Service ${p.via.name} · external address` },
   node_port: { main: p => reachOnHost(p, "every host"), how: p => `Service ${p.via.name} · NodePort` },
   host_port: { main: p => reachOnHost(p, p.address || "its host"), how: p => `${p.via.name} · host port` },
-  host_network: { main: p => reachOnHost(p, "its host") || "Any port on its host", how: p => `${p.via.name} · host network` },
+  // The ports an app declares are the known ones; on the host's network it can open any.
+  host_network: { main: () => "Any port on its host",
+    how: p => `${p.via.name} · host network${p.ports.length ? ` · known ${p.ports.length === 1 ? "port" : "ports"} ${reachNumbers(p.ports)}` : ""}` },
   lan_address: { main: p => `${p.address} on ${p.network}`, how: p => `${p.via.name} · own LAN address` },
   lan_network: { main: p => `On LAN network ${p.network}`, how: p => `${p.via.name} · extra network card` },
   ingress: { main: p => `${p.host === "*" ? "Any host name" : p.host}${p.path}`,
@@ -176,7 +178,7 @@ const REACH_ATTENTION = {
     "The Service opens this port on every host's address. Check that this is meant."],
   host_port: [p => `${p.ports.length === 1 ? "port" : "ports"} ${reachNumbers(p.ports)} on its host`,
     "The app takes this port on its host's own address. Check that this is meant."],
-  host_network: [() => "uses the host's network", "The app listens on its host's own addresses, outside the firewall rules."],
+  host_network: [() => "uses the host's network", "The app can use any port on its host's own addresses, outside the firewall rules."],
 };
 // The chip a row needing attention carries, by its first such path.
 const REACH_CHIP = { node_port: "On every host", host_port: "Host port", host_network: "Host network" };

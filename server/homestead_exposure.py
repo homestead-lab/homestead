@@ -233,7 +233,9 @@ def _networks(value, namespace):
 
 def workload_paths(app):
     """The paths an app's own settings give it: the host network, host ports,
-    Homestead's LAN address or an extra (Multus) network card."""
+    Homestead's LAN address or an extra (Multus) network card. On the host
+    network an app can listen on any port of its host: the path's ports are
+    only the ones it declares."""
     obj, via = app["object"], f"{app['namespace']}/{app['name']}"
     template = _template(obj)
     pod = template.get("spec") or {}

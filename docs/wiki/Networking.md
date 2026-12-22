@@ -175,6 +175,10 @@ never under No outside path found. A source that could not be read is named
 above the groups; when only the firewall rules could not be read, the paths
 are complete and the notice says just that.
 
+An app on the host network can listen on any port of its host, so its path says
+any port. The ports its settings declare are listed as the known ones; it may
+use others.
+
 The Tailscale operator's Services and Ingresses are known by its own markings: a
 load balancer Service or an Ingress of the class named `tailscale`, and a
 Service with the annotation `tailscale.com/expose: "true"`. An Ingress of that
