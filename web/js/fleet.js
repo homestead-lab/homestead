@@ -444,7 +444,7 @@ window.fleetMigration = async id => {
       retryTarget]);
     body = `${lead}
       ${UI.facts([["Migration", "On"], ["Backup storage", `<span class="mono">${esc((state.endpoint || "—").replace(/^https?:\/\//, ""))}</span>`],
-        ...(m.self ? [] : [["Reachable from this cluster", ready ? (target.answers ? "Yes" : "No") : readyUnread ? "Not checked" : "—"]]), ["Size", state.size_gb ? `${state.size_gb} GiB` : "—"]])}
+        ...(m.self ? [] : [["Reachable from this cluster", ready ? (target.answers ? "Yes" : "No") : readyUnread ? "Not checked" : "—"]]), ["Size", state.size_gb ? `${esc(state.size_gb)} GiB` : "—"]])}
       ${readyNote}
       ${problems.map(([tone, title, detail, fix]) => UI.callout(tone, title, `${detail ? `<p>${esc(detail)}</p>` : ""}${fix}`)).join("")}
       ${state.backups_here ? UI.callout("info", `${m.name}'s Longhorn also backs up to this store.`, "Turning off migration pauses those backups until migration is turned on again.") : ""}

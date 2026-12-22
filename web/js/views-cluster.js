@@ -473,7 +473,7 @@ function combinationMoveStatus(installed, job) {
     const live = window.moveStepStatus?.(job);
     const step = steps[completed];
     const title = phase === "paused" ? "Move paused" : job.move.custom ? "Upgrading cluster" : job.move.validated_with_warning ? "Applying validated update" : job.move.conditional ? "Conditional update" : "Moving to a tested set";
-    const progress = job.move.review_recovery ? `${completed} of ${steps.length} steps complete` : phase === "preparing" ? "Preparing storage" : phase === "observing" ? "Checking the first host" : step ? `Step ${completed + 1} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
+    const progress = job.move.review_recovery ? `${esc(completed)} of ${steps.length} steps complete` : phase === "preparing" ? "Preparing storage" : phase === "observing" ? "Checking the first host" : step ? `Step ${esc(completed + 1)} of ${steps.length} · ${esc(step.name)} ${esc(step.from)} → ${esc(step.to)}` : "";
     return UI.callout(phase === "paused" ? "warn" : "info", title,
       `<div class="combo-current">${progress}</div>${live?.stage && phase !== "paused" ? UI.chip(live.stage + (live.pct !== null ? ` · ${live.pct}%` : ""), "info") : ""}<div class="combo-wait">${esc(live?.message ?? job.message?.replace(/^Move paused\. /, ""))}</div>`,
       {className:"combo-notice", actions:(job.move.review_recovery ? moveRecoveryButton(job.id) : "")
@@ -787,7 +787,7 @@ function combinationRestartIssues(blocked, targetId = "", plan = {}) {
       + UI.lead("An extra copy uses storage on another host. Review each volume, then return here and check again.")
     : UI.lead(`Upgrade paused · ${rows.length} ${rows.length === 1 ? "issue" : "issues"} to resolve. No updates have started.`);
   const count = new Set(Object.values(remaining).flatMap(v => Object.keys(v))).size;
-  if (count) later.push(`<p>${count} ${count === 1 ? "volume will" : "volumes will"} temporarily have one healthy copy during a restart. A second failure could cause data loss.</p>`);
+  if (count) later.push(`<p>${Number(count)} ${count === 1 ? "volume will" : "volumes will"} temporarily have one healthy copy during a restart. A second failure could cause data loss.</p>`);
   return intro + rows.join("") + (later.length ? UI.more("Approval needed later",later.join("")) : "");
 }
 
@@ -1157,7 +1157,7 @@ function nextValidatedUpdate(installed, rows, kernels, move, report) {
     const warning = route.untested ? `<div class="combo-impact">${route.untested} untested ${route.untested === 1 ? "step needs" : "steps need"} approval.</div>` : "";
     const review = route.steps > 1 ? `reviewCombinationMove(${jsArg(route.target_id)})`
       : direct ? `componentUpgrade(${jsArg(direct.id)})` : `showCombinationPath(${jsArg(route.target_id)})`;
-    return offer("Tested update available", (changes(target) || `${route.steps} ${route.steps === 1 ? "update" : "updates"}`) + warning, review);
+    return offer("Tested update available", (changes(target) || `${esc(route.steps)} ${route.steps === 1 ? "update" : "updates"}`) + warning, review);
   }
   if (guarded?.disk_check?.state === "ready" && !guarded.reason) {
     const row = guarded.target;

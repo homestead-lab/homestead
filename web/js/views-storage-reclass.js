@@ -129,9 +129,9 @@ window.reclassWatch = async id => {
   const paint = op => {
     const steps = op.steps || [];
     const copy = op.copy || {};
-    $("#mbody").innerHTML = `<div class="rc-steps">${steps.map(s => `<div class="rc-step ${s.state}"><span>${s.state === "done" ? "✓" : s.state === "active" ? '<span class="spin2"></span>' : "•"}</span>${esc(s.label)}
+    $("#mbody").innerHTML = `<div class="rc-steps">${steps.map(s => `<div class="rc-step ${esc(s.state)}"><span>${s.state === "done" ? "✓" : s.state === "active" ? '<span class="spin2"></span>' : "•"}</span>${esc(s.label)}
         ${s.state === "active" && (s.id === "seed" || s.id === "copy" || s.id === "verify") ? `<div class="rc-copy">${meter(s.id === "verify" ? 100 : copy.percent || 0, "", "cpu")}
-          <span class="mono xs">${s.id === "verify" ? "comparing with the original" : copy.unavailable ? "waiting for reported progress" : `${copy.percent || 0}%${copy.speed ? ` · ${esc(copy.speed)}` : ""}`}</span></div>` : ""}</div>`).join("")}</div>
+          <span class="mono xs">${s.id === "verify" ? "comparing with the original" : copy.unavailable ? "waiting for reported progress" : `${esc(copy.percent || 0)}%${copy.speed ? ` · ${esc(copy.speed)}` : ""}`}</span></div>` : ""}</div>`).join("")}</div>
       ${UI.callout(op.status === "failed" ? "bad" : op.status === "succeeded" ? "good" : "", "", `${esc(op.message || "")}`, { attrs: 'style="margin-top:12px"' })}
       ${op.storage_recovery ? `<div class="row"><button class="btn pri" data-need="admin" onclick="storageRecoveryReview(${jsq(op.id)})">${steps.some(s => s.id === "review" && s.state === "active") ? "Review write pause" : "Review storage move"}</button></div>` : ""}
       ${op.status === "failed" && op.resumable ? `<div class="row" style="margin-top:12px"><button class="btn pri" data-need="admin" onclick="resumeOperation(${jsq(op.id)})">Carry on from this step</button></div>` : ""}

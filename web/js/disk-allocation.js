@@ -11,7 +11,7 @@ function allocationDiagram(plan,role,target) {
   const selected=plan.areas.find(a=>a.role===role),increase=Math.max(0,target-selected.size_bytes);
   const proposed=current.map(a=>({...a,size:a.role===role?target:a.role==='free'?Math.max(0,a.size-increase):a.size}));
   function bar(label,rows) {
-    return `<div class="allocation-bar"><strong>${label}</strong><div class="pmap" role="img" aria-label="${esc(label+': '+rows.map(a=>a.label+' '+allocationGiB(a.size)).join(', '))}">${rows.filter(a=>a.size>0).map(a=>`<span class="pmap-seg ${a.role==='free'?'free':a.role===role?'allocation-selected':'sys'}" style="flex:${a.size}" title="${esc(a.label+' '+allocationGiB(a.size))}"></span>`).join('')}</div></div>`;
+    return `<div class="allocation-bar"><strong>${label}</strong><div class="pmap" role="img" aria-label="${esc(label+': '+rows.map(a=>a.label+' '+allocationGiB(a.size)).join(', '))}">${rows.filter(a=>a.size>0).map(a=>`<span class="pmap-seg ${a.role==='free'?'free':a.role===role?'allocation-selected':'sys'}" style="flex:${Number(a.size)}" title="${esc(a.label+' '+allocationGiB(a.size))}"></span>`).join('')}</div></div>`;
   }
   return `<div class="allocation-diagram">${bar('Current',current)}${bar('Proposed',proposed)}</div>`+
     UI.table([{label:'Allocation'},{label:'Current'},{label:'Proposed'}],current.map((a,i)=>[esc(a.label),esc(allocationGiB(a.size)),esc(allocationGiB(proposed[i].size))]))+

@@ -36,7 +36,7 @@
     const name = many ? `<div class="un-container">${esc(n.container)}</div>` : "";
     if (n.error || !n.changes) return `<div class="un-image">${name}<p class="un-quiet">${esc(asSentence(n.error || "No details for this image"))}</p></div>`;
     const c = n.changes, lines = changeLines(c), head = links(n), own = c.env?.set_by_app || [];
-    const build = c.build_env_changed ? `<p class="un-quiet">${c.build_env_changed} build detail${c.build_env_changed === 1 ? "" : "s"} changed too.</p>` : "";
+    const build = c.build_env_changed ? `<p class="un-quiet">${esc(c.build_env_changed)} build detail${c.build_env_changed === 1 ? "" : "s"} changed too.</p>` : "";
     return `<div class="un-image">${name}
       ${head ? `<div class="un-links">${head}</div>` : `<p class="un-quiet">No source or release notes provided.</p>`}
       ${lines.length ? `<ul class="un-lines">${lines.join("")}</ul>`

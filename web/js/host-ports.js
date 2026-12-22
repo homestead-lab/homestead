@@ -15,7 +15,7 @@ function portSpeed(mbps) {
 
 function portCount(value, port) {
   if (value == null) return `<span class="dim xs" data-tip="Counted over an hour, and shown after the first 15 minutes">—</span>`;
-  return `<span class="mono port-count${value ? " warn" : ""}">${value}</span>`;
+  return `<span class="mono port-count${value ? " warn" : ""}">${esc(value)}</span>`;
 }
 
 function portCarries(port) {

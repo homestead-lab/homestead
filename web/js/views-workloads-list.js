@@ -409,7 +409,7 @@ function workloadStatusWords(w, update, problem = workloadProblem(w)) {
   if (problem) return `${UI.chip(problem.chip, problem.tone, { size: "slim" })}${UI.reason(esc(problem.line))}`;
   if (w.desired === 0) return '<span class="wl-state dim">Stopped</span>';
   const ready = update?.available && !updateOwner(update) ? UI.reason("Update ready") : "";
-  return `<span class="wl-state dim">Running${w.desired > 1 ? `, ${w.desired} copies` : ""}</span>${ready}`;
+  return `<span class="wl-state dim">Running${w.desired > 1 ? `, ${esc(w.desired)} copies` : ""}</span>${ready}`;
 }
 /* One line per app (design.md "Resource list"): its name, how it is, what it
    uses, its address and one labelled action. A problem colours the row's edge
@@ -431,8 +431,8 @@ function workloadTableRows(rows) {
         ${workloadStatusWords(w, update, problem)}
         ${workloadStateTags(w, update, { row: true })}
         ${updateError ? `<span class="tip warn-tip" tabindex="0" role="img" aria-label="Registry check unavailable. ${esc(updateError.error)}" data-tip="Registry check unavailable. ${esc(updateError.error)}">!</span>` : ""}</div></td>
-      <td class="mono small nowrap wl-cpu" data-sort="${off ? "" : w.cpu}" data-tip="Current use. 100% is one fully used CPU core.">${off ? "—" : workloadCpuPercent(w.cpu)}</td>
-      <td class="mono small nowrap wl-ram" data-sort="${off ? "" : w.mem_mb}">${off ? "—" : workloadMemory(w.mem_mb)}</td>
+      <td class="mono small nowrap wl-cpu" data-sort="${off ? "" : esc(w.cpu)}" data-tip="Current use. 100% is one fully used CPU core.">${off ? "—" : workloadCpuPercent(w.cpu)}</td>
+      <td class="mono small nowrap wl-ram" data-sort="${off ? "" : esc(w.mem_mb)}">${off ? "—" : workloadMemory(w.mem_mb)}</td>
       <td class="wl-access" data-sm-hide><div class="waccess">${accessPorts(w.ports)}</div></td>
       <td class="wl-actions" data-actions><div class="wacts">${workloadRowActions(w, update, off)}</div></td>
     </tr>`;
@@ -451,8 +451,8 @@ function accessPorts(ports) {
   const more = (from, kind) => rows.length > from
     ? `<span class="tag more ${kind}" data-tip="Also listening on ${esc(rows.slice(from).map(p => p.port).join(", "))}">+${rows.length - from}</span>` : "";
   return shown.map((p, i) => (p.ip
-    ? `<button type="button" class="plink${i ? " second" : ""}" title="Open ${esc(svcUrl(p.ip, p.port))}" aria-label="Open port ${p.port}" onclick="openSvc(${jsq(p.ip)},${p.port})">${p.port}<svg class="ext" width="9" height="9" aria-hidden="true"><use href="#i-ext"/></svg></button>`
-    : `<span class="tag${i ? " second" : ""}">${p.port}</span>`)).join("") +
+    ? `<button type="button" class="plink${i ? " second" : ""}" title="Open ${esc(svcUrl(p.ip, p.port))}" aria-label="Open port ${esc(p.port)}" onclick="openSvc(${jsq(p.ip)},${Number(p.port)})">${esc(p.port)}<svg class="ext" width="9" height="9" aria-hidden="true"><use href="#i-ext"/></svg></button>`
+    : `<span class="tag${i ? " second" : ""}">${esc(p.port)}</span>`)).join("") +
     more(1, "more-narrow") + more(2, "more-wide");
 }
 
@@ -608,7 +608,7 @@ function startReview(plan, { what = "Starts", name, kind = "", where: place = ""
     .concat(ok.filter(host => !host.reservations_known).map(host => `<li>${esc(host.name)}: reservations unavailable</li>`));
   return UI.dialog({ shape: "review",
     subject: { kind: kind || (plan.vm ? "VM" : "App"), name, where: place },
-    lead: plan.blocked ? "" : `${what} it${where}.${extra}`,
+    lead: plan.blocked ? "" : `${esc(what)} it${where}.${extra}`,
     issues: plan.blocked ? [...Array.from(stops, p => ["bad", p]), ...problems.filter(p => !stops.has(p)).map(p => ["warn", p])]
       : problems.map(p => ["warn", p]),
     issuesTitle: plan.blocked ? `Cannot ${verb}` : "",

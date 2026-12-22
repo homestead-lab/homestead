@@ -262,7 +262,7 @@ const failoverAfter = seconds => seconds == null ? "Set outside Homestead"
 function failoverSelect(id, current, extra = "", label = "If its host fails", seconds = null) {
   const words = current === "custom" ? { custom: failoverAfter(seconds), ...FAILOVER_WORDS } : FAILOVER_WORDS;
   return `<select id="${id}" aria-label="${esc(label)}" ${extra}>${Object.entries(words).map(([value, label]) =>
-    `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`).join("")}</select>`;
+    `<option value="${value}" ${value === current ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`;
 }
 window.FAILOVER_WORDS = FAILOVER_WORDS;
 window.FAILOVER_HELP = FAILOVER_HELP;

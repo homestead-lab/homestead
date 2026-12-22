@@ -43,8 +43,8 @@ function logSearchResults(d) {
   LOGSEARCH.rows = rows;
   const span = (LOGSEARCH_WINDOWS.find(w => w[0] === d.window) || ["", "hour"])[1];
   const gaps = logSearchGaps(d);
-  const head = `<div class="dim small ls-summary">${rows.length ? `${d.truncated ? `The newest ${rows.length} of ${d.total}` : rows.length} matching line${d.total === 1 ? "" : "s"}` : "No matching lines"}
-    in ${d.asked} container${d.asked === 1 ? "" : "s"} over the last ${esc(span)}</div>`;
+  const head = `<div class="dim small ls-summary">${rows.length ? `${d.truncated ? `The newest ${rows.length} of ${esc(d.total)}` : rows.length} matching line${d.total === 1 ? "" : "s"}` : "No matching lines"}
+    in ${esc(d.asked)} container${d.asked === 1 ? "" : "s"} over the last ${esc(span)}</div>`;
   const body = rows.length ? `<div class="ls-list" role="list">${rows.map((r, i) => `<div class="ls-row" role="listitem">
       <div class="ls-meta"><span class="ls-when mono">${esc(logSearchWhen(r.at))}</span>
         <button type="button" class="linkish ls-app" onclick="logSearchOpen(${i})" title="Open ${esc(r.app)}'s live logs">${esc(r.app)}</button>

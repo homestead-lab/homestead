@@ -44,7 +44,7 @@ window.nodeActions = async name => {
       + `<div class="dependency-list">${impactRows(impact)}</div>`
     : '<div class="ui-empty">No apps run on this host.</div>';
   const quorum = UI.facts([
-    [`Voting hosts ${tip("Hosts that vote on the cluster state. Kubernetes calls them etcd members, and a majority must be running for the cluster to work. This majority is called quorum.")}`, `${esc(qr.total ?? "?")} · ${(qr.ready || []).length} ready`],
+    [`Voting hosts ${tip("Hosts that vote on the cluster state. Kubernetes calls them etcd members, and a majority must be running for the cluster to work. This majority is called quorum.")}`, `${esc(qr.total ?? "?")} · ${esc((qr.ready || []).length)} ready`],
     ["Votes needed", esc(qr.quorum_needs ?? "?")],
     ["Hosts that can fail", UI.chip(String(qr.can_lose ?? "?"), qr.can_lose > 0 ? "ok" : "bad")],
     ["This host", isEtcd ? "votes" : "does not vote"]]);
@@ -225,7 +225,7 @@ const NODE_POWER = UI.reviewFlow({
       : concerns.length ? UI.callout(forced ? "bad" : "warn", forced ? "Effects of forcing" : "Check before continuing", `<ul class="ui-list">${concerns.map(c => `<li>${esc(c)}</li>`).join("")}</ul>`) : "",
     UI.facts([
       hold.length ? ["Apps and VMs", `<span id="pw_impact">${powerImpact(hold.map(h => h.default))}</span>`]
-        : ["On this host", `${plan.pods} app cop${plan.pods === 1 ? "y" : "ies"} · ${plan.vms?.length || 0} VM${plan.vms?.length === 1 ? "" : "s"}`],
+        : ["On this host", `${esc(plan.pods)} app cop${plan.pods === 1 ? "y" : "ies"} · ${esc(plan.vms?.length || 0)} VM${plan.vms?.length === 1 ? "" : "s"}`],
       volumes.length ? ["Storage", volumes.some(v => v.risk === "unavailable") ? UI.chip("Some volumes will be unavailable", "bad")
         : volumes.some(v => v.risk === "single-copy") ? UI.chip("Some volumes will have only one copy", "warn")
         : "Other hosts have healthy copies"] : null,
@@ -240,7 +240,7 @@ const NODE_POWER = UI.reviewFlow({
       ? `<p class="ui-help">${outage ? "Nothing can move off the only host. Each app stops cleanly and starts again afterwards."
           : "Choose which apps move and which wait for this host to return."}</p>`
         + UI.table([{ label: "App or VM" }, { label: "While the host is down" }], hold.map((h, i) => [
-          `<span class="mono">${esc(h.ns)}/${esc(h.name)}</span> <span class="sub">${h.kind === "VirtualMachine" ? "VM" : esc(h.kind)}${h.here > 1 ? ` · ${h.here} copies` : ""}</span>`,
+          `<span class="mono">${esc(h.ns)}/${esc(h.name)}</span> <span class="sub">${h.kind === "VirtualMachine" ? "VM" : esc(h.kind)}${h.here > 1 ? ` · ${esc(h.here)} copies` : ""}</span>`,
           !h.options.length ? UI.chip(h.why || "stop it manually", "bad")
           : h.options.length === 1 ? `${UI.chip(h.options[0] === "wait" ? "stops and waits" : h.kind === "VirtualMachine" ? "moves while running" : "moves", h.options[0] === "wait" ? "warn" : "ok")}${h.why ? ` <span class="sub">${esc(h.why)}</span>` : ""}`
           : `<select id="pw_hold_${i}" data-hold="${esc(h.id)}" onchange="nodePowerChoices()" aria-label="${esc(h.ns)}/${esc(h.name)} while the host is down">
@@ -266,7 +266,7 @@ const NODE_POWER = UI.reviewFlow({
     { key: "apps", title: `${plan.hold ? "Apps and VMs" : "What goes down"} · ${plan.hold ? hold.length : workloads.length}`, html: apps },
     { key: "volumes", title: `Volume copies · ${volumes.length}`, html: copies },
     budgets.length ? { key: "budgets", title: `Interruption limits · ${budgets.length}`, html: UI.table([{ label: "Pod" }, { label: "Budget" }], budgets.map(b => [`<span class="mono">${esc(b.pod)}</span>`,
-      `${esc(b.budget)} · ${b.allowed == null ? "status unknown" : `${plural(b.allowed, "interruption")} allowed`}${b.unhealthy_allowed ? " · unhealthy copies can be stopped" : ""}${b.wait_for_drain && !forced && !outage ? " · waits for Longhorn before moving apps" : ""}`])) } : null,
+      `${esc(b.budget)} · ${b.allowed == null ? "status unknown" : `${plural(Number(b.allowed), "interruption")} allowed`}${b.unhealthy_allowed ? " · unhealthy copies can be stopped" : ""}${b.wait_for_drain && !forced && !outage ? " · waits for Longhorn before moving apps" : ""}`])) } : null,
     local.length ? { key: "local", title: `Local and external storage · ${local.length}`, html: `<p class="ui-help">${outage ? "Temporary app data may be lost. Storage on the host or outside the cluster may be unavailable while the host is down." : "Moving apps deletes their temporary data. Files in host folders stay on this host. Check that storage outside the cluster does not depend on this host."}</p>`
       + UI.table([{ label: "Pod" }, { label: "Storage" }], local.map(v => [`<span class="mono">${esc(v.pod)}</span>`, `${esc(v.kind)} · ${esc(v.source)}`])) } : null,
   ];

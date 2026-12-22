@@ -54,9 +54,9 @@ function answerTag(w, vm = false) {
 function answerStrip(strip, cls = "", range = "day") {
   const hours = strip || [];
   if (range === "month") return `<span class="answer-strip ${cls}" role="img" aria-label="Last ${hours.length} days: ${hours.filter(h => h === "down" || h === "dip").length} with missed checks">${hours.map((h, i) =>
-    `<i class="${h || "none"}" title="${esc(`${hours.length - i === 1 ? "Today" : `${hours.length - i - 1} days ago`}: ${h ? ({ up: "up", slow: "slow", dip: "a few missed checks", down: "down" })[h] : "not monitored"}`)}"></i>`).join("")}</span>`;
+    `<i class="${esc(h || "none")}" title="${esc(`${hours.length - i === 1 ? "Today" : `${hours.length - i - 1} days ago`}: ${h ? ({ up: "up", slow: "slow", dip: "a few missed checks", down: "down" })[h] : "not monitored"}`)}"></i>`).join("")}</span>`;
   return `<span class="answer-strip ${cls}" role="img" aria-label="Last ${hours.length} hours: ${hours.filter(h => h === "down").length} with missed checks">${hours.map((h, i) =>
-    `<i class="${h || "none"}" title="${esc(`${hours.length - i === 1 ? "This hour" : `${hours.length - i - 1} h ago`}: ${h ? ({ up: "answered", slow: "slow", down: "missed checks" })[h] : "not checked"}`)}"></i>`).join("")}</span>`;
+    `<i class="${esc(h || "none")}" title="${esc(`${hours.length - i === 1 ? "This hour" : `${hours.length - i - 1} h ago`}: ${h ? ({ up: "answered", slow: "slow", down: "missed checks" })[h] : "not checked"}`)}"></i>`).join("")}</span>`;
 }
 
 /* The card's line: state, the day's strip, and 30 days. */
@@ -101,7 +101,7 @@ function monitorPortSelect(id, ports, chosen = "") {
   const main = list.some(p => p.primary) ? "Its main port" : "Any of its ports";
   const gone = chosen && !list.some(p => String(p.port) === String(chosen));
   return `<select id="${id}" aria-label="Port to check"><option value="">${main}</option>
-    ${list.map(p => `<option value="${p.port}"${String(p.port) === String(chosen) ? " selected" : ""}>Port ${p.port}${p.name ? ` · ${esc(p.name)}` : ""}${p.primary ? " · main" : ""}</option>`).join("")}
+    ${list.map(p => `<option value="${esc(p.port)}"${String(p.port) === String(chosen) ? " selected" : ""}>Port ${esc(p.port)}${p.name ? ` · ${esc(p.name)}` : ""}${p.primary ? " · main" : ""}</option>`).join("")}
     ${gone ? `<option value="${esc(chosen)}" selected>Port ${esc(chosen)} · no longer available</option>` : ""}</select>`;
 }
 
@@ -267,8 +267,8 @@ function outageSectionHtml(kind, row) {
   return UI.section("When it is down", `<div class="ui-stack outage-actions">
     <label class="switch"><input type="checkbox" id="oa_restart"${r ? " checked" : ""} onchange="outageToggle()"> Restart it</label>
     <div class="outage-restart"${r ? "" : " hidden"}>${UI.fields(
-      UI.field("After it has been down for", `<div class="outage-unit"><input id="oa_after" type="number" inputmode="numeric" min="1" max="1440" value="${r?.after_min || 5}"><span class="dim small">minutes</span></div>`),
-      UI.field("At most", `<div class="outage-unit"><input id="oa_max" type="number" inputmode="numeric" min="1" max="10" value="${r?.max || 3}"><span class="dim small">times</span></div>`,
+      UI.field("After it has been down for", `<div class="outage-unit"><input id="oa_after" type="number" inputmode="numeric" min="1" max="1440" value="${esc(r?.after_min || 5)}"><span class="dim small">minutes</span></div>`),
+      UI.field("At most", `<div class="outage-unit"><input id="oa_max" type="number" inputmode="numeric" min="1" max="10" value="${esc(r?.max || 3)}"><span class="dim small">times</span></div>`,
         { help: "Then it raises an alert and stops until it is up for 30 minutes." }))}
       <p class="dim xs">${kind === "vm" ? "A clean restart, only with a port chosen above, never during a job." : "Never during a job."}</p></div>
     <label class="switch" title="Called when it goes down, comes back, is restarted or stops trying, and after an automatic update"><input type="checkbox" id="oa_hook"${a.webhook ? " checked" : ""} onchange="outageToggle()"> Call a webhook</label>
@@ -386,7 +386,7 @@ function renderMonitoring() {
       <td data-label="State" data-sort="${monitorRank[a.state] ?? 5}"><span class="answer-state"><i class="answer-dot ${esc(a.state)}"></i>${esc(ANSWER_WORDS[a.state] || a.state)}</span>
         <div class="dim xs">${esc(answerDetail(a))}</div></td>
       <td data-label="${range === "day" ? "24 hours" : "30 days"}" class="mon-bars">${a.state === "off" ? '<span class="dim xs">—</span>' : answerStrip(range === "day" ? a.strip : a.days, "wide mon", range)}</td>
-      <td data-label="Share" class="mono small" data-sort="${(range === "day" ? a.uptime_24h : a.uptime_30d) ?? -1}">${a.state === "off" ? "—" : answerShare(range === "day" ? a.uptime_24h : a.uptime_30d)}</td>
+      <td data-label="Share" class="mono small" data-sort="${esc((range === "day" ? a.uptime_24h : a.uptime_30d) ?? -1)}">${a.state === "off" ? "—" : answerShare(range === "day" ? a.uptime_24h : a.uptime_30d)}</td>
       <td data-label="Checked" class="mono xs dim mon-target">${esc(a.target || "")}</td>
       <td data-actions>${actionBar([{ label: "Change", icon: "gear", run: monitorOpen(w, vm), need: "operator", ariaLabel: `Change how ${w.name} is monitored` }], { label: `Actions for ${w.name}` })}</td></tr>`;
   paint(`${UI.pageHeader("Monitoring", `${watched.length} app${watched.length === 1 ? "" : "s"} and VM${watched.length === 1 ? "" : "s"} checked every ${every === 60 ? "minute" : `${Math.round(every / 60)} minutes`} · ${said}`,

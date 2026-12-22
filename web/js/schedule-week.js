@@ -342,7 +342,7 @@
 
   function clashLine(c, volumeName) {
     const [a, b] = c.jobs || [], first = new Date(((c.times || [])[0] || [0])[0] * 1000);
-    const when = c.severity === "clash" ? "start in the same minute" : `start ${c.gap_min} minutes apart`;
+    const when = c.severity === "clash" ? "start in the same minute" : `start ${esc(c.gap_min)} minutes apart`;
     const more = c.count > 1 ? `, and ${c.count - 1} more time${c.count === 2 ? "" : "s"} this week` : "";
     return `<li>${UI.chip(c.severity === "clash" ? "same minute" : "close", "warn", { size: "slim" })}
       <strong>${esc(a?.name)}</strong> (${esc(TASK_WORDS[a?.task] || a?.task)}) and <strong>${esc(b?.name)}</strong> (${esc(TASK_WORDS[b?.task] || b?.task)})

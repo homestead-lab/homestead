@@ -41,11 +41,11 @@ function sharesServers(shares, smb, nfs, users) {
   const dot = ok => `<i class="share-dot ${ok ? "ok" : "bad"}" aria-hidden="true"></i>`;
   const smbOk = !smb.error && smb.installed && smb.enabled && (smb.ready || 0) >= (smb.desired || 1);
   const smbWords = smb.error ? `Its state could not be read. ${esc(smb.error)}` : !smb.installed ? "not installed · creating the first share installs it"
-    : !smb.enabled ? "stopped" : `${smbOk ? "ready" : `${smb.ready || 0} of ${smb.desired || 1} ready`}${smb.address ? ` at \\\\${esc(smb.address)}` : ", waiting for an address"} · ${shareCount(smb.served_shares?.length ?? shares.length)}`;
+    : !smb.enabled ? "stopped" : `${smbOk ? "ready" : `${esc(smb.ready || 0)} of ${esc(smb.desired || 1)} ready`}${smb.address ? ` at \\\\${esc(smb.address)}` : ", waiting for an address"} · ${shareCount(smb.served_shares?.length ?? shares.length)}`;
   const nfsOk = !nfs.error && nfs.installed && nfs.enabled && (nfs.ready || 0) >= (nfs.desired || 1);
   const nfsCount = (nfs.exports || []).length;
   const nfsWords = nfs.error ? `Its state could not be read. ${esc(nfs.error)}` : !nfs.installed ? "not installed" : !nfs.enabled ? "stopped"
-    : `${nfsOk ? "ready" : `${nfs.ready || 0} of ${nfs.desired || 1} ready`}${nfs.address ? ` at ${esc(nfs.address)}` : ", waiting for an address"} · ${nfsCount} export${nfsCount === 1 ? "" : "s"}`;
+    : `${nfsOk ? "ready" : `${esc(nfs.ready || 0)} of ${esc(nfs.desired || 1)} ready`}${nfs.address ? ` at ${esc(nfs.address)}` : ", waiting for an address"} · ${nfsCount} export${nfsCount === 1 ? "" : "s"}`;
   const admin = can("admin");
   const smbActions = !smb.error && admin ? actionBar([
     smb.installed && (!smb.in_sync || Object.keys(smb.recovery_failures || {}).length) && { label: "Repair SMB server", run: "repairSamba(this)", plain: true },

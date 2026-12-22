@@ -310,9 +310,9 @@ window.fmPermissions = () => {
   const folders = picked.some(e => e.kind === "dir");
   fmPanel(`<div class="fm-perms">
       ${UI.section(`Permissions${picked.length > 1 ? ` · ${picked.length} entries` : ` · ${esc(first.name)}`}`, `${boxes}
-        <div class="f"><label>As a number</label><input id="fm_mode" class="mono" value="${mode}" inputmode="numeric" maxlength="4" oninput="fmBoxesFromMode()"></div>`)}
-      ${UI.section("Owner", `<div class="f2"><div class="f"><label>User (UID)</label><input id="fm_uid" type="number" min="0" value="${first.uid ?? ""}"></div>
-          <div class="f"><label>Group (GID)</label><input id="fm_gid" type="number" min="0" value="${first.gid ?? ""}"></div></div>
+        <div class="f"><label>As a number</label><input id="fm_mode" class="mono" value="${esc(mode)}" inputmode="numeric" maxlength="4" oninput="fmBoxesFromMode()"></div>`)}
+      ${UI.section("Owner", `<div class="f2"><div class="f"><label>User (UID)</label><input id="fm_uid" type="number" min="0" value="${esc(first.uid ?? "")}"></div>
+          <div class="f"><label>Group (GID)</label><input id="fm_gid" type="number" min="0" value="${esc(first.gid ?? "")}"></div></div>
         <div class="dim xs">Now ${esc(first.user)}:${esc(first.group)}. Containers usually run as a numbered user. Fix ownership, on the volume, finds the user its app runs as.</div>`)}</div>
     ${folders ? `<label class="switch"><input type="checkbox" id="fm_recursive"> <span>Also everything inside the folders</span></label>` : ""}
     ${UI.actions(`${UI.button("Apply", "fmPanelGo()", { kind: "pri" })}${UI.button("Cancel", "fmPanel()", { attrs: 'data-dialog-dismiss="true"' })}`)}`, async () => {

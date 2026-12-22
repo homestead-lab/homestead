@@ -56,7 +56,7 @@ function volumeHealthCell(x) {
     ${volumeProgressBar(rebuild.pct)}`;
   if (rebuild && !rebuild.error) return `${UI.chip(`rebuilding ${rebuild.pct}%`, "neutral", { tip: "Longhorn is rebuilding a copy from a healthy one. The volume can be read and written during the rebuild." })}
     ${volumeProgressBar(rebuild.pct)}
-    <span class="dim xs volume-reason">${rebuild.replicas === 1 ? "1 copy" : `${rebuild.replicas} copies`} being rebuilt</span>`;
+    <span class="dim xs volume-reason">${rebuild.replicas === 1 ? "1 copy" : `${esc(rebuild.replicas)} copies`} being rebuilt</span>`;
   // A problem is a chip and a sentence saying why; a healthy or detached
   // volume reads in a quiet word (design.md "Resource list").
   if (problem) return `${UI.chip(problem.chip, problem.tone, { size: "slim" })}${UI.reason(esc(problem.line), { under: true })}`;
@@ -320,8 +320,8 @@ function storagePaint(v, parts, missed) {
        <span class="dim xs mono">${esc(x.namespace || "")}${x.node ? ` · ${esc(x.node.replace(/^harvester-/, ""))}` : ""}</span></div></td>
      <td data-label="Attached to" class="volattach">${volumeUseCell(x)}${x.pod_status ? `<span class="dim xs vol-pod-status">${esc(x.pod_status)}</span>` : ""}</td>
      <td data-label="Copies" class="volcopies" data-sort="${problem && !problem.usage ? (problem.tone === "bad" ? 0 : 1) : 2}">${volumeCopiesCell(x)}</td>
-     <td data-label="Usage" class="volusage" data-sort="${x.filesystem?.used_pct ?? ""}">${volumeUsageCell(x)}</td>
-     <td data-label="Last used" class="vollast small dim${x.state === "attached" ? " in-use" : ""}" data-sort="${x.state === "attached" ? 0 : x.last_used_secs ?? ""}">${x.state === "attached" ? UI.chip("in use", "neutral", { size: "slim" }) : esc(fmtAgo(x.last_used_secs))}</td>
+     <td data-label="Usage" class="volusage" data-sort="${esc(x.filesystem?.used_pct ?? "")}">${volumeUsageCell(x)}</td>
+     <td data-label="Last used" class="vollast small dim${x.state === "attached" ? " in-use" : ""}" data-sort="${x.state === "attached" ? 0 : esc(x.last_used_secs ?? "")}">${x.state === "attached" ? UI.chip("in use", "neutral", { size: "slim" }) : esc(fmtAgo(x.last_used_secs))}</td>
      <td class="volactions" data-actions>${volumeActions(x)}</td>
       </tr>`; }).join("") || `<tr><td colspan=6 class="empty">No volumes to show.</td></tr>`}
    </tbody></table></div></div>
@@ -375,8 +375,8 @@ window.volumeEdit = async (x, fromRoute = false) => {
   if ($("#ve_loading") !== loading || $("#modal").classList.contains("hidden")) return;
   const size = options.requested_gb || Math.ceil(x.size_gb);
   modal("Edit · " + name, `
-  <div class="f2"><div class="f"><label>Size (GiB) ${tip("A volume can be made larger but not smaller.")}</label><input id="ve_size" type="number" min="${size}" value="${size}" ${options.can_expand ? "" : "disabled"}></div>
-  <div class="f"><label>Copies ${tip("How many copies of the volume Longhorn keeps, each on its own host. Longhorn calls them replicas.")}</label><input id="ve_reps" type="number" min="1" max="5" value="${x.replicas}"></div></div>
+  <div class="f2"><div class="f"><label>Size (GiB) ${tip("A volume can be made larger but not smaller.")}</label><input id="ve_size" type="number" min="${esc(size)}" value="${esc(size)}" ${options.can_expand ? "" : "disabled"}></div>
+  <div class="f"><label>Copies ${tip("How many copies of the volume Longhorn keeps, each on its own host. Longhorn calls them replicas.")}</label><input id="ve_reps" type="number" min="1" max="5" value="${esc(x.replicas)}"></div></div>
   ${options.can_expand ? "" : `<div class="note"><b>Size cannot be changed.</b> ${esc(options.reason)}<br>The number of copies can still be changed.
     ${options.repair_class ? `<div class="row" style="margin-top:10px"><button class="btn sm" data-need="admin" onclick="volumeClassRepairReview(${jsq(namespace)},${jsq(name)},${jsq(options.storage_class)})">Repair resize support…</button></div>` : ""}</div>`}
   <div class="note"><b>${esc((x.access_modes || []).join(", ") || "Access mode unknown")}</b> · ${esc(options.storage_class || "No StorageClass")}<br>
@@ -627,7 +627,7 @@ window.v2Details = async (fresh = false) => {
         <td data-label="Ready">${n.ready ? UI.chip("ready", "ok") : UI.chip("not yet", "neutral")}</td></tr>`).join("")
         || '<tr><td colspan="6" class="empty">Longhorn reported no hosts</td></tr>'}</tbody></table></div></div>
     <div class="row" style="margin-top:12px"><button class="btn sm" onclick="v2Details(true)">${icon("refresh")}Check again</button>
-      <span class="dim xs">${v2.ready_nodes ?? 0} of ${v2.total_nodes ?? 0} host${v2.total_nodes === 1 ? "" : "s"} ready. A volume with 2 copies needs 2 ready hosts.</span></div>`, true);
+      <span class="dim xs">${esc(v2.ready_nodes ?? 0)} of ${esc(v2.total_nodes ?? 0)} host${v2.total_nodes === 1 ? "" : "s"} ready. A volume with 2 copies needs 2 ready hosts.</span></div>`, true);
   if (window.applyRole) applyRole();
 };
 
@@ -702,7 +702,7 @@ function storageClassCard(classes, v2 = null) {
       <td data-label="Engine">${row.engine === "v2" ? UI.chip("V2", "info", { tip: "Longhorn V2 (SPDK)" }) : row.engine ? UI.chip("V1", "neutral") : '<span class="dim">—</span>'}</td>
       <td class="mono" data-label="Copies">${esc(row.replicas || "—")}</td>
       <td data-label="Features">${features(row)}</td>
-      <td class="mono" data-label="In use">${row.in_use ?? 0}</td>
+      <td class="mono" data-label="In use">${esc(row.in_use ?? 0)}</td>
       <td data-actions>${actionBar([
         row.default || row.internal || row.made_for ? null : { label: "Make default", run: `storageClassDefault(${jsq(row.name)})`, need: "admin", tip: "The cluster's default, for claims that name no class" },
         row.internal || row.default || row.in_use ? null : { label: "Delete", icon: "trash", run: `storageClassDelete(${jsq(row.name)})`, need: "admin", danger: true },
@@ -825,8 +825,8 @@ window.storageClassEngine = async () => {
   note.innerHTML = !v2.enabled
     ? "<b>V2 is turned off in Longhorn.</b> The class can be created now, but its volumes cannot start until V2 is on. <a onclick=\"v2Details()\" style=\"cursor:pointer;text-decoration:underline\">How to turn it on</a>"
     : v2.ready_nodes < +($("#sc_reps").value || 1)
-      ? `<b>${v2.ready_nodes} host${v2.ready_nodes === 1 ? " is" : "s are"} ready for V2</b>, fewer than the copies asked for. Its volumes would have fewer copies or would not start. <a onclick="v2Details()" style="cursor:pointer;text-decoration:underline">What each host needs</a>`
-      : `${v2.ready_nodes} of ${v2.total_nodes} hosts are ready for V2 volumes.`;
+      ? `<b>${esc(v2.ready_nodes)} host${v2.ready_nodes === 1 ? " is" : "s are"} ready for V2</b>, fewer than the copies asked for. Its volumes would have fewer copies or would not start. <a onclick="v2Details()" style="cursor:pointer;text-decoration:underline">What each host needs</a>`
+      : `${esc(v2.ready_nodes)} of ${esc(v2.total_nodes)} hosts are ready for V2 volumes.`;
 };
 window.storageClassHint = () => {
   // Nothing to say until it is ticked; then it is the dialog's one notice (#501).
@@ -961,12 +961,12 @@ window.volumeChown = async (namespace, name) => {
   $("#mbody").innerHTML = `
     <p class="muted small">Set the owner of the files to the user and group the app runs as. ${tip("Imported files keep their original owner. Change it only if the app needs a different user or reports permission errors.")}</p>
     ${hint.unread ? UI.callout("warn", "Could not read what uses this volume", esc(hint.unread)) : hint.known
-      ? `<div class="note"><b>${esc(hint.workload)} runs as ${hint.uid ?? hint.gid}${hint.gid != null && hint.gid !== hint.uid ? `:${hint.gid}` : ""}.</b>
+      ? `<div class="note"><b>${esc(hint.workload)} runs as ${esc(hint.uid ?? hint.gid)}${hint.gid != null && hint.gid !== hint.uid ? `:${esc(hint.gid)}` : ""}.</b>
           Taken from ${esc(hint.source)}${hint.image ? ` · <span class="mono">${esc(hint.image)}</span>` : ""}.</div>`
       : `${UI.callout("bad", { html: `No app here sets a user.` }, `${esc(hint.source || "")}`)}`}
     <div class="f2" style="margin-top:14px">
-      <div class="f"><label>User (UID)</label><input type="number" id="vc_uid" min="0" max="65535" value="${hint.uid ?? ""}" placeholder="1883"></div>
-      <div class="f"><label>Group (GID)</label><input type="number" id="vc_gid" min="0" max="65535" value="${hint.gid ?? ""}" placeholder="same as UID"></div></div>
+      <div class="f"><label>User (UID)</label><input type="number" id="vc_uid" min="0" max="65535" value="${esc(hint.uid ?? "")}" placeholder="1883"></div>
+      <div class="f"><label>Group (GID)</label><input type="number" id="vc_gid" min="0" max="65535" value="${esc(hint.gid ?? "")}" placeholder="same as UID"></div></div>
     <div class="note">Stop the app or VM first, so that the ownership change can use its volume. A single-host volume cannot be used by two things at once.</div>
     ${UI.actions(`<button class="btn pri" data-need="admin" onclick="volumeChownNow(${jsq(namespace)},${jsq(name)},this)">Set ownership</button>
       <button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>`)}`;

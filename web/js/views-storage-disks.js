@@ -15,7 +15,7 @@ function diskRowsHtml(node, disks, harvester) {
       const pct = whole ? Math.min(100, Math.round(x.used_gb / whole * 100)) : 0;
       return `<div class="disk-lh">
         <div class="between"><span class="mono xs">${esc(x.path)}${x.type === "block" ? ` ${UI.chip("V2", "info")}` : ""}</span>
-          <span class="mono xs">${esc(sizePair(x.used_gb, whole))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${x.replicas} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
+          <span class="mono xs">${esc(sizePair(x.used_gb, whole))} used · ${esc(sizeText(x.allocated_gb))} allocated · ${esc(x.replicas)} cop${x.replicas === 1 ? "y" : "ies"}</span></div>
         ${meter(pct, "", "disk")}
         ${x.reserved_gb > 0 ? UI.more('Capacity breakdown',UI.facts([
           [x.type==='block'?'Store capacity':'Filesystem capacity',esc(sizeText(x.capacity_gb))],
@@ -43,7 +43,7 @@ function diskRowsHtml(node, disks, harvester) {
       <div class="between"><div><b class="mono">${esc(d.device || "Longhorn")}</b> <span class="dim xs">${esc(d.model || "")}</span>
           <div class="dim xs">${esc(sizeText(d.size_gb))}${d.kind ? ` · ${esc(d.kind)}` : ""}${d.mounts.length ? ` · ${esc(d.mounts.slice(0, 3).join(", "))}` : ""}</div></div>
         <div class="row">${d.system ? UI.chip("system", "neutral") : ""}${d.system && d.role === "system" ? "" : UI.chip(word, tone)}
-          ${d.can_add && !d.v2_preparation ? `<button class="btn sm pri" data-need="admin" onclick="diskAdd(${jsq(node)},${jsq(d.blockdevice.name)},${jsq(d.path)},${d.needs_wipe})">Add to Longhorn</button>` : ""}
+          ${d.can_add && !d.v2_preparation ? `<button class="btn sm pri" data-need="admin" onclick="diskAdd(${jsq(node)},${jsq(d.blockdevice.name)},${jsq(d.path)},${!!d.needs_wipe})">Add to Longhorn</button>` : ""}
           ${!harvester && !d.v2_preparation && d.role === "unused" && d.device ? `<button class="btn sm pri" data-need="admin" onclick="diskSetup(${jsq(node)},${jsq("/dev/" + d.device)})">Add to Longhorn</button>` : ""}
           ${!harvester && d.system ? actionBar([{label:"Adjust allocation",need:"admin",run:`diskAllocationOpen(${jsq(node)})`},{label:"Use free space",need:"admin",run:`diskOsSpace(${jsq(node)})`}],{shown:1,label:"Storage allocation"}) : ""}</div></div>
       ${lh}${d.v2_preparation && !d.longhorn.length ? UI.actions(UI.button('V2 preparation',`diskV2Watch(${jsArg(d.v2_preparation.id)})`,{kind:'pri',attrs:'data-need="admin"'})) : ''}</div>`;
@@ -217,8 +217,8 @@ window.diskSetup = async (node, device, failed = "") => {
   STATE.data.diskFacts = f;
   const what = {
     blank: "It is blank.",
-    longhorn: `It already holds Longhorn data${f.replicas ? `, with ${f.replicas} volume cop${f.replicas === 1 ? "y" : "ies"}` : ""}.`,
-    data: `It holds a ${esc(f.fstype)} filesystem with ${f.entries} item${f.entries === 1 ? "" : "s"} at the top level.`,
+    longhorn: `It already holds Longhorn data${f.replicas ? `, with ${esc(f.replicas)} volume cop${f.replicas === 1 ? "y" : "ies"}` : ""}.`,
+    data: `It holds a ${esc(f.fstype)} filesystem with ${esc(f.entries)} item${f.entries === 1 ? "" : "s"} at the top level.`,
     partitioned: `It has ${f.partitions.length} partition${f.partitions.length === 1 ? "" : "s"} (${esc(f.partitions.map(p => `${p.name}${p.fstype ? ` ${p.fstype}` : ""}`).join(", "))}).`,
     system: `It is this host's system disk (${esc(f.mounts.join(", "))}).`,
     mounted: `It is mounted at ${esc(f.mounts.join(", "))}.`,
@@ -235,7 +235,7 @@ window.diskSetup = async (node, device, failed = "") => {
   $("#mbody").innerHTML = `<div class="ui-stack">
     ${failed ? `<p class="badtext small"><b>The disk was not set up.</b> ${esc(failed)}</p>` : ""}
     ${UI.callout(["system", "mounted", "missing", "held", "longhorn-v2"].includes(f.state) ? "bad" : "info",
-      { html: `<span class="mono">${esc(device)}</span> · ${f.size_gb} GiB${f.by_id ? ` · <span class="mono dim xs">${esc(f.by_id.replace("/dev/disk/by-id/", ""))}</span>` : ""}` },
+      { html: `<span class="mono">${esc(device)}</span> · ${esc(f.size_gb)} GiB${f.by_id ? ` · <span class="mono dim xs">${esc(f.by_id.replace("/dev/disk/by-id/", ""))}</span>` : ""}` },
       `${/<ul/.test(what) ? `<div>${what}</div>` : `<p>${what}</p>`}${(f.multipath || []).length ? `<p class="small">multipathd is using it (${esc(f.multipath.map(m => m.name).join(", "))}). Setting it up releases it and adds its WWID to the blacklist in /etc/multipath.conf, so that multipathd ignores this disk. Nothing else changes.</p>` : ""}`)}
     ${modes.length ? `
       ${v2 ? `<div class="f"><label>Engine</label><select id="ds_engine" onchange="diskSetupChanged()"><option value="v1">V1 · formatted and mounted</option><option value="v2">V2 (SPDK) · the raw device</option></select></div>` : diskV2Unread(read)}
@@ -288,7 +288,7 @@ window.diskOsSpace = async node => {
     return;
   }
   $("#mbody").innerHTML = `<div class="ui-stack">
-    ${UI.facts([["Root filesystem free", `${f.root_free_gb} GiB`], f.vg ? ["Volume group", `<span class="mono">${esc(f.vg)}</span> · ${f.size_gb} GiB`] : null])}
+    ${UI.facts([["Root filesystem free", `${esc(f.root_free_gb)} GiB`], f.vg ? ["Volume group", `<span class="mono">${esc(f.vg)}</span> · ${esc(f.size_gb)} GiB`] : null])}
     <div class="f"><label>Space</label><select id="os_source" onchange="diskOsSpaceChanged(true)">${sources.map(([value, label]) =>
       `<option value="${esc(value)}">${esc(label)}</option>`).join("")}</select></div>
     ${v2 ? `<div class="f"><label>Engine</label><select id="os_engine" onchange="diskOsSpaceChanged()">
@@ -414,7 +414,7 @@ window.diskRetire = async (node, disk) => {
     ${p.volumes.length ? `<div class="sec">${p.volumes.length} volume${p.volumes.length === 1 ? "" : "s"} had a copy on it</div>
       <div class="rc-uses">${p.volumes.map(v => `<div><b>${esc(v.claim)}</b> ${UI.chip(word[v.outcome][0], word[v.outcome][1])}
         <span class="dim xs">${esc(v.why)}</span></div>`).join("")}</div>` : '<div class="dim small">No volume copies were on it.</div>'}
-    ${p.only_copies ? `${UI.callout("bad", { html: `${p.only_copies} volume${p.only_copies === 1 ? "" : "s"} had the only copy on this disk.` }, `If the drive is only disconnected, connect it again instead, and the data returns with it. Otherwise, restore
+    ${p.only_copies ? `${UI.callout("bad", { html: `${esc(p.only_copies)} volume${p.only_copies === 1 ? "" : "s"} had the only copy on this disk.` }, `If the drive is only disconnected, connect it again instead, and the data returns with it. Otherwise, restore
       ${p.only_copies === 1 ? "the volume" : "the volumes"} from a backup under Data protection. Continuing leaves ${p.only_copies === 1 ? "the volume" : "the volumes"} unchanged and keeps the disk,
       unless ${p.only_copies === 1 ? "it is" : "they are"} given up:
       <label class="switch" style="margin-top:8px"><input type="checkbox" id="dr_force" onchange="$('#dr_confirm_row').hidden=!this.checked;diskRetireGate()"> Give up ${p.only_copies === 1 ? "the volume" : "the volumes"} · the data is lost</label>
