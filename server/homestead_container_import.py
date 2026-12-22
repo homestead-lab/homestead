@@ -15,6 +15,7 @@ import homestead_copy_checks as COPY_CHECKS
 import urllib.error
 import urllib.parse
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import homestead_pod_resources as RESOURCES
 import homestead_import_job as IMPORT_JOB
@@ -1077,8 +1078,9 @@ def _job_pod(job, ns=None):
     return pods[0]["metadata"]["name"] if pods else ""
 
 
-def import_status():
-    """Recent imports. Jobs that cannot be read raise: the page says it
+def import_status(role="admin"):
+    """Recent imports, a failed one's log line as role reads logs
+    (homestead_log_view). Jobs that cannot be read raise: the page says it
     could not read them, never that there were none."""
     # Every namespace: an import can be put in any of them.
     jobs = [job for job in
@@ -1103,7 +1105,7 @@ def import_status():
             pod = _job_pod(j["metadata"]["name"], ns)
             if pod:
                 try:
-                    log = I._pod_logs(pod, ns)
+                    log = LOG_VIEW.for_role(role, I._pod_logs(pod, ns))
                     row.update(import_progress(log) or {})
                     if state == "failed" and not row.get("error"):
                         tail = [line for line in str(log or "").splitlines() if line.strip()]

@@ -729,7 +729,7 @@ ROUTES = {
     # A disk's or image's address can carry its login: stripped below reveal.
     ("GET", "/api/vm-disks"): ("viewer", lambda request: MASKS.for_role(request.role, VM_CREATE.list_vm_disks())),
     ("GET", "/api/sources"): ("admin", lambda request: list_sources()),
-    ("GET", "/api/imports"): ("viewer", lambda request: CONTAINER_IMPORT.import_status()),
+    ("GET", "/api/imports"): ("viewer", lambda request: CONTAINER_IMPORT.import_status(request.role)),
     ("POST", "/api/imports/cleanup-plan"): ("admin", lambda request: CONTAINER_IMPORT.import_cleanup_plan(request.body.get("name"), request.body.get("namespace"))),
     ("POST", "/api/images/prepull/stop"): ("operator", lambda request: IMAGES.stop_prepull(request.body.get("name"))),
     ("POST", "/api/images/scan"): ("admin", lambda request: IMAGES.start_image_scan()),
