@@ -525,6 +525,13 @@
       if (w) w.update_mode = body.mode;
       return { ok: true, mode: body.mode, detail: body.mode === "auto" ? `${body.name} updates itself in the maintenance window` : `${body.name} waits to be updated manually` };
     },
+    // Whether an app may stop while its host restarts (host-restart-app.js).
+    "/api/workloads/host-restart": (url, init) => {
+      const body = JSON.parse(init?.body || "{}");
+      const w = workloads.find(x => x.ns === body.ns && x.name === body.name);
+      if (w) w.host_restart = body.stop ? "stop" : "";
+      return { ok: true, stop: !!body.stop, detail: body.stop ? `${body.name} may stop while its host restarts` : `${body.name} waits for a person before its host restarts` };
+    },
     // Logos (logos.js): a small catalogue drawn from the demo's own apps.
     // Most match their image; paperless matches by name only; the last has none.
     "/api/logos": url => {

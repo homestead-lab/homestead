@@ -21,6 +21,7 @@ from datetime import datetime
 import homestead_disk_v2 as DISK_V2
 import homestead_drain_blockers as BLOCKERS
 import homestead_operations as OPS
+import homestead_restart_hold as RESTART
 import homestead_routes
 import homestead_kube as KUBE
 import homestead_self as SELF
@@ -719,7 +720,9 @@ def alert_facts(cap):
                       "resolved": f"Longhorn capacity warning cleared on {node['name']}",
                       "body": (node["blocked"] or f"{node['allocated_gb']} of {node['limit_gb']} GiB allocated ({node['pct']}%); "
                                f"a new replica there can be at most {node['room_gb']} GiB"),
-                      "href": "/volumes"})
+                      "href": "/volumes",
+                      # Blocked is held while Homestead restarts the host (homestead_restart_hold).
+                      **({"away": RESTART.on_host(node["name"])} if node["blocked"] else {})})
     return facts
 
 
