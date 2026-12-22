@@ -264,8 +264,14 @@ class ScalePermissionTests(unittest.TestCase):
                   for group in rule.get("apiGroups") or [""] for resource in rule.get("resources") or []}
         self.assertIn(("apps", "deployments"), grants)
         self.assertNotIn(("apps", "deployments/scale"), grants)
+        # The node probe's watchdog has it for Homestead's own Deployment, in its own Role.
         for generated in ("deploy/rbac.yaml", "charts/homestead/templates/rbac.yaml"):
-            self.assertNotIn("deployments/scale", (self.ROOT / generated).read_text(encoding="utf-8"), generated)
+            asking = [part for part in (self.ROOT / generated).read_text(encoding="utf-8").split("\n---\n")
+                      if "deployments/scale" in part]
+            self.assertEqual(1, len(asking), generated)
+            self.assertRegex(asking[0], r"(?m)^kind: Role\nmetadata:\n  name: homestead-nodeprobe$")
+            self.assertEqual(1, asking[0].count("deployments/scale"))
+            self.assertIn("resources: [deployments/scale]\n    resourceNames: [homestead]\n    verbs: [patch]\n", asking[0])
 
 
 if __name__ == "__main__":

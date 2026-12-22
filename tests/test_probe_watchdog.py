@@ -168,8 +168,15 @@ def pod(name, ready=False, owner="homestead-7d9f8"):
             "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}}
 
 
+DEPLOYMENT = "/apis/apps/v1/namespaces/lab/deployments/homestead"
+SCALE = DEPLOYMENT + "/scale"
+
+
 class Kube:
     def __init__(self):
+        self.forbidden, self.failing = set(), {}      # paths a PATCH is refused on; {path: code}
+        self.lost = None        # raised for a PATCH after it landed: its answer never arrives
+        self.dropped = None     # raised for a PATCH that never arrives
         self.replicas, self.pods, self.calls, self.refuse = 1, [pod("homestead-7d9f8-old"), pod("homestead-7d9f8-new")], [], None
 
     def __call__(self, method, path, body=None, ctype="application/json"):
@@ -181,7 +188,15 @@ class Kube:
         if method == "GET" and path.startswith("/api/v1/namespaces/lab/pods?labelSelector=app%3Dhomestead"):
             return {"items": copy.deepcopy(self.pods)}
         if method == "PATCH":
+            code = 403 if path in self.forbidden else self.failing.get(path)
+            if code:
+                raise urllib.error.HTTPError(path, code, "Forbidden", {}, None)
+            assert path in (SCALE, DEPLOYMENT), path
+            if self.dropped:
+                raise self.dropped
             self.replicas = body["spec"]["replicas"]
+            if self.lost:
+                raise self.lost
             return {}
         if method == "DELETE":
             self.pods = [p for p in self.pods if p["metadata"]["name"] != path.rsplit("/", 1)[1]]
@@ -212,7 +227,12 @@ class StaleAttachTests(unittest.TestCase):
         return json.loads((self.dir / "state.json").read_text())["reset"]
 
     def scaled(self):
-        return [body["spec"]["replicas"] for method, _, body in self.kube.calls if method == "PATCH"]
+        """The copies asked for, in order (a refused request and its other way count once)."""
+        return [body["spec"]["replicas"] for method, path, body in self.kube.calls
+                if method == "PATCH" and path not in self.kube.forbidden]
+
+    def asked(self):
+        return [path for method, path, _ in self.kube.calls if method == "PATCH"]
 
     def detach(self):
         self.lh.volumes = [dict(attached(), state="detached", controllers=[])]
@@ -318,6 +338,131 @@ class StaleAttachTests(unittest.TestCase):
         self.assertIn("refused", self.record()[0]["result"])
         self.assertEqual("done", self.dog.step())
 
+    def test_homesteads_copies_are_changed_through_the_scale_only(self):
+        self.stop_homestead()
+        self.detach()
+        self.dog.step()
+        self.assertEqual([SCALE, SCALE], self.asked())
+
+    def test_a_role_from_an_earlier_release_still_lets_the_watchdog_finish(self):
+        """That Role allows patch on the Deployment and nothing on its scale."""
+        self.kube.forbidden = {SCALE}
+        self.stop_homestead()
+        self.detach()
+        self.assertEqual("reset", self.dog.step())
+        self.assertEqual([SCALE, DEPLOYMENT] * 2, self.asked())
+        self.assertEqual([0, 1], self.scaled())
+
+    def test_only_a_refusal_is_asked_the_other_way(self):
+        self.kube.failing = {SCALE: 500}
+        self.dog.step()
+        self.now += W.STALE_PATIENCE
+        self.assertEqual("waiting", self.dog.step())
+        self.assertEqual([SCALE], self.asked(), "a request that may have landed is not sent again")
+
+    def stop_unanswered(self, error, attribute="lost"):
+        self.dog.step()
+        self.now += W.STALE_PATIENCE
+        setattr(self.kube, attribute, error)
+        state = self.dog.step()
+        setattr(self.kube, attribute, None)
+        return state
+
+    def test_a_stop_whose_answer_is_lost_still_ends_with_homestead_started(self):
+        for error in (TimeoutError("timed out"), urllib.error.URLError("reset"),
+                      urllib.error.HTTPError(SCALE, 504, "Gateway Timeout", {}, None),
+                      urllib.error.HTTPError(SCALE, 408, "Request Timeout", {}, None)):
+            with self.subTest(error=str(error)):
+                self.setUp()
+                self.kube.replicas = 2
+                self.assertEqual("waiting", self.stop_unanswered(error))
+                self.assertEqual(0, self.kube.replicas)
+                self.now += 30
+                self.assertEqual("waiting", self.dog.step(), "still attached: a reset under way like any other")
+                self.assertEqual("stopped", self.record()[-1]["phase"])
+                self.detach()
+                self.assertEqual("reset", self.dog.step())
+                self.assertEqual(2, self.kube.replicas)
+
+    def test_a_stop_whose_answer_is_lost_is_finished_by_a_restarted_probe_or_host(self):
+        self.stop_unanswered(TimeoutError("timed out"))
+        (self.dir / "boot_id").write_text("boot-2\n")
+        self.make("node1").step()
+        self.assertEqual(1, self.kube.replicas)
+
+    def test_a_stop_that_never_arrived_is_seen_from_homesteads_copies(self):
+        self.assertEqual("waiting", self.stop_unanswered(TimeoutError("timed out"), "dropped"))
+        self.now += 30
+        self.assertEqual("waiting", self.dog.step(), "it may still arrive")
+        self.now += W.LANDS
+        self.assertEqual("failed", self.dog.step())
+        self.assertEqual(("done", 1), (self.record()[-1]["phase"], self.kube.replicas))
+        self.assertIn("not stopped", self.record()[-1]["result"])
+        self.assertEqual([0], self.scaled(), "nothing to start again")
+
+    def test_a_stop_that_arrives_late_still_ends_with_homestead_started(self):
+        self.stop_unanswered(TimeoutError("timed out"), "dropped")
+        self.now += 30
+        self.dog.step()
+        self.kube.replicas = 0
+        self.now += W.LANDS
+        self.detach()
+        self.assertEqual("reset", self.dog.step())
+        self.assertEqual(1, self.kube.replicas)
+
+    def test_a_homestead_stopped_on_purpose_stays_stopped(self):
+        self.kube.replicas, self.kube.pods = 0, []
+        for _ in range(5):
+            self.assertEqual("watching", self.dog.step())
+            self.now += W.STALE_PATIENCE
+        self.assertEqual(([], 0), (self.asked(), self.kube.replicas))
+        self.assertFalse((self.dir / "state.json").exists(), "and nothing is recorded")
+
+    def test_a_homestead_stopped_while_the_watchdog_waits_stays_stopped(self):
+        self.dog.step()
+        self.kube.replicas = 0
+        self.now += W.STALE_PATIENCE
+        self.assertEqual("watching", self.dog.step())
+        self.kube.replicas = 1
+        self.assertEqual("waiting", self.dog.step(), "started again: Longhorn gets its own chance first, as before")
+        self.assertEqual([], self.asked())
+
+    def test_an_unread_state_decides_nothing(self):
+        self.stop_unanswered(TimeoutError("timed out"))
+        self.kube.refuse = TimeoutError("timed out")
+        self.now += W.LANDS
+        self.assertEqual(("waiting", "stopping"), (self.dog.step(), self.record()[-1]["phase"]))
+        self.kube.refuse, self.now = TimeoutError("timed out"), self.now + W.GIVE_UP
+        self.assertEqual("failed", self.dog.step(), "starting Homestead is tried all the same")
+        self.assertEqual("stopping", self.record()[-1]["phase"])
+        self.kube.refuse = None
+        self.dog.step()
+        self.assertEqual(1, self.kube.replicas)
+
+    def test_an_earlier_watchdogs_refusal_under_this_role_does_not_use_up_the_boot(self):
+        """This release's Role reached the cluster before Homestead updated the
+        probe: the earlier watchdog's patch of the Deployment was refused, and
+        nothing was stopped."""
+        entry = {"boot_id": "boot-1", "at": 900.0, "node": "node1", "volume": "pvc-data", "claim": "lab/homestead-data",
+                 "replicas": 1, "phase": "done", "result": "refused (HTTP Error 403: Forbidden)"}
+        (self.dir / "state.json").write_text(json.dumps({"reset": [entry]}))
+        self.kube.forbidden = {DEPLOYMENT}
+        self.stop_homestead()
+        self.detach()
+        self.assertEqual("reset", self.dog.step())
+        self.assertEqual("accepted", self.record()[-1]["result"])
+
+    def test_a_reset_an_earlier_watchdog_began_is_finished_under_either_role(self):
+        for forbidden in ({SCALE}, {DEPLOYMENT}):
+            with self.subTest(forbidden=forbidden):
+                entry = {"boot_id": "boot-1", "at": 900.0, "stopped_at": 900.0, "node": "node1", "volume": "pvc-data",
+                         "claim": "lab/homestead-data", "replicas": 2, "phase": "stopped", "result": "under way"}
+                (self.dir / "state.json").write_text(json.dumps({"reset": [entry]}))
+                self.kube.forbidden, self.kube.replicas = forbidden, 0
+                self.detach()
+                self.assertEqual("reset", self.make("node1").step())
+                self.assertEqual(2, self.kube.replicas)
+
     def test_kubernetes_not_answering_only_waits(self):
         self.dog.step()
         self.now += W.STALE_PATIENCE
@@ -350,6 +495,10 @@ class ResetAlertTests(unittest.TestCase):
         self.assertIn("did not finish", fact["title"])
         self.assertIn("did not detach within 10 minutes", fact["body"])
         self.assertEqual([], self.facts(dict(self.entry, phase="stopped")))
+        for result in ("refused (HTTP Error 403: Forbidden)", "not stopped: Kubernetes did not confirm the request"):
+            (fact,) = self.facts(dict(self.entry, result=result))
+            self.assertIn(f"was {result}. It is not tried again", fact["body"])
+            self.assertNotIn("stopped Homestead", fact["body"])
         self.assertEqual([], self.facts(self.entry, now=self.entry["at"] + 8 * 86400))
 
 
@@ -432,7 +581,7 @@ class HelmInstallTests(unittest.TestCase):
                  and {"kind": "ServiceAccount", "name": account, "namespace": namespace} in doc["subjects"]}
         parts = path.split("?")[0].strip("/").split("/")
         group, rest = ("", parts[2:]) if parts[0] == "api" else (parts[1], parts[3:])
-        where, resource, name = rest[1], rest[2], (rest[3:] or [None])[0]
+        where, resource, name = rest[1], "/".join(rest[2:3] + rest[4:5]), (rest[3:] or [None])[0]
         verb = {"GET": "get" if name else "list", "POST": "create", "PUT": "update", "PATCH": "patch", "DELETE": "delete"}[method]
         return any(self.SELF._covers(rule, (group, resource, verb, name)) for doc in docs if doc["kind"] in ("Role", "ClusterRole")
                    and (doc["kind"], doc["metadata"]["name"], doc["metadata"].get("namespace")) in bound

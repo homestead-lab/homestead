@@ -1325,8 +1325,10 @@ data:
     to zero, waits for the volume to detach (removing Homestead's pods outright if
     they are still there after POD_GRACE), and scales it back to the copies it
     had. This needs the probe's own account and Role, which ship with Homestead
-    (deploy/deploy.yaml, deploy/rbac.yaml and the chart): get and patch
-    on Homestead's Deployment, and get, list and delete on pods in its namespace.
+    (deploy/deploy.yaml, deploy/rbac.yaml and the chart): get on Homestead's
+    Deployment, patch on its scale, and get, list and delete on pods in its
+    namespace. A Role from before the scale was asked for allows patch on the
+    Deployment instead, and is used that way until it is updated (_scale).
     Kubernetes cannot limit pod deletion to Homestead's pods, so the watchdog
     checks each pod's owner itself. It acts at most once per boot of its host, the
     record is written before each step, and a run cut short - the probe restarted,
@@ -1338,6 +1340,7 @@ data:
     import ssl
     import threading
     import time
+    import urllib.error
     import urllib.parse
     import urllib.request
 
@@ -1351,6 +1354,7 @@ data:
     MINIMAL = "storage-minimal-available-percentage"
     STALE_PATIENCE = 300       # how long an attached volume with no running engine is left to Longhorn
     POD_GRACE = 60             # after scaling down, how long Homestead's pods may take to stop by themselves
+    LANDS = 120                # how long a stop whose answer was lost may still arrive
     GIVE_UP = 600              # after scaling down, when Homestead is started again even if the volume never detached
     SERVICE_ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount"
 
@@ -1452,6 +1456,20 @@ data:
                    for row in (pod.get("metadata") or {}).get("ownerReferences") or [])
 
 
+    def _refused_before_scale(entry):
+        """Whether a reset ended with nothing stopped only because an earlier
+        release's watchdog met this release's Role, which refuses its patch of the
+        Deployment. It does not count as this boot's one reset."""
+        return "by" not in entry and str(entry.get("result") or "").startswith("refused (HTTP Error 403")
+
+
+    def _refused(error):
+        """Whether Kubernetes answered that it did not do what was asked. After any
+        other failure - no answer, a gateway's or the server's own error - it may
+        have done it."""
+        return isinstance(error, urllib.error.HTTPError) and 400 <= error.code < 500 and error.code != 408
+
+
     def _read_json(path, default):
         try:
             with open(path, encoding="utf-8") as handle:
@@ -1509,8 +1527,19 @@ data:
             return deployment, [pod for pod in pods if _owned(pod, name)]
 
         def _scale(self, conf, replicas):
-            self.kube("PATCH", f"/apis/apps/v1/namespaces/{conf['namespace']}/deployments/{conf['deployment']}",
-                      {"spec": {"replicas": replicas}}, "application/merge-patch+json")
+            """Homestead's copies, through its Deployment's scale: all the probe's
+            Role allows. Homestead updates this script itself but never that Role,
+            so where the Role is still an earlier release's, Kubernetes refuses the
+            scale (403) and the Deployment is asked instead, as that release did."""
+            path = f"/apis/apps/v1/namespaces/{conf['namespace']}/deployments/{conf['deployment']}"
+            change = ({"spec": {"replicas": replicas}}, "application/merge-patch+json")
+            try:
+                self.kube("PATCH", path + "/scale", *change)
+            except urllib.error.HTTPError as error:
+                if error.code != 403:
+                    raise
+                error.close()
+                self.kube("PATCH", path, *change)
 
         def _save_reset(self, record, resets):
             _write_json(self.state, {**record, "reset": resets[-KEEP:]})
@@ -1525,6 +1554,10 @@ data:
             if entry.get("node") != self.node:
                 return self._say("watching", f"The probe on {entry.get('node')} is starting Homestead again")
             now = self.clock()
+            if entry["phase"] == "stopping":
+                undecided = self._settle(conf, record, resets, entry, now)
+                if undecided:
+                    return undecided
             started = float(entry.get("stopped_at") or entry.get("at") or now)
             found = next((v for v in volumes if v.get("name") == entry.get("volume")), None)
             detached = (found or {}).get("state") == "detached"
@@ -1554,6 +1587,28 @@ data:
                              f"Started Homestead again after {entry.get('volume')} detached" if detached
                              else f"Homestead was {entry['result']}")
 
+        def _settle(self, conf, record, resets, entry, now):
+            """Whether a stop landed whose answer never came, read from Homestead's
+            own number of copies. None once it did: the reset goes on, and ends with
+            Homestead started. Otherwise a state."""
+            asked = float(entry.get("at") or 0)
+            try:
+                deployment, _ = self._homestead(conf)
+            except Exception as error:
+                if now - asked >= GIVE_UP:
+                    return None         # unread for that long: started all the same, which changes nothing if it runs
+                return self._say("waiting", f"Whether Homestead was stopped is not known yet: {str(error)[:120]}")
+            if (deployment.get("spec") or {}).get("replicas") == 0:
+                entry["phase"], entry["stopped_at"] = "stopped", asked or now
+                self._save_reset(record, resets)
+                return None
+            if now - asked < LANDS:
+                return self._say("waiting", "Kubernetes did not confirm that Homestead was stopped. The watchdog looks again.")
+            entry["phase"], entry["done_at"] = "done", now
+            entry["result"] = "not stopped: Kubernetes did not confirm the request"
+            self._save_reset(record, resets)
+            return self._say("failed", f"Homestead was not stopped to reset {entry.get('volume')}: Kubernetes did not confirm it")
+
         def _reset(self, conf, record, volumes, boot):
             """Start a reset when Homestead's data volume is stuck attached, or
             None when it is not."""
@@ -1572,8 +1627,13 @@ data:
             if any(_ready(pod) for pod in pods):
                 self.stale_since = None
                 return None
+            if (deployment.get("spec") or {}).get("replicas") == 0:
+                # Stopped by someone else: a stop of the watchdog's own is on record,
+                # and _resume finishes it before this is asked.
+                self.stale_since = None
+                return self._say("watching", "Homestead is stopped, so its data volume is left as it is")
             resets = [row for row in record.get("reset") or [] if isinstance(row, dict)]
-            if any(row.get("boot_id") == boot for row in resets):
+            if any(row.get("boot_id") == boot and not _refused_before_scale(row) for row in resets):
                 return self._say("done", "Homestead was stopped and started again once since this host started. "
                                          "It is not done again until the next restart.")
             if self.stale_since is None:
@@ -1585,13 +1645,17 @@ data:
             status = volume.get("kubernetesStatus") or {}
             entry = {"boot_id": boot, "at": now, "node": self.node, "volume": volume["name"],
                      "claim": f"{status.get('namespace')}/{status.get('pvcName')}", "replicas": replicas,
-                     "phase": "stopping", "result": "under way"}
+                     "phase": "stopping", "result": "under way", "by": "scale"}
             # The record first: at most once per boot, and a cut-short run is finished by the next look.
             resets.append(entry)
             self._save_reset(record, resets)
             try:
                 self._scale(conf, 0)
             except Exception as error:
+                if not _refused(error):
+                    # It may have landed: the record stays under way, and the next
+                    # look reads Homestead's copies and goes on from there.
+                    return self._say("waiting", f"Kubernetes did not confirm that Homestead was stopped: {str(error)[:120]}")
                 entry["phase"], entry["result"] = "done", f"refused ({str(error)[:80]})"
                 self._save_reset(record, resets)
                 return self._say("failed", f"Homestead could not be stopped to reset {volume['name']}: {entry['result']}")
@@ -2226,6 +2290,9 @@ spec:
             - name: auth
               mountPath: "/auth"
               readOnly: true
+            - name: no-token
+              mountPath: "/var/run/secrets/kubernetes.io/serviceaccount"
+              readOnly: true
       volumes:
         - name: code
           configMap:
@@ -2246,6 +2313,10 @@ spec:
           hostPath:
             path: "/var/lib/homestead-nodeprobe"
             type: DirectoryOrCreate
+        - name: no-token
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Ki
         - name: auth
           secret:
             secretName: homestead-smart-key

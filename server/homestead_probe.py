@@ -28,6 +28,8 @@ SMART_PORT = 9100
 CONF = "homestead.json"
 # The watchdog's record on each host: what it salvaged, and in which boot.
 STATE_DIR = "/var/lib/homestead-nodeprobe"
+# Where Kubernetes mounts the account's token, and the watchdog reads it.
+TOKEN_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
 LAST = {"state": "pending", "detail": "the node probe has not been checked yet"}
 _helper_key = None
 # In a pod only: what tells a Homestead in the cluster from one run outside it.
@@ -142,7 +144,14 @@ def manifest(version="dev", namespace=None, scripts=None):
                             "readOnlyRootFilesystem": True},
         "volumeMounts": [_mount("code", "/srv"), _mount("sys", "/host/sys"),
                          _mount("dev", "/host/dev", read_only=False),
-                         _mount("auth", "/auth")],
+                         _mount("auth", "/auth"),
+                         # Only the watchdog, in the probe container, asks
+                         # Kubernetes. An empty folder here keeps the account's
+                         # token out, as for the VM placement helper. The pod's
+                         # automatic token stays on: a Homestead gone back to an
+                         # earlier release writes its own containers and volumes
+                         # but would leave that field as it is, off.
+                         _mount("no-token", TOKEN_DIR)],
     }
     daemonset = {
         "apiVersion": "apps/v1", "kind": "DaemonSet",
@@ -163,6 +172,7 @@ def manifest(version="dev", namespace=None, scripts=None):
                         {"name": "dev", "hostPath": {"path": "/dev", "type": "Directory"}},
                         {"name": "proc", "hostPath": {"path": "/proc", "type": "Directory"}},
                         {"name": "state", "hostPath": {"path": STATE_DIR, "type": "DirectoryOrCreate"}},
+                        {"name": "no-token", "emptyDir": {"medium": "Memory", "sizeLimit": "64Ki"}},
                         {"name": "auth",
                          "secret": {"secretName": "homestead-smart-key"}},
                     ],
@@ -544,8 +554,11 @@ def _reset_facts(host, entries, now):
                     f"and started Homestead again. {avoid}")
         else:
             title = "Homestead's data volume was stuck after a restart, and freeing it did not finish"
-            body = (f"{why} At {when} the node probe on {host} stopped Homestead to free the volume, and Homestead was "
-                    f"{result or 'started again without confirmation'}. It is not tried again until that host restarts. {avoid}")
+            did = (f"asked Kubernetes to stop Homestead to free the volume, and the request was {result}"
+                   if result.startswith("refused") else
+                   f"tried to stop Homestead to free the volume, and Homestead was {result}" if result.startswith("not stopped")
+                   else f"stopped Homestead to free the volume, and Homestead was {result or 'started again without confirmation'}")
+            body = f"{why} At {when} the node probe on {host} {did}. It is not tried again until that host restarts. {avoid}"
         facts.append({"signals": {"reset": 1}, "key": f"watchdog-reset:{entry.get('volume')}:{int(at)}",
                       "category": "degraded", "severity": "degraded", "title": title,
                       "resolved": f"Freeing Homestead's data volume at {when} is over a week old", "body": body, "href": "/volumes"})

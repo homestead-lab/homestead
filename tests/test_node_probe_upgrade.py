@@ -64,6 +64,43 @@ class RenderedManifestTests(unittest.TestCase):
         self.assertEqual(["ALL"], by_name["probe"]["capabilities"]["drop"])
 
 
+TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+class TokenTests(unittest.TestCase):
+    """The watchdog, in the probe container, is the one that asks Kubernetes."""
+
+    def test_only_the_probe_container_reads_the_accounts_token(self):
+        """Kubernetes puts the token in every container that mounts nothing over
+        its folder, so each other container mounts an empty one there."""
+        spec = probe.manifest("9.9.9")[1]["spec"]["template"]["spec"]
+        self.assertNotIn("automountServiceAccountToken", spec, "the watchdog has the pod's own token")
+        empty = {v["name"] for v in spec["volumes"] if "emptyDir" in v}
+        covered = {c["name"]: [m["name"] in empty for m in c["volumeMounts"] if m["mountPath"] == TOKEN]
+                   for c in spec["containers"]}
+        self.assertEqual([], covered.pop("probe"))
+        self.assertTrue(covered)
+        for name, mounts in covered.items():
+            self.assertEqual([True], mounts, name)
+
+    def test_the_token_is_where_the_watchdog_reads_it(self):
+        sys.path.insert(0, str(ROOT / "server" / "probe"))
+        import homestead_watchdog
+        self.assertEqual((TOKEN, TOKEN), (homestead_watchdog.SERVICE_ACCOUNT, probe.TOKEN_DIR))
+
+    def test_the_manifest_and_the_chart_say_the_same_with_and_without_the_account(self):
+        for path in ("deploy/nodeprobe.yaml", "charts/homestead/templates/nodeprobe.yaml"):
+            with self.subTest(path):
+                text = (ROOT / path).read_text(encoding="utf-8")
+                text = text[text.index("kind: DaemonSet"):]
+                self.assertNotIn("automountServiceAccountToken", text)
+                self.assertEqual(1, text.count(f'mountPath: "{TOKEN}"'))
+                self.assertGreater(text.index(TOKEN), text.index("- name: smart"))
+                # Helm leaves out only the account's name with rbac.create false.
+                for block in text.split("{{- if .Values.rbac.create }}")[1:]:
+                    self.assertEqual("serviceAccountName: homestead-nodeprobe", block.split("{{- end }}")[0].strip())
+
+
 class InstallTests(unittest.TestCase):
     """Installing is a decision, so Homestead does it only when asked."""
 
@@ -142,7 +179,8 @@ class ProbeAccountTests(unittest.TestCase):
                 self.assertEqual(["ServiceAccount", "Role", "RoleBinding"],
                                  [d.split("kind: ", 1)[1].split("\n", 1)[0] for d in docs])
                 role = docs[1]
-                self.assertIn("resources: [deployments]\n    resourceNames: [homestead]\n    verbs: [get, patch]", role)
+                self.assertIn("resources: [deployments]\n    resourceNames: [homestead]\n    verbs: [get]\n", role)
+                self.assertIn("resources: [deployments/scale]\n    resourceNames: [homestead]\n    verbs: [patch]\n", role)
                 self.assertIn("resources: [pods]\n    verbs: [get, list, delete]", role)
                 self.assertNotIn("kind: ClusterRole", role, "a Role, so nothing outside Homestead's namespace")
 
@@ -307,6 +345,56 @@ class PodSpecTests(ReconcileFixture):
         self.assertIn({"name": "state", "mountPath": "/state"}, written["containers"][0]["volumeMounts"])
         self.assertIn({"name": "state", "hostPath": {"path": probe.STATE_DIR, "type": "DirectoryOrCreate"}}, written["volumes"])
         self.assertEqual({"kubernetes.io/os": "linux"}, written["nodeSelector"])
+
+    def _spec(self):
+        return self.objects["/apis/apps/v1/namespaces/lab/daemonsets/homestead-nodeprobe"]["spec"]["template"]["spec"]
+
+    def _before(self, spec):
+        """This pod spec as the release before wrote it: no container mounts anything over the token."""
+        spec = copy.deepcopy(spec)
+        for container in spec["containers"]:
+            container["volumeMounts"] = [m for m in container["volumeMounts"] if m["mountPath"] != TOKEN]
+        spec["volumes"] = [v for v in spec["volumes"] if "emptyDir" not in v]
+        return spec
+
+    def test_a_probe_from_the_release_before_keeps_the_token_in_the_probe_container_only(self):
+        self._install("homestead-nodeprobe", {"probe.py": "print(1)" + chr(10), "smart.py": "print(2)" + chr(10)})
+        daemonset = self.objects["/apis/apps/v1/namespaces/lab/daemonsets/homestead-nodeprobe"]
+        daemonset["spec"]["template"]["spec"] = self._before(self._spec())
+        self.assertIn("pod spec updated", probe.reconcile("2.8.49")["detail"])
+        written = self._patches()[0][1]["value"]
+        self.assertNotIn("automountServiceAccountToken", written)
+        self.assertEqual({"probe": False, "smart": True},
+                         {c["name"]: TOKEN in [m["mountPath"] for m in c["volumeMounts"]] for c in written["containers"]})
+
+    def test_the_watchdog_keeps_its_token_when_homestead_goes_back_to_the_release_before(self):
+        """That release writes its own containers and volumes over the installed
+        pod spec and keeps every other field, one it does not know included."""
+        self._install("homestead-nodeprobe", {"probe.py": "print(1)" + chr(10), "smart.py": "print(2)" + chr(10)})
+        have = self._spec()
+        before = self._before(have)
+        after = {**have, "containers": before["containers"], "volumes": before["volumes"]}
+        self.assertIsNot(False, after.get("automountServiceAccountToken"))
+        self.assertEqual(before, after, "nothing of this release is left behind")
+
+    def test_the_vm_placement_helper_stays_through_an_update(self):
+        """Enabled in Settings, it is a third container in the same pods, on 9101."""
+        self._install("homestead-nodeprobe", {"probe.py": "print(1)" + chr(10), "smart.py": "print(2)" + chr(10)})
+        spec = self.objects["/apis/apps/v1/namespaces/lab/daemonsets/homestead-nodeprobe"]["spec"]["template"]["spec"]
+        helper = {"name": "allocation", "image": "ghcr.io/homestead-lab/homestead:2.8.49",
+                  "ports": [{"name": "allocation", "containerPort": 9101}],
+                  "volumeMounts": [{"name": "allocation-no-token", "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                                    "readOnly": True}]}
+        volume = {"name": "allocation-no-token", "emptyDir": {"medium": "Memory"}}
+        spec["containers"].append(helper)
+        spec["volumes"].append(volume)
+        self.assertEqual("current", probe.reconcile("2.8.49")["state"])
+        self.assertEqual([], self.sent, "nothing to change, so nothing restarts")
+        probe.reconcile("2.8.50")
+        written = self._patches()[0][1]["value"]
+        self.assertEqual(["probe", "smart", "allocation"], [c["name"] for c in written["containers"]])
+        self.assertEqual(helper, written["containers"][2])
+        self.assertIn(volume, written["volumes"])
 
     def test_a_custom_image_is_kept(self):
         self._install("homestead-nodeprobe", {"probe.py": "print(1)" + chr(10), "smart.py": "print(2)" + chr(10)})

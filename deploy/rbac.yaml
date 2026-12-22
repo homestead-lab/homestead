@@ -393,10 +393,18 @@ subjects:
 ---
 # The node probe's own account (homestead_probe.py). Its watchdog stops and
 # starts Homestead when Homestead's data volume is stuck attached after a
-# restart (probe/homestead_watchdog.py): it reads and scales Homestead's
-# Deployment, and reads and removes pods in this namespace. Kubernetes cannot
-# limit removing pods to Homestead's own, so the watchdog checks each pod's
-# owner. Homestead itself never creates or changes these.
+# restart (probe/homestead_watchdog.py): it reads Homestead's Deployment and
+# changes its number of copies, nothing else about it, and reads and removes
+# pods in this namespace. Kubernetes cannot limit removing pods to Homestead's
+# own, so the watchdog checks each pod's owner. Homestead itself never creates
+# or changes these. The watchdog of an earlier release needs more than this Role
+# gives, so this Role comes with or after the updated node probe, and going back
+# to an earlier release takes that release's Role too. With Helm the chart brings
+# both: go back with helm upgrade to the earlier chart version, which keeps the
+# data volume in use, or with helm rollback, but not to a revision from before
+# Homestead's data was moved. With the manifests, apply deploy/rbac.yaml by
+# itself, with its namespaces changed to the install's: after an update, and the
+# earlier release's before going back. Never apply that file to a Helm install.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -412,7 +420,11 @@ rules:
   - apiGroups: ["apps"]
     resources: [deployments]
     resourceNames: [homestead]
-    verbs: [get, patch]
+    verbs: [get]
+  - apiGroups: ["apps"]
+    resources: [deployments/scale]
+    resourceNames: [homestead]
+    verbs: [patch]
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, delete]
