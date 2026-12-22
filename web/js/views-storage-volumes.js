@@ -433,6 +433,8 @@ window.volumeDelete = async x => {
   volumeDeleteTarget = {name: x.name, pvc_name: x.pvc_name, namespace: x.namespace, ...(x.pv ? {pv: x.pv} : {})};
   window.__volumeDeletePlan = null;
   const namespace = x.namespace || "lab", name = x.pvc_name || x.name;
+  // A claim the page knows no volume for is asked for as one without (#1905):
+  // the server refuses when it has one, as it is then not what the page showed.
   // A Released volume is asked for by its PV (#932): its claim name may be
   // another volume's now, and only the server can say which is which.
   modal(x.pv ? "Delete released volume · " + x.pv : "Delete volume · " + name,
@@ -440,7 +442,7 @@ window.volumeDelete = async x => {
   const waiting = $("#volumeDeleteReview");
   let p;
   try {
-    p = await api(`/api/volumes/delete-plan?ns=${encodeURIComponent(namespace)}&name=${encodeURIComponent(name)}&volume=${encodeURIComponent(x.name)}${x.pv ? `&pv=${encodeURIComponent(x.pv)}` : ""}`);
+    p = await api(`/api/volumes/delete-plan?ns=${encodeURIComponent(namespace)}&name=${encodeURIComponent(name)}&volume=${encodeURIComponent(x.name || "")}${x.pv ? `&pv=${encodeURIComponent(x.pv)}` : x.name ? "" : "&unbound=1"}`);
   } catch (e) {
     if (request !== volumeDeleteRequest || $("#volumeDeleteReview") !== waiting) return;
     return void ($("#mbody").innerHTML = UI.callout("bad", "Impact check failed.", esc(e.message)) +
