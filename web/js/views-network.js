@@ -687,7 +687,7 @@ window.networkReview = async () => {
     if (!$("#net_editor") || JSON.stringify(networkConfig()) !== JSON.stringify(cfg)) return;
     NETWORK_REVIEW = { ...cfg, reviewed_vip: plan.vip || "" };
     $("#net_review").innerHTML = `<div class="reviewbox"><b>After applying</b><div class="netpath big"><span>${esc(plan.path.vip)}</span><i>→</i><span>${esc(cfg.workload)}</span></div>
-      <div class="dim xs">${plan.ports.map(p => `${p.port}/${p.protocol} → ${p.targetPort}`).join(" · ")}</div>${plan.warnings.map(w => `<div class="tag warn" style="margin-top:8px">${esc(w)}</div>`).join("")}</div>`;
+      <div class="dim xs">${plan.ports.map(p => esc(`${p.port}/${p.protocol} → ${p.targetPort}`)).join(" · ")}</div>${plan.warnings.map(w => `<div class="tag warn" style="margin-top:8px">${esc(w)}</div>`).join("")}</div>`;
     const actions = $("#mbody .ui-actions");
     actions.outerHTML = UI.actions(UI.button("Apply changes", "networkCreate()", {kind:"pri"}), UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' }));
   } catch (error) { toast(error.message, "bad"); }

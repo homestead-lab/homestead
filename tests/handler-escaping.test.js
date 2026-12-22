@@ -70,3 +70,16 @@ test("actionBar and moreMenu pass a jsq() value through unchanged", () => {
     }
   }
 });
+
+/* Every page file's own short escape (diagrams.js has one, as it also runs on
+   its own) takes the same five characters as esc(), so a value can stand in
+   either kind of quotes. */
+test("a page's own escape covers the same characters as esc()", () => {
+  const found = [];
+  for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !isDemoFile(f)))
+    for (const [whole, set] of fs.readFileSync(`web/js/${file}`, "utf8").matchAll(/\.replace\(\/\[([^\]]*)\]\/g,\s*\w+\s*=>\s*\(\{[^}]*&amp;[^}]*\}/g)) {
+      found.push(file);
+      for (const c of `&<>"'`) assert.ok(set.includes(c) && whole.includes({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]), `${file}: ${c}`);
+    }
+  assert.ok(found.includes("diagrams.js"), "the check reads diagrams.js");
+});

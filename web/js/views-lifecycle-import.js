@@ -15,7 +15,7 @@ function importProgressCell(job) {
   }
   const label = done ? "copied"
     : job.steps > 1 ? `folder ${job.step || 1} of ${job.steps}${job.folder ? ` · ${job.folder}` : ""}`
-    : job.folder ? esc(job.folder) : "copying";
+    : job.folder || "copying";
   return `<div class="jobmeter"><span class="${failed ? "failed" : ""}" style="width:${percent}%"></span></div>
     <div class="dim xs mono">${done ? "100%" : `${job.percent ?? 0}%`}${job.rate ? ` · ${esc(job.rate)}` : ""}</div>
     <div class="dim xs">${esc(label)}</div>`;
@@ -846,7 +846,7 @@ window.clusterStorage = (name, addressOnly = false, after = null) => {
             `<option value="${esc(v.ip)}">${esc(v.ip)}</option>`).join("")}</optgroup>` : ""}
           <option value="__typed">Type an address…</option></select>
         <input id="cs_ip" class="mono" placeholder="192.0.2.243" hidden data-ipam>`,
-        { help: `${shared ? `${esc(name)}'s apps share this address, and the backup storage uses its own port on it.` : `${esc(name)} gives apps the addresses of its hosts, and the backup storage uses its own port on them.`} Choose a separate address only to keep its traffic apart.` }),
+        { help: `${shared ? `${name}'s apps share this address, and the backup storage uses its own port on it.` : `${name} gives apps the addresses of its hosts, and the backup storage uses its own port on them.`} Choose a separate address only to keep its traffic apart.` }),
       addressOnly ? "" : UI.field("Port", '<input id="cs_port" type="number" min="1" max="65534" placeholder="9000" class="mono">',
         { help: "Leave it empty to keep the current port, or to use 9000. The console uses the next port. Both ports must be free." }))}
     ${UI.more("About this address", `<p>This address belongs to ${esc(name)}'s backup storage. This cluster reads backups from it but does not take the address over. The backup storage uses the other cluster's disks, so also keep a backup somewhere else.</p>`)}

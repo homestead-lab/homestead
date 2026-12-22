@@ -542,7 +542,7 @@ window.apiKeyPreset = list => {
 function apiKeyNetworksHelp() {
   const you = STATE.data.apiKeys?.you;
   return you?.node_address
-    ? `Leave this empty. Homestead sees requests as coming from ${esc(you.address)}, a host's address inside the cluster, so it cannot tell clients apart, and a limit would refuse all of them.`
+    ? `Leave this empty. Homestead sees requests as coming from ${you.address}, a host's address inside the cluster, so it cannot tell clients apart, and a limit would refuse all of them.`
     : "The addresses or networks it may be used from. If empty, it can be used from anywhere.";
 }
 
