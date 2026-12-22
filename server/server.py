@@ -430,6 +430,7 @@ import homestead_workloads as WORKLOADS
 import homestead_onboard as ONBOARD
 import homestead_cfaccess as CFACCESS
 import homestead_request_source as SOURCE
+import homestead_response_headers as RESPONSE_HEADERS
 import homestead_push as PUSH
 import homestead_alerts as ALERTS
 import homestead_self as SELF
@@ -972,23 +973,6 @@ IMP.iso_ready = ISOS.ready_volume
 # The largest honest request is a 1 MiB file edit, JSON-encoded.
 MAX_BODY = 8 * 1024 * 1024
 
-# What every response says about how it may be used. Inline handlers are how
-# the pages are written, so scripts may be inline - but only from here: no
-# script, frame or form from elsewhere, and no framing of Homestead at all.
-CSP = "; ".join([
-    "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline'",
-    "font-src 'self' data:",
-    "img-src 'self' data: blob: https:",
-    "connect-src 'self'",
-    "worker-src 'self' blob:",
-    "frame-ancestors 'none'",
-    "form-action 'self'",
-    "base-uri 'self'",
-    "object-src 'none'",
-])
-
 
 # Built once at start-up, so a bad route declaration in a module fails here,
 # not at the first request. Roles: homestead_route_policy.py and each module's
@@ -1049,13 +1033,8 @@ class H(HTTP.LimitedHandler):
         self.wfile.write(body)
 
     def _security_headers(self):
-        self.send_header("Content-Security-Policy", CSP)
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "same-origin")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        if self._over_tls():
-            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        for name, value in RESPONSE_HEADERS.security(self._over_tls()):
+            self.send_header(name, value)
 
     def _via_cloudflare(self):
         """Whether this request came in through Cloudflare, which always says so."""
