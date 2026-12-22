@@ -209,11 +209,11 @@ def _as(ctx):
 def _settings(args, ctx):
     answer = call("GET", "/api/workload", {"ns": _name(args.get("namespace"), "namespace"),
                                            "name": _name(args.get("name"), "name")}, **_as(ctx))
-    # The route masks Secret-held values for a role that cannot save the
-    # form; a key must also be able to save them here (edit_container).
+    # The route masks Secret-held values and logins for a role that cannot
+    # save the form; a key must also be able to save them here (edit_container).
     key = ctx.get("auth")
     if key is not None and "containers:manage" not in (key.get("scopes") or ()) and isinstance(answer, dict):
-        ENVSEC.mask(answer)
+        ENVSEC.read_only(answer)
     return answer
 
 
