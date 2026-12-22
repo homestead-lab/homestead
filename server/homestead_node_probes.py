@@ -80,14 +80,16 @@ def _probe(pod):
 
 def _smart(pod):
     """One host's SMART rows by drive name ({} when it has none), or None when the helper didn't answer."""
+    def read(headers=None):
+        return _read(pod["status"]["podIP"], 9100, SMART_TIMEOUT, headers)
     try:
-        # The helper answers only signed reads (homestead_smart.signed); without
+        # The helper answers only signed reads (homestead_smart.ask); without
         # the key the read goes unsigned and the helper refuses it.
         try:
-            headers = SMART.signed(b"GET /")
+            key = SMART.signing_key()
         except Exception:
-            headers = None
-        answer = _read(pod["status"]["podIP"], 9100, SMART_TIMEOUT, headers)
+            key = None
+        answer = SMART.ask(pod["spec"]["nodeName"], b"GET /", read) if key else read()
         return {row.get("name"): row for row in answer.get("disks", [])}
     except Exception:
         return None

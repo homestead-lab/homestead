@@ -1201,16 +1201,56 @@ data:
             _kept.pop(name, None)
             _drops[name] = _drops.get(name, 0) + 1
 
-    def signature_ok(raw, stamp, supplied):
+    # How Homestead signs a request (homestead_smart.signed): over this purpose, the
+    # time, this host's name, a one-time value and the request. Every answer names the
+    # form this helper knows (SIGNING), so that Homestead can tell it from an earlier
+    # helper, which knew only the form without a host and a one-time value.
+    PURPOSE = b"homestead.smart.v2\x00"
+    SIGNING = "2"
+    USED_SECONDS = 60        # a time up to 30 seconds ahead is good for 60
+    USED_MOST = 1024         # Homestead asks a few times a minute
+    _used = {}               # one-time value -> _clock() when it was used
+    _used_lock = threading.Lock()
+
+    def signature_ok(raw, stamp, supplied, prefix=None):
         try:
             if abs(time.time() - int(stamp)) > 30:
                 return False
             with open(AUTH_STORE, "rb") as handle:
                 key = handle.read()
-            expected = hmac.new(key, stamp.encode() + b"." + raw, hashlib.sha256).hexdigest()
+            prefix = stamp.encode() + b"." if prefix is None else prefix
+            expected = hmac.new(key, prefix + raw, hashlib.sha256).hexdigest()
             return bool(key and hmac.compare_digest(expected, supplied or ""))
         except Exception:
             return False
+
+    def first_use(once):
+        """Whether this one-time value is new here; from now on it is not."""
+        now = _clock()
+        with _used_lock:
+            for old in [value for value, at in _used.items() if now - at > USED_SECONDS]:
+                del _used[old]
+            if once in _used or len(_used) >= USED_MOST:
+                return False
+            _used[once] = now
+            return True
+
+    def refusal(raw, headers, reading):
+        """Why this request is refused, "" when it is Homestead's."""
+        stamp, supplied = headers.get("X-Homestead-Time", ""), headers.get("X-Homestead-Signature", "")
+        once = headers.get("X-Homestead-Once", "")
+        if once:
+            prefix = PURPOSE + "\x00".join((stamp, NODE, once, "")).encode("utf-8", "replace")
+            good = re.fullmatch(r"[0-9a-f]{48}", once) and signature_ok(raw, stamp, supplied, prefix) and first_use(once)
+            return "" if good else "request signature is invalid"
+        # The earlier form, from a Homestead not updated yet: reads only, so that
+        # drive health goes on through an upgrade. For one release: take it out in
+        # the one after the release that brought this in, so once 2.11.0 is out. Then
+        # _signed_before() in homestead_smart.py goes too.
+        if not signature_ok(raw, stamp, supplied):
+            return "request signature is invalid"
+        return "" if reading else ("the drive health helper on this host is newer than Homestead. "
+                                   "Update Homestead, then start or stop the self-test again")
 
     class H(LimitedHandler):
         protocol_version = "HTTP/1.1"
@@ -1220,6 +1260,7 @@ data:
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            self.send_header("X-Homestead-Signing", SIGNING)
             self.end_headers()
             self.wfile.write(raw)
         def do_GET(self):
@@ -1228,10 +1269,9 @@ data:
                     return self.send_json(200, {"ok": True, "node": NODE})
                 # Reading every drive is Homestead's to ask for, like a test: a
                 # read is signed over "GET " and its path.
-                if not signature_ok(b"GET " + self.path.encode("utf-8", "replace"),
-                                    self.headers.get("X-Homestead-Time", ""),
-                                    self.headers.get("X-Homestead-Signature", "")):
-                    return self.send_json(403, {"error": "request signature is invalid"})
+                refused = refusal(b"GET " + self.path.encode("utf-8", "replace"), self.headers, True)
+                if refused:
+                    return self.send_json(403, {"error": refused})
                 name = (parse_qs(urlparse(self.path).query).get("disk") or [""])[0]
                 if name:
                     return self.send_json(200, {"node": NODE, "disk": one(name)})
@@ -1247,9 +1287,9 @@ data:
             if len(raw) != length:
                 self.close_connection = True
                 return self.send_json(400, {"error": "incomplete body"})
-            if not signature_ok(raw, self.headers.get("X-Homestead-Time", ""),
-                                self.headers.get("X-Homestead-Signature", "")):
-                return self.send_json(403, {"error": "request signature is invalid"})
+            refused = refusal(raw, self.headers, False)
+            if refused:
+                return self.send_json(403, {"error": refused})
             try:
                 body = json.loads(raw.decode())
                 if body.get("node") != NODE:
