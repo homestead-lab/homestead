@@ -1056,6 +1056,22 @@ function platformCombinationReview(offer, installed) {
       ${UI.more("Compare all versions", combinationVersions(installed, target))}</div>`, UI.chip("Tested together", "ok"));
 }
 
+// New moves, kernel updates and tested installs wait for a version list Homestead
+// confirmed in the last 30 days. An admin can allow them for 30 days more, unless
+// the list names nothing to start. With Custom versions, updates do not wait: only
+// a new VM cluster on a tested set does, so it is said without a warning.
+function validatedConfirmationNote(r) {
+  const c = r.confirmation;
+  if (!c || c.ok) return "";
+  const allowed = c.allowed, day = stamp => new Date(stamp * 1000).toISOString().slice(0, 10);
+  const why = esc(c.reason) + (allowed ? ` Allowed by ${esc(allowed.by || "an admin")} until ${esc(day(allowed.until))}.` : "");
+  const tick = c.can_allow === false ? "" : UI.ack("validatedGoOn", "Allow new updates with this list for 30 days",
+    {onchange: `validatedGoOn(this.checked, ${jsArg(c.confirmed)})`, attrs: `${allowed ? "checked " : ""}data-need="admin"`});
+  if (r.settings?.platform === "custom") return UI.more(allowed ? "New tested VM clusters are allowed with an unconfirmed version list"
+    : "New tested VM clusters wait for a confirmed version list", UI.lead(why) + tick);
+  return UI.callout("warn", allowed ? "New updates are allowed with an unconfirmed version list" : "New updates wait for a confirmed version list", why) + tick;
+}
+
 async function validatedVersionsPaint() {
   const host = $("#validatedVersionsCard");
   if (!host) return;
@@ -1079,7 +1095,7 @@ async function validatedVersionsPaint() {
     ${UI.more("Tested versions", `<div class="combo-line combo-catalogue">${UI.button("Browse tested combinations", "browseTestedCombinations()")}
       <span class="combo-hint">Version list · ${esc(r.generated.slice(0, 10))} · ${from}</span></div>
       <p class="combo-hint">Kernel updates also require a test that restarts one host at a time.</p>`)}
-    ${r.stale || r.error ? UI.lead("The latest version list may be unavailable. Using the list from " + esc(r.generated.slice(0, 10)) + ".") : ""}`;
+    ${validatedConfirmationNote(r) || (r.stale || r.error ? UI.lead("The latest version list may be unavailable. Using the list from " + esc(r.generated.slice(0, 10)) + ".") : "")}`;
   // The policy, host inventory and platform report can arrive in any order.
   const components = $("#settingsComponents");
   if (components && STATE.data.components && !components.querySelector(".spin2")) components.outerHTML = componentsCard(STATE.data.components, true);
@@ -1097,6 +1113,15 @@ window.chooseVersionPolicy = policy => {
     + UI.section("Kernel updates", '<div class="combo-impact">Each host’s package manager chooses its kernels, including for automatic updates.</div>')
     + UI.actions(UI.cancel(STATE.data.validated?.settings?.platform === "custom" ? "Cancel" : "Keep validated only")
       + UI.button(latest ? "Use latest stable" : "Allow custom versions", latest ? "validatedVersionsSave('latest')" : "validatedVersionsSave('custom')", {kind:"pri", attrs:'data-need="admin"'})));
+};
+window.validatedGoOn = async (on, confirmed) => {
+  try {
+    STATE.data.validated = await api("/api/updates/validated/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({go_on: on, confirmed}) });
+    toast(on ? "New updates allowed with this list" : "New updates wait for a confirmed list", "ok");
+    clusterComponentsPaint(true);
+  } catch (e) { toast(e.message, "bad"); }
+  validatedVersionsPaint();
 };
 window.validatedVersionsSave = async policy => {
   try {

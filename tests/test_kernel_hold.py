@@ -17,6 +17,7 @@ import homestead_kernel_hold as KERNEL
 import homestead_validated as VALIDATED
 from rebind import keep_bound
 from test_combinations import entry
+from test_validated_versions import confirmed_now
 import homestead_kernel_combination as EDGES
 
 SECRET = bytes(range(32))
@@ -50,6 +51,7 @@ class Base(unittest.TestCase):
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", public))
         self.host = Host()
         KERNEL.hostrun = self.host
+        self.enterContext(mock.patch.object(VALIDATED, "clock", confirmed_now, create=True))
         # The cluster's nodes, as the kernel hold reads them: every host these tests name, Ready.
         self.nodes = {name: True for name in ("node-a", "node-b", "node-c", "a", "b")}
         self.enterContext(mock.patch.object(HOST_OS, "kget", lambda path: {"items": [

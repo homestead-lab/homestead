@@ -570,6 +570,10 @@ def _launch_upgrade(node, facts, ref):
     offer = KERNEL_COMBINATION.updates([node], live=True).get(node, {}) if validated and KERNEL_HOLD.applies(facts) else {}
     if ref is not None and "reviewed_kernel" in ref and ref["reviewed_kernel"] != KERNEL_COMBINATION.reviewed_ids(offer):
         raise ValueError("The tested kernel upgrade changed since review. Review this host again.")
+    if offer.get("kernel") and "reviewed_kernel" not in (ref or {}):
+        offer, waits = KERNEL_COMBINATION.unreviewed(offer, (ref or {}).get("kernel_rule"))
+        if waits and ref is not None:
+            ref["kernel_waits"] = waits
     if offer.get("kernel"):
         VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
         command += " && " + KERNEL_HOLD.install_command(facts, offer)

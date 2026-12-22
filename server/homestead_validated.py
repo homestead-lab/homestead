@@ -25,6 +25,13 @@ the first fetch, it uses the copy built into its image
 (homestead_validated_bundled), which needs no signature: it came with the
 image. A list older than STALE_DAYS says so.
 
+New moves, kernel updates and tested installs need a list Homestead has
+confirmed in the last STALE_DAYS (require_confirmed). Confirmed is the newer of
+the list's own date and the last download that returned it or a newer one: the
+list is republished only when it changes, so its date alone grows old in a quiet
+month. Past that, an admin can allow going on for STALE_DAYS more (go_on);
+automatic updates wait for a confirmed list, and work already running carries on.
+
 The signature covers the document without its "signature" field, as compact
 JSON with sorted keys (canonical()). scripts/validated_versions.py signs.
 """
@@ -53,6 +60,7 @@ URL = "https://github.com/homestead-lab/homestead/releases/download/validated-ve
 # than none.
 PUBLIC_KEY = SIGNATURE.PUBLIC_KEY
 EVERY = 12 * 3600
+RETRY = 3600        # while the list is not confirmed, so new updates wait no longer than they must
 STALE_DAYS = 30
 MAX_BYTES = 1 << 20
 DEADLINE = 60
@@ -62,6 +70,10 @@ PART_NAMES = PARTS.NAMES
 HOST_KEY = re.compile(r"[a-z]+-[0-9][0-9.]*-(amd64|arm64)")
 DATA_DIR = None     # None: homestead_shared's
 fetch = None        # a test's fake for FETCH.get_text
+clock = None        # a test's fake for time.time, read by confirmation()
+# Replicas' clocks and the list's midnight stamps may differ by hours; a clock a
+# whole day behind the last confirmation is set wrongly.
+CLOCK_SLACK = 86400
 
 
 def _dir():
@@ -187,13 +199,15 @@ def current():
 
 def tick(now=None):
     """On the leader, from the OS updates loop: fetch the list when it is
-    EVERY seconds since the last try. Returns a line for the log when
-    something changed, else ""."""
+    EVERY seconds since the last try, or RETRY while the list is not
+    confirmed. Returns a line for the log when something changed, else ""."""
     now = time.time() if now is None else now
     if not PUBLIC_KEY:
         return ""
     state = _load_state()
-    if now - float(state.get("tried") or 0) < EVERY:
+    waited = now - float(state.get("tried") or 0)
+    # A last try later than now was made with a clock that ran ahead: try again.
+    if 0 <= waited < RETRY or RETRY <= waited < EVERY and confirmation(now)["ok"]:
         return ""
     state["tried"] = now
     try:
@@ -202,6 +216,10 @@ def tick(now=None):
         document = check(json.loads(text))
         if not verify(document):
             raise ValueError("Its signature does not match Homestead's key, so it was not used.")
+        # An older release recorded only "fetched": it stands in once, not for this download.
+        state.setdefault("confirmed", state.get("fetched") or 0)
+        if state["confirmed"] > now + CLOCK_SLACK:
+            state["confirmed"] = 0      # saved with a clock that ran ahead: it says nothing about when
         state.update(fetched=now, error="")
         # A newly withdrawn set and an upgrade dispatch must use one consistent ordering.
         with POLICY_LOCK.waiting():    # the leader's own download: it waits, a person's request is bounded
@@ -209,6 +227,10 @@ def tick(now=None):
             newer = _when(document["generated"]) > _when(have["generated"])
             if newer:
                 SHARED.write_json(_cache_path(), document, indent=1, sort_keys=True)
+            # Only once the published list is the one in use: an older copy, or a
+            # newer one that could not be saved, confirms nothing.
+            if _when(document["generated"]) >= _when(have["generated"]):
+                state["confirmed"] = now
         SHARED.write_json(_state_path(), state, indent=1, sort_keys=True)
         return f"validated versions: list of {document['generated']} downloaded" if newer else ""
     except Exception as error:
@@ -223,14 +245,110 @@ def combination_catalog():
     return document if (COMBINATIONS.rows(document) or document.get(COMBINATIONS.CONDITIONAL)) and verify(document) else {}
 
 
+class NotConfirmed(ValueError):
+    """Something new that the list authorizes waits for a confirmed list."""
+
+
+def _day(stamp):
+    return time.strftime("%Y-%m-%d", time.gmtime(stamp))
+
+
+def _go_on_path():
+    return os.path.join(_dir(), "validated-versions-go-on.json")
+
+
+def confirmation(now=None):
+    """When Homestead last confirmed the list in use, and whether that is recent
+    enough to start something new on it: {ok, confirmed, age_days, reason,
+    can_allow, allowed}. allowed is an admin's permission to go on (go_on), or
+    None; can_allow is whether that would start anything: the list built into
+    a release that names no tested set authorizes nothing (combination_catalog)."""
+    now = (clock or time.time)() if now is None else now
+    document, source = current()
+    state = _load_state()
+    try:
+        checked = float(state.get("confirmed", state.get("fetched")) or 0)
+    except (TypeError, ValueError):
+        checked = 0.0
+    confirmed = max(_when(document["generated"]), checked)
+    age = now - confirmed
+    found = {"ok": True, "confirmed": confirmed, "age_days": max(0, int(age // 86400)), "reason": "",
+             "can_allow": True, "allowed": None}
+    if age < -CLOCK_SLACK:
+        found.update(ok=False, reason=f"The clock here reads {_day(now)}, before the tested-versions list was last confirmed. "
+                                      f"That was on {_day(confirmed)}. Check the clock on the hosts, and that Homestead can "
+                                      "reach github.com. It tries every hour.")
+    elif age > STALE_DAYS * 86400:
+        found.update(ok=False, reason=f"Homestead last confirmed its tested-versions list {found['age_days']} days ago, "
+                                      f"on {_day(confirmed)}. The clock here reads {_day(now)}. The list may be missing "
+                                      "newer test results. Check that Homestead can reach github.com. It tries every hour.")
+    if not found["ok"] and source == "built-in" and not combination_catalog():
+        found.update(can_allow=False, reason="Tested updates wait until Homestead has downloaded its tested-versions list. "
+                                             "The list built into this release names no tested sets. Check that Homestead can "
+                                             "reach github.com. It tries every hour. Custom versions do not need the list.")
+    elif not found["ok"]:
+        try:
+            saved = SHARED.read_json(_go_on_path(), {})
+        except SHARED.Unreadable:
+            saved = {}
+        given = saved.get("at") if isinstance(saved, dict) else None
+        if (isinstance(given, (int, float)) and saved.get("confirmed") == confirmed
+                and 0 <= now - given <= STALE_DAYS * 86400):
+            found["allowed"] = {"by": str(saved.get("by") or ""), "at": given, "until": given + STALE_DAYS * 86400}
+    return found
+
+
+def require_confirmed(*, automatic=False, now=None):
+    """Before a new move, kernel update or tested install: refuse with the reason
+    when the list is not confirmed, unless an admin allowed going on. Automatic
+    updates wait for a confirmed list whatever an admin allowed."""
+    found = confirmation(now)
+    if found["ok"] or (found["allowed"] and not automatic):
+        return found
+    raise NotConfirmed(found["reason"] + (" Automatic updates wait until it is confirmed." if automatic else
+                                          " An admin can allow new updates with this list in Settings > Updates."
+                                          if found["can_allow"] else ""))
+
+
+def go_on(body, who, now=None):
+    """An admin allows (go_on true) or stops allowing new updates with the list
+    shown in Settings ("confirmed", as summary() gave it)."""
+    if (not isinstance(body, dict) or set(body) != {"go_on", "confirmed"} or type(body["go_on"]) is not bool
+            or isinstance(body["confirmed"], bool) or not isinstance(body["confirmed"], (int, float))):
+        raise ValueError("Choose whether to allow new updates with this tested-versions list.")
+    now = (clock or time.time)() if now is None else now
+    with POLICY_LOCK:
+        if body["go_on"]:
+            found = confirmation(now)
+            if found["ok"]:
+                raise ValueError("The tested-versions list is confirmed, so nothing needs allowing. Refresh Settings.")
+            if not found["can_allow"]:
+                raise ValueError(found["reason"])
+            if body["confirmed"] != found["confirmed"]:
+                raise ValueError("The tested-versions list changed since it was shown. Refresh Settings.")
+            SHARED.write_json(_go_on_path(), {"confirmed": found["confirmed"], "at": now, "by": str(who or "")[:100]},
+                              indent=1, sort_keys=True)
+        else:
+            try:
+                os.remove(_go_on_path())
+            except FileNotFoundError:
+                pass
+        import homestead_routes
+        homestead_routes.forget("components")
+    import homestead_audit as AUDIT_LOG
+    AUDIT_LOG.note(outcome="old-list-allowed" if body["go_on"] else "old-list-withdrawn")
+    return {**summary(now), **preferences()}
+
+
 def summary(now=None):
     """What Settings shows about the list."""
     import homestead_conditional as guarded
-    now = time.time() if now is None else now
+    now = (clock or time.time)() if now is None else now
     document, source = current()
     state = _load_state()
     age = now - _when(document["generated"])
     return {"generated": document["generated"], "source": source, "stale": age > STALE_DAYS * 86400,
+            "confirmation": confirmation(now),
             "age_days": int(age // 86400), "signed": bool(PUBLIC_KEY), "fetched": state.get("fetched"),
             "error": state.get("error", ""), "first_tier": BUNDLED.FIRST_TIER,
             "rehearsal": REHEARSAL_STATUS.summary(_dir()),
@@ -488,5 +606,7 @@ def kernel_alert(node, facts, href):
 
 ROUTES = {
     ("GET", "/api/updates/validated"): ("viewer", lambda request: {**summary(), **preferences()}),
-    ("POST", "/api/updates/validated/settings"): ("admin", lambda request: save_settings(request.body)),
+    ("POST", "/api/updates/validated/settings"): ("admin", lambda request: go_on(request.body, request.user)
+                                                  if isinstance(request.body, dict) and "go_on" in request.body
+                                                  else save_settings(request.body)),
 }

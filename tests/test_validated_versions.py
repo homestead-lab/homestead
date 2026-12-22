@@ -36,6 +36,13 @@ def newer(generated="2026-12-01T00:00:00Z", **sections):
     return document
 
 
+def confirmed_now():
+    """A clock reading the moment the list in use was last confirmed, for tests
+    about something else that start work on the list: whatever the list's date
+    and whatever day the suite runs, it counts as confirmed."""
+    return VALIDATED.confirmation(now=0)["confirmed"]
+
+
 class Store(unittest.TestCase):
     def setUp(self):
         keep_bound(self, VALIDATED)
@@ -45,6 +52,9 @@ class Store(unittest.TestCase):
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", PUBLIC))
         VALIDATED._VERIFIED.clear()
         self.addCleanup(VALIDATED._VERIFIED.clear)
+        # A fixed clock for how long ago the list was confirmed: what a test
+        # ticks at T stays fresh whatever the date the suite runs on.
+        self.enterContext(mock.patch.object(VALIDATED, "clock", lambda: T, create=True))
         self.fetched = []
         self.answer = None
 

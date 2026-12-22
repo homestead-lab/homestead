@@ -511,6 +511,71 @@ class RolloutTests(unittest.TestCase):
         with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-1": {"reason": "waiting"}}):
             self.assertEqual([], ROLLOUT.preview(["node-1"])["hosts"][0]["updates"])
 
+    def test_the_weekly_run_installs_the_other_packages_and_says_why_the_tested_kernel_waits(self):
+        self.enterContext(mock.patch.object(ROLLOUT.OPS, "stored", return_value=[]))
+        listed = ROLLOUT.VALIDATED._when(ROLLOUT.VALIDATED.current()[0]["generated"])
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "clock", lambda: listed + 31 * 86400, create=True))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "combination_catalog", return_value={"combinations": [{}]}))
+        candidate = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
+        def install(name, run=None):    # the package manager leaves a held kernel where it is
+            held = [u for u in self.hosts.facts[name]["updates"] if u["name"].startswith("linux-image")]
+            self.hosts.facts[name] = {**self.hosts.facts[name], "updates": held}
+            return {"running": False, "code": "0", "last": ""}
+        self.enterContext(mock.patch.object(self.hosts, "upgrade_state", side_effect=install))
+        for waiting, updates, said in ((["curl", "linux-image-7.0.0-49-generic"], 1, "updates installed. "),
+                                       (["linux-image-7.0.0-49-generic"], 0, "up to date. ")):
+            with self.subTest(waiting=waiting), mock.patch.object(
+                    ROLLOUT.KERNEL_COMBINATION, "updates", side_effect=lambda names, **_: {n: candidate for n in names}):
+                self.hosts.facts["node-2"] = {**facts(waiting), "package_manager": "apt"}
+                ROLLOUT.start("scheduled", only=["node-2"])
+                result = self.run_until_done()["results"][0]
+                self.assertEqual((True, updates), (result["ok"], result["updates"]), result)
+                self.assertTrue(result["note"].startswith(said), result["note"])
+                self.assertIn("tested kernel update waits", result["note"])
+                self.assertIn("31 days ago", result["note"])
+
+    def test_a_weekly_run_that_started_on_a_confirmed_list_updates_the_kernel_on_every_host(self):
+        self.enterContext(mock.patch.object(ROLLOUT.OPS, "stored", return_value=[]))
+        listed = ROLLOUT.VALIDATED._when(ROLLOUT.VALIDATED.current()[0]["generated"])
+        now = [listed + 29 * 86400]
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "clock", lambda: now[0], create=True))
+        candidate = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
+        rules = []
+        begin = self.hosts.upgrade_begin
+        def begun(name, found, node, *rest, **kw):
+            rules.append((name, node.get("kernel_rule")))
+            now[0] = listed + 31 * 86400        # the limit passes while the first host installs
+            return begin(name, found, node, *rest, **kw)
+        self.enterContext(mock.patch.object(self.hosts, "upgrade_begin", side_effect=begun))
+        for name in ("node-1", "node-2"):
+            self.hosts.facts[name] = {**facts(["linux-image-7.0.0-49-generic"]), "package_manager": "apt"}
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", side_effect=lambda names, **_: {n: candidate for n in names}):
+            ROLLOUT.start("scheduled", only=["node-1", "node-2"])
+            done = self.run_until_done(on_step=self.finish_restarts)
+        self.assertEqual({("node-1", ""), ("node-2", "")}, set(rules), done["results"])
+        self.assertFalse([r for r in done["results"] if "waits" in r["note"]], done["results"])
+
+    def test_a_run_saved_by_an_older_release_goes_on_as_it_began_with_an_unconfirmed_list(self):
+        self.enterContext(mock.patch.object(ROLLOUT.OPS, "stored", return_value=[]))
+        listed = ROLLOUT.VALIDATED._when(ROLLOUT.VALIDATED.current()[0]["generated"])
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "clock", lambda: listed + 31 * 86400, create=True))
+        candidate = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
+        rules, begin = {}, self.hosts.upgrade_begin
+        def begun(name, found, node, *rest, **kw):
+            rules[name] = node.get("kernel_rule")
+            return begin(name, found, node, *rest, **kw)
+        self.enterContext(mock.patch.object(self.hosts, "upgrade_begin", side_effect=begun))
+        for name in ("node-1", "node-2"):
+            self.hosts.facts[name] = {**facts(["linux-image-7.0.0-49-generic"]), "package_manager": "apt"}
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", side_effect=lambda names, **_: {n: candidate for n in names}):
+            ROLLOUT.start("scheduled", only=["node-1", "node-2"])
+            state = ROLLOUT._load()
+            self.assertTrue(state["rollout"].pop("kernel_rule"), "a run started now leaves the kernel waiting")
+            ROLLOUT._save(state)        # an older release saved no decision
+            done = self.run_until_done(on_step=self.finish_restarts)
+        self.assertEqual({"node-1": "", "node-2": ""}, rules, "the install is told to go on, not to ask again")
+        self.assertFalse([r for r in done["results"] if "waits" in r["note"]], done["results"])
+
     def run_until_done(self, limit=60, on_step=None):
         for _ in range(limit):
             ROLLOUT.tick(now=1000)

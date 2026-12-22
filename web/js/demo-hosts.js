@@ -566,10 +566,12 @@
     // homestead_upgrade_check says for these versions. window.__demoUpgradeCheck
     // shows a newer k3s cluster whose next step KubeVirt does not test.
     "/api/updates/validated": () => ({ generated: "2026-11-18T00:00:00Z", source: "built-in", stale: false, age_days: 0, signed: false,
+      confirmation: { ok: true, confirmed: 1763424000, age_days: 0, reason: "", can_allow: true, allowed: null },
       fetched: null, error: "", first_tier: ["ubuntu-26.04-amd64", "ubuntu-26.04-arm64"],
       platform_results: {"k3s": [], "RKE2": [], "Longhorn": [], "KubeVirt": [], "CDI": [], "Multus": [], "kube-vip": [], "macvtap": []},
       strategy:window.__demoStrategy, settings: { platform: "validated", host: "validated", ...(window.__demoValidated || {}) } }),
     "/api/updates/validated/settings": (url, init) => {
+      if ("go_on" in JSON.parse(init.body)) throw Error("The tested-versions list is confirmed, so nothing needs allowing. Refresh Settings.");
       const strategy = window.__demoStrategy = JSON.parse(init.body).policy;
       window.__demoValidated = strategy === "custom" || strategy === "latest"
         ? {platform:"custom", host:"any"} : {platform:"validated", host:"validated"};

@@ -420,6 +420,9 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
             rollout["restart"] = restart
         if reviewed_kernels is not None:
             rollout["reviewed_kernels"] = reviewed_kernels
+        elif not move and not automatic and rollout["kernel_policy"] == "validated":
+            # Asked once, so every host of this run gets the same kernel, however long it takes.
+            rollout["kernel_rule"] = KERNEL_COMBINATION.unreviewed_rule()
         if first["fallback"]:
             rollout["canary_fallback"] = first["fallback"]
         # The time already run counts only for the host that ran it.
@@ -699,6 +702,8 @@ def _soaked_unrestarted(rollout):
 
 def _result(rollout, ok, note, **extra):
     node = rollout.get("node") or {}
+    if ok and node.get("kernel_waits"):
+        note = f"{note.rstrip('.')}. The tested kernel update waits. {node['kernel_waits']}"
     if rollout.get("automatic"):
         if not ok or extra.get("restart_needed"):
             rollout.update(stop=True, failed=True)
@@ -958,17 +963,24 @@ def step(state, now=None):
         if "reviewed_kernels" in rollout:
             node["reviewed_kernel"] = rollout["reviewed_kernels"].get(name, {})
         candidate = KERNEL_COMBINATION.updates([name], fresh=True).get(name, {})
+        if "reviewed_kernels" not in rollout:
+            # "": a run an older release started, which goes on as it began.
+            candidate, waits = KERNEL_COMBINATION.unreviewed(candidate, rollout.get("kernel_rule", ""))
+            if waits:
+                node["kernel_waits"] = waits
         facts = PACKAGE_POLICY.inventory(facts, validated=bool(candidate), offer=candidate)
         node.update(updates=len(facts.get("updates") or []), security=facts.get("security", 0))
         if node["updates"] or candidate.get("kernel") or node.get("reviewed_kernel"):
             # The run's own step (retried): it waits for a platform change rather
             # than failing on the bound a person's request has.
             node["reviewed_policy"], node["retried"] = rollout.get("kernel_policy", "validated"), True
+            node["kernel_rule"] = rollout.get("kernel_rule", "")
             try:
                 host_os.upgrade_begin(name, facts, node)
             finally:
                 node.pop("reviewed_policy", None)
                 node.pop("retried", None)
+                node.pop("kernel_rule", None)
             rollout["phase"], node["since"] = "installing", now
             rollout["message"] = f"Installing {node['updates']} update{'s' if node['updates'] != 1 else ''} on {name}"
         elif facts.get("reboot") and config["reboot"] == "when-needed":
@@ -1782,6 +1794,8 @@ def start_asked(body=None):
     if body.get("review_token") != review["review_token"]:
         return ROUTER.Reply(409, {"error": "Something changed since this was reviewed. Review it again.", "preview": review})
     reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
+    if any(reviewed.values()):
+        VALIDATED.require_confirmed()
     # This run's first host: absent for the settings', "" for automatic (#1652).
     canary = body.get("canary")
     if canary is not None and len(review["hosts"]) > 1 and canary != "" and canary not in review["first_host"]["choices"]:
@@ -1895,6 +1909,8 @@ def continue_asked(body=None):
         return ROUTER.Reply(409, {"error": "Something changed since this was reviewed. Review it again.", "preview": review})
     names = [h["node"] for h in review["hosts"]]
     reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
+    if any(reviewed.values()):
+        VALIDATED.require_confirmed()
     rollout = start("asked-hosts", only=names, restart=body.get("restart"), canary=review["canary"],
                     credit=review["credit_s"], continues=review["continues"], soak=review["soak_s"],
                     reviewed_kernels=reviewed, reviewed_policy=review["kernel_policy"],
