@@ -22,6 +22,7 @@ import os
 import threading
 import time
 
+import homestead_log_view as LOG_VIEW
 import homestead_shared as SHARED
 
 try:
@@ -222,7 +223,7 @@ def tick(scheduled, act, now=None, arrange=None):
                 detail = act(item, action)
                 result = {"at": round(now), "action": action, "ok": True, "detail": detail}
             except Exception as error:
-                result = {"at": round(now), "action": action, "ok": False, "detail": str(error)[:300]}
+                result = {"at": round(now), "action": action, "ok": False, "detail": LOG_VIEW.outside(error, 300)}
             results[key] = result
             did.append({"key": key, **result})
         # Forget items no longer scheduled, so their old failures stop alerting.
@@ -249,7 +250,7 @@ def report(scheduled, now=None):
         key = f"{item['kind']}:{item['ns']}/{item['name']}"
         rows.append({**item, "key": key, "words": describe(item["schedule"]),
                      "next": [{"at": round(at), "action": action} for at, action in upcoming(item["schedule"], now)],
-                     "last": last.get(key)})
+                     "last": LOG_VIEW.everywhere(last.get(key))})
     return sorted(rows, key=lambda r: (r["next"][0]["at"] if r["next"] else 1e12, r["name"]))
 
 

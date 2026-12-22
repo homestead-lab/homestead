@@ -429,5 +429,5 @@ def remove(body, ops, read, actor, send=None):
     except RECOVERY.DispatcherBusy:
         raise ValueError(BUSY.replace("Wait, then review again.", "Nothing was removed. Wait, then review again.")) from None
     item = RECOVERY._job(ops.stored(), ident)
-    return {"ok": bool(outcome.get("all")), "removed": outcome.get("removed", 0), "detail": item.get("message", ""),
+    return {"ok": bool(outcome.get("all")), "removed": outcome.get("removed", 0), "detail": ops.plain_message(item.get("message", "")),
             "operation": ops._public(item)}

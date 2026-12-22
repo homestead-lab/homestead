@@ -7,6 +7,7 @@ has a request-local journal and no cluster writer or durable checkpoint.
 import copy
 import hashlib
 
+import homestead_log_view as LOG_VIEW
 import homestead_reclass as RC
 import homestead_reclass_handoff as HANDOFF
 import homestead_storage_journal as JOURNAL
@@ -183,7 +184,7 @@ def resolve(item, checkpoint, helper_admission, restart_admission, *, runtime_ch
             item["old_pv"] = item["ref"]["old_pv"]
         return result
     except Exception as error:
-        message = str(error) if isinstance(error, JOURNAL.Held) else "Storage state could not be verified. Inspect retained resources before continuing."
+        message = LOG_VIEW.outside(error) if isinstance(error, JOURNAL.Held) else "Storage state could not be verified. Inspect retained resources before continuing."
         item["ref"].update(retain_resources=True, storage_hold=message)
         return "failed", item.get("progress", 0), message
 

@@ -9,6 +9,7 @@ and the routes stay there.
 import base64
 import json
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import re
 import urllib.error
@@ -34,7 +35,7 @@ def backup_target():
         "secret": sp.get("credentialSecret", ""),
         "interval": sp.get("pollInterval", ""),
         "available": avail.get("status") != "True",
-        "reason": avail.get("message", "") or avail.get("reason", ""),
+        "reason": LOG_VIEW.outside(avail.get("message") or avail.get("reason")),
         "secret_missing": bool(sp.get("credentialSecret")) and KUBE.get_optional(f"/api/v1/namespaces/{LH.LHNS}/secrets/{sp.get('credentialSecret')}", read=LH.kget) is None,
         # Set through Harvester's own setting there, which VM backups use too.
         "harvester": _harvester_setting() is not None,
@@ -147,7 +148,7 @@ def _set_harvester_target(setting, url, poll, keys):
                 if credential:
                     message = message.replace(json.dumps(credential)[1:-1], "[redacted]")
                     message = message.replace(credential, "[redacted]")
-        raise ValueError(f"Harvester refused the backup target (HTTP {error.code}): {message[:1200]}") from error
+        raise ValueError(f"Harvester refused the backup target (HTTP {error.code}): {LOG_VIEW.outside(message, 1200)}") from error
     LH._bust("lhtarget")
     return {"ok": True, "url": url, "harvester": True}
 

@@ -33,6 +33,7 @@ import time
 import zoneinfo
 
 import homestead_history as HISTORY
+import homestead_log_view as LOG_VIEW
 import homestead_placement_mode as PLACEMODE
 import homestead_priority as PRIORITY
 import homestead_recovery_auto as AUTO
@@ -455,6 +456,12 @@ def _away_title(away, said):
     return " and ".join(parts + [said[host] for host in away if host in said])
 
 
+def _paused(auto):
+    """Why it stopped, a job's message at times: one an earlier version kept is shown as that job's is."""
+    paused = auto.get("paused")
+    return {**paused, "why": LOG_VIEW.outside(paused.get("why"))} if paused else None
+
+
 def status():
     """What moving back by itself is waiting for, as the last look stored it: no
     cluster reads, so opening Settings costs nothing."""
@@ -466,7 +473,7 @@ def status():
     return {"mode": mode, "hosts": waiting.get("hosts") or [], "waiting": waiting.get("reasons") or [],
             "later": waiting.get("later") or 0, "left_out": waiting.get("left_out") or 0, "kept": waiting.get("kept") or [],
             "kept_total": waiting.get("kept_total") or len(waiting.get("kept") or []),
-            "paused": auto.get("paused") or None, "undone": data["undone"] or None, "job": auto.get("job") or ""}
+            "paused": _paused(auto), "undone": data["undone"] or None, "job": auto.get("job") or ""}
 
 
 def resume():
@@ -629,7 +636,7 @@ def _auto_tick(current, placement, nodes, standby, returned, now):
         data = _load()
     auto = data["auto"]
     if auto.get("paused"):
-        return _auto_wait([f"Stopped: {auto['paused'].get('why', '')}"])
+        return _auto_wait([f"Stopped: {_paused(auto)['why']}"])
     if now - auto.get("ended", 0) < RUN_GAP:
         return _auto_wait([f"The last run ended {max(1, int((now - auto['ended']) // 60))} min ago"])
     rows, reasons, gone, said = _hold_reasons(nodes, data, standby, returned, now)

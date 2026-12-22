@@ -404,7 +404,7 @@ class SecretsStayHiddenTests(unittest.TestCase):
         character dev hid is hidden unless it lies in a kept name; else why.
         self.path: "kept" when the output differs from dev's, "fell back"
         when a name was set aside and the output is dev's, else None."""
-        out = ALERTS.plain_error(raw, limit=10 ** 7)
+        out = ALERTS.alert_rules(raw, limit=10 ** 7)
         dev_out, dev, named, marked, branch, kept_at, aside = outcomes(raw)
         self.path = "kept" if out != dev_out else "fell back" if aside else None
         if out == dev_out:
@@ -482,7 +482,7 @@ class SecretsStayHiddenTests(unittest.TestCase):
         for raw, plain in (("\ue000 " + VOLUME, "\ue000 <hidden>"), ("token \ue000", "token \ue000"),
                            ("\ue000" + SECRET, "\ue000<hidden>"), ('"longhorn.io" \ue001', "<address> \ue001")):
             with self.subTest(raw=raw):
-                self.assertEqual(plain, ALERTS.plain_error(raw))
+                self.assertEqual(plain, ALERTS.alert_rules(raw))
 
     def test_a_kept_name_next_to_more_text(self):
         """A kept name directly before or after a dot, colon, slash, at sign,
@@ -517,7 +517,7 @@ class SecretsStayHiddenTests(unittest.TestCase):
         )
         for raw, shown, hidden in cases:
             with self.subTest(raw=raw[:50]):
-                text = ALERTS.plain_error(raw, limit=400)
+                text = ALERTS.alert_rules(raw, limit=400)
                 for part in shown:
                     self.assertIn(part, text)
                 for part in hidden:
@@ -531,8 +531,8 @@ class SecretsStayHiddenTests(unittest.TestCase):
         rules = list(ALERTS._PLAIN)
         rules[2] = (rules[2][0], "a" * 19)
         with mock.patch.object(ALERTS, "_PLAIN", rules):
-            self.assertEqual("<hidden> x", ALERTS.plain_error('"longhorn.io"1 x'))
-            self.assertEqual('is "longhorn.io"', ALERTS.plain_error('is "longhorn.io"'))
+            self.assertEqual("<hidden> x", ALERTS.alert_rules('"longhorn.io"1 x'))
+            self.assertEqual('is "longhorn.io"', ALERTS.alert_rules('is "longhorn.io"'))
 
     def test_the_whole_call_stays_within_about_twice_dev_s_time(self):
         """Dev's work is _PLAIN's rules, then _hidden_more. With a name set
@@ -553,7 +553,7 @@ class SecretsStayHiddenTests(unittest.TestCase):
                 ALERTS._hidden_more(plain)
                 dev = time.perf_counter() - start
                 start = time.perf_counter()
-                ALERTS.plain_error(text, limit=10 ** 7)
+                ALERTS.alert_rules(text, limit=10 ** 7)
                 self.assertLess(time.perf_counter() - start, 4 * dev + 0.05)
 
 
@@ -666,9 +666,9 @@ class LongTextTests(unittest.TestCase):
         self.assertLessEqual(len(head), ALERTS._HEAD)
         self.assertEqual(text[:len(head)], head)
         self.assertTrue(head == "" or text[len(head)] == " ", "the head ends before a space")
-        self.assertEqual(f"{ALERTS.plain_error(head, limit=10 ** 7)} …".lstrip(), ALERTS.plain_error(raw, limit=10 ** 7))
+        self.assertEqual(f"{ALERTS.alert_rules(head, limit=10 ** 7)} …".lstrip(), ALERTS.alert_rules(raw, limit=10 ** 7))
         for limit in (160, 240):
-            out = ALERTS.plain_error(raw, limit=limit)
+            out = ALERTS.alert_rules(raw, limit=limit)
             self.assertLessEqual(len(out), limit)
         self.assertEqual([], self.shows(text, head), raw[len(head) - 40:len(head) + 60])
         return head
@@ -683,7 +683,7 @@ class LongTextTests(unittest.TestCase):
         dev = outcomes_kept(text)[1]
         dev_out, plain, named, marked, branch, kept_at, _ = outcomes_kept(head)
         shown = plain - dev
-        out = ALERTS.plain_error(head, limit=10 ** 7)
+        out = ALERTS.alert_rules(head, limit=10 ** 7)
         if out != dev_out:
             if out != named or marked != dev_out:
                 return [f"output {out!r} is neither pass"]
@@ -695,7 +695,7 @@ class LongTextTests(unittest.TestCase):
         for raw in ("x" * ALERTS._HEAD, filler(ALERTS._HEAD + 1).strip(), "  " + "a b " * 500):
             with self.subTest(raw=raw[:20]):
                 self.assertEqual(raw.split(), self.check(raw).split())
-                self.assertNotIn("…", ALERTS.plain_error(raw, limit=10 ** 7))
+                self.assertNotIn("…", ALERTS.alert_rules(raw, limit=10 ** 7))
 
     def test_a_kept_name_near_the_start_of_a_long_text_is_kept(self):
         """The cut comes before names are set aside, and both passes read the
@@ -704,7 +704,7 @@ class LongTextTests(unittest.TestCase):
                + filler(3 * ALERTS._HEAD))
         self.check(raw)
         for limit in (160, 240):
-            said = ALERTS.plain_error(raw, limit=limit)
+            said = ALERTS.alert_rules(raw, limit=limit)
             self.assertIn(f'"{VOLUME}"', said)
             self.assertIn('API group "longhorn.io"', said)
             self.assertTrue(said.endswith("…"), said)
@@ -762,11 +762,11 @@ class LongTextTests(unittest.TestCase):
             for unit in ("a.", "a-", "pvc-", "eyJ.", "a1-", "a." * 999 + " "):
                 raw = (unit * (size // len(unit) + 1))[:size]
                 start = time.perf_counter()
-                ALERTS.plain_error(raw)
+                ALERTS.alert_rules(raw)
                 self.assertLess(time.perf_counter() - start, 1.0, (unit[:8], size))
         raw = f"volume {VOLUME} " + ("a." * 999 + " ") * 500
         start = time.perf_counter()
-        said = ALERTS.plain_error(raw, limit=10 ** 7)
+        said = ALERTS.alert_rules(raw, limit=10 ** 7)
         self.assertLess(time.perf_counter() - start, 1.0)
         self.assertTrue(said.startswith(f"volume {VOLUME} "), said[:80])
         start = time.perf_counter()

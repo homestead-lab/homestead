@@ -268,7 +268,7 @@ class OnlyMoreHiddenTests(unittest.TestCase):
 
     def test_every_output_only_hides_more(self):
         for raw in self.inputs():
-            old, new = before(raw), ALERTS.plain_error(raw, limit=WIDE)
+            old, new = before(raw), ALERTS.alert_rules(raw, limit=WIDE)
             self.assertTrue(self.shows_no_more(raw, new), f"{raw!r}\nbefore: {old!r}\nnow:    {new!r}")
 
     def test_with_the_cut_every_shown_character_is_one_shown_before(self):
@@ -276,10 +276,10 @@ class OnlyMoreHiddenTests(unittest.TestCase):
         more than the earlier rules did on the whole input: so every
         character the cut text shows, the earlier rules showed too."""
         for raw in self.inputs():
-            full = ALERTS.plain_error(raw, limit=WIDE)
+            full = ALERTS.alert_rules(raw, limit=WIDE)
             self.assertTrue(self.shows_no_more(raw, full), raw)
             for limit in (40, 160):
-                cut = ALERTS.plain_error(raw, limit=limit)
+                cut = ALERTS.alert_rules(raw, limit=limit)
                 self.assertEqual(full if len(full) <= limit else full[:limit - 1] + "…", cut, raw)
 
     def test_the_checker_refuses_a_text_that_shows_more(self):
@@ -296,8 +296,8 @@ class OnlyMoreHiddenTests(unittest.TestCase):
 
     def test_made_plain_twice_is_made_plain_once(self):
         for raw in self.inputs():
-            once = ALERTS.plain_error(raw, limit=WIDE)
-            self.assertEqual(once, ALERTS.plain_error(once, limit=WIDE), raw)
+            once = ALERTS.alert_rules(raw, limit=WIDE)
+            self.assertEqual(once, ALERTS.alert_rules(once, limit=WIDE), raw)
 
 
 class TimeTests(unittest.TestCase):

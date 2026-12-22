@@ -10,6 +10,7 @@ import homestead_data_copies as DATA_COPIES
 import homestead_self_data_placement as SELF_PLACEMENT
 import homestead_heartbeats as HEARTBEATS
 import homestead_leader as LEADER
+import homestead_log_view as LOG_VIEW
 import homestead_mqtt as MQTT
 import homestead_names as NAMES
 import homestead_network_inventory as INV
@@ -57,7 +58,7 @@ def loop_states(rows, shared, leading, now):
             state = "ok"
         loops.append({"name": name, "label": word, "state": state,
                       "last_ok": int(row["last_ok"]) if row and row["last_ok"] else 0,
-                      "error": (row or {}).get("error", ""), "every": (row or {}).get("every", 0)})
+                      "error": LOG_VIEW.outside((row or {}).get("error")), "every": (row or {}).get("every", 0)})
     return loops
 
 

@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import weakref
+import homestead_log_view as LOG_VIEW
 import homestead_shared as SHARED
 import homestead_kube as KUBE
 import homestead_names as NAMES
@@ -188,13 +189,15 @@ def _public(move):
         "id", "cluster", "kind", "name", "source_namespace", "namespace", "status", "phase",
         "progress", "message", "created_at", "updated_at", "finished_at", "previous_target",
         "source_removed", "address", "address_mode", "storage_class", "transfer_mode")} | {
+        # Another cluster's, Kubernetes' and Longhorn's words, as a log shows them.
+        "message": LOG_VIEW.everywhere(move.get("message")),
         # Nothing has stopped on the source yet: undoing it is a cancel, not a
         # "put back".
         "source_stopped": _source_held(move),
         "cleanup_pending": bool((move.get("flags") or {}).get("cancelling")) and move.get("status") == "failed",
         "backup_target_cleanup_pending": bool((move.get("flags") or {}).get("target_cleanup_pending")),
         "resource_cleanup_pending": bool((move.get("flags") or {}).get("resource_cleanup_pending")),
-        "cleanup_message": move.get("cleanup_message", ""),
+        "cleanup_message": LOG_VIEW.everywhere(move.get("cleanup_message", "")),
         "can_dismiss": not ((move.get("flags") or {}).get("resource_cleanup_pending")
                             or (move.get("flags") or {}).get("target_cleanup_pending")
                             or (move.get("status") == "failed" and move.get("cleanup_protocol") == 1

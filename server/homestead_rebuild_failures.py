@@ -5,6 +5,7 @@ import re
 import time
 
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_shared as SHARED
 
 EVENTS = "/api/v1/namespaces/longhorn-system/events?fieldSelector=involvedObject.kind%3DEngine,reason%3DFailedRebuilding"
@@ -51,7 +52,7 @@ def collect(read, now=None):
         message = " ".join(str(event.get("message") or "Longhorn could not sync the replica").split())
         observed[uid] = {"engine": ref["uid"], "first": first, "last": last,
                          "count": max(1, int(series.get("count") or event.get("count") or 1)),
-                         "reason": message[-600:]}
+                         "reason": LOG_VIEW.outside(message)[-600:]}
 
     def update(saved):
         merged = dict(saved)
@@ -260,4 +261,6 @@ def by_volume(engines, degraded):
                 entry["technical_detail"] = row["reason"]
             else:
                 entry.pop("technical_detail", None)
+    for entry in out.values():      # told apart by what Longhorn said, some of it kept by an earlier version
+        entry.update({name: LOG_VIEW.outside(entry[name]) for name in ("reason", "technical_detail", "related_detail") if name in entry})
     return out
