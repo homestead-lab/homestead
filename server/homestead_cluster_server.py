@@ -422,14 +422,8 @@ def _upgrade_node_probe():
     again = iter(range(OWN_POD_AGAIN))
     SETTLE.settle("node probe", lambda: _probe_once(again))
     try:
-        for attempt in range(7):
-            with self_data_activity():
-                result = ALLOCATION_PROBE.reconcile(HOMESTEAD_VERSION)
-            if result["state"] != "waiting" or attempt == 6:
-                break
-            # Background read-only waiting, never retry an uncertain PATCH.
-            time.sleep(10)
-        if result["state"] in ("updated", "review", "waiting"):
+        result = ALLOCATION_PROBE.follow_rollout(HOMESTEAD_VERSION, LEADER.is_leader, self_data_activity)
+        if result["state"] in ("updated", "unconfirmed", "review", "removed", *ALLOCATION_PROBE.WAITS):
             print(f"VM placement checks: {result['detail']}", flush=True)
     except Exception:
         print("The VM placement helper was not updated. Review its settings in Cluster > Add-ons.", flush=True)

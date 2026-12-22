@@ -304,7 +304,8 @@ class HomesteadStartTests(unittest.TestCase):
     def rolled_out(self, ready=3):
         ds = self.kube.object(self.DS)
         ds["metadata"].setdefault("generation", 1)
-        ds["status"] = {"observedGeneration": ds["metadata"]["generation"], "numberReady": ready, "desiredNumberScheduled": 3}
+        ds["status"] = {"observedGeneration": ds["metadata"]["generation"], "numberReady": ready,
+                        "updatedNumberScheduled": ready, "desiredNumberScheduled": 3}
         self.kube.add(ds)
 
     def save(self, enabled, **more):
