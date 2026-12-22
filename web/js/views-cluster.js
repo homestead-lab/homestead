@@ -522,7 +522,7 @@ function moveRecoveryButton(id) {
 function moveRecoveryDetails(review, skipWait) {
   const {host, recovered, security = [], steps, until, downtime, release} = review;
   const waiting = until * 1000 > Date.now();
-  const next = waiting ? `Monitoring of ${esc(host)} continues until ${fmtNext(until * 1000)}.`
+  const next = waiting ? `Monitoring of ${esc(host)} continues until ${fmtNextHtml(until * 1000)}.`
     : "The monitoring period has ended. Homestead will check the first host again.";
   const summary = review.controller_review
     ? UI.callout("ok","Upgrade controller verified",
@@ -537,7 +537,7 @@ function moveRecoveryDetails(review, skipWait) {
         : "One final health check remains. No more updates will start.")
     : skipWait
     ? UI.callout("warn", `${review.next_host} may restart immediately`,
-      `Waiting until ${fmtNext(until * 1000)} gives problems on ${esc(host)} more time to appear before other hosts update.`)
+      `Waiting until ${fmtNextHtml(until * 1000)} gives problems on ${esc(host)} more time to appear before other hosts update.`)
       + UI.lead("Health checks passed. Homestead will check again before continuing. Future upgrades keep their usual wait.")
     : UI.callout("ok", review.probe_ready ? `Node probe ready on ${host}` : recovered.length ? "Storage has recovered" : "Cluster health checks passed",
       recovered.length ? `All required copies are healthy for ${recovered.map(esc).join(", ")}. Host, app and VM checks passed.`

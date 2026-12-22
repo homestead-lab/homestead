@@ -90,7 +90,7 @@ window.helmRelease = async (ns, name) => {
         : `<pre class="mono helm-values">${esc(r.values || "# installed with the chart's defaults")}</pre>`;
     const history = `<table class="tbl dense stack"><thead><tr><th>Revision</th><th>Status</th><th>Chart</th><th>Updated</th><th>Description</th></tr></thead><tbody>
         ${r.history.map(h => `<tr><td class="mono">${h.revision}</td><td>${helmStatus(h.status)}</td><td class="mono small">${esc(h.chart_version)}</td>
-          <td class="small dim">${fmtWhen(h.updated)}</td><td class="small">${esc(h.description)}</td></tr>`).join("")}</tbody></table>`;
+          <td class="small dim">${fmtWhenHtml(h.updated)}</td><td class="small">${esc(h.description)}</td></tr>`).join("")}</tbody></table>`;
     const objects = `<table class="tbl dense stack"><thead><tr><th>Kind</th><th>Name</th><th>Namespace</th></tr></thead><tbody>
         ${r.objects.map(o => `<tr><td>${esc(o.kind)}</td><td class="mono small">${esc(o.name)}</td><td class="mono small dim">${esc(o.namespace || r.namespace)}</td></tr>`).join("")}</tbody></table>`;
     $("#mbody").innerHTML = `<div class="between"><div><b>${esc(r.chart)} ${esc(r.chart_version)}</b> <span class="dim small">app ${esc(r.app_version || "—")}</span>

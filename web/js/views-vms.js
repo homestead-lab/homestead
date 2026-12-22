@@ -431,7 +431,7 @@ window.vmOpen = async (ns, name) => {
       : '<div class="dim small">No PCI or USB device is passed through.</div>'}${change("devices")}`;
   const events = v.events.length ? `<table class="tbl dense stack"><thead><tr><th>Type</th><th>Reason</th><th>Message</th><th>Last</th></tr></thead><tbody>
       ${v.events.map(e => `<tr><td>${UI.chip(e.type, e.type === "Warning" ? "warn" : "neutral", { size: "slim" })}</td><td class="small">${esc(e.reason)}</td>
-        <td class="small">${esc(e.message)}</td><td class="small dim">${fmtWhen(e.last)}</td></tr>`).join("")}</tbody></table>` : '<div class="dim small">No recent events.</div>';
+        <td class="small">${esc(e.message)}</td><td class="small dim">${fmtWhenHtml(e.last)}</td></tr>`).join("")}</tbody></table>` : '<div class="dim small">No recent events.</div>';
   $("#mbody").innerHTML = `<div class="between vm-head"><div>${UI.chip(v.status, vmTone(v.status))}</div>
       ${vmDialogActions(v)}</div>
     ${v.problem ? UI.callout("bad", "", `<p>${esc(v.problem)}</p>`) : ""}

@@ -20,12 +20,12 @@ function diagnosticRestarts(history) {
   if (history.error) return box(`<p class="small">Restart history could not be read: ${esc(history.error)}</p>`);
   const records = history.records || [];
   if (!records.length) return box(`<p class="small dim">${history.since
-    ? `No restarts kept since ${fmtWhen(new Date(history.since * 1000))}.`
+    ? `No restarts kept since ${fmtWhenHtml(new Date(history.since * 1000))}.`
     : "Homestead has not checked yet. Restarts are recorded from its first check."}</p>`);
   const day = records.filter(r => Date.now() - Date.parse(r.at) < 86400e3).reduce((n, r) => n + (r.count || 1), 0);
   const words = `${records[0].reason}${records[0].detail ? ` (${records[0].detail})` : ""}`;
   return box(`<p class="small">Restarted ${day} time${day === 1 ? "" : "s"} in 24 h · last: ${esc(words.charAt(0).toLowerCase() + words.slice(1))}</p>
-    <ul class="small">${records.map(r => `<li><span class="dim">${fmtWhen(r.at)}</span> · ${esc(r.reason)}${
+    <ul class="small">${records.map(r => `<li><span class="dim">${fmtWhenHtml(r.at)}</span> · ${esc(r.reason)}${
       r.detail ? ` (${esc(r.detail)})` : ""}${r.container ? ` · ${esc(r.container)}` : ""}${r.count > 1 ? ` · ${esc(r.count)} restarts` : ""}${
       r.log_tail ? diagnosticLog("Its last lines", { text: r.log_tail }) : r.log_error ? `<div class="dim">Its log was not kept: ${esc(r.log_error)}</div>` : ""}</li>`).join("")}</ul>`);
 }

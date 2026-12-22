@@ -25,7 +25,7 @@ function page() {
     history: { replaceState() {}, state: null }, STATE: { data: {}, q: "", view: "protect" }, NAV_TOKEN: 1,
     document: { addEventListener() {}, getElementById: id => hosts[id] || null, activeElement: null, querySelector: () => null },
     $: () => null, platformLacks: () => false, paint: html => paints.push(html), moreMenu: () => "", meter: () => "",
-    tip: t => t, icon: () => "", fmtWhen: String, fmtAt: String, fmtDay: String, bytesText: String, nextRun: () => "", CRON: { describe: String },
+    tip: t => t, icon: () => "", fmtWhenHtml: String, fmtAt: String, fmtDay: String, bytesText: String, nextRun: () => "", CRON: { describe: String },
     enhanceActions() {}, loadAppIcons() {}, applyRole() {}, morph: (a, b) => fills.push([a.id, b.innerHTML]),
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
     api: path => new Promise((resolve, reject) => { reads.push(path); (waiting[path] ||= []).push({ resolve, reject }); }) };

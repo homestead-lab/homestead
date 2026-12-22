@@ -55,7 +55,7 @@ async function viewImport() {
         <td class="mono small dim">${esc(j.name)}</td>
         <td>${UI.chip(j.state, j.state === "done" ? "ok" : j.state === "failed" ? "bad" : "neutral")}</td>
         <td style="min-width:150px">${importProgressCell(j)}</td>
-        <td class="small dim">${fmtWhen(j.start)}</td>
+        <td class="small dim">${fmtWhenHtml(j.start)}</td>
         <td data-actions>${actionBar([{ label: "Logs", run: `jobLogs(${jsq(j.namespace || defaultNamespace())},${jsq(j.name)})` },
           { label: j.state === "running" ? "Cancel" : "Remove", run: `importRemove(${jsq(j.name)},${jsq(j.state)},${jsq(j.namespace || defaultNamespace())})`, need: "admin", danger: j.state === "failed",
             tip: j.state === "running" ? "Stop this copy and remove its job." : "Remove this job. Until it is removed, the volume it copied into cannot be deleted." }])}</td></tr>`).join("")}

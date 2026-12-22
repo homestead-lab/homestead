@@ -49,7 +49,7 @@ test("Jobs and OS updates expose the current timer to admins and require confirm
   const {c, fields, sent, toasts} = setup();
   fields["#jobSummary"] = {};
   vm.runInContext(fs.readFileSync("web/js/operations.js", "utf8"), c);
-  c.fmtNext = () => "Friday 09:00";
+  c.fmtNextHtml = () => "Friday 09:00";
   c.refreshOperations = () => {};
   const monitor = {id:"os-1", first:"node-b", next:"node-c", token:"bound", until:Date.now()/1000+100, restart:"never", unrestarted:true};
   const job = {id:"job", kind:"os-rollout", status:"running", title:"OS update", os_monitoring:monitor};

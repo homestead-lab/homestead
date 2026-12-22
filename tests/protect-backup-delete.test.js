@@ -15,7 +15,7 @@ async function review(plan = PLAN) {
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
     childModal: title => titles.push(title), modal: title => titles.push(title), closeModal() {}, modalBack() {}, lhBackupList() {},
     $: id => ({ "#mbody": body, "#bd_confirm": confirm, "#bd_go": go })[id] || null,
-    tip: t => t, icon: () => "", jsArg: s => JSON.stringify(String(s)), fmtWhen: s => `<span>${s}</span>`,
+    tip: t => t, icon: () => "", jsArg: s => JSON.stringify(String(s)), fmtWhenHtml: s => `<span>${s}</span>`,
     toast: (text, kind) => toasts.push([text, kind]),
     api: async (path, opts) => { if (opts) { posted.push([path, JSON.parse(opts.body)]); return { ok: true }; } return plan; } };
   ctx.jsq = s => ctx.esc(ctx.jsArg(s)); ctx.window = ctx;
@@ -127,8 +127,8 @@ test("backup and snapshot sizes read as scaled sizes in Data protection and the 
   }
 });
 
-// fmtWhen() already gives HTML (a time with its UTC value on hover); escaping
-// it again showed the span tag as text. These run the real fmtWhen.
+// fmtWhenHtml() already gives HTML (a time with its UTC value on hover); escaping
+// it again showed the span tag as text. These run the real fmtWhenHtml.
 function realTimes() {
   const ctx = { document: { addEventListener() {} }, STATE: { data: {} }, HOVER_CARDS: {}, CRON: { describe: () => "Every day at 02:30" },
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
