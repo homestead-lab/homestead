@@ -11,6 +11,10 @@ const HomesteadSearch = (() => {
     return n === s ? 0 : n.startsWith(s) ? 1 : n.includes(s) ? 2 : 3;
   };
 
+  // In the view of all clusters a row says whose it is, and its result opens that cluster's (#1906).
+  const whose = row => (row.site ? { cluster: row.site.id } : {});
+  const at = (sub, row) => (row.site ? `${sub} · ${row.site.name}` : sub);
+
   function hits(q, data = {}, limit = 12) {
     const s = String(q || "").trim().toLowerCase();
     if (!s) return [];
@@ -21,16 +25,16 @@ const HomesteadSearch = (() => {
     };
     for (const x of data.workloads || [])
       add("Container", x.name, [x.ns, ...(x.images || []), ...(x.nodes || [])],
-        { sub: `${x.ns} · ${(x.nodes || []).join(", ") || "unscheduled"}`, icon: x.icon, open: { type: "workload", name: x.name } });
+        { sub: at(`${x.ns} · ${(x.nodes || []).join(", ") || "unscheduled"}`, x), icon: x.icon, open: { type: "workload", name: x.name, ...whose(x) } });
     for (const x of data.vms || [])
       add("VM", x.name, [x.ns, x.os, x.ip, x.node, x.description],
-        { sub: [x.ns, x.status, x.node].filter(Boolean).join(" · "), open: { type: "vm", ns: x.ns, name: x.name } });
+        { sub: at([x.ns, x.status, x.node].filter(Boolean).join(" · "), x), open: { type: "vm", ns: x.ns, name: x.name, ...whose(x) } });
     for (const x of data.nodes || [])
       add("Host", x.name, [x.os, ...(x.roles || []), ...(x.workloads || [])],
-        { sub: `${x.status} · ${x.pods_wl || 0} app copies`, open: { type: "node", name: x.name } });
+        { sub: at(`${x.status} · ${x.pods_wl || 0} app copies`, x), open: { type: "node", name: x.name, ...whose(x) } });
     for (const x of data.volumes || [])
       add("Volume", x.pvc_name || x.name, [x.name, x.namespace, x.attached_to],
-        { sub: `${x.size_gb} GiB · ${x.state}`, open: { type: "volume", name: x.pvc_name || x.name } });
+        { sub: at(`${x.size_gb} GiB · ${x.state}`, x), open: { type: "volume", name: x.pvc_name || x.name } });
     for (const x of data.shares || [])
       add("Share", x.name, [x.pvc, x.path], { sub: `${x.size_gb} GiB network share`, open: { type: "share", name: x.name } });
     // The App Store has searched already, on more than these fields.

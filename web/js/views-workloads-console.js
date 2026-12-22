@@ -1,7 +1,7 @@
 /* Homestead Containers: the interactive container console (#911). One of the scripts views-workloads.js was split into; they share the page's globals and load in the order index.html lists them. */
 /* ---------------- interactive container console ---------------- */
 window.wlConsole = (ns, name, fromRoute = false) => {
-  const workload = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name);
+  const workload = fleetRow(STATE.data.wl, name, ns);
   if (!workload) return toast("App details are not available yet", "bad");
   const pods = (workload.pods || []).filter(p => p.phase === "Running" && (p.containers || []).some(c => c.kind === "app"));
   if (!fromRoute && window.setModalRoute) setModalRoute({ panel: "console", ns, workload: name }, name + " console");

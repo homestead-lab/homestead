@@ -14,16 +14,16 @@ test("Remove logo follows the chosen cluster when two apps have the same name", 
   const c = {esc, window: {}, STATE: {data: {wl: [
     {ns:"lab", name:"app", site:{id:"a"}, has_logo:false},
     {ns:"lab", name:"app", site:{id:"b"}, has_logo:true},
-  ]}}, UI:{button:label=>label}, fleetTarget:()=>"b"};
+  ]}}, fleetHeld:()=>"b"};
   c.window=c;
-  c.fleetAll=()=>true;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync("web/js/ui.js", "utf8"),c);
   vm.runInContext(fs.readFileSync("web/js/logos.js", "utf8"),c);
   let remove;
   c.logoDialog=(name,lead,button)=>{remove=button;};
   c.wlLogo("lab","app");
-  assert.equal(remove,"Remove logo");
-  c.fleetTarget=()=>"a";
+  assert.match(remove,/Remove logo/);
+  c.fleetHeld=()=>"a";
   c.wlLogo("lab","app");
   assert.equal(remove,"");
 });

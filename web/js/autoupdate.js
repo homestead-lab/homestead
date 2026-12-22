@@ -27,7 +27,8 @@ function lastAutoUpdate(w) {
 }
 
 window.wlUpdateMode = (ns, name) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) || { ns, name };
+  const w = fleetRow(STATE.data.wl, name, ns);
+  if (!w) return rowGone(`Updates · ${name}`, name);
   const policy = STATE.data.imageUpdates?.policy;
   const last = lastAutoUpdate(w);
   const blocked = policy?.policy === "notify_only";
@@ -51,7 +52,7 @@ window.updateModeSave = async () => {
     const result = await api("/api/image-updates/mode", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ns: go.dataset.ns, name: go.dataset.name, mode }) });
     toast(result.detail, "ok");
-    const w = (STATE.data.wl || []).find(x => x.ns === go.dataset.ns && x.name === go.dataset.name);
+    const w = fleetRow(STATE.data.wl, go.dataset.name, go.dataset.ns);
     if (w) w.update_mode = result.mode;
     closeModal();
     if (STATE.view === "workloads") renderWorkloads();

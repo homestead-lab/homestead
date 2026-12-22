@@ -1394,7 +1394,7 @@ window.doImport = async source => {
     const measured = importOncePerFolder(body.mappings.filter(row => row.pvc === volume.name && row.copy !== false))
       .reduce((sum, row) => sum + (row.bytes || 0), 0);
     if (!measured) continue;
-    const claim = volume.create ? null : (STATE.data.vols || []).find(vol => vol.pvc_name === volume.name);
+    const claim = volume.create ? null : fleetRows(STATE.data.vols).find(vol => vol.pvc_name === volume.name && (vol.namespace || body.namespace) === body.namespace);
     const capacityGb = volume.create ? volume.size_gb : (claim?.size_gb || 0);
     // Longhorn actual_gb includes snapshot/replica allocation, not filesystem
     // usage. Never subtract it to invent the free space of an existing claim.
