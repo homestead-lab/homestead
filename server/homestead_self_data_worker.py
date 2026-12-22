@@ -1,6 +1,7 @@
 """Independent self-data worker loop and read-only progress HTTP surface.
 
-No application imports, data-directory access, account secrets or file journal.
+No application imports (homestead_http and homestead_response_headers
+stand on their own), data-directory access, account secrets or file journal.
 The deployment wrapper must supply the pinned API handle, narrow Kubernetes
 client and current admission adapter. Source setup hands control over only after
 the final review, writer drain and durable local publication.
@@ -15,8 +16,9 @@ import threading
 import time
 import urllib.error
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import homestead_http as HTTP
+import homestead_response_headers as RESPONSE_HEADERS
 import homestead_self_data_anchor as A
 import homestead_self_data_coordinator as C
 import homestead_self_data_cookie as COOKIE
@@ -54,6 +56,12 @@ READY_WARN = 900
 HOST_LIMIT = 1800
 # How long it waits for the memory figure of a host just back before it holds.
 FIGURE_LIMIT = 300
+# What the progress page answers at once. Each open page has one request going, every
+# 3 seconds, and it can take as long as the Kubernetes API does; one told to come back
+# (503) asks again. The health checks have places of their own (homestead_http).
+PAGE_REQUESTS = 32
+PAGE_CONNECTIONS = 128      # with the spare ones browsers keep, up to six for each
+PAGE_SECONDS = 10           # how long one may stay silent; a request arrives whole within HTTP.HEADER_SECONDS
 
 
 def _names(hosts, room=120):
@@ -513,16 +521,24 @@ def status_server(address, runner, token_digest, *, maintenance=False):
     """
     A._hash(token_digest)
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(HTTP.LimitedHandler):
         server_version = "Homestead data move"
         sys_version = ""
+        timeout = PAGE_SECONDS
+        # No body is ever read. A page still open that tries to save hears 405, whatever its size.
+        max_body = 8 * 1024 * 1024
+        policy = RESPONSE_HEADERS.own_page()
 
         def log_message(self, *_):
             pass  # no request URLs or credentials in helper logs
 
-        def setup(self):
-            super().setup()
-            self.connection.settimeout(10)
+        def end_headers(self):
+            # Refusals and errors included; only the empty 503 for a connection over
+            # PAGE_CONNECTIONS goes without. Not told to stay on HTTPS: only server.py
+            # decides that, and a browser keeps what Homestead told it before.
+            for name, value in RESPONSE_HEADERS.security(False, self.policy, "no-referrer"):
+                self.send_header(name, value)
+            super().end_headers()
 
         def answer(self, code, value, content_type="application/json; charset=utf-8"):
             body = (value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))).encode()
@@ -530,8 +546,6 @@ def status_server(address, runner, token_digest, *, maintenance=False):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
@@ -539,7 +553,9 @@ def status_server(address, runner, token_digest, *, maintenance=False):
 
         def do_GET(self):
             if maintenance and self.path in ("/", "/settings", "/settings/", "/index.html", "/api/self/data/handoff/" + runner.operation + "/view"):
-                return self.answer(200, maintenance_page(runner.operation), "text/html; charset=utf-8")
+                page = maintenance_page(runner.operation)
+                self.policy = RESPONSE_HEADERS.own_page(page)
+                return self.answer(200, page, "text/html; charset=utf-8")
             if self.path == "/healthz":
                 # Only means the progress server answers, never app readiness.
                 return self.answer(200, {"service": "data-move-progress"})
@@ -567,11 +583,10 @@ def status_server(address, runner, token_digest, *, maintenance=False):
 
         do_PUT = do_PATCH = do_DELETE = do_POST
 
-    class Server(ThreadingHTTPServer):
-        daemon_threads = True
+    class Server(HTTP.BoundedHTTPServer):
         allow_reuse_address = False
 
-    return Server(address, Handler)
+    return Server(address, Handler, max_connections=PAGE_REQUESTS, max_open=PAGE_CONNECTIONS)
 
 
 def maintenance_page(operation):

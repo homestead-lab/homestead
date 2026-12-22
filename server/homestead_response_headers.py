@@ -1,9 +1,13 @@
 """What every answer says about how a browser may use it, in one place.
 
 server.py sends these with each answer it gives, and homestead_fleet with each
-answer of a linked Homestead it passes on. No imports from the rest of
-Homestead, so a helper that runs on its own can take this file too.
+answer of a linked Homestead it passes on. The page shown while Homestead's data
+moves has a policy of its own (own_page). No imports from the rest of Homestead:
+the helper that serves that page takes this file too.
 """
+import base64
+import hashlib
+import re
 
 # Inline handlers are how the pages are written, so scripts may be inline - but
 # only from here: no script, frame or form from elsewhere, and no framing of
@@ -25,13 +29,30 @@ POLICY = "; ".join([
 ])
 
 
-def security(tls):
+def inline_hashes(page, tag):
+    """What a policy lists to allow each script or style written in the page itself,
+    worked out from its text; one that names a file (src) has none."""
+    found = re.findall(rf"<{tag}(\s[^>]*)?>(.*?)</{tag}\s*>", page, re.S | re.I)
+    return ["'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
+            for attributes, text in found if not re.search(r"\ssrc\s*=", attributes, re.I)]
+
+
+def own_page(page=""):
+    """The policy of a page that needs nothing but itself: its own scripts and styles,
+    by hash, and requests to the address it came from. Without a page, nothing at all."""
+    allowed = [(f"{tag}-src", inline_hashes(page, tag)) for tag in ("script", "style")]
+    return "; ".join(["default-src 'none'"] + [f"{name} {' '.join(hashes)}" for name, hashes in allowed if hashes]
+                     + (["connect-src 'self'"] if page else [])
+                     + ["frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'"])
+
+
+def security(tls, policy=POLICY, referrer="same-origin"):
     """The headers, as (name, value) in the order they are sent. tls: whether the
     request came in encrypted, which server.py decides (_over_tls)."""
-    sent = [("Content-Security-Policy", POLICY),
+    sent = [("Content-Security-Policy", policy),
             ("X-Frame-Options", "DENY"),
             ("X-Content-Type-Options", "nosniff"),
-            ("Referrer-Policy", "same-origin"),
+            ("Referrer-Policy", referrer),
             ("Permissions-Policy", "camera=(), microphone=(), geolocation=()")]
     if tls:
         sent.append(("Strict-Transport-Security", "max-age=31536000"))
