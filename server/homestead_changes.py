@@ -653,9 +653,9 @@ def undo(body):
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
-    ("POST", "/api/changes/undo/preview"): ("operator", lambda request: undo_preview(request.body)),
-    ("POST", "/api/changes/undo"): ("operator", lambda request: undo(request.body)),
     # A plain value's before and after, as Resources shows it to the role (an address's login hidden).
+    ("POST", "/api/changes/undo/preview"): ("operator", lambda request: MASKS.for_role(request.role, undo_preview(request.body))),
+    ("POST", "/api/changes/undo"): ("operator", lambda request: MASKS.for_role(request.role, undo(request.body))),
     ("GET", "/api/changes"): ("viewer", lambda request: MASKS.for_role(request.role, {"entries": history(
         (request.query.get("ns") or [""])[0] or None, (request.query.get("name") or [""])[0] or None)})),
 }

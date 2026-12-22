@@ -605,7 +605,7 @@ def get_workloads(pods=None):
                 if waiting:
                     reason = waiting.get("reason", "Waiting")
                     waits.append({"container": cs.get("name", ""), "reason": reason,
-                                  "message": (ROLLOUTS.explain_pull(waiting.get("message")) or waiting.get("message") or "")[:400]})
+                                  "message": LOG_VIEW.message(ROLLOUTS.explain_pull(waiting.get("message")) or waiting.get("message"), 400)})
                     if reason in fatal_reasons:
                         stuck = True
                         why = ROLLOUTS.explain_pull(waiting.get("message"))
@@ -662,7 +662,7 @@ def get_workloads(pods=None):
                              "container_count": len([c for c in containers if c["kind"] == "app"]),
                              "restarts": sum(c.get("restartCount", 0) for c in
                                              p["status"].get("containerStatuses", []) or [])})
-        progress_errors = [c.get("message") or c.get("reason") or "rollout failed"
+        progress_errors = [LOG_VIEW.text(c.get("message") or c.get("reason") or "rollout failed")
                            for c in st.get("conditions", []) or []
                            if c.get("type") == "Progressing" and c.get("status") == "False"]
         template_annotations = d["spec"].get("template", {}).get("metadata", {}).get("annotations", {}) or {}
