@@ -13,6 +13,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: homestead
+# In effect this is cluster-admin. The Resources rule near the end gives every
+# kind in every namespace, Secrets and consoles (pods/exec) included, so the
+# rules above it add nothing to it: they say what each feature uses, and why.
+# What a person may do is decided by Homestead, by their role.
 rules:
   - apiGroups: [""]
     resources: [namespaces, events]
@@ -23,7 +27,7 @@ rules:
     resources: [namespaces]
     verbs: [create, delete]
   # Volume deletion explicitly flips the bound PV between Retain and Delete
-  # after an impact preview; no broader PV mutation is used.
+  # after an impact preview: that is the patch here.
   - apiGroups: [""]
     resources: [persistentvolumes]
     verbs: [get, list, watch, patch]
@@ -238,7 +242,7 @@ rules:
     resources: [blockdevices]
     verbs: [get, list, watch, patch]
   # Cluster health reads certificate request state only; certificate/key bodies
-  # are never returned to the UI and Homestead cannot approve CSRs.
+  # are never returned to the UI and nothing in Homestead approves a CSR.
   # Helm: releases are read from Helm's own Secrets (secrets are listed
   # above); charts are installed as HelmChart objects for RKE2's Helm controller.
   - apiGroups: ["helm.cattle.io"]
@@ -281,6 +285,7 @@ rules:
   # it - read by anyone signed in, and edited, created or deleted there by an
   # admin. This is what a Headlamp user expects, and it makes plain what the
   # escalate rule below already allows: Homestead can change the cluster.
+  # "*" is every subresource too, such as pods/exec, in every namespace.
   - apiGroups: ["*"]
     resources: ["*"]
     verbs: [get, list, watch, create, update, patch, delete]
@@ -303,7 +308,8 @@ rules:
   # features need, and nobody re-applies this file for them. escalate is what
   # lets a role be given rules its holder lacks, so this is in effect
   # cluster-admin - as starting privileged pods (the node probe, image
-  # cleanup, node power) already is. It reaches Homestead's own role only.
+  # cleanup, node power) already is. The name limits this rule to Homestead's
+  # own role; it does not limit the account.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: [clusterroles]
     resourceNames: [homestead]
@@ -326,8 +332,9 @@ subjects:
     name: homestead
     namespace: lab
 ---
-# Interactive exec is deliberately namespace-scoped. The ClusterRole above does
-# not grant pods/exec anywhere else, and the backend also enforces this boundary.
+# Consoles in the apps' namespace, named on their own. The ClusterRole above
+# already gives pods/exec in every namespace, so this Role is not a limit:
+# Homestead's backend decides which pods a person may open a console in.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

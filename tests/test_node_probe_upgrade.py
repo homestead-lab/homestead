@@ -184,6 +184,21 @@ class ProbeAccountTests(unittest.TestCase):
                 self.assertIn("resources: [pods]\n    verbs: [get, list, delete]", role)
                 self.assertNotIn("kind: ClusterRole", role, "a Role, so nothing outside Homestead's namespace")
 
+    def test_the_install_files_say_what_homesteads_account_can_do(self):
+        """The rule for every kind makes the account cluster-admin in effect: said
+        where the rules begin, and no comment says a narrower one is a limit."""
+        for path in ("deploy/deploy.yaml", "deploy/rbac.yaml", "charts/homestead/templates/rbac.yaml"):
+            with self.subTest(path):
+                text = (ROOT / path).read_text(encoding="utf-8")
+                role = next(d for d in text.split("\n---\n") if "kind: ClusterRole\n" in d)
+                self.assertIn('resources: ["*"]\n    verbs: [get, list, watch, create, update, patch, delete]', role)
+                before = role.split("\nrules:\n")[0]
+                self.assertIn("cluster-admin", before)
+                self.assertIn("pods/exec", before)
+                console = next(d for d in text.split("\n---\n") if "kind: Role\n" in d and "name: homestead-console" in d)
+                self.assertIn("not a limit", console)
+                self.assertNotIn("does not grant", " ".join(text.split()))
+
     def test_homestead_may_only_read_the_probes_account(self):
         import homestead_self as SELF
         rules = [r for r in SELF.desired_rules() if "serviceaccounts" in (r.get("resources") or [])]
