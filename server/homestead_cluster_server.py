@@ -17,6 +17,7 @@ import homestead_allocation_capacity as ALLOCATION_CAPACITY
 import homestead_allocation_probe as ALLOCATION_PROBE
 import homestead_autoupdate as AUTOUPDATE
 import homestead_baseline as BASELINE
+import homestead_log_view as LOG_VIEW
 import homestead_capacity_review as CAPACITY_REVIEW
 import homestead_cluster_shutdown as CLUSTER_SHUTDOWN
 import homestead_container_rebalance as CREBALANCE
@@ -137,8 +138,8 @@ def pod_container_rows(pod):
                 "state": state,
                 # Why, in a sentence, where it is a pull that failed; the
                 # whole message beside it - its cause is at the end.
-                "message": (ROLLOUTS.explain_pull(message) or str(message))[:220],
-                "detail": str(message)[:1200],
+                "message": LOG_VIEW.message(ROLLOUTS.explain_pull(message) or message, 220),
+                "detail": LOG_VIEW.message(message, 1200),
                 "restarts": int(cs.get("restartCount", 0) or 0),
             })
     return rows

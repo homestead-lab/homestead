@@ -10,6 +10,7 @@ import urllib.parse
 from datetime import datetime, timezone
 import homestead_alerts as ALERTS
 import homestead_host_rows as HOST_ROWS
+import homestead_log_view as LOG_VIEW
 import homestead_roles as ROLES
 import homestead_rebuild_failures as REBUILD_FAILURES
 import homestead_restart_hold as RESTART
@@ -181,7 +182,7 @@ def _warning_rows(events, now=None):
             continue
         rows.append({"namespace": namespace, "object": obj.get("name", "cluster"),
                      "kind": obj.get("kind", ""), "reason": event.get("reason", "Warning"),
-                     "message": event.get("message", ""), "count": event.get("count", 1),
+                     "message": LOG_VIEW.text(event.get("message", "")), "count": event.get("count", 1),
                      "time": stamp, "age_seconds": age})
     return sorted(rows, key=lambda row: row["age_seconds"])[:20]
 
@@ -616,7 +617,7 @@ def _event_row(e, when):
         "obj": e.get("involvedObject", {}).get("name", ""),
         "kind": e.get("involvedObject", {}).get("kind", ""),
         "reason": e.get("reason", ""),
-        "msg": (e.get("message") or "")[:160],
+        "msg": LOG_VIEW.message(e.get("message"), 160),
         "type": e.get("type", "Normal"),
         "time": when,
         "count": e.get("count", 1),

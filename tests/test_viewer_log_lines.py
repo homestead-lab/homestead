@@ -24,16 +24,21 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import homestead_agent_tools as TOOLS
+import homestead_cluster as CLUSTER
+import homestead_cluster_server as CLUSTER_SERVER
 import homestead_container_diagnostics as DIAG
 import homestead_env_secrets as ENVSEC
+import homestead_gitops as GITOPS
 import homestead_imports as IMPORTS
 import homestead_logalerts as LA
 import homestead_logsearch as LOGSEARCH
 import homestead_operations as OPS
 import homestead_restarts as RESTARTS
 import homestead_route_policy as ROUTE_POLICY
+import homestead_storage as STORAGE
+import homestead_update_rollouts as ROLLOUTS
 import homestead_workloads as WL
-import server  # noqa: F401  (binds the route table the agent tools call through)
+import server  # (binds the route table the agent tools call through)
 from rebind import keep_bound
 
 
@@ -755,6 +760,93 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(403, reply.code)
         self.assertEqual([], self.logged)
         self.assertEqual(TEXT, self.report("operator", ns="kube-system")["logs"]["current"]["text"])
+
+
+class Messages(unittest.TestCase):
+    """What Kubernetes says of a container, a volume or an app often ends with
+    what the app printed: hidden by the same rule, for every role, before it
+    is cut to its length. The whole text is in the logs and on the object."""
+
+    def check(self, shown):
+        text = json.dumps(shown, ensure_ascii=False)
+        self.assertIn("•••", text)
+        for secret in SECRETS:
+            self.assertNotIn(secret[:6], text)
+
+    def message(self, room):
+        """A message whose last value would be cut in its middle at room characters."""
+        head = WRITTEN[1] + " "
+        return head + "x" * (room - len(head) - 14) + " " + WRITTEN[0][14:]
+
+    def test_a_container_s_message_in_the_apps_list(self):
+        for state in ("waiting", "terminated"):
+            for room in (220, 1200):
+                found = pod()
+                found["status"] = {"containerStatuses": [{"name": "web", "state": {
+                    state: {"reason": "Error", "message": self.message(room)}}}]}
+                self.check(CLUSTER_SERVER.pod_container_rows(found))
+
+    def test_the_apps_list_as_a_viewer(self):
+        dep = {"metadata": {"name": "web", "namespace": "lab", "uid": "u-1", "generation": 1},
+               "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "web"}},
+                        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"containers": [{"name": "web", "image": "example/web:1"}]}}},
+               "status": {"conditions": [{"type": "Progressing", "status": "False", "message": WRITTEN[0]}]}}
+        found = pod()
+        found["metadata"].update(labels={"app": "web"}, uid="p-1", creationTimestamp="2026-12-21T10:00:00Z")
+        found["status"] = {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False", "message": WRITTEN[1]}],
+                           "containerStatuses": [{"name": "web", "ready": False, "restartCount": 3, "state": {
+                               "waiting": {"reason": "CrashLoopBackOff", "message": WRITTEN[4]}}}]}
+
+        def kget(path, *a, **k):
+            if "/deployments" in path:
+                return {"items": [dep]}
+            return {"items": [found]} if "/pods" in path else {"items": []}
+        with mock.patch.object(server.KUBE_HELPERS, "kget", kget), mock.patch.object(WL.HW, "features", lambda: []):
+            rows = WL.get_workloads()
+        self.assertEqual(["web"], [row["name"] for row in rows])
+        self.check(rows)
+
+    def test_a_system_warning_on_the_cluster_page(self):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        event = {"type": "Warning", "metadata": {"namespace": "kube-system"}, "lastTimestamp": stamp,
+                 "involvedObject": {"kind": "Pod", "name": "x"}, "message": WRITTEN[0] + " " + WRITTEN[1]}
+        self.check(CLUSTER._warning_rows([event]))
+
+    def test_an_event_s_message_on_the_events_page(self):
+        self.check(CLUSTER._event_row({"message": self.message(160)}, ""))
+
+    def test_why_a_claim_is_stuck(self):
+        claim = {"metadata": {"namespace": "lab", "name": "data"}, "spec": {"storageClassName": "nfs"}, "status": {"phase": "Pending"}}
+        event = {"involvedObject": {"kind": "PersistentVolumeClaim", "namespace": "lab", "name": "data"}, "message": self.message(300)}
+
+        def kget(path):
+            return {"items": [event] if "/events" in path else [claim] if "claims" in path else []}
+        with mock.patch.object(STORAGE, "kget", kget, create=True), mock.patch.object(STORAGE, "storage_classes", lambda: []):
+            self.check(STORAGE.other_volumes())
+
+    def test_an_update_s_progress(self):
+        old = "2026-01-01T00:00:00Z"
+        found = pod()
+        found["metadata"]["creationTimestamp"] = old
+        for reason, room in (("Failed", 220), ("Pulling", 220), ("Pulled", 220)):
+            event = {"reason": reason, "type": "Warning", "message": self.message(room), "lastTimestamp": old}
+            with mock.patch.object(ROLLOUTS.U, "kget", lambda path: {"items": [event]}):
+                self.check(ROLLOUTS.pull_state("lab", "web-1"))
+        event = {"reason": "FailedMount", "message": self.message(300), "lastTimestamp": old}
+        with mock.patch.object(ROLLOUTS.U, "kget", lambda path: {"items": [event]}):
+            self.check(ROLLOUTS._why_waiting("lab", found))
+        self.check(ROLLOUTS._event_text(event))
+
+    def test_what_flux_says_of_an_app(self):
+        obj = {"metadata": {"namespace": "lab", "name": "web"},
+               "status": {"conditions": [{"type": "Ready", "status": "False", "message": self.message(400)}]}}
+        self.check(GITOPS._row("HelmRelease", obj))
+
+    def test_a_message_with_nothing_to_hide_is_the_same(self):
+        message = "Back-off pulling image nginx:1.25@sha256:" + "ab" * 32 + ': secret "db-creds" not found'
+        self.assertEqual(message, rules().message(message, 400))
+        self.assertEqual(message[:20], rules().message(message, 20))
+        self.assertEqual("", rules().message(None, 20))
 
 
 class HomesteadsOwnJobs(unittest.TestCase):

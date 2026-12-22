@@ -14,6 +14,7 @@ import time
 import urllib.error
 
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import homestead_routes as ROUTER
 import homestead_updates as UPDATES
@@ -264,7 +265,7 @@ def _row(kind, obj):
             "suspended": spec.get("suspend") is True, "revision": _revision(kind, status),
             "tried": last.get("lastReconciled") or last.get("lastDeployed") or cond.get("lastTransitionTime", ""),
             "since": cond.get("lastTransitionTime", ""), "interval": spec.get("interval", ""),
-            "message": str(cond.get("message") or "")[:400],
+            "message": LOG_VIEW.message(cond.get("message"), 400),
             # Reconcile now: when one was last asked for, and the request Flux
             # last handled; the same value once Flux has taken it.
             "requested": str((meta.get("annotations") or {}).get(REQUESTED) or ""),

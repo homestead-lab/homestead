@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import homestead_agent_tools as TOOLS
 import homestead_changes as CHANGES
+import homestead_cluster as CLUSTER
 import homestead_lifecycle as lifecycle
 import homestead_names as NAMES
 import homestead_route_policy as ROUTE_POLICY
@@ -306,8 +307,43 @@ class TheChangesTab(unittest.TestCase):
             self.assertEqual(DB_SHOWN, rows[0]["after"], role)
             self.assertEqual(PLAIN_URL, rows[1]["after"], role)
 
+    def test_the_undo_review_shows_the_same(self):
+        rows = self.ENTRY["changes"]
+        plan = lambda body: ({}, {}, copy.deepcopy(rows), {}, {"action": "change-undo"})
+        route = CHANGES.ROUTES[("POST", "/api/changes/undo/preview")][1]
+        with mock.patch.dict(CHANGES._bound, {"plan": plan}), \
+             mock.patch("homestead_capacity_review.issue", return_value="a-token"):
+            seen = {role: route(ROUTER.Request("POST", "/api/changes/undo/preview", {}, {"ns": "lab", "name": "wiki", "id": "c1"},
+                                               "someone", role)) for role in ("operator", "admin")}
+        self.assertEqual(DB_SHOWN, seen["operator"]["changes"][0]["after"])
+        self.assertEqual("a-token", seen["operator"]["capacity_token"])
+        self.assertEqual(rows, seen["admin"]["changes"])
+
     def test_an_admin_sees_them(self):
         self.assertEqual(DB_URL, self.changes("admin")["entries"][0]["changes"][0]["after"])
+
+
+class TheEventsPage(unittest.TestCase):
+    """The event messages Resources shows below the reveal role, for every app at once."""
+
+    def shown(self, message):
+        page = {"items": [{"metadata": {"namespace": "lab"}, "message": message,
+                           "involvedObject": {"kind": "Pod", "name": "wiki-0"}, "lastTimestamp": "2026-10-28T00:00:00Z"}]}
+        with mock.patch.object(CLUSTER, "kget", lambda path: page):
+            return CLUSTER.events()["events"][0]["msg"]
+
+    def test_an_address_in_a_message_has_no_login(self):
+        self.assertEqual("could not reach " + DB_SHOWN, self.shown("could not reach " + DB_URL))
+
+    def test_a_message_cut_to_length_inside_an_address_has_none_either(self):
+        message = ("x" * 135 + " " + DB_URL)
+        shown = self.shown(message)
+        self.assertLessEqual(len(shown), 160)
+        self.assertEqual((("x" * 135 + " " + DB_SHOWN))[:160], shown)
+
+    def test_an_ordinary_message_reads_the_same(self):
+        message = "Pulling image ghcr.io/example/wiki:1.2, see https://example.com/help"
+        self.assertEqual(message, self.shown(message))
 
 
 if __name__ == "__main__":
