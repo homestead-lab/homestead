@@ -433,6 +433,9 @@ async function searchOpen(index) {
   const hit = searchHits[index];
   if (!hit) return;
   searchClose();
+  // An open dialog closes first: what that sends is about the row it was opened from (#1905).
+  if (!$("#modal").classList.contains("hidden")) closeModal(false);
+  window.fleetLetGo?.();
   const open = hit.open;
   if (open.type === "workload") return openUpdateWorkload(open.name);
   if (open.type === "vm") { go("vms"); return vmOpen(open.ns, open.name); }
