@@ -225,10 +225,22 @@ def _path_names(ns, name):
     return KUBE.request_name(ns, "namespace", namespace=True), KUBE.request_name(name, "workload name")
 
 
+def workloads_page(request):
+    """The Apps list, with the path each app is checked at as the Edit form
+    shows it to the role."""
+    rows, role = ROUTER.page("wl", get_workloads), request.role if request else None
+    if LOG_VIEW.reads_as_written(role) or not isinstance(rows, list):
+        return rows
+    return [{**row, "answer_check": LOG_VIEW.named("", row["answer_check"])} if row.get("answer_check") else row
+            for row in rows]
+
+
 def edit_form(request):
     ns, name = _path_names(request.query["ns"][0], request.query["name"][0])
     deployment = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
     payload = workload_edit_payload(ns, name, deployment)
+    if not LOG_VIEW.reads_as_written(request.role):
+        return LOG_VIEW.form(payload, deployment)
     return payload if may_see_secret_values(request.role, deployment, ns) else ENVSEC.read_only(payload)
 
 
@@ -237,7 +249,8 @@ def may_see_secret_values(role, deployment, ns):
     logins, go only to someone who could save the form (POST /api/edit) for
     this workload, so a mask is never saved over a value. Revealing a Secret
     anywhere else is admin-only; everyone else gets the names, masked, and
-    the addresses as Resources shows them."""
+    the addresses as Resources shows them; a role that may save no app's
+    form also gets passwords and tokens hidden (homestead_log_view.form)."""
     if not AUTH.allows(role, ROUTES[("POST", "/api/edit")][0]):
         return False
     try:
@@ -1141,7 +1154,7 @@ def workload_edit_payload(ns, name, deployment, hardware_definitions=None, servi
 # Its routes and who may use them (homestead_routes.py). server.py checks
 # /api/move's target is an app before it gets here.
 ROUTES = {
-    ("GET", "/api/workloads"): ("viewer", lambda request: ROUTER.page("wl", get_workloads)),
+    ("GET", "/api/workloads"): ("viewer", workloads_page),
     ("GET", "/api/workloads/start-plan"): ("viewer", lambda request: workload_start_plan(
         _arg(request, "ns"), _arg(request, "name"), int((request.query.get("replicas") or [1])[0]))),
     ("GET", "/api/workload"): ("viewer", edit_form),

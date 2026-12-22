@@ -388,6 +388,10 @@ class EachRule(unittest.TestCase):
         "a private key": (lambda r, t: r.blocks(t), "KEY_BEGIN KEY_END",
                           ["-----BEGIN PRIVATE KEY-----", "-----BEGIN ", "-----BEGIN A A A A", "-----BEGIN PRIVATE KEY-----\n-----END ",
                            "-----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----", " ", "\n"]),
+        "a setting": (lambda r, t: r.variable("NOTE", t), "", ["password={\n", "name=password value={ ", "http://a:b@c/ ", "a\n"]),
+        "a command": (lambda r, t: r.arguments(t.split(" ")), "", ["--password x ", "password=x ", "--password ", "a= "]),
+        "a change": (lambda r, t: r.changes("viewer", {"entries": [{"changes": [{"field": "a: env X" + t, "after": t}]}]}),
+                     "ENV_FIELD NOT_A_VALUE", ["from Secret ", ": env ", "(hidden", "from Secret a (", "password={"]),
     }
 
     def took(self, run, shape, size, times=2):

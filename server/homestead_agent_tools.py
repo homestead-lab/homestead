@@ -877,8 +877,8 @@ TOOLS = [
          "A container's settings as Edit shows them. To change it, send them back to preview_edit_container "
          "with ns and name kept and what you need changed: containers (each one's image, env, ports, volumes, "
          "cpu, memory), replicas, placement, node, failover, priority (critical, normal or low, or group to follow its group's tier), monitoring. "
-         "Values the app keeps in its Secret (secret_env) are masked unless this key can edit containers; "
-         "a masked value sent back unchanged keeps what the Secret holds. Send each container's secret_env "
+         "Values the app keeps in its Secret (secret_env) are masked unless this key can edit containers, and a viewer's "
+         "key sees no password or token; a masked value sent back unchanged keeps what is stored. Send each container's secret_env "
          "back with it: only a variable named there and left out of env is removed; one not named is kept. "
          "When secret_env_unread is set the Secret could not be read, and a save is refused until it can.",
          {"namespace": NS, "name": NAME_ARG}, ["namespace", "name"], run=_settings),
