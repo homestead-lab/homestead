@@ -2,7 +2,14 @@
 what Homestead uses offline, and until it downloads a newer signed list.
 
 The scheduled workflow publishes newer lists apart from Homestead's releases;
-this copy is refreshed from the published one when a release is made.
+this copy is refreshed from the published one when a release is made, by hand:
+
+    gh release download validated-versions -R homestead-lab/homestead -p validated-versions.json -O list.json
+    python scripts/validated_versions.py bundle list.json
+
+That keeps the published list's signature, without which Homestead does not
+offer the tested sets this copy names. A change made here by hand must also
+change the date: with the same date, the downloaded list is used instead.
 """
 # Distributions whose host versions Homestead validates (decided 2026-11-18,
 # issue #1348): Ubuntu 26.04 first. Elsewhere host versions read as untested

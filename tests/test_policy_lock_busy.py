@@ -132,7 +132,7 @@ class PolicyLockBusy(unittest.TestCase):
     def test_the_lists_download_waits(self):
         import test_validated_versions as LISTS
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", LISTS.PUBLIC))
-        VALIDATED.fetch = lambda url, **options: json.dumps(LISTS.signed(LISTS.newer()))
+        VALIDATED.fetch = lambda url, **options: json.dumps(LISTS.signed(LISTS.newer("2100-01-01T00:00:00Z")))
         self.released_after()
         answer = {}
         finished, error = self.attempt_call(lambda: answer.setdefault("note", VALIDATED.tick(now=LISTS.T)))

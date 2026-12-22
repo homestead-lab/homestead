@@ -1276,6 +1276,16 @@ class MoveTests(Store):
         self.assertEqual(POLICY.POLICIES["validated"], POLICY.settings())
         self.assertFalse(M.COMBINATIONS.rows(POLICY.combination_catalog()))
 
+    def test_a_move_is_reviewed_from_the_signed_list_when_the_built_in_one_is_newer_or_the_same(self):
+        unsigned = {k: v for k, v in self.answer.items() if k != "signature"}
+        for name, built_in in (("same", unsigned), ("newer", newer("2026-12-08T00:00:00Z"))):
+            with self.subTest(name), patch.object(POLICY.BUNDLED, "LIST", built_in):
+                self.assertEqual(self.target, self.review()["target_pin"])
+        with patch.object(POLICY.BUNDLED, "LIST", newer("2026-12-08T00:00:00Z", platform_addons={
+                "multus": [{"version": self.target["parts"]["multus"], "status": "bad"}]})):
+            with self.assertRaises(ValueError):
+                self.review()
+
     def test_managed_move_does_not_accept_the_storage_modes_native_confirmation(self):
         self.live["parts"]["longhorn"] = "v1.12.0"
         self.target["parts"] = dict(self.live["parts"], longhorn="v1.13.0")

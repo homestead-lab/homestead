@@ -345,6 +345,22 @@ test("Settings and the combination browser never show unrelated CI failures", as
   assert.doesNotMatch(run("card.innerHTML"), hidden);
 });
 
+test("Settings names the list the tested sets come from when it is not the version list (#1895)", async () => {
+  const run = page();
+  run(`globalThis.card = {}; $ = () => card;
+    answer = {settings:{platform:"validated",host:"validated"},generated:"2026-12-20T00:00:00Z",source:"built-in",
+      combinations_generated:"2026-12-17T08:00:39Z",combinations:[],platform_results:{}};
+    api = async () => answer`);
+  await run("validatedVersionsPaint()");
+  assert.match(run("card.innerHTML"), /Version list · 2026-12-20 · built into this release/);
+  assert.match(run("card.innerHTML"), /Tested combinations · 2026-12-17 · downloaded/);
+  for (const same of ["answer.generated", "null", "undefined"]) {
+    run(`answer.combinations_generated = ${same}`);
+    await run("validatedVersionsPaint()");
+    assert.doesNotMatch(run("card.innerHTML"), /Tested combinations ·/);
+  }
+});
+
 test("Validated only offers one planned destination and ignores untested upstream releases", () => {
   const run = page(), card = run("componentsCard");
   const spec = {parts:{k3s:"v1", cdi:"v1.66"},host:{kernel:"k",sysctls:{}},topology:"three-server-ha"};

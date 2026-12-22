@@ -22,8 +22,10 @@ validated kernel needs no Homestead release. Homestead fetches it twice a day,
 checks its Ed25519 signature (homestead_ed25519) against the public key
 below, and keeps the newest good copy on its data volume. Offline, or before
 the first fetch, it uses the copy built into its image
-(homestead_validated_bundled), which needs no signature: it came with the
-image. A list older than STALE_DAYS says so.
+(homestead_validated_bundled). That copy may be used unsigned, as it came with
+the image, except for its tested sets: only a signed list can offer those, so
+when a newer built-in copy is unsigned they still come from the downloaded one
+(combination_catalog). A list older than STALE_DAYS says so.
 
 The signature covers the document without its "signature" field, as compact
 JSON with sorted keys (canonical()). scripts/validated_versions.py signs.
@@ -177,12 +179,30 @@ def _cached():
 
 def current():
     """(the list in use, where it came from: "downloaded" or "built-in").
-    The newer of the two by its generated time."""
+    The newer of the two by its generated time; the downloaded one, which is
+    signed, when both have the same."""
     built_in = check(BUNDLED.LIST)
     downloaded = _cached()
-    if downloaded and _when(downloaded["generated"]) > _when(built_in["generated"]):
+    if downloaded and _when(downloaded["generated"]) >= _when(built_in["generated"]):
         return downloaded, "downloaded"
     return built_in, "built-in"
+
+
+def names_sets(document):
+    """Whether the list names tested sets, which count only when it is signed."""
+    return bool(COMBINATIONS.rows(document) or document.get(COMBINATIONS.CONDITIONAL))
+
+
+def _worth_keeping(document, have):
+    """Whether a fetched, signed list is newer than the one in use (have), or than the
+    one the tested sets come from while a newer built-in list is unsigned."""
+    if _when(document["generated"]) > _when(have["generated"]):
+        return True
+    if verify(have):
+        return False
+    kept = _cached()
+    # A later signed list replaces the kept one also when it takes tested sets out.
+    return _when(document["generated"]) > _when(kept["generated"]) if kept else names_sets(document)
 
 
 def tick(now=None):
@@ -206,7 +226,7 @@ def tick(now=None):
         # A newly withdrawn set and an upgrade dispatch must use one consistent ordering.
         with POLICY_LOCK.waiting():    # the leader's own download: it waits, a person's request is bounded
             have, _ = current()
-            newer = _when(document["generated"]) > _when(have["generated"])
+            newer = _worth_keeping(document, have)
             if newer:
                 SHARED.write_json(_cache_path(), document, indent=1, sort_keys=True)
         SHARED.write_json(_state_path(), state, indent=1, sort_keys=True)
@@ -220,7 +240,35 @@ def tick(now=None):
 def combination_catalog():
     """Only a signed list can authorize a combined install or upgrade, including offline."""
     document, _ = current()
-    return document if (COMBINATIONS.rows(document) or document.get(COMBINATIONS.CONDITIONAL)) and verify(document) else {}
+    if not verify(document):
+        # A built-in list without a signature: the downloaded one is older, but signed.
+        signed = _cached()
+        document = _held_back(signed, document) if signed else {}
+    return document if names_sets(document) else {}
+
+
+def _held_back(signed, unsigned):
+    """The signed list, with what a newer unsigned one calls bad or withdraws
+    called bad or withdrawn too. So the unsigned list can hold a tested set
+    back, never offer one: what the signed list calls bad or withdraws stays so."""
+    def name(entry):
+        return entry.get("package"), entry["version"].removeprefix("v")
+    document = dict(signed)
+    for section in ("host", "platform", "platform_addons"):
+        document[section] = dict(signed.get(section) or {})
+        for key, entries in (unsigned.get(section) or {}).items():
+            have = document[section].get(key) or []
+            known = {name(e) for e in have if e["status"] == "bad"}
+            # A host's bad entries can differ in their workaround, and a set must meet both.
+            bad = [e for e in entries if e["status"] == "bad" and (section == "host" or name(e) not in known)]
+            names = {name(e) for e in bad}
+            document[section][key] = [e for e in have if e["status"] == "bad" or name(e) not in names] + bad
+    sections = (*COMBINATIONS.SECTIONS, COMBINATIONS.CONDITIONAL)
+    withdrawn = {row.get("id") for section in sections for row in unsigned.get(section) or [] if row.get("withdrawn")}
+    for section in sections:
+        if section in document:
+            document[section] = [{**row, "withdrawn": True} if row.get("id") in withdrawn else row for row in document[section]]
+    return document
 
 
 def summary(now=None):
@@ -228,14 +276,17 @@ def summary(now=None):
     import homestead_conditional as guarded
     now = time.time() if now is None else now
     document, source = current()
+    sets = combination_catalog()
     state = _load_state()
     age = now - _when(document["generated"])
     return {"generated": document["generated"], "source": source, "stale": age > STALE_DAYS * 86400,
             "age_days": int(age // 86400), "signed": bool(PUBLIC_KEY), "fetched": state.get("fetched"),
             "error": state.get("error", ""), "first_tier": BUNDLED.FIRST_TIER,
             "rehearsal": REHEARSAL_STATUS.summary(_dir()),
-            "combinations": [row for row in [*COMBINATIONS.rows(document), *guarded.validated(document)]
-                             if COMBINATIONS.available(document, row)] if verify(document) else [],
+            # The list the tested sets come from: not always the one above (combination_catalog).
+            "combinations_generated": sets.get("generated"),
+            "combinations": [row for row in [*COMBINATIONS.rows(sets), *guarded.validated(sets)]
+                             if COMBINATIONS.available(sets, row)],
             "platform_results": {label: (document.get(PARTS.section(part)) or {}).get(part, [])
                                  for part, label in PART_NAMES.items()}}
 
