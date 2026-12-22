@@ -6,7 +6,8 @@ the current container's, and the one before a restart), and the lines that
 match are returned newest first, with the app, pod and container they came
 from. Several pods are asked at once; everything is capped - pods asked,
 bytes per container, line length, matches returned - and the answer says when
-a cap was reached, so a search is never quietly incomplete.
+a cap was reached, so a search is never quietly incomplete. Every match is
+counted, but only the newest MAX_MATCHES are kept while reading (_Newest).
 
 Plain text matching by default; a regular expression on request, refused when
 it could take ages to run (a repeated group holding a repeat or a choice).
@@ -21,6 +22,7 @@ and its searches take turns among themselves (_turn), never with those of a
 role that reads logs as written.
 """
 import contextlib
+import heapq
 import json
 import re
 import select
@@ -234,6 +236,31 @@ class _Budget:
         return out, hits
 
 
+class _Newest:
+    """The newest `most` rows of those added, whatever order the containers
+    end in, and how many were added. Rows of one time stay in the order of
+    their container and, within it, of the rows given."""
+
+    def __init__(self, most):
+        self.most, self.total, self.lane = most, 0, threading.Lock()
+        self._heap = []                # the row to give up first is at the top
+
+    def add(self, nth, stamps, row):
+        """Matches of the nth container: the time of each, and row(i), which
+        makes the i-th one's row and is asked only for one that is kept."""
+        with self.lane:
+            self.total += len(stamps)
+            for i, at in enumerate(stamps):
+                rank = (stamp_key(at), -nth, -i)
+                if len(self._heap) < self.most:
+                    heapq.heappush(self._heap, (rank, row(i)))
+                elif rank > self._heap[0][0]:
+                    heapq.heapreplace(self._heap, (rank, row(i)))
+
+    def rows(self):
+        return [row for _rank, row in sorted(self._heap, key=lambda kept: kept[0], reverse=True)]
+
+
 @contextlib.contextmanager
 def exclusive(who=None):
     """One log search at a time, shared with whatever else reads logs on
@@ -279,14 +306,15 @@ def _search(workloads, match, since, read, window, apps, now, budget=None, regex
     every = targets(workloads, apps)
     asked, skipped = every[:MAX_PODS], max(0, len(every) - MAX_PODS)
     errors, full, cut = [], [], []
+    newest = _Newest(MAX_MATCHES)
 
-    def one(target):
+    def one(nth, target):
         ns, app, pod, container = target
         try:
             text = read(ns, pod, container, since, MAX_BYTES)
         except Exception as error:
             errors.append(f"{app} ({pod}): {str(error)[:120]}")
-            return []
+            return
         if len(text) >= MAX_BYTES:
             full.append(app)
         lines = []
@@ -308,17 +336,16 @@ def _search(workloads, match, since, read, window, apps, now, budget=None, regex
                 hits, checked = budget.run([line for _at, line in lines])
             except ValueError as error:
                 errors.append(f"{app} ({pod}): {error}")
-                return []
+                return
             partly = partly or checked < len(lines)
         if partly:
             cut.append(app)
-        return [{"at": lines[i][0], "ns": ns, "app": app, "pod": pod, "container": container, "line": lines[i][1]}
-                for i in hits]
+        newest.add(nth, [lines[i][0] for i in hits], lambda k: {
+            "at": lines[hits[k]][0], "ns": ns, "app": app, "pod": pod, "container": container, "line": lines[hits[k]][1]})
 
     with ThreadPoolExecutor(max_workers=READERS) as pool:
-        found = [row for rows in pool.map(one, asked) for row in rows]
-    found.sort(key=lambda r: stamp_key(r["at"]), reverse=True)
-    return {"matches": found[:MAX_MATCHES], "total": len(found), "truncated": len(found) > MAX_MATCHES,
+        list(pool.map(one, range(len(asked)), asked))      # an exception in one is raised here
+    return {"matches": newest.rows(), "total": newest.total, "truncated": newest.total > MAX_MATCHES,
             "asked": len(asked), "skipped_pods": skipped, "errors": errors, "capped": sorted(set(full)),
             "cut": sorted(set(cut)), "cut_seconds": limit,
             "window": window, "searched_at": round(now or time.time())}

@@ -1,7 +1,10 @@
+import gc
+import random
 import sys
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from pathlib import Path
 
@@ -216,6 +219,93 @@ class ExpressionTimeTests(unittest.TestCase):
             most[0] = 0
             LS.search(many, query, read, regex=regex)
             self.assertLessEqual(most[0], LS.READERS, query)
+
+
+class NewestMatchesTests(unittest.TestCase):
+    """A search keeps only the matches it can return, and answers as if it had kept them all."""
+
+    WORDS = ("hit one", "hit two", "other", "a hit at last")
+
+    def logs(self, seed):
+        """Each container's log: times that repeat, run backwards, lose their zeros or are missing."""
+        pick, out = random.Random(seed), {}
+        for n in range(9):
+            lines = []
+            for i in range(pick.choice((0, 3, 60, 150))):
+                stamp = f"2026-10-07T09:00:0{pick.randint(0, 5)}{pick.choice(('', '.1', '.12', '.100000001'))}Z "
+                lines.append(("" if pick.random() < 0.05 else stamp) + f"{pick.choice(self.WORDS)} {n}-{i}")
+            out[f"a{n}"] = "\n".join(lines)
+        return out
+
+    def sorted_then_cut(self, logs, wanted, newest_first):
+        """What the search answers, the plain way: every match, sorted, then cut."""
+        found = []
+        for name, text in logs.items():
+            rows = []
+            for raw in text.splitlines():
+                stamp = LS._STAMP.match(raw)
+                at, line = stamp.groups() if stamp else ("", raw)
+                if wanted(line):
+                    rows.append({"at": at, "ns": "lab", "app": name, "pod": f"{name}-1", "container": "app", "line": line})
+            found += reversed(rows) if newest_first else rows
+        found.sort(key=lambda row: LS.stamp_key(row["at"]), reverse=True)
+        return found
+
+    def test_the_answer_is_that_of_sorting_every_match_and_then_cutting(self):
+        for seed in range(6):
+            logs = self.logs(seed)
+            many = [app(name, [pod(f"{name}-1", ("app", "app"))]) for name in [*logs, "broken"]]
+
+            def read(ns, pod_name, *args):
+                if pod_name == "broken-1":
+                    raise OSError("refused")
+                time.sleep(0.002 * (len(logs[pod_name[:-2]]) % 3))      # they do not end in the order asked
+                return logs[pod_name[:-2]]
+            capped = sorted(name for name, text in logs.items() if len(text) >= 4000)
+            for regex in (False, True):
+                for shown in (None, str.strip):
+                    for most in (1, 40, 5000):
+                        with self.subTest(seed=seed, regex=regex, viewer=shown is not None, most=most), \
+                             mock.patch.object(LS, "MAX_MATCHES", most), mock.patch.object(LS, "MAX_BYTES", 4000):
+                            answer = LS.search(many, "hit (one|two)" if regex else "hit", read, regex=regex, shown=shown)
+                            wanted = self.sorted_then_cut(logs, lambda line: "hit one" in line or "hit two" in line or (
+                                not regex and "hit" in line), newest_first=regex or shown is not None)
+                            self.assertEqual(wanted[:most], answer["matches"])
+                            self.assertEqual((len(wanted), len(wanted) > most), (answer["total"], answer["truncated"]))
+                            self.assertEqual((capped, []), (answer["capped"], answer["cut"]))
+                            self.assertEqual(["broken (broken-1): refused"], answer["errors"])
+
+    def lines_held(self):
+        """How many log lines anything still holds."""
+        seen, lines, todo = set(), set(), gc.get_objects()
+        while todo:
+            thing = todo.pop()
+            if id(thing) in seen:
+                continue
+            seen.add(id(thing))
+            for item in gc.get_referents(thing):
+                if type(item) is str:
+                    if "a-kept-line" in item and len(item) < 200:
+                        lines.add(id(item))
+                elif type(item) in (dict, tuple, list) and not gc.is_tracked(item):
+                    todo.append(item)
+        return len(lines)
+
+    def test_the_lines_of_containers_already_searched_are_not_held(self):
+        many = [app(f"a{i}", [pod(f"a{i}-1", ("app", "app"))]) for i in range(6)]
+        for regex in (False, True):
+            for shown in (None, str.strip):
+                held = []
+
+                def read(ns, pod_name, *args):
+                    held.append(self.lines_held())
+                    return "\n".join(f"2026-10-07T09:00:{i % 60:02d}Z a-kept-line {pod_name} {i}" for i in range(300))
+                with self.subTest(regex=regex, viewer=shown is not None), mock.patch.object(LS, "MAX_MATCHES", 10), \
+                     mock.patch.object(LS, "ThreadPoolExecutor", lambda max_workers: ThreadPoolExecutor(max_workers=1)):
+                    answer = LS.search(many, "kept", read, regex=regex, shown=shown)
+                    self.assertEqual((1800, 10), (answer["total"], len(answer["matches"])))
+                    self.assertGreater(max(held), 0, "the count sees what is held")
+                    self.assertLessEqual(max(held), 20)
 
 
 class OneAtATimeTests(unittest.TestCase):
