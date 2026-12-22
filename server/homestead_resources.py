@@ -14,6 +14,7 @@ so someone used to a general Kubernetes UI is never stuck:
 Secrets are listed with their keys; their values are only sent to an admin
 who asks for one.
 """
+import collections
 import json
 import re
 import time
@@ -21,8 +22,10 @@ import urllib.error
 import urllib.parse
 
 import homestead_forced as FORCED
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import homestead_outage as OUTAGE
+import homestead_resource_view as VIEW
 import homestead_value_masks as MASKS
 import homestead_yaml as YAML
 
@@ -122,10 +125,12 @@ def _name(value, label="name"):
     return value
 
 
-def list_objects(group, version, resource, namespace="", see_values=True):
+def list_objects(group, version, resource, namespace="", see_values=True, plain=None):
     """One page of a kind, as the API server's printer columns. A role below
     reveal (not see_values) gets each address without its credentials: a
-    column can print any field, a chart's repository among them."""
+    column can print any field, a chart's repository among them. Unless plain
+    (as see_values when not given), passwords in the texts are hidden too,
+    and a custom resource's column named for one."""
     kind = _kind(group, version, resource)
     if namespace:
         _name(namespace, "namespace")
@@ -141,6 +146,9 @@ def list_objects(group, version, resource, namespace="", see_values=True):
                      "cells": [cells[i] if i < len(cells) else "" for i in keep]})
         if not see_values:
             MASKS.strip_in_place(rows[-1]["cells"])
+        if not (see_values if plain is None else plain):
+            rows[-1]["cells"] = [LOG_VIEW.named("" if _known(kind) else c.get("name", ""), cell)
+                                 for c, cell in zip(columns, rows[-1]["cells"])]
     return {"kind": kind, "columns": [{"name": c.get("name", ""), "type": c.get("type", "string"),
                                        "description": c.get("description", "")[:160]} for c in columns],
             "rows": rows, "more": bool((table.get("metadata") or {}).get("continue"))}
@@ -163,6 +171,8 @@ def _clean(obj):
 # below the role that may reveal a Secret sees each field's name and size,
 # never its value.
 HIDDEN = "•••"
+PLACEHOLDER = (f"holds {HIDDEN}, which stands for a hidden value and can't be saved. Type the real value, or open the "
+               "object as an admin and edit that copy.")
 SENSITIVE = {
     ("helm.cattle.io", "HelmChart"): (("spec", "valuesContent"), ("spec", "set"), ("spec", "chartContent")),
     ("helm.cattle.io", "HelmChartConfig"): (("spec", "valuesContent"),),
@@ -248,6 +258,10 @@ UNSAFE_ANNOTATION = re.compile(r"change-cause|snippet|header|pass|pwd|secret|tok
                                r"private|key|cert", re.I)
 # Homestead's own copy of a chart's previous values during an upgrade.
 UNSAFE_ANNOTATIONS = frozenset((NAMES.key("helm-previous"),))
+
+
+def _known(kind):
+    return (kind["group"], kind["resource"]) in SAFE_RESOURCES
 
 
 def _safe_annotation(key):
@@ -410,7 +424,7 @@ def hide_for_low_role(obj, kind, role):
     """What a role below reveal sees, in place; returns the masked paths.
     A kind off the safe list keeps its metadata and status only."""
     hidden = []
-    if (kind["group"], kind["resource"]) not in SAFE_RESOURCES:
+    if not _known(kind):
         for key in [k for k in obj if k not in SHOWN]:
             obj[key] = _note(obj[key], role)
             hidden.append(key)
@@ -453,11 +467,60 @@ def _refuse_masked(obj, group):
                          "Secret) and edit that copy, or the mask would be saved as its value")
 
 
-def get_object(group, version, resource, namespace, name, reveal=False, see_values=False, reveal_role="admin"):
+def _refuse_placeholders(obj, group, known, stored=None):
+    """Refuses a text that holds a hidden value (PLACED) where a role below the Edit form's is
+    shown texts with passwords hidden in them (homestead_resource_view),
+    unless the object holds that very text there now (stored() reads it): it
+    can't be told from a hidden password. A field hidden whole for such a
+    role (Helm values, and of a kind off the safe list, known is False, all
+    but metadata and status) never shows a part of its text: there "•••" is
+    refused only where a password would be hidden (_in_place_of_one)."""
+    if HIDDEN not in json.dumps(obj, ensure_ascii=False):
+        return
+    whole = {(id(parent), key) for parent, key, _, _ in _sensitive_fields(obj, group)}
+
+    def walk(node, held, at="", part=True):
+        for key, item, now in _side_by_side(node, held):
+            path = f"{at}[{key}]" if isinstance(node, list) else f"{at}.{key}" if at else str(key)
+            shown = part and (id(node), key) not in whole and (at or known or key in SHOWN)
+            if isinstance(item, (dict, list)):
+                walk(item, now, path, shown)
+            elif isinstance(item, str) and VIEW.PLACED.search(item) and item != now and (shown or _in_place_of_one(key, item)):
+                raise ValueError(f"{path} {PLACEHOLDER}")
+    walk(obj, stored() if stored else None)
+
+
+def _in_place_of_one(key, said):
+    """Whether "•••" stands in said, the text of key, where a password would
+    be hidden: nothing else is in it, or another word there is hidden."""
+    word = "Zq7xW2kP"
+    tried = VIEW.PLACED.sub(word, said)
+    return bool(VIEW.PLACED.fullmatch(said)) or LOG_VIEW.named(str(key), tried).count(word) < tried.count(word)
+
+
+def _side_by_side(node, held):
+    """(key, item, what held has in its place) for each item of a map or
+    list: in a list the item of the same name, or of texts the same text, as
+    often as held has it."""
+    if isinstance(node, dict):
+        held = held if isinstance(held, dict) else {}
+        return [(key, item, held.get(key)) for key, item in node.items()]
+    held = held if isinstance(held, list) else []
+    field = MASKS._list_key(node, held)
+    if field:
+        named = {item[field]: item for item in held}
+        return [(i, item, named.get(item[field])) for i, item in enumerate(node)]
+    given, kept = (collections.Counter(item for item in items if isinstance(item, str)) for items in (node, held))
+    return [(i, item, (item if given[item] <= kept[item] else None) if isinstance(item, str)
+             else held[i] if i < len(held) else None) for i, item in enumerate(node)]
+
+
+def get_object(group, version, resource, namespace, name, reveal=False, see_values=False, reveal_role="admin", plain=None):
     """One object as YAML. A Secret's data is masked unless revealed. Unless
     see_values (a role that may reveal) or revealed, a kind off the safe list
     shows only metadata and status, and every secret-bearing field (SENSITIVE,
-    cloud-init, annotations off the safe list) is masked."""
+    cloud-init, annotations off the safe list) is masked. Unless plain (as
+    see_values when not given), so is every password in the rest."""
     kind = _kind(group, version, resource)
     obj = _clean(kget(_path(kind, namespace, _name(name))))
     if kind["kind"] == "Secret" and kind["group"] == "" and not reveal:
@@ -472,6 +535,8 @@ def get_object(group, version, resource, namespace, name, reveal=False, see_valu
         hidden = _hide(_applied_annotations(obj))
     if not reveal and not see_values:
         hidden += [path for path in hide_for_low_role(obj, kind, reveal_role) if path not in hidden]
+    if not reveal and not (see_values if plain is None else plain):
+        hidden += [path for path in VIEW.hide(obj) if path not in hidden]
     return {"kind": kind, "object": obj, "yaml": YAML.dump(obj), "secret_hidden": kind["kind"] == "Secret" and not reveal,
             "values_hidden": bool(hidden), "hidden": hidden}
 
@@ -480,18 +545,22 @@ def events_for(namespace, name, uid=""):
     selector = f"involvedObject.name={name}" + (f",involvedObject.uid={uid}" if uid else "")
     path = (f"/api/v1/namespaces/{urllib.parse.quote(namespace)}/events" if namespace else "/api/v1/events")
     items = kget(f"{path}?fieldSelector={urllib.parse.quote(selector)}").get("items", [])
-    rows = [{"type": e.get("type", ""), "reason": e.get("reason", ""), "message": MASKS.cut(e.get("message"), 400),
+    rows = [{"type": e.get("type", ""), "reason": e.get("reason", ""), "message": LOG_VIEW.cut(e.get("message"), 400),
              "count": e.get("count") or 1, "last": e.get("lastTimestamp") or e.get("eventTime") or ""} for e in items]
     return sorted(rows, key=lambda r: r["last"] or "", reverse=True)[:100]
 
 
 def _events_route(request):
     """An object's events; below reveal, an address in a message (a failed
-    download, say) loses its credentials."""
+    download, say) loses its credentials, and below the Edit form's role the
+    passwords in it are hidden, as in logs."""
     q = lambda key: (request.query.get(key) or [""])[0]
     rows = events_for(q("ns"), q("name"), q("uid"))
     if not MASKS.sees_values(request.role):
         MASKS.strip_in_place(rows)
+    if not LOG_VIEW.reads_as_written(request.role):
+        for row in rows:
+            row["message"] = LOG_VIEW.named("", row["message"])
     return rows
 
 
@@ -523,6 +592,7 @@ def save_object(group, version, resource, namespace, name, text):
     if OUTAGE.HIDDEN in str((meta.get("annotations") or {}).get(OUTAGE.NAMES.key(OUTAGE.KEY)) or ""):
         current = (kget(_path(kind, namespace, name)).get("metadata") or {}).get("annotations") or {}
         meta["annotations"] = OUTAGE.unmask_annotations(meta["annotations"], current)
+    _refuse_placeholders(obj, kind["group"], _known(kind), lambda: kget(_path(kind, namespace, name)))
     if not meta.get("resourceVersion"):
         raise ValueError("keep metadata.resourceVersion: it is how a change made elsewhere meanwhile is caught")
     try:
@@ -546,11 +616,15 @@ def create_objects(text, default_namespace="default"):
     docs = [d for d in re.split(r"^---[ \t]*$", text or "", flags=re.M) if d.strip() and not re.fullmatch(r"(\s*#.*\n?)*\s*", d)]
     if not docs:
         raise ValueError("paste one or more objects")
-    for doc in docs:
+    parsed = [_parse(doc) for doc in docs]
+    for obj in parsed:
         # Before anything is created: a masked copy would plant the mask.
-        obj = _parse(doc)
         _refuse_masked(obj, obj["apiVersion"].rpartition("/")[0])
     kinds = discover()
+    for obj in parsed:
+        group = obj["apiVersion"].rpartition("/")[0]
+        kind = next((k for k in kinds if k["group"] == group and k["kind"] == obj["kind"]), None)
+        _refuse_placeholders(obj, group, kind is None or _known(kind))
     made = []
     for doc in docs:
         obj = _parse(doc)

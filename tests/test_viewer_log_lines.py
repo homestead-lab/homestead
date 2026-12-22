@@ -383,6 +383,7 @@ class EachRule(unittest.TestCase):
         "login": (lambda r, t: r.MASKS.WORD.sub(lambda m: r._login_word(m.group(0)), t), "NOT_A_HOST MAIL_LABEL TIME",
                   ["a:b@", "a:b@c ", "from:a@", "a:b@c.service.", "a:b@1.2.3.", "=a:", "a:b@sha256:0", "10:00:01@", ":a@b,", "a:b@(("]),
         "a whole line": (lambda r, t: r._hide(t, t.lower()), "", ["name=password value={ http://a:b@c/ ", "curl -u a:b@c token={"]),
+        "a cut object": (lambda r, t: r.WORDS.findall(t), "WORDS", ("a", "a ", "\"", "•")),
         "a cut line": (lambda r, t: r._cut(t), "COLOUR ESCAPED CUT_VALUE",
                        ['"value":"x\\"', '"value": "x', "\x1b[", "\x1b[0", "\\u0041", "\\u00", '"value"', "password "]),
         "a private key": (lambda r, t: r.blocks(t), "KEY_BEGIN KEY_END",
@@ -390,6 +391,9 @@ class EachRule(unittest.TestCase):
                            "-----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----", " ", "\n"]),
         "a setting": (lambda r, t: r.variable("NOTE", t), "", ["password={\n", "name=password value={ ", "http://a:b@c/ ", "a\n"]),
         "a command": (lambda r, t: r.arguments(t.split(" ")), "", ["--password x ", "password=x ", "--password ", "a= "]),
+        "a command kept as a list": (lambda r, t: r.argument_list(t.split(" ")), "",
+                                     ["--password x ", "curl -u a:b ", "a= ", "http://a:b@c/ ", "-u a"]),
+        "a header": (lambda r, t: r.header("Accept", t), "", ["password={", "http://a:b@c/ ", "Bearer a "]),
         "a change": (lambda r, t: r.changes("viewer", {"entries": [{"changes": [{"field": "a: env X" + t, "after": t}]}]}),
                      "ENV_FIELD NOT_A_VALUE", ["from Secret ", ": env ", "(hidden", "from Secret a (", "password={"]),
     }
