@@ -1377,7 +1377,7 @@ class H(HTTP.LimitedHandler):
         if not HTTP.reserve_fleet_console(self, target, path): return
         try:
             FLEET.forward(self, target, self._raw_body(), who["user"] if who else "",
-                          who["role"] if who else "", cookies)
+                          who["role"] if who else "", cookies, self._over_tls())
         except PermissionError as error:
             return self._send(403, {"error": str(error)})
         except FLEET.Unreachable as error:

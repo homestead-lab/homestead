@@ -1,6 +1,7 @@
 """What every answer says about how a browser may use it, in one place.
 
-server.py sends these with each answer it gives. No imports from the rest of
+server.py sends these with each answer it gives, and homestead_fleet with each
+answer of a linked Homestead it passes on. No imports from the rest of
 Homestead, so a helper that runs on its own can take this file too.
 """
 
@@ -35,3 +36,8 @@ def security(tls):
     if tls:
         sent.append(("Strict-Transport-Security", "max-age=31536000"))
     return sent
+
+
+# What a relayed answer never keeps of the other Homestead's own: the names
+# above, and the trial form of the policy.
+REPLACED = frozenset(name.lower() for name, _ in security(True)) | {"content-security-policy-report-only"}
