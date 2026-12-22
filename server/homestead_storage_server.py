@@ -39,6 +39,8 @@ import homestead_node_parity as NODE_PARITY
 import homestead_objectstore as OBJECTS
 import homestead_operations as OPS
 import homestead_place as PLACE
+import homestead_probe as PROBE
+import homestead_probe_access as PROBE_ACCESS
 import homestead_reclass as RECLASS
 import homestead_restore_swap as RESTORE_SWAP
 import homestead_restore_test as RESTORE_TEST
@@ -438,6 +440,13 @@ def _host_fix_loop():
                             print(f"linked clusters: {finished}", flush=True)
                     except Exception as error:
                         print(f"linked clusters: key change not finished: {str(error)[:160]}", flush=True)
+                    # Only Homestead's pods read the node probe, where one is installed (homestead_probe_access).
+                    try:
+                        access = PROBE_ACCESS.ensure(LH.kget, LH.ksend, PROBE.NS, SELF.NS, SELF.POD)
+                        if access:
+                            print(f"node probe: {PROBE_ACCESS.LOG[access]}", flush=True)
+                    except Exception as error:
+                        print(f"node probe: network policy not checked: {str(error)[:160]}", flush=True)
                     for node, change in HOST_LIMITS.tick().items():
                         print(f"platform: {node}: inotify limits raised ({change})", flush=True)
                     # VMs start on kernels that stack AppArmor profiles (homestead_apparmor_fix).
