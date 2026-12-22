@@ -582,8 +582,11 @@ have a different recommendation.
 If there is no match, you can stop or choose **Custom** to select individual
 versions. For an unattended custom install, set `HS_VERSION_POLICY=custom`.
 For an offline tested install, supply the signed catalogue file with
-`HS_VALIDATED_CATALOG=/path/to/validated-versions.json`. Adding a node to an
-existing cluster uses the cluster's distribution version.
+`HS_VALIDATED_CATALOG=/path/to/validated-versions.json`. If that file is more
+than 30 days old, the installer says so. Run by hand, it asks before going on.
+Unattended, it goes on unless `HS_OLD_LIST=stop` is set, and `HS_OLD_LIST=go`
+answers the question ahead of time. Adding a node to an existing cluster uses
+the cluster's distribution version.
 
 ## If the installer stops before showing a menu
 

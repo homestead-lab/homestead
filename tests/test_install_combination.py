@@ -7,11 +7,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 import zipfile
 
-from test_install_script import DEFAULT_VERSION, ROOT, SCRIPT, SH, functions, run
+from test_install_script import DEFAULT_VERSION, ROOT, SCRIPT, SH, functions, run, stand_in
 
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "server"))
@@ -64,6 +65,111 @@ class InstallerCombinationTests(unittest.TestCase):
             self.path.write_text(json.dumps(self.doc))
             with self.assertRaisesRegex(ValueError, "signature"):
                 selector.selection(self.path, PINS, "single-node", DEFAULT_VERSION)
+
+    def test_the_list_age_is_counted_from_its_date_and_named_past_thirty_days(self):
+        dated = selector.calendar.timegm(time.strptime("2026-12-10T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual((29, ""), selector.list_age("2026-12-10T00:00:00Z", now=dated + 29 * 86400 + 60))
+        days, warning = selector.list_age("2026-12-10T00:00:00Z", now=dated + 31 * 86400 + 60)
+        self.assertEqual(31, days)
+        for words in ("31 days old", "2026-12-10", "github.com"):
+            self.assertIn(words, warning)
+        days, warning = selector.list_age("2026-12-10T00:00:00Z", now=dated - 3 * 86400)
+        self.assertEqual(0, days)
+        self.assertIn("clock", warning, "a clock behind the list's date says so")
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_installer_output_at_29_and_31_days(self):
+        script = self.installer_fixture()
+        env = dict(ENV, HS_VALIDATED_CATALOG=str(self.path))
+        for days, warned in ((29, False), (31, True)):
+            with self.subTest(days=days):
+                # An hour into the day, so the whole days are exactly these.
+                self.doc["generated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400 - 3600))
+                self.sign()
+                code, output = run(["--dry-run", "--skip-checks"], env, tested=True, script_text=script)
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"Age {days} days", output)
+                self.assertIn("bootstrap-k3s.sh server", output, "unattended, it goes on")
+                self.assertEqual(warned, f"tested-versions list is {days} days old" in output, output)
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_an_old_list_asks_by_hand_and_goes_on_unattended(self):
+        setup = ('printf \'Combination x\\nWarning The tested-versions list is 31 days old.\\n\' > "$WORK_TMP/combination"\n'
+                 'choose() { echo "asked: $3" >&2; printf %s "$ANSWER"; }\n')
+        local = {"HS_VALIDATED_CATALOG": "/tmp/list.json"}
+        by_hand = setup + 'interactive() { return 0; }\nold_list && echo WENT-ON'
+        code, output = functions(by_hand, {**local, "ANSWER": "stop"})
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("asked: The tested-versions list is 31 days old.", output)
+        self.assertNotIn("WENT-ON", output)
+        code, output = functions(by_hand, {**local, "ANSWER": "go"})
+        self.assertEqual((0, True), (code, "WENT-ON" in output), output)
+        unattended = setup + 'interactive() { return 1; }\nold_list && echo WENT-ON'
+        code, output = functions(unattended, {**local, "ANSWER": "stop"})
+        self.assertEqual(0, code, output)
+        self.assertIn("31 days old", output)
+        self.assertNotIn("asked", output)
+        self.assertIn("WENT-ON", output)
+        code, output = functions(unattended, {**local, "HS_OLD_LIST": "stop"})
+        self.assertNotEqual(code, 0, "HS_OLD_LIST=stop stops an unattended install")
+        fresh = 'printf \'Combination x\\n\' > "$WORK_TMP/combination"\ninteractive() { return 0; }\nold_list && echo WENT-ON'
+        code, output = functions(fresh, local)
+        self.assertEqual(0, code, output)
+        self.assertNotIn("asked", output)
+        self.assertNotIn("days old", output)
+        self.assertIn("WENT-ON", output)
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_a_list_just_downloaded_shows_its_age_and_goes_on_without_asking(self):
+        self.doc["generated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40 * 86400 - 3600))
+        self.sign()
+        with tempfile.TemporaryDirectory() as tools:
+            # A download that returns this list.
+            stand_in(tools, "curl", f'while [ $# -gt 0 ]; do [ "$1" = -o ] && cp "{self.path}" "$2"; shift; done')
+            script = self.installer_fixture()
+            text = script if isinstance(script, str) else Path(script).read_text()
+            snippet = ('DIST=k3s; longhorn=yes; kubevirt=yes; REF=dev; EXPLICIT_REF=""\n'
+                       'interactive() { return 0; }\nchoose() { echo "asked: $1" >&2; printf %s tested; }\n'
+                       'new_version_policy; echo "WENT-ON $version_policy"')
+            with mock.patch("test_install_script.SCRIPT", Path(tools, "install.sh")):
+                Path(tools, "install.sh").write_text(text)
+                code, output = functions(snippet, {"HS_OLD_LIST": "stop"}, path_extra=tools)
+        self.assertEqual(0, code, output)
+        self.assertIn("WENT-ON tested", output)
+        self.assertIn("Age 40 days", output)
+        self.assertNotIn("asked: HS_OLD_LIST", output)
+        self.assertNotIn("days old", output, "there is no newer list to download")
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_a_clock_behind_the_list_is_said_and_only_a_local_file_is_asked_about(self):
+        snippet = ('printf \'Combination x\\nClock The list is dated later than the clock on this host.\\n\' > "$WORK_TMP/combination"\n'
+                   'choose() { echo "asked: $1" >&2; printf go; }\n'
+                   'interactive() { [ "$BY_HAND" = yes ]; }\nold_list && echo WENT-ON')
+        local = {"HS_VALIDATED_CATALOG": "/tmp/list.json"}
+        for env, asked in (({**local, "BY_HAND": "yes"}, True), ({"BY_HAND": "yes"}, False),
+                           ({"BY_HAND": "no", "HS_OLD_LIST": "stop"}, False)):
+            with self.subTest(env=env):
+                code, output = functions(snippet, {"HS_YES": "", **env})
+                self.assertEqual(0, code, output)
+                self.assertIn("later than the clock on this host", output)
+                self.assertIn("WENT-ON", output)
+                self.assertEqual(asked, "asked: HS_OLD_LIST" in output, output)
+
+    @unittest.skipUnless(SH, "POSIX shell required")
+    def test_custom_versions_are_offered_before_the_question_about_an_old_list(self):
+        setup = ('tested_versions() { printf \'Combination x\\nWarning The list is 31 days old.\\n\' > "$WORK_TMP/combination"; }\n'
+                 'interactive() { return 0; }\n'
+                 'choose() { echo "asked: $1" >&2; case "$1" in HS_VERSION_POLICY) printf %s "$POLICY" ;; *) printf go ;; esac; }\n'
+                 'new_version_policy; echo "WENT-ON $version_policy"')
+        local = {"HS_VALIDATED_CATALOG": "/tmp/list.json"}
+        code, output = functions(setup, {**local, "POLICY": "custom"})
+        self.assertEqual(0, code, output)
+        self.assertIn("WENT-ON custom", output)
+        self.assertNotIn("asked: HS_OLD_LIST", output, "Custom versions do not use the list")
+        code, output = functions(setup.replace("new_version_policy;", "set_version() { :; }; new_version_policy;"),
+                                 {**local, "POLICY": "tested"})
+        self.assertEqual(0, code, output)
+        self.assertLess(output.index("asked: HS_VERSION_POLICY"), output.index("asked: HS_OLD_LIST"), output)
 
     @unittest.skipUnless(SH, "POSIX shell required")
     def test_default_rejects_untrusted_list_before_bootstrap(self):
