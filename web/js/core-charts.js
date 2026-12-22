@@ -108,19 +108,19 @@ function segDonut(parts, big, label, size = 168) {
   parts.forEach((p, i) => {
     const sw = p.v / tot * 359.4, a1 = a + sw;
     if (sw > .4) out += `<path class="seg" stroke="${p.c || shades[i % shades.length]}"
-      d="${arcPath(c, c, r, a + 1, a1)}"><title>${esc(p.n)}: ${p.v}</title></path>`;
+      d="${arcPath(c, c, r, a + 1, a1)}"><title>${esc(p.n)}: ${esc(p.v)}</title></path>`;
     a = a1;
   });
   return `<svg class="donut" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
     <circle class="trk" cx="${c}" cy="${c}" r="${r}"/>${out}
-    <text class="dcenter" x="${c}" y="${c + 2}" text-anchor="middle">${big}</text>
+    <text class="dcenter" x="${c}" y="${c + 2}" text-anchor="middle">${esc(big)}</text>
     <text class="dlabel" x="${c}" y="${c + 20}" text-anchor="middle">${esc(label)}</text></svg>`;
 }
 function legend(parts, tot) {
   const shades = ["#ffffff", "#9a9aa4", "#5c5c66", "#3a3a42"];
   return `<div class="legend">${parts.map((p, i) => `<div class="lg">
     <span class="dt" style="background:${p.c || shades[i % shades.length]}"></span>
-    <span class="nm">${esc(p.n)}</span><span class="v1">${p.v}</span>
+    <span class="nm">${esc(p.n)}</span><span class="v1">${esc(p.v)}</span>
     <span class="v2">${tot ? Math.round(p.v / tot * 100) : 0}%</span></div>`).join("")}</div>`;
 }
 function trend(vals) {

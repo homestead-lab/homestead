@@ -69,8 +69,8 @@ const warm = { ...base, temps: { cpu_c: 39, max_c: 51, max_source: "NVMe nvme0",
 test("nodeTemp gives the CPU temperature, and the hottest sensor when it runs hotter", () => {
   const c = context();
   const t = c.nodeTemp(warm);
-  assert.equal(t.label, "CPU temp"); assert.equal(t.value, 39); assert.equal(t.extra, "max 51°C, NVMe nvme0");
-  assert.equal(c.nodeTemp({ ...base, temps: { cpu_c: 45, max_c: 45, disks: [] } }).extra, "");
+  assert.equal(t.label, "CPU temp"); assert.equal(t.value, 39); assert.equal(t.extraHtml, "max 51°C, NVMe nvme0");
+  assert.equal(c.nodeTemp({ ...base, temps: { cpu_c: 45, max_c: 45, disks: [] } }).extraHtml, "");
   assert.equal(c.nodeTemp({ ...base, temps: { max_c: 50, disks: [] } }).label, "Max temp");
   assert.equal(c.nodeTemp({ ...base, temps: { disks: [] } }).value, null);
 });
@@ -92,9 +92,9 @@ test("shapes a real probe reports: a hottest sensor that is the CPU itself adds 
   const c = context();
   // As a Raspberry Pi's probe reports it: the hottest sensor is the SoC's ADC, at the CPU's temperature.
   assert.deepEqual(JSON.parse(JSON.stringify(c.nodeTemp({ ...base, temps: { cpu_c: 52.6, max_c: 52.6, max_source: "rp1_adc", disks: [] } }))),
-    { value: 52.6, label: "CPU temp", text: "52.6°C", extra: "" });
+    { value: 52.6, label: "CPU temp", text: "52.6°C", extraHtml: "" });
   // A drive running hotter than the CPU is named beside it.
-  assert.equal(c.nodeTemp({ ...base, temps: { cpu_c: 30, max_c: 37.9, max_source: "NVMe nvme0", disks: [] } }).extra, "max 37.9°C, NVMe nvme0");
+  assert.equal(c.nodeTemp({ ...base, temps: { cpu_c: 30, max_c: 37.9, max_source: "NVMe nvme0", disks: [] } }).extraHtml, "max 37.9°C, NVMe nvme0");
 });
 
 test("a host's address chips keep a space between them (#543: .ui-chip has no margin)", () => {

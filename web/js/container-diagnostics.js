@@ -24,7 +24,7 @@ function diagnosticRestarts(history) {
     : "Homestead has not checked yet. Restarts are recorded from its first check."}</p>`);
   const day = records.filter(r => Date.now() - Date.parse(r.at) < 86400e3).reduce((n, r) => n + (r.count || 1), 0);
   const words = `${records[0].reason}${records[0].detail ? ` (${records[0].detail})` : ""}`;
-  return box(`<p class="small">Restarted ${day} time${day === 1 ? "" : "s"} in 24 h · last: ${esc(words.charAt(0).toLowerCase() + words.slice(1))}</p>
+  return box(`<p class="small">Restarted ${esc(day)} time${day === 1 ? "" : "s"} in 24 h · last: ${esc(words.charAt(0).toLowerCase() + words.slice(1))}</p>
     <ul class="small">${records.map(r => `<li><span class="dim">${fmtWhenHtml(r.at)}</span> · ${esc(r.reason)}${
       r.detail ? ` (${esc(r.detail)})` : ""}${r.container ? ` · ${esc(r.container)}` : ""}${r.count > 1 ? ` · ${esc(r.count)} restarts` : ""}${
       r.log_tail ? diagnosticLog("Its last lines", { text: r.log_tail }) : r.log_error ? `<div class="dim">Its log was not kept: ${esc(r.log_error)}</div>` : ""}</li>`).join("")}</ul>`);
@@ -103,7 +103,7 @@ window.diagnosticRun = async button => {
     const result = await api("/api/container/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...review.settings, review_token: review.review_token, confirm: true }) });
     const el = $("#diagnosticCommandResult");
     if (!el || containerDiagnostics !== data) return;
-    el.innerHTML = UI.lead(result.exit_code === null ? "Completion is unknown." : `Command exited with code ${result.exit_code}.`)
+    el.innerHTML = UI.lead(result.exit_code === null ? "Completion is unknown." : `Command exited with code ${esc(result.exit_code)}.`)
       + (result.error ? UI.callout("warn", "Command result", esc(result.error)) : "")
       + `<pre class="mono small agent-raw">${esc(result.stdout || "")}${result.stderr ? "\n" + esc(result.stderr) : ""}</pre>`
       + (result.truncated ? '<p class="small dim">Output was truncated.</p>' : "")

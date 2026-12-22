@@ -350,7 +350,7 @@ window.mvTickHost = host => { mvShown().filter(w => (w.nodes || []).includes(hos
 window.mvClear = () => { MV.picked.clear(); mvRender(); };
 function mvRender() {
   const list = $("#mv_list"), count = $("#mv_count");
-  if (count) count.innerHTML = MV.picked.size ? `${MV.picked.size} ticked` : "None ticked";
+  if (count) count.innerHTML = MV.picked.size ? `${Number(MV.picked.size)} ticked` : "None ticked";
   if (!list) return;
   const shown = mvShown(), hosts = [...new Set(shown.map(w => (w.nodes || [])[0] || "unscheduled"))].sort();
   list.innerHTML = shown.length ? hosts.map(h => `<div class="wg-group"><div class="between"><b class="mono">${esc(h)}</b>

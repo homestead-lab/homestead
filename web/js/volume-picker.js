@@ -336,7 +336,7 @@ function addVolumeRow(host, v = {}) {
         `<option value="${k}" ${k === kind ? "selected" : ""}>${esc(k === "pod" ? ctx.podLabel : VOLUME_KIND_LABELS[k])}</option>`).join("")}</select></div>
       <div class="vsource"><label class="vsource-label">Volume or folder</label><input class="vs" type="text" value="${esc(v.source || "")}"><select class="vselect" aria-label="Volume" style="display:none"></select></div>
       <div class="vfolder"><label title="Use one folder of the volume here, so that several paths can share one volume">Folder in volume</label><input class="vsub" type="text" value="${esc(v.sub_path || "")}" placeholder="whole volume"></div>
-      <div class="vnew"><div><label class="vsize-label">Size GiB</label><input class="vz" type="number" min="1" value="${v.size_gb || 5}"></div>
+      <div class="vnew"><div><label class="vsize-label">Size GiB</label><input class="vz" type="number" min="1" value="${esc(v.size_gb || 5)}"></div>
         <div><label>Storage class</label><select class="vsc">${storageClassOptions(classes, defaultStorageClass(classes, v.storage_class, ctx.classFacts()), ctx.classFacts())}</select></div></div>
     </div>
     <div class="vclass-badges" style="display:none"></div>

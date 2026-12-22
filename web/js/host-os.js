@@ -95,7 +95,7 @@ function hostOsBody(node, f) {
     ["Services", failed.length ? `${UI.chip(`${failed.length} failed`, "bad")} <span class="mono xs">${esc(failed.join(", "))}</span>` : "All running"],
     ["Clock", f.ntp === false ? UI.chip("not synchronised", "warn") : f.ntp ? "Synchronised" : "—"],
     ["Automatic updates", hostOsAuto(f.auto)],
-    ["Root filesystem", `${UI.meter({ now: f.root_used_pct || 0, warnAt: 90 })}<span class="dim xs">${f.root_used_pct || 0}% of ${sizeText(f.root_total_gb || 0)}</span>`],
+    ["Root filesystem", `${UI.meter({ now: f.root_used_pct || 0, warnAt: 90 })}<span class="dim xs">${esc(f.root_used_pct || 0)}% of ${sizeText(f.root_total_gb || 0)}</span>`],
   ]);
   const list = updates.length ? UI.more(`The ${updates.length} update${updates.length === 1 ? "" : "s"}`,
     `<div class="hos-updates">${updates.slice(0, 300).map(u => UI.chip(u.name, u.security ? "warn" : "neutral")).join("")}
@@ -241,7 +241,7 @@ function osUpdatesHostsHtml(r, actions = false) {
   const rows = Object.entries(r.hosts || {}).sort(([a], [b]) => a.localeCompare(b)).map(([name, f]) => [
     `${actions ? `${osUpdatesRowPick(name, f, r)}<button type="button" class="linkish" onclick="closeModal();nodeDetail(${jsq(name)})"><b>${esc(name)}</b></button>` : `<b>${esc(name)}</b>`}<div class="dim xs">${esc(f.os || "")}${busy.includes(name) ? " · checking now…"
       : f.at ? ` · read ${esc(hostOsAge(f.at))}${actions ? "" : esc(hostOsNext(f.at, r.every_s))}` : ""}${check.failed?.[name] ? ` · <span class="bad">${esc(check.failed[name])}</span>` : ""}</div>${actions ? osUpdatesRowWaiting(name, f, r) : ""}`,
-    (f.updates || []).length ? `${f.updates.length}${f.security ? ` ${UI.chip(`${f.security} security`, "warn")}` : ""}` : f.reboot ? "Installed" : "up to date",
+    (f.updates || []).length ? `${esc(f.updates.length)}${f.security ? ` ${UI.chip(`${f.security} security`, "warn")}` : ""}` : f.reboot ? "Installed" : "up to date",
     f.reboot ? UI.chip("needed", "warn") : "—",
     hostOsAuto(f.auto),
     ...(actions ? [osUpdatesRowAction(name, f, r)] : []),

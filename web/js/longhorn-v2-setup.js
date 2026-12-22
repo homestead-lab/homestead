@@ -87,7 +87,7 @@ window.lhV2ReviewEnable = () => {
   lhV2Approval={action:'enable',review_token:lhV2Plan.review_token};
   childModal('Enable Longhorn V2', UI.lead(lhV2Plan.harvester ? 'Harvester sets up its hosts and turns on Longhorn V2 through its own setting.' : 'The host requirements are checked. Longhorn starts its V2 instance managers.') +
     UI.callout('warn','CPU and memory stay reserved','V2 uses CPU and memory even before any V2 volume is created.' + (lhV2Plan.harvester?' Harvester may restart hosts to apply its configuration.':'') +
-      (lhV2Plan.cpu_mask_fix ? ` V2 uses ${lhV2Plan.cpu_mask_fix.cores} CPU core${lhV2Plan.cpu_mask_fix.cores === 1 ? '' : 's'} on each host instead of Longhorn's ${lhV2Plan.cpu_mask_fix.was}, because the smallest host has ${lhV2Plan.cpu_mask_fix.host_cpus} and V2 keeps its cores to itself.` : '')) +
+      (lhV2Plan.cpu_mask_fix ? ` V2 uses ${esc(lhV2Plan.cpu_mask_fix.cores)} CPU core${lhV2Plan.cpu_mask_fix.cores === 1 ? '' : 's'} on each host instead of Longhorn's ${esc(lhV2Plan.cpu_mask_fix.was)}, because the smallest host has ${esc(lhV2Plan.cpu_mask_fix.host_cpus)} and V2 keeps its cores to itself.` : '')) +
     UI.ack('lhV2Confirm','Turn on V2 with these host resource costs' + (lhV2Plan.harvester?', and the host changes and restarts Harvester makes':''),{onchange:"$('#lhV2Apply').disabled=!this.checked"}) +
     UI.actions(UI.button('Back to setup','lhV2Setup()', { attrs: 'data-dialog-dismiss="true"' }) + UI.button('Turn on V2','lhV2Apply()',{kind:'pri',id:'lhV2Apply',disabled:true})),true,'longhorn-v2');
   lhV2ReturnToSetup();

@@ -60,11 +60,11 @@ const tempSource = temps => temps?.max_source ? ` (${esc(temps.max_source)})` : 
 function nodeTemp(n) {
   const t = n.temps || {}, cpu = t.cpu_c ?? null, max = t.max_c ?? null;
   const value = cpu ?? max;
-  if (value == null && n.probe?.state === "waiting") return { value, label: "CPU temp", text: "waiting for the probe", extra: "" };
-  // extra is html: its own words are escaped here, and the probe's age counts on (liveAge).
-  const extra = [cpu != null && max != null && max > cpu ? esc(`max ${max}°C${t.max_source ? `, ${t.max_source}` : ""}`) : "",
+  if (value == null && n.probe?.state === "waiting") return { value, label: "CPU temp", text: "waiting for the probe", extraHtml: "" };
+  // extraHtml is html: its own words are escaped here, and the probe's age counts on (liveAge).
+  const extraHtml = [cpu != null && max != null && max > cpu ? esc(`max ${max}°C${t.max_source ? `, ${t.max_source}` : ""}`) : "",
     value != null && ["stale", "unreachable"].includes(n.probe?.state) ? liveAge("probe", n.probe) : ""].filter(Boolean).join(" · ");
-  return { value, label: cpu != null || max == null ? "CPU temp" : "Max temp", text: value == null ? "—" : `${value}°C`, extra };
+  return { value, label: cpu != null || max == null ? "CPU temp" : "Max temp", text: value == null ? "—" : `${value}°C`, extraHtml };
 }
 /* The node probe is read in the background (#705), so a host shows at once and
    fills in when its probe answers. These say how old its readings are. */
@@ -243,9 +243,9 @@ async function viewDash() {
         <div class="csub">CPU and memory · ${chartWindow}</div></div>${trend(H.cpu)}</div>
       ${H.cpu?.length ? dualSpark(H.cpu, H.mem || [], { times: H.t }) : noChart}
       <div class="row dashnums">
-        <div><div class="bignum">${o.cpu_pct}<span class="unit">%</span></div>
-          <div class="csub"><span class="kdot s1"></span>CPU · ${o.cpu_cap} cores capacity</div></div>
-        <div><div class="bignum">${o.mem_pct}<span class="unit">%</span></div>
+        <div><div class="bignum">${esc(o.cpu_pct)}<span class="unit">%</span></div>
+          <div class="csub"><span class="kdot s1"></span>CPU · ${esc(o.cpu_cap)} cores capacity</div></div>
+        <div><div class="bignum">${esc(o.mem_pct)}<span class="unit">%</span></div>
           <div class="csub"><span class="kdot s2"></span>RAM · ${sizePair(o.mem_used_gb, o.mem_cap_gb)}</div></div>
       </div>
     </div>`,
@@ -270,7 +270,7 @@ async function viewDash() {
       <div class="drow"><div class="dl">Used</div><div class="dv mono nowrap">${sizePair(st.used_gb, st.cap_gb)}</div></div>
       <div class="drow"><div class="dl">Provisioned</div><div class="dv mono nowrap">${sizeText(st.provisioned_gb)}</div></div>
       <div style="margin-top:10px">${meter(st.used_pct)}
-        <div class="csub" style="margin-top:6px">${st.used_pct}% of raw capacity used
+        <div class="csub" style="margin-top:6px">${esc(st.used_pct)}% of raw capacity used
           ${st.degraded || st.faulted ? `· ${UI.chip(`${st.degraded + st.faulted} unhealthy`, st.faulted ? "bad" : "warn")}` : `· ${UI.chip("all healthy", "ok")}`}</div>
         ${tight.length ? `<a class="tag ${tight.some(n => n.level === "crit") ? "bad" : "warn"} lh-tight" onclick="go('storage')"
           data-tip="${esc(tight.map(n => `${n.name}: ${n.allocated_gb} of ${n.limit_gb} GiB allocated, room for a ${n.room_gb} GiB replica`).join("; "))}">${esc(tight.map(n => n.name.replace("harvester-", "")).join(", "))} nearly full · a new ${cap.nodes.length > 1 ? "2-copy" : ""} volume fits ${esc(sizeText(cap.largest[Math.min(2, cap.nodes.length)]))}</a>` : ""}
@@ -391,7 +391,7 @@ function dashboardIssueWords(x) {
 /* The dashboard reads this cluster only. With All clusters picked it says so,
    and points to Nodes, which combines them. */
 function dashboardScope(o) {
-  const count = `${o.nodes_total} host${o.nodes_total === 1 ? "" : "s"}`;
+  const count = `${esc(o.nodes_total)} host${o.nodes_total === 1 ? "" : "s"}`;
   if (!fleetAll()) return `Live health, capacity and placement across ${count}`;
   const me = (FLEET.view?.members || []).find(m => m.self);
   return `${esc(me?.name || "This cluster")} only · ${count} · The Dashboard does not combine clusters yet. <button type="button" class="linkish" onclick="go('nodes')">Every cluster's hosts</button>`;
@@ -438,7 +438,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["dash-host"] = (name, el) => {
     ["Memory", known(n.mem_pct) ? esc(`${n.mem_pct}% · ${sizePair(n.mem_used_gb, n.mem_cap_gb)}`) : "—", "memory"],
     ["Node filesystem", known(n.fs_pct) ? esc(`${n.fs_pct}%`) : "—", "disk"],
     ["Network", h.ready && known(n.rx_mbps) && known(n.tx_mbps) ? esc(ratePair(n.rx_mbps, n.tx_mbps).join(" ")) : "—", "network"],
-    temp && [temp.label, esc(temp.text) + (temp.extra ? ` · ${temp.extra}` : ""), "thermo"],
+    temp && [temp.label, esc(temp.text) + (temp.extraHtml ? ` · ${temp.extraHtml}` : ""), "thermo"],
     ["Pods", esc(n.pods ?? "—"), "box"],
     ["Uptime", esc(nodeUpFor(n).replace(/^up /, "") || "—"), "clock"],
   ], link: { label: "Open host", onclick: `nodeDetail(${JSON.stringify(n.name)})` } });
@@ -449,12 +449,12 @@ function dashboardNodes(nodes, display="compact") {
   if(display==="detailed")return `<div class="card flat dashboard-nodes">${header}${nodeComparison(nodes,"dashboard")}</div>`;
   const known=value=>typeof value==="number" && Number.isFinite(value);
   const percent=(label,value,kind)=>`<div class="node-compact-metric"><span>${label}</span><b class="mono">${known(value)?esc(Math.round(value*10)/10)+"%":"—"}</b>${known(value)?meter(value,"",kind):'<span class="node-compact-no-data" title="Not reported">—</span>'}</div>`;
-  const line=(label,value,tip="")=>`<div class="node-compact-line"><span>${label}</span><b class="mono" title="${esc(tip)}">${value}</b></div>`;
+  const line=(label,valueHtml,tip="")=>`<div class="node-compact-line"><span>${label}</span><b class="mono" title="${esc(tip)}">${valueHtml}</b></div>`;
   return `<div class="card flat dashboard-nodes">${header}<div class="node-compact-grid">${nodes.map(n=>{
     const {issues,tone,status,ready}=nodeHealth(n);
     // A host that isn't answering has no current readings: dashes, not zeros.
     const live=value=>ready?value:null;
-    const temp=ready?nodeTemp(n):{label:"CPU temp",text:"—",extra:""};
+    const temp=ready?nodeTemp(n):{label:"CPU temp",text:"—",extraHtml:""};
     const network=ready&&known(n.rx_mbps)&&known(n.tx_mbps)?ratePair(n.rx_mbps,n.tx_mbps).join(" "):"—";
     // CPU and memory (Nov 2026 mockup); the temperature only when it needs a look - the probe
     // waits, its reading is old, or a sensor runs warm. The rest is in the state's hover card; the name keeps its tooltip.
@@ -463,7 +463,7 @@ function dashboardNodes(nodes, display="compact") {
       <div class="node-compact-heading">${UI.statusDot(tone,status)}<button class="linkish" onclick="nodeDetail(${jsq(n.name)})" title="${esc(n.name)}">${esc(n.name)}</button></div>
       <div class="node-compact-state ${tone==="bad"?"t-hot":tone==="warn"?"t-warm":"dim"}" tabindex="0" data-card="dash-host|${esc(n.name)}">${window.hostMaintenanceChip?.(n.name)||esc(status)}</div>
       ${percent("CPU",live(n.cpu_pct),"cpu")}${percent("Memory",live(n.mem_pct),"memory")}
-      ${tempNeeded?line(temp.label,esc(temp.text)+(temp.extra?` · ${temp.extra}`:""),"The CPU's temperature, and the hottest sensor when it runs hotter"):""}
+      ${tempNeeded?line(temp.label,esc(temp.text)+(temp.extraHtml?` · ${temp.extraHtml}`:""),"The CPU's temperature, and the hottest sensor when it runs hotter"):""}
       ${!probeAgeInTemp(n,ready)&&probeAgeFor(n,"probe")?line("Probe",probeAgeFor(n,"probe")):""}
       ${issues.length?`<button class="node-compact-warning" onclick="HealthInsights.open('health')" title="${esc(issues.join("; "))}">${esc(issues.join("; "))}</button>`:""}
     </article>`;
@@ -651,23 +651,23 @@ function nodeCard(n) {
     ${nodeUptimeStrip(n)}
     <div class="nodemetrics">
       <div><div class="between"><span class="dim xs">CPU</span>
-        <span class="small mono"><b>${n.cpu_pct}%</b> <span class="dim">of ${n.cpu_cap}</span></span></div>
+        <span class="small mono"><b>${esc(n.cpu_pct)}%</b> <span class="dim">of ${esc(n.cpu_cap)}</span></span></div>
         ${meter(n.cpu_pct, "", "cpu")}</div>
       <div><div class="between"><span class="dim xs">MEMORY</span>
-        <span class="small mono"><b>${n.mem_pct}%</b> <span class="dim">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span></span></div>
+        <span class="small mono"><b>${esc(n.mem_pct)}%</b> <span class="dim">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span></span></div>
         ${meter(n.mem_pct, "", "memory")}</div>
       ${nodeDiskLines(n)}
       <div class="between"><span class="dim xs">NETWORK</span>
         <span class="small mono">${net[0]} <span class="dim">${net[1]}</span></span></div>
       ${n.temps && n.temps.cpu_c != null ? `<div class="between"><span class="dim xs">TEMP</span>
-        <span class="small mono ${tempCls(n.temps.cpu_c)}"><b>${n.temps.cpu_c}°C</b>
-          ${n.temps.max_c > n.temps.cpu_c ? `<span class="dim">max ${n.temps.max_c}°${tempSource(n.temps)}</span>` : ""}</span></div>`
+        <span class="small mono ${tempCls(n.temps.cpu_c)}"><b>${esc(n.temps.cpu_c)}°C</b>
+          ${n.temps.max_c > n.temps.cpu_c ? `<span class="dim">max ${esc(n.temps.max_c)}°${tempSource(n.temps)}</span>` : ""}</span></div>`
         : n.probe?.state === "waiting" ? `<div class="between"><span class="dim xs">TEMP</span><span class="small dim">waiting for the probe</span></div>` : ""}
       ${["stale", "unreachable"].includes(n.probe?.state) && n.temps ? `<div class="between"><span class="dim xs">PROBE</span>
         <span class="small ${n.probe.state === "unreachable" ? "t-warm" : "dim"}">${n.probe.state === "unreachable" ? "not answering · " : ""}${liveAge("probe", n.probe)}</span></div>` : ""}
     </div>
-    <div class="nodepods"><span class="small mono" data-tip="${n.pods_wl} app pods (bright) and ${n.pods_sys} system pods">
-      <b>${n.pods}</b> <span class="dim">pods${n.vms ? ` · <b>${n.vms}</b> VM${n.vms === 1 ? "" : "s"}` : ""}</span></span>
+    <div class="nodepods"><span class="small mono" data-tip="${esc(n.pods_wl)} app pods (bright) and ${esc(n.pods_sys)} system pods">
+      <b>${esc(n.pods)}</b> <span class="dim">pods${n.vms ? ` · <b>${esc(n.vms)}</b> VM${n.vms === 1 ? "" : "s"}` : ""}</span></span>
       <div class="podgrid">${dots}</div></div>
     <div class="nodebadges">
       ${nodeAddressTags(n) ? `<div class="badgegroup"><span class="badgecap">ADDRESSES</span><div class="badge-values">${nodeAddressTags(n)}</div></div>` : ""}
@@ -741,7 +741,7 @@ function nodeComparisonRows(nodes) {
     metric("CPU temp", n => { const t = nodeTemp(n);
       return n.status === "Ready" && t.value == null && n.probe?.state === "waiting" ? `<span class="dim">${esc(t.text)}</span>`
         : n.status !== "Ready" || t.value == null ? '<span class="dim">—</span>'
-        : `<span class="mono ${tempCls(t.value)}">${esc(t.text)}</span>${t.extra ? `<span class="comparison-note">${t.extra}</span>` : ""}`; }),
+        : `<span class="mono ${tempCls(t.value)}">${esc(t.text)}</span>${t.extraHtml ? `<span class="comparison-note">${t.extraHtml}</span>` : ""}`; }),
     metric("Pods", n => `<b class="mono">${esc(n.pods ?? "—")}</b>${nodePodDots(n)}`),
     metric("VMs", n => `<span class="mono">${esc(n.vms ?? 0)}</span>`),
     metric("Uptime", n => `${nodeUptimeStrip(n)}<span class="comparison-note">${esc(nodeUpFor(n) || "—")}</span>`),
@@ -850,7 +850,7 @@ function driveBar(usage) {
 function nodeDiskLines(n) {
   const disks = n.disks || [];
   if (!disks.length) return `<div><div class="between"><span class="dim xs">DISK</span>
-      <span class="small mono"><b>${n.fs_pct || 0}%</b> <span class="dim">${sizePair(n.fs_used_gb, n.fs_cap_gb)}</span></span></div>
+      <span class="small mono"><b>${esc(n.fs_pct || 0)}%</b> <span class="dim">${sizePair(n.fs_used_gb, n.fs_cap_gb)}</span></span></div>
     ${meter(n.fs_pct || 0, "", "disk")}</div>`;
   return disks.map(d => {
     const lh = d.lh_size_gb > 0, system = !!d.system || d.role === "system";
@@ -966,7 +966,7 @@ window.reviewHpPower = (node, setting) => {
   const choice = choices ? `<label class="hp-choice">${esc(hpTitle(setting))}<select id="hpValue" onchange="pickHpPower(this.value)">${choices.map(v =>
     `<option value="${esc(v)}"${v === old ? " selected" : ""}>${esc(hpValue(setting, v))}${v === old ? " (current)" : ""}</option>`).join("")}</select></label>` : "";
   modal("Change HP BIOS setting", UI.lead(`<b>${esc(node)} · ${esc(hpTitle(setting))}</b><br>${esc(hpPowerOptions.get(setting))}`) +
-    (choice || UI.lead(`${hpValue(setting, old)} → <b>${hpValue(setting, value)}</b>`)) +
+    (choice || UI.lead(`${esc(hpValue(setting, old))} → <b>${esc(hpValue(setting, value))}</b>`)) +
     (setting === "After Power Loss" ? UI.lead("<b>Turn on</b> starts the host whenever power returns. <b>Restore previous state</b> starts it only if it was running before the outage. <b>Stay off</b> requires a separate start.") : "") +
     UI.callout("warn", "This change persists after a restart",
       "The host will stay on. Plan a managed restart to apply the setting. If the host loses network or disk access, recovery may require physical access to BIOS Setup.") +
@@ -1037,7 +1037,7 @@ function nodeWorkloadChips(n) {
       ? `<button type="button" class="tag movable" aria-pressed="${picked.has(id)}" data-id="${esc(id)}" onclick="nodeToggle(${jsq(n.name)},${jsq(id)})">${esc(name)}</button>`
       : `<button type="button" class="tag movable" title="Move ${esc(name)} to another host" onclick="moveWorkload(${jsq(name)},${jsq(ns)})">${esc(name)} <span class="mv" aria-hidden="true">⇄</span></button>`; }).join("");
   const bar = selecting
-    ? `<div class="wg-selbar"><b aria-live="polite">${picked.size} selected</b>
+    ? `<div class="wg-selbar"><b aria-live="polite">${Number(picked.size)} selected</b>
         ${UI.button("Select all", `nodePickAll(${jsArg(n.name)},true,${JSON.stringify(ids)})`, { kind: "sm" })}
         ${UI.button("Clear", `nodePickAll(${jsArg(n.name)},false)`, { kind: "sm" })}
         ${UI.button("Move selected…", `nodeMoveSelected(${jsArg(n.name)})`, { kind: "sm pri", disabled: !picked.size, attrs: 'data-need="operator"' })}
@@ -1138,8 +1138,8 @@ function nodePageDraw(n, name) {
         ${fact("Takes new apps", n.schedulable ? "yes" : UI.chip("no", "warn", { tip: "The host is cordoned: it takes no new apps." }) +
           (n.cordoned_by ? ` <span class="small">${nodeCordonWords(n, true)}</span>` : ""))}
       </div>${odd.length ? `${UI.callout("warn", "", `${odd.map(c => `<b>${esc(c.type)}</b>: ${esc(c.status)}`).join(" · ")}`, { attrs: 'style="margin-top:10px"' })}` : ""}</div>`],
-    ["workloads", "Apps and VMs", `${n.workloads.length} app${n.workloads.length === 1 ? "" : "s"} · ${n.vms || 0} VM${n.vms === 1 ? "" : "s"}`, `
-      <div class="card flat">${UI.moduleHeader(`On this host`, `${n.pods_wl} apps · ${n.pods_sys} system components`, `${n.workloads.length ? `<button class="btn sm" data-need="admin" onclick="evacuateNode(${jsq(n.name)})">Move everything off</button>` : ""}`)}
+    ["workloads", "Apps and VMs", `${n.workloads.length} app${n.workloads.length === 1 ? "" : "s"} · ${Number(n.vms || 0)} VM${n.vms === 1 ? "" : "s"}`, `
+      <div class="card flat">${UI.moduleHeader(`On this host`, `${esc(n.pods_wl)} apps · ${esc(n.pods_sys)} system components`, `${n.workloads.length ? `<button class="btn sm" data-need="admin" onclick="evacuateNode(${jsq(n.name)})">Move everything off</button>` : ""}`)}
         <div id="nodeChipsCard">${(nodeRemember(n), nodeWorkloadChips(n))}</div></div>`],
     ["storage", "Storage", nodeStorageLine(n, drives, unused), `
       <div class="card flat" id="nodeDrive" hidden></div>
@@ -1157,14 +1157,14 @@ function nodePageDraw(n, name) {
       <div class="card flat"><div class="ctitle">Temperatures</div>
         <div class="node-chips" style="margin-top:10px">${n.temps && n.temps.sensors ? ([...(n.temps.hwmon || []), ...(n.temps.thermal || [])].sort((a, b) => b.celsius - a.celsius).slice(0, 14)
           .map(t => UI.chip(`${t.chip ? t.chip + " " : ""}${t.name} ${t.celsius}°`, tempTag(t.celsius) || "neutral")).join("")
-          || `<span class="small">CPU <b class="${tempCls(n.temps.cpu_c)}">${n.temps.cpu_c ?? "—"}°C</b> · hottest sensor <b class="${tempCls(n.temps.max_c)}">${n.temps.max_c ?? "—"}°C</b>${tempSource(n.temps)}</span>`)
+          || `<span class="small">CPU <b class="${tempCls(n.temps.cpu_c)}">${esc(n.temps.cpu_c ?? "—")}°C</b> · hottest sensor <b class="${tempCls(n.temps.max_c)}">${esc(n.temps.max_c ?? "—")}°C</b>${tempSource(n.temps)}</span>`)
           : `<span class="dim small">No temperature data. It comes from the node probe. <a class="linkish" data-need="admin" onclick="probeInstallConfirm()">Install the node probe</a></span>`}</div></div>`],
     ["network", "Network", `${(n.rx_mbps || 0).toFixed(1)} Mb/s in${vips.length ? ` · ${vips.length} virtual IP${vips.length === 1 ? "" : "s"}` : ""}`, `
       <div class="card flat"><div class="about-grid node-facts">
         ${fact("Address", `<span class="mono">${esc((n.addresses || {}).InternalIP || "—")}</span>`)}
         ${fact("Interface", `<span class="mono">${esc(n.net_iface || "—")}</span>`)}
         ${fact("In / out now", `<span class="mono">${(n.rx_mbps || 0).toFixed(2)} / ${(n.tx_mbps || 0).toFixed(2)} Mb/s</span>`)}
-        ${fact("In / out since boot", `<span class="mono">${n.rx_total_gb || 0} / ${n.tx_total_gb || 0} GiB</span>`)}
+        ${fact("In / out since boot", `<span class="mono">${esc(n.rx_total_gb || 0)} / ${esc(n.tx_total_gb || 0)} GiB</span>`)}
       </div></div>
       <div class="card flat"><div class="ctitle">Addresses</div><div class="csub">The host's own address, and the virtual IPs it holds, which move to another host if it goes down</div>
         <div style="margin-top:10px">${nodeAddressTags(n) || "—"}</div></div>
@@ -1177,7 +1177,7 @@ function nodePageDraw(n, name) {
         ${fact("Kernel", `<span class="mono">${esc(n.kernel || "—")}</span>`)}
         ${fact("Container runtime", `<span class="mono">${esc(i.containerRuntimeVersion || "—")}</span>`)}
         ${fact("Kubelet", `<span class="mono">${esc(i.kubeletVersion || "—")}</span>`)}
-        ${fact("Image storage", `<span class="mono">${n.img_used_gb || 0} GiB</span>`)}
+        ${fact("Image storage", `<span class="mono">${esc(n.img_used_gb || 0)} GiB</span>`)}
       </div>
       <div class="node-chips" style="margin-top:10px">${(n.conditions || []).map(c => UI.chip(`${c.type}: ${c.status}`, c.type === "Ready" ? (c.status === "True" ? "ok" : "bad") : (c.status === "True" ? "warn" : "neutral"))).join("")}</div></div>`],
   ];
@@ -1211,7 +1211,7 @@ function nodePageSummary(n) {
     <span class="sumitem">CPU <b>${known(n.cpu_pct) ? `${esc(n.cpu_pct)}%` : "—"}</b> of ${esc(n.cpu_cap ?? "—")}</span>
     <span class="sumitem">RAM <b>${pair(n.mem_used_gb, n.mem_cap_gb)}</b></span>
     <span class="sumitem" data-tip="${esc(NODE_FS_TIP)}">Node filesystem <b>${pair(n.fs_used_gb, n.fs_cap_gb)}</b></span>
-    ${h.ready && nodeTemp(n).value != null ? `<span class="sumitem">${nodeTemp(n).label} <b class="${tempCls(nodeTemp(n).value)}">${esc(nodeTemp(n).text)}</b>${nodeTemp(n).extra ? ` <span class="dim xs">${nodeTemp(n).extra}</span>` : ""}</span>` : ""}
+    ${h.ready && nodeTemp(n).value != null ? `<span class="sumitem">${nodeTemp(n).label} <b class="${tempCls(nodeTemp(n).value)}">${esc(nodeTemp(n).text)}</b>${nodeTemp(n).extraHtml ? ` <span class="dim xs">${nodeTemp(n).extraHtml}</span>` : ""}</span>` : ""}
     ${!probeAgeInTemp(n, h.ready) && probeAgeFor(n, "probe") ? `<span class="sumitem">Probe <span class="dim xs">${probeAgeFor(n, "probe")}</span></span>` : ""}
     ${n.schedulable ? "" : `<span class="sumitem">${UI.chip(byJob ? "cordoned by a job" : "cordoned", "warn", { tip: byJob })}</span>`}
     ${window.hostMaintenanceChip?.(n.name) ? `<span class="sumitem">${window.hostMaintenanceChip(n.name)}</span>` : ""}`;

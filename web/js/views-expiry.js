@@ -75,8 +75,8 @@ async function viewExpiry() {
       onclick="expiryFilter(${esc(jsArg(key))})">${esc(label)} <span class="pf-n">${items.filter(groups[key]).length}</span></button>`).join("");
   const checked = d.checked_at ? `checked ${esc(agoText(d.checked_at))}` : "not checked yet";
   const gap = d.checked_at ? expiryGap(d, errors.length) : "";
-  const verdict = soon ? `<span class="needs-attention">${plural(soon, "item")} expiring within ${d.warn_days} days</span>`
-    : !d.checked_at ? "" : gap ? `<span class="needs-attention">${esc(gap)}</span>` : `nothing expires within ${d.warn_days} days`;
+  const verdict = soon ? `<span class="needs-attention">${plural(soon, "item")} expiring within ${esc(d.warn_days)} days</span>`
+    : !d.checked_at ? "" : gap ? `<span class="needs-attention">${esc(gap)}</span>` : `nothing expires within ${esc(d.warn_days)} days`;
   networkPage("expiry", `
     ${summaryLine("expiry", [`<b>${items.length}</b> watched`, verdict, checked].filter(Boolean))}
     ${!d.checked_at ? UI.callout("info", "Not checked yet",

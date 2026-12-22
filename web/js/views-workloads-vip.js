@@ -40,7 +40,7 @@ function addressStepHtml(prefix, cfg, vips, sharedVip, { lanHtml = "", portsHtml
         <div class="f"><label>${nodeAddressesOnly() ? `LAN address ${tip(NODE_ADDRESS_TIP)}` : "Virtual IP"}</label><select id="${prefix}_vip_mode"${change}>
           ${nodeAddressesOnly() ? nodeAddressOption() : `${nodeAddressChoice(cfg.vip_mode === "nodes" || (cfg.vip_mode === "shared" && !sharedVip))}
           ${nodeAddressBeside() && !sharedVip ? "" : `<option value="shared" ${vip("shared")}>Default virtual IP${sharedVip ? ` · ${esc(sharedVip)}` : " · set it up in Networking"}</option>`}
-          <option value="auto" ${vip("auto")}>A new virtual IP, assigned automatically${vips.freeCount ? ` · ${vips.freeCount} free` : ""}</option>
+          <option value="auto" ${vip("auto")}>A new virtual IP, assigned automatically${vips.freeCount ? ` · ${esc(vips.freeCount)} free` : ""}</option>
           <option value="manual" ${vip("manual")}>Specific virtual IP</option>`}</select></div></div>
       ${editing && host ? '<p class="ui-help">It uses its host\'s network, set when it was deployed. Deploy it again to change that.</p>' : ""}
       <div class="f" id="${prefix}_vip_wrap"><label>Specific virtual IP</label>${vipPicker(prefix, cfg.lb_ip || "", vips, editing)}</div>

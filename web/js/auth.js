@@ -179,7 +179,7 @@ window.sessionSummary = (state = {}) => {
   return (state.remember
     ? `Signed in on this device. This session ends after ${left} without use`
     : `This session ends after ${left} without use`)
-    + `, and ends for good ${state.session_max_days} days after signing in. `
+    + `, and ends for good ${esc(state.session_max_days)} days after signing in. `
     + "Signing out everywhere ends it now, on every device.";
 };
 

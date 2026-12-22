@@ -135,7 +135,7 @@ function storageDiskRows(storage, volumes, inventory) {
 
 function storageSize(n) {
   if (!Number.isFinite(n)) return "Unknown";
-  if (n > 0 && n < 0.1) return "&lt;0.1 GiB";
+  if (n > 0 && n < 0.1) return "<0.1 GiB";
   return new Intl.NumberFormat("en-US",{maximumFractionDigits:1}).format(n) + " GiB";
 }
 
@@ -158,7 +158,7 @@ function storageDriveIcon(kind) {
 }
 
 function storageDriveLabel(d) {
-  return `<span class="space-drive">${storageDriveIcon(d.kind)}<b>${d.kind || "Drive"}</b>${d.device ? `<span>${esc(d.device)}</span>` : ""}</span>`;
+  return `<span class="space-drive">${storageDriveIcon(d.kind)}<b>${esc(d.kind || "Drive")}</b>${d.device ? `<span>${esc(d.device)}</span>` : ""}</span>`;
 }
 
 function storagePaths(d) {
@@ -176,11 +176,11 @@ function storageDriveList(disks, selected) {
   });
   function location({d,index}, multiple) {
     const usage = d.risk ? "Low space" : d.known ? Math.round(100*d.used/d.capacity)+"% used" : "";
-    return `<button type="button" class="space-choice${d.risk?" pressure":""}" aria-pressed="${d===selected}" onclick="selectStorageDisk(${index})">
+    return `<button type="button" class="space-choice${d.risk?" pressure":""}" aria-pressed="${d===selected}" onclick="selectStorageDisk(${Number(index)})">
       <span class="space-pair">${multiple ? `<b>${storagePaths(d)}</b>` : storageDriveLabel(d)}
-        <strong>${d.known ? storageSize(d.free)+" free" : "Unknown"}</strong></span>
+        <strong>${d.known ? esc(storageSize(d.free)+" free") : "Unknown"}</strong></span>
       ${storageMeter(d,true)}
-      <span class="space-pair space-sub"><span>${multiple ? (d.known ? storageSize(d.capacity)+" total" : "") : storagePaths(d)}</span><span>${usage}</span></span>
+      <span class="space-pair space-sub"><span>${multiple ? (d.known ? esc(storageSize(d.capacity)+" total") : "") : storagePaths(d)}</span><span>${usage}</span></span>
     </button>`;
   }
   return [...hosts].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true})).map(([host,drives])=>
@@ -206,7 +206,7 @@ function storageSpacePanel(d) {
     ["current",d.cluster ? "Files across copies" : "Files",d.fileEstimate],["snap","Other volume data",d.extra],
     ["combined","Total only",d.unsplit],["other","Other or unmeasured",d.other]];
   const legend = [...groups,["free","Free",d.free]].filter(([key,,n])=> n>0 || key==="free").map(([key,label,n]) =>
-    `<div><span><i class="space-${key}"></i>${label}</span><b>${size(n)}</b></div>`).join("");
+    `<div><span><i class="space-${key}"></i>${label}</span><b>${esc(size(n))}</b></div>`).join("");
   const lines = d.rows.map(r=>{
     // The filesystem is shared by all copies. Only its reported capacity
     // determines fullness, independently of replication and snapshot costs.
@@ -217,40 +217,40 @@ function storageSpacePanel(d) {
       `${pct.toFixed(1)}% full · ${size(r.files)} of ${size(r.capacity)}` :
       Number.isFinite(r.files) ? `Files ${size(r.files)}` : "File usage unavailable");
     const cost = r.amount===null ? "Disk use unknown" : `${r.partial?"At least ":""}${size(r.amount)} on disk`;
-    const hints = [r.ns && esc(r.ns),r.copies ? r.copies.length+" "+(r.copies.length===1?"copy":"copies") : "", r.state,
-      r.extra>0 ? `${size(r.extra)} other volume data` : "",
+    const hints = [r.ns && esc(r.ns),r.copies ? r.copies.length+" "+(r.copies.length===1?"copy":"copies") : "", r.state && esc(r.state),
+      r.extra>0 ? esc(`${size(r.extra)} other volume data`) : "",
       r.snapshots === null && r.amount>0 ? 'Snapshot breakdown unavailable' : ""].filter(Boolean);
     const snapshots = r.snapshots || 0;
     return `<div class="space-line">
-      <button type="button" class="space-open" aria-label="Open ${esc(r.name)} details · ${usage} · ${cost}" onclick="openDetails('volume',${jsq(r.key)},'overview')">
+      <button type="button" class="space-open" aria-label="Open ${esc(r.name)} details · ${esc(usage)} · ${esc(cost)}" onclick="openDetails('volume',${jsq(r.key)},'overview')">
         <span class="space-pair"><span class="space-link">${esc(r.name)} ›</span>
-          <strong>${cost}</strong></span>
+          <strong>${esc(cost)}</strong></span>
         <span class="space-usage">${measured ? `<span class="space-meter mini" aria-hidden="true"><span class="space-current" style="width:${pct.toFixed(2)}%"></span></span>` : ""}
-          <span>${usage}</span></span>
+          <span>${esc(usage)}</span></span>
       </button>
       <div class="space-meta"><div class="space-sub">${hints.join(" · ")}</div>
         <button type="button" class="space-link" aria-label="Snapshots for ${esc(r.name)}" onclick="openDetails('volume',${jsq(r.key)},'snapshots')">Snapshots</button>
       ${r.copies || snapshots>0 ? `<details data-space-key="${esc(JSON.stringify([d.key,r.key,r.node,r.path]))}"><summary>${r.copies ? "Where space is used" : "Layer details"}</summary>
         <div class="space-breakdown">
-        ${(r.copies || []).map(c=>`<div class="space-pair"><span>${esc(c.node)} · ${esc(c.path || "Storage")}</span><b>${size(c.amount)}</b></div>`).join("")}
-        ${snapshots>0 ? `<p>Snapshot layers include current files. ${size(r.amount-snapshots)} written since the newest snapshot.
-          ${r.scheduled>0 ? `Scheduled snapshots hold ${size(r.scheduled)}.` : ""}
-          ${r.restart>0 ? `Restart preparation snapshots hold ${size(r.restart)}.` : ""}
-          ${r.system>0 ? `Longhorn’s internal snapshots hold ${size(r.system)}.` : ""}
-          ${r.pending>0 ? `Of the snapshot data, ${size(r.pending)} is marked for removal and may still be in use.` : ""}</p>` : ""}
+        ${(r.copies || []).map(c=>`<div class="space-pair"><span>${esc(c.node)} · ${esc(c.path || "Storage")}</span><b>${esc(size(c.amount))}</b></div>`).join("")}
+        ${snapshots>0 ? `<p>Snapshot layers include current files. ${esc(size(r.amount-snapshots))} written since the newest snapshot.
+          ${r.scheduled>0 ? `Scheduled snapshots hold ${esc(size(r.scheduled))}.` : ""}
+          ${r.restart>0 ? `Restart preparation snapshots hold ${esc(size(r.restart))}.` : ""}
+          ${r.system>0 ? `Longhorn’s internal snapshots hold ${esc(size(r.system))}.` : ""}
+          ${r.pending>0 ? `Of the snapshot data, ${esc(size(r.pending))} is marked for removal and may still be in use.` : ""}</p>` : ""}
         </div></details>` : ""}</div>
       </div>`;
   }).join("");
   return `<section class="card flat space-panel" id="storageDisk" tabindex="-1">
     <div class="space-pair"><h2>${d.cluster ? "Whole cluster" : esc(d.node)+" · "+storagePaths(d)}</h2>${d.known ? `<strong>${(100*d.used/d.capacity).toFixed(1)}% used</strong>` : ""}</div>
-    ${d.known ? `<div class="space-sub">${size(d.used)} used of ${size(d.capacity)}${d.cluster ? " across all storage disks" : " · "+(d.floor === null ? "Minimum unknown" : size(d.floor)+" minimum free")}</div>
+    ${d.known ? `<div class="space-sub">${esc(size(d.used))} used of ${esc(size(d.capacity))}${d.cluster ? " across all storage disks" : " · "+(d.floor === null ? "Minimum unknown" : esc(size(d.floor))+" minimum free")}</div>
       ${storageMeter(d)}<div class="space-legend">${legend}</div>` : "<p>Disk usage unavailable.</p>"}
     ${explain}
-    ${d.known && d.other===null ? UI.callout("info","Usage readings differ",`Copy estimates exceed measured usage by ${size(d.total-d.used)}. The free space shown comes from the disks.`) : ""}
+    ${d.known && d.other===null ? UI.callout("info","Usage readings differ",`Copy estimates exceed measured usage by ${esc(size(d.total-d.used))}. The free space shown comes from the disks.`) : ""}
     ${d.extra>0 || d.unsplit>0 ? `<p class="space-sub space-note">${d.extra>0 ? "Other volume data includes snapshot history, filesystem overhead and space awaiting trim. Only some can be freed. " : ""}${d.unsplit>0 ? "Stripes show the total when file usage can’t be compared." : ""}</p>` : ""}
     <div class="space-pair space-section"><h3>${d.cluster?"Volumes":"Volume copies"}</h3><span>${d.cluster?"Estimated across copies":"Estimated per copy"}</span></div>
     ${lines || '<p class="space-sub">No volume copies identified on this disk.</p>'}
-    ${d.other>0 ? `<div class="space-line"><div class="space-pair"><b>Other or unmeasured</b><strong>${size(d.other)}</strong></div><div class="space-sub">Includes host files, temporary recovery data and copies without a reported size. Check before removing anything.</div></div>` : ""}
+    ${d.other>0 ? `<div class="space-line"><div class="space-pair"><b>Other or unmeasured</b><strong>${esc(size(d.other))}</strong></div><div class="space-sub">Includes host files, temporary recovery data and copies without a reported size. Check before removing anything.</div></div>` : ""}
     </section>`;
 }
 
@@ -273,11 +273,11 @@ function paintStorageOverview(data) {
   const local = window.FLEET?.view?.members?.find(m=>m.self)?.name;
   const count = disks.filter(d=>d.risk).length;
   const hosts = new Set(disks.map(d=>d.node)).size;
-  const heading = [local ? esc(local) : "This cluster", `${hosts} host${hosts===1?"":"s"}`,
-    count ? `${count} low on space` : "",Number.isFinite(minimum) ? `${minimum}% minimum free per disk` : ""].filter(Boolean).join(" · ");
+  const headingHtml = [local ? esc(local) : "This cluster", `${Number(hosts)} host${hosts===1?"":"s"}`,
+    count ? `${Number(count)} low on space` : "",Number.isFinite(minimum) ? `${Number(minimum)}% minimum free per disk` : ""].filter(Boolean).join(" · ");
   const list = storageDriveList(disks,selected);
   const expanded = new Set(Array.from(document.querySelectorAll("#storageDisk details[open]"), el=>el.dataset.spaceKey));
-  paint(`${UI.pageHeader("Storage overview",heading,UI.button("Volumes","go('storage')",{kind:"sm"}))}
+  paint(`${UI.pageHeader("Storage overview",headingHtml,UI.button("Volumes","go('storage')",{kind:"sm"}))}
     ${data.recoveryActive ? UI.callout("warn","Storage recovery in progress","New copies and Homestead snapshots may wait while Longhorn retries a failed copy.") : ""}
     ${data.inventoryUnread ? UI.callout("info","Drive types unavailable","Storage is listed by host and folder until the hardware inventory is available.") : ""}
     ${missing ? UI.callout("warn","Some copies could not be located","Disk totals include their space. The breakdown is incomplete.") : ""}
@@ -288,7 +288,7 @@ function paintStorageOverview(data) {
         <span>Choose drive</span>
       </button>
       <section class="card flat space-list" id="storageChoices">
-      <button type="button" class="space-choice space-all" aria-pressed="${selected===cluster}" onclick="selectStorageDisk(-1)"><span class="space-pair"><b>Whole cluster</b><strong>${cluster.known ? storageSize(cluster.free)+" free" : ""}</strong></span></button>
+      <button type="button" class="space-choice space-all" aria-pressed="${selected===cluster}" onclick="selectStorageDisk(-1)"><span class="space-pair"><b>Whole cluster</b><strong>${cluster.known ? esc(storageSize(cluster.free)+" free") : ""}</strong></span></button>
       ${list}
       <div class="space-sub">Each bar shows a storage location. The marker shows how much space to keep free.</div></section>
       ${storageSpacePanel(selected)}</div>` : '<div class="empty">No Longhorn disk readings are available.</div>'}`);
