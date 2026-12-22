@@ -7,8 +7,9 @@ first. Once it is updated and restarted the run waits, checking it at each
 step, and goes on to the other hosts only after the run's wait (its "wait",
 chosen in the settings, #1652; SOAK, a day, for a soak saved before) in which
 the checks kept passing and no degraded or critical alert was raised or got
-worse. A check that fails stops the run, so the other hosts stay on what they
-run.
+worse (other than the run's own and a host's waiting security updates, which
+are what it installs). A check that fails stops the run, so the other hosts
+stay on what they run.
 
 "Raised" is what the bell, push and the alert webhook were told: the alert
 log (#1526). A condition still inside its hold was told to nobody, and one
@@ -29,6 +30,7 @@ pods Homestead depends on there (Longhorn's manager, KubeVirt's handler, the
 node probe) are Ready, and nothing on it is crash-looping.
 """
 import datetime
+import re
 import time
 
 kget = None
@@ -187,6 +189,20 @@ def _active(now):
     return ALERTS.active(now=now)
 
 
+def waiting_updates(row):
+    """Whether this alert is a host's waiting security updates
+    (homestead_host_os.alert_facts): what an update installs, not a fault. Its
+    count grows when new fixes are published, as a daily package refresh finds
+    them, not because the first host broke."""
+    return bool(re.fullmatch(r"hostos:[^:]+:security", str(row.get("key") or "")))
+
+
+def _counted(row):
+    """Whether this alert can stop the run: not the OS update's own, and not a
+    host's waiting security updates."""
+    return not str(row.get("key") or "").startswith(OWN) and not waiting_updates(row)
+
+
 def new_alerts(since, entries=None, after=None):
     """Degraded or critical conditions raised, or grown worse, since the
     soak began, from the alert log: also one that began before the soak, and
@@ -197,7 +213,7 @@ def new_alerts(since, entries=None, after=None):
     entries' whole seconds."""
     return [e for e in (_log() if entries is None else entries)
             if e.get("phase") in ("raised", "worsened") and e.get("severity") in SERIOUS
-            and not e.get("event") and not str(e.get("key") or "").startswith(OWN)
+            and not e.get("event") and _counted(e)
             and (int(e.get("id") or 0) > after if after is not None else int(e.get("at") or 0) >= int(since))]
 
 
@@ -256,7 +272,7 @@ def pending(since, now=None):
     in their hold: not news yet, but the canary does not pass while one may
     become news."""
     return [row for row in _active(time.time() if now is None else now)
-            if row.get("announced", 0) == 0 and not row.get("event")
+            if row.get("announced", 0) == 0 and not row.get("event") and _counted(row)
             and row.get("severity") in SERIOUS and float(row.get("since") or 0) >= since]
 
 
