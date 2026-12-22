@@ -1,4 +1,6 @@
 """What every answer says about how a browser may use it (homestead_response_headers)."""
+import base64
+import hashlib
 import http.client
 import os
 import sys
@@ -41,7 +43,7 @@ class EveryAnswer(unittest.TestCase):
         try:
             client.request("GET", path, headers={name.replace("_", "-"): value for name, value in headers.items()})
             response = client.getresponse()
-            response.read()
+            self.body = response.read()
             return response.status, response.getheaders()
         finally:
             client.close()
@@ -65,6 +67,26 @@ class EveryAnswer(unittest.TestCase):
             with self.subTest(said=said):
                 _, headers = self.get("/", X_Forwarded_Proto=said)
                 self.assertEqual(SENT + extra, self.security(headers))
+
+    def test_the_apps_page_has_one_inline_script_and_its_hash_is_known(self):
+        """Ready for a policy without 'unsafe-inline': the hash comes from the file, so it
+        follows every change to that script, and it fits the page as it is served."""
+        import homestead_response_headers as RESPONSE_HEADERS
+        written = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        found = RESPONSE_HEADERS.inline_hashes(written, "script")
+        text = written.split("<script>")[1].split("</script>")[0]
+        self.assertEqual(["'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"], found)
+        self.get("/")
+        self.assertEqual(found, RESPONSE_HEADERS.inline_hashes(self.body.decode(), "script"))
+        # Not in the policy while pages have inline handlers: browsers would ignore 'unsafe-inline' beside it.
+        self.assertNotIn("sha256-", RESPONSE_HEADERS.POLICY)
+        self.assertIn("script-src 'self' 'unsafe-inline';", RESPONSE_HEADERS.POLICY)
+
+    def test_only_scripts_written_in_the_page_have_a_hash(self):
+        import homestead_response_headers as RESPONSE_HEADERS
+        page = '<script src="/js/a.js"></script><SCRIPT type="module">one</SCRIPT ><script>\ntwo</script><scripts>x</scripts>'
+        self.assertEqual(["'sha256-" + base64.b64encode(hashlib.sha256(text).digest()).decode() + "'" for text in (b"one", b"\ntwo")],
+                         RESPONSE_HEADERS.inline_hashes(page, "script"))
 
 
 if __name__ == "__main__":
