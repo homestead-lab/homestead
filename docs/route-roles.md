@@ -643,6 +643,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/workloads/failover` | operator |  | homestead_workloads |
 | POST | `/api/workloads/group` | operator |  | homestead_group_tiers |
 | POST | `/api/workloads/group-tier` | operator |  | homestead_group_tiers |
+| POST | `/api/workloads/host-restart` | admin |  | homestead_host_restart |
 | POST | `/api/workloads/logo` | operator |  | homestead_workloads |
 | POST | `/api/workloads/priority` | operator |  | homestead_priority |
 | GET | `/api/workloads/priority/plan` | viewer |  | homestead_priority |
