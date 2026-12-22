@@ -88,5 +88,25 @@ def _updates(names, document, live, restarting=None):
     return {name: {"reason": reason} for name in names}
 
 
+def unreviewed_rule():
+    """Why a kernel no person reviewed (the weekly OS update) waits: the
+    tested-versions list is not confirmed. "" when it need not."""
+    try:
+        VALIDATED.require_confirmed(automatic=True)
+    except VALIDATED.NotConfirmed as error:
+        return str(error)
+    return ""
+
+
+def unreviewed(offer, rule=None):
+    """(the offer, "") for a kernel no person reviewed, or (no kernel but the
+    reason, the reason) when it waits: it stays held and the other packages go
+    ahead. rule: the answer a run got when it started; None asks now."""
+    if not (offer or {}).get("kernel"):
+        return offer, ""
+    waits = unreviewed_rule() if rule is None else rule
+    return ({"reason": waits}, waits) if waits else (offer, "")
+
+
 def reviewed_ids(offer):
     return {key: offer[key] for key in ("source_id", "target_id") if key in offer}

@@ -11,6 +11,7 @@ import server
 import homestead_vm_create as VM_CREATE
 import homestead_capacity_review as review
 from test_combinations import entry
+from test_validated_versions import confirmed_now
 
 
 class VMClusterAdmissionTests(unittest.TestCase):
@@ -18,6 +19,7 @@ class VMClusterAdmissionTests(unittest.TestCase):
 
     def setUp(self):
         fixtures.VMCapacityTests.setUp(self)
+        self.enterContext(mock.patch.object(server.K3SC.VALIDATED, "clock", confirmed_now, create=True))
         self.body = {"name": "cluster", "namespace": "lab", "servers": 1, "agents": 1,
                      "version_policy": "custom", "k3s_version": "v1.34.1+k3s1",
                      "network": "default/lan", "addresses": ["192.0.2.20", "192.0.2.21"],

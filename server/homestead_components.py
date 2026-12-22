@@ -1770,6 +1770,8 @@ def _forced_report():
 def _upgrade_route(request):
     with VALIDATED.POLICY_LOCK:
         VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
+        if VALIDATED.settings()["platform"] == "validated":
+            VALIDATED.require_confirmed()
         b = request.body
         try:
             return upgrade(str(b.get("component") or ""), str(b.get("to") or ""), b, reserve=_reserve_upgrade)
