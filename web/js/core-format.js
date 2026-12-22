@@ -63,18 +63,18 @@ const fmtDayKey = day => { const at = new Date(`${day}T00:00:00Z`); return isNaN
 const fmtClock = v => { const at = asDate(v); return at ? displayClock(at) : ""; };
 const utcTip = at => at.toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
 /* A past time and how long ago: "22 Sep, 05:00 · 6h 2m ago". */
-const fmtWhen = v => {
+const fmtWhenHtml = v => {
   const at = asDate(v);
   if (!at) return "—";
   const ago = ageSecs(at) >= 60 ? ` · ${fmtAgo(ageSecs(at))}` : "";
   return `<span data-tip="${esc(utcTip(at))}">${esc(fmtAt(at) + ago)}</span>`;
 };
 /* A time to come, such as a next run: "Tue 22 Sep, 05:00". */
-const fmtNext = v => { const at = asDate(v); return at ? `<span data-tip="${esc(utcTip(at))}">${esc(fmtAt(at, { weekday: true }))}</span>` : "—"; };
+const fmtNextHtml = v => { const at = asDate(v); return at ? `<span data-tip="${esc(utcTip(at))}">${esc(fmtAt(at, { weekday: true }))}</span>` : "—"; };
 /* Said once on a page or dialog that shows times to come in local time. */
 const yourZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
 const zoneLine = () => `Times use this browser's time zone (${yourZone()})`;
-const upChip = sec => `<span class="uptime"><span class="ld"></span>${sec > 0 && sec < 60 ? "&lt;1m" : fmtUp(sec)}</span>`;
+const upChipHtml = sec => `<span class="uptime"><span class="ld"></span>${sec > 0 && sec < 60 ? "&lt;1m" : fmtUp(sec)}</span>`;
 const svcUrl = (ip, port) => `${[443, 8443, 9443].includes(+port) ? "https" : "http"}://${ip}:${port}`;
 window.openSvc = (ip, port) => window.open(svcUrl(ip, port), "_blank", "noopener");
 /* A count in words: plural(1, "pod") is "1 pod", plural(3, "pod") "3 pods". */
@@ -88,6 +88,6 @@ const stateWords = state => STATE_WORDS[state] || String(state ?? "").replace(/(
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  fmtUp, fmtAgo, asDate, ageSecs, regionalTime, timeDefaults, timePreferences, displayDay, displayClock, fmtAt, fmtDay, fmtLogClock, fmtLogAt, fmtDayKey, fmtClock, utcTip, fmtWhen, fmtNext, yourZone,
-  zoneLine, upChip, svcUrl, plural, STATE_WORDS, stateWords
+  fmtUp, fmtAgo, asDate, ageSecs, regionalTime, timeDefaults, timePreferences, displayDay, displayClock, fmtAt, fmtDay, fmtLogClock, fmtLogAt, fmtDayKey, fmtClock, utcTip, fmtWhenHtml, fmtNextHtml, yourZone,
+  zoneLine, upChipHtml, svcUrl, plural, STATE_WORDS, stateWords
 };

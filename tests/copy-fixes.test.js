@@ -57,15 +57,15 @@ test("an AI agent request labels its fields as people write them", () => {
   const ctx = { String, JSON, Array, esc: s => String(s ?? "") };
   vm.createContext(ctx);
   const labels = between(source, "const AGENT_LABELS", "const AGENT_STATUS");
-  const value = between(source, "function agentValue", "/* The plan to review");
-  vm.runInContext(`${labels}${value}; this.agentLabel = agentLabel; this.agentValue = agentValue;`, ctx);
+  const value = between(source, "function agentValueHtml", "/* The plan to review");
+  vm.runInContext(`${labels}${value}; this.agentLabel = agentLabel; this.agentValueHtml = agentValueHtml;`, ctx);
   assert.equal(ctx.agentLabel("uid"), "UID");
   assert.equal(ctx.agentLabel("load_balancer_ip"), "Load balancer IP");
   assert.equal(ctx.agentLabel("why_admin"), "Admin because");
   assert.equal(ctx.agentLabel("replicas"), "Replicas");
-  assert.match(ctx.agentValue("2f6c-11aa", "uid"), /class="mono/);
-  assert.match(ctx.agentValue("192.0.2.10", "load_balancer_ip"), /class="mono/);
-  assert.doesNotMatch(ctx.agentValue("Restarting after a crash", "why_admin"), /mono/);
+  assert.match(ctx.agentValueHtml("2f6c-11aa", "uid"), /class="mono/);
+  assert.match(ctx.agentValueHtml("192.0.2.10", "load_balancer_ip"), /class="mono/);
+  assert.doesNotMatch(ctx.agentValueHtml("Restarting after a crash", "why_admin"), /mono/);
 });
 
 test("Settings › Updates says Check now everywhere", () => {

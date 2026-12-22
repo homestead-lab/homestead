@@ -96,7 +96,7 @@ window.resOpen = async (ns, name, reveal = false) => {
     const host = $("#res_events");
     if (host) host.innerHTML = events.length ? `<table class="tbl dense stack"><thead><tr><th>Type</th><th>Reason</th><th>Message</th><th>Count</th><th>Last</th></tr></thead><tbody>
       ${events.map(e => `<tr><td>${UI.chip(e.type, e.type === "Warning" ? "warn" : "neutral", { size: "slim" })}</td><td class="small">${esc(e.reason)}</td>
-        <td class="small">${esc(e.message)}</td><td class="mono">${e.count}</td><td class="small dim">${fmtWhen(e.last)}</td></tr>`).join("")}</tbody></table>`
+        <td class="small">${esc(e.message)}</td><td class="mono">${e.count}</td><td class="small dim">${fmtWhenHtml(e.last)}</td></tr>`).join("")}</tbody></table>`
       : "No recent events.";
   }, e => { const host = $("#res_events"); if (host) host.innerHTML = UI.callout("warn", "The events could not be read", esc(e.message)); });
 };

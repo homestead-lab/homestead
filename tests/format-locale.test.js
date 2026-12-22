@@ -35,7 +35,7 @@ test("date order and clock change immediately without shifting day keys or UTC t
   assert.equal(run("fmtAt(" + sample + ")"), year + "-03-14, 15:09");
   assert.equal(run('fmtDayKey("2026-12-13")'), "2026-12-13");
   assert.equal(run('fmtDayKey("soon")'), "soon");
-  assert.match(run("fmtNext(" + sample + ")"), /03-14 15:09:10 UTC/);
+  assert.match(run("fmtNextHtml(" + sample + ")"), /03-14 15:09:10 UTC/);
   Object.assign(prefs,{dateOrder:"day",clockFormat:"12"});
   assert.equal(run("fmtAt(" + sample + ")"), "14 Mar, 03:09 PM");
   assert.equal(run('fmtDayKey("2026-12-13")'), "13 Dec");

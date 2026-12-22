@@ -21,7 +21,7 @@ function page() {
   const ctx = { console, Promise, JSON, URLSearchParams, Date, location: { search: "", href: "http://example.com/" },
     STATE: { data: {}, q: "", view: "protect" }, document: { addEventListener() {}, getElementById: () => null, querySelector: () => null },
     $: () => null, moreMenu: () => "", meter: () => "", icon: () => "", tip: t => t, nextRun: () => "in 1 h",
-    fmtAt: String, fmtWhen: String, fmtDay: () => "19 Sept", bytesText: n => `${n} B`, CRON: { describe: c => c === "0 * * * *" ? "Every hour" : "Every day at 02:00" },
+    fmtAt: String, fmtWhenHtml: String, fmtDay: () => "19 Sept", bytesText: n => `${n} B`, CRON: { describe: c => c === "0 * * * *" ? "Every hour" : "Every day at 02:00" },
     DETAIL_KINDS: {}, HOVER_CARDS: {},
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;") };
   ctx.jsq = s => ctx.esc(JSON.stringify(s)); ctx.window = ctx;

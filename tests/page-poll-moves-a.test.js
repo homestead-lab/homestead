@@ -185,7 +185,7 @@ const job = state => ({ name: "import-camera-app", app: "camera-app", namespace:
 function importWorld(state = "running", { hangRefresh = false } = {}) {
   const calls = { refresh: 0 };
   const w = pageWorld(IMPORT, {
-    loadHardwareFeatures: async () => {}, paint() {}, menuButton: () => "", tip: () => "", defaultNamespace: () => "lab", fmtWhen: () => "",
+    loadHardwareFeatures: async () => {}, paint() {}, menuButton: () => "", tip: () => "", defaultNamespace: () => "lab", fmtWhenHtml: () => "",
     // app.js's refresh(): the page drawn again in place.
     refresh: () => { calls.refresh++; return hangRefresh ? new Promise(() => {}) : w.ctx.viewImport(); },
   });

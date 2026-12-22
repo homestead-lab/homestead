@@ -17,7 +17,7 @@ test("a Helm release's history shows when each revision was deployed in local ti
         updated: "2026-09-22T03:00:04.123456789Z" }] }) };
   ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
   ctx.jsArg = s => JSON.stringify(String(s ?? "")); ctx.jsq = s => ctx.esc(ctx.jsArg(s));
-  vm.runInContext(between(core, "const fmtUp", "const upChip"), ctx);
+  vm.runInContext(between(core, "const fmtUp", "const upChipHtml"), ctx);
   vm.runInContext(fs.readFileSync("web/js/views-helm.js", "utf8"), ctx);
   await ctx.helmRelease("media", "frigate");
   assert.match(body.innerHTML, /05:00/, "03:00 UTC is 05:00 in Berlin");
@@ -32,5 +32,5 @@ test("no view cuts a timestamp down with replace(\"T\", \" \")", () => {
       if (/\.replace\("T", " "\)/.test(line)) left.push(`${file}:${i + 1}`);
     });
   }
-  assert.deepEqual(left, [], "use fmtWhen() from core-format.js");
+  assert.deepEqual(left, [], "use fmtWhenHtml() from core-format.js");
 });

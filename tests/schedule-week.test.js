@@ -242,7 +242,7 @@ test("each run's When is its weekday, date and time in core.js's words, with its
   await ctx.viewScheduleWeek();
   const when = out.html.match(/<td data-label="When" class="nowrap" data-sort="(\d+)">(<span data-tip="[^"]+ UTC">[^<]+<\/span>)<\/td>/);
   assert.ok(when, "a dated run");
-  assert.equal(when[2], vm.runInContext(`fmtNext(${when[1]})`, ctx));
+  assert.equal(when[2], vm.runInContext(`fmtNextHtml(${when[1]})`, ctx));
 });
 
 test("the demo has a deliberate clash and a maintenance window to show", () => {

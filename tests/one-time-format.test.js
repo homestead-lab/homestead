@@ -10,7 +10,7 @@ const core = require("./helpers/core-source")();
 const { isDemoFile } = require("./helpers/demo-source");
 const ctx = { Date, Intl, esc: x => String(x ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;") };
 vm.createContext(ctx);
-vm.runInContext(between(core, "const fmtUp", "const upChip"), ctx);
+vm.runInContext(between(core, "const fmtUp", "const upChipHtml"), ctx);
 const run = src => vm.runInContext(src, ctx);
 const year = new Date().getFullYear();
 
@@ -22,15 +22,15 @@ test("a time this year has no year and no seconds; another year's says its year"
   assert.match(run(`fmtAt("2019-03-04T08:09:10Z")`), /2019/);
 });
 
-test("fmtWhen takes an API time as ISO text or epoch seconds, and gives UTC on hover", () => {
-  const iso = run(`fmtWhen("2019-03-04T08:09:10Z")`), secs = run(`fmtWhen(${Date.UTC(2019, 2, 4, 8, 9, 10) / 1000})`);
+test("fmtWhenHtml takes an API time as ISO text or epoch seconds, and gives UTC on hover", () => {
+  const iso = run(`fmtWhenHtml("2019-03-04T08:09:10Z")`), secs = run(`fmtWhenHtml(${Date.UTC(2019, 2, 4, 8, 9, 10) / 1000})`);
   assert.equal(secs, iso);
   assert.match(iso, /data-tip="2019-03-04 08:09:10 UTC"/);
   assert.match(iso, /ago/);
 });
 
 test("a future time is said in the same format, with its weekday and without ago", () => {
-  const next = run(`fmtNext(Date.now() + 3 * 86400e3)`);
+  const next = run(`fmtNextHtml(Date.now() + 3 * 86400e3)`);
   assert.doesNotMatch(next, /ago/);
   assert.match(next, /data-tip="[^"]+ UTC"/);
   assert.match(next, /Mon|Tue|Wed|Thu|Fri|Sat|Sun/);
@@ -70,7 +70,7 @@ test("no view formats a time itself", () => {
       if (/\.toLocale(Date|Time)?String\(/.test(line)) left.push(`${file}:${i + 1}`);
     });
   }
-  assert.deepEqual(left, [], "use fmtWhen, fmtAt, fmtNext, fmtDay or fmtClock from core-format.js");
+  assert.deepEqual(left, [], "use fmtWhenHtml, fmtAt, fmtNextHtml, fmtDay or fmtClock from core-format.js");
 });
 
 test("the uptime card's durations drop a zero second part too", () => {
@@ -101,10 +101,10 @@ test("ages under a minute read just now, durations under a minute say so", () =>
   assert.equal(run("fmtUp(30)"), "under a minute");
   assert.equal(run("fmtUp(90)"), "1m");
   assert.equal(run("fmtUp(0)"), "—");
-  const chip = between(core, "const upChip", "const svcUrl");
+  const chip = between(core, "const upChipHtml", "const svcUrl");
   vm.runInContext(chip, ctx);
-  assert.match(run("upChip(20)"), /<\/span>&lt;1m<\/span>$/);
-  assert.match(run("upChip(3700)"), /1h 1m<\/span>$/);
+  assert.match(run("upChipHtml(20)"), /<\/span>&lt;1m<\/span>$/);
+  assert.match(run("upChipHtml(3700)"), /1h 1m<\/span>$/);
 });
 
 /* Start on another host (deep sweep 13-13) said "14:05 UTC" with no day. */

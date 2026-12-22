@@ -123,7 +123,7 @@ const Timeline = (() => {
     }
     const entries = data.entries || [], shown = filter(entries, f);
     const row = e => `<tr class="tl-row">
-      <td data-label="When" class="nowrap" data-sort="${e.at}">${fmtWhen(e.at)}</td>
+      <td data-label="When" class="nowrap" data-sort="${e.at}">${fmtWhenHtml(e.at)}</td>
       <td data-label="Kind">${UI.chip(KINDS[e.kind]?.[2] || e.kind, e.tone, { size: "slim" })}</td>
       <td data-label="What">${esc(e.text)}${e.app || e.host ? `<span class="dim xs"> · ${[e.app, e.host].filter(Boolean).map(esc).join(" · ")}</span>` : ""}</td>
       <td data-actions>${e.href ? `<button type="button" class="btn sm"${open(e.href)}>Open</button>` : ""}</td></tr>`;

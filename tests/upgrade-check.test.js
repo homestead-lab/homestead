@@ -157,7 +157,7 @@ test("storage checks and cleanup are visible before the restart timeline", () =>
 
 test("only admins can review a running wait, and skipping requires a second click", async () => {
   const run = page();
-  run('$=()=>({}); can=()=>true; fmtNext=()=>"Wed 01:43"');
+  run('$=()=>({}); can=()=>true; fmtNextHtml=()=>"Wed 01:43"');
   run(fs.readFileSync("web/js/operations.js", "utf8"));
   const job = {id:"move",kind:"combination-move",status:"running",message:"15 hours left",
     move:{phase:"observing",completed:1,monitoring_until:200,steps:[
@@ -301,7 +301,7 @@ test("controller recovery keeps CDI complete and reviews only k3s and Multus", (
 
 test("a recovered probe puts the review on the first host and leaves the next host waiting", () => {
   const run = page();
-  run('$=()=>({}); can=()=>true; fmtNext=()=>"Wed 01:43"');
+  run('$=()=>({}); can=()=>true; fmtNextHtml=()=>"Wed 01:43"');
   run(fs.readFileSync("web/js/operations.js", "utf8"));
   const steps = ["k3s-2","k3s-1"].map(host => ({name:"Restart "+host,from:"1",to:"2",tested:false}));
   const html = run("operationCard")({id:"probe",kind:"combination-move",status:"running",

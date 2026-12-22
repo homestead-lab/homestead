@@ -20,7 +20,7 @@ function workloadDetailNotice(w, update) {
   if (problem) parts.push(UI.callout(problem.tone, `${w.name} ${problem.word}`, esc(problem.line)));
   if (pull) parts.push(pullBar(pull));
   if (update?.available && !updateOwner(update)) parts.push(UI.callout("info", "An image update is ready",
-    `${esc(imageShort(w.images))} has a newer build. <button type="button" class="linkish" data-need="operator" onclick="imageUpdateReview(${ns},${name})">Review the update ›</button>`));
+    `${esc(imageShortHtml(w.images))} has a newer build. <button type="button" class="linkish" data-need="operator" onclick="imageUpdateReview(${ns},${name})">Review the update ›</button>`));
   return parts.join("");
 }
 
@@ -172,7 +172,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS.app = key => {
     title: w.name,
     chipHtml: workloadStateChip(w),
     rows: [
-      ["Image", `<span class="mono xs">${imageShort(w.images) || "—"}</span>`, "box"],
+      ["Image", `<span class="mono xs">${imageShortHtml(w.images) || "—"}</span>`, "box"],
       ["Host", esc(workloadHost(w)), "node"],
       w.desired > 0 && w.uptime && ["Running for", esc(fmtUp(w.uptime)), "clock"],
       ["Updates", autoUpdateTag(w) || (update?.available ? UI.chip("Update ready", "warn", { size: "slim" }) : "Manual"), "update"],

@@ -151,7 +151,7 @@ function moveProgress(job, previous) {
         + (active && phase === "waiting" && child && previous !== false
           ? moveLogPanel(job, previous, ["failed","cancelled"].includes(component?.status)) : "")
         + (active && observing && job.status === "running" && job.move.monitoring_until
-          ? `<div class="combo-monitor"><span>Monitoring until ${fmtNext(job.move.monitoring_until * 1000)}</span>${
+          ? `<div class="combo-monitor"><span>Monitoring until ${fmtNextHtml(job.move.monitoring_until * 1000)}</span>${
             window.can?.("admin") ? UI.button("Skip remaining wait…", `reviewMoveRecovery(${jsArg(job.id)}, true)`,
               {size:"sm", attrs:'data-need="admin"'}) : ""}</div>` : "")
         + (step.tested ? "" : '<div class="combo-hint">Untested set · one-time approval</div>')};
@@ -232,7 +232,7 @@ function renderOperations() {
 
 function osMonitoringAction(monitor) {
   if (!window.can?.("admin") || !monitor?.token || monitor.until * 1000 <= Date.now()) return "";
-  return `<div class="combo-monitor"><span>Monitoring until ${fmtNext(monitor.until * 1000)}</span>`
+  return `<div class="combo-monitor"><span>Monitoring until ${fmtNextHtml(monitor.until * 1000)}</span>`
     + UI.button("Skip remaining wait…", `skipOsWait(${JSON.stringify(monitor)})`, {attrs:'data-need="admin"'}) + "</div>";
 }
 

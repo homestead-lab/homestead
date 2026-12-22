@@ -252,7 +252,7 @@ function protectBackups(backupVolumes, tgt) {
       <td><b>${esc(b.pvc || b.name)}</b>${b.exists ? "" : ` ${UI.chip("volume deleted", "warn", { tip: "The volume was deleted. Its backups are the only remaining copy of its data." })}`}
         <div class="dim xs mono">${esc(b.name)}</div></td>
       <td class="mono">${b.count}</td>
-      <td class="small dim">${fmtWhen(b.last_backup_at)}</td>
+      <td class="small dim">${fmtWhenHtml(b.last_backup_at)}</td>
       <td class="mono">${b.size_mb ? bytesText(b.size_mb * 1024 ** 2) : "—"}</td>
       <td data-actions>${actionBar([{ label: "Backups", run: `lhBackupList(${jsq(b.name)},${jsq(b.pvc || b.name)})` }])}</td></tr>`).join("")}
   </tbody></table></div></div>`
@@ -732,7 +732,7 @@ function backupTable(bks, vol, label) {
       <td>${UI.chip(b.state || "?", b.state === "Completed" ? "ok" : b.state === "Error" ? "bad" : "warn")}
           ${b.error ? `<div class="dim xs">${esc(b.error.slice(0, 80))}</div>` : ""}</td>
       <td class="mono">${esc(bytesText((b.size_mb || 0) * 1024 ** 2))}</td>
-      <td class="small dim">${fmtWhen(b.created)}</td>
+      <td class="small dim">${fmtWhenHtml(b.created)}</td>
       <td data-actions>${b.restorable ? "" : '<span class="dim xs">not ready</span> '}${actionBar([
         b.restorable ? { label: "Restore", icon: "rollback", run: `lhRestore(${jsq(b.name)},${jsq(label)})`, need: "admin" } : null,
         b.restorable ? { label: "Restore into app", icon: "rollback", run: `lhRestoreInto(${jsq(b.name)})`, need: "admin", tip: "Restore this backup and move the app that uses this volume onto it." } : null,
@@ -765,7 +765,7 @@ function backupDeleteReview(p, label) {
   const back = `<button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Back</button>`;
   return `${UI.lead("The backup is also removed from the backup target. It cannot be restored afterwards.")}
     ${UI.facts([["Volume", `<span${p.volume && p.volume !== vol ? ` data-tip="Longhorn volume ${esc(p.volume)}"` : ""}>${esc(vol)}</span>${p.volume_exists ? "" : " · deleted"}`],
-      ["Taken", fmtWhen(p.created)], ["State", esc(p.state || "unknown")], ["Restorable backups left", esc(p.restorable_left ?? 0)]])}
+      ["Taken", fmtWhenHtml(p.created)], ["State", esc(p.state || "unknown")], ["Restorable backups left", esc(p.restorable_left ?? 0)]])}
     ${p.blockers?.length ? UI.callout("bad", "This backup cannot be deleted now", `<ul class="ui-list">${p.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
       : `${last || ""}${UI.typedConfirm({ id: "bd_confirm", expect: p.name, button: "bd_go" })}`}
     ${UI.actions(back + (p.blockers?.length ? ""
@@ -1179,7 +1179,7 @@ window.lhRestoreInto = async (backup, storageClass = "") => {
   const managed = p.managed && p.managed.by;
   $("#mbody").innerHTML = `${UI.lead(`The backup is restored into a new volume, and ${esc(app)} is moved onto it. If the app does not start, Homestead moves it back automatically.`)}
     ${UI.facts([["App", `${esc(p.app.namespace)}/${esc(app)}`], ["Volume", `<span class="mono small">${esc(p.claim)}</span>`],
-      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", fmtWhen(p.created)]])}
+      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", fmtWhenHtml(p.created)]])}
     ${UI.steps([{ title: `Restore into ${p.new_claim}`, detailHtml: `${esc(app)} keeps running meanwhile` },
       { title: `Stop ${app}` }, { title: `Point ${p.mount.volume || "its volume"} at ${p.new_claim}` }, { title: `Start ${app}` },
       { title: p.check === "uptime" ? "Wait until it is ready and responds" : "Wait until it is ready and stays ready" }])}

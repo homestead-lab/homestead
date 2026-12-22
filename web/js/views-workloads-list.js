@@ -86,8 +86,8 @@ function imageShortLabel(ref) {
   const pinned = name.match(/^(.*@sha256:)([0-9a-f]+)$/);
   return pinned ? `${pinned[1]}${pinned[2].slice(0, 12)}${pinned[2].length > 12 ? "…" : ""}` : name;
 }
-const imageTitle = images => esc((images || []).map(imageLabel).join(" · "));
-const imageShort = images => (images || []).map(i => esc(imageShortLabel(i))).join(" · ");
+const imageTitleHtml = images => esc((images || []).map(imageLabel).join(" · "));
+const imageShortHtml = images => (images || []).map(i => esc(imageShortLabel(i))).join(" · ");
 
 /* Show what containerd will resolve without changing what the user entered. */
 function imagePullRef(ref) {
@@ -338,12 +338,12 @@ function workloadCard(w) {
           ${UI.chip(`${w.ready}/${w.desired}`, ok ? "ok" : off ? "neutral" : "bad")}</div>
         </div>
         <div class="wmeta">
-          <div><div class="dim xs">UPTIME</div>${w.uptime ? upChip(w.uptime) : '<span class="dim">—</span>'}</div>
+          <div><div class="dim xs">UPTIME</div>${w.uptime ? upChipHtml(w.uptime) : '<span class="dim">—</span>'}</div>
           <div><div class="dim xs" data-tip="Current use. 100% is one fully used CPU core.">CPU</div><div class="mono small">${workloadCpuPercent(w.cpu)}</div></div>
           <div><div class="dim xs" data-tip="Memory in use now">RAM</div><div class="mono small">${workloadMemory(w.mem_mb)}</div></div>
           <div><div class="dim xs">ACCESS</div><div class="waccess">${accessPorts(w.ports)}</div></div>
         </div>
-        <div class="dim xs mono wimg"><span class="wimage-name" title="${imageTitle(w.images)}">${imageShort(w.images)}</span>
+        <div class="dim xs mono wimg"><span class="wimage-name" title="${imageTitleHtml(w.images)}">${imageShortHtml(w.images)}</span>
           <span class="wimage-hardware">${hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []), w.site)}</span></div>
         ${answerCardRow(w)}
         ${workloadReleasedRow(w)}
@@ -659,5 +659,5 @@ window.wlScaleGo = async (ns, name, n, confirmed = false, reviewed = false) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, notFollowedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
+  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitleHtml, imageShortHtml, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, notFollowedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
 };

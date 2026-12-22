@@ -37,13 +37,13 @@ function jobOwner(j) {
 const JOB_RESULT = { ok: ["ok", "succeeded"], failed: ["bad", "failed"], running: ["info", "running"],
   never: ["neutral", "never run"], unknown: ["warn", "unknown"] };
 function jobResult(j) {
-  const last = `<div>${fmtWhen(j.last)}</div>`;
+  const last = `<div>${fmtWhenHtml(j.last)}</div>`;
   if (!j.result) return last;
   const [tone, word] = JOB_RESULT[j.result] || JOB_RESULT.unknown;
   return `${last}<div>${UI.chip(word, tone, { size: "slim", tip: j.result_reason || "" })}${j.missed
     ? " " + UI.chip("did not run", "warn", { size: "slim", tip: "It was due to start a run that has not started" }) : ""}</div>${
     j.result === "failed" && j.result_reason ? `<div class="dim xs">${esc(j.result_reason)}</div>` : ""}${
-    j.result !== "ok" && j.last_success ? `<div class="dim xs">last succeeded ${fmtWhen(j.last_success)}</div>` : ""}`;
+    j.result !== "ok" && j.last_success ? `<div class="dim xs">last succeeded ${fmtWhenHtml(j.last_success)}</div>` : ""}`;
 }
 /* State (#919): how the job is doing, the worst that applies - failed, did not
    run, unknown, running, paused, ok. Unknown, in amber, when Homestead cannot
