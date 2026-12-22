@@ -79,11 +79,15 @@ the address, is forgotten by itself. The "not answering" page is served as a
 
 **An update is stuck with "invalid controller count".** Longhorn refuses a
 second pod mounting Homestead's data volume on a migratable class while the old
-pod still has it. Scale to zero, let the volume detach, then back to one:
+pod still has it. Note the number of copies, scale to zero, let the volume
+detach, then scale back to that number, at least 1 (`lab` for the manifest
+install, the release's namespace for Helm):
 
 ```bash
+kubectl -n lab get deployment/homestead -o jsonpath='{.spec.replicas}{"\n"}'
 kubectl -n lab scale deployment/homestead --replicas=0
-kubectl -n lab scale deployment/homestead --replicas=1
+kubectl -n longhorn-system get volumes.longhorn.io  # wait until it is detached
+kubectl -n lab scale deployment/homestead --replicas=<number>
 ```
 
 Current releases replace Homestead with the Recreate strategy, which avoids
@@ -186,16 +190,19 @@ minutes, the probe on that host stops Homestead and waits for the volume to
 detach. If Homestead's pods are still there after a minute, it removes them
 outright. Then it starts Homestead again with the number of copies it had.
 Whatever happens, Homestead is started again within ten minutes, and an alert
-says what was done. By hand, stop Homestead, wait for the volume to detach,
-and start it again. Remove pods left from before the restart if they hold the
-volume:
+says what was done. When the watchdog has nothing to look after, **Settings →
+Homestead → Node probe version** says so, and why. By hand, note the number
+of copies, stop Homestead, wait for the volume to detach, and start that number
+again, at least 1. Remove pods left from before the restart if they hold the
+volume (`lab` for the manifest install, the release's namespace for Helm):
 
 ```bash
+kubectl -n lab get deployment/homestead -o jsonpath='{.spec.replicas}{"\n"}'
 kubectl -n lab scale deployment/homestead --replicas=0
 kubectl -n lab get pods -l app=homestead            # any left after a minute:
 kubectl -n lab delete pod <name> --force --grace-period=0
 kubectl -n longhorn-system get volumes.longhorn.io  # wait until it is detached
-kubectl -n lab scale deployment/homestead --replicas=1
+kubectl -n lab scale deployment/homestead --replicas=<number>
 ```
 
 For this, the node probe has its own account, `homestead-nodeprobe`, with a

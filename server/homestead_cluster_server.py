@@ -403,6 +403,11 @@ def _shutdown_send(method, path, body=None, **kwargs):
     return _ksend(method, path, body, **kwargs, shutdown_bypass=True)
 
 
+# How often a start asks again when only Homestead's own pod, which names the data volume to the
+# watchdog, could not be read. Then it goes on: the VM placement helper's update waits behind this.
+OWN_POD_AGAIN = 3
+
+
 def _upgrade_node_probe():
     """Finish the upgrade the image cannot finish by itself.
 
@@ -414,25 +419,21 @@ def _upgrade_node_probe():
     here too, so the pages never wait on one (#705).
     """
     NODES.start_probes()
-    SETTLE.settle("node probe", _probe_once)
+    again = iter(range(OWN_POD_AGAIN))
+    SETTLE.settle("node probe", lambda: _probe_once(again))
     try:
-        for attempt in range(7):
-            with self_data_activity():
-                result = ALLOCATION_PROBE.reconcile(HOMESTEAD_VERSION)
-            if result["state"] != "waiting" or attempt == 6:
-                break
-            # Background read-only waiting, never retry an uncertain PATCH.
-            time.sleep(10)
-        if result["state"] in ("updated", "review", "waiting"):
+        result = ALLOCATION_PROBE.follow_rollout(HOMESTEAD_VERSION, LEADER.is_leader, self_data_activity)
+        if result["state"] in ("updated", "unconfirmed", "review", "removed", *ALLOCATION_PROBE.WAITS):
             print(f"VM placement checks: {result['detail']}", flush=True)
     except Exception:
         print("The VM placement helper was not updated. Review its settings in Cluster > Add-ons.", flush=True)
 
 
-def _probe_once():
+def _probe_once(again=iter(())):
     """One try at the probe's upgrade; it raises while the API has not
     answered (homestead_settle tries again). A refusal (403) will not change:
-    settled, as an absent probe is."""
+    settled, as an absent probe is. Homestead's own pod unread is asked again
+    too, once for each item left in again: the watchdog may have nothing to look after."""
     with self_data_activity():
         result = PROBE.reconcile(HOMESTEAD_VERSION)
     unread = result["state"] == "unknown" and PROBE.shipped_scripts() and PROBE.UNREAD[0] != "HTTP 403"
@@ -440,6 +441,8 @@ def _probe_once():
         raise RuntimeError(result["detail"])
     if result["state"] == "updated":
         print(f"node probe: {result['detail']}", flush=True)
+    if PROBE.POD_UNREAD[0] and next(again, None) is not None:
+        raise RuntimeError(f"Homestead's own pod could not be read ({PROBE.POD_UNREAD[0]})")
     return True
 
 
