@@ -45,6 +45,7 @@ import re
 import threading
 import time
 
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import homestead_routes
 import homestead_shared as SHARED
@@ -656,8 +657,8 @@ ROUTES = {
     # A plain value's before and after, as Resources shows it to the role (an address's login hidden).
     ("POST", "/api/changes/undo/preview"): ("operator", lambda request: MASKS.for_role(request.role, undo_preview(request.body))),
     ("POST", "/api/changes/undo"): ("operator", lambda request: MASKS.for_role(request.role, undo(request.body))),
-    ("GET", "/api/changes"): ("viewer", lambda request: MASKS.for_role(request.role, {"entries": history(
-        (request.query.get("ns") or [""])[0] or None, (request.query.get("name") or [""])[0] or None)})),
+    ("GET", "/api/changes"): ("viewer", lambda request: LOG_VIEW.changes(request.role, MASKS.for_role(request.role, {
+        "entries": history((request.query.get("ns") or [""])[0] or None, (request.query.get("name") or [""])[0] or None)}))),
 }
 
 

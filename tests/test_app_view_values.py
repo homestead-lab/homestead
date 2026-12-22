@@ -7,7 +7,11 @@ environment values, the seed files an init container copies from a
 ConfigMap, and that container's command line. A role that can save the form
 gets the real values, so it never saves a mask over a value; a save that
 sends a hidden address anyway is refused, and one that sends the form back
-unchanged changes nothing."""
+unchanged changes nothing.
+
+A role below the one that saves the form also reads it without the
+passwords and tokens the Logs view hides from it, by the same rule
+(homestead_log_view)."""
 import copy
 import json
 import sys
@@ -256,6 +260,190 @@ class SavingAHiddenAddress(Base):
         self.assertEqual(typed, self.form("admin")["containers"][0]["env"]["DATABASE_URL"])
 
 
+PW = ["pw-" + word for word in ("env-5", "flag-6 with-a-space", "word-7", "file-8", "line-9", "both-10 spaced", "curl-11")]
+MASKED = "••••••"
+CONF = f"title: Our wiki\ndb_password: {PW[4]}\nmax_tokens: 512\n"
+CONF_SHOWN = "title: Our wiki\ndb_password: •••\nmax_tokens: 512\n"
+
+
+class PlainPasswords(Base):
+    """An app started with passwords and tokens written out."""
+
+    def setUp(self):
+        super().setUp()
+        spec = self.store.objects[DEP]["spec"]["template"]["spec"]
+        spec["containers"][0]["env"] += [
+            {"name": "DB_PASSWORD", "value": PW[0]}, {"name": "EXTRA_ARGS", "value": f"--api-token {PW[2]} --port 80"},
+            {"name": "EMPTY_TOKEN", "value": ""}, {"name": "MAX_UPLOAD", "value": "512"}, {"name": "KEYBOARD", "value": "gb"},
+            {"name": "COMPASS", "value": "north"}, {"name": "OPTIONS", "value": "status=token=[1,2]=;x"}, {"name": "WELCOME", "value": "Ask at the desk"}]
+        spec["initContainers"][0].update(command=["prepare", "--admin-password", PW[1], "--copies", "3"],
+                                         args=[f"db_password={PW[5]}", "/seed/start.sh"])
+        self.store.objects[SEED]["data"].update({"admin-password": PW[3], "conf.yaml": CONF})
+
+    def seeds(self, role):
+        return {row["key"]: row for row in self.form(role)["seed_configs"]}
+
+    def assertHidden(self, answer, note=None):
+        text = json.dumps(answer, ensure_ascii=False)
+        for secret in (*PW, *(word for said in PW for word in said.split())):
+            self.assertNotIn(secret, text, note)
+
+    def save(self, **cfg):
+        WEDIT.edit_workload({"ns": "lab", "name": "wiki", **cfg})
+
+    def save_env(self, env):
+        self.save(containers=[{"original_name": "wiki", "name": "wiki", "env": env}])
+
+
+class AViewerOfPlainPasswords(PlainPasswords):
+    def test_reads_none_of_them_anywhere_in_the_form(self):
+        for role in ("viewer", None):
+            self.assertHidden(self.form(role), role)
+
+    def test_a_variable_named_as_a_secret_shows_that_it_has_a_value(self):
+        payload = self.form("viewer")
+        for env in (payload["env"], payload["containers"][0]["env"]):
+            self.assertEqual(MASKED, env["DB_PASSWORD"])
+            self.assertEqual("", env["EMPTY_TOKEN"])
+            self.assertEqual("--api-token ••• --port 80", env["EXTRA_ARGS"])
+
+    def test_ordinary_variables_read_as_written(self):
+        env = self.form("viewer")["containers"][0]["env"]
+        self.assertEqual({"MAX_UPLOAD": "512", "KEYBOARD": "gb", "COMPASS": "north", "HELP_URL": PLAIN_URL, "TZ": "UTC"},
+                         {key: env[key] for key in ("MAX_UPLOAD", "KEYBOARD", "COMPASS", "HELP_URL", "TZ")})
+
+    def test_an_argument_is_hidden_whole_and_the_rest_of_the_command_stays(self):
+        self.assertEqual("prepare --admin-password ••• --copies 3 db_password=••• /seed/start.sh",
+                         self.seeds("viewer")["title"]["command"])
+
+    def test_a_seed_file_keeps_its_ordinary_lines(self):
+        seeds = self.seeds("viewer")
+        self.assertEqual(CONF_SHOWN, seeds["conf.yaml"]["value"])
+        self.assertEqual(MASKED, seeds["admin-password"]["value"])
+        self.assertEqual("Our wiki", seeds["title"]["value"])
+
+    def test_a_private_key_is_hidden_in_a_seed_file_and_kept_when_sent_back(self):
+        head, tail = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
+        for lead, end, note in (("tls: |\n  ", "\nport: 80\n", "closed"), ("", None, "cut short")):
+            body = f"{lead}{head}\n  MIIabc123\n  def456\n  " + (tail + end if end else "")
+            with self.subTest(note):
+                self.store.objects[SEED]["data"] = {"tls.key": body}
+                shown = self.seeds("viewer")["tls.key"]["value"]
+                self.assertNotIn("abc123", shown)
+                self.assertNotIn("def456", shown)
+                self.assertIn(head + "\n  ••• (private key)\n  ", shown)
+                self.assertTrue(shown.endswith(tail + end if end else "\n  "), shown)
+                self.save(seed_configs=[{"init_container": "seed", "config_map": "wiki-seed", "key": "tls.key", "value": shown}])
+                self.assertEqual(body, self.store.objects[SEED]["data"]["tls.key"])
+                self.assertEqual(body, self.seeds("operator")["tls.key"]["value"])
+
+    def test_form_and_history_agree_on_more_names_for_a_password(self):
+        names = ("SMTP_PASS1", "DB_PASS2", "BASIC_AUTH", "SMTP_AUTH", "REDIS_AUTH", "AUTH", "WG_PSK", "PRESHARED_KEY", "CREDS", "PIN")
+        ordinary = {"AUTH_ENABLED": "true", "PIN_COUNT": "3", "ENABLE_AUTH": "yes", "LED_PIN": "17", "DOOR_PIN": "22",
+                    "PROXY_AUTH": "header", "FORWARD_AUTH": "http://auth.example.com:9091/api/verify", "DISABLE_PASSWORD_LOGIN": "true"}
+        self.store.objects[DEP]["spec"]["template"]["spec"]["containers"][0]["env"] = [
+            *({"name": name, "value": PW[2]} for name in names), *({"name": k, "value": v} for k, v in ordinary.items())]
+        self.assertEqual({**dict.fromkeys(names, MASKED), **ordinary}, self.form("viewer")["env"])
+        rows = [{"field": f"wiki: env {name}", "before": None, "after": PW[2]} for name in names]
+        entry = {**TheChangesTab.ENTRY, "changes": rows + [{"field": "wiki: env PIN_COUNT", "before": None, "after": "3"}]}
+        with mock.patch.object(TheChangesTab, "ENTRY", entry):
+            seen = TheChangesTab().changes("viewer")["entries"][0]["changes"]
+        self.assertEqual(["(hidden, changed)"] * len(names) + ["3"], [row["after"] for row in seen])
+        self.save_env(self.form("operator")["env"])
+        self.assertEqual({"DISABLE_PASSWORD_LOGIN"}, {key.partition(".")[2] for path, obj in self.store.objects.items()
+                                                      if "/secrets/" in path for key in obj["data"]})
+
+    def test_the_form_hides_what_the_logs_hide(self):
+        import homestead_log_view as LOG_VIEW
+        for said in (f"--api-token {PW[2]}", f"password={PW[2]}", f"curl -u wiki:{PW[6]} https://example.com",
+                     f"Authorization: Bearer {PW[2]}-0123456789abcdef", "tokens: 512", "user@example.com"):
+            self.store.objects[DEP]["spec"]["template"]["spec"]["containers"][0]["env"] = [{"name": "NOTE", "value": said}]
+            self.store.objects[SEED]["data"] = {"note": said}
+            self.assertEqual(LOG_VIEW.text(said), self.form("viewer")["env"]["NOTE"])
+            self.assertEqual(LOG_VIEW.text(said), self.seeds("viewer")["note"]["value"])
+
+
+class ARoleThatCanSavePlainPasswords(PlainPasswords):
+    def test_reads_and_saves_them_as_before(self):
+        for role in ("operator", "admin"):
+            payload = self.form(role)
+            self.assertEqual(PW[0], payload["env"]["DB_PASSWORD"], role)
+            self.assertIn(PW[1], payload["seed_configs"][0]["command"], role)
+            self.assertEqual(CONF, self.seeds(role)["conf.yaml"]["value"], role)
+        self.save_env(payload["env"])
+        self.assertEqual(payload["env"], self.form("operator")["env"])
+
+
+class AnOperatorOnAnAdminsAppWithPlainPasswords(PlainPasswords):
+    service_account = "robot"
+
+    def test_reads_them_as_before_with_the_logins_hidden(self):
+        payload = self.form("operator")
+        self.assertEqual(PW[0], payload["env"]["DB_PASSWORD"])
+        self.assertEqual(DB_SHOWN, payload["env"]["DATABASE_URL"])
+        self.assertEqual(CONF, self.seeds("operator")["conf.yaml"]["value"])
+
+
+class SavingAHiddenPassword(PlainPasswords):
+    def test_the_whole_form_as_a_viewer_reads_it_keeps_what_is_stored(self):
+        before, files = self.form("admin")["env"], copy.deepcopy(self.store.objects[SEED]["data"])
+        shown = self.form("viewer")
+        self.save(containers=[{key: shown["containers"][0][key] for key in ("original_name", "name", "image", "env")}],
+                  seed_configs=shown["seed_configs"], icon=shown.get("icon"))
+        self.assertEqual(before, self.form("admin")["env"])
+        self.assertEqual(files, self.store.objects[SEED]["data"])
+        # Now in the app's own Secret: sent back once more, still kept.
+        self.save_env(self.form("viewer")["env"])
+        self.assertEqual(before, self.form("admin")["env"])
+
+    def test_one_line_changed_in_a_hidden_seed_file_is_refused(self):
+        for key, value in (("conf.yaml", CONF_SHOWN.replace("Our", "My")), ("title", MASKED), ("title", "password=•••")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "hidden"):
+                self.save(seed_configs=[{"init_container": "seed", "config_map": "wiki-seed", "key": key, "value": value}])
+        self.assertEqual([], self.store.sent)
+
+    def test_no_field_saves_a_placeholder(self):
+        for change in ({"env": {"DB_PASSWORD": "•••"}}, {"env": {"NEW_PASSWORD": MASKED}}, {"env": {"TZ": MASKED}},
+                       {"env": {"EXTRA_ARGS": "--api-token ••• --port 81"}}, {"env": {"NOTE": "password=•••"}},
+                       {"image": "x:password=•••"}, {"name": "•••"},
+                       {"new": True, "name": "side", "image": "x:1", "env": {"DB_PASSWORD": MASKED}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.save(containers=[{**({} if change.get("new") else {"original_name": "wiki", "name": "wiki"}), **change}])
+        with self.assertRaisesRegex(ValueError, "hidden"):
+            self.save(icon="https://img.example.com/logo.png?note=password=•••")
+        self.assertEqual([], self.store.sent)
+
+    def test_the_refusal_says_what_the_text_stands_for(self):
+        with self.assertRaisesRegex(ValueError, "DB_PASSWORD holds •••, which stands for a hidden value and can't be saved. Type the real"):
+            self.save_env({"DB_PASSWORD": "x•••"})
+
+    def seed(self, value, key="conf.yaml"):
+        self.save(seed_configs=[{"init_container": "seed", "config_map": "wiki-seed", "key": key, "value": value}])
+
+    def test_a_seed_file_that_holds_such_text_itself_can_be_edited_around_it(self):
+        data = self.store.objects[SEED]["data"]
+        data["conf.yaml"] = own = f"title: Our wiki\nnote: ••• here\ndb_password: {PW[4]}\n"
+        edited = own.replace("Our", "My")
+        self.seed(edited)
+        self.assertEqual(edited, self.store.objects[SEED]["data"]["conf.yaml"])
+        self.store.sent.clear()
+        for value in (own.replace(PW[4], "•••"), edited.replace("••• here", "gone").replace(PW[4], "•••"),
+                      edited + "more: •••\n", edited.replace("here", "there")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "holds •••"):
+                self.seed(value)
+        # A line that reads the same as one that hides a value cannot be told from it.
+        self.store.objects[SEED]["data"]["conf.yaml"] = f"a:\n  password: •••\nb:\n  password: {PW[4]}\n"
+        with self.assertRaisesRegex(ValueError, "holds •••"):
+            self.seed("a:\n  password: x\nb:\n  password: •••\n")
+        self.assertEqual([], self.store.sent)
+
+    def test_a_new_password_is_saved(self):
+        self.save_env({**self.form("viewer")["env"], "DB_PASSWORD": "pw-" + "new-12"})
+        after = self.form("admin")["env"]
+        self.assertEqual("pw-" + "new-12", after["DB_PASSWORD"])
+        self.assertEqual(DB_URL, after["DATABASE_URL"])
+
+
 class AnAgentsKey(Base):
     """get_container_settings: a key that cannot save the settings sees what
     a viewer sees, whatever its role."""
@@ -286,6 +474,22 @@ class AnAgentsKey(Base):
         self.assertEqual(DB_URL, answer["containers"][0]["env"]["DATABASE_URL"])
 
 
+class AnAgentsKeyAndPlainPasswords(PlainPasswords):
+    settings = AnAgentsKey.settings
+
+    def setUp(self):
+        super().setUp()
+        bound = mock.patch.dict(TOOLS._bound)
+        bound.start()
+        self.addCleanup(bound.stop)
+        TOOLS.bind(ROUTE_POLICY.role, lambda m, p, b: None, self.store.read, lambda *a: None)
+
+    def test_a_viewer_s_key_reads_none_and_an_operator_s_reads_them(self):
+        self.assertHidden(self.settings("viewer", ["read"]))
+        answer = self.settings("operator", ["containers:manage", "containers:control", "read"])
+        self.assertEqual(PW[0], answer["env"]["DB_PASSWORD"])
+
+
 class TheChangesTab(unittest.TestCase):
     """GET /api/changes (and get_change_history) shows a plain value's before and
     after: below the reveal role, as Resources shows them."""
@@ -307,6 +511,24 @@ class TheChangesTab(unittest.TestCase):
             self.assertEqual(DB_SHOWN, rows[0]["after"], role)
             self.assertEqual(PLAIN_URL, rows[1]["after"], role)
 
+    ROWS = [{"field": "wiki: command", "before": None, "after": f"serve --db-password {PW[2]} --port 80"},
+            {"field": "wiki: env JWT", "before": PW[0], "after": "from Secret wiki-env (JWT)"},
+            {"field": "wiki: env EXTRA_ARGS", "before": "--port 80", "after": f"password={PW[2]} --port 80"},
+            {"field": "wiki: env DB_PASSWORD", "before": "(hidden)", "after": "(hidden, changed)"},
+            {"field": "wiki: env JWT_PEPPER", "before": None, "after": PW[0]},
+            {"field": "wiki: image", "before": "example/wiki:1.0", "after": "example/wiki:1.1"}]
+
+    def test_a_viewer_reads_no_password_in_a_change_and_an_operator_does(self):
+        with mock.patch.dict(self.ENTRY, {"changes": self.ROWS}):
+            seen = {role: self.changes(role)["entries"][0]["changes"] for role in ("viewer", None, "operator", "admin")}
+        self.assertEqual(self.ROWS, seen["operator"])
+        self.assertEqual(self.ROWS, seen["admin"])
+        self.assertEqual(seen["viewer"], seen[None])
+        self.assertEqual([(None, "serve --db-password ••• --port 80"), ("(hidden)", "from Secret wiki-env (JWT)"),
+                          ("--port 80", "password=••• --port 80"), ("(hidden)", "(hidden, changed)"),
+                          (None, "(hidden, changed)"), ("example/wiki:1.0", "example/wiki:1.1")],
+                         [(row["before"], row["after"]) for row in seen["viewer"]])
+
     def test_the_undo_review_shows_the_same(self):
         rows = self.ENTRY["changes"]
         plan = lambda body: ({}, {}, copy.deepcopy(rows), {}, {"action": "change-undo"})
@@ -321,6 +543,30 @@ class TheChangesTab(unittest.TestCase):
 
     def test_an_admin_sees_them(self):
         self.assertEqual(DB_URL, self.changes("admin")["entries"][0]["changes"][0]["after"])
+
+
+class TheMonitoringPath(unittest.TestCase):
+    """The path an app is checked at, in the Apps list and on Uptime, as the form shows it."""
+
+    PATH, SHOWN = "/health?token=" + "tk-path-1", "/health?token=•••"
+
+    def test_the_apps_list_shows_it_as_the_form_does(self):
+        rows = [{"name": "wiki", "answer_check": self.PATH}, {"name": "x", "answer_check": "/ok?page=1"}, {"name": "y"}]
+        route = server.WORKLOADS.ROUTES[("GET", "/api/workloads")][1]
+        with mock.patch.object(server.WORKLOADS.ROUTER, "page", lambda key, fn: rows):
+            seen = {role: route(ROUTER.Request("GET", "/api/workloads", {}, {}, "someone", role)) for role in ("viewer", "operator")}
+        self.assertEqual([self.SHOWN, "/ok?page=1", None], [row.get("answer_check") for row in seen["viewer"]])
+        self.assertIs(rows, seen["operator"])
+        self.assertEqual(self.PATH, rows[0]["answer_check"], "the kept rows are not changed")
+
+    def test_uptime_shows_it_so_too(self):
+        import homestead_uptime as UPTIME
+        answer = {"apps": [{"target": "http://192.0.2.4:80" + self.PATH, "reason": "checked at " + self.PATH}]}
+        with mock.patch.object(UPTIME, "overview", lambda: answer):
+            seen = {role: json.dumps(UPTIME.ROUTES[("GET", "/api/uptime")][1](
+                ROUTER.Request("GET", "/api/uptime", {}, {}, "someone", role))) for role in ("viewer", "operator")}
+        self.assertNotIn("tk-path-1", seen["viewer"])
+        self.assertIn("tk-path-1", seen["operator"])
 
 
 class TheEventsPage(unittest.TestCase):

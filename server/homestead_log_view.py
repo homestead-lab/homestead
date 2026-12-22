@@ -33,6 +33,9 @@ last lines kept from a restart) and the output of Homestead's own jobs. A
 search or a try matches the text as shown. The log alerts themselves (the
 leader's rounds) match the text as written: they hold counts, never lines.
 
+The Edit form and the history of changes show such a role an app's settings
+by the same rule: form() and changes().
+
 What Kubernetes says of a pod, a volume or an app (message()) often ends
 with what the app printed. Those lists are read once for everyone, so it is
 hidden by the same rule for every role. What the app printed an operator
@@ -47,7 +50,8 @@ a variable (MAX_TOKENS=512), which the Edit form hides too.
 
 Out of scope: base64 blobs, a credential in prose ("the password is x"), a
 value that goes on after a space without quotes, one printed over several
-lines (a private key), one under a key that says nothing of it (key=x, -p x),
+lines (but a private key's block in a setting or a seed file is hidden
+whole), one under a key that says nothing of it (key=x, -p x),
 and a login without a scheme whose password holds a "/". A line with
 nothing to hide is left exactly as written.
 
@@ -162,6 +166,10 @@ NOT_PLAIN = ("hook", "service", "push", "notify", "ntfy", "gotify", "apprise", "
 # quote at a word's edge.
 JSON_AFTER = re.compile(r"((?:[^ \t{\[]+[ \t]+)?)[{\[]")
 QUOTE_EDGE = re.compile(r'(?:(?<=[ \t])|^)"|"(?=[ \t]|$)')
+# A variable's field in the history of changes, and what it says there that
+# is no value (homestead_changes).
+ENV_FIELD = re.compile(r"(?:^|: )env (.+)$")
+NOT_A_VALUE = re.compile(r"\(hidden(?:, changed)?\)|from (?:Secret|ConfigMap) \S+ \(\S+\)|from the pod's own fields")
 # A private key as text, from its first line to its last.
 KEY_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----")
 KEY_END = re.compile(r"-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----")
@@ -563,6 +571,80 @@ def blocks(said):
         else:
             out.append(inside)
     return "".join(out) + said[done:]
+
+
+def named(name, value):
+    """A variable's value, or a seed file's text, as such a role reads it:
+    nothing of it when its name says it is a password or a token."""
+    if not isinstance(value, str) or not value:
+        return value
+    if names_a_secret(name) and not _ordinary(name, value):
+        return ENVSEC.MASK
+    return text(blocks(MASKS.strip_url_secrets(value)))
+
+
+def variable(name, value):
+    """named() for a variable, whose name also counts as saving the form counts it."""
+    secret = value and ENVSEC.secretish(name) and not _ordinary(str(name), str(value))
+    return ENVSEC.MASK if secret else named(str(name), value)
+
+
+def arguments(given):
+    """A command and its arguments on one line, as such a role reads them.
+    Each is known whole here, so a value with spaces in it is hidden whole."""
+    out, follows = [], False
+    for said in map(str, given):
+        key, equals, value = said.partition("=")
+        if follows and said and not said.startswith("-"):
+            said = HIDDEN
+        elif equals and value and KEY_CHARS.fullmatch(key) and names_a_secret(key) and not _ordinary(key, value):
+            said = f"{key}={HIDDEN}"
+        follows = said.startswith("--") and bool(KEY_CHARS.fullmatch(said)) and names_a_secret(said)
+        out.append(said)
+    return text(blocks(MASKS.strip_url_secrets(" ".join(out))))
+
+
+def form(payload, deployment):
+    """The Edit form (workload_edit_payload) as such a role reads it, in
+    place; returns it. Every text in it is masked; a variable and a seed
+    file by its name too, and an init container's command by argument."""
+    ENVSEC.read_only(payload)
+    containers, seeds = payload.get("containers") or [], payload.get("seed_configs") or []
+    # Each value is masked once, as a save compares it (a second look at
+    # masked text can take more of it): these apart from the rest.
+    shown = [{key: variable(key, value) for key, value in (container.pop("env", None) or {}).items()}
+             for container in containers]
+    payload.update(env={}, seed_configs=[])
+    in_place(payload)
+    for container, env in zip(containers, shown):
+        container["env"] = env
+    payload["env"] = shown[0] if shown else {}
+    pod = deployment["spec"]["template"]["spec"]
+    commands = {init.get("name", ""): (init.get("command") or []) + (init.get("args") or [])
+                for init in pod.get("initContainers") or []}
+    payload["seed_configs"] = [{**seed, "value": named(seed["key"], seed["value"]),
+                                "command": arguments(commands.get(seed["init_container"], []))} for seed in seeds]
+    return payload
+
+
+def changes(role, answer):
+    """The history of changes (its entries, each with its changes) as role
+    reads it: for_role(), and a variable by its name too."""
+    if reads_as_written(role):
+        return answer
+    answer = copy.deepcopy(answer)
+    for entry in answer.get("entries") or []:
+        for row in entry.get("changes") or []:
+            found = ENV_FIELD.search(str(row.get("field") or ""))
+            for side, hidden in (("before", "(hidden)"), ("after", "(hidden, changed)")):
+                said = row.get(side)
+                if not isinstance(said, str) or not said:
+                    continue
+                if found and not NOT_A_VALUE.fullmatch(said) and variable(found.group(1), said) == ENVSEC.MASK:
+                    row[side] = hidden
+                else:
+                    row[side] = blocks(said)
+    return in_place(answer)
 
 
 def viewable(workloads, role, apps=()):
