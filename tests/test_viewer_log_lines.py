@@ -27,15 +27,18 @@ import homestead_agent_tools as TOOLS
 import homestead_cluster as CLUSTER
 import homestead_cluster_server as CLUSTER_SERVER
 import homestead_container_diagnostics as DIAG
+import homestead_container_import as CONTAINER_IMPORT
 import homestead_env_secrets as ENVSEC
 import homestead_gitops as GITOPS
 import homestead_imports as IMPORTS
 import homestead_logalerts as LA
 import homestead_logsearch as LOGSEARCH
+import homestead_names as NAMES
 import homestead_operations as OPS
 import homestead_restarts as RESTARTS
 import homestead_route_policy as ROUTE_POLICY
 import homestead_storage as STORAGE
+import homestead_unraid_vms as DISKS
 import homestead_update_rollouts as ROLLOUTS
 import homestead_workloads as WL
 import server  # (binds the route table the agent tools call through)
@@ -861,6 +864,27 @@ class HomesteadsOwnJobs(unittest.TestCase):
             self.assertNotIn(secret, shown["viewer"])
         self.assertIn(ORDINARY[0], shown["viewer"])
         self.assertEqual(TEXT, shown["operator"])
+
+    def test_a_failed_import_s_line_is_shown_by_the_same_rule(self):
+        """Hidden before the line is cut to its length, perhaps inside an address."""
+        line = "x" * 190 + " https://app:" + SECRETS[0] + "z" * 40 + "@nas.example.com/share"
+        job = {"metadata": {"name": "import-wiki", "namespace": "lab", "labels": {NAMES.key("task"): "import"}},
+               "status": {"failed": 1}}
+        route = IMPORTS.ROUTES[("GET", "/api/imports")][1]
+        with mock.patch.object(CONTAINER_IMPORT.KUBE, "items", lambda *a, **k: [job]), \
+             mock.patch.object(CONTAINER_IMPORT, "_job_pod", lambda *a: "import-wiki-0"), \
+             mock.patch.object(IMPORTS, "_pod_logs", lambda *a: line + "\n"):
+            seen = {role: route(request(role))[0]["error_detail"] for role in ("viewer", "operator")}
+        self.assertEqual(line[:220], seen["operator"])
+        self.assertTrue(seen["viewer"].startswith("x" * 190 + " https://•••@"), seen["viewer"])
+
+    def test_a_disk_import_s_kept_output_starts_at_a_whole_line(self):
+        """Kept cut to a length: from its first whole line, as a value may be cut from its key."""
+        text = "password=" + "v" * 30000 + "\n" + "next line\n" * 5
+        ref = {}
+        with mock.patch.object(DISKS, "log_sources", lambda item: [{"title": "Copy", "text": text}, {"title": "Short", "text": "all of it"}]):
+            DISKS._save_output(ref)
+        self.assertEqual(["next line\n" * 5, "all of it"], [row["text"] for row in ref["diagnostics"]])
 
     def test_a_scheduled_job_s_command_is_shown_by_the_same_rule(self):
         rows = [{"ns": "lab", "name": "nightly", "command": WRITTEN[0] + " --token " + SECRETS[1]}]

@@ -997,7 +997,10 @@ def _save_output(ref):
     for source in log_sources({"ref": ref}):
         if remaining <= 0:
             break
-        text = str(source.get("text") or "")[-min(20000, remaining):]
+        whole = str(source.get("text") or "")
+        text = whole[-min(20000, remaining):]
+        if len(text) < len(whole):
+            text = text.partition("\n")[2]     # from a whole line: a value may be cut from the key that names it
         remaining -= len(text) + len(str(source.get("note") or "")) + 300
         saved.append({"title": str(source.get("title") or "Output")[:200], "text": text,
                       "note": str(source.get("note") or "")[:500],
