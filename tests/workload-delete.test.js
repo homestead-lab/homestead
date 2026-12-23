@@ -11,7 +11,7 @@ const wlDelete = between(source, "window.wlDelete = async", "\nwindow.wlDeleteNo
 async function review(answers) {
   const body = { innerHTML: "" };
   const ctx = { STATE: { data: { wl: [{ ns: "lab", name: "frigate", images: ["frigate"] }] } },
-    modal() {}, $: () => body, esc: x => String(x), jsq: x => JSON.stringify(String(x)),
+    fleetRow: (list, name, ns) => list.find(w => w.ns === ns && w.name === name), modal() {}, $: () => body, esc: x => String(x), jsq: x => JSON.stringify(String(x)),
     UI: { typedConfirm: () => '<input id="wd_confirm">', actions: html => html, callout: (tone, title, body) => `<div class="ui-callout ${tone}">${typeof title === "object" ? title.html : title} ${body}</div>` },
     api: async url => { const a = answers[url]; if (a instanceof Error) throw a; return a; } };
   ctx.window = ctx;

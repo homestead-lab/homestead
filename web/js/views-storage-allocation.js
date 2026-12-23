@@ -154,11 +154,12 @@ window.lhSettingsSave = async () => {
     if (field) writes.push([endpoint,{enabled:field.checked},[field]]);
   }
   let saved = 0;
+  const fleetSend = window.fleetAction?.() || api;
   const controls = [...host.querySelectorAll("input:enabled,select:enabled")];
   controls.forEach(el => { el.disabled = true; });
   try {
     for (const [endpoint,body,fields] of writes) {
-      const result = await api("/api/longhorn/" + endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      const result = await fleetSend("/api/longhorn/" + endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       if (!result || result.ok === false || ("enabled" in body ? result.enabled !== body.enabled : result.ok !== true))
         throw new Error("Storage could not confirm the change. Check the setting and try again.");
       for (const el of fields) {

@@ -412,10 +412,10 @@ window.lhPlanGroup = () => {
   $("#lp_list").innerHTML = planList($("#lp_group").value || "default", chosen);
 };
 async function planApply(plan, group) {
-  const names = [];
+  const names = [], fleetSend = window.fleetAction?.() || api;
   for (const job of plan.jobs) {
     const name = planJobName(group, job);
-    await api("/api/lh/job", { method: "POST", headers: { "Content-Type": "application/json" },
+    await fleetSend("/api/lh/job", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...job, name, groups: [group] }) });
     names.push(name);
   }
@@ -601,9 +601,10 @@ window.lhAssignSave = async vol => {
   const extra = ($("#pa_newgroup").value || "").trim().toLowerCase();
   if (extra && !(d.groups || []).includes(extra)) calls.push({ volumes: [vol], name: extra, kind: "group", enabled: true });
   if (!calls.length) { closeModal(); return toast("Nothing changed"); }
+  const fleetSend = window.fleetAction?.() || api;
   try {
     for (const c of calls) {
-      const answer = await api("/api/lh/assign", { method: "POST", headers: { "Content-Type": "application/json" },
+      const answer = await fleetSend("/api/lh/assign", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(c) });
       // ok:false is a refusal with HTTP 200 (#1709: no volume was changed): say why, as an HTTP error is said (#1737).
       if (answer && answer.ok === false) throw new Error(answer.error || "The volume could not be changed.");
@@ -794,7 +795,7 @@ window.lhSnapNow = (vol, label) => inFlight(`snapshot:${vol}`, async () => {
   try {
     await api("/api/lh/snapshot", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
-    toast("Snapshot taken", "ok"); lhSnaps(vol, label);
+    toast("Snapshot taken", "ok"); await lhSnaps(vol, label);
   } catch (e) { toast(e.message, "bad"); }
 });
 /* Trim one volume now; the weekly job trims every volume. Longhorn trims
@@ -807,10 +808,11 @@ window.lhTrimNow = vol => inFlight(`trim:${vol}`, async () => {
   } catch (e) { toast(e.message, "bad"); }
 });
 window.lhBackupNow = (vol, label) => inFlight(`backup:${vol}`, async () => {
+  const fleetSend = window.fleetAction?.() || api;
   try {
-    await api("/api/lh/backup", { method: "POST", headers: { "Content-Type": "application/json" },
+    await fleetSend("/api/lh/backup", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ volume: vol }) });
-    toast("Backup started", "ok"); setTimeout(() => lhSnaps(vol, label), 1500);
+    toast("Backup started", "ok"); setTimeout(() => { if (!fleetSend.left?.()) lhSnaps(vol, label); }, 1500);
   } catch (e) { toast(e.message, "bad"); }
 });
 let restoreCheckTimer = 0;

@@ -8,10 +8,11 @@
 let IPAM_FREE = null, IPAM_FREE_AT = 0;
 
 async function ipamFree() {
-  if (IPAM_FREE && Date.now() - IPAM_FREE_AT < 30000) return IPAM_FREE;
-  IPAM_FREE = await api("/api/ipam/free", { keep: true });
+  const kept = window.fleetKept ? fleetKept(IPAM_FREE) : IPAM_FREE;
+  if (kept && Date.now() - IPAM_FREE_AT < 30000) return kept;
+  const read = IPAM_FREE = await api("/api/ipam/free", { keep: true });
   IPAM_FREE_AT = Date.now();
-  return IPAM_FREE;
+  return read;
 }
 
 /* Give each new address field its button, once. */

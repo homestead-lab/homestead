@@ -106,9 +106,10 @@ window.nodeTags = async (node, current) => {
 
 async function loadDisks(force = false) {
   if (!force && STATE.data.disks && Date.now() - STATE.data.disksAt < 8000) return STATE.data.disks;
-  STATE.data.disks = await api("/api/disks");
+  // Returned as read: what is kept is hidden once another cluster's row is held (fleetKeeps).
+  const read = STATE.data.disks = await api("/api/disks");
   STATE.data.disksAt = Date.now();
-  return STATE.data.disks;
+  return read;
 }
 
 /* The node page's disk card. */
@@ -121,7 +122,7 @@ window.nodeDisksPaint = async node => {
     host.innerHTML = nodeTagsLine(node, inv) + (disks.length ? diskRowsHtml(node, disks, inv.harvester)
       : '<div class="dim small">No disks have been reported yet. The node probe reports which disks this host has.</div>');
     // Each disk's partition table, where the host's OS has been read.
-    if (window.nodePartitionsPaint) nodePartitionsPaint(node);
+    if (window.nodePartitionsPaint) (window.fleetOwnPage || (read => read()))(() => nodePartitionsPaint(node));
     if (window.applyRole) applyRole();
   } catch (e) { host.innerHTML = `<div class="dim small">${esc(e.message)}</div>`; }
 };
@@ -151,7 +152,8 @@ window.lhDisks = async () => {
 };
 
 function disksRepaint(node) {
-  if ($("#nodeDisks")) nodeDisksPaint(node);
+  // Some time after a disk action: the page may have the bell open over it by then.
+  if ($("#nodeDisks")) (window.fleetOwnPage || (read => read()))(() => nodeDisksPaint(node));
   else if ($("#diskInventory") && !$("#modal").classList.contains("hidden")) lhDisks();
 }
 

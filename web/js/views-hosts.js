@@ -33,6 +33,8 @@ const hostVerdictHtml = name => { const v = hostRestartVerdict(name); return v ?
 
 /* The page's one line: how many hosts are ready, each one that is not as a
    link, and which can restart without stopping an app once that is read. */
+// A link outside the host's own row says itself whose the host is.
+const hostLink = n => `nodeDetail(${jsq(n.name)}${n.site?.id ? `,false,${jsq(n.site.id)}` : ""})`;
 function hostsSummary(nodes) {
   const ready = nodes.filter(n => n.status === "Ready"), down = nodes.filter(n => n.status !== "Ready");
   const head = !nodes.length ? "No hosts reported." : !down.length ? `${nodes.length === 1 ? "The host is" : `All ${nodes.length} hosts are`} ready.`
@@ -43,9 +45,9 @@ function hostsSummary(nodes) {
   const unknown = nodes.some(n => incompleteImpact(HOST_IMPACT.get(hostImpactKey(n))));
   return UI.summary({ head: `<b>${head}</b>`, parts: [
     // Kubernetes' NotReady, in words: not ready.
-    ...down.map(n => ({ text: `${n.name} is ${String(n.status || "NotReady").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`, tone: "bad", run: `nodeDetail(${jsq(n.name)})` })),
+    ...down.map(n => ({ text: `${n.name} is ${String(n.status || "NotReady").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`, tone: "bad", run: hostLink(n) })),
     read && { text: unknown ? "Some restart checks are incomplete." : safe.length === nodes.length ? "Every host can restart without stopping an app."
-      : safe.length ? `${hostNames(safe)} can restart without stopping an app.` : "No host can restart without stopping an app.", note: true }], narrow: { parts: down.map(n => ({ text: `${n.name} is not ready`, tone: "bad", run: `nodeDetail(${jsq(n.name)})` })) } });
+      : safe.length ? `${hostNames(safe)} can restart without stopping an app.` : "No host can restart without stopping an app.", note: true }], narrow: { parts: down.map(n => ({ text: `${n.name} is not ready`, tone: "bad", run: hostLink(n) })) } });
 }
 
 /* The temperature, only when it needs a look - the probe has not reported
@@ -132,8 +134,8 @@ async function hostsReadImpact(nodes) {
 
 /* The disks' card: each disk, what it holds and how full, the space Longhorn
    keeps for rebuilds, and the temperature. */
-if (typeof HOVER_CARDS === "object") HOVER_CARDS["host-disks"] = name => {
-  const n = (STATE.data.nodes || []).find(x => x.name === name);
+if (typeof HOVER_CARDS === "object") HOVER_CARDS["host-disks"] = (name, el) => {
+  const n = fleetRow(STATE.data.nodes, name, null, fleetOfElement(el));
   if (!n) return "";
   const disks = n.disks || [];
   // What Longhorn keeps free on each disk, so a copy can be rebuilt there.

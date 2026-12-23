@@ -100,7 +100,7 @@ function workloadSettingsTab(key) {
   const update = workloadUpdateOf(w), off = w.desired === 0;
   const volumes = (w.claims || []).length && !remoteRow(w) ? `<span class="row">${w.claims.map(claim =>
     `<button type="button" class="tag info linkish" title="Open ${esc(claim)} in Volumes" onclick="closeDetails();openWorkloadVolume(${jsq(claim)})">${esc(claim)}</button>`).join("")}</span>` : "";
-  const hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []));
+  const hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []), w.site);
   const released = workloadReleasedRow(w, true);
   const more = [released ? `<div class="wl-detail-released"><span>Old volumes</span>${released}</div>` : "", gitopsDetail(w), startsAfterFact(w)].filter(Boolean).join("");
   const change = (workloadMenuItems(w, update, off) || []).filter(i => ["Edit settings", "Move app…"].includes(i.label));
@@ -167,7 +167,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["app-status"] = key => {
 if (typeof HOVER_CARDS === "object") HOVER_CARDS.app = key => {
   const w = workloadByKey(key);
   if (!w) return "";
-  const update = workloadUpdateOf(w), hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []));
+  const update = workloadUpdateOf(w), hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []), w.site);
   return UI.card({
     title: w.name,
     chipHtml: workloadStateChip(w),

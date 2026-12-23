@@ -532,9 +532,10 @@ window.setupSkip = async (step, skip) => {
 };
 
 window.setupReminders = async hidden => {
+  const fleetSend = window.fleetAction?.() || api;
   try {
-    await api("/api/setup/hide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hidden }) });
-    if (!hidden) await api("/api/setup/complete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ completed: false }) });
+    await fleetSend("/api/setup/hide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hidden }) });
+    if (!hidden) await fleetSend("/api/setup/complete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ completed: false }) });
     toast(hidden ? "Setup reminders stopped. The book icon still opens the guide." : "Setup reminders turned on", "ok");
     await viewSetup();
   } catch (e) { toast(e.message, "bad"); }

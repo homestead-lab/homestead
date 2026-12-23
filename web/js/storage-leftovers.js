@@ -58,7 +58,7 @@ async function releasedVolumeDelete(i) {
 let releasedVolumesKnown = [];
 async function releasedVolumesLoad(signal) {
   try {
-    const r = (await api("/api/storage/leftovers", { keep: true, signal, timeout:30000 }))?.released;
+    const r = (await api("/api/storage/leftovers", { keep: true, home: true, signal, timeout:30000 }))?.released;
     releasedVolumesKnown = r?.state === "ok" ? (r.volumes || []).filter(v => v.longhorn || v.old_copy) : [];
   } catch { releasedVolumesKnown = []; }
   return releasedVolumesKnown;

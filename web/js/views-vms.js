@@ -26,7 +26,7 @@ const vmFilling = v => (v.filling || []).map(f => `<div class="vm-filling ${f.st
 
 async function viewVMs() {
   if (platformLacks("kubevirt", "Virtual machines")) return;
-  const [vms] = await Promise.all([api("/api/vms"), loadUptime()]);
+  const [vms] = await Promise.all([api("/api/vms", { home: true }), loadUptime()]);
   STATE.data.vms = vms;
   const q = STATE.q.toLowerCase();
   const rows = vms.filter(v => !q || [v.name, v.ns, v.os, v.ip, v.node, v.description].join(" ").toLowerCase().includes(q));
@@ -755,16 +755,29 @@ window.vmEditReviewedApply = async () => {
   if (saved && review.restartAfter) await vmPowerReview({ns:review.config.ns, name:review.config.name, action:"restart"});
 };
 
-window.vmDelete = (ns, name) => {
-  const v = (STATE.data.vms || []).find(x => x.ns === ns && x.name === name) || { disks: [] };
+window.vmDelete = async (ns, name) => {
+  modal(`Delete VM · ${name}`, '<div class="empty"><span class="spin2"></span>Reading its disks…</div>');
+  const revision = window.dialogRevision;
+  // Read now, from the VM's own cluster: the page's list can hold another of the same name (#1906).
+  // Its disks are what the choice below deletes, so nothing is offered on a guess.
+  let v;
+  try {
+    v = (await mustRead("/api/vms", "the VM's disks")).find(x => x.ns === ns && x.name === name);
+    if (!v) throw new Error(`${name} is no longer listed in ${ns}.`);
+  } catch (e) {
+    if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.error(e, { retry: `vmDelete(${jsq(ns)},${jsq(name)})`, dialog: true });
+    return;
+  }
+  if (revision !== window.dialogRevision) return;
   const filling = v.filling || [], unfinished = new Set(filling.map(f => f.claim));
   const disks = v.disks.filter(d => (d.kind === "disk" || d.kind === "cd-rom") && d.claim && !unfinished.has(d.claim));
-  modal(`Delete VM · ${name}`, `${UI.lead(`Deletes <b>${esc(name)}</b>${v.status === "Running" ? " after stopping it" : ""}. It shows as Deleting until everything that belongs to it is removed.`)}
+  $("#mbody").innerHTML = `${UI.lead(`Deletes <b>${esc(name)}</b>${v.status === "Running" ? " after stopping it" : ""}. It shows as Deleting until everything that belongs to it is removed.`)}
     ${filling.length ? UI.callout("warn", "A disk is still being filled", `${filling.map(f => `<b class="mono">${esc(f.claim)}</b>${f.progress != null ? ` (${f.progress.toFixed(0)}%)` : ""}`).join(", ")}. Deleting the VM stops this and removes the unfinished disk.`) : ""}
     ${disks.length ? `<label class="switch"><input type="checkbox" id="vd_disks"> Delete its disks too: ${disks.map(d => `<span class="mono">${esc(d.claim)}</span>`).join(", ")}</label>
       <div class="dim xs">If this is not ticked, the disks are kept, and can be attached to another VM or deleted from Volumes later.</div>` : ""}
     ${UI.typedConfirm({ id: "vd_confirm", expect: name, button: "vd_go" })}
-    ${UI.actions(UI.cancel() + `<button class="btn danger" id="vd_go" disabled onclick="vmDeleteGo(${jsq(ns)},${jsq(name)})">Delete VM</button>`)}`);
+    ${UI.actions(UI.cancel() + `<button class="btn danger" id="vd_go" disabled onclick="vmDeleteGo(${jsq(ns)},${jsq(name)})">Delete VM</button>`)}`;
+  window.applyRole?.();
 };
 window.vmDeleteGo = async (ns, name) => {
   if (!typedConfirmMatches("vd_confirm")) return;

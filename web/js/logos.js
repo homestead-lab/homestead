@@ -79,7 +79,7 @@ window.logoRemovable = w => !!(w.icon || w.has_logo);
 
 /* One app: the picker as its own dialog. back reopens what sent you here. */
 window.wlLogo = (ns, name, back = null) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) || {};
+  const w = fleetRow(STATE.data.wl, name, ns) || {};
   Object.assign(LOGO, { kind: "workload", ns, name, tiles: [], chosen: -1, back, os: "" });
   logoDialog(name, "Pick a logo from the app store. Homestead keeps a copy. Nothing restarts.",
     logoRemovable(w) ? UI.button("Remove logo", "logoSave(true)", { attrs: 'data-need="operator"' }) : "");
@@ -87,7 +87,7 @@ window.wlLogo = (ns, name, back = null) => {
 
 /* One VM: its OS's logo, another OS's, or one from the app store. */
 window.vmLogo = (ns, name, back = null) => {
-  const v = (STATE.data.vms || []).find(x => x.ns === ns && x.name === name) || {};
+  const v = fleetRow(STATE.data.vms, name, ns) || {};
   Object.assign(LOGO, { kind: "vm", ns, name, tiles: [], chosen: -1, back, os: v.os_logo || "" });
   logoDialog(name, "Pick its OS logo, or one from the app store. Without one, it shows the logo of the OS it reports. Nothing restarts.",
     v.has_logo || v.logo_os_set ? UI.button("Use its OS's logo", "logoSave(true)", { attrs: 'data-need="operator"' }) : "", "");
@@ -144,7 +144,7 @@ async function refreshVmsAfterLogo() {
 }
 
 async function refreshWorkloadsAfterLogo() {
-  try { STATE.data.wl = await api("/api/workloads"); } catch (e) { /* the next refresh shows it */ }
+  try { STATE.data.wl = await api("/api/workloads", { home: true }); } catch (e) { /* the next refresh shows it */ }
   if (typeof renderWorkloads === "function" && STATE.view === "workloads") renderWorkloads();
 }
 
