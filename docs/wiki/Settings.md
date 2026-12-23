@@ -977,7 +977,9 @@ shutdown, with no person present:
   the rule then keeps the saved limit.
 
 Low battery (`LB`) and a forced shutdown (`FSD`) never start it: a UPS
-usually reports them with a minute or two of battery left.
+usually reports them with a minute or two of battery left. A disk being set up
+or erased when a limit is reached holds the shutdown for 2 minutes at most, and
+not at all when the UPS then reports one of those two.
 
 A shutdown can take up to 30 minutes, all on battery, so the time limit must
 leave the battery enough for it. The Cluster page card shows the countdown,

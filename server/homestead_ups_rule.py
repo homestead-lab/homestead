@@ -39,6 +39,12 @@ Every doubt resolves to not starting:
 - a review that is not ready starts nothing, raises an alert with a count of
   what blocks it, and is tried again every REVIEW_EVERY seconds; it is never
   forced;
+- a disk being set up or erased holds the start for DISK_WAIT seconds at most,
+  counted as time on battery from the first review that found one and kept in
+  the countdown record (disk_wait), so a restart, a new leader or another disk
+  change never starts the wait again. Then the shutdown goes ahead and its
+  record names the disk change. On low battery or a forced shutdown it does
+  not wait. A wait marks nothing: it is no attempt;
 - the start is marked in the countdown record, with the version read, before
   start() is called, so a second caller sees it and never starts again in the
   same power cut; a mark with no shutdown behind it is said, never retried;
@@ -65,6 +71,7 @@ RULE_DEFAULTS = {"on": False, "after_minutes": 5, "runtime_below_minutes": 0}
 RULE_RANGES = {"after_minutes": (1, 120), "runtime_below_minutes": (0, 120)}
 RANGE_WORDS = {"after_minutes": "Minutes on battery is between 1 and 120.",
                "runtime_below_minutes": "Minutes of runtime is between 0 and 120."}
+DISK_WAIT = 120                     # a running disk change holds the start this long at most
 REVIEW_EVERY = 30                   # a blocked review is tried again this often
 LOOK_EVERY = 30                     # a start's shutdown record is looked at this often
 LOOK_FAILS = 3                      # failed looks in a row before the warning
@@ -111,6 +118,7 @@ HOLD_WORDS = {
     "running": "A cluster shutdown is already running",
     "journal": "The cluster shutdown's record could not be read",
     "blocked": "The cluster shutdown review is not ready",
+    "disk": "A disk is being changed. The cluster shutdown waits for it, at most 2 minutes",
     "changed": "The plan changed. Homestead reviews it again in 30 seconds",
     "leading": "This copy of Homestead stopped leading",
     "error": "The UPS shutdown rule failed this round",
@@ -635,7 +643,7 @@ def decide(seen, rule, countdown, memory, mono, new_id):
 
 # ---- the loop's part -----------------------------------------------------------
 _memory = {"term": None, **FORGOTTEN}
-_review = {"outage": None, "at": None, "view": None, "audited": None}
+_review = {"outage": None, "at": None, "view": None, "audited": None, "past": False}
 _looked = {"mark": None, "at": None, "look": None, "audited": None, "failed": None, "fails": 0}
 _lb_mains = {"at": None}            # when this copy last saw LB on a mains reading (monotonic)
 _reads = {"failed": [], "failing": False}   # this copy's last READS_WINDOW reads (True: failed)
@@ -659,7 +667,7 @@ def forget():
     last look at the shutdown record: gone on a leader change, a rule save,
     new settings and in tests."""
     _memory.update(term=None, **FORGOTTEN)
-    _review.update(outage=None, at=None, view=None, audited=None)
+    _review.update(outage=None, at=None, view=None, audited=None, past=False)
     _looked.update(mark=None, at=None, look=None, audited=None, failed=None, fails=0)
     _lb_mains.update(at=None)
     _reads.update(failed=[], failing=False)
@@ -829,7 +837,7 @@ def rule_round(now, mono, *, fresh, still_leading, store):
             if view["phase"] in ("start", "counting"):
                 view = _held(view, _busy())
     if view["phase"] == "start":
-        view = trigger(record["outage"], view, now, mono, still_leading)
+        view = trigger(record["outage"], view, now, mono, still_leading, past=_waited(record, flags))
     if view.get("hold") == "unstarted" and look == "none":    # a start that failed was audited by _attempt()
         kept = record or countdown or {}
         mark = kept.get("outage"), kept.get("started")
@@ -886,6 +894,28 @@ def _mark_said(view, before, doubted=False):
 UNSURE = ("journal", "store", "error")      # holds that cannot tell what became of a mark
 
 
+def _waited(record, flags):
+    """Whether a disk change holds the start no longer: DISK_WAIT seconds on
+    battery since a review first found one, or a battery about to end."""
+    began = record.get("disk_wait")
+    return bool({"LB", "FSD"} & set(flags)) or _finite(began) and record["seconds"] - began >= DISK_WAIT
+
+
+def _waits(outage, seconds):
+    """Keep in the record when this power cut's one wait for a disk change began."""
+    def change(current):
+        current = current if isinstance(current, dict) else {}
+        if current.get("outage") != outage or "disk_wait" in current:
+            raise _Changed(current)
+        return {**current, "disk_wait": seconds}
+    try:
+        KUBE.update_json(UPS._store(), COUNTDOWN_KEY, change)
+    except _Changed:
+        pass                            # it began before, or the cut is another one
+    except Exception as error:          # the next review tries again
+        print(f"ups rule: the wait for a disk change was not saved ({_kind(error)})", flush=True)
+
+
 def _held(view, hold, blockers=0):
     """A held view: the fixed words of HOLD_WORDS and a count of blockers,
     never their text: viewers read it (GET /api/ups, the shared status,
@@ -893,17 +923,21 @@ def _held(view, hold, blockers=0):
     return {**view, "phase": "held", "hold": hold, "reason": HOLD_WORDS[hold], "blocker_count": int(blockers)}
 
 
-def trigger(outage, view, now, mono, still_leading):
+def trigger(outage, view, now, mono, still_leading, past=False):
     """Start the cluster shutdown for this power cut as the button does: a
     review, and start() with its token, only when the review is ready. A
     blocked review is looked at again every REVIEW_EVERY seconds; nothing is
-    ever forced. Returns the view to show."""
-    if _review["outage"] == outage and _review["at"] is not None and mono - _review["at"] < REVIEW_EVERY:
+    ever forced. past: a disk change is waited for no longer (_waited), so the
+    plan is looked at again at once. Returns the view to show."""
+    if _review["outage"] == outage and _review["past"] == past and _review["at"] is not None and mono - _review["at"] < REVIEW_EVERY:
         last = _review["view"] or _held(view, "blocked")
         return {**last, "seconds": view["seconds"], "left": view["left"]}
-    _review.update(outage=outage, at=mono)
-    _review["view"] = _attempt(outage, view, now, still_leading)
+    _review.update(outage=outage, at=mono, past=past)
+    _review["view"] = _attempt(outage, view, now, still_leading, past)
     outcome = (outage, _review["view"].get("hold"), _review["view"].get("blocker_count"))
+    if outcome[1] == "disk" and _review["audited"] != outcome:
+        _review["audited"] = outcome
+        _audit_line("ups-shutdown-blocked", "the UPS rule waits up to 2 minutes for a disk change")
     if outcome[1] in ("blocked", "changed") and _review["audited"] != outcome:
         _review["audited"] = outcome
         _audit_line("ups-shutdown-blocked", "the UPS rule did not start the cluster shutdown: "
@@ -915,11 +949,22 @@ def plural(count, word):
     return f"1 {word}" if count == 1 else f"{count} {word}s"
 
 
-def check(outage, view, shutdown):
+def _weigh(view, plan, past):
+    """What a plan that is not ready holds, or None when all that blocks it is a
+    disk change waited for long enough (past)."""
+    disk, blockers = plan.get("disk_blockers") or [], plan.get("blockers") or []
+    others = [b for b in blockers if b not in disk]
+    if disk and not others:
+        return None if past else _held(view, "disk")
+    return _held(view, "blocked", blockers=max(1, len(others if past else blockers)))
+
+
+def check(outage, view, shutdown, past=False):
     """Everything the rule does before a start that only reads: the shutdown
     record, then the review. shutdown is anything with state() and review().
     Returns (held view, plan) when nothing may start (plan: the review, or
-    None), or (None, plan) when the plan is ready."""
+    None), or (None, plan) when the plan is ready, or blocked only by a disk
+    change that is waited for no longer (past)."""
     try:
         journal = shutdown.state()
     except Exception as error:
@@ -935,19 +980,19 @@ def check(outage, view, shutdown):
     except Exception as error:
         print(f"ups rule: the shutdown review failed ({_kind(error)})", flush=True)
         return _held(view, "blocked", blockers=1), None
-    if not plan.get("ready"):
-        return _held(view, "blocked", blockers=max(1, len(plan.get("blockers") or []))), plan
-    return None, plan
+    return (None if plan.get("ready") else _weigh(view, plan, past)), plan
 
 
-def _attempt(outage, view, now, still_leading):
+def _attempt(outage, view, now, still_leading, past=False):
     import homestead_cluster_shutdown as CLUSTER_SHUTDOWN
     try:
         shutdown = _shutdown()
     except Exception as error:
         print(f"ups rule: the cluster shutdown could not be read ({_kind(error)})", flush=True)
         return _held(view, "journal")
-    held, plan = check(outage, view, shutdown)
+    held, plan = check(outage, view, shutdown, past)
+    if plan and plan.get("disk_blockers"):
+        _waits(outage, view["seconds"])
     if held:
         return held
     if not still_leading():
@@ -962,8 +1007,8 @@ def _attempt(outage, view, now, still_leading):
         print(f"ups rule: the start was not marked, so nothing started ({_kind(error)})", flush=True)
         return _held(view, "store")
     try:
-        shutdown.start({"confirm": CLUSTER_SHUTDOWN.CONFIRM, "review_token": plan["review_token"]}, _ops(),
-                       origin={"by": ORIGIN, "outage": outage})
+        done = shutdown.start({"confirm": CLUSTER_SHUTDOWN.CONFIRM, "review_token": plan["review_token"]}, _ops(),
+                              origin={"by": ORIGIN, "outage": outage, **({"past_disk_change": True} if past else {})})
     except Exception as error:
         # Taken back only when start() certainly wrote nothing: it refused
         # (a ValueError) and the journal, read again, is not this cut's.
@@ -980,7 +1025,7 @@ def _attempt(outage, view, now, still_leading):
             except Exception as again:
                 print(f"ups rule: the mark could not be taken back ({_kind(again)})", flush=True)
             else:
-                return _refused(view, shutdown, plan)
+                return _refused(outage, view, shutdown, plan, past)
         print(f"ups rule: the cluster shutdown start failed ({_kind(error)})", flush=True)
         _audit_line("ups-shutdown-unstarted", f"the UPS rule marked a start, but the start failed ({_kind(error)})")
         _looked["audited"] = _looked["failed"] = (outage, attempt)     # one line; "none" from now on
@@ -990,10 +1035,12 @@ def _attempt(outage, view, now, still_leading):
             print(f"ups rule: the failed start was not kept in the record ({_kind(again)})", flush=True)
         return _held(view, "unstarted")
     _audit_line("ups-shutdown", f"started by the UPS rule: {view['reason'][:120]}")
+    if still := ((done or {}).get("state") or {}).get("disk_change"):
+        _audit_line("ups-shutdown", f"went ahead with a disk change still running: {still}")
     return {**view, "phase": "started", "hold": "", "blocker_count": 0}
 
 
-def _refused(view, shutdown, plan):
+def _refused(outage, view, shutdown, plan, past):
     """start() refused before it wrote anything. A plan that moved between
     the two reviews is said as such, not as a blocker; it is reviewed again
     at the next REVIEW_EVERY."""
@@ -1002,8 +1049,11 @@ def _refused(view, shutdown, plan):
     except Exception as error:
         print(f"ups rule: the shutdown review failed ({_kind(error)})", flush=True)
         return _held(view, "blocked", blockers=1)
-    if not again.get("ready"):
-        return _held(view, "blocked", blockers=max(1, len(again.get("blockers") or [])))
+    if again.get("disk_blockers"):
+        _waits(outage, view["seconds"])
+    held = None if again.get("ready") else _weigh(view, again, past)
+    if held:
+        return held
     if again.get("review_token") != plan.get("review_token"):
         return _held(view, "changed")
     return _held(view, "blocked", blockers=1)
@@ -1031,6 +1081,8 @@ def battery_sentence(status):
         return " The UPS shutdown is cancelled for this power cut."
     if hold == "blocked":
         return " The UPS rule cannot start the cluster shutdown yet."
+    if hold == "disk":
+        return " The cluster shutdown waits up to 2 minutes for a disk change to finish."
     if hold == "running":
         return " A cluster shutdown is already running."
     return ""

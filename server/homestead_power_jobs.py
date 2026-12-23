@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 
 import homestead_cordon as CORDON
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_history as HISTORY
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_leader as LEADER
@@ -931,6 +932,8 @@ def rollout_reboot(node, allow_one_copy=False, allow_host_data=False, *, reviewe
     power_plan["reason"] = "OS update"
     try:
         return send_reviewed_power(power_plan)["operation"]["id"]
+    except HOST_LOCK.Busy as e:
+        raise DRAIN_BLOCKERS.MayClear(str(e)) from e    # a disk change there: the update waits for it
     except PowerNotSent as e:
         raise ValueError(str(e)) from e
 

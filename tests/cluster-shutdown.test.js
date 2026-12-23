@@ -73,3 +73,12 @@ test('progress says when the UPS rule started the shutdown, and nothing when a p
   t.c.clusterShutdownProgress(t.state);
   assert.doesNotMatch(t.fields['#shutdownLive'].innerHTML, /UPS rule/);
 });
+
+test('progress names the disk change the shutdown did not wait for, and nothing without one', () => {
+  const t = setup();
+  t.c.clusterShutdownProgress({...t.state, disk_change: 'Setting up /dev/sdb is running on <node-1>'});
+  assert.match(t.fields['#shutdownLive'].innerHTML, /A disk change was still running/);
+  assert.match(t.fields['#shutdownLive'].innerHTML, /Setting up \/dev\/sdb is running on &lt;node-1&gt;/);
+  t.c.clusterShutdownProgress(t.state);
+  assert.doesNotMatch(t.fields['#shutdownLive'].innerHTML, /disk change/);
+});
