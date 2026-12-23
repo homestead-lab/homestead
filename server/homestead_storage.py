@@ -18,6 +18,7 @@ import homestead_copy_holds as COPY_HOLDS
 import homestead_forecast as FORECAST
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
+import homestead_log_view as LOG_VIEW
 import homestead_whole_copy as WHOLE
 import homestead_nodes as NODES
 import homestead_rebuild_failures as REBUILD_FAILURES
@@ -430,7 +431,7 @@ def other_volumes():
         for event in kget("/api/v1/events?fieldSelector=reason%3DProvisioningFailed").get("items", []):
             obj = event.get("involvedObject") or {}
             if obj.get("kind") == "PersistentVolumeClaim":
-                reasons[(obj.get("namespace"), obj.get("name"))] = (event.get("message") or "")[:300]
+                reasons[(obj.get("namespace"), obj.get("name"))] = LOG_VIEW.message(event.get("message"), 300)
     except Exception:
         reasons = {}
     # A claim backed by a Longhorn volume is Longhorn whatever its class says:

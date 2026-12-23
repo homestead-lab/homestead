@@ -22,6 +22,7 @@ import homestead_copy_job as COPY_JOB
 import homestead_env_secrets as ENVSEC
 import homestead_failover as FAILOVER
 import homestead_gitops as GITOPS
+import homestead_host_restart as HOST_RESTART
 import homestead_group_tiers as GROUPS
 import homestead_hardware as HW
 import homestead_kube_metrics as KUBE_METRICS
@@ -38,12 +39,14 @@ import homestead_network_inventory as INV
 import homestead_operations as OPS
 import homestead_outage as OUTAGE
 import homestead_value_masks as MASKS
+import homestead_log_view as LOG_VIEW
 import homestead_place as PLACE
 import homestead_priority as PRIORITY
 import homestead_privileges as PRIV
 import homestead_read_deadline as DEADLINE
 import homestead_rename as RENAME
 import homestead_restore_test as RESTORE_TEST
+import homestead_restart_hold as RESTART
 import homestead_restructure as RESTRUCTURE
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_routes as ROUTER
@@ -176,6 +179,11 @@ def logs(request):
         need = MASKS.reveal_role()
         return ROUTER.Reply(403, {"error": f"Helm's install logs can show a chart's values, so they need the {need} role.",
                                   "role": need})
+    # Below the role that may edit apps: no system namespace's log, and
+    # every line with its passwords and tokens hidden (homestead_log_view).
+    as_written = LOG_VIEW.reads_as_written(request.role)
+    if not as_written and LOG_VIEW.system(ns):
+        return ROUTER.Reply(403, LOG_VIEW.refusal(ns))
     if not container:
         # A pod with more than one container has to be told which;
         # asking without a name is a 400 from Kubernetes.
@@ -183,7 +191,8 @@ def logs(request):
         names = [c.get("name") for c in spec.get("containers", []) or []]
         container = names[0] if names else ""
     try:
-        return ROUTER.Reply(200, _tail(ns, pod, container, tail), "text/plain; charset=utf-8")
+        text = _tail(ns, pod, container, tail)
+        return ROUTER.Reply(200, text if as_written else LOG_VIEW.viewed(text, (ns, pod, container)), "text/plain; charset=utf-8")
     except urllib.error.HTTPError as error:
         return ROUTER.Reply(409 if error.code in (400, 404) else error.code,
                             {"error": logs_refusal(error, pod, container)})
@@ -194,11 +203,20 @@ def logs(request):
 
 
 def search_logs(request):
+    """Matching lines across apps. Below the role that may edit apps the
+    lines are matched as that role reads them (homestead_log_view), and
+    system namespaces are left out."""
     apps = [a for a in _arg(request, "apps").split(",") if a]
-    return LOGSEARCH.search(
-        ROUTER.cached("wl", 5, get_workloads), _arg(request, "q"), logsearch_read,
+    workloads, shown, gone = ROUTER.cached("wl", 5, get_workloads), None, []
+    if not LOG_VIEW.reads_as_written(request.role):
+        (workloads, gone), shown = LOG_VIEW.viewable(workloads, request.role, apps), LOG_VIEW.line
+    answer = LOGSEARCH.search(
+        workloads, _arg(request, "q"), logsearch_read,
         window=_arg(request, "window", "1h"), apps=apps,
-        regex=_arg(request, "regex") == "1", case=_arg(request, "case") == "1")
+        regex=_arg(request, "regex") == "1", case=_arg(request, "case") == "1", shown=shown, who=request.user)
+    if gone:
+        answer["errors"] = [LOG_VIEW.left_out(app) for app in gone] + answer["errors"]
+    return answer
 
 
 def _path_names(ns, name):
@@ -207,17 +225,32 @@ def _path_names(ns, name):
     return KUBE.request_name(ns, "namespace", namespace=True), KUBE.request_name(name, "workload name")
 
 
+def workloads_page(request):
+    """The Apps list, with the path each app is checked at as the Edit form
+    shows it to the role."""
+    rows, role = ROUTER.page("wl", get_workloads), request.role if request else None
+    if LOG_VIEW.reads_as_written(role) or not isinstance(rows, list):
+        return rows
+    return [{**row, "answer_check": LOG_VIEW.named("", row["answer_check"])} if row.get("answer_check") else row
+            for row in rows]
+
+
 def edit_form(request):
     ns, name = _path_names(request.query["ns"][0], request.query["name"][0])
     deployment = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
     payload = workload_edit_payload(ns, name, deployment)
-    return payload if may_see_secret_values(request.role, deployment, ns) else ENVSEC.mask(payload)
+    if not LOG_VIEW.reads_as_written(request.role):
+        return LOG_VIEW.form(payload, deployment)
+    return payload if may_see_secret_values(request.role, deployment, ns) else ENVSEC.read_only(payload)
 
 
 def may_see_secret_values(role, deployment, ns):
-    """Values the app keeps in its own Secret go only to someone who could
-    save the form (POST /api/edit) for this workload. Revealing a Secret
-    anywhere else is admin-only; everyone else gets the names, masked."""
+    """Values the app keeps in its own Secret, and addresses with their
+    logins, go only to someone who could save the form (POST /api/edit) for
+    this workload, so a mask is never saved over a value. Revealing a Secret
+    anywhere else is admin-only; everyone else gets the names, masked, and
+    the addresses as Resources shows them; a role that may save no app's
+    form also gets passwords and tokens hidden (homestead_log_view.form)."""
     if not AUTH.allows(role, ROUTES[("POST", "/api/edit")][0]):
         return False
     try:
@@ -571,6 +604,7 @@ def get_workloads(pods=None):
         pod_rows = []
         transition_ages = []
         fatal_waits = []
+        unplaced_rules = []     # where each pod that cannot be placed may run (homestead_restart_hold)
         fatal_reasons = ALERTS.FATAL_WAITS     # a health alert keeps these after the pod's name
         for p in mine:
             conditions = {c.get("type"): c for c in p.get("status", {}).get("conditions", []) or []}
@@ -584,7 +618,7 @@ def get_workloads(pods=None):
                 if waiting:
                     reason = waiting.get("reason", "Waiting")
                     waits.append({"container": cs.get("name", ""), "reason": reason,
-                                  "message": (ROLLOUTS.explain_pull(waiting.get("message")) or waiting.get("message") or "")[:400]})
+                                  "message": LOG_VIEW.message(ROLLOUTS.explain_pull(waiting.get("message")) or waiting.get("message"), 400)})
                     if reason in fatal_reasons:
                         stuck = True
                         why = ROLLOUTS.explain_pull(waiting.get("message"))
@@ -608,6 +642,7 @@ def get_workloads(pods=None):
                 unplaced = ROLLOUTS.explain_unplaced(placed.get("message", ""), own)
                 if age_secs(p["metadata"].get("creationTimestamp")) > 60:
                     fatal_waits.append(f"{p['metadata']['name']} cannot be placed: {unplaced}")
+                    unplaced_rules.append(RESTART.placement(p.get("spec"), placed.get("message", "")))
             containers = pod_container_rows(p)
             # A pod still fetching its image says how far it has got: events
             # say Pulling, containerd says how many bytes.
@@ -640,7 +675,7 @@ def get_workloads(pods=None):
                              "container_count": len([c for c in containers if c["kind"] == "app"]),
                              "restarts": sum(c.get("restartCount", 0) for c in
                                              p["status"].get("containerStatuses", []) or [])})
-        progress_errors = [c.get("message") or c.get("reason") or "rollout failed"
+        progress_errors = [LOG_VIEW.text(c.get("message") or c.get("reason") or "rollout failed")
                            for c in st.get("conditions", []) or []
                            if c.get("type") == "Progressing" and c.get("status") == "False"]
         template_annotations = d["spec"].get("template", {}).get("metadata", {}).get("annotations", {}) or {}
@@ -672,6 +707,7 @@ def get_workloads(pods=None):
             "observed_generation": st.get("observedGeneration", 0) or 0,
             "transition_age": min(transition_ages),
             "problems": fatal_waits + progress_errors,
+            "unplaced_rules": unplaced_rules,
             "images": [c["image"] for c in pspec.get("containers", [])],
             # Its volumes, by claim, so the row can lead to them.
             "claims": sorted({(v.get("persistentVolumeClaim") or {}).get("claimName") for v in pspec.get("volumes") or []
@@ -694,6 +730,7 @@ def get_workloads(pods=None):
             "schedule": SCHEDULES.read(annotations, NAMES),
             "outage_actions": OUTAGE.read(annotations, NAMES),
             "update_mode": "auto" if NAMES.read(annotations, AUTOUPDATE.MODE) == "auto" else "manual",
+            "host_restart": "stop" if HOST_RESTART.marked(annotations) else "",
             "restore_tested": RESTORE_TEST.last_result(annotations),
             "group": NAMES.read(annotations, "group") or own_group(ns, name),
             "group_tier": None if tiers is None else tiers.get(NAMES.read(annotations, "group"), ""),
@@ -1117,7 +1154,7 @@ def workload_edit_payload(ns, name, deployment, hardware_definitions=None, servi
 # Its routes and who may use them (homestead_routes.py). server.py checks
 # /api/move's target is an app before it gets here.
 ROUTES = {
-    ("GET", "/api/workloads"): ("viewer", lambda request: ROUTER.page("wl", get_workloads)),
+    ("GET", "/api/workloads"): ("viewer", workloads_page),
     ("GET", "/api/workloads/start-plan"): ("viewer", lambda request: workload_start_plan(
         _arg(request, "ns"), _arg(request, "name"), int((request.query.get("replicas") or [1])[0]))),
     ("GET", "/api/workload"): ("viewer", edit_form),

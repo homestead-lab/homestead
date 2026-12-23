@@ -271,15 +271,17 @@ def _save(data):
     SHARED.write_json(_path(), data, separators=(",", ":"))
 
 
-def maintenance_open(node, reason, job, now=None):
-    """Open the event for job, or return the one it opened already."""
+def maintenance_open(node, reason, job, now=None, apps=()):
+    """Open the event for job, or return the one it opened already. apps:
+    what the job stopped to wait for the host, by ns/name (the Timeline names them)."""
     now = int(time.time() if now is None else now)
     with _lock:
         data = _read()
         for event in data["maintenance"]:
             if event["job"] == job:
                 return event
-        event = {"id": job, "node": node, "start": now, "end": None, "reason": reason, "job": job, "outcome": None}
+        event = {"id": job, "node": node, "start": now, "end": None, "reason": reason, "job": job, "outcome": None,
+                 **({"stopped": [str(a) for a in apps]} if apps else {})}
         data["maintenance"].append(event)
         _save(data)
         return event
@@ -435,18 +437,39 @@ def maintenance_open_for(node, now=None):
 OVERRAN_RECENT = 15 * 60
 
 
+def _overran(events, now):
+    """The hosts whose latest maintenance ended at its limit within OVERRAN_RECENT."""
+    latest = {}
+    for e in events:
+        if e["end"] is not None and e["end"] >= latest.get(e["node"], {"end": -1})["end"]:
+            latest[e["node"]] = e
+    return {n for n, e in latest.items() if e["outcome"] == "limit" and now - e["end"] <= OVERRAN_RECENT}
+
+
 def maintenance_view(now=None):
     """The hosts in maintenance now, those whose maintenance just ended at its
     limit, and declared_view's answer, from one read of the history."""
     now = int(time.time() if now is None else now)
     events = _expire(_read()["maintenance"], now)
     open_nodes = {e["node"] for e in events if e["end"] is None}
-    latest = {}
-    for e in events:
-        if e["end"] is not None and e["end"] >= latest.get(e["node"], {"end": -1})["end"]:
-            latest[e["node"]] = e
-    overran = {n for n, e in latest.items() if e["outcome"] == "limit" and now - e["end"] <= OVERRAN_RECENT}
-    return open_nodes, overran, _declared_view(events)
+    return open_nodes, _overran(events, now), _declared_view(events)
+
+
+# Maintenance one of Homestead's own jobs opened: a host's restart, shutdown
+# or OS update, or a cluster shutdown. Not one a person declared, nor
+# Harvester's maintenance mode.
+JOB_REASONS = CEILING_REASONS + ("cluster shutdown",)
+
+
+def job_maintenance_view(now=None):
+    """The hosts in maintenance a Homestead job opened (JOB_REASONS), and
+    those whose maintenance just ended at its limit, from one read: the
+    alerts held while a host restarts (homestead_restart_hold)."""
+    now = int(time.time() if now is None else now)
+    events = _expire(_read()["maintenance"], now)
+    jobs = {e["node"] for e in events
+            if e["end"] is None and not e.get("declared") and e["reason"] in JOB_REASONS}
+    return jobs, _overran(events, now)
 
 
 def maintenance_since(since, strict=False, now=None):

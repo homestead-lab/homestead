@@ -31,12 +31,12 @@ test("a partial search says what was missed", () => {
   assert.equal(run(`logSearchGaps({skipped_pods: 0, capped: [], errors: []})`).length, 0);
 });
 
-test("an expression that ran out of time says which apps were only partly searched (#929)", () => {
+test("a search that ran out of time says which apps were only partly searched (#929)", () => {
   const one = run(`logSearchGaps({skipped_pods: 0, capped: [], errors: [], cut: ["frigate"], cut_seconds: 10})`);
   assert.equal(one.length, 1);
-  assert.equal(one[0], "frigate was only partly searched. Try plain text or a simpler expression. The expression took more than 10 seconds, so the newest lines were searched first");
+  assert.equal(one[0], "This shows the first part only: the search reached its limit of 10 seconds. Not fully searched, newest lines first: frigate. Choose one app, a shorter time or, for an expression, a simpler one");
   const two = run(`logSearchGaps({cut: ["frigate", "paperless"], cut_seconds: 10})`);
-  assert.match(two[0], /^frigate, paperless were only partly searched/);
+  assert.match(two[0], /newest lines first: frigate, paperless\./);
   assert.equal(run(`logSearchGaps({skipped_pods: 0, capped: [], errors: []})`).length, 0, "an older server sends no cut");
 });
 
