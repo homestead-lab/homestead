@@ -170,13 +170,13 @@ window.answerSave = async () => {
   const go = $("#ans_go"), mode = $("#mbody input[name=ans_mode]:checked")?.value || "auto";
   const body = { ns: go.dataset.ns, name: go.dataset.name, mode, path: ($("#ans_path")?.value || "").trim(),
     port: mode === "off" ? "" : $("#ans_port")?.value || "" };
+  const fleetSend = window.fleetAction?.() || api, w = fleetRow(STATE.data.wl, body.name, body.ns) || { ns: body.ns, name: body.name }, actions = outageFromForm();
   go.disabled = true;
   try {
-    const result = await api("/api/uptime/setting", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const result = await fleetSend("/api/uptime/setting", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     toast(result.detail, "ok");
-    const w = fleetRow(STATE.data.wl, body.name, body.ns) || { ns: body.ns, name: body.name };
     w.answer_check = result.value ?? (mode === "auto" ? "" : mode === "http" ? body.path || "/" : mode);
-    await outageSave("app", w);
+    await outageSave("app", w, actions, fleetSend);
     closeModal();
     if (STATE.view === "workloads") renderWorkloads();
   } catch (e) { toast(e.message, "bad"); go.disabled = false; }
@@ -243,13 +243,13 @@ window.vmMonitorSave = async () => {
   const go = $("#vm_mon_go"), mode = $("#mbody input[name=vm_mon]:checked")?.value || "auto";
   const body = { ns: go.dataset.ns, name: go.dataset.name, mode, port: ($("#vm_mon_port")?.value || "").trim(), path: ($("#vm_mon_path")?.value || "").trim() || "/" };
   if (["tcp", "http"].includes(mode) && !body.port) return toast("Choose the port to check", "bad");
+  const fleetSend = window.fleetAction?.() || api, v = fleetRow(STATE.data.vms, body.name, body.ns) || { ns: body.ns, name: body.name }, actions = outageFromForm();
   go.disabled = true;
   try {
-    const result = await api("/api/vms/monitoring", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const result = await fleetSend("/api/vms/monitoring", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     toast(result.detail, "ok");
-    const v = fleetRow(STATE.data.vms, body.name, body.ns) || { ns: body.ns, name: body.name };
     v.monitoring = mode === "auto" ? "" : mode === "off" ? "off" : `${mode}:${body.port}${mode === "http" ? body.path : ""}`;
-    await outageSave("vm", v);
+    await outageSave("vm", v, actions, fleetSend);
     vmMonitorBack();
     if (STATE.view === "vms") window.viewVMs?.(); else if (STATE.view === "monitoring") renderMonitoring();
   } catch (e) { toast(e.message, "bad"); go.disabled = false; }
@@ -309,11 +309,11 @@ function outageFromForm() {
 
 const outageSame = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
 
-/* After the check is saved: the actions, when they changed. */
-async function outageSave(kind, row) {
-  const actions = outageFromForm();
+/* After the check is saved: the actions, when they changed. They are read from the
+   form before the first request: another dialog may be open by now. */
+async function outageSave(kind, row, actions, fleetSend = api) {
   if (outageSame(actions, row.outage_actions)) return;
-  const result = await api("/api/monitoring/actions", { method: "POST", headers: { "Content-Type": "application/json" },
+  const result = await fleetSend("/api/monitoring/actions", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ kind, ns: row.ns, name: row.name, actions }) });
   row.outage_actions = result.actions || null;
   toast(result.detail, "ok");

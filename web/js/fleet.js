@@ -48,6 +48,52 @@ function fleetTarget() {
 
 /* The linked cluster whose row is held, or "" for this one. */
 window.fleetHeld = () => { const target = fleetTarget(); return target && target !== FLEET.view?.self ? target : ""; };
+/* An action of several requests keeps the cluster it was started on, whatever
+   page is opened or row clicked before its next one:
+     const fleetSend = window.fleetAction?.() || api;   // first, before any wait
+   fleetSend() is api() for that cluster. fleetSend.left() says the page was changed
+   since: what would open next, such as a review, is then not opened. */
+window.fleetAction = () => {
+  const cluster = fleetHeld(), page = window.NAV_TOKEN;
+  const fleetSend = async (path, opts = {}) => {
+    return api(path, cluster ? { ...opts, headers: { ...(opts.headers || {}), "X-Homestead-Cluster": cluster } } : { ...opts, home: true });
+  };
+  fleetSend.left = () => page !== window.NAV_TOKEN || fleetHeld() !== cluster;
+  return fleetSend;
+};
+/* Behind an action that does not say so, api() reports each request as it is
+   answered. When another cluster is acted on by then - the page was left, or
+   something else was clicked - what the answer leads to (a dialog, a question,
+   another request that names no cluster) is refused until the browser has run
+   it, not turned to that one. What a page reads for itself is never refused. */
+window.fleetAsked = opts => (FLEET.own || opts?.home || opts?.headers?.["X-Homestead-Cluster"] ? null
+  : { cluster: fleetHeld(), write: String(opts?.method || "GET").toUpperCase() !== "GET" });
+const FLEET_MOVED = {
+  read: "The earlier choice was not opened, because something else was clicked before it was read.",
+  done: "The request was sent and answered. Something else was opened or clicked meanwhile, so the next step was not started.",
+  failed: "The request failed. Something else was opened or clicked meanwhile, so the details were not opened.",
+};
+window.fleetAnswered = (asked, ok = false) => {
+  if (!asked) return;
+  // An answer for the cluster now acted on is what the person chose last: the one refused before it is over.
+  if (fleetHeld() === asked.cluster) { FLEET.answered = null; return; }
+  const state = !asked.write ? "read" : ok ? "done" : "failed", words = FLEET_MOVED[state];
+  // A row chosen after another: its own dialog says enough.
+  const quiet = state === "read" && FLEET.onRow;
+  FLEET.answered = Object.assign(asked, { words });
+  setTimeout(() => {
+    if (FLEET.answered === asked) FLEET.answered = null;
+    if (asked.refused && !quiet && ![...document.querySelectorAll("#toast .tst")].some(t => t.textContent.includes(words))) toast(words, state === "failed" ? "bad" : "");
+  }, 0);
+};
+// Whether what is about to open or be asked follows such an answer; the page then says so.
+window.fleetMoved = () => { const a = FLEET.answered; return !!a && !FLEET.own && fleetHeld() !== a.cluster && (a.refused = true); };
+window.fleetStay = () => { if (fleetMoved()) throw Object.assign(new Error(FLEET.answered.words), { fleetMoved: true }); };
+// The page has said it, so an action that leaves it to the page is not a fault of the app.
+window.addEventListener?.("unhandledrejection", event => { if (event.reason?.fleetMoved) event.preventDefault(); });
+/* An action shows the refusal as its own error, in red. After a request that succeeded
+   that would read as a failure, and it would be sent again: toast() leaves it to the above. */
+window.fleetRefusal = message => [FLEET_MOVED.read, FLEET_MOVED.done].some(words => String(message).includes(words));
 /* Where api() sends a request: the caller says whose it is (#1905).
    { home: true } marks what the page itself reads - its load, its refresh, the
    checks that run behind it: this cluster's, whatever row is held. Only such a
@@ -64,7 +110,9 @@ window.fleetRoute = (path, asked = {}) => {
   const method = String(opts.method || "GET").toUpperCase();
   if (home && method === "GET" && FLEET_LISTS[path] === STATE.view && fleetAll()) return { path: `/api/fleet/all/${path.slice(5)}`, opts };
   const target = home ? "" : fleetHeld();
-  if (!target || path.startsWith("/api/fleet") || path.startsWith("/api/auth/")) return { path, opts };
+  if (path.startsWith("/api/fleet") || path.startsWith("/api/auth/")) return { path, opts };
+  if (!home) fleetStay();
+  if (!target) return { path, opts };
   return { path, opts: { ...opts, headers: { ...(opts.headers || {}), "X-Homestead-Cluster": target } } };
 };
 
@@ -88,6 +136,7 @@ fleetKeeps(window, "__vmCreateOptions");
 
 /* A console cannot send a header, so it names the cluster in its address. */
 window.fleetSocketUrl = url => {
+  fleetStay();
   const target = fleetHeld();
   if (!target) return url;
   return `${url}${url.includes("?") ? "&" : "?"}hs_cluster=${encodeURIComponent(target)}`;
@@ -148,11 +197,13 @@ window.fleetHere = () => { if (fleetOpened()) FLEET.aside = true; else fleetLetG
 window.fleetAsideEnds = () => { if (FLEET.aside) fleetLetGo(); };
 // What the open page reads and draws for itself is its own cluster's, also while the hold is set
 // aside: `read` says whose it is at once, before it waits for anything.
-window.fleetOwnPage = read => { const aside = FLEET.aside; FLEET.aside = false; try { return read(); } finally { FLEET.aside = aside; } };
+window.fleetOwnPage = read => { const { aside, own } = FLEET; FLEET.aside = false; FLEET.own = true; try { return read(); } finally { Object.assign(FLEET, { aside, own }); } };
 document.addEventListener("click", event => {
   const el = event.target;
+  FLEET.answered = null;  // what a person does next is their own
   const owner = el.closest?.(".actionmenu-portal")?.owner;
   const row = el.closest?.("[data-cluster]") || owner?.closest?.("[data-cluster]");
+  if (row || !el.closest?.(FLEET_FLOATING)) FLEET.onRow = !!row;
   if (row) { FLEET.aside = false; FLEET.target = row.dataset.cluster; FLEET.targetView = STATE.view; FLEET.targetFrom = fleetPage(); return; }
   if (el.closest?.(FLEET_FLOATING)) return;
   const aside = !!el.closest?.(FLEET_ASIDE);

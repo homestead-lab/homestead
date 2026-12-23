@@ -768,17 +768,18 @@ window.vipAddGo = async () => {
   const body = { start: $("#va_start").value.trim(), end: $("#va_kind").value === "range" ? $("#va_end").value.trim() : "", label: $("#va_label").value };
   if (!body.start || ($("#va_kind").value === "range" && !body.end)) { result.textContent = "Enter the virtual IP address (and last address for a range)."; return; }
   const makeDefault = $("#va_default").checked;
+  const fleetSend = window.fleetAction?.() || api;
   save.disabled = true;
   result.textContent = "Saving addresses…";
   try {
-    const r = await api("/api/network/vips/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await fleetSend("/api/network/vips/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     // A range may partially succeed. Never silently default to a different address,
     // and ask for the default only when the start address was really added.
     const startAdded = (r.added || []).includes(body.start);
     const defaultSkipped = makeDefault && !startAdded ? `. The default was not changed, because ${body.start} was not added.` : "";
     if (makeDefault && startAdded) {
       try {
-        await api("/api/network/vips/default", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip: body.start }) });
+        await fleetSend("/api/network/vips/default", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip: body.start }) });
         if (STATE.data.ov) STATE.data.ov.lb_ip = body.start;
       } catch (e) {
         // A failed default stops the dialog here, so the Homestead move is skipped too: say so.
@@ -790,7 +791,7 @@ window.vipAddGo = async () => {
     let self = "";
     if ($("#va_self")?.checked && startAdded) {
       try {
-        const moved = await api("/api/self/address", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vip: body.start }) });
+        const moved = await fleetSend("/api/self/address", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vip: body.start }) });
         const refused = moved.steps.filter(s => s.action === "refused");
         self = refused.length ? `. Homestead was not moved for ${refused.map(s => s.label).join(", ")}: ${refused[0].detail}` : `. Homestead is also on ${body.start}.`;
       } catch (e) { self = `. Homestead was not moved: ${e.message}`; }

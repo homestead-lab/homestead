@@ -315,6 +315,8 @@ const MARKED = [
   "/api/uptime", "/api/image-updates", "/api/gitops", "/api/storage/leftovers", "/api/nodes/restart-ready", "/api/nodes/uptime",
   // What runs behind every page, and what is kept for the whole app.
   "/api/alerts", "/api/operations", "/api/operations/log", "/api/operations/dismiss", "/api/timeline/seen", "/api/platform", "/api/settings", "/api/image-updates/scan-progress", "/api/appstore",
+  // An action of several requests, started on this cluster (fleetAction).
+  "fleet.js: path",
 ];
 test("only what a page, or a check behind it, reads for itself carries the mark", () => {
   const marked = new Set();
