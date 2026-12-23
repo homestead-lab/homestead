@@ -7,8 +7,10 @@ request outside the cluster's API server and never reads a Secret or a pod's
 log. A path is only what one of those objects says; nothing is probed.
 
 REACH (a path's kind to how far it reaches) and group_for() are the one place
-reach is decided; the page shows the group it is sent. An app with no LAN or
-internet path is:
+reach is decided; the page shows the group it is sent. An app whose farthest
+path is the tailnet (the devices of a Tailscale network) is "tailnet"; one with
+a LAN path too is "lan", with both paths listed. An app with no internet, LAN
+or tailnet path is:
 - "unknown" when a source that could hold such a path was not read: Services,
   Ingresses, API discovery or any app kind (UNSURE_SOURCES), or a counted
   route kind holds a route or could not be counted (not_read);
@@ -37,9 +39,24 @@ APP_KINDS = {"deployments": "Deployment", "statefulsets": "StatefulSet", "daemon
              "virtualmachines": "VirtualMachine"}
 REACH = {"tunnel": "internet", "load_balancer": "lan", "external_ip": "lan", "node_port": "lan", "host_port": "lan",
          "host_network": "lan", "lan_address": "lan", "lan_network": "lan", "ingress": "lan",
-         "cluster_address": "cluster"}
-GROUPS = ("internet", "lan", "unknown", "tunnel", "cluster")
-REACH_ORDER = ("internet", "lan", "cluster")
+         "tailnet": "tailnet", "tailnet_ingress": "tailnet", "funnel": "internet", "cluster_address": "cluster"}
+GROUPS = ("internet", "lan", "tailnet", "unknown", "tunnel", "cluster")
+REACH_ORDER = ("internet", "lan", "tailnet", "cluster")
+# The Tailscale operator's markings, from its documentation
+# (tailscale.com/docs/kubernetes-operator/ingress and
+# .../ingress/expose-workload-to-internet): a load balancer Service or an
+# Ingress of class "tailscale", or a Service annotated tailscale.com/expose, is
+# opened to the tailnet; tailscale.com/funnel on such an Ingress opens it to
+# the internet. Each annotation counts only as "true". A class name changed in
+# the operator's settings is not known here: it stays a load balancer or an
+# Ingress like any other.
+TAILSCALE_CLASS = "tailscale"
+TAILSCALE_EXPOSE = "tailscale.com/expose"
+TAILSCALE_FUNNEL = "tailscale.com/funnel"
+TAILSCALE_PROXY_GROUP = "tailscale.com/proxy-group"
+# A path's "funnel": "not_known" on an Ingress's tailnet path when it asks for
+# Funnel in a way that does not say whether the internet can connect.
+FUNNEL = ("", "not_known")
 # A failed read of these can hide a path in: apps with no path found are then
 # "unknown", not "cluster". An app kind not read hides its own apps, their host
 # ports and host network, and any tunnel connector of that kind. (VMs absent
@@ -92,9 +109,10 @@ OUT_OF_TIME = "The time for counting routes ran out."
 clock = time.monotonic   # tests put a fake clock here
 
 
-def _path(kind, via_kind, via_name, address="", ports=(), host="", path="", network=""):
+def _path(kind, via_kind, via_name, address="", ports=(), host="", path="", network="", funnel=""):
     return {"kind": kind, "reach": REACH[kind], "address": address or "", "ports": list(ports), "host": host,
-            "path": path, "network": network, "signin": "", "via": {"kind": via_kind, "name": via_name}}
+            "path": path, "network": network, "signin": "", "funnel": funnel,
+            "via": {"kind": via_kind, "name": via_name}}
 
 
 def _meta(obj):
@@ -143,11 +161,33 @@ def _ports(spec_ports, field):
     return out
 
 
+def _annotations(obj):
+    return _meta(obj).get("annotations") or {}
+
+
+def _tailnet_path(service, via, ports):
+    """The one path the Tailscale operator gives a Service of its load balancer
+    class, or one annotated tailscale.com/expose; None for any other. Its
+    status names one proxy twice, by name and by address: the name is shown.
+    The annotation alone puts no address in the status. The operator opens an
+    Ingress only to the internet (Funnel), never a Service."""
+    spec, rows = service.get("spec") or {}, ((service.get("status") or {}).get("loadBalancer") or {}).get("ingress") or []
+    by_class = spec.get("type") == "LoadBalancer" and spec.get("loadBalancerClass") == TAILSCALE_CLASS
+    if not by_class and (_annotations(service).get(TAILSCALE_EXPOSE) != "true" or spec.get("clusterIP") in (None, "", "None")):
+        return None
+    names = [row.get("hostname") for row in rows] + [row.get("ip") for row in rows]
+    address = next((name for name in names if name), "") if by_class else ""
+    return _path("tailnet", "Service", via, address, ports)
+
+
 def service_paths(service):
-    """The paths a Service gives the apps it selects. Only a NodePort Service
-    lists node ports: those a LoadBalancer Service gets on the side are not a
-    path of their own. A load balancer with no address yet is still a LAN
-    path, with no address. ExternalName points out of the cluster: none."""
+    """The paths a Service gives the apps it selects. The node ports a
+    LoadBalancer Service gets on the side are not a path of their own: its
+    address is a LAN path already. A load balancer with no address yet is still
+    a LAN path, with no address. One of Tailscale's class is a tailnet path
+    instead (_tailnet_path()), so the node ports it has are listed: they are
+    its LAN path, and it has none when they are turned off. ExternalName
+    points out of the cluster: none."""
     meta, spec, status = _meta(service), service.get("spec") or {}, service.get("status") or {}
     via = f"{meta.get('namespace', '')}/{meta.get('name', '')}"
     kind = spec.get("type") or "ClusterIP"
@@ -155,12 +195,17 @@ def service_paths(service):
     paths = []
     if kind == "ExternalName":
         return paths
-    if kind == "LoadBalancer":
+    tailnet = _tailnet_path(service, via, ports)
+    if tailnet:
+        paths.append(tailnet)
+    by_tailscale = kind == "LoadBalancer" and spec.get("loadBalancerClass") == TAILSCALE_CLASS
+    if kind == "LoadBalancer" and not by_tailscale:
         addresses = [row.get("ip") or row.get("hostname") for row in
                      ((status.get("loadBalancer") or {}).get("ingress") or []) if row.get("ip") or row.get("hostname")]
         paths += [_path("load_balancer", "Service", via, address, ports) for address in (addresses or [""])]
-    if kind == "NodePort":
-        paths.append(_path("node_port", "Service", via, "", _ports(spec.get("ports"), "nodePort")))
+    node_ports = _ports(spec.get("ports"), "nodePort")
+    if kind == "NodePort" or (by_tailscale and node_ports):
+        paths.append(_path("node_port", "Service", via, "", node_ports))
     paths += [_path("external_ip", "Service", via, address, ports) for address in spec.get("externalIPs") or []]
     if not paths:
         cluster_ip = spec.get("clusterIP")
@@ -188,7 +233,9 @@ def _networks(value, namespace):
 
 def workload_paths(app):
     """The paths an app's own settings give it: the host network, host ports,
-    Homestead's LAN address or an extra (Multus) network card."""
+    Homestead's LAN address or an extra (Multus) network card. On the host
+    network an app can listen on any port of its host: the path's ports are
+    only the ones it declares."""
     obj, via = app["object"], f"{app['namespace']}/{app['name']}"
     template = _template(obj)
     pod = template.get("spec") or {}
@@ -255,6 +302,8 @@ def group_for(paths, unsure, tunnel=False):
         return "internet"
     if "lan" in reaches:
         return "lan"
+    if "tailnet" in reaches:
+        return "tailnet"
     return "unknown" if unsure else "tunnel" if tunnel else "cluster"
 
 
@@ -263,8 +312,24 @@ def _selects(selector, namespace, app):
         app["labels"].get(key) == value for key, value in selector.items())
 
 
+def _ingress_reach(ingress):
+    """(path kind, funnel) of an Ingress. One of Tailscale's class is on the
+    tailnet, or on the internet when it asks for Funnel. The operator's
+    documentation describes Funnel without a proxy group and with the value
+    "true" only; anything else asked for is not known."""
+    if (ingress.get("spec") or {}).get("ingressClassName") != TAILSCALE_CLASS:
+        return "ingress", ""
+    asked = _annotations(ingress).get(TAILSCALE_FUNNEL) or "false"
+    if asked == "false":
+        return "tailnet_ingress", ""
+    if asked == "true" and not _annotations(ingress).get(TAILSCALE_PROXY_GROUP):
+        return "funnel", ""
+    return "tailnet_ingress", "not_known"
+
+
 def _ingress_paths(ingress):
     """(service name, path) for each rule path and the default backend."""
+    kind, funnel = _ingress_reach(ingress)
     meta, spec, status = _meta(ingress), ingress.get("spec") or {}, ingress.get("status") or {}
     via = f"{meta.get('namespace', '')}/{meta.get('name', '')}"
     lb = (status.get("loadBalancer") or {}).get("ingress") or []
@@ -274,11 +339,11 @@ def _ingress_paths(ingress):
         for item in (rule.get("http") or {}).get("paths") or []:
             service = ((item.get("backend") or {}).get("service") or {}).get("name")
             if service:
-                found.append((service, _path("ingress", "Ingress", via, address, host=rule.get("host") or "*",
-                                             path=item.get("path") or "")))
+                found.append((service, _path(kind, "Ingress", via, address, host=rule.get("host") or "*",
+                                             path=item.get("path") or "", funnel=funnel)))
     default = ((spec.get("defaultBackend") or {}).get("service") or {}).get("name")
     if default:
-        found.append((default, _path("ingress", "Ingress", via, address, host="*")))
+        found.append((default, _path(kind, "Ingress", via, address, host="*", funnel=funnel)))
     return found
 
 

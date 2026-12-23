@@ -154,12 +154,15 @@
     { cidr: "10.20.0.0/24", name: "Lab VLAN", free: ["10.20.0.10", "10.20.0.11", "10.20.0.12", "10.20.0.13"] }];
   // Who can reach what: the paths in to each app, as GET /api/network/exposure answers them.
   const reachPath = (kind, reach, via, more = {}) => ({ kind, reach, address: "", ports: [], host: "", path: "", network: "",
-    signin: "", via, ...more });
+    signin: "", funnel: "", via, ...more });
   const reachRow = (kind, namespace, name, group, paths, firewall = {}, more = {}) => ({ kind, namespace, name, system: false,
     self: false, stopped: false, orphan: "", group, paths, firewall: { state: "open", policies: [], allowing: [], not_covered: [], ...firewall }, ...more });
   const reachService = name => ({ kind: "Service", name });
   responses["/api/network/exposure"] = () => ({
     apps: [
+      reachRow("Deployment", "lab", "jellyfin", "internet", [
+        reachPath("funnel", "internet", { kind: "Ingress", name: "lab/jellyfin" }, { address: "jellyfin.example.ts.net", host: "*", path: "/" }),
+        reachPath("load_balancer", "lan", reachService("lab/jellyfin"), { address: "192.0.2.213", ports: ["8096/TCP"] })]),
       reachRow("Deployment", "kube-system", "traefik", "lan", [reachPath("load_balancer", "lan", reachService("kube-system/traefik"),
         { address: "192.0.2.210", ports: ["80/TCP", "443/TCP"] })], {}, { system: true }),
       reachRow("Deployment", "lab", "frigate", "lan", [reachPath("load_balancer", "lan", reachService("lab/frigate"),
@@ -168,11 +171,16 @@
         { kind: "App", name: "lab/home-assistant" }, { ports: ["8123/TCP"] })], { not_covered: ["host_network"] }),
       reachRow("Deployment", "lab", "homestead", "lan", [reachPath("load_balancer", "lan", reachService("lab/homestead"),
         { address: "192.0.2.242", ports: ["8088/TCP"] })], {}, { self: true }),
+      // A Tailscale load balancer that also has a port on every host; grafana's has none.
+      reachRow("Deployment", "lab", "immich", "lan", [reachPath("node_port", "lan", reachService("lab/immich-tailnet"), { ports: ["31283/TCP"] }),
+        reachPath("tailnet", "tailnet", reachService("lab/immich-tailnet"), { address: "immich.example.ts.net", ports: ["2283/TCP"] })]),
       reachRow("Deployment", "lab", "paperless", "lan", [
         reachPath("ingress", "lan", { kind: "Ingress", name: "lab/paperless" }, { address: "192.0.2.210", host: "docs.example.com", path: "/" }),
         reachPath("node_port", "lan", reachService("lab/paperless"), { ports: ["30800/TCP"] })]),
       reachRow("Service", "lab", "sonarr-old", "lan", [reachPath("load_balancer", "lan", reachService("lab/sonarr-old"),
         { address: "192.0.2.246", ports: ["8989/TCP"] })], { state: "unmatched" }, { orphan: "none" }),
+      reachRow("Deployment", "monitoring", "grafana", "tailnet", [reachPath("tailnet", "tailnet", reachService("monitoring/grafana-tailnet"),
+        { address: "grafana.example.ts.net", ports: ["3000/TCP"] })]),
       // No path from the LAN; the tunnel may publish them (the "tunnel" group).
       reachRow("Deployment", "lab", "edge-tunnel", "tunnel", []),
       reachRow("StatefulSet", "lab", "postgres", "tunnel", [reachPath("cluster_address", "cluster", reachService("lab/postgres"),

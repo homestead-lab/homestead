@@ -137,13 +137,17 @@ it, such as "Service lab/web · load balancer address". Homestead reads
 Services, Ingresses, firewall rules (NetworkPolicies) and each app's own
 settings: host ports, the host network and LAN addresses.
 
-The apps are in up to five groups. Homestead's server decides each app's
+The apps are in up to six groups. Homestead's server decides each app's
 group; the page shows it.
 
-- **Internet**: a tunnel route sends requests from the internet to the app.
+- **Internet**: a tunnel route or Tailscale Funnel sends requests from the
+  internet to the app.
 - **LAN**: a device on the LAN can connect through a load balancer address,
   an external IP, a NodePort, a host port, the host network, a LAN address, an
   extra network card or an Ingress.
+- **Tailscale network**: a device on the Tailscale network can connect when that
+  network's access rules allow it, and no path from the LAN or the internet was
+  found.
 - **Not known**: no path was found, but a source that could hold one was not
   read. Services, Ingresses, the list of APIs the cluster serves, or the
   Deployments, StatefulSets, DaemonSets or VMs could not be read; or routes of
@@ -171,21 +175,46 @@ never under No outside path found. A source that could not be read is named
 above the groups; when only the firewall rules could not be read, the paths
 are complete and the notice says just that.
 
-An Ingress counts as LAN, never as internet. Homestead cannot see the router,
-so it does not know which ports the router forwards from the internet. A load
-balancer Service also opens its ports on every host's address, as a NodePort
-Service does; these are not listed apart. A tunnel is found only by its
-image's name (cloudflared, tailscale, ngrok or newt, from any registry) and
-only in the cluster.
+An app on the host network can listen on any port of its host, so its path says
+any port. The ports its settings declare are listed as the known ones; it may
+use others.
 
-Not read: Tailscale Serve and Funnel, any other ingress controller's own
-routes, and pods that no Deployment, StatefulSet, DaemonSet or VM starts. A
-proxy app, a tunnel found by no known image name, or one running on a host
-can also reach apps; Homestead does not see those. Only Kubernetes
-NetworkPolicies are read as firewall rules; Cilium and Calico policies are
-not. A firewall rule that lets every connection in is shown as such, not as a
-limit. Firewall rules filter traffic only when the network plugin enforces
-them.
+The Tailscale operator's Services and Ingresses are known by its own markings: a
+load balancer Service or an Ingress of the class named `tailscale`, and a
+Service with the annotation `tailscale.com/expose: "true"`. An Ingress of that
+class with `tailscale.com/funnel: "true"` is under Internet. The operator offers
+Funnel for an Ingress only, never for a Service. With a proxy group or another
+value Homestead cannot tell, so the path then says that Funnel is not known. An
+operator set to use another class name, or to serve load balancers with no
+class, is not recognised: its addresses are listed as LAN. An app with several
+kinds of path is in the first group that fits, and its row lists every path.
+
+Kubernetes normally opens the ports of a load balancer Service on every host's
+address too, as it does for a NodePort Service. For a Service of the class
+`tailscale` these ports are listed, and the app is under LAN with both paths. For
+any other load balancer they are not listed apart, as the app is under LAN
+already.
+
+To close these ports, set `allocateLoadBalancerNodePorts: false` on the Service
+and remove `nodePort` from each of its ports, in the same edit. The setting alone
+leaves the ports it already has open. Tailscale does not need them. If Flux or
+Helm manages the Service, put the setting there as well, because Flux undoes a
+change made only on the cluster. With no other path from the LAN, the app is then
+listed under Tailscale network.
+
+Any other Ingress counts as LAN, never as internet. Homestead cannot see the
+router, so it does not know which ports the router forwards from the internet.
+A tunnel is found only by its image's name (cloudflared, tailscale, ngrok or
+newt, from any registry) and only in the cluster.
+
+Not read: Tailscale Serve and Funnel set up without an Ingress, any other
+ingress controller's own routes, and pods that no Deployment, StatefulSet,
+DaemonSet or VM starts. A proxy app, a tunnel found by no known image name, or
+one running on a host can also reach apps; Homestead does not see those. Only
+Kubernetes NetworkPolicies are read as firewall rules; Cilium and Calico
+policies are not. A firewall rule that lets every connection in is shown as
+such, not as a limit. Firewall rules filter traffic only when the network
+plugin enforces them.
 
 The section is read only. It changes nothing, never reads a Secret or a pod's
 log, and sends no request outside the cluster. An app on a NodePort, a host

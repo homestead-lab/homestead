@@ -37,6 +37,7 @@ test("the demo's exposure answer has the server's keys and values", async () => 
       assert.deepEqual(keys(p), [...sheet.path].sort(), `${r.name} ${p.kind}`);
       assert.deepEqual(keys(p.via), [...sheet.via].sort(), `${r.name} ${p.kind}`);
       assert.ok(sheet.values["path.kind"].includes(p.kind), p.kind);
+      assert.ok(sheet.values["path.funnel"].includes(p.funnel), `${r.name} ${p.kind} ${p.funnel}`);
     }
   }
   for (const u of a.unread) {
@@ -71,4 +72,12 @@ test("the demo shows apps whose only doubt is a tunnel, as the server groups the
   assert.deepEqual(a.apps.filter(r => ["cluster", "unknown"].includes(r.group)), []);
   assert.deepEqual(a.apps.filter(r => r.group === "tunnel").map(r => r.name).sort(), ["edge-tunnel", "postgres"]);
   assert.ok(a.apps.find(r => r.name === "postgres").paths.some(p => p.kind === "cluster_address"));
+});
+
+test("the demo shows Tailscale paths with and without a port on every host, and one that Funnel opens to the internet", async () => {
+  const a = await demoAnswer();
+  const withKind = kind => a.apps.filter(r => r.paths.some(p => p.kind === kind)).map(r => r.group);
+  assert.deepEqual([withKind("tailnet"), withKind("funnel")], [["lan", "tailnet"], ["internet"]]);
+  const both = a.apps.find(r => r.group === "lan" && r.paths.some(p => p.kind === "tailnet"));
+  assert.deepEqual(both.paths.map(p => p.kind), ["node_port", "tailnet"]);
 });
