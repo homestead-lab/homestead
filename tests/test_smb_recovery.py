@@ -157,6 +157,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(1, container["readinessProbe"]["successThreshold"])
         with mock.patch.object(shares, "_state", return_value=(self.rows, {}, {}, {}, self.dep)), \
                 mock.patch.object(recovery, "observe", return_value=(found, "")), \
+                mock.patch.object(shares, "kget", return_value={}), \
                 mock.patch.object(shares, "ksend") as send:
             self.assertEqual("current", shares.reconcile_samba()["state"])
             self.assertEqual("current", shares.reconcile_samba()["state"])
@@ -168,6 +169,7 @@ class RecoveryTests(unittest.TestCase):
         self.dep = shares.configured_deployment(self.dep, self.rows, {})
         sent = []
         found = {"single": ("available", "returned"), "replicated": ("available", "ready")}
+        self.enterContext(mock.patch.dict(shares.NOT_STARTED, clear=True))
         def send(method, path, body, **kwargs):
             sent.append(copy.deepcopy(body))
             self.dep = copy.deepcopy(body)

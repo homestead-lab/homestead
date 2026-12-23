@@ -114,7 +114,7 @@ def guard_smb_object(kind, ns, name):
     if kind in ("deployment", "deployments", "service", "services"):
         guard_managed_smb(ns, name)
     if (kind in ("configmap", "configmaps") and name == SHARES.CONFIGMAP()) or (
-            kind in ("secret", "secrets") and name == SHARES.SECRET()):
+            kind in ("secret", "secrets") and name in (SHARES.SECRET(), SHARES.LOGIN_SECRET())):
         raise ValueError("Homestead manages SMB share settings from Network Shares.")
 
 

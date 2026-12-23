@@ -73,6 +73,8 @@ class SmbMigrationTests(unittest.TestCase):
         creds = {"media": {"user": "lab", "password": "pw"}}
         with mock.patch.object(SERVERS, "kget", self.get), \
                 mock.patch.object(SERVERS, "ksend", self.send), \
+                mock.patch.object(server.SHARES, "kget", self.get), \
+                mock.patch.object(server.SHARES, "ksend", self.send), \
                 mock.patch.object(server.SHARES, "_state", return_value=(rows, creds, None, None, None)):
             SERVERS.install_samba()
         self.assertNotIn(self.old_dep, self.objects)
@@ -142,7 +144,8 @@ class SmbMigrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Network Shares"):
                 server.STORAGE_ROUTES.guard_smb_object("Service", self.namespace, name)
         for kind, name in (("ConfigMap", server.SHARES.CONFIGMAP()),
-                           ("Secret", server.SHARES.SECRET())):
+                           ("Secret", server.SHARES.SECRET()),
+                           ("Secret", server.SHARES.LOGIN_SECRET())):
             with self.assertRaisesRegex(ValueError, "Network Shares"):
                 server.STORAGE_ROUTES.guard_smb_object(kind, self.namespace, name)
 

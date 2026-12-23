@@ -94,7 +94,7 @@ def _migrate_samba_locked(legacy):
     new_dep = _smb_new_object(legacy, SMB_NAME)
     replicas = int((legacy.get("spec") or {}).get("replicas", 1) or 0)
     new_dep["spec"]["replicas"] = 0
-    new_dep = SHARES.configured_deployment(new_dep, rows, credentials)
+    new_dep = SHARES.configured_deployment(new_dep, rows, credentials, SHARES.save_logins(legacy, rows, credentials))
     if old_service:
         new_service = _smb_new_object(old_service, SMB_NAME)
     else:
@@ -229,7 +229,8 @@ def samba_state():
     in_sync = served == expected_names and not config_error and name == SMB_NAME
     if in_sync:
         try:
-            expected = SHARES.configured_deployment(dep, rows, credentials)
+            expected = SHARES.configured_deployment(dep, rows, credentials,
+                                                    SHARES.login_keys(dep, rows, credentials, read=kget))
             expected_spec = expected["spec"]["template"]["spec"]
             live_spec = dep["spec"]["template"]["spec"]
             expected_container = expected_spec["containers"][0]
