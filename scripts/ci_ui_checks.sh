@@ -93,6 +93,7 @@ case "${1:-}" in
     node tests/integration/linked-row-then-search.mjs
     node tests/integration/linked-row-page-reads.mjs
     node tests/integration/linked-action.mjs
+    node tests/integration/linked-host-address.mjs
     node scripts/check_alert_links.mjs
     node scripts/check_schedule_week_zones.mjs
     CONTAINER_SET_SCREENSHOTS=release-assets/dialogs/container-set node tests/integration/container-set.mjs

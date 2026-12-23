@@ -38,24 +38,52 @@ const fleetDot = (m, warn = true) => m.self || m.reachable ? (warn && m.compatib
   : fleetStillChecking(m) ? "checking" : "bad";
 const fleetAnswer = m => m.self || m.reachable ? `v${m.version}` : fleetStillChecking(m) ? "still checking" : "not responding";
 
-/* A row's cluster holds only on the page it was chosen on: after Back or a
-   link to another page, requests go to this cluster, and so do the readers of
-   FLEET.target (the file manager's headers). */
+/* A host's page, the only one a row opens within the same view, names its
+   cluster in its address: ?node=node-a&cluster=<id>, none for this cluster.
+   So a reload, Back, Forward and a copied link give the same host (#1909).
+   cluster: "" this one, a linked one's id, or null for one not known here.
+   Null is never taken as this cluster's: a host here can have the same name. */
+const fleetPage = () => {
+  if (STATE.view !== "nodes") return null;
+  const query = new URLSearchParams(FLEET.leaving ?? location.search), node = query.get("node");
+  if (!node) return null;
+  const asked = query.getAll("cluster"), cluster = !asked.length ? "" : asked.length === 1 ? fleetLinked(asked[0]) : null;
+  return cluster ? { node, cluster, name: fleetMember(cluster).name } : { node, cluster };
+};
+window.fleetPage = fleetPage;
+// Back and Forward change the address before the page is left: what closing its
+// dialog still sends is the old page's (popstate in app.js).
+window.fleetArrived = () => { FLEET.arrived = location.search; };
+window.fleetLeaving = run => { FLEET.leaving = FLEET.arrived; try { return run(); } finally { delete FLEET.leaving; } };
+// An address's cluster: "" this one, a linked one's id, null for any other value.
+window.fleetLinked = id => (id && id === FLEET.view?.self ? "" : fleetMember(id)?.id ?? null);
+const fleetMember = id => (id && FLEET.view?.members?.find(m => m.id === id && !m.self)) || null;
+// What an address says for an item of this cluster (the held row's by default). A page
+// relayed from the cluster switched to names it, or its copied link would mean the one signed in to.
+window.fleetAddress = (id = fleetHeld()) => (id && id !== FLEET.view?.self ? id : FLEET.view?.via_id ? FLEET.view.self : "");
+window.fleetPageTag = () => { const name = fleetPage()?.name; return name ? clusterChip({ name }) : ""; };
+
+/* Whose cluster is acted on: the open host page's, by its address, or on a
+   list that of the row last clicked, until another click or page (go). */
 function fleetTarget() {
-  if (FLEET.targetView && FLEET.targetView !== STATE.view) { FLEET.target = ""; FLEET.targetView = ""; }
-  return FLEET.aside ? "" : FLEET.target;
+  if (FLEET.aside) return "";
+  const page = fleetPage();
+  return page ? page.cluster || "" : FLEET.target;
 }
 
 /* The linked cluster whose row is held, or "" for this one. */
 window.fleetHeld = () => { const target = fleetTarget(); return target && target !== FLEET.view?.self ? target : ""; };
+// A page whose cluster is not known asks nobody, rather than this cluster.
+const fleetKnown = (unknown = !FLEET.aside && fleetPage()?.cluster === null) => { if (unknown) throw new Error("The cluster in this page's address is not linked, so nothing was sent."); };
 /* An action of several requests keeps the cluster it was started on, whatever
    page is opened or row clicked before its next one:
      const fleetSend = window.fleetAction?.() || api;   // first, before any wait
    fleetSend() is api() for that cluster. fleetSend.left() says the page was changed
    since: what would open next, such as a review, is then not opened. */
 window.fleetAction = () => {
-  const cluster = fleetHeld(), page = window.NAV_TOKEN;
+  const cluster = fleetHeld(), page = window.NAV_TOKEN, unknown = !FLEET.aside && fleetPage()?.cluster === null;
   const fleetSend = async (path, opts = {}) => {
+    if (unknown) fleetKnown(true);
     return api(path, cluster ? { ...opts, headers: { ...(opts.headers || {}), "X-Homestead-Cluster": cluster } } : { ...opts, home: true });
   };
   fleetSend.left = () => page !== window.NAV_TOKEN || fleetHeld() !== cluster;
@@ -111,7 +139,7 @@ window.fleetRoute = (path, asked = {}) => {
   if (home && method === "GET" && FLEET_LISTS[path] === STATE.view && fleetAll()) return { path: `/api/fleet/all/${path.slice(5)}`, opts };
   const target = home ? "" : fleetHeld();
   if (path.startsWith("/api/fleet") || path.startsWith("/api/auth/")) return { path, opts };
-  if (!home) fleetStay();
+  if (!home) { fleetKnown(); fleetStay(); }
   if (!target) return { path, opts };
   return { path, opts: { ...opts, headers: { ...(opts.headers || {}), "X-Homestead-Cluster": target } } };
 };
@@ -136,6 +164,7 @@ fleetKeeps(window, "__vmCreateOptions");
 
 /* A console cannot send a header, so it names the cluster in its address. */
 window.fleetSocketUrl = url => {
+  fleetKnown();
   fleetStay();
   const target = fleetHeld();
   if (!target) return url;
@@ -170,31 +199,22 @@ window.fleetNoteMissing = header => {
 // Which cluster a click is about: the row it was made in. What opens from a
 // row - a dialog, its confirmation, the row's "…" menu (moved out of the row),
 // a suggestion list, the list of free addresses, a download it starts (a link
-// clicked by script), a page of its own such as a host's - stays with that
-// row's cluster; on a list, a click anywhere else (sidebar, phone bar, search,
-// the breadcrumb, the list page's own buttons) is about this cluster again (#598).
+// clicked by script) - stays with that row's cluster; on a list, a click
+// anywhere else (sidebar, phone bar, search, the breadcrumb, the list page's own buttons) is about this cluster again (#598).
 const FLEET_FLOATING = "#modal, .askdlg, .actionmenu-portal, .actionmenu-pop, .suggest-pop, #searchResults, .ipam-pop, a[download], #uiTooltip, #toast";
-// This cluster's own, whatever page is open: the bell, the job tray, the sidebar
-// and what leads to other pages. What they open is about this cluster; a linked
-// host's page under them stays its cluster's until another page opens (go).
+// This cluster's own, on a host's page too: the bell, the job tray, the sidebar
+// and what leads to other pages. The next click in the page is its host's again.
 const FLEET_ASIDE = "#bell, #jobTray, .side, #bottombar, #crumb, .fleet-menu";
-// A page of its own is everything else in the page: its content, its title and
-// its buttons in the top bar (core-paint.js moves them there on a computer, and
-// the main one on a phone), Refresh, the search field, the notices of old data and of a sign-in that ended.
-const FLEET_OWN_PAGE = ".main, #navscrim, .backtop, .signin-lapsed, #uiCard";
-/* Which page of its own is open: a host's, the only one a row opens within the
-   same view, named by `node` in the address. The rest of the address is the
-   same page's: a search, a filter or a closed dialog rewrites it (#1905). */
-const fleetPage = () => new URLSearchParams(location.search).get("node") || "";
-// The hold moves without a click on a row: a search result lets go of the row
-// before it, and holds the linked cluster its own item is on (searchOpen).
-window.fleetHold = id => { if (id && fleetAll() && id !== FLEET.view?.self) { FLEET.aside = false; FLEET.target = id; FLEET.targetView = STATE.view; FLEET.targetFrom = fleetPage(); } };
-window.fleetLetGo = () => { FLEET.aside = false; FLEET.target = ""; FLEET.targetView = ""; FLEET.targetFrom = ""; };
-const fleetOpened = () => !!FLEET.target && fleetPage() !== FLEET.targetFrom;
+// The hold without a click on a row: a search result's, or a dialog's that the address names. False
+// for a cluster that is not known here.
+window.fleetHold = id => {
+  if (id !== FLEET.view?.self && !fleetMember(id)) return false;
+  FLEET.aside = false; FLEET.target = id;
+  return true;
+};
+window.fleetLetGo = () => { FLEET.aside = false; FLEET.target = ""; };
 // What follows is about this cluster, with no click on the page to say so: a tapped notification (pwa.js).
-window.fleetHere = () => { if (fleetOpened()) FLEET.aside = true; else fleetLetGo(); };
-// Set aside for the bell or the sidebar, the hold ends if that leads to a page (go).
-window.fleetAsideEnds = () => { if (FLEET.aside) fleetLetGo(); };
+window.fleetHere = () => { fleetLetGo(); FLEET.aside = !!fleetPage(); };
 // What the open page reads and draws for itself is its own cluster's, also while the hold is set
 // aside: `read` says whose it is at once, before it waits for anything.
 window.fleetOwnPage = read => { const { aside, own } = FLEET; FLEET.aside = false; FLEET.own = true; try { return read(); } finally { Object.assign(FLEET, { aside, own }); } };
@@ -204,11 +224,10 @@ document.addEventListener("click", event => {
   const owner = el.closest?.(".actionmenu-portal")?.owner;
   const row = el.closest?.("[data-cluster]") || owner?.closest?.("[data-cluster]");
   if (row || !el.closest?.(FLEET_FLOATING)) FLEET.onRow = !!row;
-  if (row) { FLEET.aside = false; FLEET.target = row.dataset.cluster; FLEET.targetView = STATE.view; FLEET.targetFrom = fleetPage(); return; }
-  if (el.closest?.(FLEET_FLOATING)) return;
-  const aside = !!el.closest?.(FLEET_ASIDE);
-  if (fleetOpened() && (aside || el.closest?.(FLEET_OWN_PAGE))) { FLEET.aside = aside; return; }
-  fleetLetGo();
+  // On a host's page a click only says whether it is about the page or about this cluster.
+  if (fleetPage()) { if (!el.closest?.(FLEET_FLOATING)) FLEET.aside = !!el.closest?.(FLEET_ASIDE); return; }
+  if (row) FLEET.target = row.dataset.cluster;
+  else if (!el.closest?.(FLEET_FLOATING)) fleetLetGo();
 }, true);
 
 /* Rows in the view of all clusters: whose each is. */
@@ -216,9 +235,8 @@ const clusterOf = row => (row?.site && fleetAll() ? row.site : null);
 window.clusterAttr = row => { const c = clusterOf(row); return c ? ` data-cluster="${esc(c.id)}"` : ""; };
 /* A row kept from a cluster's last answer, while it is slow or out of reach,
    says how old it is (#705): the toast says so once, the tag for as long as it lasts. */
-window.clusterTag = row => {
-  const c = clusterOf(row);
-  if (!c) return "";
+window.clusterTag = row => { const c = clusterOf(row); return c ? clusterChip(c) : ""; };
+const clusterChip = c => {
   const age = c.age_s == null ? "" : fleetAge(c.age_s);
   const title = `On ${esc(c.name)}${age ? `. This is its last response, from ${age} ago. It has not responded since.` : ""}`;
   return `<span class="tag cluster-tag" title="${title}">${esc(c.name)}${age ? `<span class="cluster-age">· ${age} ago</span>` : ""}</span>`;

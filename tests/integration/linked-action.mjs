@@ -97,6 +97,36 @@ try {
     console.log(`${width} px: a question, a drain and the hardware dialog keep to one cluster`);
   }
 
+  // A write answered after another host's page was opened: its page refreshes, and nothing is said to have failed.
+  {
+    const {context, page} = await open(1440, "all");
+    await page.goto(`${base}/nodes?demo=1`, {waitUntil: "load"});
+    await page.waitForSelector(`#views [data-cluster="${LINKED}"]`);
+    const own = await page.evaluate(async () => (await api("/api/nodes", {home: true}))[0].name);
+    await page.evaluate(name => nodeDetail(name), own);
+    await page.waitForSelector("#nodePage");
+    await page.locator("#nav a[data-view=nodes]").click();
+    await page.locator(`#views [data-cluster="${LINKED}"] .host-open`).first().click();
+    await page.waitForSelector("#nodePage");
+    await page.evaluate(() => { window.__held["/api/node/cordon"] = new Promise(done => { window.__answer = done; }); });
+    await page.locator("button:visible", {hasText: "Host actions"}).first().click();
+    await page.locator("#mbody button", {hasText: /^Cordon host$/}).click();
+    const sure = page.locator(".askdlg:visible [data-a=yes]");
+    if (await sure.waitFor({timeout: 700}).then(() => true, () => false)) await sure.click();
+    await page.waitForFunction(() => window.__sent.some(x => x.startsWith("POST /api/node/cordon")));
+    await page.goBack();
+    await page.goBack();
+    await page.waitForFunction(name => document.querySelector("#nodePage") && document.querySelector("#title").textContent === name, own);
+    await page.evaluate(() => { window.__sent.length = 0; window.__answer(new Response("{}", {status: 200, headers: {"Content-Type": "application/json"}})); });
+    await page.waitForFunction(() => window.__sent.some(x => x.startsWith("GET /api/node?")));
+    assert.deepEqual([...new Set(await page.evaluate(() => window.__sent.filter(x => x.startsWith("GET /api/node?"))))], [`GET /api/node?name=${own} this cluster`], "the open page's own refresh");
+    const said = await toasts(page);
+    assert.ok(said.some(t => /cordoned/.test(t)), said.join());
+    assert.ok(!said.some(t => /^red |meanwhile/.test(t)), said.join());
+    await context.close();
+    console.log("a cordon answered on another host's page: that page refreshes, and nothing is said to have failed");
+  }
+
   // The ⋯ of a linked host, then a click on the title while its checks are read.
   for (const width of [1440, 800]) {
     const {context, page} = await open(width, "all");
