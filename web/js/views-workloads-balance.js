@@ -71,7 +71,7 @@ const BALANCE_LEAVES_PREFERENCE = "Each one then prefers its new host. That pref
 function balanceContainersHtml(b) {
   const plan = b.plan, moves = plan.moves || [];
   const meter = (before, after, label) => `${UI.meter({ now: before, after: after !== before ? after : null, warnAt: 80, label })}
-    <span class="sub">${esc(label)} ${before}%${after !== before ? ` → ${after}%` : ""}</span>`;
+    <span class="sub">${esc(label)} ${esc(before)}%${after !== before ? ` → ${esc(after)}%` : ""}</span>`;
   const hosts = UI.table([{ label: "Host" }, { label: "CPU", className: "grow" }, { label: "Memory", className: "grow" }], (plan.hosts || []).map(h => [
     `<span class="mono">${esc(h.name)}</span>${h.takes ? "" : ` ${UI.chip("takes no new containers", "warn")}`}`,
     meter(h.cpu_before, b.on ? h.cpu_after : h.cpu_before, "CPU"), meter(h.mem_before, b.on ? h.mem_after : h.mem_before, "Memory")]));
@@ -168,16 +168,16 @@ window.balanceStart = async () => {
   if (containers.length && !$("#balanceRestart")?.checked) return toast("Tick Restart them now to confirm the container restarts", "bad");
   const button = $("#balanceGo");
   if (button) { button.disabled = true; button.textContent = "Starting…"; }
-  const started = [];
+  const started = [], fleetSend = window.fleetAction?.() || api;
   try {
     if (containers.length) {
-      await api("/api/workloads/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
+      await fleetSend("/api/workloads/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ exclude: [...BALANCE.containers.exclude], review_token: BALANCE.containers.plan.review_token,
           moves: BALANCE.containers.plan.moves, restart: true }) });
       started.push(`${containers.length} container${containers.length === 1 ? "" : "s"}`);
     }
     if (volumes.length) {
-      await api("/api/longhorn/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
+      await fleetSend("/api/longhorn/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ exclude: [...BALANCE.volumes.exclude], review_token: BALANCE.volumes.plan.review_token,
           moves: BALANCE.volumes.plan.moves }) });
       started.push(`${volumes.length} volume cop${volumes.length === 1 ? "y" : "ies"}`);
@@ -389,7 +389,7 @@ function priorityHtml(plan) {
     // What the cluster's classes get wrong (#429), said once.
     (plan.warnings || []).length ? UI.callout("warn", "Check first", `<ul class="ui-list">${plan.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul>`) : "",
     (plan.groups || []).length ? UI.section(`Groups · ${plan.groups.length}`, `<ul class="ui-list">${plan.groups.map(g =>
-      `<li><b>${esc(g.name)}</b> ${esc(g.tier === null ? "tier unknown" : g.tier || "no tier")} · ${g.apps} app${g.apps === 1 ? "" : "s"}</li>`).join("")}</ul>`) : "",
+      `<li><b>${esc(g.name)}</b> ${esc(g.tier === null ? "tier unknown" : g.tier || "no tier")} · ${esc(g.apps)} app${g.apps === 1 ? "" : "s"}</li>`).join("")}</ul>`) : "",
     UI.section(`Apps, StatefulSets and VMs · ${rows.length}`, UI.table([{ label: "App" }, { label: "Tier", className: "grow" }], rows)),
     (plan.skipped || []).length ? UI.more(`Left alone · ${plan.skipped.length}`, `<ul class="ui-list">${plan.skipped.map(s => `<li><span class="mono">${esc(s.id)}</span>: ${esc(s.why)}</li>`).join("")}</ul>`, false, "prio-skipped") : "",
     UI.more("What the tiers do", `<p>When the cluster is short of room, after a host fails or as apps restart, update or grow, critical apps are placed first. They may stop anything of a lower tier to make room: low apps, and anything with no tier, including VMs. Normal apps may stop low ones. Low apps wait, stop nothing, and are stopped first. Normal is the cluster's default class, or no class if there is none. VMs take tiers too, from their next start. StatefulSets have their own tiers, never a group's. A StatefulSet that waits for its copies to be deleted (OnDelete, or a partition at or above its replica count) takes its tier when they next restart, and Homestead never deletes them. Homestead ranks itself at least as high as any app, so no app can stop it. It restarts once to do so.</p>

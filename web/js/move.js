@@ -3,12 +3,12 @@
    things that actually bite: losing the iGPU, and RWO volume downtime. */
 
 /* find a workload's namespace from whatever view we happen to be in */
-function findWl(name) {
+function findWl(name, ns = null) {
   const lists = [STATE.data.wl || [],
-                 ((STATE.data.flow || {}).workloads || []).map(w => ({ name: w.name, ns: w.ns, node: w.node, gpu: w.gpu })),
+                 ((STATE.data.flow || {}).workloads || []).map(w => ({ name: w.name, ns: w.ns, node: w.node, gpu: w.gpu, site: w.site })),
                  (STATE.data.ov ? STATE.data.ov.top_cpu.concat(STATE.data.ov.top_mem) : [])];
   for (const l of lists) {
-    const hit = l.find(w => w.name === name);
+    const hit = fleetRow(l, name, ns);
     if (hit) return hit;
   }
   return { name, ns: "lab" };
@@ -59,7 +59,7 @@ function invalidateHostMove() { HOST_MOVE.back(); ++HOST_MOVE_PICKER; }
 window.moveWorkload = async (name, ns) => {
   invalidateHostMove();
   const sequence = HOST_MOVE_PICKER;
-  const wl = Object.assign(findWl(name), ns ? { ns } : {});
+  const wl = { ...findWl(name, ns || null), ...(ns ? { ns } : {}) };
   childModal("Move · " + name, '<div class="empty"><span class="spin2"></span>checking capacity and hardware constraints…</div>', true);
   let plan;
   try {
@@ -91,7 +91,7 @@ window.moveWorkload = async (name, ns) => {
             <div class="row" style="gap:9px">
               <div class="av n2">${esc(n.name.replace(/[^0-9a-z]/gi, "").slice(-2).toUpperCase())}</div>
               <div><div style="font-weight:670">${esc(n.name)}</div>
-                <div class="dim xs">${n.pods_wl} app copies · score ${n.score}</div></div>
+                <div class="dim xs">${esc(n.pods_wl)} app copies · score ${esc(n.score)}</div></div>
             </div>
             ${cur ? UI.chip("current", "neutral")
               : blocked ? UI.chip("blocked", "bad")
@@ -99,10 +99,10 @@ window.moveWorkload = async (name, ns) => {
           </div>
           <div style="margin-top:12px">
             <div class="between"><span class="dim xs">Preliminary CPU estimate</span>
-              <span class="mono small">${n.cpu_after}%</span></div>
+              <span class="mono small">${esc(n.cpu_after)}%</span></div>
             ${meter(n.cpu_after, 'style="margin:5px 0 10px"')}
             <div class="between"><span class="dim xs">Preliminary RAM estimate</span>
-              <span class="mono small">${n.mem_after}%</span></div>
+              <span class="mono small">${esc(n.mem_after)}%</span></div>
             ${meter(n.mem_after, 'style="margin:5px 0 0"')}
           </div>
           <div style="margin-top:11px">
@@ -192,7 +192,7 @@ function hostAppsHtml(impact) {
       ${line("CPU requested", h.cpu_now, h.cpu_after, h.cpu_m, cores, "cores")}
       ${line("Memory requested", h.memory_now, h.memory_after, h.memory, gib, "GiB")}
       ${unknown ? '<div class="dim xs">Its allocatable CPU or memory is not known, so whether it has room is not either.</div>' : ""}
-      ${h.unrequested ? `<div class="dim xs">${h.unrequested} of these ask for no CPU or memory, so the real total may be higher.</div>` : ""}
+      ${h.unrequested ? `<div class="dim xs">${esc(h.unrequested)} of these ask for no CPU or memory, so the real total may be higher.</div>` : ""}
       ${UI.more(`Show the ${h.apps.length} app${h.apps.length === 1 ? "" : "s"}`, `<div class="hostapps-names">${h.apps.map(a => UI.chip(a.split("/")[1], "neutral")).join("")}</div>`)}</div>`;
   };
   const none = hosts.filter(h => !(h.apps || []).length && (h.why || []).length);
@@ -224,11 +224,12 @@ window.evacuateNode = async node => {
     ReadWriteOnce volumes they restart one at a time, so this is not instant.</div>` : ""}`);
 };
 window.doEvacuate = async node => {
+  const fleetSend = window.fleetAction?.() || api;  // cordon and drain are one action
   try {
     const allow = !!$("#ev_allow")?.checked;
-    await api("/api/node/cordon", { method: "POST", headers: { "Content-Type": "application/json" },
+    await fleetSend("/api/node/cordon", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ node, cordon: true }) });
-    const r = await api("/api/node/drain", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await fleetSend("/api/node/drain", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ node, allow_stranded: allow }) });
     toast(`Cordoned and evicted ${plural(r.evicted.length, "pod")}`, "ok");
     closeModal(); setTimeout(() => refresh(true), 1800);

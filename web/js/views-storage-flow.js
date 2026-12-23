@@ -42,7 +42,7 @@ function architectureData(data) {
 }
 async function viewFlow() {
   const navigation=window.NAV_TOKEN;
-  const [answer] = await Promise.all([api("/api/flow"), loadHardwareFeatures()]);
+  const [answer] = await Promise.all([api("/api/flow", { home: true }), loadHardwareFeatures(false, { home: true })]);
   if(navigation!==window.NAV_TOKEN)return;
   const f=architectureData(answer);
   STATE.data.flow = f;
@@ -61,7 +61,7 @@ async function viewFlow() {
   const disconnectedVolumes = f.volumes.filter(v => !mountedVolumes.has(v.id));
   const workloadCard = w => `<div class="a2item a2wl ${used.has(w.id) ? "" : "a2alone"} ${w.kind === "vm" && !w.running ? "a2stopped" : ""}"
           id="${esc(w.id)}"${clusterAttr(w)} data-kind="workload" data-id="${esc(w.id)}"
-          title="${esc(w.name)} · ${esc(kind(w))}${w.ip ? ` · ${esc(w.ip)}` : ""}${w.kind !== "vm" || w.running ? ` · ${workloadCpuPercent(w.cpu)} CPU · ${w.mem_mb || 0} MiB` : ""}">
+          title="${esc(w.name)} · ${esc(kind(w))}${w.ip ? ` · ${esc(w.ip)}` : ""}${w.kind !== "vm" || w.running ? ` · ${workloadCpuPercent(w.cpu)} CPU · ${esc(w.mem_mb || 0)} MiB` : ""}">
           ${appAvatar(w.name, w.icon)}<span class="a2name">${esc(w.name)}</span>
           <span class="a2meta">${esc(kind(w))}</span>
           ${(w.after || []).length ? `<span class="a2after">after ${esc(w.after.map(a => f.workloads.find(x => x.id === a.id)?.name || a.id.split("/").pop()).join(", "))}</span>` : ""}
@@ -70,9 +70,9 @@ async function viewFlow() {
             onclick="event.stopPropagation();${w.kind === "vm" ? `vmMove(${jsq(w.ns || "lab")},${jsq(w.name)})` : `moveWorkload(${jsq(w.name)},${jsq(w.ns || "lab")})`}">⇄</button>`}
         </div>`;
   const volumeCard = (v, disconnected = false) => `<div class="a2item a2vol ${used.has(v.id) ? "" : "a2alone"} ${disconnected ? "a2disconnected" : ""}" id="${esc(v.id)}"${clusterAttr(v)} data-kind="volume" data-id="${esc(v.id)}"
-          title="${esc(v.name)} · ${v.size_gb} GiB · ${v.replicas} replicas · ${esc(v.robustness)}${v.attached ? ` · attached on ${esc(v.attached)}` : ""}">
+          title="${esc(v.name)} · ${esc(v.size_gb)} GiB · ${esc(v.replicas)} replicas · ${esc(v.robustness)}${v.attached ? ` · attached on ${esc(v.attached)}` : ""}">
           <span class="a2dot" style="background:${ROB(v.robustness)}"></span><span class="a2name">${esc(v.name)}</span>
-          <span class="a2meta mono">${v.size_gb}G · ${v.replicas}×</span></div>`;
+          <span class="a2meta mono">${esc(v.size_gb)}G · ${esc(v.replicas)}×</span></div>`;
 
   const renderGraph = f => {
     const jobs=f.jobs||[];
@@ -87,8 +87,8 @@ async function viewFlow() {
             <span class="a2meta">${v.kind === "node" ? "node" : "Virtual IP"}${v.node ? ` · ${esc(v.node.replace(/^harvester-/, ""))}` : ""}</span></div>
           ${v.state && !["ok", "idle"].includes(v.state) ? `<div class="a2why">${esc(v.state === "unrouted" ? "not reachable" : v.state === "pending" ? "port taken" : "no host answers")}</div>` : ""}
           <div class="a2ports">${v.ports.map(p => `<button type="button" class="a2port" id="${esc(portId(v.ip, p.port, v.site))}" data-kind="access"
-            data-id="${esc(portId(v.ip, p.port, v.site))}" title="${esc(p.app)} · open ${esc(v.ip)}:${p.port}" aria-label="Open ${esc(p.app)} on port ${p.port}"
-            onclick="openSvc(${jsq(v.ip)},${p.port})">${p.port}</button>`).join("")}</div></div>`).join("")
+            data-id="${esc(portId(v.ip, p.port, v.site))}" title="${esc(p.app)} · open ${esc(v.ip)}:${esc(p.port)}" aria-label="Open ${esc(p.app)} on port ${esc(p.port)}"
+            onclick="openSvc(${jsq(v.ip)},${Number(p.port)})">${esc(p.port)}</button>`).join("")}</div></div>`).join("")
         || '<div class="dim xs">No load-balancer addresses</div>'}
       </section>
 
@@ -130,7 +130,7 @@ async function viewFlow() {
         </div>
       `, {actionsClass:`arch-head-actions`})}
     ${archMissingCallout(f.missing)}
-    ${graphs?graphs.map(graph=>`<section class="architecture-cluster" data-architecture-cluster="${esc(graph.site.id)}">${UI.moduleHeader(graph.site.name,"",`<span class="dim small">${graph.workloads.length} apps and VMs · ${graph.nodes.length} hosts</span>`)}${renderGraph(graph)}</section>`).join(""):renderGraph(f)}`);
+    ${graphs?graphs.map(graph=>`<section class="architecture-cluster" data-architecture-cluster="${esc(graph.site.id)}">${UI.moduleHeader(esc(graph.site.name),"",`<span class="dim small">${graph.workloads.length} apps and VMs · ${graph.nodes.length} hosts</span>`)}${renderGraph(graph)}</section>`).join(""):renderGraph(f)}`);
   // A live refresh redraws the page; whatever was being traced stays traced.
   if (STATE.data.archHover) archHighlight(STATE.data.archHover);
   else drawArch();

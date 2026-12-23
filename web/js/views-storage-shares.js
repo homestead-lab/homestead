@@ -40,7 +40,7 @@ async function viewShares() {
       <div><button type="button" class="linkish share-open" onclick="openDetails('share',${jsq(s.name)})">${esc(s.name)}</button>${shareOffline(s) ? ` ${UI.chip("Offline · storage unavailable", "bad")}` : ""}<div class="dim xs">${esc(s.created || "")}</div></div></div></td>
       <td class="small mono" data-label="Storage"><span class="sharevol">${esc(s.pvc || "—")}${s.sub_path ? `<span class="dim">/${esc(s.sub_path)}</span>` : ""}</span>
         ${s.owned === false ? UI.chip("shared volume", "neutral") : ""}</td>
-      <td class="mono" data-label="Size">${s.size_gb ? s.size_gb + " GiB" : "—"}</td>
+      <td class="mono" data-label="Size">${s.size_gb ? `${esc(s.size_gb)} GiB` : "—"}</td>
       <td data-label="Access"><span data-card="share-access|${esc(s.name)}">${s.public ? UI.chip("guest", "warn") : (can("admin") ? `<button type="button" class="pill low pillbtn" data-tip="Private. Signs in as ${esc(s.user)}. Opens SMB users." onclick="smbUsers()">${esc(s.user)}</button>` : UI.chip(s.user, "neutral"))}
         ${s.read_only ? UI.chip("read only", "neutral") : UI.chip("read/write", "neutral")}
         ${shareBinChip(s)}

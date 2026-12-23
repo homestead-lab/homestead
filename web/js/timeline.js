@@ -84,7 +84,7 @@ const Timeline = (() => {
     if (typeof ME === "undefined" || !ME || document.hidden || now - state.marked < MARK_EVERY) return;
     state.marked = now;
     try {
-      const answer = await api("/api/timeline/seen", { method: "POST", body: "{}" });
+      const answer = await api("/api/timeline/seen", { method: "POST", body: "{}", home: true });
       state.seenError = answer && answer.ok === false ? answer.reason || "" : "";
     } catch (e) {
       state.seenError = e?.message || String(e);
@@ -123,18 +123,18 @@ const Timeline = (() => {
     }
     const entries = data.entries || [], shown = filter(entries, f);
     const row = e => `<tr class="tl-row">
-      <td data-label="When" class="nowrap" data-sort="${e.at}">${fmtWhen(e.at)}</td>
+      <td data-label="When" class="nowrap" data-sort="${esc(e.at)}">${fmtWhenHtml(e.at)}</td>
       <td data-label="Kind">${UI.chip(KINDS[e.kind]?.[2] || e.kind, e.tone, { size: "slim" })}</td>
       <td data-label="What">${esc(e.text)}${e.app || e.host ? `<span class="dim xs"> · ${[e.app, e.host].filter(Boolean).map(esc).join(" · ")}</span>` : ""}</td>
       <td data-actions>${e.href ? `<button type="button" class="btn sm"${open(e.href)}>Open</button>` : ""}</td></tr>`;
-    paint(`${UI.pageHeader("Timeline", `${esc(sinceWords(data))} · ${many(entries.length + (data.more || 0), "event", "events")}`, rangeSeg)}
+    paint(`${UI.pageHeader("Timeline", `${esc(sinceWords(data))} · ${esc(many(entries.length + (data.more || 0), "event", "events"))}`, rangeSeg)}
       ${state.error ? UI.callout("warn", "The timeline could not be read just now", `${esc(state.error)} · This is the last read.`) : ""}
       ${(data.unread || []).filter(u => !u.admin_only).map(u => UI.callout("warn", `Homestead could not read ${u.label}`, esc(u.reason))).join("")}
       ${(data.unread || []).filter(u => u.admin_only).map(u => `<div class="dim small">${esc(u.label)}: ${esc(u.reason)}.</div>`).join("")}
       ${filterBar({ entries, counts: data.counts, filter: f })}
       ${shown.length ? `<div class="card flat pad0"><div class="tblwrap"><table class="tbl stack compact" data-sort="timeline"><thead><tr><th>When</th><th>Kind</th><th>What</th><th data-nosort></th></tr></thead>
         <tbody>${shown.map(row).join("")}</tbody></table></div></div>` : UI.empty(entries.length ? "Nothing of this kind in the window." : `Nothing happened since ${fmtAt(data.since)}.`)}
-      ${data.more ? `<div class="dim small">${many(data.more, "older event", "older events")} not shown: pick a shorter range.</div>` : ""}`);
+      ${data.more ? `<div class="dim small">${esc(many(data.more, "older event", "older events"))} not shown: pick a shorter range.</div>` : ""}`);
   }
 
   async function view() {

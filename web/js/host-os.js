@@ -10,11 +10,17 @@
 
 const HOST_OS = { cache: {} };
 
+// Two clusters can have a host of the same name.
+const hostOsKey = node => { const held = window.fleetHeld?.(); return held ? `${held}/${node}` : node; };
+
+// What the host's page draws once a read has answered is still its own cluster's (fleet.js).
+const hostOsOwn = read => (window.fleetOwnPage ? fleetOwnPage(read) : read());
+
 async function hostOsLoad(node, force = false) {
-  if (!force && HOST_OS.cache[node]) return HOST_OS.cache[node];
+  const key = hostOsKey(node);
+  if (!force && HOST_OS.cache[key]) return HOST_OS.cache[key];
   const r = await api("/api/node/os?name=" + encodeURIComponent(node));
-  HOST_OS.cache[node] = { applies: r.applies, facts: (r.hosts || {})[node] || null };
-  return HOST_OS.cache[node];
+  return HOST_OS.cache[key] = { applies: r.applies, facts: (r.hosts || {})[node] || null };
 }
 
 function hostOsAge(at) {
@@ -47,10 +53,12 @@ window.hostOsBootValidated = async (node, kernel, mode) => {
     : "A signed upgrade test covers the change from the running kernel to this installed kernel.";
   if (!(await ask(`Select ${kernel} for ${node}’s next boot? ${evidence} The restart review opens next.`,
     { title: "Select kernel for next boot", ok: `Select ${kernel}` }))) return;
+  const fleetSend = window.fleetAction?.() || api;
   try {
-    const r = await api("/api/node/kernel/boot-validated", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await fleetSend("/api/node/kernel/boot-validated", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({node, kernel, mode}) });
     toast(r.detail, "ok");
+    if (fleetSend.left?.()) return toast("The page was changed, so the restart review was not opened", "warn");
     window.nodePowerReview(node, "reboot");
   } catch (e) { toast(e.message, "bad"); }
 };
@@ -87,7 +95,7 @@ function hostOsBody(node, f) {
     ["Services", failed.length ? `${UI.chip(`${failed.length} failed`, "bad")} <span class="mono xs">${esc(failed.join(", "))}</span>` : "All running"],
     ["Clock", f.ntp === false ? UI.chip("not synchronised", "warn") : f.ntp ? "Synchronised" : "—"],
     ["Automatic updates", hostOsAuto(f.auto)],
-    ["Root filesystem", `${UI.meter({ now: f.root_used_pct || 0, warnAt: 90 })}<span class="dim xs">${f.root_used_pct || 0}% of ${sizeText(f.root_total_gb || 0)}</span>`],
+    ["Root filesystem", `${UI.meter({ now: f.root_used_pct || 0, warnAt: 90 })}<span class="dim xs">${esc(f.root_used_pct || 0)}% of ${sizeText(f.root_total_gb || 0)}</span>`],
   ]);
   const list = updates.length ? UI.more(`The ${updates.length} update${updates.length === 1 ? "" : "s"}`,
     `<div class="hos-updates">${updates.slice(0, 300).map(u => UI.chip(u.name, u.security ? "warn" : "neutral")).join("")}
@@ -126,19 +134,19 @@ window.nodeHostOsPaint = async (node, force = false) => {
     if (!r.applies) { card.remove(); return; }
     card.querySelector(".hos-body").innerHTML = hostOsBody(node, r.facts);
     if (window.applyRole) applyRole();
-    if ($("#nodeDisks") && r.facts) nodePartitionsPaint(node);
+    if ($("#nodeDisks") && r.facts) hostOsOwn(() => nodePartitionsPaint(node));
   } catch (e) { card.querySelector(".hos-body").innerHTML = `<div class="dim small">${esc(e.message)}</div>`; }
 };
 
 window.hostOsCheck = async node => {
-  const button = $("#hosCheck");
+  const button = $("#hosCheck"), key = hostOsKey(node);
   if (button) { button.disabled = true; button.textContent = "Checking…"; }
   try {
     const r = await api("/api/node/os/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node }) });
-    HOST_OS.cache[node] = { applies: true, facts: r.facts };
+    HOST_OS.cache[key] = { applies: true, facts: r.facts };
     toast(`${node}: ${r.facts.summary?.text || "read"}`, "ok");
   } catch (e) { toast(e.message, "bad"); }
-  nodeHostOsPaint(node);
+  hostOsOwn(() => nodeHostOsPaint(node));
 };
 
 /* ---------- partition tables, to scale ---------- */
@@ -184,7 +192,7 @@ function partitionMap(d) {
 window.nodePartitionsPaint = async node => {
   const host = $("#nodeDisks");
   if (!host) return;
-  const f = HOST_OS.cache[node]?.facts;
+  const f = HOST_OS.cache[hostOsKey(node)]?.facts;
   const disks = hostPhysicalLayouts(node, f);
   host.querySelector(".pmaps")?.remove();
   if (!disks.length) return;
@@ -233,7 +241,7 @@ function osUpdatesHostsHtml(r, actions = false) {
   const rows = Object.entries(r.hosts || {}).sort(([a], [b]) => a.localeCompare(b)).map(([name, f]) => [
     `${actions ? `${osUpdatesRowPick(name, f, r)}<button type="button" class="linkish" onclick="closeModal();nodeDetail(${jsq(name)})"><b>${esc(name)}</b></button>` : `<b>${esc(name)}</b>`}<div class="dim xs">${esc(f.os || "")}${busy.includes(name) ? " · checking now…"
       : f.at ? ` · read ${esc(hostOsAge(f.at))}${actions ? "" : esc(hostOsNext(f.at, r.every_s))}` : ""}${check.failed?.[name] ? ` · <span class="bad">${esc(check.failed[name])}</span>` : ""}</div>${actions ? osUpdatesRowWaiting(name, f, r) : ""}`,
-    (f.updates || []).length ? `${f.updates.length}${f.security ? ` ${UI.chip(`${f.security} security`, "warn")}` : ""}` : f.reboot ? "Installed" : "up to date",
+    (f.updates || []).length ? `${esc(f.updates.length)}${f.security ? ` ${UI.chip(`${f.security} security`, "warn")}` : ""}` : f.reboot ? "Installed" : "up to date",
     f.reboot ? UI.chip("needed", "warn") : "—",
     hostOsAuto(f.auto),
     ...(actions ? [osUpdatesRowAction(name, f, r)] : []),

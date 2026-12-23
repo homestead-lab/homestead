@@ -262,7 +262,7 @@ const failoverAfter = seconds => seconds == null ? "Set outside Homestead"
 function failoverSelect(id, current, extra = "", label = "If its host fails", seconds = null) {
   const words = current === "custom" ? { custom: failoverAfter(seconds), ...FAILOVER_WORDS } : FAILOVER_WORDS;
   return `<select id="${id}" aria-label="${esc(label)}" ${extra}>${Object.entries(words).map(([value, label]) =>
-    `<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`).join("")}</select>`;
+    `<option value="${value}" ${value === current ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`;
 }
 window.FAILOVER_WORDS = FAILOVER_WORDS;
 window.FAILOVER_HELP = FAILOVER_HELP;
@@ -494,7 +494,7 @@ window.wlEdit = async (ns, name, fromRoute = false) => {
       loadHardwareFeatures().catch(e => { throw new Error(`The hardware features could not be read. ${e.message}`); })
         .then(() => mustRead("/api/nodes", "the hosts")),
       mustRead(`/api/deploy/options?ns=${encodeURIComponent(ns)}`, "the storage options"),
-      STATE.data.wl ? Promise.resolve(STATE.data.wl) : mustRead("/api/workloads", "the other apps"),
+      fleetRows(STATE.data.wl).length ? fleetRows(STATE.data.wl) : mustRead("/api/workloads", "the other apps"),
       mustRead("/api/network", "the network"),
       // Starts after (#746): its block says when it could not be read, and the
       // rest of Edit still works; the save then leaves the setting as it is.
@@ -509,7 +509,7 @@ window.wlEdit = async (ns, name, fromRoute = false) => {
     if (listed?.mem_mb && (w.containers || []).length <= 1 && w.containers?.[0]) w.containers[0].usage_mb = listed.mem_mb;
     appFormPlacementContext("e", { ns, name, others: (others || []).filter(x => !(x.ns === ns && x.name === name)),
       nodes: nodes0(liveNodes).length, volumes: () => readVolumeRows($("#e_containers")), pvcs: () => EDIT_STORAGE.pvcs || [] });
-    if (liveNodes.length) STATE.data.nodes = liveNodes;
+    if (liveNodes.length) fleetKeepNodes(liveNodes);
     EDIT_HOST_MIB = editLargestHostMiB(liveNodes);
     // Its own host stays on the list when cordoned, so Save does not unpin it.
     const nodes = (liveNodes.length ? liveNodes : (STATE.data.ov ? STATE.data.ov.nodes : [])).filter(n => n.schedulable !== false || n.name === w.node);
@@ -737,7 +737,7 @@ window.editSave = async (ns, name) => {
   if (startsAfterProblem(startsAfter)) return toast(startsAfterProblem(startsAfter), "bad");
   if (startsAfter) body.starts_after = startsAfter;
   // The app's own answer says whether it is Homestead; the list of apps may not have been read.
-  if ((window.__editIsSelf || (STATE.data.wl || []).some(x => x.self && x.ns === ns && x.name === name)) && !body.autostart) {
+  if ((window.__editIsSelf || fleetRow(STATE.data.wl, name, ns)?.self) && !body.autostart) {
     if (!(await ask(`Turning autostart off stops Homestead, and this page with it. It cannot be started again from here. It stays stopped until this command is run on the cluster:\n\n  kubectl -n ${ns} scale deployment/${name} --replicas=1\n\nStop Homestead anyway?`, { title: "Turn autostart off", ok: "Stop Homestead", danger: true }))) return;
     body.confirm_self = true;
   }

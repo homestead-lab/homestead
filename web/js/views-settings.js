@@ -1045,9 +1045,9 @@ async function capacityForecastLoad() {
       <td data-actions>${actionBar([{ label: "Details", run: `nodeIfDown(${jsq(f.node)})`, ariaLabel: `What happens if ${f.node} fails` }])}</td></tr>`;
   });
   const notes = [
-    all.unreserved ? `${all.unreserved} app${all.unreserved === 1 ? " reserves" : "s reserve"} nothing and fit${all.unreserved === 1 ? "s" : ""} anywhere on paper, so the figures are a floor.${can("operator")
+    all.unreserved ? `${esc(all.unreserved)} app${all.unreserved === 1 ? " reserves" : "s reserve"} nothing and fit${all.unreserved === 1 ? "s" : ""} anywhere on paper, so the figures are a floor.${can("operator")
       ? ` ${UI.button("Set reservations from use…", "reservationsReview()", { kind: "sm" })}` : ""}` : "",
-    all.pending ? `${all.pending} app${all.pending === 1 ? " is" : "s are"} already waiting for room, whichever host fails.` : "",
+    all.pending ? `${esc(all.pending)} app${all.pending === 1 ? " is" : "s are"} already waiting for room, whichever host fails.` : "",
   ].filter(Boolean);
   host.innerHTML = rows.length ? `<div class="tblwrap"><table class="tbl stack dense"><thead><tr><th>Host</th><th>If it fails</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`
     + notes.map(n => `<p class="ui-help">${n}</p>`).join("")
@@ -1069,7 +1069,7 @@ function placeModeText(mode, placement) {
     if (!placement && STATE.data.placementUnread) return `Kubernetes places each app on the host with the most room left, based on what apps reserve. <span class="badtext">What the apps reserve could not be read. ${esc(STATE.data.placementUnread)}</span>`;
     const n = placement?.unreserved || 0;
     return `Kubernetes places each app on the host with the most room left, based on what apps reserve.${n
-      ? ` ${n} app${n === 1 ? " reserves" : "s reserve"} nothing and ${n === 1 ? "is" : "are"} placed as if ${n === 1 ? "it uses" : "they use"} nothing.${can("operator")
+      ? ` ${esc(n)} app${n === 1 ? " reserves" : "s reserve"} nothing and ${n === 1 ? "is" : "are"} placed as if ${n === 1 ? "it uses" : "they use"} nothing.${can("operator")
         ? ` ${UI.button("Set reservations from use…", "reservationsReview()", { kind: "sm" })}` : ""}` : " Every app reserves something."}`;
   }
   return mode ? "Kubernetes places apps in its default way. Placement is set for each app." : "Not chosen yet. Kubernetes places apps in its default way.";
@@ -1104,7 +1104,7 @@ function rebalanceAutoText(maintenance, placement) {
   return `When a returned host has been stable for 15 minutes and no volume copy is left to rebuild, the moves run automatically, one at a time. Critical apps wait for the update window (${esc(updateWindowText(maintenance))}). `
     + (spread ? "Apps managed by Flux move by restarting, and Kubernetes chooses the host, so a few may not end up where planned. An app with a host preference from an earlier move stays where it is, and the reason is shown. On a cluster that has used Move or Balance hosts for a while, this can be about half of the apps. Apps managed by Argo CD stay where they are."
       : "Apps managed by Flux or Argo CD stay where they are.")
-    + (spread && unreserved >= 3 ? ` ${unreserved} apps reserve nothing, so Kubernetes cannot take them into account. ${UI.button("Set reservations from use…", "reservationsReview()", { kind: "sm" })}` : "");
+    + (spread && unreserved >= 3 ? ` ${esc(unreserved)} apps reserve nothing, so Kubernetes cannot take them into account. ${UI.button("Set reservations from use…", "reservationsReview()", { kind: "sm" })}` : "");
 }
 /* What moving back is waiting for, or why it has stopped, from GET /api/recovery. */
 function rebalanceStatusHtml(s) {
@@ -1355,7 +1355,7 @@ async function selfHealthPaint(signal) {
   const probeWarning = probeBehind || missingReadings;
   const probeStatus = probe.installed == null && probe.error ? "unknown" : !probe.installed ? "not installed"
     : `${probe.ready}/${probe.desired} probes ready`;
-  const hostCount = n => `${n} host${n === 1 ? "" : "s"}`;
+  const hostCount = n => `${esc(n)} host${n === 1 ? "" : "s"}`;
   const probeDetail = probe.installed == null && probe.error ? esc(probe.error)
     : !probe.installed ? "Temperatures, host devices, every disk and drive health come from it."
     : [`Recent readings from ${hostCount(probe.reporting)}. Drive health available on ${hostCount(probe.smart)}.`,
@@ -1368,7 +1368,7 @@ async function selfHealthPaint(signal) {
   const rows = `
       ${row("Kubernetes API", h.api.ok ? (h.api.ms > 2000 ? "warn" : "ok") : "bad", h.api.ok ? `${h.api.ms} ms` : "no answer",
         h.api.ok ? (h.api.ms > 2000 ? "Slow to respond, so pages and actions are slow." : "Responding normally.") : esc(h.api.error || ""))}
-      ${row("Homestead", "ok", `v${h.version}`, `${pods.filter(p => p.ready).length} of ${h.replicas?.desired ?? "?"} cop${(h.replicas?.desired ?? 1) === 1 ? "y" : "ies"} ready`
+      ${row("Homestead", "ok", `v${h.version}`, `${pods.filter(p => p.ready).length} of ${esc(h.replicas?.desired ?? "?")} cop${(h.replicas?.desired ?? 1) === 1 ? "y" : "ies"} ready`
         + (pods.length ? ` · ${pods.map(p => `${esc(p.node.replace("harvester-", ""))}${p.leader ? " (leader)" : ""}${p.this ? " - this one" : ""}`).join(", ")}` : "")
         + (h.leader ? "" : " · this copy is standing by"))}
       ${h.loops.map(l => row(l.label, HEALTH_TONE[l.state] || "", l.state === "ok" ? "running" : l.state,
@@ -1376,8 +1376,8 @@ async function selfHealthPaint(signal) {
       ${row("Node probe", !probe.installed ? "neutral" : probeWarning ? "warn" : "ok", probeStatus, probeDetail)}
       ${row("Samba (network shares)", !samba.installed || !samba.enabled ? "neutral" : samba.ready < samba.desired ? "warn" : "ok",
         !samba.installed ? "not installed" : !samba.enabled ? "off" : samba.ready < samba.desired ? "starting" : "serving",
-        (samba.installed ? `${samba.shares} share${samba.shares === 1 ? "" : "s"}${samba.address ? ` at <span class="mono">\\\\${esc(samba.address)}</span>` : ""} · ${esc(samba.image || "")}`
-          : `Installed with the first network share. ${samba.shares ? `${samba.shares} share${samba.shares === 1 ? " is" : "s are"} defined.` : ""}`),
+        (samba.installed ? `${esc(samba.shares)} share${samba.shares === 1 ? "" : "s"}${samba.address ? ` at <span class="mono">\\\\${esc(samba.address)}</span>` : ""} · ${esc(samba.image || "")}`
+          : `Installed with the first network share. ${samba.shares ? `${esc(samba.shares)} share${samba.shares === 1 ? " is" : "s are"} defined.` : ""}`),
         `<button class="btn sm" onclick="go('shares')">Network shares</button>`)}
       ${row("Permissions", h.permissions?.state === "error" ? "bad" : h.permissions?.state === "current" || h.permissions?.state === "updated" ? "ok" : "neutral",
         h.permissions?.state || "unknown", esc(h.permissions?.detail || ""))}

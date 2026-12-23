@@ -63,7 +63,7 @@ function lhV2UpgradePaint() {
   if (!view || !host) return;
   const r = view.report, u = r.upgrade, admin = can('admin');
   const rows = (u.nodes || []).map(n => [esc(n.node), UI.chip(LH_V2_STAGES[n.stage] || n.stage, n.state === 'completed' ? 'ok' : n.state === 'failed' ? 'bad' : '')
-    + (n.error ? `<div class="small">${esc(n.error)}</div>` : '') + (n.retries ? `<div class="dim small">${n.retries} retries</div>` : '')]);
+    + (n.error ? `<div class="small">${esc(n.error)}</div>` : '') + (n.retries ? `<div class="dim small">${esc(n.retries)} retries</div>` : '')]);
   const blockers = r[`${view.mode}_blockers`] || [];
   const check = view.target && lhV2UpgradeCheck(view.target);
   const supported = /^v?1\.(1[3-9]|[2-9]\d)\./.test(r.installed) && !r.harvester;

@@ -14,7 +14,7 @@ async function viewWorkloads() {
   const side = Promise.allSettled([check && loadImageUpdates(false, true), check && gitopsLoad(),
     typeof releasedVolumesLoad === "function" && releasedVolumesLoad(STATE.refreshRead?.signal)])
     .then(() => { sideDone = true; });
-  [data.wl] = await Promise.all([api("/api/workloads"), loadUptime()]);
+  [data.wl] = await Promise.all([api("/api/workloads", { home: true }), loadUptime()]);
   renderWorkloads();
   if (!sideDone) side.then(() => {
     if (STATE.view === "workloads" && window.NAV_TOKEN === visit && $("#modal").classList.contains("hidden")) renderWorkloads();
@@ -137,13 +137,13 @@ function workloadHierarchy(w, { wide = false } = {}) {
   const containerLabel = `${containerCount} container${containerCount === 1 ? "" : "s"}`;
   return `<details class="workloadtree">
     <summary title="Show ${esc(w.kind || "Deployment")} runtime objects"><span class="tree-kind">${esc(w.kind || "Deployment")}</span><span class="tree-arrow">→</span>
-      <span>${podLabel}</span><span class="tree-arrow">→</span><span>${containerLabel}</span>
+      <span>${esc(podLabel)}</span><span class="tree-arrow">→</span><span>${esc(containerLabel)}</span>
       <span class="tree-hint">show runtime objects</span></summary>
     <div class="tree-body">${pods.map(p => `<div class="tree-pod">
       <div class="tree-pod-head"><span class="tree-branch">Pod</span><b class="tree-node">${esc(p.node || "unscheduled")}</b>
         ${UI.chip(p.terminating ? "stopping" : p.ready ? "ready" : p.phase || "pending", p.terminating ? "neutral" : p.ready ? "ok" : p.phase === "Pending" ? "warn" : "bad",
           { tip: p.terminating ? "Told to stop and not gone yet. One that never started is cleared when the container is stopped or started again" : "" })}
-        ${p.restarts ? `<span class="dim xs tree-restarts">${p.restarts} restart${p.restarts === 1 ? "" : "s"}</span>` : ""}
+        ${p.restarts ? `<span class="dim xs tree-restarts">${esc(p.restarts)} restart${p.restarts === 1 ? "" : "s"}</span>` : ""}
         ${treePodName(p, wide)}</div>
       ${p.pull?.total_bytes ? `<div class="tree-pull">${pullBar(p.pull)}</div>` : ""}
       ${p.unplaced ? `<div class="tree-why unplaced" title="${esc(p.unplaced)}">Cannot be placed: ${esc(p.unplaced)}</div>` : ""}
@@ -174,7 +174,7 @@ async function loadImageUpdates(force = false, quiet = false, only = "") {
     // whole app, not just the view that asked. only="homestead" checks
     // Homestead's own parts and leaves every app's answer as it was.
     const query = force ? `?force=1${only ? `&only=${encodeURIComponent(only)}` : ""}` : "";
-    let report = await api(`/api/image-updates${query}`, force ? { keep: true } : undefined);
+    let report = await api(`/api/image-updates${query}`, { home: true, ...(force ? { keep: true } : {}) });
     const selectedChannel = STATE.data.appSettings?.updates?.channel;
     if (selectedChannel && report.channel && report.channel !== selectedChannel) return STATE.data.imageUpdates;
     // The page's quiet refresh asks every few seconds and can land before or
@@ -335,10 +335,11 @@ window.toggleImageUpdateSelection = checked => {
   document.querySelectorAll("#mbody .update-select").forEach(box => { box.checked = checked; });
   return syncImageUpdateSelection();
 };
-window.openUpdateWorkload = name => {
+window.openUpdateWorkload = (name, cluster = "") => {
   closeModal();
   go("workloads");
-  highlightInPage(name);
+  // Not said whose, it is this cluster's: a search from another page, or Image updates.
+  highlightInPage(name, 8, cluster || (window.fleetAll?.() && FLEET.view.self) || "");
 };
 
 // Node only (tests): the same names, for require(). The browser has no `module`.

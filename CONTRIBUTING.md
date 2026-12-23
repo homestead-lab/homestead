@@ -169,10 +169,13 @@ bug fix starts with a test that fails without it.
 Some tests guard the project's structure rather than a feature: routes are
 declared once and `server.py` does not grow (`test_module_routes.py`), pages
 and dialogs follow `docs/design.md` (`design-rules.test.js`), values in inline
-handlers are escaped once (`handler-escaping.test.js`), and nothing uses the
-browser's own `alert` or `confirm` (`no-native-dialogs.test.js`). When one of
-these fails, change the code to fit the rule. If the rule itself is wrong,
-change it in its own pull request, saying why.
+handlers are escaped once (`handler-escaping.test.js`), a value put into a
+page's HTML is escaped with `esc()` or comes from a helper whose name ends in
+`Html`, and a number goes through `Number()` or `esc()` as well
+(`template-values.test.js`), and nothing uses the browser's own `alert` or
+`confirm` (`no-native-dialogs.test.js`). When one of these fails, change the
+code to fit the rule. If the rule itself is wrong, change it in its own pull
+request, saying why.
 
 ### Browser checks
 

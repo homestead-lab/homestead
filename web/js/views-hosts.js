@@ -33,6 +33,8 @@ const hostVerdictHtml = name => { const v = hostRestartVerdict(name); return v ?
 
 /* The page's one line: how many hosts are ready, each one that is not as a
    link, and which can restart without stopping an app once that is read. */
+// A link outside the host's own row says itself whose the host is.
+const hostLink = n => `nodeDetail(${jsq(n.name)}${n.site?.id ? `,false,${jsq(n.site.id)}` : ""})`;
 function hostsSummary(nodes) {
   const ready = nodes.filter(n => n.status === "Ready"), down = nodes.filter(n => n.status !== "Ready");
   const head = !nodes.length ? "No hosts reported." : !down.length ? `${nodes.length === 1 ? "The host is" : `All ${nodes.length} hosts are`} ready.`
@@ -43,9 +45,9 @@ function hostsSummary(nodes) {
   const unknown = nodes.some(n => incompleteImpact(HOST_IMPACT.get(hostImpactKey(n))));
   return UI.summary({ head: `<b>${head}</b>`, parts: [
     // Kubernetes' NotReady, in words: not ready.
-    ...down.map(n => ({ text: `${n.name} is ${String(n.status || "NotReady").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`, tone: "bad", run: `nodeDetail(${jsq(n.name)})` })),
+    ...down.map(n => ({ text: `${n.name} is ${String(n.status || "NotReady").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`, tone: "bad", run: hostLink(n) })),
     read && { text: unknown ? "Some restart checks are incomplete." : safe.length === nodes.length ? "Every host can restart without stopping an app."
-      : safe.length ? `${hostNames(safe)} can restart without stopping an app.` : "No host can restart without stopping an app.", note: true }], narrow: { parts: down.map(n => ({ text: `${n.name} is not ready`, tone: "bad", run: `nodeDetail(${jsq(n.name)})` })) } });
+      : safe.length ? `${hostNames(safe)} can restart without stopping an app.` : "No host can restart without stopping an app.", note: true }], narrow: { parts: down.map(n => ({ text: `${n.name} is not ready`, tone: "bad", run: hostLink(n) })) } });
 }
 
 /* The temperature, only when it needs a look - the probe has not reported
@@ -54,8 +56,8 @@ function hostsSummary(nodes) {
 function hostProbeLines(n) {
   const t = n.temps, probe = n.probe || {};
   const warm = t && t.cpu_c != null && tempCls(Math.max(t.cpu_c, t.max_c || 0)) !== "t-ok";
-  return `${warm ? `<div class="between"><span class="dim xs">TEMP</span><span class="small mono ${tempCls(t.cpu_c)}"><b>${t.cpu_c}°C</b>
-      ${t.max_c > t.cpu_c ? `<span class="dim">max ${t.max_c}°${tempSource(t)}</span>` : ""}</span></div>`
+  return `${warm ? `<div class="between"><span class="dim xs">TEMP</span><span class="small mono ${tempCls(t.cpu_c)}"><b>${esc(t.cpu_c)}°C</b>
+      ${t.max_c > t.cpu_c ? `<span class="dim">max ${esc(t.max_c)}°${tempSource(t)}</span>` : ""}</span></div>`
     : probe.state === "waiting" ? `<div class="between"><span class="dim xs">TEMP</span><span class="small dim">waiting for the probe</span></div>` : ""}
     ${["stale", "unreachable"].includes(probe.state) && t ? `<div class="between"><span class="dim xs">PROBE</span>
       <span class="small ${probe.state === "unreachable" ? "t-warm" : "dim"}">${probe.state === "unreachable" ? "not answering · " : ""}last reading ${esc(probeAge(probe.age_s))} ago</span></div>` : ""}`;
@@ -85,8 +87,8 @@ function hostCard(n) {
     </div>
     ${nodeUptimeStrip(n)}
     <div class="nodemetrics">
-      <div><div class="between"><span class="dim xs">CPU</span><span class="small mono"><b>${n.cpu_pct}%</b> <span class="dim">of ${n.cpu_cap}</span></span></div>${meter(n.cpu_pct, "", "cpu")}</div>
-      <div><div class="between"><span class="dim xs">MEMORY</span><span class="small mono"><b>${n.mem_pct}%</b> <span class="dim">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span></span></div>${meter(n.mem_pct, "", "memory")}</div>
+      <div><div class="between"><span class="dim xs">CPU</span><span class="small mono"><b>${esc(n.cpu_pct)}%</b> <span class="dim">of ${esc(n.cpu_cap)}</span></span></div>${meter(n.cpu_pct, "", "cpu")}</div>
+      <div><div class="between"><span class="dim xs">MEMORY</span><span class="small mono"><b>${esc(n.mem_pct)}%</b> <span class="dim">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span></span></div>${meter(n.mem_pct, "", "memory")}</div>
       <div class="host-storage"><div class="host-disks" data-card="host-disks|${esc(n.name)}">${nodeDiskLines(n)}</div>${hostProbeLines(n)}</div>
     </div>
     <div class="badgegroup host-workloads"><span class="badgecap">WORKLOADS</span><div class="badge-values">
@@ -132,8 +134,8 @@ async function hostsReadImpact(nodes) {
 
 /* The disks' card: each disk, what it holds and how full, the space Longhorn
    keeps for rebuilds, and the temperature. */
-if (typeof HOVER_CARDS === "object") HOVER_CARDS["host-disks"] = name => {
-  const n = (STATE.data.nodes || []).find(x => x.name === name);
+if (typeof HOVER_CARDS === "object") HOVER_CARDS["host-disks"] = (name, el) => {
+  const n = fleetRow(STATE.data.nodes, name, null, fleetOfElement(el));
   if (!n) return "";
   const disks = n.disks || [];
   // What Longhorn keeps free on each disk, so a copy can be rebuilt there.

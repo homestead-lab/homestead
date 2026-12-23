@@ -86,8 +86,8 @@ function imageShortLabel(ref) {
   const pinned = name.match(/^(.*@sha256:)([0-9a-f]+)$/);
   return pinned ? `${pinned[1]}${pinned[2].slice(0, 12)}${pinned[2].length > 12 ? "…" : ""}` : name;
 }
-const imageTitle = images => esc((images || []).map(imageLabel).join(" · "));
-const imageShort = images => (images || []).map(i => esc(imageShortLabel(i))).join(" · ");
+const imageTitleHtml = images => esc((images || []).map(imageLabel).join(" · "));
+const imageShortHtml = images => (images || []).map(i => esc(imageShortLabel(i))).join(" · ");
 
 /* Show what containerd will resolve without changing what the user entered. */
 function imagePullRef(ref) {
@@ -338,13 +338,13 @@ function workloadCard(w) {
           ${UI.chip(`${w.ready}/${w.desired}`, ok ? "ok" : off ? "neutral" : "bad")}</div>
         </div>
         <div class="wmeta">
-          <div><div class="dim xs">UPTIME</div>${w.uptime ? upChip(w.uptime) : '<span class="dim">—</span>'}</div>
+          <div><div class="dim xs">UPTIME</div>${w.uptime ? upChipHtml(w.uptime) : '<span class="dim">—</span>'}</div>
           <div><div class="dim xs" data-tip="Current use. 100% is one fully used CPU core.">CPU</div><div class="mono small">${workloadCpuPercent(w.cpu)}</div></div>
           <div><div class="dim xs" data-tip="Memory in use now">RAM</div><div class="mono small">${workloadMemory(w.mem_mb)}</div></div>
           <div><div class="dim xs">ACCESS</div><div class="waccess">${accessPorts(w.ports)}</div></div>
         </div>
-        <div class="dim xs mono wimg"><span class="wimage-name" title="${imageTitle(w.images)}">${imageShort(w.images)}</span>
-          <span class="wimage-hardware">${hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []))}</span></div>
+        <div class="dim xs mono wimg"><span class="wimage-name" title="${imageTitleHtml(w.images)}">${imageShortHtml(w.images)}</span>
+          <span class="wimage-hardware">${hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []), w.site)}</span></div>
         ${answerCardRow(w)}
         ${workloadReleasedRow(w)}
         ${workloadPull(w) ? pullBar(workloadPull(w)) : ""}
@@ -409,7 +409,7 @@ function workloadStatusWords(w, update, problem = workloadProblem(w)) {
   if (problem) return `${UI.chip(problem.chip, problem.tone, { size: "slim" })}${UI.reason(esc(problem.line))}`;
   if (w.desired === 0) return '<span class="wl-state dim">Stopped</span>';
   const ready = update?.available && !updateOwner(update) ? UI.reason("Update ready") : "";
-  return `<span class="wl-state dim">Running${w.desired > 1 ? `, ${w.desired} copies` : ""}</span>${ready}`;
+  return `<span class="wl-state dim">Running${w.desired > 1 ? `, ${esc(w.desired)} copies` : ""}</span>${ready}`;
 }
 /* One line per app (design.md "Resource list"): its name, how it is, what it
    uses, its address and one labelled action. A problem colours the row's edge
@@ -422,7 +422,7 @@ function workloadTableRows(rows) {
     const update = w.platform || w.managed_smb || w.managed_nfs || remoteRow(w) ? null : workloadUpdate(w.ns, w.name);
     const updateError = update?.images?.find(x => x.error), problem = workloadProblem(w);
     const quiet = off && !update?.unchecked && !updateError && !update?.available && !problem;
-    const hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []));
+    const hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []), w.site);
     return `<tr class="wl-row${off ? " wl-off" : ""}${quiet ? " wl-quiet" : ""}${problem ? ` wl-problem ${problem.tone}` : ""}" data-row-key="${esc(key)}" data-mkey="row:${esc(key)}"${clusterAttr(w)}>
       <td class="wl-name" data-sort="${esc(w.name)}"><button type="button" class="wl-open" data-card="app|${esc(key)}" aria-label="Open details for ${esc(w.name)}"
         onclick="openDetails('app',${jsq(key)})">${appAvatar(w.name, w.icon)}<span class="wtitle"><b>${esc(w.name)}</b> ${clusterTag(w)}</span></button>
@@ -431,8 +431,8 @@ function workloadTableRows(rows) {
         ${workloadStatusWords(w, update, problem)}
         ${workloadStateTags(w, update, { row: true })}
         ${updateError ? `<span class="tip warn-tip" tabindex="0" role="img" aria-label="Registry check unavailable. ${esc(updateError.error)}" data-tip="Registry check unavailable. ${esc(updateError.error)}">!</span>` : ""}</div></td>
-      <td class="mono small nowrap wl-cpu" data-sort="${off ? "" : w.cpu}" data-tip="Current use. 100% is one fully used CPU core.">${off ? "—" : workloadCpuPercent(w.cpu)}</td>
-      <td class="mono small nowrap wl-ram" data-sort="${off ? "" : w.mem_mb}">${off ? "—" : workloadMemory(w.mem_mb)}</td>
+      <td class="mono small nowrap wl-cpu" data-sort="${off ? "" : esc(w.cpu)}" data-tip="Current use. 100% is one fully used CPU core.">${off ? "—" : workloadCpuPercent(w.cpu)}</td>
+      <td class="mono small nowrap wl-ram" data-sort="${off ? "" : esc(w.mem_mb)}">${off ? "—" : workloadMemory(w.mem_mb)}</td>
       <td class="wl-access" data-sm-hide><div class="waccess">${accessPorts(w.ports)}</div></td>
       <td class="wl-actions" data-actions><div class="wacts">${workloadRowActions(w, update, off)}</div></td>
     </tr>`;
@@ -451,8 +451,8 @@ function accessPorts(ports) {
   const more = (from, kind) => rows.length > from
     ? `<span class="tag more ${kind}" data-tip="Also listening on ${esc(rows.slice(from).map(p => p.port).join(", "))}">+${rows.length - from}</span>` : "";
   return shown.map((p, i) => (p.ip
-    ? `<button type="button" class="plink${i ? " second" : ""}" title="Open ${esc(svcUrl(p.ip, p.port))}" aria-label="Open port ${p.port}" onclick="openSvc(${jsq(p.ip)},${p.port})">${p.port}<svg class="ext" width="9" height="9" aria-hidden="true"><use href="#i-ext"/></svg></button>`
-    : `<span class="tag${i ? " second" : ""}">${p.port}</span>`)).join("") +
+    ? `<button type="button" class="plink${i ? " second" : ""}" title="Open ${esc(svcUrl(p.ip, p.port))}" aria-label="Open port ${esc(p.port)}" onclick="openSvc(${jsq(p.ip)},${Number(p.port)})">${esc(p.port)}<svg class="ext" width="9" height="9" aria-hidden="true"><use href="#i-ext"/></svg></button>`
+    : `<span class="tag${i ? " second" : ""}">${esc(p.port)}</span>`)).join("") +
     more(1, "more-narrow") + more(2, "more-wide");
 }
 
@@ -608,7 +608,7 @@ function startReview(plan, { what = "Starts", name, kind = "", where: place = ""
     .concat(ok.filter(host => !host.reservations_known).map(host => `<li>${esc(host.name)}: reservations unavailable</li>`));
   return UI.dialog({ shape: "review",
     subject: { kind: kind || (plan.vm ? "VM" : "App"), name, where: place },
-    lead: plan.blocked ? "" : `${what} it${where}.${extra}`,
+    lead: plan.blocked ? "" : `${esc(what)} it${where}.${extra}`,
     issues: plan.blocked ? [...Array.from(stops, p => ["bad", p]), ...problems.filter(p => !stops.has(p)).map(p => ["warn", p])]
       : problems.map(p => ["warn", p]),
     issuesTitle: plan.blocked ? `Cannot ${verb}` : "",
@@ -634,7 +634,7 @@ window.wlScale = async (ns, name, n) => {
       const waits = plan.waits_for || [];
       if (plan.requires_confirmation || plan.blocked || waits.length || plan.waits_for_error) {
         const pods = plan.additional > 1 ? `${plan.additional} copies of` : "";
-        const row = waits.length ? (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) : null, setting = row?.start_setting;
+        const row = waits.length ? fleetRow(STATE.data.wl, name, ns) : null, setting = row?.start_setting;
         modal(`Start · ${name}`, startReview(plan, { what: `Starts ${pods}`.trim(), name, where: ns, ackId: "wl_capacity_ok",
           extra: esc(startWaitsLine(name, waits, setting?.timeout, setting?.on_timeout, plan.waits_for_error)),
           actions: { dismiss: plan.blocked ? "Close" : "Cancel",
@@ -659,5 +659,5 @@ window.wlScaleGo = async (ns, name, n, confirmed = false, reviewed = false) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, notFollowedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
+  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitleHtml, imageShortHtml, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, notFollowedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
 };

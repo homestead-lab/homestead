@@ -156,7 +156,7 @@ function renderIpam() {
         <optgroup label="Category">${Object.entries(IPAM_CATEGORIES).map(([k, [label]]) =>
           `<option value="cat:${k}" ${STATE.ipamFilter === `cat:${k}` ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup></select>
       <span class="dim xs">${rows.length} shown</span></div></div>
-      <div class="row ipam-bulk" id="ipamBulk" ${ipamPicks().size ? "" : "hidden"}><b class="small" id="ipamBulkCount">${ipamPicks().size} selected</b>
+      <div class="row ipam-bulk" id="ipamBulk" ${ipamPicks().size ? "" : "hidden"}><b class="small" id="ipamBulkCount">${Number(ipamPicks().size)} selected</b>
         <button class="btn sm" type="button" onclick="ipamSelectAll(false)" title="Untick every address">Clear</button>
         <select id="ipamBulkCategory" aria-label="Category for the selected addresses">${ipamCategoryOptions("", "category…")}</select>
         <select id="ipamBulkKind" aria-label="Kind for the selected addresses"><option value="">kind…</option>${Object.entries(IPAM_KIND_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select>

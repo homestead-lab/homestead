@@ -185,7 +185,7 @@
     } catch (error) { toast(error.message, "bad"); }
   };
   window.hostMaintenanceEnd = node => {
-    const host = (STATE.data.nodes || []).find(n => n.name === node);
+    const host = fleetRow(STATE.data.nodes, node);
     const down = host && host.status !== "Ready";
     childModal(`End maintenance · ${node}`, UI.lead("Apps and VMs can start here again unless the host was already closed to new apps before maintenance.")
       + (down ? UI.callout("warn", "This host is not Ready", "From now on its downtime counts as an outage, and its alert fires.") : "")

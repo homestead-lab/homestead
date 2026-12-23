@@ -15,7 +15,7 @@ function portSpeed(mbps) {
 
 function portCount(value, port) {
   if (value == null) return `<span class="dim xs" data-tip="Counted over an hour, and shown after the first 15 minutes">—</span>`;
-  return `<span class="mono port-count${value ? " warn" : ""}">${value}</span>`;
+  return `<span class="mono port-count${value ? " warn" : ""}">${esc(value)}</span>`;
 }
 
 function portCarries(port) {
@@ -100,7 +100,7 @@ function portsAcrossHostsBody(report) {
     const lights = nics.map(p => {
       const trouble = p.link === "up" && (h.conditions || []).some(c => c.iface === p.name);
       const state = p.link === "up" ? ["up", portSpeed(p.speed_mbps), trouble ? "needs attention" : ""].filter(Boolean).join(", ") : p.link;
-      return `<span class="port-led ${p.link === "up" ? (trouble ? "warn" : "up") : p.link}" role="img" aria-label="${esc(`${p.name}: ${state}`)}" data-tip="${esc(`${p.name} · ${p.link === "up" ? portSpeed(p.speed_mbps) || "up" : p.link}`)}"></span>`;
+      return `<span class="port-led ${p.link === "up" ? (trouble ? "warn" : "up") : esc(p.link)}" role="img" aria-label="${esc(`${p.name}: ${state}`)}" data-tip="${esc(`${p.name} · ${p.link === "up" ? portSpeed(p.speed_mbps) || "up" : p.link}`)}"></span>`;
     }).join("") + (nics.length ? ` <span class="dim xs port-tally">${[[nics.filter(p => p.link === "up").length, "up"], [nics.filter(p => p.link !== "up").length, "down"]]
       .filter(([n], i) => n || !i).map(([n, word]) => `${n} ${word}`).join(" · ")}</span>` : "");
     const worst = (h.conditions || []).slice(0, 2).map(c => UI.chip(c.title.replace(` on ${h.node}`, ""), c.severity === "critical" ? "bad" : "warn")).join(" ");
@@ -247,7 +247,7 @@ window.uplinkNicsPaint = () => {
   box.innerHTML = names.map(name => {
     const per = hosts.map(h => [h, (inv.hosts[h] || []).find(n => n.name === name)]);
     const taken = per.find(([, n]) => n?.used_by && n.used_by !== form.cn);
-    const lights = per.map(([h, n]) => `<span class="port-led ${!n ? "off" : n.link === "up" ? "up" : n.link}" data-tip="${esc(`${h}: ${!n ? "no such card" : n.link === "up" ? portSpeed(n.speed_mbps) || "link" : n.link}`)}"></span>`).join("");
+    const lights = per.map(([h, n]) => `<span class="port-led ${!n ? "off" : n.link === "up" ? "up" : esc(n.link)}" data-tip="${esc(`${h}: ${!n ? "no such card" : n.link === "up" ? portSpeed(n.speed_mbps) || "link" : n.link}`)}"></span>`).join("");
     return `<label class="uplink-nic${taken ? " taken" : ""}"><input type="checkbox" name="ul_nic" value="${esc(name)}" ${chosen.has(name) ? "checked" : ""} ${taken ? "disabled" : ""}>
       <b class="mono">${esc(name)}</b> ${lights} ${taken ? `<span class="dim xs">carries ${esc(taken[1].used_by)} on ${esc(taken[0])}</span>` : ""}</label>`;
   }).join("") || `<span class="dim small">The node probe has not reported these hosts' network cards.</span>`;

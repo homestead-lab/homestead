@@ -342,11 +342,11 @@
 
   function clashLine(c, volumeName) {
     const [a, b] = c.jobs || [], first = new Date(((c.times || [])[0] || [0])[0] * 1000);
-    const when = c.severity === "clash" ? "start in the same minute" : `start ${c.gap_min} minutes apart`;
+    const when = c.severity === "clash" ? "start in the same minute" : `start ${esc(c.gap_min)} minutes apart`;
     const more = c.count > 1 ? `, and ${c.count - 1} more time${c.count === 2 ? "" : "s"} this week` : "";
     return `<li>${UI.chip(c.severity === "clash" ? "same minute" : "close", "warn", { size: "slim" })}
       <strong>${esc(a?.name)}</strong> (${esc(TASK_WORDS[a?.task] || a?.task)}) and <strong>${esc(b?.name)}</strong> (${esc(TASK_WORDS[b?.task] || b?.task)})
-      ${when} on ${esc((c.volumes || []).map(volumeName).join(", "))}: ${fmtNext(first)}${more}</li>`;
+      ${when} on ${esc((c.volumes || []).map(volumeName).join(", "))}: ${fmtNextHtml(first)}${more}</li>`;
   }
 
   function missingLines(week) {
@@ -361,7 +361,7 @@
      else what could not be read; else the card that says there is no clash. */
   function attention(week, volumeName) {
     const real = week.clashes.filter(c => c.severity === "clash"), close = week.clashes.filter(c => c.severity !== "clash");
-    const overlapLine = o => `<li>${UI.chip("close", "warn", { size: "slim" })} ${esc(o.reason)}: ${fmtNext(o.at)}</li>`;
+    const overlapLine = o => `<li>${UI.chip("close", "warn", { size: "slim" })} ${esc(o.reason)}: ${fmtNextHtml(o.at)}</li>`;
     const closeList = close.length || week.overlaps.length ? `<ul class="ui-list week-clashes">${close.map(c => clashLine(c, volumeName)).join("")}${week.overlaps.map(overlapLine).join("")}</ul>` : "";
     const missing = missingLines(week);
     if (week.checked && real.length) return UI.callout("warn", `${real.length} clash${real.length === 1 ? "" : "es"} this week`,
@@ -403,7 +403,7 @@
   const open = href => href ? `<button type="button" class="btn sm" onclick="openOperation(${jsq(href)})">Open</button>` : "";
   // One run, or a job that runs all day; the clash chip says it in words, not only colour.
   function tableRow(i) {
-    const when = i.perDay ? `<span class="dim">All day</span>` : fmtNext(i.at);
+    const when = i.perDay ? `<span class="dim">All day</span>` : fmtNextHtml(i.at);
     const what = i.perDay ? `${i.what}, about ${i.perDay} times a day` : i.what;
     const touches = [i.app, i.host].filter(Boolean);
     return `<tr><td data-label="When" class="nowrap" data-sort="${i.perDay ? 0 : i.at.getTime()}">${when}</td>
@@ -422,7 +422,7 @@
     const shown = rows.filter(r => matches(r, f));
     const rangeSeg = `<div class="seg" role="group" aria-label="Range">${Object.entries(RANGES).map(([key, label]) =>
       `<button type="button" class="${range === key ? "on" : ""}" aria-pressed="${range === key}" onclick="weekRange(${jsq(key)})">${esc(label)}</button>`).join("")}</div>`;
-    paint(`${UI.pageHeader("This week", `Everything scheduled from now until ${fmtNext(week.until)}, in this browser's time zone (${esc(yourZone())})`,
+    paint(`${UI.pageHeader("This week", `Everything scheduled from now until ${fmtNextHtml(week.until)}, in this browser's time zone (${esc(yourZone())})`,
         `${rangeSeg} ${UI.button("Schedules", "go('schedules')")}`)}
       ${attention(week, volumeName)}
       ${summaryLine(week, shown, range)}${unnamedLines(week)}${unseenLine(rows, f, "run", "runs", r => r.perDay ? r.perDay * (range === "today" ? 1 : 7) : 1)}

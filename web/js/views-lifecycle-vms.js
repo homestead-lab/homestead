@@ -1,7 +1,7 @@
 /* Homestead views: moving and creating VMs, and a VM's own address (the page is views-vms.js). Split from views-lifecycle.js (#911); a classic script. */
 /* ---------------- VMs: the page is views-vms.js; moving and creating stay here ---------------- */
 window.vmMove = (ns, name) => {
-  const nodes = STATE.data.nodes || [];
+  const nodes = fleetRows(STATE.data.nodes);
   modal("Move to another host · " + name, `
     <p class="muted small">KubeVirt moves the VM while it runs. Its memory is copied while it keeps running,
     so there is no downtime.</p>
@@ -215,8 +215,8 @@ window.vmNew = async (selectedDisk = "", selectedNamespace = "") => {
       <select id="v_boot" onchange="vmBootChanged()">
         <option value="">Blank disk</option>
         ${readyDisks.map(d => `<option value="disk:${esc(d.namespace)}/${esc(d.name)}" ${selected === `disk:${d.namespace}/${d.name}` ? "selected" : ""}>Imported · ${esc(d.namespace)}/${esc(d.name)} (${esc(d.capacity || "size unknown")})</option>`).join("")}
-        ${images.map(i => `<option value="image:${esc(i.namespace)}/${esc(i.name)}" data-size="${i.size_gb}" ${window.__vmPreset === `image:${i.namespace}/${i.name}` ? "selected" : ""}>Harvester image · ${esc(i.display)} (${i.size_gb}G)</option>`).join("")}
-        ${(opts.store || []).length ? `<optgroup label="Image store · the publisher's newest build">${opts.store.map(s => `<option value="store:${esc(s.id)}" data-size="${s.min_gb}"
+        ${images.map(i => `<option value="image:${esc(i.namespace)}/${esc(i.name)}" data-size="${esc(i.size_gb)}" ${window.__vmPreset === `image:${i.namespace}/${i.name}` ? "selected" : ""}>Harvester image · ${esc(i.display)} (${esc(i.size_gb)}G)</option>`).join("")}
+        ${(opts.store || []).length ? `<optgroup label="Image store · the publisher's newest build">${opts.store.map(s => `<option value="store:${esc(s.id)}" data-size="${esc(s.min_gb)}"
           ${window.__vmPreset === `store:${s.id}` ? "selected" : ""}>${esc(s.name)} · ${esc(s.variant)}${opts.harvester ? (s.kept ? (s.ready ? " · kept" : " · downloading") : " · downloads now") : ""}</option>`).join("")}</optgroup>` : ""}
         ${opts.cdi || opts.harvester ? `<option value="url">${opts.harvester ? "Download from a URL (as a Harvester image)" : "Download from HTTP(S) URL"}</option>` : ""}
         ${(opts.isos || []).length ? `<optgroup label="Install from an ISO · a blank disk, with the ISO in its CD-ROM drive">${opts.isos.map(i => `<option value="iso:${esc(i.name)}">${esc(i.file)}</option>`).join("")}</optgroup>` : ""}

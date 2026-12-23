@@ -154,7 +154,7 @@ const SETUP_STEPS = {
   quorum: {
     title: "Hosts and quorum", lead: s => s.servers === 2
       ? "The cluster needs a majority of its servers to run. With two servers, both must be available. A third server, or a small machine that only votes as a tiebreaker, allows one to fail."
-      : s.servers >= 3 ? `The cluster has ${s.servers} servers, and keeps running if ${Math.max(0, s.servers - (Math.floor(s.servers / 2) + 1))} of them fail.`
+      : s.servers >= 3 ? `The cluster has ${esc(s.servers)} servers, and keeps running if ${Math.max(0, s.servers - (Math.floor(s.servers / 2) + 1))} of them fail.`
       : "A single server is suitable for a lab, but the cluster stops if it fails. Use three servers for redundancy.",
     body: s => window.Diagram ? Diagram.quorum((s.members?.length ? s.members : (s.nodes || []).map(n => n.name)).map(name =>
       ({ name, ready: (s.ready || []).includes(name) || (s.nodes || []).some(n => n.name === name && n.ready),
@@ -167,7 +167,7 @@ const SETUP_STEPS = {
   placement: {
     title: "How hosts share the work", lead: s => s.mode === "standby"
       ? `Hot spare. ${esc((s.hosts || []).filter(h => h.standby).map(h => h.name).join(", ") || "no host")} take${(s.hosts || []).filter(h => h.standby).length === 1 ? "s" : ""} apps only when the others cannot.`
-      : s.mode === "spread" ? `Spread by capacity. Each app goes to the host with the most room left, based on what apps reserve.${s.unreserved ? ` ${s.unreserved} app${s.unreserved === 1 ? " reserves" : "s reserve"} nothing yet.` : ""}`
+      : s.mode === "spread" ? `Spread by capacity. Each app goes to the host with the most room left, based on what apps reserve.${s.unreserved ? ` ${esc(s.unreserved)} app${s.unreserved === 1 ? " reserves" : "s reserve"} nothing yet.` : ""}`
       : s.mode ? "Kubernetes default. Apps are placed one by one in Kubernetes' usual way."
       : "With more than one host, choose how they share the apps: in proportion to their size, or with a host kept free for when another fails.",
     body: s => UI.facts((s.hosts || []).map(h => [h.name, h.standby ? (h.tainted ? "standby" : "standby · not marked yet")
@@ -233,10 +233,10 @@ const SETUP_STEPS = {
     actions: () => [],
   },
   storage: {
-    title: "Default storage", lead: s => s.done ? `New volumes use <b>${esc(s.default)}</b> by default, with ${s.copies} cop${s.copies === 1 ? "y" : "ies"}.`
+    title: "Default storage", lead: s => s.done ? `New volumes use <b>${esc(s.default)}</b> by default, with ${esc(s.copies)} cop${s.copies === 1 ? "y" : "ies"}.`
       : !s.default ? "Choose a default storage class, or choose a class each time a volume is created."
       : s.provisioner !== "driver.longhorn.io" ? `The default class, ${esc(s.default)}, uses a different storage provider. Review that provider's redundancy, or choose a Longhorn class.`
-      : `The default class, ${esc(s.default)}, keeps ${s.copies} cop${s.copies === 1 ? "y" : "ies"}, and ${s.nodes} host${s.nodes === 1 ? " is" : "s are"} ready. ${s.copies > s.nodes ? "There are not enough ready hosts for that number of copies." : "More copies would improve redundancy."} The suggested number is ${s.target}.`,
+      : `The default class, ${esc(s.default)}, keeps ${esc(s.copies)} cop${s.copies === 1 ? "y" : "ies"}, and ${esc(s.nodes)} host${s.nodes === 1 ? " is" : "s are"} ready. ${s.copies > s.nodes ? "There are not enough ready hosts for that number of copies." : "More copies would improve redundancy."} The suggested number is ${esc(s.target)}.`,
     body: s => (window.Diagram && s.default ? Diagram.copies(Array.from({ length: s.nodes }, (_, i) => `host ${i + 1}`), s.copies || 1) : "")
       + '<div id="setupStorageSuggestions" aria-live="polite"><p class="small dim">Loading storage suggestions…</p></div>',
     actions: () => [{ label: "Custom storage class", run: "setupStorageCustom()" },
@@ -404,7 +404,7 @@ function setupStorageSuggestionsHtml(recipes, classes = []) {
       return `<section class="setup-storage-recipe" data-storage-recipe="${r.id}">
         <div class="row"><b>${esc(r.title)}</b>${r.recommended ? UI.chip("Suggested", "ok") : ""}</div>
         <span class="mono small setup-storage-name">${esc(r.name)}</span>
-        <p class="small">${r.replicas} replica${r.replicas === 1 ? " · no redundancy" : "s · different hosts"}${r.disk_tags.length ? ` · ${esc(r.disk_tags[0])} tag` : ""}</p>
+        <p class="small">${esc(r.replicas)} replica${r.replicas === 1 ? " · no redundancy" : "s · different hosts"}${r.disk_tags.length ? ` · ${esc(r.disk_tags[0])} tag` : ""}</p>
         <p class="xs ${r.hosts !== null && r.hosts < r.replicas ? "badtext" : "dim"}">${esc(status)}</p>
         ${r.existing ? '<p class="xs dim">A matching class already exists.</p>' : ""}<div class="setup-storage-action">${action}</div>
       </section>`;
@@ -532,9 +532,10 @@ window.setupSkip = async (step, skip) => {
 };
 
 window.setupReminders = async hidden => {
+  const fleetSend = window.fleetAction?.() || api;
   try {
-    await api("/api/setup/hide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hidden }) });
-    if (!hidden) await api("/api/setup/complete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ completed: false }) });
+    await fleetSend("/api/setup/hide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hidden }) });
+    if (!hidden) await fleetSend("/api/setup/complete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ completed: false }) });
     toast(hidden ? "Setup reminders stopped. The book icon still opens the guide." : "Setup reminders turned on", "ok");
     await viewSetup();
   } catch (e) { toast(e.message, "bad"); }

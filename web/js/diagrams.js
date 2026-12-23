@@ -5,7 +5,7 @@
    colours, so it follows the theme; colour still means state. */
 (function (root) {
   "use strict";
-  const e = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const e = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   // Drawn at up to a quarter over its own size, never blown up across a wide dialog.
   const svg = (w, h, body, label) => `<svg class="dg" viewBox="0 0 ${w} ${h}" style="max-width:${Math.round(w * 1.25)}px" role="img" aria-label="${e(label)}"><title>${e(label)}</title>`
     + `<defs><marker id="dg-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9z" class="dg-arrowhead"/></marker></defs>${body}</svg>`;

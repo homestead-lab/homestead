@@ -124,7 +124,7 @@ function cleanupRows(report, withDead = true) {
     ...(withDead ? report.dead_nodes : []).map(n => `<div class="cleanup-row bad"><div><b>${esc(n.name)} is not ready</b>
       <span>${esc((n.roles || []).join(" · ") || "worker")}${n.since ? ` · since ${esc(fmtAt(n.since))}` : ""}</span></div>
       <button class="btn sm danger" data-need="admin" onclick="nodeRemoval(${jsq(n.name)})">Remove…</button></div>`),
-    ...report.stale_machines.map(m => `<div class="cleanup-row"><div><b>Leftover machine ${esc(m.name)}</b>
+    ...report.stale_machines.map(m => ({ ...m, stuck: !!m.stuck })).map(m => `<div class="cleanup-row"><div><b>Leftover machine ${esc(m.name)}</b>
       <span>${m.stuck ? `Being deleted, but waiting on ${esc(m.node || "its host")}, which will not answer`
         : `Cluster API still lists it${m.node ? ` for ${esc(m.node)}, which has been removed` : ` (${esc(m.phase)})`}`}</span></div>
       <button class="btn sm ${m.stuck ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('machine',${jsq(m.name)},${m.stuck})">${m.stuck ? "Force" : "Delete"}</button></div>`),
@@ -132,7 +132,7 @@ function cleanupRows(report, withDead = true) {
     ...report.stale_longhorn.map(n => (n.only_copies || []).length ? `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
       <span>It holds the only copy of ${esc(n.only_copies.join(", "))}, so its record is kept on purpose. It goes once ${n.only_copies.length === 1 ? "that volume is" : "those volumes are"} restored from a backup or deleted.</span></div></div>`
       : `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
-      <span>${n.replicas ? `${n.replicas} volume cop${n.replicas === 1 ? "y is" : "ies are"} still recorded there. They are rebuilt on other hosts automatically. Force the removal if the host is gone for good.` : "No volume copies are left, so it is safe to delete."}</span></div>
+      <span>${n.replicas ? `${esc(n.replicas)} volume cop${n.replicas === 1 ? "y is" : "ies are"} still recorded there. They are rebuilt on other hosts automatically. Force the removal if the host is gone for good.` : "No volume copies are left, so it is safe to delete."}</span></div>
       <button class="btn sm ${n.replicas ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('longhorn',${jsq(n.name)},${!!n.replicas})">${n.replicas ? "Force" : "Delete"}</button></div>`),
     ...(report.passwords || []).map(s => `<div class="cleanup-row"><div><b>${esc(s.node)}'s host password</b>
       <span>A Secret that k3s or RKE2 keeps for a host that has been removed. While it exists, a rebuilt host called ${esc(s.node)} cannot join.</span></div>
@@ -256,10 +256,10 @@ window.nodeRemoval = async name => {
     </div>
     ${plan.stuck && (plan.stuck.pods || plan.stuck.vms.length || plan.stuck.attachments || plan.stuck.replicas) ? `
       <div class="removal-stuck">Still bound to ${esc(name)}:
-        <span>${plan.stuck.pods} pod${plan.stuck.pods === 1 ? "" : "s"}</span>
-        <span>${plan.stuck.vms.length} VM${plan.stuck.vms.length === 1 ? "" : "s"}</span>
-        <span>${plan.stuck.attachments} volume attachment${plan.stuck.attachments === 1 ? "" : "s"}</span>
-        <span>${plan.stuck.replicas} replica record${plan.stuck.replicas === 1 ? "" : "s"}</span></div>` : ""}` : ""}
+        <span>${esc(plan.stuck.pods)} pod${plan.stuck.pods === 1 ? "" : "s"}</span>
+        <span>${esc(plan.stuck.vms.length)} VM${plan.stuck.vms.length === 1 ? "" : "s"}</span>
+        <span>${esc(plan.stuck.attachments)} volume attachment${plan.stuck.attachments === 1 ? "" : "s"}</span>
+        <span>${esc(plan.stuck.replicas)} replica record${plan.stuck.replicas === 1 ? "" : "s"}</span></div>` : ""}` : ""}
     ${removalLosses(plan)}
     <div class="sec">What happens</div>
     <ol class="removal-steps" id="rm_steps">${plan.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>

@@ -7,5 +7,5 @@ module.exports = ctx => {
   const core = require("./core-source")();
   if (!ctx.esc) ctx.esc = x => String(x ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
   if (!ctx.Intl) ctx.Intl = Intl;
-  vm.runInContext(between(core, "const fmtUp", "const upChip"), ctx);
+  vm.runInContext(between(core, "const fmtUp", "const upChipHtml"), ctx);
 };

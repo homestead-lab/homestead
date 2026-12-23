@@ -15,9 +15,9 @@ function importProgressCell(job) {
   }
   const label = done ? "copied"
     : job.steps > 1 ? `folder ${job.step || 1} of ${job.steps}${job.folder ? ` · ${job.folder}` : ""}`
-    : job.folder ? esc(job.folder) : "copying";
+    : job.folder || "copying";
   return `<div class="jobmeter"><span class="${failed ? "failed" : ""}" style="width:${percent}%"></span></div>
-    <div class="dim xs mono">${done ? "100%" : `${job.percent ?? 0}%`}${job.rate ? ` · ${esc(job.rate)}` : ""}</div>
+    <div class="dim xs mono">${done ? "100%" : `${esc(job.percent ?? 0)}%`}${job.rate ? ` · ${esc(job.rate)}` : ""}</div>
     <div class="dim xs">${esc(label)}</div>`;
 }
 
@@ -55,7 +55,7 @@ async function viewImport() {
         <td class="mono small dim">${esc(j.name)}</td>
         <td>${UI.chip(j.state, j.state === "done" ? "ok" : j.state === "failed" ? "bad" : "neutral")}</td>
         <td style="min-width:150px">${importProgressCell(j)}</td>
-        <td class="small dim">${fmtWhen(j.start)}</td>
+        <td class="small dim">${fmtWhenHtml(j.start)}</td>
         <td data-actions>${actionBar([{ label: "Logs", run: `jobLogs(${jsq(j.namespace || defaultNamespace())},${jsq(j.name)})` },
           { label: j.state === "running" ? "Cancel" : "Remove", run: `importRemove(${jsq(j.name)},${jsq(j.state)},${jsq(j.namespace || defaultNamespace())})`, need: "admin", danger: j.state === "failed",
             tip: j.state === "running" ? "Stop this copy and remove its job." : "Remove this job. Until it is removed, the volume it copied into cannot be deleted." }])}</td></tr>`).join("")}
@@ -642,7 +642,7 @@ window.imMeasure = async source => {
       note.innerHTML = `${importBytes(result.total_bytes)} measured across ${paths.length - missing.length} folder${paths.length - missing.length === 1 ? "" : "s"}`
         + (missing.length ? `. <b>${missing.map(esc).join(", ")} ${missing.length === 1 ? "does" : "do"} not exist on the source.</b> Correct the path or untick the folder, or the copy will fail.`
           : result.complete ? ". Volume sizes are set from the measured data, with room to grow."
-          : `. Some folders took longer than ${result.timeout_seconds} seconds to measure, so the sizes include only what was measured.`);
+          : `. Some folders took longer than ${esc(result.timeout_seconds)} seconds to measure, so the sizes include only what was measured.`);
     }
   } catch (e) { toast(e.message, "bad"); }
   finally { if (button) { button.disabled = false; button.textContent = "Measure sizes"; } }
@@ -784,7 +784,7 @@ window.importSetup = async (source, dir, cfg = {}) => {
       <div class="f"><label>Virtual IP ${tip("A virtual IP (VIP) is a LAN address that moves to another host if its host fails. Use the default virtual IP set in Networking, a new virtual IP or a specific one. Ports on a shared virtual IP must not clash.")}</label><select id="im_vip" onchange="$('#im_vip_wrap').style.display = this.value === 'manual' ? '' : 'none'">${nodeAddressesOnly() ? nodeAddressOption() : `${importVips.shared ? `<option value="shared">Default virtual IP · ${esc(importVips.shared)}</option>` : ""}${nodeAddressChoice(!importVips.shared)}<option value="auto">New virtual IP, chosen automatically</option><option value="manual">Specific virtual IP</option>`}</select></div></div>
     <div class="f" id="im_vip_wrap" style="display:none"><label>Specific virtual IP</label><div id="im_vip_pick"><span class="dim xs"><span class="spin2"></span></span></div></div>
     <div class="sec">Port mappings ${tip("The container port is the one the app listens on. The LAN port is the one other devices connect to. TCP and UDP are mapped separately.")}</div>
-    <div id="im_ports">${(cfg.ports || []).map(p => `<div class="f4 im-port"><div><label>Container</label><input class="ipc" type="number" value="${p.container}"></div><div><label>LAN</label><input class="iph" type="number" value="${p.host}"></div><div><label>Protocol</label><select class="ipp"><option ${p.protocol === "TCP" ? "selected" : ""}>TCP</option><option ${p.protocol === "UDP" ? "selected" : ""}>UDP</option></select></div><label class="switch"><input class="ipe" type="checkbox" ${p.expose !== false ? "checked" : ""}>Expose</label></div>`).join("")}</div>
+    <div id="im_ports">${(cfg.ports || []).map(p => `<div class="f4 im-port"><div><label>Container</label><input class="ipc" type="number" value="${esc(p.container)}"></div><div><label>LAN</label><input class="iph" type="number" value="${esc(p.host)}"></div><div><label>Protocol</label><select class="ipp"><option ${p.protocol === "TCP" ? "selected" : ""}>TCP</option><option ${p.protocol === "UDP" ? "selected" : ""}>UDP</option></select></div><label class="switch"><input class="ipe" type="checkbox" ${p.expose !== false ? "checked" : ""}>Expose</label></div>`).join("")}</div>
     <button class="btn sm" onclick="imAddPort()">＋ add port</button>
     <div class="sec">Environment variables ${tip("Copied from the Docker container. Check passwords and paths that only apply to the old server before starting the app.")}</div>
     <div id="im_env">${Object.entries(cfg.env || {}).map(([k,v]) => `<div class="f2 im-env"><div class="f"><label>Variable</label><input class="iek" value="${esc(k)}"></div><div class="f"><label>Value</label><input class="iev" value="${esc(v)}"></div></div>`).join("")}</div>
@@ -846,7 +846,7 @@ window.clusterStorage = (name, addressOnly = false, after = null) => {
             `<option value="${esc(v.ip)}">${esc(v.ip)}</option>`).join("")}</optgroup>` : ""}
           <option value="__typed">Type an address…</option></select>
         <input id="cs_ip" class="mono" placeholder="192.0.2.243" hidden data-ipam>`,
-        { help: `${shared ? `${esc(name)}'s apps share this address, and the backup storage uses its own port on it.` : `${esc(name)} gives apps the addresses of its hosts, and the backup storage uses its own port on them.`} Choose a separate address only to keep its traffic apart.` }),
+        { help: `${shared ? `${name}'s apps share this address, and the backup storage uses its own port on it.` : `${name} gives apps the addresses of its hosts, and the backup storage uses its own port on them.`} Choose a separate address only to keep its traffic apart.` }),
       addressOnly ? "" : UI.field("Port", '<input id="cs_port" type="number" min="1" max="65534" placeholder="9000" class="mono">',
         { help: "Leave it empty to keep the current port, or to use 9000. The console uses the next port. Both ports must be free." }))}
     ${UI.more("About this address", `<p>This address belongs to ${esc(name)}'s backup storage. This cluster reads backups from it but does not take the address over. The backup storage uses the other cluster's disks, so also keep a backup somewhere else.</p>`)}
@@ -906,7 +906,7 @@ window.clusterInventory = report => {
       <td class="mono small" style="word-break:break-all">${w.kind === "vm"
         ? `${esc(w.cores || "?")} vCPUs · ${esc(w.memory || "?")}` : esc(w.image)}</td>
       <td class="small">${w.volumes.length
-        ? w.volumes.map(v => `<div class="mono xs">${esc(v.claim)} · ${v.size_gb} GiB${v.path ? ` → ${esc(v.path)}` : ""}</div>`).join("")
+        ? w.volumes.map(v => `<div class="mono xs">${esc(v.claim)} · ${esc(v.size_gb)} GiB${v.path ? ` → ${esc(v.path)}` : ""}</div>`).join("")
         : '<span class="dim">none</span>'}</td>
       <td>${UI.chip(w.running ? "running" : "stopped", w.running ? "ok" : "neutral")}</td>
       <td>${w.movable
@@ -932,7 +932,7 @@ function clusterVolumesHtml(report) {
     ${volumes.map(v => `<tr>
       <td><b class="mono">${esc(v.name)}</b>${v.volume_mode === "Block" ? ` ${UI.chip("disk", "neutral")}` : ""}
         <div class="dim xs mono">${esc(v.namespace)}${v.storage_class ? ` · ${esc(v.storage_class)}` : ""}</div></td>
-      <td class="mono small">${v.size_gb} GiB</td>
+      <td class="mono small">${esc(v.size_gb)} GiB</td>
       <td class="small">${v.used_by.length ? v.used_by.map(esc).join(", ") : '<span class="dim">nothing</span>'}</td>
       <td>${v.movable
         ? actionBar([{ label: "Move to this cluster", run: `moveReview(${jsq(report.cluster)},'volume',${jsq(v.name)})`, need: "admin" }])
@@ -1100,13 +1100,13 @@ function moveVolumesTable(plan, cluster, kind, name) {
   if (!volumes.length) return "";
   if (kind === "volume") {
     return `<div class="drow"><div class="dl">Volume</div><div class="dv mono xs">${volumes.map(c =>
-      `${esc(c.claim)} · ${c.size_gb} GiB${c.volume_mode === "Block" ? " · disk" : ""}`).join("<br>")}<br>Storage class: ${esc(plan.storage_class || "cluster default")}</div></div>`;
+      `${esc(c.claim)} · ${esc(c.size_gb)} GiB${c.volume_mode === "Block" ? " · disk" : ""}`).join("<br>")}<br>Storage class: ${esc(plan.storage_class || "cluster default")}</div></div>`;
   }
   const arg = v => esc(JSON.stringify(v));
   const rows = volumes.map(c => {
     const classes = c.action === "move" ? plan.storage_classes || [] : plan.all_storage_classes || [];
     const pick = (MOVE_VOLUMES[c.claim] || {}).storage_class || c.storage_class || plan.storage_class || "";
-    return `<tr><td><b class="mono">${esc(c.claim)}</b><div class="dim xs">${c.size_gb} GiB${c.volume_mode === "Block" ? " · disk" : ""}${c.source_class ? ` · ${esc(c.source_class)} on ${esc(cluster)}` : ""}</div></td>
+    return `<tr><td><b class="mono">${esc(c.claim)}</b><div class="dim xs">${esc(c.size_gb)} GiB${c.volume_mode === "Block" ? " · disk" : ""}${c.source_class ? ` · ${esc(c.source_class)} on ${esc(cluster)}` : ""}</div></td>
       <td><select id="mv_vol_${esc(c.claim)}" onchange="moveVolumeSet(${arg(cluster)},${arg(kind)},${arg(name)},${arg(c.claim)},'action',this.value,this)">
         ${Object.entries(MOVE_VOLUME_ACTIONS).map(([value, label]) => `<option value="${value}" ${c.action === value ? "selected" : ""}>${value === "move" && MOVE_TRANSFER_MODE === "copy" ? "Copy its data" : label}</option>`).join("")}</select></td>
       <td>${c.action === "skip" ? '<span class="dim xs">the one here keeps its own</span>'
@@ -1115,7 +1115,7 @@ function moveVolumesTable(plan, cluster, kind, name) {
       <td>${c.action === "blank"
         ? `<input id="mv_volsize_${esc(c.claim)}" type="number" min="1" max="16384" style="width:90px" value="${esc((MOVE_VOLUMES[c.claim] || {}).size_gb || c.target_size_gb || c.size_gb)}"
             onchange="moveVolumeSet(${arg(cluster)},${arg(kind)},${arg(name)},${arg(c.claim)},'size_gb',+this.value,this)"> GiB`
-        : `<span class="dim xs">${c.action === "move" ? `${c.size_gb} GiB, as it is` : "as it is here"}</span>`}</td></tr>`;
+        : `<span class="dim xs">${c.action === "move" ? `${esc(c.size_gb)} GiB, as it is` : "as it is here"}</span>`}</td></tr>`;
   }).join("");
   return `<div class="f"><label>Volumes ${tip("Move its data backs up the volume there and restores it here. Create empty makes an empty volume of the size chosen, for example for a cache. Use the volume already here uses a volume with the same name on this cluster. A moved volume needs a Longhorn storage class. An empty one can use any.")}</label>
     <div class="tblwrap"><table class="tbl stack dense"><thead><tr><th>Volume</th><th>Data</th><th>Storage class here</th><th>Size here</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
@@ -1160,9 +1160,9 @@ const MOVE_PLAN = UI.reviewFlow({
           ? `Give ${esc(cluster)}'s backup storage an address` : `Set up backup storage on ${esc(cluster)}`}</button>` : "" })}
       ${plan.ok ? `${(plan.warnings?.length
         // Ready with warnings: the one notice is the warnings, and this is said plainly.
-        ? (t, b) => `<p class="ui-lead"><b>${t}</b> ${b}</p>` : (t, b) => UI.callout("ok", { html: t }, b))(`Ready to ${MOVE_TRANSFER_MODE === "copy" ? "copy" : "move"}.`, `${kind === "volume" ? `${esc(name)} (${plan.total_gb} GiB) is transferred through ${plan.joined ? "the backup storage both clusters already share" : `the backup storage on ${esc(cluster)}, which this cluster will be set to use`}.`
+        ? (t, b) => `<p class="ui-lead"><b>${t}</b> ${b}</p>` : (t, b) => UI.callout("ok", { html: t }, b))(`Ready to ${MOVE_TRANSFER_MODE === "copy" ? "copy" : "move"}.`, `${kind === "volume" ? `${esc(name)} (${esc(plan.total_gb)} GiB) is transferred through ${plan.joined ? "the backup storage both clusters already share" : `the backup storage on ${esc(cluster)}, which this cluster will be set to use`}.`
           : volumes.some(c => c.action === "move") ? (() => { const moving = volumes.filter(c => c.action === "move");
-            return `${moving.length === 1 ? "One volume" : `${moving.length} volumes`} (${plan.total_gb} GiB) ${moving.length === 1 ? "is transferred" : "are transferred"}
+            return `${moving.length === 1 ? "One volume" : `${moving.length} volumes`} (${esc(plan.total_gb)} GiB) ${moving.length === 1 ? "is transferred" : "are transferred"}
           through ${plan.joined ? "the backup storage both clusters already share" : `the backup storage on ${esc(cluster)}, which this cluster will be set to use`}.`; })()
           : volumes.length ? "No volume data is moved, so only its settings are transferred."
           : "It has no volumes, so only its settings are transferred."}
@@ -1394,7 +1394,7 @@ window.doImport = async source => {
     const measured = importOncePerFolder(body.mappings.filter(row => row.pvc === volume.name && row.copy !== false))
       .reduce((sum, row) => sum + (row.bytes || 0), 0);
     if (!measured) continue;
-    const claim = volume.create ? null : (STATE.data.vols || []).find(vol => vol.pvc_name === volume.name);
+    const claim = volume.create ? null : fleetRows(STATE.data.vols).find(vol => vol.pvc_name === volume.name && (vol.namespace || body.namespace) === body.namespace);
     const capacityGb = volume.create ? volume.size_gb : (claim?.size_gb || 0);
     // Longhorn actual_gb includes snapshot/replica allocation, not filesystem
     // usage. Never subtract it to invent the free space of an existing claim.
@@ -1523,12 +1523,12 @@ function moveHoldsHtml(h) {
   const since = row => row.since ? ` · since ${esc(fmtAgo(Math.max(0, Date.now() / 1000 - row.since)))}` : "";
   const holdRow = (row, i) => `<li class="between">
       <div><b>${esc(row.name)}</b> ${UI.chip(HOLD_KINDS[row.kind] || row.kind, "neutral")}${row.copy ? ` ${UI.chip("Copy", "neutral")}` : ""}
-        <div class="dim xs">${esc(row.namespace)} · ${row.kept_running ? "kept running" : "stopped for the transfer"}${row.backups ? ` · ${row.backups} backup${row.backups === 1 ? "" : "s"}` : ""}${since(row)}${row.transfer_id ? ` · transfer ${esc(row.transfer_id)}` : ""}</div></div>
+        <div class="dim xs">${esc(row.namespace)} · ${row.kept_running ? "kept running" : "stopped for the transfer"}${row.backups ? ` · ${esc(row.backups)} backup${row.backups === 1 ? "" : "s"}` : ""}${since(row)}${row.transfer_id ? ` · transfer ${esc(row.transfer_id)}` : ""}</div></div>
       <button class="btn sm danger" data-need="admin" onclick="moveHoldRelease(${i})">Release</button></li>`;
   const leftRow = (row, i) => `<li class="between">
       <div><b>${esc(row.name || "Something no longer on this cluster")}</b>${row.kind ? ` ${UI.chip(HOLD_KINDS[row.kind] || row.kind, "neutral")}` : ""}
         <div class="dim xs">${[row.backups && `${row.backups} backup${row.backups === 1 ? "" : "s"}`, row.snapshots && `${row.snapshots} snapshot${row.snapshots === 1 ? "" : "s"}`].filter(Boolean).join(", ")}
-          ${row.deleting ? ` · ${row.deleting} deleting` : ""} · transfer ${esc(row.transfer_id)}</div></div>
+          ${row.deleting ? ` · ${esc(row.deleting)} deleting` : ""} · transfer ${esc(row.transfer_id)}</div></div>
       <button class="btn sm" data-need="admin" onclick="moveLeftoverTidy(${i})">Remove</button></li>`;
   return `${holds.length ? `<h3 style="margin:18px 0 8px">Held here for transfers</h3>
       <p class="dim xs">Moves and copies to other clusters hold these. Each is released when its transfer finishes or is cancelled. Release one here only if its transfer is no longer listed on the other cluster.</p>

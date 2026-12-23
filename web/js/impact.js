@@ -15,9 +15,9 @@ function impactApp(r, node = "") {
   const why = r.setting === "node_down" ? "waits until its pod is deleted." : r.why;
   // A waiting StatefulSet on a host that is down can be started elsewhere (#441).
   // Harvester does it itself, so the button isn't offered there.
-  const hostDown = node && STATE.data?.nodes?.find(n => n.name === node)?.status === "NotReady";
+  const hostDown = node && fleetRow(STATE.data.nodes, node)?.status === "NotReady";
   const restart = r.kind !== "set" || r.outcome !== "waits" || !hostDown ? ""
-    : STATE.platform?.harvester ? '<span class="dim xs">Harvester restarts these itself. See its VM force reset policy.</span>'
+    : fleetPlatformRead().harvester ? '<span class="dim xs">Harvester restarts these itself. See its VM force reset policy.</span>'
     : `<span>${UI.button("Start on another host…", `setRestartReview(${jsArg(r.ns)},${jsArg(r.name)},${jsArg(node)})`, { attrs: 'data-need="admin"' })}</span>`;
   return `<div class="impact-row">${avatar}<div class="impact-text"><b>${esc(r.name)}</b>${r.kind === "set" ? ` ${UI.chip("StatefulSet", "neutral")}` : ""}
       <span class="dim xs">${esc(r.ns + kind)}${r.keeps_answering ? " · keeps answering from its other copies" : ""}</span>
@@ -30,7 +30,7 @@ window.nodeIfDown = async (node, back = null) => {
   modal(`If it goes down · ${node}`, '<div class="empty"><span class="spin2"></span> Working it out…</div>', true);
   const revision = window.dialogRevision;
   let p;
-  try { p = await api(`/api/nodes/impact?node=${encodeURIComponent(node)}`); }
+  try { [p] = await Promise.all([api(`/api/nodes/impact?node=${encodeURIComponent(node)}`), fleetPlatform()]); }
   catch (e) {
     if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.callout("bad", "Host check failed", esc(e.message)) + UI.actions(ifDownClose());
     return;
@@ -61,7 +61,7 @@ window.nodeIfDown = async (node, back = null) => {
       p.at_risk.map(v => `<div class="impact-row"><div class="impact-text"><b>${esc(v.name)}</b><span class="dim xs">${esc(v.namespace)}</span>
         <span class="small">Only healthy copy. Disk failure would lose this volume.</span></div>${UI.chip("at risk", "bad", { size: "slim" })}</div>`).join("")
       + p.fewer_copies.map(v => `<div class="impact-row"><div class="impact-text"><b>${esc(v.name)}</b><span class="dim xs">${esc(v.namespace)}</span>
-        <span class="small">Available with ${v.left} of ${v.wanted} cop${v.wanted === 1 ? "y" : "ies"}.</span></div>${UI.chip("fewer copies", "warn", { size: "slim" })}</div>`).join(""))}
+        <span class="small">Available with ${esc(v.left)} of ${esc(v.wanted)} cop${v.wanted === 1 ? "y" : "ies"}.</span></div>${UI.chip("fewer copies", "warn", { size: "slim" })}</div>`).join(""))}
     <div id="ifDownRoom" data-node="${esc(node)}"></div>
     ${section("Moves to another host", by("moves"), by("moves").map(r => impactApp(r, node)).join(""), true)}
     ${section("Addresses that move", p.addresses, p.addresses.map(a => `<div class="impact-row"><div class="impact-text"><b class="mono">${esc(a.ip)}</b>
@@ -88,7 +88,7 @@ function capacityRoomHtml(f) {
     rows.length ? UI.table([{ label: "Host" }, { label: "Reserved after the move", className: "grow" }], rows) : "",
     stuck.length ? UI.more(`${f.evicted?.length ? "Would wait or be evicted" : "Would wait"} · ${stuck.length}`, `<div class="impact-list">${stuck.map(p => `<div class="impact-row"><div class="impact-text"><b class="mono">${esc(p.id)}</b>
       <span class="small">${esc(p.why)}</span><span class="dim xs">${esc(p.tier)} tier · reserves ${esc(p.mem_gib)} GiB</span></div>${UI.chip(p.on ? "evicted" : "waits", "warn", { size: "slim" })}</div>`).join("")}</div>`) : "",
-    f.unreserved ? UI.more(`Reserving nothing · ${f.unreserved}`, `<p>${f.unreserved} of the ${f.moving} app${f.moving === 1 ? "" : "s"} that move reserve${f.unreserved === 1 ? "s" : ""} nothing, so ${f.unreserved === 1 ? "it fits" : "they fit"} anywhere on paper and still use memory: the figures are a floor.</p>`) : "",
+    f.unreserved ? UI.more(`Reserving nothing · ${f.unreserved}`, `<p>${esc(f.unreserved)} of the ${esc(f.moving)} app${f.moving === 1 ? "" : "s"} that move reserve${f.unreserved === 1 ? "s" : ""} nothing, so ${f.unreserved === 1 ? "it fits" : "they fit"} anywhere on paper and still use memory: the figures are a floor.</p>`) : "",
   ].join("");
 }
 async function ifDownRoom(node) {

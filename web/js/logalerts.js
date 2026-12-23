@@ -42,7 +42,7 @@ function logAlertBars(counts, threshold, window = 1, { h = 64, now = null } = {}
   const label = `Matching lines per minute over the last hour. ${over} minute${over === 1 ? "" : "s"} over ${threshold}${unread ? `, and ${unread} minute${unread === 1 ? "" : "s"} not read` : ""}.`;
   return `<svg class="la-bars" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">
     ${bars}<line x1="0" x2="${w}" y1="${y(threshold).toFixed(1)}" y2="${y(threshold).toFixed(1)}" class="la-limit"/></svg>
-    <div class="la-axis dim xs"><span>1 hour ago</span><span>Threshold ${threshold}</span><span>now</span></div>`;
+    <div class="la-axis dim xs"><span>1 hour ago</span><span>Threshold ${esc(threshold)}</span><span>now</span></div>`;
 }
 
 /* What stopped the last count, if anything: a rule not counted is never shown as quiet. */
@@ -101,7 +101,7 @@ window.logAlertEdit = (id = "") => {
   const rule = id ? LOGALERT.rules.find(r => r.id === id) : LOGALERT.draft;
   if (!rule) return;
   LOGALERT.draft = { ...rule };
-  const apps = (STATE.data.wl || []).filter(w => !w.platform).map(w => `${w.ns}/${w.name}`).sort((a, b) => a.split("/")[1].localeCompare(b.split("/")[1]));
+  const apps = fleetRows(STATE.data.wl).filter(w => !w.platform).map(w => `${w.ns}/${w.name}`).sort((a, b) => a.split("/")[1].localeCompare(b.split("/")[1]));
   const several = rule.apps.length > 1;
   const appField = several
     ? UI.field("Apps", `<div class="small">${esc(rule.apps.map(a => a.split("/")[1]).join(", "))}</div>`)
@@ -151,7 +151,7 @@ window.logAlertPreview = async () => {
     const gaps = [...(d.unread || []).map(a => `${a} could not be read, so its lines are not counted here.`),
       ...(d.capped || []).map(a => `${a} wrote more than Homestead reads at once: at least this many.`)];
     out.innerHTML = `<div class="la-preview-head"><b>Over the last hour</b>
-      <span class="dim small">${total} matching line${total === 1 ? "" : "s"} · ${d.over_minutes ? `<b class="la-over-t">over the threshold in ${d.over_minutes} of 60 minutes</b>` : "never over the threshold"}</span></div>
+      <span class="dim small">${esc(total)} matching line${total === 1 ? "" : "s"} · ${d.over_minutes ? `<b class="la-over-t">over the threshold in ${esc(d.over_minutes)} of 60 minutes</b>` : "never over the threshold"}</span></div>
       ${logAlertBars(d.counts, body.threshold, body.window)}
       ${gaps.length ? UI.callout("warn", "Part of the hour was not read", gaps.map(g => `<div>${esc(g)}</div>`).join("")) : ""}
       ${d.over_minutes > 20 ? UI.callout("warn", "This would be raised most of the time", "Raise the threshold, or count over 5 minutes, so the alert means something when it comes.") : ""}`;

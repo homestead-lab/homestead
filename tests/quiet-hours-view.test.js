@@ -39,7 +39,7 @@ function setup(answer, { fail = "", fields = {}, checked = [], answerPost = null
   vm.createContext(ctx);
   require("./helpers/load-ui")(ctx);
   ctx.jsArg = s => JSON.stringify(String(s ?? "")); ctx.jsq = s => ctx.esc(ctx.jsArg(s));
-  vm.runInContext(between(core, "const fmtUp", "const upChip"), ctx);
+  vm.runInContext(between(core, "const fmtUp", "const upChipHtml"), ctx);
   vm.runInContext(between(core, "const plural", "/* A Kubernetes state"), ctx);
   vm.runInContext(fs.readFileSync("web/js/quiet-hours.js", "utf8"), ctx);
   return { ctx, out, els, Q: vm.runInContext("QuietHours", ctx) };

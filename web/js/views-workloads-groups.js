@@ -90,8 +90,9 @@ window.workloadListLayout = select => {
 
 /* Put one workload in a group: pick one it could join, or name a new one. */
 window.wlGroup = (ns, name) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) || {};
-  const names = workloadGroupNames(STATE.data.wl || []);
+  const w = fleetRow(STATE.data.wl, name, ns);
+  if (!w) return rowGone("Group · " + name, name);
+  const names = workloadGroupNames(fleetRows(STATE.data.wl));
   window.__groupTarget = [{ ns, name }];
   modal("Group · " + name, `<p class="muted small">Groups gather apps under a divider on Containers, and each gets a chip to show it alone.</p>
     <div class="f" style="margin-top:12px"><label>Group</label><input id="wg_name" list="wg_names" maxlength="40" value="${esc(w.group || "")}" placeholder="e.g. Media">
@@ -269,7 +270,7 @@ window.groupTier = async index => {
   if (!group || group === NO_GROUP) return;
   // null: the group tiers couldn't be read. Nothing is preselected then, so
   // "None" is never saved by mistake; Save waits for a choice.
-  const known = (STATE.data.wl || []).find(w => w.group === group)?.group_tier, now = known === null ? "" : known || "none";
+  const known = fleetRows(STATE.data.wl).find(w => w.group === group)?.group_tier, now = known === null ? "" : known || "none";
   Object.assign(GROUP_TIER, { group, plan: null });
   modal(`Tier · ${group}`, `<div class="ui-stack">
     ${UI.lead(esc(`Apps that follow ${group} take this tier. Apps with a tier of their own keep it.`))}
@@ -325,12 +326,12 @@ const MV = { picked: new Set(), q: "", to: "", over: {}, plan: null, seq: 0 };
 window.MV = MV;
 const mvRows = () => (STATE.data.wl || []).filter(w => !w.site && !w.platform && !w.managed_smb && !w.managed_nfs);
 const mvShown = () => mvRows().filter(w => !MV.q || `${w.ns}/${w.name}`.toLowerCase().includes(MV.q.toLowerCase()));
-const mvHosts = () => ((STATE.data.nodes || []).filter(n => n.schedulable !== false)).map(n => n.name);
+const mvHosts = () => fleetRows(STATE.data.nodes).filter(n => n.schedulable !== false).map(n => n.name);
 
 window.moveSeveral = async (ids = null, to = "", avoid = "") => {
   // The hosts come with the Nodes page; opened from elsewhere, read them here.
-  if (!(STATE.data.nodes || []).length) {
-    try { STATE.data.nodes = await api("/api/nodes"); } catch (e) { return toast(`The hosts could not be read. ${e.message}`, "bad"); }
+  if (!mvHosts().length) {
+    try { fleetKeepNodes(await api("/api/nodes")); } catch (e) { return toast(`The hosts could not be read. ${e.message}`, "bad"); }
   }
   Object.assign(MV, { picked: new Set(ids || []), q: "", to: to || mvHosts().find(h => h !== avoid) || "", over: {}, plan: null });
   if (ids) return mvReview();
@@ -349,7 +350,7 @@ window.mvTickHost = host => { mvShown().filter(w => (w.nodes || []).includes(hos
 window.mvClear = () => { MV.picked.clear(); mvRender(); };
 function mvRender() {
   const list = $("#mv_list"), count = $("#mv_count");
-  if (count) count.innerHTML = MV.picked.size ? `${MV.picked.size} ticked` : "None ticked";
+  if (count) count.innerHTML = MV.picked.size ? `${Number(MV.picked.size)} ticked` : "None ticked";
   if (!list) return;
   const shown = mvShown(), hosts = [...new Set(shown.map(w => (w.nodes || [])[0] || "unscheduled"))].sort();
   list.innerHTML = shown.length ? hosts.map(h => `<div class="wg-group"><div class="between"><b class="mono">${esc(h)}</b>

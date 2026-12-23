@@ -16,11 +16,11 @@ function fsFreezeWould(v, on) {
 
 function fsFreezeSummary(d) {
   const c = d.counts || { total: 0, freezing: 0 };
-  const always = c.freezing ? ` (${c.freezing} volume${c.freezing === 1 ? " is" : "s are"} set to always freeze)` : "";
+  const always = c.freezing ? ` (${esc(c.freezing)} volume${c.freezing === 1 ? " is" : "s are"} set to always freeze)` : "";
   const said = d.unknown_value
     ? `<b>Unknown</b> · Longhorn's setting is neither on nor off${always}`
     : d.enabled
-      ? `<b>On</b> · ${c.freezing} of ${c.total} volume${c.total === 1 ? " is" : "s are"} frozen for each snapshot`
+      ? `<b>On</b> · ${esc(c.freezing)} of ${esc(c.total)} volume${c.total === 1 ? " is" : "s are"} frozen for each snapshot`
       : `<b>Off</b> · snapshots are crash-consistent: Longhorn syncs each volume first, but a write can land in between${always}`;
   const turned = d.unknown_value ? "Changed" : d.enabled ? "Turned on" : "Turned off";
   const who = !d.changed ? "" : d.changed.outside ? ` · ${turned} outside Homestead`

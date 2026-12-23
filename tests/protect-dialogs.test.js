@@ -53,7 +53,7 @@ async function into(answer) {
   const ctx = { document: { addEventListener() {} }, STATE: { data: {} }, setTimeout: () => 0, clearTimeout() {},
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
     modal() {}, $: id => (id === "#mbody" ? body : id === "#ri_go" ? { disabled: false } : null), tip: t => t, icon: () => "",
-    jsArg: s => JSON.stringify(String(s)), fmtWhen: s => s, toast() {}, closeModal() {},
+    jsArg: s => JSON.stringify(String(s)), fmtWhenHtml: s => s, toast() {}, closeModal() {},
     api: async (path, opts) => { if (opts) { posted.push(JSON.parse(opts.body)); return {}; } asked.push(path); return answer(path); } };
   ctx.jsq = s => ctx.esc(ctx.jsArg(s)); ctx.window = ctx;
   vm.createContext(ctx); require("./helpers/load-ui")(ctx);

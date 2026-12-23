@@ -101,7 +101,7 @@ window.storeSearch = async () => {
     const r = await api("/api/appstore?q=" + encodeURIComponent(q));
     storeSource(r.source);
     $("#s_res").innerHTML = r.apps.length
-      ? `<div class="dim small" style="margin-bottom:12px">${r.total} match${r.total === 1 ? "" : "es"} · showing ${r.apps.length}</div>
+      ? `<div class="dim small" style="margin-bottom:12px">${esc(r.total)} match${r.total === 1 ? "" : "es"} · showing ${r.apps.length}</div>
         <div class="apps stagger">${r.apps.map(a => storeCard(a, "search")).join("")}</div>`
       : `<div class="empty">nothing matched “${esc(q)}”</div>`;
   } catch (e) { $("#s_res").innerHTML = UI.error(e, { retry: "storeSearch()" }); }
@@ -202,11 +202,12 @@ function storeDetailsPaint(key, app) {
 
 /* The port a card links to first: the app's web UI, usually. */
 window.wlPrimaryPort = (ns, name) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) || { ports: [] };
+  const w = fleetRow(STATE.data.wl, name, ns);
+  if (!w) return rowGone(`Main port · ${name}`, name);
   const current = (w.ports.find(p => p.primary) || {}).port || 0;
   modal(`Main port · ${name}`, `<p class="small">The card links to this port first. It is usually the app's web interface.</p>
-    <div class="primary-ports">${w.ports.map(p => `<label class="switch"><input type="radio" name="pp" value="${p.port}" ${p.port === current ? "checked" : ""}>
-      <b class="mono">${p.port}</b> <span class="dim xs">${esc(p.name || "")}${p.ip ? ` · ${esc(p.ip)}` : ""}</span></label>`).join("")}
+    <div class="primary-ports">${w.ports.map(p => `<label class="switch"><input type="radio" name="pp" value="${esc(p.port)}" ${p.port === current ? "checked" : ""}>
+      <b class="mono">${esc(p.port)}</b> <span class="dim xs">${esc(p.name || "")}${p.ip ? ` · ${esc(p.ip)}` : ""}</span></label>`).join("")}
       <label class="switch"><input type="radio" name="pp" value="0" ${current ? "" : "checked"}> <span class="dim">No preference (their own order)</span></label></div>
     ${UI.actions(`<button class="btn pri" onclick="wlPrimaryPortSave(${jsq(ns)},${jsq(name)})">Save</button>
       <button data-dialog-dismiss="true" class="btn" onclick="closeModal()">Cancel</button>`)}`);

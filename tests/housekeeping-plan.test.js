@@ -10,7 +10,7 @@ function view() {
   const ctx = { console, Promise, JSON, URLSearchParams, location: { search: "", href: "http://example.com/" },
     STATE: { data: {}, q: "", view: "protect" }, document: { addEventListener() {}, getElementById: () => null },
     $: () => null, moreMenu: () => "", meter: () => "", icon: () => "", tip: t => t, nextRun: () => "",
-    fmtAt: String, fmtWhen: String, fmtDay: String, CRON: { describe: String },
+    fmtAt: String, fmtWhenHtml: String, fmtDay: String, CRON: { describe: String },
     esc: s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;") };
   ctx.jsq = s => ctx.esc(JSON.stringify(s)); ctx.window = ctx;
   vm.createContext(ctx); require("./helpers/load-ui")(ctx);

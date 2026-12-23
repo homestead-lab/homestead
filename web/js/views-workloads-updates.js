@@ -12,7 +12,7 @@ window.checkImageUpdates = async () => {
     while (watching) {
       await new Promise(r => setTimeout(r, 500));
       if (!watching) break;
-      const at = await api("/api/image-updates/scan-progress", { keep: true }).catch(e => ({ unread: e.message }));
+      const at = await api("/api/image-updates/scan-progress", { keep: true, home: true }).catch(e => ({ unread: e.message }));
       // The check goes on; the bar says this read failed, until the next one answers.
       if (at?.unread) {
         const bar = $("#scanprogress");
@@ -26,9 +26,9 @@ window.checkImageUpdates = async () => {
       const bar = $("#scanprogress");
       if (!bar) continue;
       bar.innerHTML = at.running
-        ? `<span class="spin2"></span> checked ${done} of ${at.total}`
+        ? `<span class="spin2"></span> checked ${done} of ${esc(at.total)}`
           + (at.current ? ` · ${esc(at.current)}` : "")
-          + (at.updates ? ` · <b>${at.updates} update${at.updates === 1 ? "" : "s"} so far</b>` : "")
+          + (at.updates ? ` · <b>${esc(at.updates)} update${at.updates === 1 ? "" : "s"} so far</b>` : "")
         : "";
     }
   };
@@ -490,7 +490,7 @@ function reviewChanged(reviewed, fresh) {
    this app; the page repaints when its dialog is closed, or at once if not. */
 async function refreshAfterRollout() {
   try {
-    const [wl] = await Promise.all([api("/api/workloads"), new Promise(r => setTimeout(r, 1500)).then(() => loadImageUpdates(false, true))]);
+    const [wl] = await Promise.all([api("/api/workloads", { home: true }), new Promise(r => setTimeout(r, 1500)).then(() => loadImageUpdates(false, true))]);
     STATE.data.wl = wl;
   } catch (e) { return; }
   if (STATE.view !== "workloads") return;
@@ -539,7 +539,7 @@ function batchUpdateMarkup(items, states, startFailures = [], reconnecting = fal
       const waiting = !["ready", "up to date"].includes(phase) && (state?.pods || []).find(pod => pod.blocked);
       const actions = startError && queueMode ? [startError.job ? UI.button("Open job", `imageQueueJob(${jsArg(startError.job)})`) : "",
         IMAGE_QUEUE && notStarted.length && key === stopper ? UI.button(`Skip and continue with ${notStarted.length} more`, "imageQueueSkip()") : ""].join("") : "";
-      return `<div><span><b>${esc(item.name)}</b><small>${item.clusterName ? `${esc(item.clusterName)} · ` : ""}${esc(item.ns)}${state && state.desired && !["not started", "queued"].includes(state.phase) ? ` · ${state.ready || 0}/${state.desired} ready` : ""}</small></span>
+      return `<div><span><b>${esc(item.name)}</b><small>${item.clusterName ? `${esc(item.clusterName)} · ` : ""}${esc(item.ns)}${state && state.desired && !["not started", "queued"].includes(state.phase) ? ` · ${esc(state.ready || 0)}/${esc(state.desired)} ready` : ""}</small></span>
         ${UI.chip(phase, tone)}${startError ? `<div class="updateerror">${esc(startError.error)}</div>` : ""}
         ${actions ? `<div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">${actions}</div>` : ""}
         ${waiting ? `<div class="dim xs">New copy waiting${waiting.node ? ` on ${esc(waiting.node)}` : ""}: ${esc(waiting.blocked)}</div>` : ""}</div>`;
@@ -684,7 +684,7 @@ window.imageRollback = (ns, name) => reviewImageActions([{ns, name}], "rollback"
 window.wlLogs = (ns, pod, workload = "", fromRoute = false) => {
   if (!fromRoute && window.setModalRoute) setModalRoute({ panel: "logs", ns, workload: workload || pod }, (workload || pod) + " logs");
   if (!pod) return modal("Logs unavailable", '<div class="empty"><b>No running copy</b><br><span class="dim small">Start the container and wait for Kubernetes to start it.</span></div>');
-  const workloadRow = (STATE.data.wl || []).find(x => x.ns === ns && x.name === workload);
+  const workloadRow = fleetRow(STATE.data.wl, workload, ns);
   openLogs(workload || pod, `/api/logs?ns=${encodeURIComponent(ns)}&pod=${encodeURIComponent(pod)}`,
     workloadRow?.pods || null, ns);
 };

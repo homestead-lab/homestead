@@ -438,7 +438,7 @@ window.vipChange = ip => {
 function vipRoutes(ip) {
   const vip = (STATE.data.network?.vips || []).find(v => v.ip === ip);
   return (vip?.listeners || []).map(l => {
-    const w = (STATE.data.wl || []).find(x => x.name === l.service && (x.ns === l.namespace || !l.namespace));
+    const w = fleetRow(STATE.data.wl, l.service, l.namespace || null);
     return { port: l.port, app: l.service, node: (w?.nodes || [])[0] || "" };
   });
 }
@@ -501,7 +501,7 @@ function networkVipCards(current, choices) {
   return `<input id="net_lb_ip" type="hidden" value="${esc(current)}"><div class="net-address-list" role="group" aria-label="Available virtual IPs">${addresses.map(ip => {
     const used = choices.used.find(v => v.ip === ip);
     const label = choices.labels[ip] || choices.own.find(v => v.ip === ip)?.label || "";
-    return `<label class="net-address-choice"><input type="radio" name="net_address" value="${esc(ip)}" ${current === ip ? "checked" : ""} onchange="networkAddressPicked(this.value)"><span><b class="mono">${esc(ip)}</b>${label ? `<span>${esc(label)}</span>` : ""}<small>${used ? `In use · ${plural(used.services, "service")} · ports ${esc(used.listeners.map(p => `${p.port}/${p.protocol || "TCP"}`).slice(0, 6).join(", "))}` : "Not used by any app"}</small></span>${ip === choices.shared ? UI.chip("Default", "ok") : ""}</label>`;
+    return `<label class="net-address-choice"><input type="radio" name="net_address" value="${esc(ip)}" ${current === ip ? "checked" : ""} onchange="networkAddressPicked(this.value)"><span><b class="mono">${esc(ip)}</b>${label ? `<span>${esc(label)}</span>` : ""}<small>${used ? `In use · ${esc(plural(used.services, "service"))} · ports ${esc(used.listeners.map(p => `${p.port}/${p.protocol || "TCP"}`).slice(0, 6).join(", "))}` : "Not used by any app"}</small></span>${ip === choices.shared ? UI.chip("Default", "ok") : ""}</label>`;
   }).join("") || '<p class="small">No saved virtual IPs yet. Add reserved addresses in Networking → Virtual IPs.</p>'}</div>
   <details class="net-custom-address" ${typed ? "open" : ""}><summary>Use another reserved address</summary><p class="small">Use only an unused LAN address that is reserved outside DHCP. Host addresses and the cluster's own address cannot be used.</p><label for="net_custom_ip">Reserved IPv4 address</label><input id="net_custom_ip" value="${typed ? esc(current) : ""}" placeholder="e.g. 192.0.2.230" oninput="networkAddressPicked(this.value,true)" data-ipam></details>`;
 }
@@ -687,7 +687,7 @@ window.networkReview = async () => {
     if (!$("#net_editor") || JSON.stringify(networkConfig()) !== JSON.stringify(cfg)) return;
     NETWORK_REVIEW = { ...cfg, reviewed_vip: plan.vip || "" };
     $("#net_review").innerHTML = `<div class="reviewbox"><b>After applying</b><div class="netpath big"><span>${esc(plan.path.vip)}</span><i>→</i><span>${esc(cfg.workload)}</span></div>
-      <div class="dim xs">${plan.ports.map(p => `${p.port}/${p.protocol} → ${p.targetPort}`).join(" · ")}</div>${plan.warnings.map(w => `<div class="tag warn" style="margin-top:8px">${esc(w)}</div>`).join("")}</div>`;
+      <div class="dim xs">${plan.ports.map(p => esc(`${p.port}/${p.protocol} → ${p.targetPort}`)).join(" · ")}</div>${plan.warnings.map(w => `<div class="tag warn" style="margin-top:8px">${esc(w)}</div>`).join("")}</div>`;
     const actions = $("#mbody .ui-actions");
     actions.outerHTML = UI.actions(UI.button("Apply changes", "networkCreate()", {kind:"pri"}), UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' }));
   } catch (error) { toast(error.message, "bad"); }
@@ -768,17 +768,18 @@ window.vipAddGo = async () => {
   const body = { start: $("#va_start").value.trim(), end: $("#va_kind").value === "range" ? $("#va_end").value.trim() : "", label: $("#va_label").value };
   if (!body.start || ($("#va_kind").value === "range" && !body.end)) { result.textContent = "Enter the virtual IP address (and last address for a range)."; return; }
   const makeDefault = $("#va_default").checked;
+  const fleetSend = window.fleetAction?.() || api;
   save.disabled = true;
   result.textContent = "Saving addresses…";
   try {
-    const r = await api("/api/network/vips/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await fleetSend("/api/network/vips/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     // A range may partially succeed. Never silently default to a different address,
     // and ask for the default only when the start address was really added.
     const startAdded = (r.added || []).includes(body.start);
     const defaultSkipped = makeDefault && !startAdded ? `. The default was not changed, because ${body.start} was not added.` : "";
     if (makeDefault && startAdded) {
       try {
-        await api("/api/network/vips/default", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip: body.start }) });
+        await fleetSend("/api/network/vips/default", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ip: body.start }) });
         if (STATE.data.ov) STATE.data.ov.lb_ip = body.start;
       } catch (e) {
         // A failed default stops the dialog here, so the Homestead move is skipped too: say so.
@@ -790,7 +791,7 @@ window.vipAddGo = async () => {
     let self = "";
     if ($("#va_self")?.checked && startAdded) {
       try {
-        const moved = await api("/api/self/address", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vip: body.start }) });
+        const moved = await fleetSend("/api/self/address", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vip: body.start }) });
         const refused = moved.steps.filter(s => s.action === "refused");
         self = refused.length ? `. Homestead was not moved for ${refused.map(s => s.label).join(", ")}: ${refused[0].detail}` : `. Homestead is also on ${body.start}.`;
       } catch (e) { self = `. Homestead was not moved: ${e.message}`; }

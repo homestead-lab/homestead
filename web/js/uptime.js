@@ -54,9 +54,9 @@ function answerTag(w, vm = false) {
 function answerStrip(strip, cls = "", range = "day") {
   const hours = strip || [];
   if (range === "month") return `<span class="answer-strip ${cls}" role="img" aria-label="Last ${hours.length} days: ${hours.filter(h => h === "down" || h === "dip").length} with missed checks">${hours.map((h, i) =>
-    `<i class="${h || "none"}" title="${esc(`${hours.length - i === 1 ? "Today" : `${hours.length - i - 1} days ago`}: ${h ? ({ up: "up", slow: "slow", dip: "a few missed checks", down: "down" })[h] : "not monitored"}`)}"></i>`).join("")}</span>`;
+    `<i class="${esc(h || "none")}" title="${esc(`${hours.length - i === 1 ? "Today" : `${hours.length - i - 1} days ago`}: ${h ? ({ up: "up", slow: "slow", dip: "a few missed checks", down: "down" })[h] : "not monitored"}`)}"></i>`).join("")}</span>`;
   return `<span class="answer-strip ${cls}" role="img" aria-label="Last ${hours.length} hours: ${hours.filter(h => h === "down").length} with missed checks">${hours.map((h, i) =>
-    `<i class="${h || "none"}" title="${esc(`${hours.length - i === 1 ? "This hour" : `${hours.length - i - 1} h ago`}: ${h ? ({ up: "answered", slow: "slow", down: "missed checks" })[h] : "not checked"}`)}"></i>`).join("")}</span>`;
+    `<i class="${esc(h || "none")}" title="${esc(`${hours.length - i === 1 ? "This hour" : `${hours.length - i - 1} h ago`}: ${h ? ({ up: "answered", slow: "slow", down: "missed checks" })[h] : "not checked"}`)}"></i>`).join("")}</span>`;
 }
 
 /* The card's line: state, the day's strip, and 30 days. */
@@ -101,7 +101,7 @@ function monitorPortSelect(id, ports, chosen = "") {
   const main = list.some(p => p.primary) ? "Its main port" : "Any of its ports";
   const gone = chosen && !list.some(p => String(p.port) === String(chosen));
   return `<select id="${id}" aria-label="Port to check"><option value="">${main}</option>
-    ${list.map(p => `<option value="${p.port}"${String(p.port) === String(chosen) ? " selected" : ""}>Port ${p.port}${p.name ? ` · ${esc(p.name)}` : ""}${p.primary ? " · main" : ""}</option>`).join("")}
+    ${list.map(p => `<option value="${esc(p.port)}"${String(p.port) === String(chosen) ? " selected" : ""}>Port ${esc(p.port)}${p.name ? ` · ${esc(p.name)}` : ""}${p.primary ? " · main" : ""}</option>`).join("")}
     ${gone ? `<option value="${esc(chosen)}" selected>Port ${esc(chosen)} · no longer available</option>` : ""}</select>`;
 }
 
@@ -131,7 +131,7 @@ function monitoringFieldValue(prefix) {
 }
 
 window.wlMonitoring = window.wlAnswering = (ns, name) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name);
+  const w = fleetRow(STATE.data.wl, name, ns);
   if (!w) return monitorUnreadRow(name, STATE.data.wl, "containers");
   const a = answerOf(w) || answerBlank();
   const u = STATE.data.uptime || {};
@@ -170,13 +170,13 @@ window.answerSave = async () => {
   const go = $("#ans_go"), mode = $("#mbody input[name=ans_mode]:checked")?.value || "auto";
   const body = { ns: go.dataset.ns, name: go.dataset.name, mode, path: ($("#ans_path")?.value || "").trim(),
     port: mode === "off" ? "" : $("#ans_port")?.value || "" };
+  const fleetSend = window.fleetAction?.() || api, w = fleetRow(STATE.data.wl, body.name, body.ns) || { ns: body.ns, name: body.name }, actions = outageFromForm();
   go.disabled = true;
   try {
-    const result = await api("/api/uptime/setting", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const result = await fleetSend("/api/uptime/setting", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     toast(result.detail, "ok");
-    const w = (STATE.data.wl || []).find(x => x.ns === body.ns && x.name === body.name) || { ns: body.ns, name: body.name };
     w.answer_check = result.value ?? (mode === "auto" ? "" : mode === "http" ? body.path || "/" : mode);
-    await outageSave("app", w);
+    await outageSave("app", w, actions, fleetSend);
     closeModal();
     if (STATE.view === "workloads") renderWorkloads();
   } catch (e) { toast(e.message, "bad"); go.disabled = false; }
@@ -185,7 +185,7 @@ window.answerSave = async () => {
 /* Loaded beside the containers. A failed read keeps what was read before,
    marked unread, so pages say so rather than show it as current (#620). */
 async function loadUptime() {
-  try { STATE.data.uptime = await api("/api/uptime"); }
+  try { STATE.data.uptime = await api("/api/uptime", { home: true }); }
   catch (e) { STATE.data.uptime = { ...(STATE.data.uptime || {}), unread: e.message }; }
 }
 
@@ -203,7 +203,7 @@ function vmMonitorChoice(value) {
 }
 
 window.vmMonitoring = (ns, name, back = null) => {
-  const v = (STATE.data.vms || []).find(x => x.ns === ns && x.name === name);
+  const v = fleetRow(STATE.data.vms, name, ns);
   window.__vmMonitorBack = back;
   if (!v) return monitorUnreadRow(name, STATE.data.vms, "VMs", back ? "vmMonitorBack()" : "");
   const a = answerOf(v, true) || answerBlank();
@@ -243,13 +243,13 @@ window.vmMonitorSave = async () => {
   const go = $("#vm_mon_go"), mode = $("#mbody input[name=vm_mon]:checked")?.value || "auto";
   const body = { ns: go.dataset.ns, name: go.dataset.name, mode, port: ($("#vm_mon_port")?.value || "").trim(), path: ($("#vm_mon_path")?.value || "").trim() || "/" };
   if (["tcp", "http"].includes(mode) && !body.port) return toast("Choose the port to check", "bad");
+  const fleetSend = window.fleetAction?.() || api, v = fleetRow(STATE.data.vms, body.name, body.ns) || { ns: body.ns, name: body.name }, actions = outageFromForm();
   go.disabled = true;
   try {
-    const result = await api("/api/vms/monitoring", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const result = await fleetSend("/api/vms/monitoring", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     toast(result.detail, "ok");
-    const v = (STATE.data.vms || []).find(x => x.ns === body.ns && x.name === body.name) || { ns: body.ns, name: body.name };
     v.monitoring = mode === "auto" ? "" : mode === "off" ? "off" : `${mode}:${body.port}${mode === "http" ? body.path : ""}`;
-    await outageSave("vm", v);
+    await outageSave("vm", v, actions, fleetSend);
     vmMonitorBack();
     if (STATE.view === "vms") window.viewVMs?.(); else if (STATE.view === "monitoring") renderMonitoring();
   } catch (e) { toast(e.message, "bad"); go.disabled = false; }
@@ -267,8 +267,8 @@ function outageSectionHtml(kind, row) {
   return UI.section("When it is down", `<div class="ui-stack outage-actions">
     <label class="switch"><input type="checkbox" id="oa_restart"${r ? " checked" : ""} onchange="outageToggle()"> Restart it</label>
     <div class="outage-restart"${r ? "" : " hidden"}>${UI.fields(
-      UI.field("After it has been down for", `<div class="outage-unit"><input id="oa_after" type="number" inputmode="numeric" min="1" max="1440" value="${r?.after_min || 5}"><span class="dim small">minutes</span></div>`),
-      UI.field("At most", `<div class="outage-unit"><input id="oa_max" type="number" inputmode="numeric" min="1" max="10" value="${r?.max || 3}"><span class="dim small">times</span></div>`,
+      UI.field("After it has been down for", `<div class="outage-unit"><input id="oa_after" type="number" inputmode="numeric" min="1" max="1440" value="${esc(r?.after_min || 5)}"><span class="dim small">minutes</span></div>`),
+      UI.field("At most", `<div class="outage-unit"><input id="oa_max" type="number" inputmode="numeric" min="1" max="10" value="${esc(r?.max || 3)}"><span class="dim small">times</span></div>`,
         { help: "Then it raises an alert and stops until it is up for 30 minutes." }))}
       <p class="dim xs">${kind === "vm" ? "A clean restart, only with a port chosen above, never during a job." : "Never during a job."}</p></div>
     <label class="switch" title="Called when it goes down, comes back, is restarted or stops trying, and after an automatic update"><input type="checkbox" id="oa_hook"${a.webhook ? " checked" : ""} onchange="outageToggle()"> Call a webhook</label>
@@ -309,11 +309,11 @@ function outageFromForm() {
 
 const outageSame = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
 
-/* After the check is saved: the actions, when they changed. */
-async function outageSave(kind, row) {
-  const actions = outageFromForm();
+/* After the check is saved: the actions, when they changed. They are read from the
+   form before the first request: another dialog may be open by now. */
+async function outageSave(kind, row, actions, fleetSend = api) {
   if (outageSame(actions, row.outage_actions)) return;
-  const result = await api("/api/monitoring/actions", { method: "POST", headers: { "Content-Type": "application/json" },
+  const result = await fleetSend("/api/monitoring/actions", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ kind, ns: row.ns, name: row.name, actions }) });
   row.outage_actions = result.actions || null;
   toast(result.detail, "ok");
@@ -353,8 +353,8 @@ function monitorSummary(rows) {
 /* The apps, VMs and checks Monitoring shows, for its page and the dashboard's
    widget. Unread VMs are said, not stored as none: the next read tries again. */
 async function loadMonitorLists() {
-  const [wl, vms] = await Promise.all([STATE.data.wl ? Promise.resolve(STATE.data.wl) : api("/api/workloads"),
-    STATE.data.vms ? Promise.resolve(STATE.data.vms) : api("/api/vms").catch(e => ({ unread: e.message })), loadUptime()]);
+  const [wl, vms] = await Promise.all([STATE.data.wl ? Promise.resolve(STATE.data.wl) : api("/api/workloads", { home: true }),
+    STATE.data.vms ? Promise.resolve(STATE.data.vms) : api("/api/vms", { home: true }).catch(e => ({ unread: e.message })), loadUptime()]);
   STATE.data.wl = wl;
   MONITOR.vmsUnread = vms.unread || "";
   if (!vms.unread) STATE.data.vms = vms;
@@ -366,7 +366,7 @@ async function viewMonitoring() {
   renderMonitoring();
   const repaint = () => { if (STATE.view === "monitoring" && $("#modal").classList.contains("hidden")) renderMonitoring(); };
   // The apps again, fresher: a failure marks the list shown as the one last read.
-  api("/api/workloads").then(fresh => { STATE.data.wl = fresh; MONITOR.wlUnread = ""; repaint(); },
+  api("/api/workloads", { home: true }).then(fresh => { STATE.data.wl = fresh; MONITOR.wlUnread = ""; repaint(); },
     e => { MONITOR.wlUnread = e.message; repaint(); });
 }
 
@@ -386,7 +386,7 @@ function renderMonitoring() {
       <td data-label="State" data-sort="${monitorRank[a.state] ?? 5}"><span class="answer-state"><i class="answer-dot ${esc(a.state)}"></i>${esc(ANSWER_WORDS[a.state] || a.state)}</span>
         <div class="dim xs">${esc(answerDetail(a))}</div></td>
       <td data-label="${range === "day" ? "24 hours" : "30 days"}" class="mon-bars">${a.state === "off" ? '<span class="dim xs">—</span>' : answerStrip(range === "day" ? a.strip : a.days, "wide mon", range)}</td>
-      <td data-label="Share" class="mono small" data-sort="${(range === "day" ? a.uptime_24h : a.uptime_30d) ?? -1}">${a.state === "off" ? "—" : answerShare(range === "day" ? a.uptime_24h : a.uptime_30d)}</td>
+      <td data-label="Share" class="mono small" data-sort="${esc((range === "day" ? a.uptime_24h : a.uptime_30d) ?? -1)}">${a.state === "off" ? "—" : answerShare(range === "day" ? a.uptime_24h : a.uptime_30d)}</td>
       <td data-label="Checked" class="mono xs dim mon-target">${esc(a.target || "")}</td>
       <td data-actions>${actionBar([{ label: "Change", icon: "gear", run: monitorOpen(w, vm), need: "operator", ariaLabel: `Change how ${w.name} is monitored` }], { label: `Actions for ${w.name}` })}</td></tr>`;
   paint(`${UI.pageHeader("Monitoring", `${watched.length} app${watched.length === 1 ? "" : "s"} and VM${watched.length === 1 ? "" : "s"} checked every ${every === 60 ? "minute" : `${Math.round(every / 60)} minutes`} · ${said}`,

@@ -81,12 +81,12 @@ async function viewDeploy(pre) {
   // without one it would offer a guess (#620). The page shows the error instead.
   const [, liveNodes, nss, network, others] = await Promise.all([loadHardwareFeatures(), mustRead("/api/nodes", "the hosts"),
     mustRead("/api/namespaces", "the namespaces"), mustRead("/api/network", "the network"),
-    STATE.data.wl ? Promise.resolve(STATE.data.wl) : mustRead("/api/workloads", "the other apps")]);
+    STATE.data.wl ? fleetRows(STATE.data.wl) : mustRead("/api/workloads", "the other apps")]);
   // Every read is done before the form's settings change, so a failure leaves them as they were.
   const next = Object.assign(deployDefaults(), pre || {});
   if (!nss.includes(next.namespace)) next.namespace = nss.includes("lab") ? "lab" : nss[0];
   const options = await mustRead("/api/deploy/options?ns=" + encodeURIComponent(next.namespace), "the storage options");
-  if (liveNodes.length) STATE.data.nodes = liveNodes;
+  if (liveNodes.length) fleetKeepNodes(liveNodes);
   DCFG = next;
   DOPT = options;
   // Cleared only now, so Retry after a failed read opens the same template.
@@ -100,7 +100,7 @@ async function viewDeploy(pre) {
   });
   (DCFG.template_devices || []).forEach(device => {
     const devicePaths = [device.host_path, device.container_path].filter(Boolean);
-    const feature = (STATE.data.hardwareFeatures || []).find(f => {
+    const feature = hardwareFeatures().find(f => {
       const featurePaths = [f.host_path, f.container_path].filter(Boolean);
       return featurePaths.some(fp => devicePaths.some(dp => dp === fp || dp.startsWith(fp + "/") || fp.startsWith(dp + "/")));
     });
@@ -308,8 +308,8 @@ function syncSummary() {
 }
 function addPort(cp = "", hp = "", ex = true, protocol = "TCP") {
   const d = document.createElement("div"); d.className = "f4 port-row";
-  d.innerHTML = `<div><label>Container port</label><input class="pc" type="number" value="${cp}"></div>
-    <div><label>LAN port</label><input class="ph" type="number" value="${hp}"></div>
+  d.innerHTML = `<div><label>Container port</label><input class="pc" type="number" value="${esc(cp)}"></div>
+    <div><label>LAN port</label><input class="ph" type="number" value="${esc(hp)}"></div>
     <div><label>Protocol</label><select class="pp"><option ${protocol === "TCP" ? "selected" : ""}>TCP</option><option ${protocol === "UDP" ? "selected" : ""}>UDP</option></select></div>
     <label class="switch" style="margin:0 0 10px"><input class="pe" type="checkbox" ${ex ? "checked" : ""}>On the LAN</label>
     <button class="iconbtn row-remove" type="button" title="Remove port" onclick="this.parentElement.remove();syncSummary()">×</button>`;

@@ -43,7 +43,7 @@ const lifeTone = pct => pct == null ? "" : pct <= 10 ? "bad" : pct <= 25 ? "warn
 const smartMetric = value => value == null ? "unsupported" : String(value);
 const smartTestTone = status => /without error|success|passed/i.test(status || "") ? "ok" :
   /fail|error|aborted|interrupted/i.test(status || "") ? "bad" : "";
-const nodeHardwareIds = n => (STATE.data.hardwareFeatures || [])
+const nodeHardwareIds = n => (window.hardwareFeatures?.(n.site) || STATE.data.hardwareFeatures || [])
   .filter(f => n.hardware?.[f.id]).map(f => f.id);
 
 /* Dashboard, Nodes, node detail modal */
@@ -171,9 +171,9 @@ async function viewDash() {
         <div class="csub">CPU and memory · ${chartWindow}</div></div>${trend(H.cpu)}</div>
       ${H.cpu?.length ? dualSpark(H.cpu, H.mem || [], { times: H.t }) : noChart}
       <div class="row dashnums">
-        <div><div class="bignum">${o.cpu_pct}<span class="unit">%</span></div>
-          <div class="csub"><span class="kdot s1"></span>CPU · ${o.cpu_cap} cores capacity</div></div>
-        <div><div class="bignum">${o.mem_pct}<span class="unit">%</span></div>
+        <div><div class="bignum">${esc(o.cpu_pct)}<span class="unit">%</span></div>
+          <div class="csub"><span class="kdot s1"></span>CPU · ${esc(o.cpu_cap)} cores capacity</div></div>
+        <div><div class="bignum">${esc(o.mem_pct)}<span class="unit">%</span></div>
           <div class="csub"><span class="kdot s2"></span>RAM · ${sizePair(o.mem_used_gb, o.mem_cap_gb)}</div></div>
       </div>
     </div>`,
@@ -198,7 +198,7 @@ async function viewDash() {
       <div class="drow"><div class="dl">Used</div><div class="dv mono nowrap">${sizePair(st.used_gb, st.cap_gb)}</div></div>
       <div class="drow"><div class="dl">Provisioned</div><div class="dv mono nowrap">${sizeText(st.provisioned_gb)}</div></div>
       <div style="margin-top:10px">${meter(st.used_pct)}
-        <div class="csub" style="margin-top:6px">${st.used_pct}% of raw capacity used
+        <div class="csub" style="margin-top:6px">${esc(st.used_pct)}% of raw capacity used
           ${st.degraded || st.faulted ? `· ${UI.chip(`${st.degraded + st.faulted} unhealthy`, st.faulted ? "bad" : "warn")}` : `· ${UI.chip("all healthy", "ok")}`}</div>
         ${tight.length ? `<a class="tag ${tight.some(n => n.level === "crit") ? "bad" : "warn"} lh-tight" onclick="go('storage')"
           data-tip="${esc(tight.map(n => `${n.name}: ${n.allocated_gb} of ${n.limit_gb} GiB allocated, room for a ${n.room_gb} GiB replica`).join("; "))}">${esc(tight.map(n => n.name.replace("harvester-", "")).join(", "))} nearly full · a new ${cap.nodes.length > 1 ? "2-copy" : ""} volume fits ${esc(sizeText(cap.largest[Math.min(2, cap.nodes.length)]))}</a>` : ""}
@@ -324,7 +324,7 @@ function dashboardIssueWords(x) {
 /* The dashboard reads this cluster only. With All clusters picked it says so,
    and points to Nodes, which combines them. */
 function dashboardScope(o) {
-  const count = `${o.nodes_total} host${o.nodes_total === 1 ? "" : "s"}`;
+  const count = `${esc(o.nodes_total)} host${o.nodes_total === 1 ? "" : "s"}`;
   if (!fleetAll()) return `Live health, capacity and placement across ${count}`;
   const me = (FLEET.view?.members || []).find(m => m.self);
   return `${esc(me?.name || "This cluster")} only · ${count} · The Dashboard does not combine clusters yet. <button type="button" class="linkish" onclick="go('nodes')">Every cluster's hosts</button>`;
@@ -361,8 +361,9 @@ function nodeAttention(n) {
     ${UI.actions(UI.button("Review in Health", "HealthInsights.open('health')"))}`);
 }
 /* A host's card on the Dashboard: what the compact summary leaves out. */
-if (typeof HOVER_CARDS === "object") HOVER_CARDS["dash-host"] = name => {
-  const n = ((STATE.data.ov || {}).nodes || STATE.data.nodes || []).find(x => x.name === name);
+if (typeof HOVER_CARDS === "object") HOVER_CARDS["dash-host"] = (name, el) => {
+  const list = (STATE.data.ov || {}).nodes || STATE.data.nodes || [];
+  const n = el ? fleetRow(list, name, null, fleetOfElement(el)) : list.find(x => x.name === name);
   if (!n) return "";
   const h = nodeHealth(n), known = v => typeof v === "number" && Number.isFinite(v), temp = h.ready ? nodeTemp(n) : null;
   return UI.card({ title: n.name, chipHtml: UI.chip(h.status, h.tone === "bad" ? "bad" : h.tone === "warn" ? "warn" : "ok", { size: "slim" }), rows: [
@@ -582,29 +583,29 @@ function nodeCard(n) {
     ${nodeUptimeStrip(n)}
     <div class="nodemetrics">
       <div><div class="between"><span class="dim xs">CPU</span>
-        <span class="small mono"><b>${n.cpu_pct}%</b> <span class="dim">of ${n.cpu_cap}</span></span></div>
+        <span class="small mono"><b>${esc(n.cpu_pct)}%</b> <span class="dim">of ${esc(n.cpu_cap)}</span></span></div>
         ${meter(n.cpu_pct, "", "cpu")}</div>
       <div><div class="between"><span class="dim xs">MEMORY</span>
-        <span class="small mono"><b>${n.mem_pct}%</b> <span class="dim">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span></span></div>
+        <span class="small mono"><b>${esc(n.mem_pct)}%</b> <span class="dim">${sizePair(n.mem_used_gb, n.mem_cap_gb)}</span></span></div>
         ${meter(n.mem_pct, "", "memory")}</div>
       ${nodeDiskLines(n)}
       <div class="between"><span class="dim xs">NETWORK</span>
         <span class="small mono">${net[0]} <span class="dim">${net[1]}</span></span></div>
       ${n.temps && n.temps.cpu_c != null ? `<div class="between"><span class="dim xs">TEMP</span>
-        <span class="small mono ${tempCls(n.temps.cpu_c)}"><b>${n.temps.cpu_c}°C</b>
-          ${n.temps.max_c > n.temps.cpu_c ? `<span class="dim">max ${n.temps.max_c}°${tempSource(n.temps)}</span>` : ""}</span></div>`
+        <span class="small mono ${tempCls(n.temps.cpu_c)}"><b>${esc(n.temps.cpu_c)}°C</b>
+          ${n.temps.max_c > n.temps.cpu_c ? `<span class="dim">max ${esc(n.temps.max_c)}°${tempSource(n.temps)}</span>` : ""}</span></div>`
         : n.probe?.state === "waiting" ? `<div class="between"><span class="dim xs">TEMP</span><span class="small dim">waiting for the probe</span></div>` : ""}
       ${["stale", "unreachable"].includes(n.probe?.state) && n.temps ? `<div class="between"><span class="dim xs">PROBE</span>
         <span class="small ${n.probe.state === "unreachable" ? "t-warm" : "dim"}">${n.probe.state === "unreachable" ? "not answering · " : ""}last reading ${esc(probeAge(n.probe.age_s))} ago</span></div>` : ""}
     </div>
-    <div class="nodepods"><span class="small mono" data-tip="${n.pods_wl} app pods (bright) and ${n.pods_sys} system pods">
-      <b>${n.pods}</b> <span class="dim">pods${n.vms ? ` · <b>${n.vms}</b> VM${n.vms === 1 ? "" : "s"}` : ""}</span></span>
+    <div class="nodepods"><span class="small mono" data-tip="${esc(n.pods_wl)} app pods (bright) and ${esc(n.pods_sys)} system pods">
+      <b>${esc(n.pods)}</b> <span class="dim">pods${n.vms ? ` · <b>${esc(n.vms)}</b> VM${n.vms === 1 ? "" : "s"}` : ""}</span></span>
       <div class="podgrid">${dots}</div></div>
     <div class="nodebadges">
       ${nodeAddressTags(n) ? `<div class="badgegroup"><span class="badgecap">ADDRESSES</span><div class="badge-values">${nodeAddressTags(n)}</div></div>` : ""}
       ${duties ? `<div class="badgegroup"><span class="badgecap">DUTIES</span><div class="badge-values">${duties}</div></div>` : ""}
       <div class="badgegroup"><span class="badgecap">HARDWARE</span><div class="badge-values">
-        ${hardwareTags(nodeHardwareIds(n)) || '<span class="dim xs">none defined</span>'}</div></div>
+        ${hardwareTags(nodeHardwareIds(n), n.site) || '<span class="dim xs">none defined</span>'}</div></div>
       <div class="badgegroup"><span class="badgecap">WORKLOADS</span><div class="badge-values">
         ${n.workloads.length ? n.workloads.slice(0, 5).map(w =>
             `<button type="button" class="tag movable" title="Move ${esc(w)} to another host"
@@ -678,7 +679,7 @@ function nodeComparisonRows(nodes) {
     metric("Uptime", n => `${nodeUptimeStrip(n)}<span class="comparison-note">${esc(nodeUpFor(n) || "—")}</span>`),
     metric("Addresses", n => nodeAddressTags(n) || '<span class="dim">—</span>', false),
     metric("Duties", n => nodeDutyTags(n) || '<span class="dim">—</span>', false),
-    metric("Hardware", n => hardwareTags(nodeHardwareIds(n)) || '<span class="dim">None defined</span>', false),
+    metric("Hardware", n => hardwareTags(nodeHardwareIds(n), n.site) || '<span class="dim">None defined</span>', false),
     metric("Apps", n => `<span class="small">${esc((n.workloads || []).join(", ") || "None")}</span>`, false),
     metric("Details", n => actionBar([{label:"Open host",run:`nodeDetail(${jsq(n.name)})`,icon:"node"}]), false)
   ];
@@ -706,7 +707,7 @@ function nodeComparisonMarkup(id) {
         <div><span>Network</span><b>${ratePair(selected.rx_mbps, selected.tx_mbps).join(" ")}</b></div>
         <div><span>Addresses</span><b>${nodeAddressTags(selected) || "—"}</b></div>
         <div><span>Duties</span><b>${nodeDutyTags(selected) || "—"}</b></div>
-        <div><span>Hardware</span><b>${hardwareTags(nodeHardwareIds(selected)) || "None defined"}</b></div>
+        <div><span>Hardware</span><b>${hardwareTags(nodeHardwareIds(selected), selected.site) || "None defined"}</b></div>
         <div><span>Apps</span><b>${esc((selected.workloads || []).join(", ") || "None")}</b></div>
       </div>
     </div></section>`;
@@ -779,7 +780,7 @@ function driveBar(usage) {
 function nodeDiskLines(n) {
   const disks = n.disks || [];
   if (!disks.length) return `<div><div class="between"><span class="dim xs">DISK</span>
-      <span class="small mono"><b>${n.fs_pct || 0}%</b> <span class="dim">${sizePair(n.fs_used_gb, n.fs_cap_gb)}</span></span></div>
+      <span class="small mono"><b>${esc(n.fs_pct || 0)}%</b> <span class="dim">${sizePair(n.fs_used_gb, n.fs_cap_gb)}</span></span></div>
     ${meter(n.fs_pct || 0, "", "disk")}</div>`;
   return disks.map(d => {
     const lh = d.lh_size_gb > 0, system = !!d.system || d.role === "system";
@@ -812,10 +813,10 @@ window.diskRename = async (node, device, current) => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
-/* A node's detail is a page of its own: /nodes?node=<name>. */
-window.nodeDetail = (name, fromRoute = false) => {
+/* A node's detail is a page of its own: /nodes?node=<name>, with &cluster=<id> on a linked cluster (fleet.js). */
+window.nodeDetail = (name, fromRoute = false, cluster = undefined) => {
   if (fromRoute && STATE.view === "nodes") return viewNodes();
-  go("nodes", { params: { node: name } });
+  go("nodes", { params: { node: name, cluster: window.fleetAddress?.(cluster) } });
 };
 
 /* The node page: one line of how it is, then its sections in a column as
@@ -825,18 +826,20 @@ window.nodeDetail = (name, fromRoute = false) => {
    same chips toggle instead and light up when picked (#589), with Select
    all, Clear and Move selected; Escape in the card ends it. */
 const NODE_PICK = { on: new Set(), picked: new Map(), node: new Map() };
+// By cluster too: a linked cluster can have a host of the same name (#1906).
+const nodePickKey = name => `${window.fleetHeld?.() || ""}/${name}`;
 // The host page draws from its own answer, which STATE.data.nodes may not hold.
-window.nodeRemember = n => NODE_PICK.node.set(n.name, n);
+window.nodeRemember = n => NODE_PICK.node.set(nodePickKey(n.name), n);
 const nodeIds = n => n.workload_ids || n.workloads.map(w => `lab/${w}`);
 function nodeWorkloadChips(n) {
-  const ids = nodeIds(n), selecting = NODE_PICK.on.has(n.name), picked = NODE_PICK.picked.get(n.name) || new Set();
+  const key = nodePickKey(n.name), ids = nodeIds(n), selecting = NODE_PICK.on.has(key), picked = NODE_PICK.picked.get(key) || new Set();
   if (!ids.length) return '<span class="dim xs">No apps are scheduled here</span>';
   const chips = ids.map(id => { const [ns, name] = id.split("/");
     return selecting
       ? `<button type="button" class="tag movable" aria-pressed="${picked.has(id)}" data-id="${esc(id)}" onclick="nodeToggle(${jsq(n.name)},${jsq(id)})">${esc(name)}</button>`
       : `<button type="button" class="tag movable" title="Move ${esc(name)} to another host" onclick="moveWorkload(${jsq(name)},${jsq(ns)})">${esc(name)} <span class="mv" aria-hidden="true">⇄</span></button>`; }).join("");
   const bar = selecting
-    ? `<div class="wg-selbar"><b aria-live="polite">${picked.size} selected</b>
+    ? `<div class="wg-selbar"><b aria-live="polite">${Number(picked.size)} selected</b>
         ${UI.button("Select all", `nodePickAll(${jsArg(n.name)},true,${JSON.stringify(ids)})`, { kind: "sm" })}
         ${UI.button("Clear", `nodePickAll(${jsArg(n.name)},false)`, { kind: "sm" })}
         ${UI.button("Move selected…", `nodeMoveSelected(${jsArg(n.name)})`, { kind: "sm pri", disabled: !picked.size, attrs: 'data-need="operator"' })}
@@ -845,28 +848,52 @@ function nodeWorkloadChips(n) {
   return `<div onkeydown="nodeChipsKey(event,${jsq(n.name)})"><div id="nodeChips">${chips}</div>${bar}</div>`;
 }
 window.nodeWorkloadChips = nodeWorkloadChips;
-const nodeRedraw = name => { const n = NODE_PICK.node.get(name) || (STATE.data.nodes || []).find(x => x.name === name);
+const nodeRedraw = name => { const n = NODE_PICK.node.get(nodePickKey(name)) || fleetRow(STATE.data.nodes, name);
   const box = $("#nodeChipsCard"); if (n && box) box.innerHTML = nodeWorkloadChips(n); };
-window.nodeSelect = (name, on) => { on ? NODE_PICK.on.add(name) : (NODE_PICK.on.delete(name), NODE_PICK.picked.delete(name)); nodeRedraw(name); };
-window.nodePick = (name, id, on) => { const s = NODE_PICK.picked.get(name) || new Set(); on ? s.add(id) : s.delete(id); NODE_PICK.picked.set(name, s); nodeRedraw(name); };
+window.nodeSelect = (name, on) => { const key = nodePickKey(name); on ? NODE_PICK.on.add(key) : (NODE_PICK.on.delete(key), NODE_PICK.picked.delete(key)); nodeRedraw(name); };
+window.nodePick = (name, id, on) => { const key = nodePickKey(name), s = NODE_PICK.picked.get(key) || new Set(); on ? s.add(id) : s.delete(id); NODE_PICK.picked.set(key, s); nodeRedraw(name); };
 // A click in select mode: the chip toggles, and keeps focus once redrawn.
-window.nodeToggle = (name, id) => { const s = NODE_PICK.picked.get(name) || new Set();
+window.nodeToggle = (name, id) => { const s = NODE_PICK.picked.get(nodePickKey(name)) || new Set();
   nodePick(name, id, !s.has(id));
   // ids are namespace/name, Kubernetes names: safe in a quoted selector.
   $(`#nodeChips [data-id="${id}"]`)?.focus(); };
 window.nodeChipsKey = (event, name) => {
-  if (event.key !== "Escape" || !NODE_PICK.on.has(name) || (window.modalIsOpen && modalIsOpen())) return;
+  if (event.key !== "Escape" || !NODE_PICK.on.has(nodePickKey(name)) || (window.modalIsOpen && modalIsOpen())) return;
   event.preventDefault(); event.stopPropagation(); nodeSelect(name, false);
   // The chip that had focus is gone; Select takes it, so the keyboard keeps its place.
   $('#nodeChipsCard button[onclick^="nodeSelect"]')?.focus(); };
-window.nodePickAll = (name, on, ids = []) => { NODE_PICK.picked.set(name, new Set(on ? ids : [])); nodeRedraw(name); };
+window.nodePickAll = (name, on, ids = []) => { NODE_PICK.picked.set(nodePickKey(name), new Set(on ? ids : [])); nodeRedraw(name); };
 // The review opens on another host that takes work - never this one.
-window.nodeMoveSelected = name => { const s = NODE_PICK.picked.get(name); if (!s?.size) return;
-  const to = ((STATE.data.nodes || []).find(x => x.name !== name && x.schedulable !== false) || {}).name || "";
+window.nodeMoveSelected = name => { const s = NODE_PICK.picked.get(nodePickKey(name)); if (!s?.size) return;
+  const to = (fleetRows(STATE.data.nodes).find(x => x.name !== name && x.schedulable !== false) || {}).name || "";
   moveSeveral([...s], to, name); };
 
+// A linked host's page that has nothing to show, and never this cluster's host of that name.
+const nodeUnread = (name, title, line) => paint(`${UI.pageHeader(esc(name))}<div id="nodeUnread">${UI.callout("bad", title, esc(line))}
+  <div class="row">${UI.button("Back to Hosts", "go('nodes')")}${UI.button("Try again", "refresh(true)", { kind: "pri" })}</div></div>`);
 async function nodePage(name) {
-  const [n] = await Promise.all([api("/api/node?name=" + encodeURIComponent(name)), loadHardwareFeatures()]);
+  let page = window.fleetPage?.();
+  if (page?.cluster === null) {
+    // Linked since the clusters were read, or they could not be read at the start.
+    let unread = "";
+    try { FLEET.view = await api("/api/fleet"); } catch (e) { unread = e.message; }
+    page = fleetPage();
+    window.hostPageTitle?.(name);
+    if (page?.cluster === null) return unread ? nodeUnread(name, "The linked clusters could not be read", unread)
+      : nodeUnread(name, "The cluster in this address is not linked", "It may have been unlinked, or the address is not complete. No host of this cluster is shown in its place.");
+  }
+  // A linked host's page is its cluster's throughout, also with the bell opened while it loads (fleet.js).
+  const own = window.fleetOwnPage || (read => read());
+  let n;
+  try { [n] = await own(() => Promise.all([api("/api/node?name=" + encodeURIComponent(name)), loadHardwareFeatures()])); }
+  catch (e) {
+    // A refresh that fails leaves the page as it is, and the notice of old data says so (app.js).
+    if (!page?.cluster || $("#nodePage")) throw e;
+    return nodeUnread(name, e.body?.unreachable ? `${page.name} could not be reached` : `This host could not be read from ${page.name}`, e.message);
+  }
+  own(() => nodePageDraw(n, name));
+}
+function nodePageDraw(n, name) {
   const summary = nodePageSummary(n);
   // A refresh keeps the page as it is - its sections read their own data -
   // and only the summary line moves.
@@ -887,7 +914,7 @@ async function nodePage(name) {
     <button class="btn sm" ${s ? "" : "disabled"} onclick="smartDisk(${jsq(n.name)},${jsq(d.name)})" title="${s ? "Drive health, history, and self-tests" : "SMART helper is not available on this host"}">Details</button>
   </div>`; }).join("");
   const hw = nodeHardwareIds(n);
-  const hwNames = hw.map(id => (STATE.data.hardwareFeatures || []).find(f => f.id === id)?.name || id);
+  const hwNames = hw.map(id => hardwareFeatures().find(f => f.id === id)?.name || id);
   const duties = n.duties || {};
   const vips = [...new Set([...(duties.management_vip || []), ...(duties.vips || [])])];
   const unused = (n.disks || []).filter(d => d.role === "unused").length;
@@ -908,8 +935,8 @@ async function nodePage(name) {
         ${fact("Takes new apps", n.schedulable ? "yes" : UI.chip("no", "warn", { tip: "The host is cordoned: it takes no new apps." }) +
           (n.cordoned_by ? ` <span class="small">${nodeCordonWords(n, true)}</span>` : ""))}
       </div>${odd.length ? `${UI.callout("warn", "", `${odd.map(c => `<b>${esc(c.type)}</b>: ${esc(c.status)}`).join(" · ")}`, { attrs: 'style="margin-top:10px"' })}` : ""}</div>`],
-    ["workloads", "Apps and VMs", `${n.workloads.length} app${n.workloads.length === 1 ? "" : "s"} · ${n.vms || 0} VM${n.vms === 1 ? "" : "s"}`, `
-      <div class="card flat">${UI.moduleHeader(`On this host`, `${n.pods_wl} apps · ${n.pods_sys} system components`, `${n.workloads.length ? `<button class="btn sm" data-need="admin" onclick="evacuateNode(${jsq(n.name)})">Move everything off</button>` : ""}`)}
+    ["workloads", "Apps and VMs", `${n.workloads.length} app${n.workloads.length === 1 ? "" : "s"} · ${Number(n.vms || 0)} VM${n.vms === 1 ? "" : "s"}`, `
+      <div class="card flat">${UI.moduleHeader(`On this host`, `${esc(n.pods_wl)} apps · ${esc(n.pods_sys)} system components`, `${n.workloads.length ? `<button class="btn sm" data-need="admin" onclick="evacuateNode(${jsq(n.name)})">Move everything off</button>` : ""}`)}
         <div id="nodeChipsCard">${(nodeRemember(n), nodeWorkloadChips(n))}</div></div>`],
     ["storage", "Storage", nodeStorageLine(n, drives, unused), `
       <div class="card flat" id="nodeDrive" hidden></div>
@@ -926,14 +953,14 @@ async function nodePage(name) {
       <div class="card flat"><div class="ctitle">Temperatures</div>
         <div class="node-chips" style="margin-top:10px">${n.temps && n.temps.sensors ? ([...(n.temps.hwmon || []), ...(n.temps.thermal || [])].sort((a, b) => b.celsius - a.celsius).slice(0, 14)
           .map(t => UI.chip(`${t.chip ? t.chip + " " : ""}${t.name} ${t.celsius}°`, tempTag(t.celsius) || "neutral")).join("")
-          || `<span class="small">CPU <b class="${tempCls(n.temps.cpu_c)}">${n.temps.cpu_c ?? "—"}°C</b> · hottest sensor <b class="${tempCls(n.temps.max_c)}">${n.temps.max_c ?? "—"}°C</b>${tempSource(n.temps)}</span>`)
+          || `<span class="small">CPU <b class="${tempCls(n.temps.cpu_c)}">${esc(n.temps.cpu_c ?? "—")}°C</b> · hottest sensor <b class="${tempCls(n.temps.max_c)}">${esc(n.temps.max_c ?? "—")}°C</b>${tempSource(n.temps)}</span>`)
           : `<span class="dim small">No temperature data. It comes from the node probe. <a class="linkish" data-need="admin" onclick="probeInstallConfirm()">Install the node probe</a></span>`}</div></div>`],
     ["network", "Network", `${(n.rx_mbps || 0).toFixed(1)} Mb/s in${vips.length ? ` · ${vips.length} virtual IP${vips.length === 1 ? "" : "s"}` : ""}`, `
       <div class="card flat"><div class="about-grid node-facts">
         ${fact("Address", `<span class="mono">${esc((n.addresses || {}).InternalIP || "—")}</span>`)}
         ${fact("Interface", `<span class="mono">${esc(n.net_iface || "—")}</span>`)}
         ${fact("In / out now", `<span class="mono">${(n.rx_mbps || 0).toFixed(2)} / ${(n.tx_mbps || 0).toFixed(2)} Mb/s</span>`)}
-        ${fact("In / out since boot", `<span class="mono">${n.rx_total_gb || 0} / ${n.tx_total_gb || 0} GiB</span>`)}
+        ${fact("In / out since boot", `<span class="mono">${esc(n.rx_total_gb || 0)} / ${esc(n.tx_total_gb || 0)} GiB</span>`)}
       </div></div>
       <div class="card flat"><div class="ctitle">Addresses</div><div class="csub">The host's own address, and the virtual IPs it holds, which move to another host if it goes down</div>
         <div style="margin-top:10px">${nodeAddressTags(n) || "—"}</div></div>
@@ -946,7 +973,7 @@ async function nodePage(name) {
         ${fact("Kernel", `<span class="mono">${esc(n.kernel || "—")}</span>`)}
         ${fact("Container runtime", `<span class="mono">${esc(i.containerRuntimeVersion || "—")}</span>`)}
         ${fact("Kubelet", `<span class="mono">${esc(i.kubeletVersion || "—")}</span>`)}
-        ${fact("Image storage", `<span class="mono">${n.img_used_gb || 0} GiB</span>`)}
+        ${fact("Image storage", `<span class="mono">${esc(n.img_used_gb || 0)} GiB</span>`)}
       </div>
       <div class="node-chips" style="margin-top:10px">${(n.conditions || []).map(c => UI.chip(`${c.type}: ${c.status}`, c.type === "Ready" ? (c.status === "True" ? "ok" : "bad") : (c.status === "True" ? "warn" : "neutral"))).join("")}</div></div>`],
   ];
@@ -954,7 +981,7 @@ async function nodePage(name) {
   const asked = new URLSearchParams(location.search).get("section");
   if (asked && sections.some(([id]) => id === asked) && !STATE.busy) { STATE.nodeSection = asked; STATE.nodeSectionOpen = true; }
   const current = sections.some(([id]) => id === STATE.nodeSection) ? STATE.nodeSection : "overview";
-  paint(`${UI.pageHeader(`${esc(n.name)}`, `${esc(n.roles.join(" · ") || "worker")} · <span class="mono">${esc((n.addresses || {}).InternalIP || "")}</span>`, `<button class="btn" data-need="admin" onclick="nodeShell(${jsq(n.name)})" title="A root shell on the host itself, as SSH would give">${icon("console")}Terminal</button>
+  paint(`${UI.pageHeader(`${esc(n.name)}`, `${window.fleetPageTag?.() || ""} ${esc(n.roles.join(" · ") || "worker")} · <span class="mono">${esc((n.addresses || {}).InternalIP || "")}</span>`, `<button class="btn" data-need="admin" onclick="nodeShell(${jsq(n.name)})" title="A root shell on the host itself, as SSH would give">${icon("console")}Terminal</button>
         <button class="btn pri" onclick="nodeActions(${jsq(n.name)})">Host actions</button>`,
       // One tap up, as each section has (#382): the menu was the only way back on a phone.
       { extraHtml: `<button type="button" class="page-back" onclick="go('nodes')">‹ Hosts</button>` })}
@@ -1209,11 +1236,12 @@ window.hardwareFeatureEdit = async id => {
   // Unread hosts are not hosts without devices (#620): the browser says so,
   // and the paths can still be typed in.
   let hostsUnread = "";
-  if (!(STATE.data.nodes || STATE.data.ov?.nodes)?.length) {
-    try { STATE.data.nodes = await api("/api/nodes"); } catch (e) { hostsUnread = e.message; }
+  // A feature is one cluster's: its hosts only, never another cluster's rows (#1211, #1905).
+  const cluster = hardwareCluster();
+  let nodes = fleetHosts(cluster);
+  if (!nodes.length) {
+    try { nodes = await api("/api/nodes"); if (!cluster) STATE.data.nodes = nodes; } catch (e) { hostsUnread = e.message; }
   }
-  // A feature is this cluster's: its hosts only, never a linked cluster's rows (#1211).
-  const nodes = (STATE.data.nodes || STATE.data.ov?.nodes || []).filter(n => !remoteRow(n));
   HW_BROWSE.clear();
   childModal((id ? "Edit" : "Add") + " hardware feature", `
     <div class="f2"><div class="f"><label>Feature ID ${tip("A fixed ID used by apps, VMs and host labels. It cannot be changed after it is created.")}</label><input id="hf_id" value="${esc(old.id)}" ${id ? "disabled" : ""} placeholder="hailo-8"></div>
@@ -1292,21 +1320,21 @@ window.hardwareFeatureSave = async oldId => {
   const feature = { id: $("#hf_id").value.trim(), name: $("#hf_name").value.trim(), description: $("#hf_desc").value.trim(),
     host_path: $("#hf_host").value.trim(), container_path: $("#hf_container").value.trim(), path_type: $("#hf_type").value,
     usb_ids: $("#hf_usb").value.split(/[\s,]+/).filter(Boolean) };
-  const read = (STATE.data.hardwareFeatures || []).filter(x => !x.builtin);
+  const read = hardwareFeatures().filter(x => !x.builtin);
   const custom = read.filter(x => x.id !== oldId).map(x => ({ ...x }));
   custom.push(feature);
   // read: the list this form was built on, so a save from a list another admin changed since is refused.
   try { await api("/api/hardware/features", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ features: custom, read }) });
-    STATE.data.hardwareFeatures = null; toast(`${feature.name} saved`, "ok"); backToHardwareList(); }
+    hardwareKeep(hardwareCluster(), null); toast(`${feature.name} saved`, "ok"); backToHardwareList(); }
   catch (e) { toast(e.message, "bad"); }
 };
 window.hardwareFeatureDelete = async id => {
   const f = hardwareDef(id);
   if (!(await ask(`Delete the hardware feature "${f.name}"?\n\nApps and VMs that use it are not changed.`, { title: "Delete hardware feature", ok: "Delete feature", danger: true }))) return;
-  const read = (STATE.data.hardwareFeatures || []).filter(x => !x.builtin);
+  const read = hardwareFeatures().filter(x => !x.builtin);
   const custom = read.filter(x => x.id !== id);
   try { await api("/api/hardware/features", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ features: custom, read }) });
-    STATE.data.hardwareFeatures = null; toast(`${f.name} deleted`, "ok"); backToHardwareList(); }
+    hardwareKeep(hardwareCluster(), null); toast(`${f.name} deleted`, "ok"); backToHardwareList(); }
   catch (e) { toast(e.message, "bad"); }
 };
 
@@ -1333,10 +1361,10 @@ async function viewNodes() {
   if (page) return nodePage(page);
   // Read beside the page, never waited for: it can take a few cluster-wide lists.
   const read = STATE.data.restartRead = {};
-  const ready = api("/api/nodes/restart-ready", {timeout:30000}).catch(e => ({ unread: e.message }));
+  const ready = api("/api/nodes/restart-ready", {timeout:30000, home:true}).catch(e => ({ unread: e.message }));
   const local = window.fleetAll?.() && window.FLEET?.view?.self;
-  const [n, up] = await Promise.all([api("/api/nodes"), api("/api/nodes/uptime", local
-    ? {headers:{"X-Homestead-Cluster":local}} : {}).catch(e => ({ unread: e.message })), loadHardwareFeatures()]);
+  const [n, up] = await Promise.all([api("/api/nodes", {home:true}), api("/api/nodes/uptime", local
+    ? {home:true, headers:{"X-Homestead-Cluster":local}} : {home:true}).catch(e => ({ unread: e.message })), loadHardwareFeatures(false, {home:true})]);
   const members = new Set(n.filter(host => host.site?.id && !host.site.self).map(host => host.site.id));
   const reports = await Promise.all([...members].map(async id => [id, await api("/api/nodes/uptime", {
     headers:{"X-Homestead-Cluster":id}, timeout:6000

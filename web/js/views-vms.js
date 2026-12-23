@@ -26,7 +26,7 @@ const vmFilling = v => (v.filling || []).map(f => `<div class="vm-filling ${f.st
 
 async function viewVMs() {
   if (platformLacks("kubevirt", "Virtual machines")) return;
-  const [vms] = await Promise.all([api("/api/vms"), loadUptime()]);
+  const [vms] = await Promise.all([api("/api/vms", { home: true }), loadUptime()]);
   STATE.data.vms = vms;
   const q = STATE.q.toLowerCase();
   const rows = vms.filter(v => !q || [v.name, v.ns, v.os, v.ip, v.node, v.description].join(" ").toLowerCase().includes(q));
@@ -141,7 +141,7 @@ function vmStoreList(s) {
       <div class="card flat pad0"><div class="tblwrap"><table class="tbl stack dense"><thead><tr><th>Image</th><th>From</th><th>Size</th><th></th></tr></thead><tbody>
       ${s.own.map(o => `<tr><td><b>${esc(o.display)}</b><div class="dim xs mono">${esc(o.image)}</div></td>
         <td class="small" data-label="From">${esc(o.from)}${o.created ? `<div class="dim xs">${esc(day(o.created))}</div>` : ""}</td>
-        <td class="mono small" data-label="Size">${o.ready ? `${o.size_gb} GiB` : o.failed ? UI.chip("failed", "bad", { size: "slim" }) : UI.chip(`${Math.round(o.progress || 0)}%`, "warn", { size: "slim" })}</td>
+        <td class="mono small" data-label="Size">${o.ready ? `${esc(o.size_gb)} GiB` : o.failed ? UI.chip("failed", "bad", { size: "slim" }) : UI.chip(`${Math.round(o.progress || 0)}%`, "warn", { size: "slim" })}</td>
         <td data-actions>${actionBar([o.ready ? { label: "New VM", run: `vmStoreNew(${jsq("image:" + o.image)})`, need: "operator", pri: true } : null,
           { label: "Image cache", run: "closeModal();go('images')", tip: "Sizes, copies and deletion are on the Image cache page." }])}</td></tr>`).join("")}
       </tbody></table></div></div>` : "";
@@ -234,8 +234,8 @@ function vmTable(rows) {
       <td data-label="Status" data-status data-sort="${esc(v.status)}">${vmStatusWords(v)}</td>
       <td data-label="Address" class="nowrap" data-sort="${esc((v.ips || [])[0] || "")}"><div class="vm-addr" data-card="vm-address|${esc(key)}">${vmAddress(v, false)}</div>
         ${v.network ? `<div class="dim xs">${esc(v.network)}</div>` : ""}</td>
-      <td data-label="CPU" class="nowrap vm-cell-use" data-card="vm-usage|${esc(key)}" data-sort="${v.usage?.cpu_pct ?? -1}">${v.usage?.cpu_pct != null ? `${meter(v.usage.cpu_pct, "", "cpu")}<div class="dim xs mono">${v.usage.cpu_pct}% of ${v.cores}</div>` : `<span class="dim xs">${v.cores} vCPU${v.cores === 1 ? "" : "s"}</span>`}</td>
-      <td data-label="Memory" class="nowrap vm-cell-use" data-card="vm-usage|${esc(key)}" data-sort="${v.usage?.mem_pct ?? -1}">${v.usage?.mem_pct != null ? `${meter(v.usage.mem_pct, "", "memory")}<div class="dim xs mono">${vmBytes(v.usage.mem)} of ${esc(v.memory)}</div>` : `<span class="dim xs">${esc(v.memory || "—")}</span>`}</td>
+      <td data-label="CPU" class="nowrap vm-cell-use" data-card="vm-usage|${esc(key)}" data-sort="${esc(v.usage?.cpu_pct ?? -1)}">${v.usage?.cpu_pct != null ? `${meter(v.usage.cpu_pct, "", "cpu")}<div class="dim xs mono">${esc(v.usage.cpu_pct)}% of ${esc(v.cores)}</div>` : `<span class="dim xs">${esc(v.cores)} vCPU${v.cores === 1 ? "" : "s"}</span>`}</td>
+      <td data-label="Memory" class="nowrap vm-cell-use" data-card="vm-usage|${esc(key)}" data-sort="${esc(v.usage?.mem_pct ?? -1)}">${v.usage?.mem_pct != null ? `${meter(v.usage.mem_pct, "", "memory")}<div class="dim xs mono">${vmBytes(v.usage.mem)} of ${esc(v.memory)}</div>` : `<span class="dim xs">${esc(v.memory || "—")}</span>`}</td>
       <td class="nowrap" data-actions><div class="row vm-actions" style="justify-content:flex-end">${vmActions(v)}</div></td></tr>`; }).join("")}
     </tbody></table></div></div>`;
 }
@@ -281,7 +281,7 @@ function vmCard(v) {
     ${answerCardRow(v, true)}
     <div class="wmeta vm-meta">
       <div><div class="dim xs">ADDRESS</div><div class="mono small">${ips[0] ? `${esc(ips[0])}<button class="iconbtn vm-copy" type="button" title="Copy ${esc(ips[0])}" onclick="event.stopPropagation();ipamCopy(${jsq(ips[0])})">${icon("copy")}</button>${ips.length > 1 ? `<span class="dim" data-tip="${esc(ips.slice(1).join(", "))}">+${ips.length - 1}</span>` : ""}` : '<span class="dim">—</span>'}</div></div>
-      <div><div class="dim xs">CPU</div><div class="mono small">${u?.cpu_pct != null ? `${u.cpu_pct}%` : "—"}</div></div>
+      <div><div class="dim xs">CPU</div><div class="mono small">${u?.cpu_pct != null ? `${esc(u.cpu_pct)}%` : "—"}</div></div>
       <div><div class="dim xs">HOST</div><div class="mono small">${esc(v.node || "—")}</div></div>
       <div><div class="dim xs">RAM</div><div class="mono small">${u?.mem != null ? vmBytes(u.mem) : "—"}</div></div>
     </div>
@@ -405,7 +405,7 @@ window.vmOpen = async (ns, name) => {
   const disks = `<table class="tbl dense stack"><thead><tr><th>Disk</th><th>Kind</th><th>Volume</th><th>Size</th><th>Boot</th></tr></thead><tbody>
       ${v.disks.map(d => `<tr><td><b>${esc(d.name)}</b><div class="dim xs">${esc(d.bus)}</div></td><td>${esc(d.kind)}</td>
         <td class="mono small">${esc(d.claim || "—")}${d.storage_class ? `<div class="dim xs">${esc(d.storage_class)}</div>` : ""}</td>
-        <td class="mono">${esc(d.size || "—")}</td><td>${d.boot ? `#${d.boot}` : ""}</td></tr>`).join("")}</tbody></table>`;
+        <td class="mono">${esc(d.size || "—")}</td><td>${d.boot ? `#${esc(d.boot)}` : ""}</td></tr>`).join("")}</tbody></table>`;
   // The tab's one action is its own, above the table, not part of a note (#559).
   const network = `<div class="between vm-net-head">${UI.lead("A VM on the cluster network can use the default virtual IP or one of its own, with port mappings. A VM on a bridged network gets its address from DHCP or uses a static address.")}
       <button class="btn sm" data-need="operator" onclick="networkManage(${jsq(v.ns)},${jsq(v.name)},'VirtualMachine')">Configure VIP / ports</button></div>
@@ -431,7 +431,7 @@ window.vmOpen = async (ns, name) => {
       : '<div class="dim small">No PCI or USB device is passed through.</div>'}${change("devices")}`;
   const events = v.events.length ? `<table class="tbl dense stack"><thead><tr><th>Type</th><th>Reason</th><th>Message</th><th>Last</th></tr></thead><tbody>
       ${v.events.map(e => `<tr><td>${UI.chip(e.type, e.type === "Warning" ? "warn" : "neutral", { size: "slim" })}</td><td class="small">${esc(e.reason)}</td>
-        <td class="small">${esc(e.message)}</td><td class="small dim">${fmtWhen(e.last)}</td></tr>`).join("")}</tbody></table>` : '<div class="dim small">No recent events.</div>';
+        <td class="small">${esc(e.message)}</td><td class="small dim">${fmtWhenHtml(e.last)}</td></tr>`).join("")}</tbody></table>` : '<div class="dim small">No recent events.</div>';
   $("#mbody").innerHTML = `<div class="between vm-head"><div>${UI.chip(v.status, vmTone(v.status))}</div>
       ${vmDialogActions(v)}</div>
     ${v.problem ? UI.callout("bad", "", `<p>${esc(v.problem)}</p>`) : ""}
@@ -486,7 +486,7 @@ function vmDiskRow(d, o) {
     <td><b>${esc(d.name)}</b><div class="dim xs">${esc(d.kind)}${d.claim ? ` · <span class="mono">${esc(d.claim)}</span>` : ""}</div>
       ${d.storage_class || d.template_class ? `<div class="dim xs">${esc(d.storage_class || d.template_class)}</div>` : ""}
       ${unmade ? UI.chip("not made", "bad", { size: "slim", tip: `This disk has not been created yet${d.phase ? ` (${d.phase})` : ""}, so its source can still be changed.` }) : ""}</td>
-    <td><input class="vd_boot mono" type="number" min="1" max="64" value="${d.boot || ""}" placeholder="—" style="width:64px"></td>
+    <td><input class="vd_boot mono" type="number" min="1" max="64" value="${esc(d.boot || "")}" placeholder="—" style="width:64px"></td>
     <td><select class="vd_bus">${buses.map(b => vmOpt(b, b, d.bus)).join("")}</select></td>
     <td>${d.claim ? `<input class="vd_size mono" value="${esc(d.size || d.template_size || "")}" style="width:84px" data-tip="${unmade ? "The size it is created with." : "Make the disk larger. It cannot be made smaller."}">` : "—"}</td>
     <td>${unmade ? `${vmSourceSelect("vd_src", o, current)}<input class="vd_url mono" type="url" placeholder="https://…/image.img" value="${esc(d.source?.url || "")}" ${current === "url" ? "" : "hidden"} style="margin-top:6px">`
@@ -755,16 +755,29 @@ window.vmEditReviewedApply = async () => {
   if (saved && review.restartAfter) await vmPowerReview({ns:review.config.ns, name:review.config.name, action:"restart"});
 };
 
-window.vmDelete = (ns, name) => {
-  const v = (STATE.data.vms || []).find(x => x.ns === ns && x.name === name) || { disks: [] };
+window.vmDelete = async (ns, name) => {
+  modal(`Delete VM · ${name}`, '<div class="empty"><span class="spin2"></span>Reading its disks…</div>');
+  const revision = window.dialogRevision;
+  // Read now, from the VM's own cluster: the page's list can hold another of the same name (#1906).
+  // Its disks are what the choice below deletes, so nothing is offered on a guess.
+  let v;
+  try {
+    v = (await mustRead("/api/vms", "the VM's disks")).find(x => x.ns === ns && x.name === name);
+    if (!v) throw new Error(`${name} is no longer listed in ${ns}.`);
+  } catch (e) {
+    if (revision === window.dialogRevision) $("#mbody").innerHTML = UI.error(e, { retry: `vmDelete(${jsq(ns)},${jsq(name)})`, dialog: true });
+    return;
+  }
+  if (revision !== window.dialogRevision) return;
   const filling = v.filling || [], unfinished = new Set(filling.map(f => f.claim));
   const disks = v.disks.filter(d => (d.kind === "disk" || d.kind === "cd-rom") && d.claim && !unfinished.has(d.claim));
-  modal(`Delete VM · ${name}`, `${UI.lead(`Deletes <b>${esc(name)}</b>${v.status === "Running" ? " after stopping it" : ""}. It shows as Deleting until everything that belongs to it is removed.`)}
+  $("#mbody").innerHTML = `${UI.lead(`Deletes <b>${esc(name)}</b>${v.status === "Running" ? " after stopping it" : ""}. It shows as Deleting until everything that belongs to it is removed.`)}
     ${filling.length ? UI.callout("warn", "A disk is still being filled", `${filling.map(f => `<b class="mono">${esc(f.claim)}</b>${f.progress != null ? ` (${f.progress.toFixed(0)}%)` : ""}`).join(", ")}. Deleting the VM stops this and removes the unfinished disk.`) : ""}
     ${disks.length ? `<label class="switch"><input type="checkbox" id="vd_disks"> Delete its disks too: ${disks.map(d => `<span class="mono">${esc(d.claim)}</span>`).join(", ")}</label>
       <div class="dim xs">If this is not ticked, the disks are kept, and can be attached to another VM or deleted from Volumes later.</div>` : ""}
     ${UI.typedConfirm({ id: "vd_confirm", expect: name, button: "vd_go" })}
-    ${UI.actions(UI.cancel() + `<button class="btn danger" id="vd_go" disabled onclick="vmDeleteGo(${jsq(ns)},${jsq(name)})">Delete VM</button>`)}`);
+    ${UI.actions(UI.cancel() + `<button class="btn danger" id="vd_go" disabled onclick="vmDeleteGo(${jsq(ns)},${jsq(name)})">Delete VM</button>`)}`;
+  window.applyRole?.();
 };
 window.vmDeleteGo = async (ns, name) => {
   if (!typedConfirmMatches("vd_confirm")) return;
