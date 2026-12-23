@@ -79,7 +79,7 @@ window.gitopsNote = gitopsNote;
 /* Is Flux applying it? (#742) /api/gitops, read once a minute on the server:
    each Kustomization and HelmRelease, and the apps each applies. */
 async function gitopsLoad() {
-  STATE.data.gitops = await api("/api/gitops").catch(error => ({ error: error.message }));
+  STATE.data.gitops = await api("/api/gitops", { home: true }).catch(error => ({ error: error.message }));
   return STATE.data.gitops;
 }
 const gitopsAgo = iso => { const at = Date.parse(iso || ""); return at ? fmtAgo(Math.max(1, Math.round((Date.now() - at) / 1000))) : ""; };

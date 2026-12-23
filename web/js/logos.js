@@ -144,7 +144,7 @@ async function refreshVmsAfterLogo() {
 }
 
 async function refreshWorkloadsAfterLogo() {
-  try { STATE.data.wl = await api("/api/workloads"); } catch (e) { /* the next refresh shows it */ }
+  try { STATE.data.wl = await api("/api/workloads", { home: true }); } catch (e) { /* the next refresh shows it */ }
   if (typeof renderWorkloads === "function" && STATE.view === "workloads") renderWorkloads();
 }
 

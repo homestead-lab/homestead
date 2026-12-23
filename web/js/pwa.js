@@ -49,6 +49,8 @@ if ("serviceWorker" in navigator) {
     if (event.data?.type !== "homestead-open") return;
     // The same door as the job tray: the item a job is about is found on its
     // page, never made the site-wide search.
+    // Its job is this cluster's, whatever row was clicked before.
+    window.fleetHere?.();
     window.openOperation(event.data.href);
   });
 }
@@ -275,7 +277,7 @@ async function refreshPwaAlerts(force=false) {
   const user=ME, epoch=PWA_ALERTS.epoch;
   PWA_ALERTS.request=(async()=>{
     try{
-      const report=await api("/api/alerts",{keep:true});if(user!==ME || epoch!==PWA_ALERTS.epoch)return;
+      const report=await api("/api/alerts",{keep:true,home:true});if(user!==ME || epoch!==PWA_ALERTS.epoch)return;
       PWA_ALERTS.report=report;PWA_ALERTS.at=Date.now();PWA_ALERTS.unread="";
       paintPwaAlerts(report);
     }catch(error){if(user!==ME || epoch!==PWA_ALERTS.epoch)return;PWA_ALERTS.unread=error.message;pwaAlertsLine(PWA_ALERTS.report);window.paintBell?.();

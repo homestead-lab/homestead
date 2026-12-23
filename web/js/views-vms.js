@@ -26,7 +26,7 @@ const vmFilling = v => (v.filling || []).map(f => `<div class="vm-filling ${f.st
 
 async function viewVMs() {
   if (platformLacks("kubevirt", "Virtual machines")) return;
-  const [vms] = await Promise.all([api("/api/vms"), loadUptime()]);
+  const [vms] = await Promise.all([api("/api/vms", { home: true }), loadUptime()]);
   STATE.data.vms = vms;
   const q = STATE.q.toLowerCase();
   const rows = vms.filter(v => !q || [v.name, v.ns, v.os, v.ip, v.node, v.description].join(" ").toLowerCase().includes(q));

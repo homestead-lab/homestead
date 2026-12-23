@@ -344,7 +344,7 @@ function workloadCard(w) {
           <div><div class="dim xs">ACCESS</div><div class="waccess">${accessPorts(w.ports)}</div></div>
         </div>
         <div class="dim xs mono wimg"><span class="wimage-name" title="${imageTitle(w.images)}">${imageShort(w.images)}</span>
-          <span class="wimage-hardware">${hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []))}</span></div>
+          <span class="wimage-hardware">${hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []), w.site)}</span></div>
         ${answerCardRow(w)}
         ${workloadReleasedRow(w)}
         ${workloadPull(w) ? pullBar(workloadPull(w)) : ""}
@@ -422,7 +422,7 @@ function workloadTableRows(rows) {
     const update = w.platform || w.managed_smb || w.managed_nfs || remoteRow(w) ? null : workloadUpdate(w.ns, w.name);
     const updateError = update?.images?.find(x => x.error), problem = workloadProblem(w);
     const quiet = off && !update?.unchecked && !updateError && !update?.available && !problem;
-    const hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []));
+    const hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []), w.site);
     return `<tr class="wl-row${off ? " wl-off" : ""}${quiet ? " wl-quiet" : ""}${problem ? ` wl-problem ${problem.tone}` : ""}" data-row-key="${esc(key)}" data-mkey="row:${esc(key)}"${clusterAttr(w)}>
       <td class="wl-name" data-sort="${esc(w.name)}"><button type="button" class="wl-open" data-card="app|${esc(key)}" aria-label="Open details for ${esc(w.name)}"
         onclick="openDetails('app',${jsq(key)})">${appAvatar(w.name, w.icon)}<span class="wtitle"><b>${esc(w.name)}</b> ${clusterTag(w)}</span></button>

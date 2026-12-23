@@ -185,7 +185,7 @@ window.answerSave = async () => {
 /* Loaded beside the containers. A failed read keeps what was read before,
    marked unread, so pages say so rather than show it as current (#620). */
 async function loadUptime() {
-  try { STATE.data.uptime = await api("/api/uptime"); }
+  try { STATE.data.uptime = await api("/api/uptime", { home: true }); }
   catch (e) { STATE.data.uptime = { ...(STATE.data.uptime || {}), unread: e.message }; }
 }
 
@@ -353,8 +353,8 @@ function monitorSummary(rows) {
 /* The apps, VMs and checks Monitoring shows, for its page and the dashboard's
    widget. Unread VMs are said, not stored as none: the next read tries again. */
 async function loadMonitorLists() {
-  const [wl, vms] = await Promise.all([STATE.data.wl ? Promise.resolve(STATE.data.wl) : api("/api/workloads"),
-    STATE.data.vms ? Promise.resolve(STATE.data.vms) : api("/api/vms").catch(e => ({ unread: e.message })), loadUptime()]);
+  const [wl, vms] = await Promise.all([STATE.data.wl ? Promise.resolve(STATE.data.wl) : api("/api/workloads", { home: true }),
+    STATE.data.vms ? Promise.resolve(STATE.data.vms) : api("/api/vms", { home: true }).catch(e => ({ unread: e.message })), loadUptime()]);
   STATE.data.wl = wl;
   MONITOR.vmsUnread = vms.unread || "";
   if (!vms.unread) STATE.data.vms = vms;
@@ -366,7 +366,7 @@ async function viewMonitoring() {
   renderMonitoring();
   const repaint = () => { if (STATE.view === "monitoring" && $("#modal").classList.contains("hidden")) renderMonitoring(); };
   // The apps again, fresher: a failure marks the list shown as the one last read.
-  api("/api/workloads").then(fresh => { STATE.data.wl = fresh; MONITOR.wlUnread = ""; repaint(); },
+  api("/api/workloads", { home: true }).then(fresh => { STATE.data.wl = fresh; MONITOR.wlUnread = ""; repaint(); },
     e => { MONITOR.wlUnread = e.message; repaint(); });
 }
 

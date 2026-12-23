@@ -223,3 +223,15 @@ test("a backup list that could not be read shows ? and asks for a refresh, never
   assert.match(option, /The backup list could not be read\. Refresh the review\./);
   assert.doesNotMatch(option, /No restorable backup|cannot be recovered/);
 });
+
+test("a claim shown without a volume is reviewed as one without; one with a volume or a PV is not (#1905)", async () => {
+  const asked = async x => {
+    const calls = [], r = review(async path => { calls.push(path); return plan(); });
+    await r.context.volumeDelete(x);
+    await r.context.volumeDeleteRefresh();
+    return calls;
+  };
+  for (const path of await asked({namespace: "lab", pvc_name: "scratch", name: ""})) assert.match(path, /&volume=&unbound=1$/);
+  for (const path of await asked(target)) assert.doesNotMatch(path, /unbound/);
+  for (const path of await asked({...target, name: "", pv: "pvc-old"})) assert.doesNotMatch(path, /unbound/);
+});

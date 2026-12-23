@@ -42,7 +42,7 @@ function architectureData(data) {
 }
 async function viewFlow() {
   const navigation=window.NAV_TOKEN;
-  const [answer] = await Promise.all([api("/api/flow"), loadHardwareFeatures()]);
+  const [answer] = await Promise.all([api("/api/flow", { home: true }), loadHardwareFeatures(false, { home: true })]);
   if(navigation!==window.NAV_TOKEN)return;
   const f=architectureData(answer);
   STATE.data.flow = f;

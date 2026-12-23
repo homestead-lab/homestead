@@ -43,7 +43,7 @@ const lifeTone = pct => pct == null ? "" : pct <= 10 ? "bad" : pct <= 25 ? "warn
 const smartMetric = value => value == null ? "unsupported" : String(value);
 const smartTestTone = status => /without error|success|passed/i.test(status || "") ? "ok" :
   /fail|error|aborted|interrupted/i.test(status || "") ? "bad" : "";
-const nodeHardwareIds = n => (STATE.data.hardwareFeatures || [])
+const nodeHardwareIds = n => (window.hardwareFeatures?.(n.site) || STATE.data.hardwareFeatures || [])
   .filter(f => n.hardware?.[f.id]).map(f => f.id);
 
 /* Dashboard, Nodes, node detail modal */
@@ -604,7 +604,7 @@ function nodeCard(n) {
       ${nodeAddressTags(n) ? `<div class="badgegroup"><span class="badgecap">ADDRESSES</span><div class="badge-values">${nodeAddressTags(n)}</div></div>` : ""}
       ${duties ? `<div class="badgegroup"><span class="badgecap">DUTIES</span><div class="badge-values">${duties}</div></div>` : ""}
       <div class="badgegroup"><span class="badgecap">HARDWARE</span><div class="badge-values">
-        ${hardwareTags(nodeHardwareIds(n)) || '<span class="dim xs">none defined</span>'}</div></div>
+        ${hardwareTags(nodeHardwareIds(n), n.site) || '<span class="dim xs">none defined</span>'}</div></div>
       <div class="badgegroup"><span class="badgecap">WORKLOADS</span><div class="badge-values">
         ${n.workloads.length ? n.workloads.slice(0, 5).map(w =>
             `<button type="button" class="tag movable" title="Move ${esc(w)} to another host"
@@ -678,7 +678,7 @@ function nodeComparisonRows(nodes) {
     metric("Uptime", n => `${nodeUptimeStrip(n)}<span class="comparison-note">${esc(nodeUpFor(n) || "—")}</span>`),
     metric("Addresses", n => nodeAddressTags(n) || '<span class="dim">—</span>', false),
     metric("Duties", n => nodeDutyTags(n) || '<span class="dim">—</span>', false),
-    metric("Hardware", n => hardwareTags(nodeHardwareIds(n)) || '<span class="dim">None defined</span>', false),
+    metric("Hardware", n => hardwareTags(nodeHardwareIds(n), n.site) || '<span class="dim">None defined</span>', false),
     metric("Apps", n => `<span class="small">${esc((n.workloads || []).join(", ") || "None")}</span>`, false),
     metric("Details", n => actionBar([{label:"Open host",run:`nodeDetail(${jsq(n.name)})`,icon:"node"}]), false)
   ];
@@ -706,7 +706,7 @@ function nodeComparisonMarkup(id) {
         <div><span>Network</span><b>${ratePair(selected.rx_mbps, selected.tx_mbps).join(" ")}</b></div>
         <div><span>Addresses</span><b>${nodeAddressTags(selected) || "—"}</b></div>
         <div><span>Duties</span><b>${nodeDutyTags(selected) || "—"}</b></div>
-        <div><span>Hardware</span><b>${hardwareTags(nodeHardwareIds(selected)) || "None defined"}</b></div>
+        <div><span>Hardware</span><b>${hardwareTags(nodeHardwareIds(selected), selected.site) || "None defined"}</b></div>
         <div><span>Apps</span><b>${esc((selected.workloads || []).join(", ") || "None")}</b></div>
       </div>
     </div></section>`;
@@ -866,7 +866,12 @@ window.nodeMoveSelected = name => { const s = NODE_PICK.picked.get(name); if (!s
   moveSeveral([...s], to, name); };
 
 async function nodePage(name) {
-  const [n] = await Promise.all([api("/api/node?name=" + encodeURIComponent(name)), loadHardwareFeatures()]);
+  // A linked host's page is its cluster's throughout, also with the bell opened while it loads (fleet.js).
+  const own = window.fleetOwnPage || (read => read());
+  const [n] = await own(() => Promise.all([api("/api/node?name=" + encodeURIComponent(name)), loadHardwareFeatures()]));
+  own(() => nodePageDraw(n, name));
+}
+function nodePageDraw(n, name) {
   const summary = nodePageSummary(n);
   // A refresh keeps the page as it is - its sections read their own data -
   // and only the summary line moves.
@@ -887,7 +892,7 @@ async function nodePage(name) {
     <button class="btn sm" ${s ? "" : "disabled"} onclick="smartDisk(${jsq(n.name)},${jsq(d.name)})" title="${s ? "Drive health, history, and self-tests" : "SMART helper is not available on this host"}">Details</button>
   </div>`; }).join("");
   const hw = nodeHardwareIds(n);
-  const hwNames = hw.map(id => (STATE.data.hardwareFeatures || []).find(f => f.id === id)?.name || id);
+  const hwNames = hw.map(id => hardwareFeatures().find(f => f.id === id)?.name || id);
   const duties = n.duties || {};
   const vips = [...new Set([...(duties.management_vip || []), ...(duties.vips || [])])];
   const unused = (n.disks || []).filter(d => d.role === "unused").length;
@@ -1209,11 +1214,12 @@ window.hardwareFeatureEdit = async id => {
   // Unread hosts are not hosts without devices (#620): the browser says so,
   // and the paths can still be typed in.
   let hostsUnread = "";
-  if (!(STATE.data.nodes || STATE.data.ov?.nodes)?.length) {
-    try { STATE.data.nodes = await api("/api/nodes"); } catch (e) { hostsUnread = e.message; }
+  // A feature is one cluster's: its hosts only, never another cluster's rows (#1211, #1905).
+  const cluster = hardwareCluster();
+  let nodes = (STATE.data.nodes || STATE.data.ov?.nodes || []).filter(n => (remoteRow(n) ? n.site.id : "") === cluster);
+  if (!nodes.length) {
+    try { nodes = await api("/api/nodes"); if (!cluster) STATE.data.nodes = nodes; } catch (e) { hostsUnread = e.message; }
   }
-  // A feature is this cluster's: its hosts only, never a linked cluster's rows (#1211).
-  const nodes = (STATE.data.nodes || STATE.data.ov?.nodes || []).filter(n => !remoteRow(n));
   HW_BROWSE.clear();
   childModal((id ? "Edit" : "Add") + " hardware feature", `
     <div class="f2"><div class="f"><label>Feature ID ${tip("A fixed ID used by apps, VMs and host labels. It cannot be changed after it is created.")}</label><input id="hf_id" value="${esc(old.id)}" ${id ? "disabled" : ""} placeholder="hailo-8"></div>
@@ -1292,21 +1298,21 @@ window.hardwareFeatureSave = async oldId => {
   const feature = { id: $("#hf_id").value.trim(), name: $("#hf_name").value.trim(), description: $("#hf_desc").value.trim(),
     host_path: $("#hf_host").value.trim(), container_path: $("#hf_container").value.trim(), path_type: $("#hf_type").value,
     usb_ids: $("#hf_usb").value.split(/[\s,]+/).filter(Boolean) };
-  const read = (STATE.data.hardwareFeatures || []).filter(x => !x.builtin);
+  const read = hardwareFeatures().filter(x => !x.builtin);
   const custom = read.filter(x => x.id !== oldId).map(x => ({ ...x }));
   custom.push(feature);
   // read: the list this form was built on, so a save from a list another admin changed since is refused.
   try { await api("/api/hardware/features", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ features: custom, read }) });
-    STATE.data.hardwareFeatures = null; toast(`${feature.name} saved`, "ok"); backToHardwareList(); }
+    hardwareKeep(hardwareCluster(), null); toast(`${feature.name} saved`, "ok"); backToHardwareList(); }
   catch (e) { toast(e.message, "bad"); }
 };
 window.hardwareFeatureDelete = async id => {
   const f = hardwareDef(id);
   if (!(await ask(`Delete the hardware feature "${f.name}"?\n\nApps and VMs that use it are not changed.`, { title: "Delete hardware feature", ok: "Delete feature", danger: true }))) return;
-  const read = (STATE.data.hardwareFeatures || []).filter(x => !x.builtin);
+  const read = hardwareFeatures().filter(x => !x.builtin);
   const custom = read.filter(x => x.id !== id);
   try { await api("/api/hardware/features", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ features: custom, read }) });
-    STATE.data.hardwareFeatures = null; toast(`${f.name} deleted`, "ok"); backToHardwareList(); }
+    hardwareKeep(hardwareCluster(), null); toast(`${f.name} deleted`, "ok"); backToHardwareList(); }
   catch (e) { toast(e.message, "bad"); }
 };
 
@@ -1333,10 +1339,10 @@ async function viewNodes() {
   if (page) return nodePage(page);
   // Read beside the page, never waited for: it can take a few cluster-wide lists.
   const read = STATE.data.restartRead = {};
-  const ready = api("/api/nodes/restart-ready", {timeout:30000}).catch(e => ({ unread: e.message }));
+  const ready = api("/api/nodes/restart-ready", {timeout:30000, home:true}).catch(e => ({ unread: e.message }));
   const local = window.fleetAll?.() && window.FLEET?.view?.self;
-  const [n, up] = await Promise.all([api("/api/nodes"), api("/api/nodes/uptime", local
-    ? {headers:{"X-Homestead-Cluster":local}} : {}).catch(e => ({ unread: e.message })), loadHardwareFeatures()]);
+  const [n, up] = await Promise.all([api("/api/nodes", {home:true}), api("/api/nodes/uptime", local
+    ? {home:true, headers:{"X-Homestead-Cluster":local}} : {home:true}).catch(e => ({ unread: e.message })), loadHardwareFeatures(false, {home:true})]);
   const members = new Set(n.filter(host => host.site?.id && !host.site.self).map(host => host.site.id));
   const reports = await Promise.all([...members].map(async id => [id, await api("/api/nodes/uptime", {
     headers:{"X-Homestead-Cluster":id}, timeout:6000

@@ -208,6 +208,7 @@ function go(v, options = {}) {
   if (!VIEWS[v]) return;
   window.HomesteadRecorder?.note("navigation", { action: v });
   if (window.setupNavigation) setupNavigation(v);
+  window.fleetAsideEnds?.();
   if (!$("#modal").classList.contains("hidden")) closeModal(false);
   // The details sidebar belongs to the page it was opened on.
   if (window.closeDetails) closeDetails();
@@ -433,6 +434,9 @@ async function searchOpen(index) {
   const hit = searchHits[index];
   if (!hit) return;
   searchClose();
+  // An open dialog closes first: what that sends is about the row it was opened from (#1905).
+  if (!$("#modal").classList.contains("hidden")) closeModal(false);
+  window.fleetLetGo?.();
   const open = hit.open;
   if (open.type === "workload") return openUpdateWorkload(open.name);
   if (open.type === "vm") { go("vms"); return vmOpen(open.ns, open.name); }
@@ -453,7 +457,7 @@ async function globalSearch(q) {
   input.setAttribute("aria-expanded", "true");
   out.innerHTML = '<div class="searchloading" role="presentation"><span class="spin2"></span> searching…</div>';
   try {
-    const cached = (key, path) => STATE.data[key] ? Promise.resolve(STATE.data[key]) : api(path, {signal});
+    const cached = (key, path) => STATE.data[key] ? Promise.resolve(STATE.data[key]) : api(path, {signal, home:true});
     // Optional parts: one that could not be read is said under the results, and
     // the rest is still searched; it is not kept as none for the pages (#620).
     const unread = [];
@@ -463,7 +467,7 @@ async function globalSearch(q) {
       part(cached("vms", "/api/vms"), "the VMs"),
       // Shares are an admin's to see: for anyone else they are not a read that failed.
       can("admin") ? part(cached("shares", "/api/shares"), "the shares") : Promise.resolve(null),
-      part(api("/api/appstore?q=" + encodeURIComponent(q) + "&limit=5", {signal}), "the App Store"),
+      part(api("/api/appstore?q=" + encodeURIComponent(q) + "&limit=5", {signal, home:true}), "the App Store"),
     ]);
     if (signal?.aborted || q !== STATE.q) return;
     Object.assign(STATE.data, { wl: wls, nodes, vols }, vms ? { vms } : {}, shares ? { shares } : {});
