@@ -122,6 +122,22 @@ Longhorn volumes are healthy. Only then is the next host touched.
   under Settings on the OS updates card, or restart it from Host actions", and
   raises an alert that links to OS updates. There, **Allow this time…** and
   **Always allow…** open the review of those hosts with that answer chosen.
+- **Apps that can only run on one host.** An app with no other host it can
+  run on, such as one that needs a USB device on that host, has to stop while
+  the host restarts. A run with nobody there skips that host's restart, as a
+  person has to accept the stop. Mark an app **may stop while its host
+  restarts** to accept it ahead of time: the annotation
+  `homestead.io/host-restart: stop` on its Deployment, or **Host restarts** on
+  the app's page (administrators), which writes the same annotation. Only the
+  value `stop` counts. For an app that Flux or Argo CD applies, set the
+  annotation in git. A StatefulSet moves while another host is Ready, so the mark
+  changes nothing for it. When every app that would have to stop is marked, an
+  update stops them, restarts the host and starts them again. The review of the
+  update lists them ("These apps stop while the host restarts"), and the job and
+  the Timeline name them. The **Restart
+  host…** review shows them set to stop and wait. The mark covers nothing else:
+  VMs, volume copies, data on the host and drain checks stop a restart as before,
+  and an app that can move still moves.
 - **Apps that keep data on the host.** Such an app is away while its host
   restarts. The setting **Restart hosts with apps that keep data on the host**,
   under **Settings** on the OS updates card, lets an update restart that host.
@@ -215,6 +231,20 @@ log says "maintenance: OS update" with how long it took. A reboot inside
 maintenance shows as **rebooted (planned)**; one Homestead didn't cause shows
 as **unexpected reboot**. While a host is in maintenance, its "not ready"
 alert waits.
+
+During a restart, shutdown or OS update Homestead runs, or a cluster shutdown,
+the alerts that only follow from the host being away wait too: its Longhorn
+disks not ready, Longhorn scheduling blocked on it, a volume short of a copy
+that is on that host, and an app that may only run on hosts that include it.
+They are not raised or sent. The Alerts list shows them on one line, such as
+"Expected while node-a restarts · 9", which opens the list. Once the
+maintenance is over, each one has 15 minutes to clear by itself. One that is
+still there is then raised as usual, with its full severity and the time it
+started. If the maintenance runs out, they are raised at once. An alert with
+another cause is raised as before, such as a volume faulted with all its copies
+on other hosts. So is one whose cause Homestead cannot show from what it reads.
+Maintenance a person declares, and Harvester's maintenance mode, hold none of these
+alerts: only the host's own "not ready" alert waits.
 
 #### Declaring maintenance yourself
 

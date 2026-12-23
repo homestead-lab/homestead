@@ -572,7 +572,12 @@
       .filter(row => !person || row.who.toLowerCase() === person).sort((a, b) => b.at - a.at);
     return { rows: rows.slice(offset, offset + limit), offset, limit, more: rows.length > offset + limit, partial: false };
   };
-  responses["/api/alerts"] = {devices:[],log:[],agents:{enabled:true,pending:2},active:scenario === "healthy" ? [] : [
+  responses["/api/alerts"] = {devices:[],log:[],agents:{enabled:true,pending:2},
+    // Held while Homestead restarts a host (homestead_restart_hold): one closed line per host.
+    expected:scenario === "healthy" ? [] : [{host:"harvester-node1",alerts:[
+      {key:"disks:harvester-node1:disk-1",severity:"critical",category:"outage",title:"Longhorn disk is not ready on harvester-node1",body:"Longhorn reports that it is not ready (/var/lib/longhorn). Check the volume copies, because apps depend on healthy copies.",href:"/nodes?node=harvester-node1&section=storage",since:Math.round(Date.now()/1000)-240},
+      {key:"capacity:harvester-node1",severity:"degraded",category:"degraded",title:"Longhorn scheduling is blocked on harvester-node1",body:"The host is not ready in Longhorn",href:"/volumes",since:Math.round(Date.now()/1000)-230}]}],
+    active:scenario === "healthy" ? [] : [
     {key:"health:Disk:harvester-node2/sda",version:"demo-drive-24",severity:"degraded",category:"degraded",title:"Drive harvester-node2/sda needs watching",body:"24 reallocated sectors",href:"/nodes",acknowledged:false},
     {key:"health:Node:harvester-node3",version:"demo-node-down",severity:"critical",category:"outage",title:"Host harvester-node3 is not ready",body:"Kubernetes reports NotReady. Review this host.",href:"/nodes",acknowledged:false},
     {key:"audit:filling-fast",version:"demo-audit-fast",severity:"degraded",category:"degraded",title:"The audit log is filling fast",body:"audit.jsonl filled 10 MiB in 12 minutes: something may be flooding Homestead with requests, and older lines on the data volume are being replaced. The pod log keeps every line.",href:"/settings?tab=about",acknowledged:false}

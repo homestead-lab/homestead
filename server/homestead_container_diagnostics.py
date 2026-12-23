@@ -16,6 +16,7 @@ import urllib.request
 import homestead_capacity_review as REVIEW
 import homestead_console as CONSOLE
 import homestead_host_access as HOSTACCESS
+import homestead_log_view as LOG_VIEW
 import homestead_restarts as RESTARTS
 import homestead_routes as ROUTER
 import homestead_shared as SHARED
@@ -129,6 +130,24 @@ def report(cfg):
                   logs={"current": log(cfg["ns"], pod["metadata"]["name"], name, False, lines),
                         "previous": log(cfg["ns"], pod["metadata"]["name"], name, True, lines)})
     return answer
+
+
+def report_for(role, cfg):
+    """report() as role reads it: below the role that may edit apps, no
+    system namespace, and the logs and container states with their passwords
+    and tokens hidden (homestead_log_view)."""
+    if LOG_VIEW.reads_as_written(role):
+        return report(cfg)
+    if LOG_VIEW.system(cfg.get("ns")):
+        return ROUTER.Reply(403, LOG_VIEW.refusal(cfg.get("ns")))
+    answer = report(cfg)
+    history = answer.get("restart_history")
+    for record in (history.get("records") or []) if isinstance(history, dict) else []:
+        kept = record.get("log_tail")
+        if isinstance(kept, str) and len(kept) >= RESTARTS.LOG_CHARS:
+            # Kept cut to a length, perhaps inside a value: from its first whole line.
+            record["log_tail"] = kept.partition("\n")[2]
+    return LOG_VIEW.in_place(answer)
 
 
 def command_plan(cfg):
@@ -265,7 +284,7 @@ def execute(cfg, user):
 
 
 ROUTES = {
-    ("GET", "/api/container/diagnostics"): ("viewer", lambda r: report({k: v[0] for k, v in r.query.items()})),
+    ("GET", "/api/container/diagnostics"): ("viewer", lambda r: report_for(r.role, {k: v[0] for k, v in r.query.items()})),
     ("POST", "/api/container/command/preview"): ("operator", lambda r: preview(r.body, r.user)),
     ("POST", "/api/container/command"): ("admin", lambda r: execute(r.body, r.user)),
 }

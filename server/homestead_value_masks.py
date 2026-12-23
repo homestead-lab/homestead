@@ -16,8 +16,14 @@ can carry a credential outside a Secret.
     letters and digits, mixed) hides the rest: "#•••";
   - a scheme not on PLAIN_SCHEMES (pbul://, pover://, gotify://, ...)
     shows nothing after "scheme://";
-  - a host named for a notification service (NOTIFY_LABELS: ntfy.*,
-    gotify.*, apprise.*, hooks.*) shows no path;
+  - a host named for a notification service under any of its labels
+    (NOTIFY_LABELS: ntfy.example.com, push.ntfy.example.com, gotify.*,
+    apprise.*, hooks.*) shows no path, however short its topic or token;
+  - on a push receiver (a host with a PUSH_LABELS label, uptime.example.com,
+    or a path through a /push/ segment) a segment of SHORT or more letters
+    and digits, mixed, hides the rest: "https://uptime.example.com/api/push/•••"
+    (the push tokens such monitors hand out are short); elsewhere a segment
+    must be LONG to count as generated, so ordinary addresses stay readable;
   - from a path segment that holds a secret (after /hooks/, /webhooks/,
     /webhook/ or /services/; a bot<digits>: token; an ntfy.sh topic; a word
     a credential goes by; 16 or more characters that look generated) the
@@ -101,11 +107,20 @@ SHOWN_PARAMS = frozenset(("page", "per_page", "limit", "offset", "sort", "order"
 HOOK_SEGMENTS = frozenset(("hooks", "webhooks", "webhook", "services"))
 BOT = re.compile(r"(?i)bot[0-9]+:")
 TOPIC_HOSTS = frozenset(("ntfy.sh",))
-# A host whose first label names a notification service (self-hosted ntfy,
-# Gotify, Apprise, a hooks.* receiver): its whole path is hidden, however
-# short (a topic or an app token). "/(hidden)" is the outage module's own
-# mask (homestead_outage): nothing is left to hide there.
+# A host with a label naming a notification service (self-hosted ntfy,
+# Gotify, Apprise, a hooks.* receiver; any label, push.ntfy.example.com
+# too): its whole path is hidden, however short (a topic or an app token).
+# "/(hidden)" is the outage module's own mask (homestead_outage): nothing
+# is left to hide there.
 NOTIFY_LABELS = frozenset(("ntfy", "gotify", "apprise", "hooks"))
+# A push receiver (a monitor's push address): a host with one of these
+# labels, or a path through a /push/ segment. A short code-like segment
+# there (SHORT) is a token.
+PUSH_LABELS = frozenset(("push", "notify", "uptime", "kuma"))
+PUSH_SEGMENT = re.compile(r"(?i)(?:^|/)push/")
+SHORT = 8
+SHORT_SEGMENT = re.compile(r"[^/]{%d,}" % SHORT)
+LABELS = re.compile(r"[.:]")
 OWN_MASKS = frozenset(("/(hidden)",))
 # Schemes whose addresses are plain host/path addresses. Any other scheme
 # (Apprise and shoutrrr notification addresses: pbul://, pover://,
@@ -234,9 +249,14 @@ def _path_end(path, host):
         if _generated(long.group(0)):
             found.append(long.start())
             break
-    if len(path) > 1 and (host.lower() in TOPIC_HOSTS or host.partition(".")[0].lower() in NOTIFY_LABELS) \
-            and path not in OWN_MASKS:
+    labels = set(LABELS.split(host.lower()))
+    if len(path) > 1 and (host.lower() in TOPIC_HOSTS or labels & NOTIFY_LABELS) and path not in OWN_MASKS:
         found.append(1)
+    if labels & PUSH_LABELS or PUSH_SEGMENT.search(path):
+        for short in SHORT_SEGMENT.finditer(path):
+            if _code_like(short.group(0)):
+                found.append(short.start())
+                break
     return path.rfind("/", 0, min(found) + 1) if found else None
 
 

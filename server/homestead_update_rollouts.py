@@ -14,6 +14,7 @@ import re
 import time
 import urllib.parse
 import homestead_rollout_capacity as ROLLOUT
+import homestead_log_view as LOG_VIEW
 import homestead_shared as SHARED
 
 
@@ -324,13 +325,13 @@ def pull_state(namespace, pod):
     image = (PULL_IMAGE.search(message) or [None, ""])[1] if PULL_IMAGE.search(message) else ""
     if reason == "Pulling":
         return {"state": "pulling", "image": image, "seconds": _event_age(latest),
-                "detail": message[:220]}
+                "detail": LOG_VIEW.message(message, 220)}
     if reason == "Pulled":
         took = PULL_TOOK.search(message)
         return {"state": "pulled", "image": image, "seconds": _event_age(latest),
-                "took": took.group(1) if took else "", "detail": message[:220]}
+                "took": took.group(1) if took else "", "detail": LOG_VIEW.message(message, 220)}
     return {"state": "failed", "image": image, "seconds": _event_age(latest),
-            "detail": message[:220]}
+            "detail": LOG_VIEW.message(message, 220)}
 STUCK_REASONS = {"FailedAttachVolume", "FailedMount", "FailedScheduling"}
 STUCK_AFTER = 180
 # What a failed pull's last words mean. containerd nests its errors - "failed
@@ -367,7 +368,7 @@ def explain_unplaced(message, own_service_ports=()):
     """What the scheduler's refusal means, and what to do about it. The
     message counts nodes by reason ("0/1 nodes are available: 1 node(s)
     didn't have free ports ..."); the reasons are what matter."""
-    text = " ".join(str(message or "").split())
+    text = LOG_VIEW.text(" ".join(str(message or "").split()))
     if "free ports" in text:
         if own_service_ports:
             ports = ", ".join(str(p) for p in own_service_ports)
@@ -402,7 +403,7 @@ def _why_waiting(ns, pod):
     if not events:
         return None
     latest = max(events, key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "")
-    message = " ".join(str(latest.get("message") or latest.get("reason") or "").split())[:300]
+    message = _event_text(latest)
     found = {"message": message, "stuck": latest.get("reason") in STUCK_REASONS and age >= STUCK_AFTER}
     if latest.get("reason") == "FailedScheduling":
         found["message"] = f"cannot be placed: {explain_unplaced(message)}"
@@ -448,7 +449,7 @@ UNATTACHED = re.compile(r"unattached volumes=\[[^\]\s]")
 OTHER_CAUSE = re.compile(r"driver driver\.longhorn\.io|invalid controller count|not ready for workloads|faulted"
                          r"|already attached|attached to another node|Multi-Attach", re.I)
 def _event_text(event):
-    return " ".join(str(event.get("message") or event.get("reason") or "").split())[:300]
+    return LOG_VIEW.message(" ".join(str(event.get("message") or event.get("reason") or "").split()), 300)
 def _stale_session(pod, events, latest):
     """The stale iSCSI session that keeps this pod's volume from attaching:
     Kubernetes' newest attach failure names a volume, with no other cause in
@@ -513,7 +514,7 @@ def progress(ns, name, dep=None):
                 why = explain_pull(waiting.get("message"))
                 waits.append({"container": cs.get("name", ""), "init": cs.get("name") in init_names,
                               "reason": waiting.get("reason", "Waiting"),
-                              "message": (why or waiting.get("message", ""))[:400]})
+                              "message": LOG_VIEW.message(why or waiting.get("message"), 400)})
                 if waiting.get("reason") in fatal:
                     problems.append(f"{pod['metadata']['name']}: {'init ' if cs.get('name') in init_names else ''}{cs.get('name', '')}: {waiting.get('reason')}" + (f" - {why}" if why else ""))
         row = {"name": pod["metadata"]["name"], "phase": pod.get("status", {}).get("phase", ""),
@@ -535,7 +536,7 @@ def progress(ns, name, dep=None):
         pod_rows.append(row)
     for condition in status.get("conditions", []) or []:
         if condition.get("type") == "Progressing" and condition.get("status") == "False":
-            problems.append(condition.get("message") or condition.get("reason") or "rollout failed")
+            problems.append(LOG_VIEW.text(condition.get("message") or condition.get("reason") or "rollout failed"))
     # During a maxSurge rollout, an old ready pod can satisfy readyReplicas while
     # the new updated pod is still pulling. Do not declare success until the
     # surge pod has replaced it and every desired updated replica is available.

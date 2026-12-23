@@ -44,6 +44,7 @@ import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
 import homestead_heartbeats as HEARTBEATS
 import homestead_lhrebuild as LHREBUILD
+import homestead_log_view as LOG_VIEW
 import homestead_logalerts as LOGALERTS
 import homestead_loop_health as LOOP_HEALTH
 import homestead_mcp as MCP
@@ -670,14 +671,15 @@ def _resource(request):
     arg = lambda key: (q.get(key) or [""])[0]
     # Secret-bearing fields (Helm values, cloud-init, any custom resource's
     # spec, an address's credentials) go only to the role that may reveal a
-    # Secret; everyone else gets each field's name.
-    need = ROUTES[("GET", "/api/resources/reveal")][0]
+    # Secret; everyone else gets each field's name. A role that may not edit
+    # apps reads the rest with passwords and tokens hidden, as in logs.
+    need, plain = ROUTES[("GET", "/api/resources/reveal")][0], LOG_VIEW.reads_as_written(request.role)
     if p == "/api/resources/list":
         return RESOURCES.list_objects(arg("group"), arg("version"), arg("resource"), arg("ns"),
-                                      see_values=AUTH.allows(request.role, need))
+                                      see_values=AUTH.allows(request.role, need), plain=plain)
     return RESOURCES.get_object(arg("group"), arg("version"), arg("resource"), arg("ns"), arg("name"),
                                 reveal=p.endswith("reveal"), see_values=AUTH.allows(request.role, need),
-                                reveal_role=need)
+                                reveal_role=need, plain=plain)
 
 
 def _push_test(request):

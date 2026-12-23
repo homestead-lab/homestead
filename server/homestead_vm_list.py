@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import homestead_icons as ICONS
+import homestead_log_view as LOG_VIEW
 import homestead_logos as LOGOS
 import homestead_names as NAMES
 import homestead_value_masks as MASKS
@@ -100,7 +101,7 @@ def _why_not_filling(ns, dv):
                           "restart the node service, then recreate the failed importer pod. Keep the disk PVC and DataVolume.")
     seen, out = set(), []
     for reason in reasons:
-        text = MASKS.cut(MASKS.squeeze(reason), 240)
+        text = LOG_VIEW.cut(MASKS.squeeze(reason), 240)
         if text not in seen:
             seen.add(text)
             out.append(text)
