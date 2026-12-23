@@ -191,12 +191,16 @@ async function applyDeepLink(v, params) {
   open();
 }
 
+let dashAsked = null;
 function go(v, options = {}) {
+  window.askCancel?.();
   if (STATE.view === "dash" && window.Dashboard?.editing() && !options.leave) {
     if (v === "dash") return;
+    const asked = dashAsked = {};
     Dashboard.leave().then(ok => {
       if (ok) go(v, { ...options, leave: true });
-      else if (options.fromLocation) window.history.replaceState({view:"dash"}, "", HomesteadRouter.urlFor("dash", routeParamsForView("dash")));
+      // Back again while this was asked: the next question's answer decides the address.
+      else if (asked === dashAsked && HomesteadRouter.resolve(window.location.pathname).view !== "dash") window.history.replaceState({view:"dash"}, "", HomesteadRouter.urlFor("dash", routeParamsForView("dash")));
     });
     return;
   }

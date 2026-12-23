@@ -49,7 +49,9 @@ if ("serviceWorker" in navigator) {
     if (event.data?.type !== "homestead-open") return;
     // The same door as the job tray: the item a job is about is found on its
     // page, never made the site-wide search.
-    // Its job is this cluster's, whatever row was clicked before.
+    // Its job is this cluster's, whatever row was clicked before, so a question
+    // still open about that row is answered with Cancel.
+    window.askCancel?.();
     window.fleetHere?.();
     window.openOperation(event.data.href);
   });

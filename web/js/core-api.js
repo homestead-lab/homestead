@@ -69,7 +69,8 @@ async function api(path, opts) {
     const timeout = AbortSignal.timeout(opts.timeout), other = opts.signal || page;
     opts = { ...opts, signal: other ? eitherSignal(timeout, other) : timeout };
   } else if (page) opts = { ...opts, signal: page };
-  // Linked clusters: which one this goes to (fleet.js).
+  // Linked clusters: which one this goes to, and whose a later step is (fleet.js).
+  const asked = window.fleetAsked?.(opts);
   if (window.fleetRoute) ({ path, opts } = window.fleetRoute(path, opts || {}));
   const diagnostic = window.HomesteadRecorder?.request(path, opts);
   if (diagnostic) opts = { ...opts, headers: { ...opts?.headers, ...diagnostic.headers } };
@@ -77,6 +78,7 @@ async function api(path, opts) {
   try { r = await fetch(path, opts); }
   catch (error) {
     const left = readOnly && startedAt !== window.NAV_TOKEN;
+    if (!left) window.fleetAnswered?.(asked);
     diagnostic?.done(0, undefined, left && error?.name === "AbortError");
     // A connection that broke after you left the page is for a page nobody is
     // looking at too: dropped like a late answer, so its error is not shown on
@@ -101,6 +103,7 @@ async function api(path, opts) {
     if (left) return abandoned();
     throw error;
   }
+  if (!readOnly || startedAt === window.NAV_TOKEN) window.fleetAnswered?.(asked, r.ok);
   diagnostic?.done(r.status, b?.operation?.id);
   if (readOnly && startedAt !== window.NAV_TOKEN) return abandoned();
   if (!r.ok) throw Object.assign(new Error((b && b.error) || r.statusText), { status: r.status, body: b });

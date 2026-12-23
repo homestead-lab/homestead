@@ -161,12 +161,13 @@ window.nodePowerRemoveOrphansConfirm = async (i, from) => {
   const { plan, again } = orphanReview(from);
   const row = nodePowerDrainBlockers(plan)[i];
   if (!row || !row.can_remove) return toast("Review the host again", "bad");
+  const fleetSend = window.fleetAction?.() || api;
   const button = $("#pw_orphans_remove");
   const label = button?.textContent;
   if (button) { button.disabled = true; button.textContent = "Removing…"; }
   let r;
   try {
-    r = await api("/api/node/orphans/remove", { method: "POST", headers: { "Content-Type": "application/json" },
+    r = await fleetSend("/api/node/orphans/remove", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ node: plan.node, records: (row.records || []).map(x => ({ name: x.name, uid: x.uid, resourceVersion: x.resourceVersion })) }) });
   } catch (e) {
     if (button) { button.disabled = false; button.textContent = label; }
@@ -175,6 +176,7 @@ window.nodePowerRemoveOrphansConfirm = async (i, from) => {
   const refused = r.refused || [];
   toast(refused.length ? `Removed ${r.removed.length} and kept ${refused.length}: ${refused.map(x => `${x.name} (${x.why})`).join("; ")}`
     : `Removed ${plural(r.removed.length, "leftover record")}`, refused.length ? "warn" : "ok");
+  if (fleetSend.left?.()) return;   // its review was left with the page
   // Back to the review before it is drawn again, so Back can't bring back
   // the old review (its ticks) or this spent dialog.
   modalBack();

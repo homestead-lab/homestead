@@ -224,11 +224,12 @@ window.evacuateNode = async node => {
     ReadWriteOnce volumes they restart one at a time, so this is not instant.</div>` : ""}`);
 };
 window.doEvacuate = async node => {
+  const fleetSend = window.fleetAction?.() || api;  // cordon and drain are one action
   try {
     const allow = !!$("#ev_allow")?.checked;
-    await api("/api/node/cordon", { method: "POST", headers: { "Content-Type": "application/json" },
+    await fleetSend("/api/node/cordon", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ node, cordon: true }) });
-    const r = await api("/api/node/drain", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await fleetSend("/api/node/drain", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ node, allow_stranded: allow }) });
     toast(`Cordoned and evicted ${plural(r.evicted.length, "pod")}`, "ok");
     closeModal(); setTimeout(() => refresh(true), 1800);

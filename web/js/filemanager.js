@@ -13,12 +13,14 @@ const FM_CHUNK = 3 * 1024 * 1024;
 
 function fmHeaders() {
   const headers = { "Content-Type": "application/json" };
-  const cluster = window.FLEET?.target || window.FLEET?.view?.self;
+  const cluster = window.fleetHeld?.() || window.FLEET?.view?.self;
   if (cluster) headers["X-Homestead-Cluster"] = cluster;
   return headers;
 }
-const fmPost = (path, body) => api(path, { method: "POST", headers: fmHeaders(), body: JSON.stringify(body) });
-const fmGet = path => api(path, { keep: true, headers: fmHeaders() });
+// Work of several requests reads its headers once, before the first: it stays on its
+// cluster when the page is left meanwhile.
+const fmPost = (path, body, headers = fmHeaders()) => api(path, { method: "POST", headers, body: JSON.stringify(body) });
+const fmGet = (path, headers = fmHeaders()) => api(path, { keep: true, headers });
 const fmQuery = (pane, extra = {}) => new URLSearchParams({ namespace: pane.namespace, pvc: pane.pvc, ...extra }).toString();
 const fmJoin = (folder, name) => (folder ? `${folder}/${name}` : name);
 const fmOther = () => FM.panes[1 - FM.active];
@@ -106,9 +108,9 @@ async function fmLoad(index, path) {
   pane.state = pane.listing ? "loading" : "starting";
   fmPaintPane(index);
   try {
-    const listing = await fmGet(pane.snapshot
-      ? `/api/snapshot-files/list?${new URLSearchParams({ namespace: pane.snapshot.namespace, session: pane.snapshot.session, path: pane.path })}`
-      : `/api/files/entries?${fmQuery(pane, { path: pane.path })}`);
+    const listing = await (pane.snapshot
+      ? fmGet(`/api/snapshot-files/list?${new URLSearchParams({ namespace: pane.snapshot.namespace, session: pane.snapshot.session, path: pane.path })}`)
+      : fmGet(`/api/files/entries?${fmQuery(pane, { path: pane.path })}`));
     if (!FM.open || FM.panes[index] !== pane) return;
     Object.assign(pane, { listing, path: listing.path || "", state: "ready", error: "" });
     pane.selected = new Set([...pane.selected].filter(name => listing.entries.some(e => e.name === name)));
@@ -261,7 +263,7 @@ async function fmDo(label, work, refresh = [FM.active]) {
   catch (e) { toast(e.message, "bad"); }
   finally {
     FM.busy = "";
-    await Promise.all([...new Set(refresh)].map(i => fmLoad(i)));
+    if (FM.open) await Promise.all([...new Set(refresh)].map(i => fmLoad(i)));
   }
 }
 const fmTarget = () => { const pane = FM.panes[FM.active]; return { namespace: pane.namespace, pvc: pane.pvc }; };
@@ -314,11 +316,11 @@ window.fmPermissions = () => {
         <div class="dim xs">Now ${esc(first.user)}:${esc(first.group)}. Containers usually run as a numbered user. Fix ownership, on the volume, finds the user its app runs as.</div>`)}</div>
     ${folders ? `<label class="switch"><input type="checkbox" id="fm_recursive"> <span>Also everything inside the folders</span></label>` : ""}
     ${UI.actions(`${UI.button("Apply", "fmPanelGo()", { kind: "pri" })}${UI.button("Cancel", "fmPanel()", { attrs: 'data-dialog-dismiss="true"' })}`)}`, async () => {
-    const recursive = !!$("#fm_recursive")?.checked, paths = fmPaths();
+    const recursive = !!$("#fm_recursive")?.checked, paths = fmPaths(), target = fmTarget(), headers = fmHeaders();
     const newMode = $("#fm_mode").value.trim(), uid = $("#fm_uid").value.trim(), gid = $("#fm_gid").value.trim();
-    if (newMode !== mode || recursive) await fmPost("/api/files/mode", { ...fmTarget(), paths, mode: newMode, recursive });
+    if (newMode !== mode || recursive) await fmPost("/api/files/mode", { ...target, paths, mode: newMode, recursive }, headers);
     if (uid !== String(first.uid ?? "") || gid !== String(first.gid ?? "") || (recursive && uid)) {
-      await fmPost("/api/files/owner", { ...fmTarget(), paths, uid, gid, recursive });
+      await fmPost("/api/files/owner", { ...target, paths, uid, gid, recursive }, headers);
     }
   }, fmBoth());
 };
@@ -357,7 +359,7 @@ window.fmDownload = () => {
   const pane = FM.panes[FM.active], snap = pane.snapshot;
   const query = new URLSearchParams(snap ? { namespace: snap.namespace, session: snap.session } : { namespace: pane.namespace, pvc: pane.pvc });
   fmPaths().forEach(path => query.append("path", path));
-  const cluster = window.FLEET?.target || window.FLEET?.view?.self;
+  const cluster = window.fleetHeld?.() || window.FLEET?.view?.self;
   if (cluster) query.set("hs_cluster", cluster);
   const link = Object.assign(document.createElement("a"), { href: `${snap ? "/api/snapshot-files/download" : "/api/files/download"}?${query}`, download: "" });
   document.body.appendChild(link); link.click(); link.remove();
@@ -376,6 +378,7 @@ window.fmUpload = async (index, input) => {
   if (clashes.length && !(await ask(`${clashes.join(", ")} ${clashes.length === 1 ? "is" : "are"} already here. Replace ${clashes.length === 1 ? "it" : "them"}?`, { title: "Replace files", ok: "Replace files" }))) return;
   const total = files.reduce((sum, f) => sum + f.size, 0);
   let sent = 0;
+  const headers = fmHeaders();
   fmDo("Uploading…", async () => {
     for (const file of files) {
       let token = "", offset = 0;
@@ -388,7 +391,7 @@ window.fmUpload = async (index, input) => {
           reader.readAsDataURL(piece);
         });
         const final = offset + piece.size >= file.size;
-        const answer = await fmPost("/api/files/upload", { ...target, path: folder, name: file.name, data, offset, final, token });
+        const answer = await fmPost("/api/files/upload", { ...target, path: folder, name: file.name, data, offset, final, token }, headers);
         token = answer.token; offset = answer.received; sent += piece.size;
         FM.busy = `Uploading ${file.name} · ${Math.round(sent * 100 / Math.max(1, total))}%`; fmPaintActions();
         fmTouch(true);
@@ -404,8 +407,9 @@ window.fmTransfer = async move => {
   const to = { namespace: other.namespace, pvc: other.pvc, path: other.path };
   const paths = fmPaths(), what = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} entries`;
   if (move && !(await ask(`Move ${what} to ${to.pvc}/${to.path}? ${fmSameVolume(from, to) ? "" : "It is copied there first, and the originals are removed only once the copy is complete."}`, { title: "Move files", ok: "Move files" }))) return;
+  const headers = fmHeaders();
   fmDo(`${move ? "Moving" : "Copying"} ${what}…`, async () => {
-    const answer = await fmPost("/api/files/transfer", { from, to, paths, move });
+    const answer = await fmPost("/api/files/transfer", { from, to, paths, move }, headers);
     if (answer.done) return;
     let job = answer.job;
     // Closing now asks first: the server keeps both helpers until it ends.
@@ -414,7 +418,7 @@ window.fmTransfer = async move => {
       while (job.status === "running") {
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (!FM.open) return;
-        job = await fmGet(`/api/files/transfer?id=${encodeURIComponent(job.id)}`);
+        job = await fmGet(`/api/files/transfer?id=${encodeURIComponent(job.id)}`, headers);
         FM.busy = `${move ? "Moving" : "Copying"} ${what} to ${to.pvc} · ${fileSize(job.bytes)}`; fmPaintActions();
         fmTouch(true);
       }
@@ -477,9 +481,10 @@ window.fmRestoreRun = async () => {
   const { body, plan } = restore, count = plan.adds.length + plan.replaces.length, what = `${count} ${count === 1 ? "entry" : "entries"}`;
   FM.restore = null;
   fmPanel();
+  const headers = fmHeaders();
   let answer;
   try {
-    answer = await fmPost("/api/snapshot-files/restore", { ...body, review_token: plan.review_token });
+    answer = await fmPost("/api/snapshot-files/restore", { ...body, review_token: plan.review_token }, headers);
   } catch (e) {
     if (e.status === 409 && e.body?.plan) {
       FM.restore = { body, plan: e.body.plan };
@@ -495,7 +500,7 @@ window.fmRestoreRun = async () => {
     while (job.status === "running") {
       await new Promise(resolve => setTimeout(resolve, 1500));
       if (!FM.open) return;
-      job = await fmGet(`/api/files/transfer?id=${encodeURIComponent(job.id)}`);
+      job = await fmGet(`/api/files/transfer?id=${encodeURIComponent(job.id)}`, headers);
       FM.busy = `${job.title || "Restoring"} · ${fileSize(job.bytes)}`; fmPaintActions();
       fmTouch(true);
     }
@@ -528,16 +533,16 @@ window.fmEdit = async (index, name) => {
   }
   if (window.applyRole) applyRole();
 };
-window.fmSave = async (ignoreSyntax = false) => {
+window.fmSave = async (ignoreSyntax = false, headers = fmHeaders()) => {
   const editing = FM.editing, pane = FM.panes[editing.index];
   const content = editing.editor ? editing.editor.getValue() : $("#fm_plain").value;
   try {
-    const result = await fmPost("/api/files/write", { namespace: pane.namespace, pvc: pane.pvc, path: editing.path, content, revision: editing.revision, ignore_syntax: ignoreSyntax });
+    const result = await fmPost("/api/files/write", { namespace: pane.namespace, pvc: pane.pvc, path: editing.path, content, revision: editing.revision, ignore_syntax: ignoreSyntax }, headers);
     Object.assign(editing, { revision: result.revision, dirty: false });
     const state = $("#fm_editstate"); if (state) state.textContent = `saved ${fmtClock(Date.now())}`;
     toast(result.message || "Saved", "ok");
   } catch (e) {
-    if (/^(JSON is invalid|YAML cannot)/.test(e.message) && (await ask(`${e.message}\n\nSave it anyway?`, { title: "Save anyway?", ok: "Save anyway" }))) return fmSave(true);
+    if (FM.open && /^(JSON is invalid|YAML cannot)/.test(e.message) && (await ask(`${e.message}\n\nSave it anyway?`, { title: "Save anyway?", ok: "Save anyway" }))) return fmSave(true, headers);
     toast(e.message, "bad");
   }
 };

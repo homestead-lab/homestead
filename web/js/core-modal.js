@@ -4,6 +4,7 @@
    is dismissed or a newer failure replaces it, so a person who looked away
    still sees why; anything else politely, for a few seconds. */
 function toast(msg, kind = "") {
+  if (kind === "bad" && globalThis.fleetRefusal?.(msg)) return;   // said in its own words (fleet.js)
   const box = $("#toast");
   if (kind === "bad") [...box.children].filter(old => old.dataset.stays).forEach(old => old.remove());
   const d = document.createElement("div");
@@ -60,6 +61,7 @@ if (window.ResizeObserver && $("#jobTray")) {
 }
 // Late reads must not overwrite a different dialog, including a reopened copy.
 function modal(t, h, wide, contextClass = "") {
+  window.fleetStay?.();   // not for a linked cluster's action whose page was left (fleet.js)
   window.dialogRevision = (window.dialogRevision || 0) + 1;
   const opening = !modalIsOpen(), retitled = $("#mtitle").textContent !== t;
   if (opening) MODAL_OPENER = document.activeElement;
@@ -565,6 +567,7 @@ window.pushModal = pushModal;
    (deleting data, CONTRIBUTING) is the name to type before the main button
    answers. */
 function askDialog(message, { title = "", ok = "", cancel = "", danger = false, input = null, typed = "" } = {}) {
+  if (window.fleetMoved?.()) return Promise.resolve(input ? null : false);
   return new Promise(resolve => {
     const layer = document.createElement("div");
     layer.className = "askdlg";
@@ -628,6 +631,8 @@ function askDialog(message, { title = "", ok = "", cancel = "", danger = false, 
     (field || name || layer.querySelector('[data-a="yes"]')).focus();
   });
 }
+/* A question is about the page it was asked on: leaving the page answers every open one with Cancel (go). */
+window.askCancel = () => document.querySelectorAll('.askdlg [data-a="no"]').forEach(button => button.click());
 window.ask = (message, options = {}) => askDialog(message, options);
 window.askText = (message, value = "", options = {}) => askDialog(message, { ...options, input: { value, placeholder: options.placeholder } });
 

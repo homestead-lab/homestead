@@ -138,10 +138,31 @@ is on. The bell, the job tray and the sidebar are this cluster's: on a linked
 host's page they set its cluster aside, and the next click in the page, its
 buttons in the top bar included, takes it up again. What the page reads or draws
 for itself later, after a wait or on a timer, goes through `fleetOwnPage()`, so
-the bell does not change whose it is. An action of several requests keeps the
-cluster it began on (`cancelTo` in `operations.js`). What a dialog adds straight
+the bell does not change whose it is. What a dialog adds straight
 to the page's body, such as the list of free addresses or a download's link, is
 named in `FLEET_FLOATING`, or a click there ends the hold.
+
+An action stays with the cluster it was started on, also when another page is
+opened or something else is clicked before it is finished:
+
+- **A question** (`ask()`) is answered with Cancel by `go()`, and by a tapped
+  notification.
+- **An action of several requests** takes
+  `const fleetSend = window.fleetAction?.() || api;` before its first wait and uses
+  `fleetSend()` for each. `fleetSend.left()` says that the page was changed since, so a
+  review that would follow is not opened. The file manager's work reads
+  `fmHeaders()` once for the same reason, and cancelling a job uses `cancelTo`
+  in `operations.js`. `tests/fleet-action.test.js` fails on an action with
+  several writes that does neither.
+- **Whatever else follows an answer**, such as a dialog that is read before it opens,
+  or the list a saved item is in: when another cluster is acted on by then, a dialog,
+  a question or a request that names no cluster is refused (`fleetStay()`). The
+  page says that it was not opened, and after a write that the request itself was
+  answered. It says nothing when another row was chosen instead of a dialog still
+  being read. An answer for the cluster now acted on ends the refusal. This covers
+  what runs straight after the answer, not what waits for something else first, such
+  as a timer. What a page reads for itself with `fleetOwnPage()` or `{ home: true }`
+  is not refused, and its ordinary reads are dropped when it is left.
 
 While a linked cluster is the target, the caller says whose a request is, and
 `fleetRoute` in `api()` sends it there:
