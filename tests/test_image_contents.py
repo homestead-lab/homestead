@@ -31,7 +31,29 @@ def excluded(path, rules):
     return verdict
 
 
+def external_bases(dockerfile):
+    """Each FROM that names an image from a registry, not scratch or an earlier stage."""
+    stages, bases = set(), []
+    for line in dockerfile.splitlines():
+        match = re.match(r"FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$", line.strip(), re.IGNORECASE)
+        if not match:
+            continue
+        image, stage = match.group(1), match.group(2)
+        if image != "scratch" and image.lower() not in stages:
+            bases.append(image)
+        if stage:
+            stages.add(stage.lower())
+    return bases
+
+
 class ImageContentTests(unittest.TestCase):
+    def test_every_base_image_has_a_readable_tag_and_a_digest(self):
+        bases = external_bases((ROOT / "Dockerfile").read_text(encoding="utf-8"))
+        self.assertTrue(bases, "the Dockerfile builds on nothing?")
+        for base in bases:
+            with self.subTest(base=base):
+                self.assertRegex(base.rsplit("/", 1)[-1], r"^[^:@]+:[\w.-]+@sha256:[0-9a-f]{64}$")
+
     def test_every_copied_path_reaches_the_build(self):
         rules = ignore_rules()
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

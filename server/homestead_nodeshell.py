@@ -77,6 +77,8 @@ def body(node, until=None):
             "spec": {"nodeName": node, "hostPID": True, "hostIPC": True, "hostNetwork": True,
                      "restartPolicy": "Never", "terminationGracePeriodSeconds": 1,
                      "activeDeadlineSeconds": LIFETIME,
+                     # The shell works on the host itself; the pod needs no API access.
+                     "automountServiceAccountToken": False,
                      "tolerations": [{"operator": "Exists"}],
                      "containers": [{"name": "shell", "image": IMAGE, "command": ["sh", "-c", f"trap 'exit 0' TERM; sleep {LIFETIME} & wait"],
                                      "securityContext": {"privileged": True, "runAsUser": 0},

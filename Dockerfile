@@ -1,4 +1,6 @@
-FROM python:3.12-alpine
+# A fixed version, named by the digest of its multi-architecture list (amd64 and
+# arm64). A new Python patch release needs a new digest here.
+FROM python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
 
 # Homestead and its host helpers do not use SQLite. Remove both Python
 # bindings and let apk drop the unused library. Keep the official image's

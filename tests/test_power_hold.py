@@ -365,6 +365,21 @@ class ForcedSendTests(unittest.TestCase):
             HOLD.choose([db], {})
 
 
+class PowerHelperTests(unittest.TestCase):
+    def test_the_power_helper_starts_without_a_cluster_token(self):
+        for action in ("reboot", "shutdown"):
+            with self.subTest(action=action):
+                sent = []
+
+                def create(method, path, body):
+                    sent.append(body)
+                    return {"metadata": {**body["metadata"], "uid": "uid-1"}}
+                with mock.patch.object(LC, "ksend", create), mock.patch.object(LC, "_bust", lambda *a: None), \
+                     mock.patch.object(NODE_ACTIONS.SELF, "NS", "lab"):
+                    NODE_ACTIONS._send_power("k1", action, [], {}, lambda *a, **k: None)
+                self.assertIs(False, sent[0]["spec"].get("automountServiceAccountToken"))
+
+
 class OrderTests(unittest.TestCase):
     """Single host: the review is rechecked before anything stops. Several
     hosts: cordon, then stop and move, then drain what is left."""
