@@ -42,6 +42,8 @@ def own_group(ns, name):
 
 
 def _dns_name(value, label="name"):
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{label} must be text")
     value = (value or "").strip().lower()
     if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", value):
         raise ValueError(f"{label} must use lowercase letters, numbers and dashes")

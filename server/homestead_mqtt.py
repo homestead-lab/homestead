@@ -530,6 +530,7 @@ def control_items():
     anything in the platform's namespaces, never. A list that cannot be read
     raises Unread, never stands for none."""
     import homestead_api_v1 as API_V1
+    import homestead_host_access as HOSTACCESS
     import homestead_workloads as WORKLOADS
     out, unread = [], {}
     try:
@@ -544,7 +545,8 @@ def control_items():
         for v in API_V1.ctx["vms"]():
             out.append({"id": f"vm:{v['ns']}/{v['name']}", "kind": "vm", "ns": v["ns"], "name": v["name"],
                         "on": bool(v.get("running")),
-                        "refused": "it runs in a system namespace" if v["ns"] in WORKLOADS.SYS_NS else ""})
+                        "refused": "it runs in a system namespace" if v["ns"] in WORKLOADS.SYS_NS
+                        else "it is part of Homestead" if HOSTACCESS.reserved_name(v["name"]) else ""})
     except Exception as error:
         unread["vm"] = _why(error)
     if unread:

@@ -12,6 +12,8 @@ import secrets
 import urllib.error
 
 import homestead_capacity_review as CAPACITY_REVIEW
+import homestead_host_access as HOSTACCESS
+import homestead_image_address as IMAGE_ADDRESS
 import homestead_imports as IMP
 import homestead_vm_create as VM_CREATE
 import homestead_ipam as IPAM
@@ -56,6 +58,7 @@ def bind(_kget, _ksend, default_ns, dns_name, review_context, app_settings, defa
 def vm_power_capacity_plan(body):
     ns = _dns_name(body.get("ns", DEFAULT_NS), "namespace")
     name = _dns_name(body.get("name"), "VM name")
+    HOSTACCESS.require_vm_target(ns, name)
     action = body.get("action")
     if action not in ("start", "restart", "reset", "unpause"):
         raise ValueError("Only Start, Restart, Reset and Resume need a VM capacity review")
@@ -103,6 +106,7 @@ def preview_vm_power(body):
 
 
 def reviewed_vm_power(body):
+    HOSTACCESS.require_vm_target(_dns_name(body.get("ns", DEFAULT_NS), "namespace"), _dns_name(body.get("name"), "VM name"))
     if body.get("action") in ("stop", "force-stop", "pause"):
         return _reviewed_vm_power(body)
     # Serialize local dispatches through the durable intent becoming visible.
@@ -144,6 +148,10 @@ def vm_create_configuration(body, *, preview=False):
     cfg = copy.deepcopy(body)
     cfg["namespace"] = _dns_name(cfg.get("namespace", DEFAULT_NS), "namespace")
     cfg["name"] = _dns_name(cfg.get("name"), "VM name")
+    HOSTACCESS.require_vm_target(cfg["namespace"], cfg["name"])
+    if not cfg.get("store_id"):
+        # A catalogue image's address is Homestead's choice; one typed in is checked.
+        IMAGE_ADDRESS.require(cfg.get("image_url"), cfg["namespace"])
     if cfg.get("isolated") is not True and not cfg.get("mac"):
         if not preview:
             raise ValueError("Review VM creation first so its generated MAC is fixed")
@@ -344,6 +352,7 @@ def prepare_vm_edit(body):
         raise ValueError("Save the VM edit first, then review Restart separately against its saved resources")
     ns = _dns_name(body.get("ns", DEFAULT_NS), "namespace")
     name = _dns_name(body.get("name"), "VM name")
+    HOSTACCESS.require_vm_target(ns, name)
     prepared = VM_EDIT.prepare_edit(ns, name, body)
     VM_EDIT._recheck_edit(prepared)
     return prepared
@@ -384,6 +393,10 @@ def reviewed_vm_edit(body):
 def vm_cluster_configuration(body, *, preview=False):
     cfg = copy.deepcopy(body)
     cfg["namespace"] = _dns_name(cfg.get("namespace") or DEFAULT_NS, "namespace")
+    # K3SC.plan names the VMs after the name trimmed and lowercased: check that.
+    HOSTACCESS.require_vm_target(cfg["namespace"], str(cfg.get("name") or "").strip().lower())
+    if not cfg.get("image_id") and cfg.get("image_url") not in (None, "", K3SC.UBUNTU):
+        IMAGE_ADDRESS.require(cfg["image_url"], cfg["namespace"])
     built = K3SC.plan(cfg)
     cfg["name"] = built["name"]
     if preview:
@@ -507,6 +520,7 @@ def reviewed_vm_cluster(body):
 
 def _power_preview_route(request):
     b = request.body
+    HOSTACCESS.require_vm_target(_dns_name(b.get("ns") or DEFAULT_NS, "namespace"), _dns_name(b.get("name"), "VM name"))
     if b.get("action") in ("start", "restart", "reset"):
         ISOS.unlock(b.get("ns") or DEFAULT_NS)      # before it is reviewed, so the review sees it
     return preview_vm_power(b)

@@ -60,7 +60,8 @@ VERSION = {"major": "1", "minor": "31", "gitVersion": "v1.31.4+k3s1", "gitCommit
            "buildDate": "2025-01-01T00:00:00Z", "goVersion": "go1.22.9", "compiler": "gc", "platform": "linux/amd64"}
 # Kinds with no namespace: the API server deletes these as a collection without one.
 CLUSTER_SCOPED = {"nodes", "namespaces", "persistentvolumes", "storageclasses", "clusterroles", "clusterrolebindings",
-                  "customresourcedefinitions", "priorityclasses", "volumesnapshotclasses", "ingressclasses", "runtimeclasses"}
+                  "customresourcedefinitions", "priorityclasses", "volumesnapshotclasses", "ingressclasses", "runtimeclasses",
+                  "servicecidrs"}
 # Resources whose name in the path is not the kind made plural.
 PLURALS = {"endpoints": "endpoints", "networkattachmentdefinition": "network-attachment-definitions",
           "nodemetrics": "nodes", "podmetrics": "pods"}

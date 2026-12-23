@@ -214,6 +214,7 @@ def set_vm_monitoring(b):
     """How a VM is monitored: automatic, a port, a web page on a port, or off.
     An annotation on the VM, so it does not restart."""
     ns, name = _dns_name(b.get("ns"), "namespace"), _dns_name(b.get("name"), "VM name")
+    HOSTACCESS.require_vm_target(ns, name)
     mode = b.get("mode")
     # Automatic on a VM tries the usual ports; a port belongs to the other two.
     value = UPTIME.check_setting(mode, b.get("path"), b.get("port") if mode in ("tcp", "http") else None)
@@ -503,6 +504,7 @@ def set_schedule(b):
         path = f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"
     elif kind == "vm":
         name = _dns_name(b.get("name"), "VM name")
+        HOSTACCESS.require_vm_target(ns, name)
         path = f"/apis/kubevirt.io/v1/namespaces/{ns}/virtualmachines/{name}"
     else:
         raise ValueError("a schedule is for an app or a VM")

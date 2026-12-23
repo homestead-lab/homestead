@@ -12,6 +12,7 @@ import time
 import homestead_api_v1 as API_V1
 import homestead_deploy_appstore as APPSTORE
 import homestead_helm as HELM
+import homestead_host_access as HOSTACCESS
 import homestead_icons as ICONS
 import homestead_vm_create as VM_CREATE
 import homestead_ipam as IPAM
@@ -59,6 +60,7 @@ def set_vm_logos(b):
     plans = []
     for item in items:
         ns, name = _dns_name(item.get("ns"), "namespace"), _dns_name(item.get("name"), "VM name")
+        HOSTACCESS.require_vm_target(ns, name)
         source, os_key = str(item.get("icon") or "").strip(), str(item.get("os") or "").strip()
         if source and not source.startswith(("https://", "http://")):
             raise ValueError("a logo is a public http:// or https:// address")
@@ -152,6 +154,7 @@ def api_vm_power(ns, name, action):
     # The API says force-off; the app and KubeVirt call it force-stop.
     action = "force-stop" if action == "force-off" else action
     body = {"ns": _dns_name(ns, "namespace"), "name": _dns_name(name, "VM name"), "action": action}
+    HOSTACCESS.require_vm_target(body["ns"], body["name"])
     if action in ("stop", "force-stop"):
         result = VM_REVIEW.reviewed_vm_power(body)
         _cache.pop("vms", None)
