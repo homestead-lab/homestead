@@ -186,9 +186,16 @@ class CancelWhileDrained(Background):
 
     def test_a_job_that_puts_back_and_ends_while_the_cancel_looks_is_not_put_back_again(self):
         # The job's worker puts the host back, answers the cancel and ends between the
-        # cancel's read of the job and its look at whether the worker still runs.
-        drain, in_the_drain, at_the_drain = self.fails_once_cancelled()
-        read, opened = OPS.stored, []
+        # cancel's read of the job and its look at whether the worker still runs. The drain
+        # fails only once that read has been made: a busy machine could end the worker first.
+        fails, in_the_drain, at_the_drain = self.fails_once_cancelled()
+        read, opened, looked = OPS.stored, [], threading.Event()
+
+        def drain(*args, **kwargs):
+            try:
+                return fails(*args, **kwargs)
+            finally:
+                looked.wait(10)
 
         def the_worker_ends_after_this_read():
             items = read()
@@ -196,10 +203,12 @@ class CancelWhileDrained(Background):
             if (threading.current_thread() is threading.main_thread() and not opened and job
                     and job["status"] == OPS.CANCELLING and "worker_stopped" not in job["ref"]):
                 opened.append(job["id"])
+                looked.set()
                 self.until(lambda: job["id"] not in JOBS._POWER_RESUMING, "the worker to end")
             return items
         with mock.patch.object(NODE_ACTIONS, "drain", drain), mock.patch.object(OPS, "stored", the_worker_ends_after_this_read):
             op = self.start()
+            self.addCleanup(looked.set)
             self.assertTrue(in_the_drain.wait(10), "the drain did not start")
             OPS.cancel(op, by="alice")
         self.assertEqual([op], opened, "the cancel read the job while its worker was still running")
