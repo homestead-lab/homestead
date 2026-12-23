@@ -1786,8 +1786,8 @@ data:
         def _refuse(self, request):
             try:
                 request.settimeout(0.5)
+                _sent(503)    # before it is sent, as every other answer is (send_response)
                 request.sendall(REFUSED)
-                _sent(503)
             except OSError:
                 pass
             self.shutdown_request(request)
