@@ -277,6 +277,15 @@ test("a plan that changed before the start is not a blocker", () => {
   assert.doesNotMatch(html, /blocked by/);
 });
 
+test("a disk change the shutdown waits for is said with the two minutes, and can be cancelled", () => {
+  const { ctx, callouts } = load();
+  const html = ctx.upsClusterCardHtml({ ...SET, status: { state: "battery", read_at: 1000,
+    rule: { ...RULE_ON, phase: "held", hold: "disk", blocker_count: 0 } } }, 1000);
+  assert.deepEqual(callouts, [["bad", "The cluster runs on battery"]]);
+  assert.match(html, /A disk is being changed\. The cluster shutdown starts when that ends, and after 2 minutes at the latest\./);
+  assert.doesNotMatch(html, /blocked by/);
+});
+
 test("the rule row when its settings could not be read now, and Practise for admins either way", () => {
   const { ctx, actions } = load();
   const html = ctx.upsRuleRowHtml(SET, { failed: true });

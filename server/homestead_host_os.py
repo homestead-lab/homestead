@@ -570,6 +570,10 @@ def _launch_upgrade(node, facts, ref):
     offer = KERNEL_COMBINATION.updates([node], live=True).get(node, {}) if validated and KERNEL_HOLD.applies(facts) else {}
     if ref is not None and "reviewed_kernel" in ref and ref["reviewed_kernel"] != KERNEL_COMBINATION.reviewed_ids(offer):
         raise ValueError("The tested kernel upgrade changed since review. Review this host again.")
+    if offer.get("kernel") and "reviewed_kernel" not in (ref or {}):
+        offer, waits = KERNEL_COMBINATION.unreviewed(offer, (ref or {}).get("kernel_rule"))
+        if waits and ref is not None:
+            ref["kernel_waits"] = waits
     if offer.get("kernel"):
         VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
         command += " && " + KERNEL_HOLD.install_command(facts, offer)
@@ -775,19 +779,9 @@ def check_now(body):
     return {"ok": True, "facts": report(name)["hosts"][name]}
 
 
-def upgrade_now(body):
-    node = _host(body)
-    reviewed = body.get("reviewed_kernel")
-    if reviewed is None and VALIDATED.settings()["host"] == "validated":
-        reviewed = {}
-    return {"ok": True, "operation": upgrade_start(node, OPS, reviewed),
-            "detail": f"Installing updates on {node}. Follow it under Jobs."}
-
-
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
     ("POST", "/api/node/os/check"): ("admin", lambda request: check_now(request.body)),
-    ("POST", "/api/node/os/upgrade"): ("admin", lambda request: upgrade_now(request.body)),
     ("GET", "/api/node/os"): ("viewer", lambda request: report((request.query.get("name") or [""])[0] or None)),
     # Every Ready host read again now (#371); the card follows it.
     ("POST", "/api/os-updates/check"): ("admin", lambda request: {"ok": True, "checking": check_all()}),

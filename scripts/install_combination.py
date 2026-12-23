@@ -1,10 +1,12 @@
 """Read host facts and select a complete, signed installer combination. Shipped inside install.sh."""
+import calendar
 import json
 import platform
 import datetime
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import homestead_catalog_signature as SIGNATURE
@@ -12,6 +14,7 @@ import homestead_combinations as COMBINATIONS
 import homestead_validation_parts as PARTS
 
 LIMIT = 1 << 20
+STALE_DAYS = 30     # as homestead_validated
 APPARMOR = "kernel.apparmor_restrict_unprivileged_unconfined"
 
 
@@ -73,6 +76,23 @@ def release_request(ref, explicit_ref, requested):
     return pin or None, channel
 
 
+def list_age(generated, now=None):
+    """(whole days since the list's date, a line for install.sh or ""). The list
+    is republished only when it changes, so an old one only warns ("Warning"),
+    and install.sh drops that for a list it has just downloaded: there is no
+    newer one. "Clock": this host's clock is behind the list's date."""
+    now = time.time() if now is None else now
+    age = now - calendar.timegm(time.strptime(generated, "%Y-%m-%dT%H:%M:%SZ"))
+    if age < -86400:
+        return 0, (f"Clock The tested-versions list is dated {generated[:10]}, later than the clock on this host "
+                   f"({time.strftime('%Y-%m-%d', time.gmtime(now))}). Check the clock before going on.")
+    days = int(age // 86400)
+    if days > STALE_DAYS:
+        return days, (f"Warning The tested-versions list is {days} days old, from {generated[:10]}. It may be missing newer test results. "
+                      "Check github.com for a newer list.")
+    return max(days, 0), ""
+
+
 def selection(path, parts, topology, homestead, *, channel=None, default_release=None):
     with open(path, "rb") as handle:
         raw = handle.read(LIMIT + 1)
@@ -108,6 +128,10 @@ if __name__ == "__main__":
         print("Combination", row["id"])
         print("Homestead", pin or (default if default and row.get("kernel_package_version") else row["homestead"]))
         print("Catalogue", generated)
+        days, warning = list_age(generated)
+        print("Age", days, "day" if days == 1 else "days")
+        if warning:
+            print(warning)
         print("Tested", row["tested"])
         print("Evidence", row["install_run"])
         for part in parts:

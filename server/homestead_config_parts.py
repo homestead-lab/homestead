@@ -163,6 +163,7 @@ NOT_CONFIGURATION = {
         "manifests-skipped.json": READING, "node-parity.json": READING, "platform.json": READING,
         "smart-readings.json": READING, "storage-forecast.json": READING, "validated-versions.json": READING,
         "validated-versions-state.json": READING, "combination-rehearsal-status.json": READING,
+        "validated-versions-go-on.json": "an admin's 30-day permission for the list state this cluster had then",
         "expiry.json": READING, "self-health.json": READING,  # only in a bug report package
         # state
         ".operations-initialized.json": STATE, ".operations-v2-initialized.json": STATE,

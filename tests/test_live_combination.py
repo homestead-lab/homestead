@@ -19,11 +19,12 @@ import homestead_live_combination as LIVE
 import homestead_validated as VALIDATED
 from test_combinations import entry
 from test_components import Cluster, LH_VERSION_SETTING, helmchart, node
-from test_validated_versions import Store, T, newer, signed
+from test_validated_versions import Store, T, confirmed_now, newer, signed
 
 
 def _request_platform_change_worker(directory, entered, proceed, attempts, outcomes):
     COMPONENTS.OPS.DATA_DIR = VALIDATED.DATA_DIR = directory
+    VALIDATED.clock = confirmed_now    # a spawned process: the list it uses counts as confirmed
     def submit(_cfg):
         with attempts.get_lock():
             attempts.value += 1

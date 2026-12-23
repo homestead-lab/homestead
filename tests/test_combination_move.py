@@ -96,6 +96,26 @@ class MoveTests(Store):
         self.assertEqual("succeeded", self.next(ident)["status"])
         self.assertEqual(1, len(self.submitted))
 
+    def test_new_moves_wait_for_a_confirmed_list_and_a_running_move_carries_on(self):
+        draft = self.review()
+        self.enterContext(patch.object(POLICY, "clock", lambda: T + 31 * 86400, create=True))
+        for call in (self.review, lambda: self.accept(draft),
+                     lambda: M.preview({"target_id": self.target["id"]}, automatic="policy")):
+            with self.assertRaisesRegex(ValueError, "last confirmed its tested-versions list"):
+                call()
+        self.assertEqual([], [j for j in OPS.stored() if j["ref"].get("approved")], "nothing started")
+        POLICY.go_on({"go_on": True, "confirmed": T}, "ada")
+        with self.assertRaisesRegex(ValueError, "Automatic updates wait"):
+            M.preview({"target_id": self.target["id"]}, automatic="policy")
+        self.accept(draft)
+        POLICY.go_on({"go_on": False, "confirmed": T}, "ada")
+        for step in draft["steps"]:
+            state = self.next(draft["id"])
+            self.assertEqual("waiting", state["phase"], state["message"])
+            self.settle(state["child"], step)
+            state = self.next(draft["id"])
+        self.assertEqual("succeeded", state["status"], "a move already running is not held")
+
     def test_reviewed_exception_is_private_and_each_change_has_its_own_durable_job_and_health_gate(self):
         retire = self.enterContext(patch.object(ALERTS, "retire_cluster_update"))
         draft = self.review()
@@ -768,6 +788,23 @@ class MoveTests(Store):
                 txn.save()
         self.chart["metadata"]["labels"]["homestead.io/managed"] = "true"
         return data, {"id": ident}
+
+    def test_a_kubernetes_step_waits_for_a_disk_change_and_then_starts_by_itself(self):
+        from fakes import disk_change
+        data, body = self.controller_plan()
+        draft = self.review()
+        self.call("start", body)
+        COMPONENTS._helmchart.side_effect = lambda name: data[self.chart_path] if name == COMPONENTS.SUC_CHART else None
+        with disk_change.running():
+            started = self.next(body["id"])
+            self.assertEqual("waiting", started["phase"], "the CDI step disturbs no drive")
+            self.settle(started["child"], draft["steps"][0])
+            self.next(body["id"])
+            held = self.next(body["id"])
+            self.assertEqual(("ready", "Setting up /dev/sdb is running on node-1. Start this when it has finished."),
+                             (held["phase"], held["message"]))
+        state = self.next(body["id"])
+        self.assertEqual("waiting", state["phase"], state["message"])
 
     def test_dev46_controller_review_continues_after_cdi_on_a_new_release(self):
         _, request = self.controller_pause()

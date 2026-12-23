@@ -8,6 +8,7 @@ import homestead_components as COMPONENTS
 import homestead_combination_paths as PATHS
 import homestead_combinations as COMBINATIONS
 import homestead_conditional as CONDITIONAL
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_operations as OPS
 import homestead_validated as POLICY
 import homestead_validation_parts as PARTS
@@ -224,6 +225,7 @@ def preview(body, *, automatic=None):
             if not steps:
                 raise ValueError("These versions are already installed.")
         else:
+            POLICY.require_confirmed(automatic=bool(automatic))
             observed, doc, versions = _live(target_id)
             steps, target = _route(observed, doc, versions, target_id)
         if reason := review_blocker(steps):
@@ -337,6 +339,8 @@ def start(body):
         if (current["status"] in OPS.TERMINAL or ref["stage"] != "review" or plan["expires"] <= time.time()
                 or current.get("cancel_request")):
             raise ValueError("This review has ended. Open a new review.")
+        if "custom" not in plan:
+            POLICY.require_confirmed(automatic=bool(plan.get("automatic")))
         _check_live(ref, 0)
         if any(step["part"] in PARTS.DISTRIBUTIONS for step in plan["steps"]):
             COMPONENTS.review_controller()
@@ -492,6 +496,8 @@ def resolve(item):
                 return "running", progress, AUTO.WAIT
             if waiting := _settled(ref, index):
                 return "running", progress, waiting
+            if plan["steps"][index]["part"] in ("longhorn", *PARTS.DISTRIBUTIONS) and (waiting := HOST_LOCK.running()):
+                return "running", progress, waiting    # its upgrade would be refused, which pauses the move
             ref.pop("settling", None)
             ref["stage"] = "dispatching"
             OPS.checkpoint(item)

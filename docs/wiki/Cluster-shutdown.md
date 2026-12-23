@@ -97,7 +97,21 @@ What the rule never does:
 - **It never forces a blocked plan.** When the review is not ready (a job
   running, a host not Ready, a faulted volume), nothing starts: a critical
   alert gives how many checks block it, the Cluster page shows what they are
-  to admins, and the review runs again every 30 seconds.
+  to admins, and the review runs again every 30 seconds. A disk being set up
+  or erased is the one exception (next). A saved disk job (a V2 preparation,
+  a storage allocation or runtime maintenance) blocks it for as long as it
+  runs, and one that failed until it has been recovered. So does the start
+  of a host's OS update.
+- **It waits for a disk change at most 2 minutes.** When a disk is being set
+  up, erased or given free space at the limit, the shutdown starts once that
+  ends. After 2 minutes on battery it goes ahead anyway, and its progress and
+  its job name the disk change that was still running: check that disk when
+  the hosts are back, as it may be half set up. Another disk change, or a
+  restart of Homestead, does not start the 2 minutes again. When the UPS
+  reports low battery (`LB`) or a forced shutdown (`FSD`) at or past the
+  limit, it does not wait. Everything else that blocks the review still does.
+  A shutdown a person starts is refused while a disk change runs, however
+  long that takes.
 - **It starts the shutdown at most once in a power cut**, and never tries
   again. When it starts, a critical alert says **The UPS rule started the
   cluster shutdown**; quiet hours never hold it. If no shutdown runs for its

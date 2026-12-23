@@ -27,6 +27,7 @@ import urllib.error
 import homestead_job_errors as ERRORS
 import homestead_kube as KUBE
 import homestead_names as NAMES
+import homestead_disk_host_lock as HOST_LOCK
 from homestead_disk_setup import hardware_id
 import homestead_operations as OPS
 import homestead_routes
@@ -38,8 +39,10 @@ temps = lambda: {}
 v2_tasks = lambda: []
 # The saved jobs that hold a host's disks, by the module that saves them. Each
 # installs its check with add_guard(); bind() never clears one. Every disk
-# change below runs inside all of them, under the job store's lock, and is
-# refused while any is missing: a change nothing has checked is not made.
+# change below holds the host's disk lock (homestead_disk_host_lock) for the
+# whole change and runs inside all of them - each checks its saved jobs under
+# the job store's lock and lets go - and is refused while any is missing: a
+# change nothing has checked is not made.
 # Every Longhorn disk write runs under them except those named, with why, in
 # tests/test_disk_writes_guarded.py: the retire job's own steps and its cancel
 # (retire_start passed them, and while it runs none of their jobs can start on
@@ -69,15 +72,36 @@ def add_guard(name, scope):
 
 
 @contextlib.contextmanager
-def _checked(node, disk, device):
+def _checked(node, disk, device, what="A disk change", writes=False):
+    """writes: the change writes a drive on the host, so the host may not be
+    restarting or about to."""
     missing = [name for name in REQUIRED_GUARDS if name not in GUARDS]
     if missing:
         raise ValueError("Disk safety checks are not set up (" + ", ".join(missing) + "); nothing was changed")
-    with contextlib.ExitStack() as stack:
+    # The host first, for the whole change; each guard then checks its saved
+    # jobs under the job store's lock, which it does not keep.
+    with HOST_LOCK.held(node, what, disk=True), contextlib.ExitStack() as stack:
         # Runtime maintenance first, then storage allocation, then V2 preparation.
         for name in reversed(REQUIRED_GUARDS):
             stack.enter_context(GUARDS[name](node, disk, device))
+        if writes:
+            # Read under the store's lock with the host held: a restart either is
+            # saved and seen here, or finds the host held when it starts.
+            with OPS.transaction():
+                why = HOST_LOCK.host_job(OPS.stored(), node)
+            if why:
+                raise ValueError(why)
         yield
+
+
+# What a guarded change is called, for a request refused while it runs.
+WHAT = {"set_disk_tags": "Changing disk {disk}'s tags", "set_node_tags": "Changing the host's tags",
+        "add": "Adding {device} to Longhorn", "set_scheduling": "Changing disk {disk}",
+        "evict": "Moving copies off disk {disk}", "remove": "Removing disk {disk} from Longhorn",
+        "retire_start": "Starting to replace disk {disk}", "set_up": "Setting up {device}",
+        "use_os_space": "Giving free space to Longhorn"}
+# Those that format, partition or hand over a drive, rather than change a setting.
+WRITES = ("add", "set_up", "use_os_space")
 
 
 def _guarded(mode):
@@ -94,7 +118,8 @@ def _guarded(mode):
                 node = args[0] if args else kwargs.get("node")
                 disk = (args[1] if len(args) > 1 else kwargs.get("disk_id")) if mode == "disk" else None
                 device = None
-            with _checked(node, disk, device):
+            what = WHAT.get(fn.__name__, "A disk change").format(disk=disk or "", device=device or "")
+            with _checked(node, disk, device, what, fn.__name__ in WRITES):
                 return fn(*args, **kwargs)
         return guarded
     return wrap
@@ -236,6 +261,29 @@ def _disk_of(path):
     return match.group(1) if match else name
 
 
+def _block_disk(path, links):
+    """The drive a V2 (block) disk is on. Homestead gives Longhorn a stable
+    name - /dev/disk/by-id/..., /dev/disk/by-partuuid/..., or an LVM volume
+    /dev/<group>/<volume> - which the node probe ties to its drive (links);
+    a kernel name (/dev/sdb4) is read as it stands. A by-id or by-partuuid
+    name - the folders the probe lists - it reports no link for is "" (its
+    drive is gone), only when the probe reports links at all and listed that
+    whole folder; an older
+    probe's answer, and any other /dev/disk name (by-path, by-uuid), stays
+    the name, as before."""
+    if path in links:
+        return links[path]
+    parts = (path or "").split("/")
+    if len(parts) == 4 and parts[1] == "dev" and parts[2] not in ("disk", "mapper") and parts[2] and parts[3]:
+        mapper = "/dev/mapper/" + parts[2].replace("-", "--") + "-" + parts[3].replace("-", "--")
+        if mapper in links:
+            return links[mapper]
+    folder = next((f for f in ("/dev/disk/by-id/", "/dev/disk/by-partuuid/") if path.startswith(f)), "")
+    # The probe marks a folder it could not list whole with an entry of its own.
+    listed = bool(folder) and folder not in links
+    return "" if links and listed else _disk_of(path)
+
+
 DISK_NAMES = "disk-names"
 NAME_MAX = 40
 
@@ -304,6 +352,7 @@ def inventory():
     for name in names:
         probe = probed.get(name) or {}
         mounts = probe.get("mounts") or []
+        links = probe.get("disk_links") if isinstance(probe.get("disk_links"), dict) else {}
         node_bds = [_bd_row(b) for b in bds or [] if (b.get("spec") or {}).get("nodeName") == name]
         rows = {}
         for d in probe.get("disks") or []:
@@ -336,7 +385,7 @@ def inventory():
         node_key = node_mount.get("device") or node_point
         for disk in _lh_disks(lh.get(name) or {}):
             bd = next((b for b in node_bds if b["name"] == disk["id"] or (b["mountpoint"] and b["mountpoint"] == disk["path"])), None)
-            dev = (_disk_of(bd["path"]) if bd else "") or (_disk_of(disk["path"]) if disk["type"] == "block" else _mount_disk(disk["path"], mounts))
+            dev = (_disk_of(bd["path"]) if bd else "") or (_block_disk(disk["path"], links) if disk["type"] == "block" else _mount_disk(disk["path"], mounts))
             disk["missing"] = _missing(disk, bd, harvester, dev, system_devs, bool(mounts))
             # A folder on / (Longhorn's default /var/lib/longhorn): its data is
             # counted in the root filesystem's use as well.
@@ -745,7 +794,13 @@ def retire_plan(node, disk_id):
 @_guarded("config")
 def retire_start(cfg, ops):
     node, disk_id = str(cfg.get("node") or ""), str(cfg.get("disk") or "")
-    # Under the guards, which hold the job store's lock until it is started.
+    # The guards hold the host; the job store's lock is held from this check
+    # until the job is saved, so no other retire of the disk starts between.
+    with OPS.transaction():
+        return _retire_start(cfg, ops, node, disk_id)
+
+
+def _retire_start(cfg, ops, node, disk_id):
     running = _retire_running(OPS.stored(), {"node": node, "disk": disk_id})
     if running:
         raise ValueError(running)

@@ -128,9 +128,11 @@ function cleanupRows(report, withDead = true) {
       <span>${m.stuck ? `Being deleted, but waiting on ${esc(m.node || "its host")}, which will not answer`
         : `Cluster API still lists it${m.node ? ` for ${esc(m.node)}, which has been removed` : ` (${esc(m.phase)})`}`}</span></div>
       <button class="btn sm ${m.stuck ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('machine',${jsq(m.name)},${m.stuck})">${m.stuck ? "Force" : "Delete"}</button></div>`),
-    // A record of a volume's only copy is kept on purpose (deep sweep 09-8): no Force for it.
+    ...(report.longhorn_unread ? [`<div class="cleanup-row"><div><b>Longhorn's records could not be checked</b>
+      <span>${esc(report.longhorn_unread)}</span></div></div>`] : []),
+    // A record of a volume with no healthy copy elsewhere is kept on purpose (deep sweep 09-8): no Force for it.
     ...report.stale_longhorn.map(n => (n.only_copies || []).length ? `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
-      <span>It holds the only copy of ${esc(n.only_copies.join(", "))}, so its record is kept on purpose. It goes once ${n.only_copies.length === 1 ? "that volume is" : "those volumes are"} restored from a backup or deleted.</span></div></div>`
+      <span>No other host has a healthy copy of ${esc(n.only_copies.join(", "))}, so this record is kept on purpose. It can go once ${n.only_copies.length === 1 ? "that volume has one, or is" : "those volumes have one, or are"} restored from a backup or deleted.${n.why ? ` ${esc(n.why)}` : ""}</span></div></div>`
       : `<div class="cleanup-row"><div><b>Longhorn still lists ${esc(n.name)}</b>
       <span>${n.replicas ? `${n.replicas} volume cop${n.replicas === 1 ? "y is" : "ies are"} still recorded there. They are rebuilt on other hosts automatically. Force the removal if the host is gone for good.` : "No volume copies are left, so it is safe to delete."}</span></div>
       <button class="btn sm ${n.replicas ? "danger" : ""}" data-need="admin" onclick="clusterCleanup('longhorn',${jsq(n.name)},${!!n.replicas})">${n.replicas ? "Force" : "Delete"}</button></div>`),
@@ -287,8 +289,8 @@ function removalLosses(plan) {
     return plan.ok ? '<div class="note good" style="margin-top:10px"><b>No data is lost.</b> Every volume on it has a healthy copy on another host, and nothing is tied to it.</div>' : "";
   }
   return `<div class="sec">Data that is lost</div><div class="removal-losses">
-    ${lost.length ? `${UI.callout("bad", { html: `${lost.length} volume${lost.length === 1 ? "" : "s"} with no other copy.` }, `${tip("Every healthy copy of these volumes is on this host. Removing it gives up that data. To get it back, restore a backup under Data protection afterwards.")}
-      <ul>${lost.map(v => `<li><span class="mono">${esc(v.claim ? `${v.namespace}/${v.claim}` : v.volume)}</span>${who(v.users)}</li>`).join("")}</ul>`)}` : ""}
+    ${lost.length ? `${UI.callout("bad", { html: `${lost.length} volume${lost.length === 1 ? "" : "s"} with no healthy copy on another host.` }, `${tip("Removing the host gives up the data of these volumes. To get it back, restore a backup under Data protection afterwards.")}
+      <ul>${lost.map(v => `<li><span class="mono">${esc(v.claim ? `${v.namespace}/${v.claim}` : v.volume)}</span>${who(v.users)}${v.why ? `<br><span class="dim xs">${esc(v.why)}</span>` : ""}</li>`).join("")}</ul>`)}` : ""}
     ${pinned.length ? `${UI.callout("bad", { html: `${pinned.length} volume${pinned.length === 1 ? " was" : "s were"} stored on the host itself.` }, `${tip("Volumes such as k3s's local-path are stored on one host's disk, so their data is lost with it. Gone for good recreates each one empty with the same name, so that its app can start on another host.")}
       <ul>${pinned.map(v => `<li><span class="mono">${esc(`${v.namespace}/${v.claim}`)}</span> <span class="dim xs">${esc(v.class)} · ${esc(v.size)}</span>${who(v.users)}</li>`).join("")}</ul>`)}` : ""}
     ${apps.length ? `${UI.callout("warn", { html: `${apps.length} app${apps.length === 1 ? " is" : "s are"} pinned to it and would wait for it` }, `
@@ -312,12 +314,12 @@ window.nodeRemovalMode = () => {
   list.innerHTML = steps.map(s => `<li>${esc(s)}</li>`).join("");
   const button = $("#rm_go");
   if (button) button.textContent = gone ? `Remove ${plan.node} for good` : `Remove ${plan.node}`;
-  // What has to be accepted: the volumes with no other copy, and - gone for
+  // What has to be accepted: the volumes with no healthy copy elsewhere, and - gone for
   // good - the ones kept on the host, which are made again empty.
   const lost = plan.lost_volumes.length, pinned = gone ? (plan.pinned_volumes || []).length : 0;
   const text = $("#rm_loss_text"), box = $("#rm_loss");
   if (text) {
-    const parts = [lost ? `${lost} volume${lost === 1 ? "" : "s"} that only ${plan.node} held` : "",
+    const parts = [lost ? `${lost} volume${lost === 1 ? "" : "s"} with no healthy copy elsewhere` : "",
       pinned ? `${pinned} volume${pinned === 1 ? "" : "s"} kept on it, made again empty` : ""].filter(Boolean);
     box.closest("label").hidden = !parts.length;
     text.textContent = `Remove it, losing ${parts.join(", and ")}`;

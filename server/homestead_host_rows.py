@@ -19,8 +19,9 @@ share.
 """
 
 # The probe's parts only a host's own read needs: the hardware feature
-# editor browses "devices" from /api/node.
-PROBE_DETAIL = ("devices", "mounts", "iscsi")
+# editor browses "devices" from /api/node; the disk inventory reads
+# "mounts" and "disk_links" from the server's own copy.
+PROBE_DETAIL = ("devices", "mounts", "iscsi", "disk_links")
 # Row fields no list shows. A host's own read keeps them.
 ROW_DETAIL = ("labels",)
 

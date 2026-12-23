@@ -18,6 +18,7 @@ import json
 import time
 import urllib.error
 from datetime import datetime
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_disk_v2 as DISK_V2
 import homestead_drain_blockers as BLOCKERS
 import homestead_operations as OPS
@@ -730,6 +731,8 @@ def save_checked(cfg):
     with OPS.transaction():
         if "v2" in cfg and not cfg["v2"] and DISK_V2.tasks():
             raise ValueError("Finish or stop the saved V2 disk preparation task before disabling V2")
+        if "v2" in cfg and not cfg["v2"] and (why := HOST_LOCK.running()):
+            raise ValueError(why)
         return save(cfg)
 
 
