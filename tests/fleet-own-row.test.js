@@ -334,15 +334,14 @@ test("a search result says whose it is, and opens and acts on that cluster", asy
   for (const whose of ["home", "branch"]) {
     const t = world("nodes", "home", { [whose]: { "/api/vm": { name: "db", ns: "lab" } } });
     t.run(`var searchHits = []; var searchClose = () => {}; ${between(appjs, "async function searchOpen(", "async function globalSearch(")}`);
-    t.run("go = window.go = view => { STATE.view = view; }; nodeDetail = name => { window.__opened = name; }; vmOpen = (ns, name) => api(`/api/vm?ns=${ns}&name=${name}`)");
+    t.run("go = window.go = view => { STATE.view = view; }; nodeDetail = (name, fromRoute, cluster) => { window.__opened = `${name} ${fleetAddress(cluster)}`; }; vmOpen = (ns, name) => api(`/api/vm?ns=${ns}&name=${name}`)");
     t.run("searchHits = HomesteadSearch.hits('node-a', { nodes: STATE.data.nodes }).concat(HomesteadSearch.hits('db', { vms: STATE.data.vms }))");
     const pick = (kind, id) => t.run(`searchHits.findIndex(h => h.kind === '${kind}' && h.open.cluster === '${id}')`);
     assert.match(t.run(`searchHits[${pick("Host", whose)}].sub`), whose === "home" ? /cluster-a$/ : /cluster-b$/);
     // Another cluster's row was held before: the result's own takes its place.
     t.clickRow(whose === "home" ? "branch" : "home");
     await t.ctx.searchOpen(pick("Host", whose));
-    assert.equal(t.run("window.__opened"), "node-a");
-    assert.equal(t.run("fleetHeld()"), whose === "home" ? "" : "branch");
+    assert.equal(t.run("window.__opened"), whose === "home" ? "node-a " : "node-a branch");
     await t.ctx.searchOpen(pick("VM", whose));
     assert.equal(t.sent.at(-1).cluster, whose);
   }

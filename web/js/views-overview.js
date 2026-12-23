@@ -813,10 +813,10 @@ window.diskRename = async (node, device, current) => {
   } catch (e) { toast(e.message, "bad"); }
 };
 
-/* A node's detail is a page of its own: /nodes?node=<name>. */
-window.nodeDetail = (name, fromRoute = false) => {
+/* A node's detail is a page of its own: /nodes?node=<name>, with &cluster=<id> on a linked cluster (fleet.js). */
+window.nodeDetail = (name, fromRoute = false, cluster = undefined) => {
   if (fromRoute && STATE.view === "nodes") return viewNodes();
-  go("nodes", { params: { node: name } });
+  go("nodes", { params: { node: name, cluster: window.fleetAddress?.(cluster) } });
 };
 
 /* The node page: one line of how it is, then its sections in a column as
@@ -868,10 +868,29 @@ window.nodeMoveSelected = name => { const s = NODE_PICK.picked.get(nodePickKey(n
   const to = (fleetRows(STATE.data.nodes).find(x => x.name !== name && x.schedulable !== false) || {}).name || "";
   moveSeveral([...s], to, name); };
 
+// A linked host's page that has nothing to show, and never this cluster's host of that name.
+const nodeUnread = (name, title, line) => paint(`${UI.pageHeader(esc(name))}<div id="nodeUnread">${UI.callout("bad", title, esc(line))}
+  <div class="row">${UI.button("Back to Hosts", "go('nodes')")}${UI.button("Try again", "refresh(true)", { kind: "pri" })}</div></div>`);
 async function nodePage(name) {
+  let page = window.fleetPage?.();
+  if (page?.cluster === null) {
+    // Linked since the clusters were read, or they could not be read at the start.
+    let unread = "";
+    try { FLEET.view = await api("/api/fleet"); } catch (e) { unread = e.message; }
+    page = fleetPage();
+    window.hostPageTitle?.(name);
+    if (page?.cluster === null) return unread ? nodeUnread(name, "The linked clusters could not be read", unread)
+      : nodeUnread(name, "The cluster in this address is not linked", "It may have been unlinked, or the address is not complete. No host of this cluster is shown in its place.");
+  }
   // A linked host's page is its cluster's throughout, also with the bell opened while it loads (fleet.js).
   const own = window.fleetOwnPage || (read => read());
-  const [n] = await own(() => Promise.all([api("/api/node?name=" + encodeURIComponent(name)), loadHardwareFeatures()]));
+  let n;
+  try { [n] = await own(() => Promise.all([api("/api/node?name=" + encodeURIComponent(name)), loadHardwareFeatures()])); }
+  catch (e) {
+    // A refresh that fails leaves the page as it is, and the notice of old data says so (app.js).
+    if (!page?.cluster || $("#nodePage")) throw e;
+    return nodeUnread(name, e.body?.unreachable ? `${page.name} could not be reached` : `This host could not be read from ${page.name}`, e.message);
+  }
   own(() => nodePageDraw(n, name));
 }
 function nodePageDraw(n, name) {
@@ -962,7 +981,7 @@ function nodePageDraw(n, name) {
   const asked = new URLSearchParams(location.search).get("section");
   if (asked && sections.some(([id]) => id === asked) && !STATE.busy) { STATE.nodeSection = asked; STATE.nodeSectionOpen = true; }
   const current = sections.some(([id]) => id === STATE.nodeSection) ? STATE.nodeSection : "overview";
-  paint(`${UI.pageHeader(`${esc(n.name)}`, `${esc(n.roles.join(" · ") || "worker")} · <span class="mono">${esc((n.addresses || {}).InternalIP || "")}</span>`, `<button class="btn" data-need="admin" onclick="nodeShell(${jsq(n.name)})" title="A root shell on the host itself, as SSH would give">${icon("console")}Terminal</button>
+  paint(`${UI.pageHeader(`${esc(n.name)}`, `${window.fleetPageTag?.() || ""} ${esc(n.roles.join(" · ") || "worker")} · <span class="mono">${esc((n.addresses || {}).InternalIP || "")}</span>`, `<button class="btn" data-need="admin" onclick="nodeShell(${jsq(n.name)})" title="A root shell on the host itself, as SSH would give">${icon("console")}Terminal</button>
         <button class="btn pri" onclick="nodeActions(${jsq(n.name)})">Host actions</button>`,
       // One tap up, as each section has (#382): the menu was the only way back on a phone.
       { extraHtml: `<button type="button" class="page-back" onclick="go('nodes')">‹ Hosts</button>` })}

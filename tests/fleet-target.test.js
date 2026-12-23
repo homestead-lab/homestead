@@ -21,11 +21,11 @@ function setup() {
   const ctx = { console, URLSearchParams, STATE: { view: "workloads", data: {} }, dialogOpen: false,
     document: { addEventListener(kind, fn) { if (kind === "click") onClick = fn; } },
     $: id => (id === "#modal" ? modal : null), toast() {}, esc: String, jsq: String, jsArg: String,
-    localStorage: { getItem: () => null, setItem() {} }, location: { pathname: "/hosts", search: "", href: "https://h/hosts" } };
+    localStorage: { getItem: () => null, setItem() {} }, location: { pathname: "/hosts", search: "", href: "https://h/nodes" } };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync("web/js/fleet.js", "utf8"), ctx);
-  ctx.FLEET.view = { self: "home", linked: true, members: [] };
+  ctx.FLEET.view = { self: "home", linked: true, members: [{ id: "home", self: true, name: "cluster-a" }, { id: "branch", name: "cluster-b" }] };
   const click = target => onClick({ target });
   const rowOf = cluster => element(["[data-cluster]", "#app", "#views"], { dataset: { cluster } });
   const save = () => ctx.fleetRoute("/api/settings", { method: "POST", headers: {} }).opts.headers?.["X-Homestead-Cluster"] || "";
@@ -76,27 +76,27 @@ test("after a row on another cluster, the phone's bottom bar, search or a page b
    a click in it would end the hold and the next save go to this cluster. */
 test("whatever is added to the page's body is known to fleet.js", () => {
   const KNOWN = {
-    "auth.js": [2, ".signin-lapsed"], "config-backup.js": [1, "a[download]"], "core-modal.js": [1, ".askdlg"],
-    "core-tooltips-sort.js": [2, "#uiTooltip", "#uiCard"], "core.js": [1, "", "a text field for copying, never clicked"],
+    "auth.js": [2, "", "a sentence and Reload or Sign in, which load the page again"], "config-backup.js": [1, "a[download]"], "core-modal.js": [1, ".askdlg"],
+    "core-tooltips-sort.js": [2, "#uiTooltip", "", "the hover card, which takes its row's data-cluster (core-tooltips-sort.js)"], "core.js": [1, "", "a text field for copying, never clicked"],
     "dashboard.js": [1, "", "the widget being dragged, on a page with no rows"],
     "details-panel.js": [1, "", "the details panel names its item's cluster itself (data-cluster); its backdrop closes it"],
     "filemanager.js": [1, "a[download]"], "fleet.js": [1, ".fleet-menu"], "gitops.js": [1, "a[download]"], "ipam-picker.js": [1, ".ipam-pop"],
-    "passthrough.js": [1, "a[download]"], "troubleshooting.js": [1, "a[download]"], "ui.js": [3, ".actionmenu-portal", ".suggest-pop", ".backtop"] };
-  const fleet = fs.readFileSync("web/js/fleet.js", "utf8"), lists = [...fleet.matchAll(/^const FLEET_(?:FLOATING|ASIDE|OWN_PAGE) = "(.*)";$/gm)].flatMap(m => m[1].split(", "));
+    "passthrough.js": [1, "a[download]"], "troubleshooting.js": [1, "a[download]"], "ui.js": [3, ".actionmenu-portal", ".suggest-pop", "", "Back to top"] };
+  const fleet = fs.readFileSync("web/js/fleet.js", "utf8"), lists = [...fleet.matchAll(/^const FLEET_(?:FLOATING|ASIDE) = "(.*)";$/gm)].flatMap(m => m[1].split(", "));
   const found = {};
   for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !f.startsWith("demo"))) {
     const n = [...fs.readFileSync(`web/js/${file}`, "utf8").matchAll(/document\.body\.(?:append|appendChild|prepend|insertBefore|insertAdjacent\w+)\(/g)].length;
     if (n) found[file] = n;
   }
   assert.deepEqual(found, Object.fromEntries(Object.entries(KNOWN).map(([file, [n]]) => [file, n])),
-    "say in fleet.js (FLEET_FLOATING, FLEET_ASIDE or FLEET_OWN_PAGE) whose cluster a click in the new element is about, then name it here");
+    "say in fleet.js (FLEET_FLOATING or FLEET_ASIDE) whose cluster a click in the new element is about, then name it here");
   for (const [file, [, ...places]] of Object.entries(KNOWN)) for (const place of places.filter(p => /^\S+$/.test(p))) assert.ok(lists.includes(place), `${file}: ${place}`);
 });
 
 test("moving to another page without a click (Back, a link) acts here", () => {
   const t = setup();
   t.click(t.rowOf("branch"));
-  t.ctx.STATE.view = "settings";
+  t.ctx.fleetLetGo();  // every page change, in go() (fleet-host-address.test.js)
   assert.equal(t.save(), "");
 });
 
@@ -111,7 +111,7 @@ test("a page opened from another cluster's row - a host's own page - acts on tha
   const t = setup();
   t.ctx.STATE.view = "nodes";
   t.click(t.rowOf("branch"));                       // a host card on cluster B opens that host's page
-  t.goTo("https://h/hosts?node=b1");  // same view, its own address
+  t.goTo("https://h/nodes?node=b1&cluster=branch");  // same view, its own address
   t.click(element(["#views", "#app"]));             // Host actions, Terminal, a section tab
   assert.equal(t.save(), "branch");
   t.click(element(["#crumb", "#app"]));             // back to the list by the breadcrumb
@@ -119,7 +119,7 @@ test("a page opened from another cluster's row - a host's own page - acts on tha
 });
 
 test("a linked host's page keeps its cluster for its buttons in the top bar, and after the sidebar or the menu was opened", () => {
-  for (const [page, held] of [["https://h/hosts?node=b1", "branch"], ["https://h/hosts", ""]]) {
+  for (const [page, held] of [["https://h/nodes?node=b1&cluster=branch", "branch"], ["https://h/nodes", ""]]) {
     for (const place of ["#pagebar", "#phonePrimary", "#refresh", "#title", "#staleNotice", ".signin-lapsed", ".backtop", "#navscrim", "#uiCard"]) {
       const t = setup();
       t.ctx.STATE.view = "nodes";
@@ -142,7 +142,7 @@ test("a linked host's page keeps its cluster for its buttons in the top bar, and
 });
 
 test("a tapped notification is about this cluster, and a linked host's page under it keeps its own", () => {
-  for (const [page, held] of [["https://h/hosts?node=b1", "branch"], ["https://h/hosts", ""]]) {
+  for (const [page, held] of [["https://h/nodes?node=b1&cluster=branch", "branch"], ["https://h/nodes", ""]]) {
     const t = setup();
     t.ctx.STATE.view = "nodes";
     t.click(t.rowOf("branch"));
@@ -191,12 +191,12 @@ test("Enter on a search result ends the hold, as a click on it does (#1905)", as
   const t = setup(), opened = [];
   t.ctx.STATE.view = "nodes";
   t.click(t.rowOf("branch"));
-  t.goTo("https://h/hosts?node=b1");
-  Object.assign(t.ctx, { searchHits: [{ open: { type: "node", name: "a1" } }], searchClose() {}, go() {}, nodeDetail: name => opened.push([name, t.save()]) });
+  t.goTo("https://h/nodes?node=b1&cluster=branch");
+  Object.assign(t.ctx, { searchHits: [{ open: { type: "node", name: "a1" } }], searchClose() {}, go() {}, nodeDetail: (name, fromRoute, cluster) => opened.push([name, t.ctx.fleetAddress(cluster)]) });
   vm.runInContext(between(fs.readFileSync("web/js/app.js", "utf8"), "async function searchOpen(", "async function globalSearch("), t.ctx);
   await t.ctx.searchOpen(0);
   assert.deepEqual(opened, [["a1", ""]], "this cluster's host opens, held by no other");
-  t.goTo("https://h/hosts?node=a1");
+  t.goTo("https://h/nodes?node=a1");
   t.click(element(["#views", "#app"]));
   assert.equal(t.save(), "");
 });
@@ -217,13 +217,13 @@ test("a search on another cluster's own page keeps that cluster (#1905)", () => 
   const t = setup();
   t.ctx.STATE.view = "nodes";
   t.click(t.rowOf("branch"));
-  t.goTo("https://h/hosts?node=b1&q=disk");
+  t.goTo("https://h/nodes?node=b1&cluster=branch&q=disk");
   t.click(element(["#views", "#app"]));
   assert.equal(t.save(), "branch");
 });
 
 test("a click in the search field on another cluster's host page keeps that cluster; on the list it does not (#1905)", () => {
-  for (const [now, held] of [["https://h/hosts?node=b1", "branch"], ["https://h/hosts", ""]]) for (const place of ["#searchwrap", "#searchbtn"]) {
+  for (const [now, held] of [["https://h/nodes?node=b1&cluster=branch", "branch"], ["https://h/nodes", ""]]) for (const place of ["#searchwrap", "#searchbtn"]) {
     const t = setup();
     t.ctx.STATE.view = "nodes";
     t.click(t.rowOf("branch"));

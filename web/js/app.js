@@ -62,10 +62,16 @@ function renderBreadcrumb(v, detail = "") {
 }
 window.renderBreadcrumb = renderBreadcrumb;
 
+// The host's page a dialog opens over stays named in the address (#1909).
+function hostPageParams() {
+  const { node, cluster } = STATE.view === "nodes" ? HomesteadRouter.queryParams(window.location.search) : {};
+  return node ? { node, cluster } : {};
+}
 function setModalRoute(params, detail) {
   STATE.modalRoute = true;
   STATE.modalDetail = detail || "";
-  const url = HomesteadRouter.urlFor(STATE.view, routeParamsForView(STATE.view, params));
+  const url = HomesteadRouter.urlFor(STATE.view, routeParamsForView(STATE.view,
+    { cluster: window.fleetAddress?.(), ...params, ...hostPageParams() }));
   const current = window.location.pathname + window.location.search;
   if (url !== current) window.history.pushState({ view: STATE.view, modal: true }, "", url);
   renderBreadcrumb(STATE.view, STATE.modalDetail);
@@ -77,12 +83,19 @@ function clearModalRoute() {
   STATE.modalRoute = false;
   STATE.modalDetail = "";
   STATE.deepLinkToken = "";
-  const url = HomesteadRouter.urlFor(STATE.view, routeParamsForView(STATE.view));
+  const url = HomesteadRouter.urlFor(STATE.view, routeParamsForView(STATE.view, hostPageParams()));
   window.history.replaceState({ view: STATE.view }, "", url);
   renderBreadcrumb(STATE.view);
 }
 window.clearModalRoute = clearModalRoute;
 
+// A host's page is named in the breadcrumb and the browser tab, a linked one with its cluster.
+window.hostPageTitle = node => {
+  const cluster = window.fleetPage?.()?.name, named = cluster ? `${node} · ${cluster}` : node;
+  renderBreadcrumb("nodes", named);
+  $("#title").textContent = node;
+  pageTitle(named);
+};
 async function applyDeepLink(v, params) {
   const token = window.location.pathname + window.location.search;
   if (STATE.deepLinkToken === token) return;
@@ -104,9 +117,12 @@ async function applyDeepLink(v, params) {
   let open = null;
   if (v === "nodes" && params.node) {
     // A page, not a dialog: the view drew it; the breadcrumb and title name it.
-    renderBreadcrumb(v, params.node);
-    $("#title").textContent = params.node;
-    pageTitle(params.node);
+    const page = window.fleetPage?.();
+    hostPageTitle(params.node);
+    // Its cluster is not known or gave no answer: nothing of the host to open.
+    if (page && page.cluster !== "" && !$("#nodePage")) return;
+    // What the address opens is the page's, also with the bell opened meanwhile.
+    if (params.panel || params.disk) window.fleetLetGo?.();
     if (params.section === "hostos" && ["package-updates", "restart", "update-policy"].includes(params.panel)) {
       // Consume the review link once. Closing it or reloading keeps the host's OS page.
       const url = new URL(window.location.href);
@@ -123,11 +139,18 @@ async function applyDeepLink(v, params) {
     // A drive named too opens in the node's Storage section.
     if (params.disk) window.smartDisk?.(params.node, params.disk);
     return;
-  } else if (v === "workloads" && params.panel === "edit" && params.ns && params.workload) {
+  }
+  // The dialog of an app or volume names a linked cluster (setModalRoute). It opens only among that
+  // cluster's rows, so in the view of all clusters, and holds its cluster only once it is found.
+  const dialog = !!params.panel, cluster = dialog && params.cluster !== undefined ? window.fleetLinked?.(params.cluster) ?? null : "";
+  const refuse = words => { toast(words, "bad"); STATE.modalRoute = true; clearModalRoute(); };
+  if (cluster === null) return refuse("The cluster in this address is not linked or could not be read, so nothing was opened");
+  if (cluster && !fleetAll()) return refuse("This is on another cluster. Choose All clusters, then open the link again");
+  if (v === "workloads" && params.panel === "edit" && params.ns && params.workload) {
     detail = params.workload;
     open = () => wlEdit(params.ns, params.workload, true);
   } else if (v === "workloads" && params.panel === "logs" && params.ns && params.workload) {
-    const workload = fleetRow(STATE.data.wl, params.workload, params.ns);
+    const workload = fleetRow(STATE.data.wl, params.workload, params.ns, cluster);
     const pod = workload?.pods?.[0]?.name || "";
     if (workload) {
       detail = params.workload + " logs";
@@ -146,7 +169,7 @@ async function applyDeepLink(v, params) {
     detail = params.workload + " monitoring";
     open = () => wlMonitoring(params.ns, params.workload);
   } else if (v === "workloads" && params.panel === "console" && params.ns && params.workload) {
-    const workload = fleetRow(STATE.data.wl, params.workload, params.ns);
+    const workload = fleetRow(STATE.data.wl, params.workload, params.ns, cluster);
     if (workload) {
       detail = params.workload + " console";
       open = () => wlConsole(params.ns, params.workload, true);
@@ -168,7 +191,7 @@ async function applyDeepLink(v, params) {
     detail = "Balance hosts";
     open = () => containerRebalance();
   } else if (v === "storage" && params.panel === "edit" && params.ns && params.volume) {
-    const volume = fleetRows(STATE.data.vols).find(x =>
+    const volume = fleetRows(STATE.data.vols, cluster).find(x =>
       (x.namespace || "lab") === params.ns && (x.pvc_name || x.name) === params.volume);
     if (volume) {
       detail = params.volume;
@@ -179,15 +202,14 @@ async function applyDeepLink(v, params) {
   const requested = params.node || params.panel;
   if (!open) {
     if (requested) {
-      toast("That linked resource is no longer available", "bad");
-      STATE.modalRoute = true;
-      clearModalRoute();
+      refuse("That linked resource is no longer available");
     }
     return;
   }
   STATE.modalRoute = true;
   STATE.modalDetail = detail;
   renderBreadcrumb(v, detail);
+  if (cluster) window.fleetHold?.(cluster); else window.fleetLetGo?.();
   open();
 }
 
@@ -212,10 +234,11 @@ function go(v, options = {}) {
   if (!VIEWS[v]) return;
   window.HomesteadRecorder?.note("navigation", { action: v });
   if (window.setupNavigation) setupNavigation(v);
-  window.fleetAsideEnds?.();
   if (!$("#modal").classList.contains("hidden")) closeModal(false);
   // The details sidebar belongs to the page it was opened on.
   if (window.closeDetails) closeDetails();
+  // The row last clicked is left with its page.
+  window.fleetLetGo?.();
   // Anything still loading belongs to the page being left behind - and a
   // quiet refresh waiting on it never finishes (its reads are abandoned), so
   // it no longer counts as running. Its reads are cancelled, so they stop
@@ -272,6 +295,7 @@ function go(v, options = {}) {
     const current = window.location.pathname + window.location.search;
     if (url !== current) window.history[options.replace ? "replaceState" : "pushState"]({ view: v }, "", url);
   }
+  window.fleetArrived?.();
   STATE.modalRoute = false;
   STATE.modalDetail = "";
   STATE.deepLinkToken = "";
@@ -405,7 +429,7 @@ const moreLink = $("#bottombar a[data-more]");
 if (moreLink) moreLink.onclick = e => { e.preventDefault(); openNav(); };
 
 window.addEventListener("popstate", () => {
-  closeModal(false);
+  if (window.fleetLeaving) fleetLeaving(() => closeModal(false)); else closeModal(false);
   const route = HomesteadRouter.resolve(window.location.pathname);
   go(route.view, { history: false, fromLocation: true });
 });
@@ -444,7 +468,7 @@ async function searchOpen(index) {
   const open = hit.open;
   if (open.type === "workload") return openUpdateWorkload(open.name, open.cluster);
   if (open.type === "vm") { go("vms"); window.fleetHold?.(open.cluster); return vmOpen(open.ns, open.name); }
-  if (open.type === "node") { go("nodes"); window.fleetHold?.(open.cluster); return nodeDetail(open.name); }
+  if (open.type === "node") return nodeDetail(open.name, false, open.cluster || "");
   if (open.type === "volume") return openWorkloadVolume(open.name);
   if (open.type === "share") { go("shares"); return highlightInPage(open.name); }
   if (open.type === "store") { STORE_APPS.set(storeKey(open.app), open.app); go("store"); return storeDetails(storeKey(open.app)); }

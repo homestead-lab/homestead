@@ -129,18 +129,38 @@ that do not answer are named in `X-Homestead-Fleet-Missing`, and the page says
 so once.
 
 In the browser, a click inside an element with `data-cluster` makes that the
-target cluster until another row, the navigation or anything else on that page
-is clicked, or another page opens. A page opened from the row, such as a
-host's, keeps it: the `node` in the address tells the two apart, and nothing
-else there does, as a search or a closed dialog rewrites the rest. A search
-result, clicked or opened with Enter, ends it and holds the cluster its own item
-is on. The bell, the job tray and the sidebar are this cluster's: on a linked
-host's page they set its cluster aside, and the next click in the page, its
-buttons in the top bar included, takes it up again. What the page reads or draws
-for itself later, after a wait or on a timer, goes through `fleetOwnPage()`, so
-the bell does not change whose it is. What a dialog adds straight
-to the page's body, such as the list of free addresses or a download's link, is
-named in `FLEET_FLOATING`, or a click there ends the hold.
+target cluster until another row or anything else on that page is clicked, or
+another page opens (`go()`). A search result, clicked or opened with Enter, ends
+it and holds the cluster its own item is on. What a dialog adds straight to the
+page's body, such as the list of free addresses or a download's link, is named
+in `FLEET_FLOATING`, or a click there ends the hold.
+
+A linked host's page does not depend on a click: its address names the cluster,
+`/nodes?node=node-a&cluster=<id>`, and `fleetPage()` reads it. A reload, Back,
+Forward, a bookmark and a copied link therefore open the same host, also in the
+view of one cluster, and the page, its breadcrumb and the browser tab name the
+cluster. The rules for that address:
+
+- Without `cluster`, or with this cluster's own ID, the host is this cluster's,
+  so a link from before still works. In a cluster switched to, a link made there
+  always names it: the same address opened later is read by the cluster signed in to.
+- The value is only compared with the IDs of the linked clusters, and never
+  shown. For any other value, or while the clusters cannot be read, the page
+  says so and asks nothing about the host; a request or console that does not
+  say whose it is fails. It never becomes this cluster's host of that name.
+- A linked cluster that does not answer, or refuses the person's role, is named
+  with its reason and the way back to Hosts.
+- The bell, the job tray and the sidebar (`FLEET_ASIDE`) are this cluster's.
+  They set the page's cluster aside, and the next click in the page takes it up
+  again. What the page reads or draws for itself later, after a wait or on a
+  timer, goes through `fleetOwnPage()`, so the bell does not change whose it is.
+- On Back and Forward the address changes before the page is left. What closing
+  its dialog still sends goes to the old page's cluster (`fleetLeaving()`).
+
+Link to a host with `nodeDetail(name)`, which adds the target cluster, or name
+the cluster in its third argument where the link is outside the host's row. The
+address of an app's or a volume's dialog names a linked cluster in the same way;
+it opens in the view of all clusters only.
 
 An action stays with the cluster it was started on, also when another page is
 opened or something else is clicked before it is finished:
@@ -218,6 +238,8 @@ by themselves; the hardware features are kept per cluster (`core-hardware.js`).
   signed in to, for that member's alerts.
 - All clusters covers the four lists. Image-update badges there are this
   cluster's own; other clusters' rows show none.
+- While the browser is switched to a cluster on an older release, that release
+  serves the page and does not know `cluster` in a host's address.
 - Nonces are remembered per Homestead process: with several Homestead replicas,
   a signed request copied off the wire could be replayed to another replica
   within five minutes. Use HTTPS between members where the LAN is not trusted.

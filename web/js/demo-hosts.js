@@ -145,7 +145,10 @@
       const report = demoPorts();
       const node = url.searchParams.get("node");
       return node ? report.hosts[node] || { node, available: false, ports: [], conditions: [], reason: "No node probe answers on this host." } : report;
-    }, "/api/node": url => {
+    }, "/api/node": (url, init) => {
+      // The DR site is off (demo-move.js): as the server answers for a cluster it cannot reach.
+      if (init?.headers?.["X-Homestead-Cluster"] === "c3beef") return new Response(JSON.stringify({ error: "DR site did not answer: timed out", cluster: "DR site", unreachable: true }),
+        { status: 502, headers: { "Content-Type": "application/json" } });
       const name = url.searchParams.get("name") || "";
       // The linked cluster's hosts (demo-move.js) are this one's under their own names.
       const twin = nodes[Number(name.match(/^branch-node(\d)$/)?.[1]) - 1];
