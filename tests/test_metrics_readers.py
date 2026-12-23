@@ -93,7 +93,7 @@ class VmUsageTests(Looping):
     def setUp(self):
         super().setUp()
         def answers(path):
-            if "virt-handler" in path:
+            if path.endswith("/kubevirts"):
                 return {"items": []}
             raise AssertionError(path)
         saved = VMUSAGE.kget
