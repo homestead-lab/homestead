@@ -20,8 +20,11 @@ Who may connect, and what keeps it safe:
   now, through the same approval as a person's (homestead_agent_requests):
   planned again, audited, and listed on the Agents page. A request its
   maker's role cannot approve still waits for a person.
-* An Origin header, when a browser sends one, must be Homestead's own
-  address (the transport's guard against DNS rebinding).
+* An Origin header, when a browser sends one, must name the same address
+  the request was sent to. That keeps other sites' pages out; it does not
+  say which names are Homestead's. The API key is what lets a caller in,
+  and ALLOWED_HOSTNAMES can name the only hostnames answered
+  (homestead_request_source).
 * A request is at most MAX_BODY, one JSON object - no batches - and a key
   may make LIMITS calls a minute of each class.
 * Every call is audited (homestead_agent_audit).
@@ -107,8 +110,10 @@ class Refusal(Exception):
 
 
 def origin_ok(origin, host):
-    """No Origin (not a browser), or Homestead's own: the transport's guard
-    against a web page reaching it through DNS rebinding."""
+    """No Origin (not a browser), or the same address the request was sent to.
+    Both come from the browser, so this keeps other sites' pages out and does not
+    tell Homestead's own name from another that leads here: the API key and
+    ALLOWED_HOSTNAMES do that."""
     if not origin:
         return True
     try:

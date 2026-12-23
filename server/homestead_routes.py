@@ -59,6 +59,7 @@ import homestead_cache as CACHE
 import homestead_http as HTTP
 import homestead_read_deadline as DEADLINE
 import homestead_request_errors as REQUEST_ERRORS
+import homestead_cookies as COOKIE_NAMES
 import homestead_self_data_cookie as MOVE_COOKIE
 
 MODULES = (
@@ -118,6 +119,7 @@ MODULES = (
     "homestead_host_console",
     "homestead_host_maintenance",
     "homestead_host_os",
+    "homestead_host_restart",
     "homestead_housekeeping",
     "homestead_icons",
     "homestead_image_cleanup",
@@ -233,7 +235,7 @@ Reply = collections.namedtuple("Reply", "code body ctype headers cookies", defau
 Cookie = collections.namedtuple("Cookie", "name value path max_age", defaults=("/", None))
 # The only cookies a route may read or set, each with the one path it is set at.
 # Each is set by one module only, the one whose OWN_COOKIES names it (#936).
-COOKIES ={"homestead_session": "/", "homestead_cluster": "/", MOVE_COOKIE.NAME: MOVE_COOKIE.PATH}
+COOKIES = {**dict.fromkeys(COOKIE_NAMES.OWN, "/"), MOVE_COOKIE.NAME: MOVE_COOKIE.PATH}
 # The only response headers a route may set: everything else (framing,
 # encoding, caching, security, cross-origin, cookies) is the server's own.
 ROUTE_HEADERS = ("location", "content-disposition", "retry-after", "etag", "last-modified", "vary",
@@ -327,6 +329,27 @@ def cookie_header(cookie, tls):
         raise Refused(f"cookie {name} has a Max-Age that is not a whole number of seconds")
     return (f"{name}={value}; Path={path}; HttpOnly; SameSite=Strict{'; Secure' if tls else ''}"
             f"{f'; Max-Age={max_age}' if max_age is not None else ''}")
+
+
+def cookie_lines(cookie, tls, extends=None):
+    """The Set-Cookie values that set one of Homestead's cookies, or clear it
+    (Max-Age 0), under each of its names (homestead_cookies). The __Host- one
+    comes first: a linked Homestead that signs in here reads only the first
+    line, and finds "homestead_session=" in either. extends, when a session goes
+    on, is the Cookie header it came with: once the browser has the __Host- name,
+    the plain one is cleared."""
+    plain = cookie_header(cookie, tls)
+    if not tls or cookie.name not in COOKIE_NAMES.OWN:
+        return [plain]
+    host = COOKIE_NAMES.PREFIX + plain
+    if cookie.max_age == 0:
+        return [host, plain]
+    if cookie.name in COOKIE_NAMES.NEW:
+        return [host]
+    has_host, has_plain = COOKIE_NAMES.carried(extends, cookie.name)
+    if has_host:
+        return [host, cookie_header(cookie._replace(value="", max_age=0), tls)] if has_plain else [host]
+    return [host, plain]
 
 
 def check_header(name, value):
@@ -426,8 +449,8 @@ def answer(handler, answer, module):
     elif isinstance(answer, Reply):
         check_answer(answer.code, answer.ctype)
         tls, owned = (_tls(handler), owners()) if answer.cookies else (False, {})
-        lines = ([("Set-Cookie", cookie_header(_owned(Cookie(*cookie), module, owned), tls))
-                  for cookie in answer.cookies] +
+        lines = ([("Set-Cookie", line) for cookie in answer.cookies
+                  for line in cookie_lines(_owned(Cookie(*cookie), module, owned), tls)] +
                  [check_header(*header) for header in answer.headers])
         handler._extra_headers += lines
         handler._send(answer.code, answer.body, answer.ctype)

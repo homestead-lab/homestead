@@ -399,6 +399,7 @@ import homestead_vmusage as VMUSAGE
 import homestead_cancel as CANCEL
 import homestead_joblogs as JOBLOGS
 import homestead_console as CONSOLE
+import homestead_cookies as COOKIES
 import homestead_files as FILES
 import homestead_snapshot_files as SNAPSHOT_FILES
 import homestead_icons as ICONS
@@ -428,6 +429,8 @@ import homestead_deploy as DEPLOY, homestead_deploy_manifests as DEPLOY_MANIFEST
 import homestead_workloads as WORKLOADS
 import homestead_onboard as ONBOARD
 import homestead_cfaccess as CFACCESS
+import homestead_request_source as SOURCE
+import homestead_response_headers as RESPONSE_HEADERS
 import homestead_push as PUSH
 import homestead_alerts as ALERTS
 import homestead_self as SELF
@@ -608,6 +611,7 @@ def _own_namespace():
 
 
 SELF.bind(kget, ksend, _own_namespace(), HOMESTEAD_VERSION, DATA_DIR)
+SOURCE.bind(os.environ.get("ALLOWED_HOSTNAMES", ""), SELF.NS, lambda: (SETUP.load().get("https_url"), FLEET.own_url()))
 
 
 DIAGNOSTICS.bind(DATA_DIR, _diagnostic_read, OPS, HOMESTEAD_VERSION, _own_namespace(), os.environ.get("HOSTNAME", ""))
@@ -969,23 +973,6 @@ IMP.iso_ready = ISOS.ready_volume
 # The largest honest request is a 1 MiB file edit, JSON-encoded.
 MAX_BODY = 8 * 1024 * 1024
 
-# What every response says about how it may be used. Inline handlers are how
-# the pages are written, so scripts may be inline - but only from here: no
-# script, frame or form from elsewhere, and no framing of Homestead at all.
-CSP = "; ".join([
-    "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline'",
-    "font-src 'self' data:",
-    "img-src 'self' data: blob: https:",
-    "connect-src 'self'",
-    "worker-src 'self' blob:",
-    "frame-ancestors 'none'",
-    "form-action 'self'",
-    "base-uri 'self'",
-    "object-src 'none'",
-])
-
 
 # Built once at start-up, so a bad route declaration in a module fails here,
 # not at the first request. Roles: homestead_route_policy.py and each module's
@@ -1046,28 +1033,17 @@ class H(HTTP.LimitedHandler):
         self.wfile.write(body)
 
     def _security_headers(self):
-        self.send_header("Content-Security-Policy", CSP)
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "same-origin")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        if self._over_tls():
-            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        for name, value in RESPONSE_HEADERS.security(self._over_tls()):
+            self.send_header(name, value)
 
     def _via_cloudflare(self):
         """Whether this request came in through Cloudflare, which always says so."""
         return bool(self.headers.get("Cf-Connecting-Ip") or self.headers.get("Cf-Ray"))
 
     def _client_ip(self):
-        """Who is asking. X-Forwarded-For is whatever the client wrote, so it is not
-        used. Cloudflare's own header is - but only when Cloudflare Access is set
-        up, since then a request claiming to come through Cloudflare must also
-        carry Access's signature. Without Access, anyone could send the header
-        to dodge the per-address sign-in limit, or write any address into the
-        sign-in history."""
-        if CFACCESS.enabled() and self._via_cloudflare() and self.headers.get("Cf-Connecting-Ip"):
-            return self.headers.get("Cf-Connecting-Ip").strip()
-        return self.client_address[0] if self.client_address else ""
+        """Who is asking (homestead_request_source.Address)."""
+        return SOURCE.address(self.client_address, self.headers.get("Cf-Connecting-Ip"), getattr(self, "_access", None),
+                              self.headers.get("Host"))
 
     def _file(self, path, ctype, cache=""):
         return STATIC.serve(self, path, ctype, cache, HOMESTEAD_VERSION, WEBROOT)
@@ -1092,24 +1068,18 @@ class H(HTTP.LimitedHandler):
 
     # ---------------------------------------------------------- auth
     def _cookies(self):
-        raw = self.headers.get("Cookie") or ""
-        out = {}
-        for part in raw.split(";"):
-            if "=" in part:
-                k, v = part.strip().split("=", 1)
-                out[k] = v
-        return out
+        return COOKIES.read(self.headers.get("Cookie"), AUTH.usable)
 
     def _over_tls(self):
         """Whether this request reached us encrypted, directly or via a proxy."""
         forwarded = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return forwarded == "https" or bool(getattr(self.connection, "context", None))
 
-    def _set_cookie(self, token, max_age=None):
+    def _set_cookie(self, token, max_age, name=AUTH.COOKIE, extends=None):
         # Secure only behind TLS: Homestead is usually served over plain HTTP
         # on a LAN address, and a Secure cookie there would never be sent back.
-        self._extra_headers.append(("Set-Cookie", MODULE_ROUTES.cookie_header(MODULE_ROUTES.Cookie(
-            AUTH.COOKIE, token, max_age=AUTH.SESSION_TTL if max_age is None else max_age), self._over_tls())))
+        self._extra_headers += [("Set-Cookie", line) for line in MODULE_ROUTES.cookie_lines(
+            MODULE_ROUTES.Cookie(name, token, max_age=max_age), self._over_tls(), extends)]
 
     def _who(self):
         if FLEET.signed(self.headers):
@@ -1141,6 +1111,9 @@ class H(HTTP.LimitedHandler):
 
     def _guard(self, path, enforce_role=True):
         """Returns None when the request may proceed, or sends the refusal."""
+        if SOURCE.refused(self.headers.get("Host"), path):
+            self._send(421, {"error": SOURCE.REFUSED})
+            return True
         # The app's name and icons are fetched by the browser's installer, which
         # may not send Access's cookie; they say nothing about the cluster.
         if CFACCESS.enabled() and self._via_cloudflare() and not is_app_identity(path):
@@ -1182,19 +1155,22 @@ class H(HTTP.LimitedHandler):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
                     self._send(415, {"error": "application/json required"})
                     return True
-                if int(self.headers.get("Content-Length") or 0) > 4096:
+                if int(self.headers.get("Content-Length") or 0) > AUTH.BODY_LIMITS[path]:
                     self._send(413, {"error": "that request is larger than Homestead accepts"})
                     return True
                 b = self._body()
                 remember = bool(b.get("remember"))
                 try:
-                    token = AUTH.login_read_only(b.get("username"), b.get("password"), self._client_ip(), remember)
+                    token = AUTH.login_read_only(b.get("username"), b.get("password"), self._client_ip(), remember,
+                                                 browser=self._cookies().get(AUTH.BROWSER_COOKIE))
                 except PermissionError as error:
                     self._send(401, {"error": str(error)})
                     return True
                 self._set_cookie(token, max_age=AUTH.idle_ttl(remember))
                 self._send(200, {"ok": True, "recovery": True})
                 return True
+            if self.command == "POST" and path == "/api/auth/logout" and boot_state.get("mode") == "recovery":
+                return AUTH_ROUTES.recovery_sign_out(self)
             recovery_action = self.command == "POST" and path == "/api/self/data/abandon" and boot_state.get("mode") == "recovery"
             if not recovery_action and (self.command != "GET" or not re.fullmatch(r"/api/self/data/handoff/[a-f0-9]{24}(?:/view)?", path)):
                 self._send(503, {"error": "Homestead is verifying its new data volume. Wait for the move to finish before changing anything.", "data_handoff": True})
@@ -1237,8 +1213,8 @@ class H(HTTP.LimitedHandler):
         # Used recently enough to be worth extending: the idle clock restarts,
         # the absolute one does not, so working never signs anyone out.
         if who.get("stale"):
-            self._set_cookie(AUTH.issue_token(who["user"], who["remember"], who["started"]),
-                             max_age=AUTH.idle_ttl(who["remember"]))
+            self._set_cookie(AUTH.refresh_token(who), max_age=AUTH.idle_ttl(who["remember"]),
+                             extends=self.headers.get("Cookie"))
         # CSRF: the cookie is SameSite=Strict, and mutations additionally require a
         # header that a cross-site form cannot set.
         if self.command in ("POST", "DELETE", "PUT", "PATCH"):
@@ -1384,8 +1360,7 @@ class H(HTTP.LimitedHandler):
             known = True        # cannot tell now: relay as before, rather than fail the page
         if not named and not known:
             if isinstance(getattr(self, "_extra_headers", None), list):
-                self._extra_headers.append(("Set-Cookie", MODULE_ROUTES.cookie_header(
-                    MODULE_ROUTES.Cookie(FLEET.COOKIE, "", max_age=0), self._over_tls())))
+                self._set_cookie("", max_age=0, name=FLEET.COOKIE)
             return ""
         return target
 
@@ -1402,7 +1377,7 @@ class H(HTTP.LimitedHandler):
         if not HTTP.reserve_fleet_console(self, target, path): return
         try:
             FLEET.forward(self, target, self._raw_body(), who["user"] if who else "",
-                          who["role"] if who else "", cookies)
+                          who["role"] if who else "", cookies, self._over_tls())
         except PermissionError as error:
             return self._send(403, {"error": str(error)})
         except FLEET.Unreachable as error:
@@ -1506,7 +1481,7 @@ class H(HTTP.LimitedHandler):
             CHANGES.REQUEST.user = getattr(self, "user", None)
             if p == MCP.PATH:
                 return MCP.reply(self._send, self._raw_body(), self.api_key and {**self.api_key, "role": self.role}, self._client_ip(), self.headers)
-            if int(self.headers.get("Content-Length") or 0) > MAX_BODY:
+            if int(self.headers.get("Content-Length") or 0) > AUTH.BODY_LIMITS.get(p, MAX_BODY):
                 return self._send(413, {"error": "that request is larger than Homestead accepts"})
             b = self._body()
             if not isinstance(b, dict):

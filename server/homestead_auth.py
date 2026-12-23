@@ -9,9 +9,12 @@ Design notes, because the choices matter more than the code:
   Homestead's pod restarts on every deploy; server-side sessions would log
   everyone out each time. The signing key lives in the same Secret as the
   users, so tokens survive a restart but die if the Secret is rotated.
+* Signing out ends that one session on every copy of Homestead: the accounts
+  Secret lists the sessions ended until they would have run out (end_session).
 * Every user record carries a `ver`. Bumping it invalidates that user's
   existing tokens — that is how "log out everywhere" and password changes work.
-* Login is rate-limited per client address. It is a lab tool, but an
+* Login is rate-limited per client address, or per person behind Cloudflare
+  Access. It is a lab tool, but an
   unauthenticated endpoint that does 600k PBKDF2 rounds is a free DoS
   otherwise.
 * Roles are enforced **server-side, per route**. Hiding a button is a courtesy,
@@ -19,6 +22,7 @@ Design notes, because the choices matter more than the code:
 """
 import base64
 import copy
+import homestead_cookies as COOKIES
 import homestead_names as NAMES
 import homestead_read_deadline as DEADLINE
 import homestead_env as ENV
@@ -38,7 +42,11 @@ def SECRET_NAME():
     return NAMES.object_name("auth", NS, kind="secrets")
 
 ITERATIONS = 600_000
-COOKIE = "homestead_session"
+COOKIE = COOKIES.SESSION
+# Set at every sign-in, and kept after signing out: this browser has signed in
+# to that account before (known_browser). It signs nobody in.
+BROWSER_COOKIE = COOKIES.BROWSER
+BROWSER_TTL = 180 * 86400
 
 # A session has two clocks. The idle window is how long a session survives with
 # nothing happening, and it restarts on use - so nobody is signed out in the
@@ -76,12 +84,37 @@ def allows(user_role, needed):
     return rank(user_role) >= rank(needed)
 
 _store_cache = {"at": 0, "data": None}
-_attempts = {}          # "ip:<addr>" or "user:<name>" -> [timestamp, ...]
+_attempts = {}          # "ip:<addr>", "user:<name>", "unknown:<slot>" or "browser:<id>" -> [timestamp, ...]
 MAX_ATTEMPTS = 8
 # Per account, across every address: an address can be changed, a name cannot.
 MAX_USER_ATTEMPTS = 20
 ATTEMPT_WINDOW = 300
 MAX_TRACKED = 10000
+MAX_SHARED = 1000       # the same, for the counts kept with the accounts
+BROWSER_ROOM = 500      # more keys a full table still takes, for browsers that have signed in before
+UNKNOWN_SLOTS = 256     # counters that names without an account share
+# What a sign-in may hold, checked before anything is counted. create_user
+# allows 32 characters, so no account's own name is refused.
+MAX_USERNAME = 64
+BODY_LIMITS = {"/api/auth/login": 4096}
+# The longest password that can be set. A sign-in with it always fits in
+# BODY_LIMITS, also when every character is escaped as JSON writes it (up to 12
+# bytes each) beside a username of MAX_USERNAME. Sign-in itself checks no
+# maximum, so a longer password saved before still signs in while it fits.
+MAX_PASSWORD = 256
+# Sessions ended by signing out, listed until no token of theirs can be valid.
+# 500 cover one sign-out every 94 s for the 13 hours an ordinary session is
+# listed, so a script that signs in and out leaves the person's own sessions be.
+ENDED_PER_ACCOUNT = 500
+ENDED_TOTAL = 5000      # about 250 KB of the Secret's 1 MiB
+ENDED_EVERYWHERE = "Signed out so often that every session of this account was ended."
+ENDED_SPARE = 3600      # a copy that has not read the sign-out yet may still extend the session
+# A Secret holds at most 1 MiB of data. A save that would not fit is refused
+# here with words, after the sessions that ran out have made what room they can.
+SECRET_LIMIT = 1024 * 1024
+STORE_FULL = ("Homestead's accounts are full, so this was not saved. "
+              "Make a dashboard smaller, or try again in a few minutes.")
+TOO_MANY = "too many attempts — wait a few minutes"
 MAX_STALE_SECONDS = 30
 # After a failed read the last good copy is used, without asking the cluster
 # again, for this long - and never past MAX_STALE_SECONDS. A restarting API
@@ -141,8 +174,16 @@ def unavailable_cause(error):
     return reason[:160]
 
 
+class WrongPassword(PermissionError):
+    """The name and password do not match an account."""
+
+
 class StoreConflict(ValueError):
     """The accounts changed on another replica between reading and saving."""
+
+
+class StoreFull(ValueError):
+    """Saving would take the accounts past what a Secret holds."""
 
 
 def _wait_bound(in_request):
@@ -267,11 +308,29 @@ def _read_store(started):
     return data
 
 
+def _fitting(data):
+    """store.json for data, within SECRET_LIMIT. When it is over, ended sessions
+    that ran out or whose account is gone are dropped first, as no token of
+    theirs can be valid; StoreFull when that is not enough."""
+    encoded = json.dumps({k: v for k, v in data.items() if k != "_rv"}).encode()
+    if len(encoded) <= SECRET_LIMIT:
+        return encoded
+    if data.get("ended_sessions"):
+        now = int(time.time())
+        here = {_account_id(data, name, user) for name, user in (data.get("users") or {}).items()}
+        ended = {account: [row for row in rows if row[2] > now]
+                 for account, rows in data["ended_sessions"].items() if account in here}
+        data["ended_sessions"] = {account: rows for account, rows in ended.items() if rows}
+        encoded = json.dumps({k: v for k, v in data.items() if k != "_rv"}).encode()
+        if len(encoded) <= SECRET_LIMIT:
+            return encoded
+    raise StoreFull(STORE_FULL)
+
+
 def _save(data):
-    stored = {k: v for k, v in data.items() if k != "_rv"}
     body = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
             "metadata": {"name": SECRET_NAME(), "namespace": NS},
-            "data": {"store.json": base64.b64encode(json.dumps(stored).encode()).decode()}}
+            "data": {"store.json": base64.b64encode(_fitting(data)).decode()}}
     if data.get("_rv"):
         body["metadata"]["resourceVersion"] = data["_rv"]
     try:
@@ -291,9 +350,16 @@ def _save(data):
                             as_of=max(time.monotonic(), _store_cache.get("as_of", 0)))
 
 
+def for_change(**kw):
+    """The accounts, read now, as a copy to change and then save: what this
+    copy holds takes the change only once the save has succeeded (_save)."""
+    return copy.deepcopy(_load(force=True, **kw))
+
+
 def _signing_key(data=None):
     data = data or _load()
     if not data.get("signing_key"):
+        data = copy.deepcopy(data)
         data["signing_key"] = secrets.token_urlsafe(48)
         _save(data)
     return data["signing_key"].encode()
@@ -415,7 +481,7 @@ def role_of(username):
 def set_role(username, role, acting_as):
     if role not in ROLES:
         raise ValueError(f"role must be one of {', '.join(ROLES)}")
-    data = _load(force=True)
+    data = for_change()
     u = data.get("users", {}).get(username)
     if not u:
         raise ValueError("no such user")
@@ -437,6 +503,11 @@ def _hash(password, salt):
     ).decode()
 
 
+def _not_too_long(password, what):
+    if len(password) > MAX_PASSWORD:
+        raise ValueError(f"{what} is too long. It can have at most {MAX_PASSWORD} characters.")
+
+
 def create_user(username, password, first_only=False, role="operator"):
     username = (username or "").strip().lower()
     if not username or not username.isascii() or len(username) < 3 or len(username) > 32:
@@ -447,7 +518,8 @@ def create_user(username, password, first_only=False, role="operator"):
         raise ValueError("a username cannot contain ':'")
     if not password or len(password) < 10:
         raise ValueError("password must be at least 10 characters")
-    data = _load(force=True)
+    _not_too_long(password, "That password")
+    data = for_change()
     if first_only and data.get("users"):
         raise PermissionError("setup has already been completed")
     if first_only:
@@ -462,27 +534,37 @@ def create_user(username, password, first_only=False, role="operator"):
         "id": secrets.token_urlsafe(24),
         "created": time.strftime("%Y-%m-%d %H:%M"), "last_login": "",
     }
-    _signing_key(data)
+    if not data.get("signing_key"):
+        data["signing_key"] = secrets.token_urlsafe(48)      # saved with the account
     _save(data)
     return {"ok": True, "user": username, "role": role}
 
 
-def change_password(username, old, new):
-    data = _load(force=True)
-    u = data.get("users", {}).get(username)
-    if not u or not hmac.compare_digest(_hash(old, u["salt"]), u["hash"]):
-        raise PermissionError("current password is incorrect")
+def change_password(username, old, new, addr="", browser=None):
+    """addr and browser as for login(): the current password is checked under
+    the same limits as a sign-in, and after the new one's length."""
     if not new or len(new) < 10:
         raise ValueError("new password must be at least 10 characters")
+    _not_too_long(new, "That new password")
+    try:
+        checked, u = _check_password(username, old, addr, browser=browser)
+    except WrongPassword:
+        raise PermissionError("current password is incorrect") from None
+    identity = (_account_id(checked, username, u), u.get("ver", 1))
+    data = copy.deepcopy(_load(force=True, allow_stale=False))   # changed only once saved
+    u = data.get("users", {}).get(username)
+    if not u or identity != (_account_id(data, username, u), u.get("ver", 1)):
+        raise PermissionError("The account changed at the same moment. Try again.")
     salt = base64.b64encode(secrets.token_bytes(16)).decode()
-    u.update(salt=salt, hash=_hash(new, salt), ver=u.get("ver", 1) + 1)
+    _raise_version(data, username)
+    u.update(salt=salt, hash=_hash(new, salt))
     _save(data)
     SESSIONS.revoke(username)
     return {"ok": True, "note": "other sessions signed out"}
 
 
 def delete_user(username, acting_as):
-    data = _load(force=True)
+    data = for_change()
     if username not in data.get("users", {}):
         raise ValueError("no such user")
     if len(data["users"]) == 1:
@@ -521,9 +603,31 @@ def _rate_hit(key):
         _attempts.setdefault(key, []).append(time.time())
 
 
+def _ip_key(addr):
+    """The counter for where an attempt came from: an address, or who Cloudflare
+    Access says it is (homestead_request_source.Address.source)."""
+    return f"ip:{getattr(addr, 'source', addr)}"
+
+
+def _name_key(kind, name, addr):
+    """The counter for a name; another one for attempts under a hostname
+    Homestead does not recognise, so those use up nobody's own."""
+    return f"{kind}{'-elsewhere' if getattr(addr, 'elsewhere', False) else ''}:{name}"
+
+
 def _reserve_attempt(username, addr, shared=True):
-    """Count in-flight attempts before any password work; never evict live limits."""
-    keys = (f"ip:{addr}", f"user:{username}")
+    """Count an attempt against the address and the name."""
+    return _reserve({_ip_key(addr): MAX_ATTEMPTS, _name_key("user", username, addr): MAX_USER_ATTEMPTS}, shared)
+
+
+def _room(limits, size):
+    """How many keys a table of size takes before these are refused as new ones."""
+    return size + (BROWSER_ROOM if all(key.startswith("browser:") for key in limits) else 0)
+
+
+def _reserve(limits, shared):
+    """Count in-flight attempts before any password work; never evict live limits.
+    limits: each key counted, and how many attempts it allows."""
     with _rate_lock:
         now = time.time()
         for key in list(_attempts):
@@ -532,14 +636,15 @@ def _reserve_attempt(username, addr, shared=True):
                 _attempts[key] = hits
             else:
                 del _attempts[key]
-        if (not _rate_ok(keys[0]) or not _rate_ok(keys[1], MAX_USER_ATTEMPTS) or
-                len(_attempts) + sum(k not in _attempts for k in keys) > MAX_TRACKED):
-            raise PermissionError("too many attempts — wait a few minutes")
+        fresh = sum(key not in _attempts for key in limits)
+        if (not all(_rate_ok(key, limit) for key, limit in limits.items()) or
+                fresh and len(_attempts) + fresh > _room(limits, MAX_TRACKED)):
+            raise PermissionError(TOO_MANY)
         if shared:
-            _shared_attempt(keys, now, reserve=True)
-        for key in keys:
+            _shared_attempt(limits, now, reserve=True)
+        for key in limits:
             _attempts.setdefault(key, []).append(now)
-    return keys, now, shared
+    return limits, now, shared
 
 
 def _shared_attempt(keys, stamp, reserve):
@@ -554,12 +659,12 @@ def _shared_attempt(keys, stamp, reserve):
                 limits[key] = hits
             else:
                 del limits[key]
-        hashed = [hashlib.sha256(key.encode()).hexdigest() for key in keys]
+        hashed = {hashlib.sha256(key.encode()).hexdigest(): allowed for key, allowed in keys.items()}
         if reserve:
-            if (len(limits) + sum(k not in limits for k in hashed) > 1000 or
-                    len(limits.get(hashed[0], [])) >= MAX_ATTEMPTS or
-                    len(limits.get(hashed[1], [])) >= MAX_USER_ATTEMPTS):
-                raise PermissionError("too many attempts — wait a few minutes")
+            fresh = sum(key not in limits for key in hashed)
+            if (fresh and len(limits) + fresh > _room(keys, MAX_SHARED) or
+                    any(len(limits.get(key, [])) >= allowed for key, allowed in hashed.items())):
+                raise PermissionError(TOO_MANY)
             for key in hashed:
                 limits.setdefault(key, []).append(stamp)
         else:
@@ -575,6 +680,34 @@ def _shared_attempt(keys, stamp, reserve):
         except StoreConflict:
             continue
     raise PermissionError("too many attempts at once, and the account store is busy. Try again.")
+
+
+def _name(username):
+    """The name as typed, made comparable; refused when no account can have it."""
+    name = (username or "").strip().lower()
+    if len(name) > MAX_USERNAME:
+        raise ValueError(f"That username is too long. It can have at most {MAX_USERNAME} characters.")
+    return name
+
+
+def _limits_for(username, addr, browser):
+    """What this attempt counts against. A browser that has signed in to the
+    account before has a limit of its own, so attempts made elsewhere do not use
+    it up. Anyone else counts against their address and the name. Names without
+    an account share UNKNOWN_SLOTS counters, the same slot for the same name, so
+    they are answered as accounts are and cannot fill the table."""
+    if not browser and not _rate_ok(_ip_key(addr)):
+        raise PermissionError(TOO_MANY)         # without asking the cluster
+    data = _load(allow_stale=False)
+    known = _browser_id(browser, username, data)
+    if known:
+        return {f"browser:{known}": MAX_ATTEMPTS}
+    name = _name_key("user", username, addr)
+    if username not in data.get("users", {}):
+        digest = hmac.new((data.get("signing_key") or "").encode(),
+                          b"homestead-unknown-name-v1:" + username.encode(), hashlib.sha256).digest()
+        name = _name_key("unknown", int.from_bytes(digest[:4], "big") % UNKNOWN_SLOTS, addr)
+    return {_ip_key(addr): MAX_ATTEMPTS, name: MAX_USER_ATTEMPTS}
 
 
 def _release_attempt(reservation):
@@ -594,18 +727,18 @@ def _release_attempt(reservation):
             pass
 
 
-def _check_password(username, password, addr, read_only=False):
-    reservation = _reserve_attempt(username, addr, shared=not read_only)
+def _check_password(username, password, addr, read_only=False, browser=None):
+    reservation = _reserve(_limits_for(username, addr, browser), shared=not read_only)
     if not _password_slots.acquire(blocking=False):
         _release_attempt(reservation)
-        raise PermissionError("too many attempts — wait a few minutes")
+        raise PermissionError(TOO_MANY)
     try:
         data = _load(force=True, allow_stale=False)
         u = data.get("users", {}).get(username)
         salt = u["salt"] if u else base64.b64encode(b"\0" * 16).decode()
         calc = _hash(password or "", salt)
         if not u or not hmac.compare_digest(calc, u["hash"]):
-            raise PermissionError("incorrect username or password")
+            raise WrongPassword("incorrect username or password")
         _release_attempt(reservation)
         return data, u
     except StoreUnavailable:
@@ -629,9 +762,11 @@ def _sign(payload_b64, key):
         hmac.new(key, payload_b64.encode(), hashlib.sha256).digest()).decode().rstrip("=")
 
 
-def issue_token(username, remember=False, started=None, identity=None):
+def issue_token(username, remember=False, started=None, identity=None, sid=None):
     """A signed session. `started` carries the original sign-in time forward
-    through every refresh, so the absolute window cannot be extended by use."""
+    through every refresh, so the absolute window cannot be extended by use.
+    So does `sid`, the session's id. A session from before ids had none, and
+    is known by its account and sign-in time (_ended)."""
     data = _load()
     u = data["users"][username]
     if identity is not None and identity != (_account_id(data, username, u), u.get("ver", 1)):
@@ -641,8 +776,69 @@ def issue_token(username, remember=False, started=None, identity=None):
                "format": 2, "r": u.get("role", "admin"),
                "iat": int(started or now), "rem": bool(remember),
                "exp": now + idle_ttl(remember)}
+    sid = sid or (None if started else secrets.token_urlsafe(12))
+    if sid:
+        payload["sid"] = sid        # a release that does not know it ignores it
     raw = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
     return f"{raw}.{_sign(raw, _signing_key(data))}"
+
+
+def usable(token):
+    """Whether a session token holds now; False when that cannot be told."""
+    try:
+        return verify_token(token) is not None
+    except StoreUnavailable:
+        return False
+
+
+def refresh_token(who):
+    """The same session (verify_token's answer), its idle window begun again."""
+    return issue_token(who["user"], who["remember"], who["started"], sid=who.get("sid"))
+
+
+def _ended(data, account, started, sid):
+    """Whether someone signed out of this session. Only an id tells apart two
+    sessions begun in the same second. One side may have none: a session from
+    before ids, or one that an older copy extended, which drops the id."""
+    return any(began == started and (not sid or not gone or gone == sid)
+               for began, gone, _ in (data.get("ended_sessions") or {}).get(account, ()))
+
+
+def _raise_version(data, username):
+    """End every session of username: their tokens carry the version before."""
+    u = data["users"][username]
+    (data.get("ended_sessions") or {}).pop(_account_id(data, username, u), None)
+    u["ver"] = u.get("ver", 1) + 1
+
+
+def end_session(who):
+    """Sign out of one session (verify_token's answer), on every copy. Kept with
+    the accounts until any token of it has run out. When the list is full, every
+    session of the account ends instead, which needs no list: then True."""
+    for _ in range(4):
+        data = copy.deepcopy(_load(force=True, allow_stale=False))
+        users, now = data.get("users", {}), int(time.time())
+        u = users.get(who["user"])
+        if not u or _account_id(data, who["user"], u) != who["account"]:
+            return              # the account is gone, and its sessions with it
+        here = {_account_id(data, name, user) for name, user in users.items()}
+        ended = {account: [row for row in rows if row[2] > now]
+                 for account, rows in (data.get("ended_sessions") or {}).items() if account in here}
+        data["ended_sessions"] = ended = {account: rows for account, rows in ended.items() if rows}
+        if (len(ended.get(who["account"], ())) >= ENDED_PER_ACCOUNT
+                or sum(map(len, ended.values())) >= ENDED_TOTAL):
+            _raise_version(data, who["user"])
+            everywhere = True
+        else:
+            everywhere = False
+            until = max(who["expires"], now + idle_ttl(who["remember"])) + ENDED_SPARE
+            ended.setdefault(who["account"], []).append([who["started"], who.get("sid") or "", until])
+        try:
+            _save(data)
+            return everywhere
+        except StoreConflict:
+            continue
+    raise StoreConflict("The accounts are busy. Try signing out again.")
 
 
 def verify_token(token, force=False):
@@ -675,18 +871,62 @@ def verify_token(token, force=False):
     if (not u or u.get("ver", 1) != payload.get("v") or
             payload.get("account") != _account_id(data, payload["u"], u)):
         return None          # password changed or user removed
+    sid = payload.get("sid") if isinstance(payload.get("sid"), str) else ""
+    if _ended(data, payload["account"], started, sid):
+        return None          # signed out
     window = idle_ttl(remember)
     # role is re-read from the store, never trusted from the token, so a
     # demotion takes effect immediately rather than at the next sign-in
     return {"user": payload["u"], "role": u.get("role", "admin"),
             "remember": remember, "started": started or int(now),
+            "account": payload["account"], "sid": sid,
             "expires": int(payload["exp"]),
             "stale": (payload["exp"] - now) < window * REFRESH_AFTER}
 
 
-def login(username, password, addr, remember=False):
-    username = (username or "").strip().lower()
-    data, u = _check_password(username, password, addr)
+# ------------------------------------------------------------------ known browsers
+def _browser_key(data):
+    # Its own key, so this token can never pass for a session, nor the reverse.
+    return hmac.new(data["signing_key"].encode(), b"homestead-known-browser-v1", hashlib.sha256).digest()
+
+
+def known_browser(username):
+    """What BROWSER_COOKIE holds after username signed in: an id of its own for
+    this browser's attempts, tied to the account as it is now. "" when the
+    accounts cannot be read: signing in does not depend on it."""
+    try:
+        data = _load()
+    except StoreUnavailable:
+        return ""
+    u = data.get("users", {}).get(username)
+    if not u or not data.get("signing_key"):
+        return ""
+    payload = {"a": _account_id(data, username, u), "v": u.get("ver", 1),
+               "id": secrets.token_urlsafe(12), "exp": int(time.time()) + BROWSER_TTL}
+    raw = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    return f"{raw}.{_sign(raw, _browser_key(data))}"
+
+
+def _browser_id(token, username, data):
+    """The id in a known_browser token, while it is username's and the account
+    has not changed since (its password, or signing out everywhere)."""
+    u = data.get("users", {}).get(username)
+    if not token or not u or not data.get("signing_key"):
+        return None
+    raw, _, sig = token.rpartition(".")
+    if not hmac.compare_digest(sig.encode(), _sign(raw, _browser_key(data)).encode()):
+        return None
+    payload = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))     # signed here: well formed
+    if (payload["exp"] < time.time() or payload["v"] != u.get("ver", 1) or
+            payload["a"] != _account_id(data, username, u)):
+        return None
+    return payload["id"]
+
+
+def login(username, password, addr, remember=False, browser=None):
+    """browser: what the request's BROWSER_COOKIE holds (known_browser)."""
+    username = _name(username)
+    data, u = _check_password(username, password, addr, browser=browser)
     identity = (_account_id(data, username, u), u.get("ver", 1))
     data = copy.deepcopy(_load(force=True, allow_stale=False))
     u = data.get("users", {}).get(username)
@@ -697,20 +937,21 @@ def login(username, password, addr, remember=False):
     return issue_token(username, remember=remember, identity=identity)
 
 
-def login_read_only(username, password, addr, remember=False):
+def login_read_only(username, password, addr, remember=False, browser=None):
     """Sign in without writing: while a data move holds every write, an admin
     must still be able to sign in to give the move up. The last sign-in time
     is not recorded; attempts are limited as always (they are kept in memory)."""
-    username = (username or "").strip().lower()
-    data, u = _check_password(username, password, addr, read_only=True)
+    username = _name(username)
+    data, u = _check_password(username, password, addr, read_only=True, browser=browser)
     return issue_token(username, remember=remember, identity=(_account_id(data, username, u), u.get("ver", 1)))
 
 
 def logout_everywhere(username):
-    data = _load(force=True)
+    # A copy: the accounts this copy holds change only once the save succeeds.
+    data = copy.deepcopy(_load(force=True))
     u = data.get("users", {}).get(username)
     if u:
-        u["ver"] = u.get("ver", 1) + 1
+        _raise_version(data, username)
         _save(data)
         SESSIONS.revoke(username)
     return {"ok": True}

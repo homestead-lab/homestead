@@ -484,7 +484,7 @@ class RelayTests(Served):
     def test_a_logo_named_for_a_linked_cluster_is_asked_of_that_cluster(self):
         relayed = []
 
-        def forward(handler, ref, body, user="", role="", cookies=()):
+        def forward(handler, ref, body, user="", role="", cookies=(), tls=False):
             relayed.append((ref, handler.path))
             handler.send_response(200)
             handler.send_header("Content-Length", "0")

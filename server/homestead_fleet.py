@@ -35,7 +35,9 @@ import urllib.request
 import homestead_audit as AUDIT_LOG
 import homestead_fetch as FETCH
 import homestead_icons as ICONS
+import homestead_cookies as COOKIES
 import homestead_names as NAMES
+import homestead_response_headers as RESPONSE_HEADERS
 import homestead_sessions as SESSIONS
 
 kget = ksend = None
@@ -44,7 +46,7 @@ VERSION = ""
 # What linked Homesteads say to each other. It goes up only when one would
 # misread the other.
 PROTOCOL = 1
-COOKIE = "homestead_cluster"
+COOKIE = COOKIES.CLUSTER
 CONFIG = "homestead-fleet"
 SECRET = "homestead-fleet-key"
 # How far apart two members' clocks may be, and so how long a signed request
@@ -82,7 +84,9 @@ ROLES = ("viewer", "operator", "admin")
 # signature says instead. The caller's own Authorization (an API key) is
 # for this Homestead only; the member trusts the signature, never a key.
 HOP = {"connection", "keep-alive", "proxy-connection", "authorization", "proxy-authorization", "te", "trailer",
-       "transfer-encoding", "upgrade", "host", "cookie", "content-length"}
+       "transfer-encoding", "upgrade", "host", "cookie", "content-length", "expect"}
+# Interim answers (100, 103) a member may send before the answer itself.
+INTERIM_MAX = 8
 
 _site = lambda: ""
 _address = lambda: ""
@@ -370,6 +374,12 @@ def _ensure():
 
 def self_id():
     return _load()[0].get("self", "")
+
+
+def own_url():
+    """The address linked clusters reach this Homestead at; "" when it has no links."""
+    state = _load()[0]
+    return next((m.get("url") or "" for m in state.get("members", []) if m.get("id") == state.get("self")), "")
 
 
 def members():
@@ -1494,8 +1504,7 @@ def _connect(url, timeout=6):
     return sock, parsed
 
 
-def _read_head(sock, limit=65536):
-    data = b""
+def _read_head(sock, data=b"", limit=65536):
     while b"\r\n\r\n" not in data:
         chunk = sock.recv(8192)
         if not chunk:
@@ -1505,6 +1514,23 @@ def _read_head(sock, limit=65536):
             raise Unreachable("the other Homestead sent an oversized answer")
     head, _, rest = data.partition(b"\r\n\r\n")
     return head, rest
+
+
+def _answer_head(sock, websocket):
+    """The head of the answer itself, and what was read after it. Interim ones
+    before it are not passed on: only one head is written to the browser. An
+    upgrade is an answer only to a request for one."""
+    rest = b""
+    for _ in range(INTERIM_MAX + 1):
+        head, rest = _read_head(sock, rest)
+        if not head:
+            raise Unreachable("the other Homestead closed the connection")
+        status = re.match(rb"HTTP/1\.[01] ([1-5][0-9][0-9])(?![^ \r\n])", head)
+        if not status or status[1] == b"101" and not websocket:
+            raise Unreachable("the other Homestead sent an answer that does not fit the request")
+        if status[1] == b"101" or status[1] >= b"200":
+            return head, rest
+    raise Unreachable("the other Homestead sent too many interim answers")
 
 
 def request_head(method, target, host, headers, body, signature, websocket=False, origin=""):
@@ -1530,25 +1556,40 @@ def request_head(method, target, host, headers, body, signature, websocket=False
     return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace")
 
 
-def response_head(head, cookies=(), keep_version=True):
+def response_head(head, cookies=(), keep_version=True, tls=False):
     """The answer as the browser gets it: the other member's own cookies are
-    not this origin's to set; this one's session refresh is. The member's
+    not this origin's to set; this one's session refresh is. How a browser may
+    use the answer is this Homestead's to say too, whatever release the member
+    runs: its security headers are replaced (tls: the browser reached this one
+    encrypted). A console's upgrade keeps the head it came with. The member's
     version is the page's only when the member serves the page (the cluster
     picked in the top bar); an action this page sends to one linked cluster -
     updating it, above all - must not make the page think it was updated."""
-    lines = head.decode("latin-1").split("\r\n")
+    # As a browser may read it: a line that starts with a space goes on from the one
+    # before, and a line feed or a carriage return alone also ends a line.
+    lines = re.split("\r\n|\n|\r", re.sub("(\r\n|\n|\r)[ \t]+", " ", head.decode("latin-1")))
     status = lines[0]
-    upgrade = " 101 " in f"{status} "
-    kept = [line for line in lines[1:] if line and not line.lower().startswith("set-cookie:")
-            and (upgrade or not line.lower().startswith("connection:"))
-            and (keep_version or not line.lower().startswith("x-homestead-version:"))]
+    upgrade = status.split(" ")[1:2] == ["101"]
+    replaced = {"set-cookie"} | (set() if upgrade else {"connection"} | RESPONSE_HEADERS.REPLACED)
+    if not keep_version:
+        replaced.add("x-homestead-version")
+    kept, picture = [], False
+    for line in filter(None, lines[1:]):
+        name, _, value = line.partition(":")
+        name = name.strip().lower()
+        picture = picture or name == "content-type" and value.split(";")[0].strip().lower() == "image/svg+xml"
+        if name not in replaced:
+            kept.append(line)
     if not upgrade:
         kept.append("Connection: close")
+        if picture:     # opened on its own, an SVG is a document: nothing in it may run
+            kept.append(f"Content-Security-Policy: {ICONS.SVG_POLICY}")
+        kept += [f"{name}: {value}" for name, value in RESPONSE_HEADERS.security(tls)]
     kept += [f"Set-Cookie: {cookie}" for cookie in cookies]
     return ("\r\n".join([status] + kept) + "\r\n\r\n").encode("latin-1"), upgrade
 
 
-def forward(handler, ref, body, user="", role="", cookies=()):
+def forward(handler, ref, body, user="", role="", cookies=(), tls=False):
     """Relay one request from the browser to a linked member, and its answer back.
 
     Raises Unreachable before anything is sent to the browser, so the caller
@@ -1577,21 +1618,18 @@ def forward(handler, ref, body, user="", role="", cookies=()):
                                   sign(handler.command, path, body, user, role), websocket,
                                   f"{parsed.scheme}://{parsed.netloc}" if websocket else "") + body)
         sock.settimeout(None if websocket else 900)
-        head, rest = _read_head(sock)
+        head, rest = _answer_head(sock, websocket)
     except Unreachable:
         sock.close()
         raise
     except Exception as error:
         sock.close()
         raise Unreachable(f"{target.get('name')} did not answer: {str(error)[:120]}") from error
-    if not head:
-        sock.close()
-        raise Unreachable(f"{target.get('name')} closed the connection")
     # Named on the request itself (a header, or a console's hs_cluster), not
     # the top bar's choice: the page here is this Homestead's, not the member's.
     query = urllib.parse.parse_qs(urllib.parse.urlparse(handler.path).query)
     named = bool(handler.headers.get("X-Homestead-Cluster") or query.get("hs_cluster"))
-    out, upgrade = response_head(head, cookies, keep_version=not named)
+    out, upgrade = response_head(head, cookies, keep_version=not named, tls=tls)
     handler.close_connection = True
     try:
         handler.wfile.write(out + rest)
