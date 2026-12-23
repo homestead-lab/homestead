@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import homestead_self_data_anchor as A
 import homestead_self_data_coordinator as C
 import homestead_self_data_cookie as COOKIE
+import homestead_log_view as LOG_VIEW
 from homestead_storage_journal import Held
 
 
@@ -198,7 +199,7 @@ def progress(anchor, now):
                "state": "complete" if i < current or status == "done" else "current" if i == current else "pending"}
               for i, (key, label) in enumerate(STAGES)]
     return {"operation": state["operation"], "phase": phase, "status": status,
-            "message": message, "checked_at": stamp, "stale": not fresh and phase != "done",
+            "message": LOG_VIEW.outside(message), "checked_at": stamp, "stale": not fresh and phase != "done",
             "stages": stages, "copy_percent": None, "retention_policy": "keep_both_volumes",
             "requires_review": held, "can_cancel": False, **help_fields}
 

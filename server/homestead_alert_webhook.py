@@ -25,6 +25,7 @@ import time
 import homestead_alerts as ALERTS
 import homestead_counters as COUNTERS
 import homestead_leader_state as LEADER_STATE
+import homestead_log_view as LOG_VIEW
 import homestead_outage as OUTAGE
 import homestead_routes as ROUTER
 import homestead_shared as SHARED
@@ -131,8 +132,8 @@ def _last_call():
     shared, _ = LEADER_STATE.get("alert-webhook")
     mine = _last.get("call")
     if isinstance(shared, dict) and (not mine or shared.get("at", 0) > mine.get("at", 0)):
-        return shared
-    return mine
+        return LOG_VIEW.everywhere(shared)
+    return LOG_VIEW.everywhere(mine)
 
 
 def public(cfg=None):
@@ -192,13 +193,14 @@ def _generation():
 
 def _waiting():
     found, _ = LEADER_STATE.get(OUTBOX)
-    return [w for w in found if isinstance(w, dict) and isinstance(w.get("entry"), dict)] \
+    # One an earlier version queued goes out as one queued now.
+    return [{**w, "entry": ALERTS._plain_fact(w["entry"])} for w in found if isinstance(w, dict) and isinstance(w.get("entry"), dict)] \
         if isinstance(found, list) else []
 
 
 def _failing():
     found, _ = LEADER_STATE.get(FAILING)
-    return found if isinstance(found, dict) and found.get("since") else {}
+    return LOG_VIEW.everywhere(found) if isinstance(found, dict) and found.get("since") else {}
 
 
 def _pick(fresh, least, sent, waiting):

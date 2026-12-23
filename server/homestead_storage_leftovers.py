@@ -28,6 +28,7 @@ import json
 import urllib.parse
 
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_memory as MEMORY
 import homestead_names as NAMES
 import homestead_node_probes as NODE_PROBES
@@ -43,7 +44,7 @@ CACHE = "storage-leftovers"
 
 
 def _error(error):
-    return str(error)[:160] or type(error).__name__
+    return LOG_VIEW.outside(error, 160) or type(error).__name__
 
 
 def _bytes(quantity):

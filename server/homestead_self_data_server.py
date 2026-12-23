@@ -268,7 +268,7 @@ def self_data_preparation_state():
                 continue
             reusable = (item["status"] == "succeeded" and bool(ref.get("prepared")) and
                         ref["source"]["name"] == info.get("pvc") and ref["destination"] != info.get("pvc"))
-            message = item.get("message", "")
+            message = OPS.plain_message(item.get("message", ""))
             if item["status"] == "succeeded" and ref.get("prepared") and not reusable:
                 message = ("Homestead currently uses this volume. The preparation is complete." if ref["destination"] == info.get("pvc")
                            else "Prepared for an earlier source volume, so it cannot move Homestead's current data. The volume is kept.")

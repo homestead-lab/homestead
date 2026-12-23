@@ -19,6 +19,7 @@ import urllib.parse
 
 import homestead_cordon as CORDON
 import homestead_history as HISTORY
+import homestead_host_restart as HOST_RESTART
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_leader as LEADER
 import homestead_maintenance as MAINTENANCE
@@ -121,7 +122,8 @@ def _run_power_job(operation_id, power_plan, force=False, resumed=False):
             # Bookkeeping: a history that can't be written never stops the job.
             try:
                 HISTORY.maintenance_open(node, power_plan.get("reason") or
-                                         {"reboot": "host reboot", "poweroff": "host shutdown"}[action], operation_id)
+                                         {"reboot": "host reboot", "poweroff": "host shutdown"}[action], operation_id,
+                                         apps=_stopped(power_plan))
             except Exception:
                 pass
         return updated
@@ -635,6 +637,17 @@ def send_handoff(operation_id, power_plan, steps, rep, report):
     return {"ok": True, "node": node, "action": action, "steps": steps, "helper_pod": pod_name, "quorum": rep}
 
 
+def _named(items, shown=6):
+    names = [f"{i['ns']}/{i['name']}" for i in items]
+    return ", ".join(names[:shown]) + (f" and {len(names) - shown} more" if len(names) > shown else "")
+
+
+def _stopped(power_plan):
+    """ns/name of what a job stops to wait for its host, for its maintenance record."""
+    picks = power_plan.get("choices") or {}
+    return [f"{i['ns']}/{i['name']}" for i in power_plan.get("hold") or [] if picks.get(i["id"]) == "wait"]
+
+
 def hold_for_power(operation_id, power_plan, progress):
     """Stop what waits for the host and live-migrate the VMs that move, then
     wait for them to leave it. Safe to repeat: a resumed job finds its own
@@ -645,8 +658,10 @@ def hold_for_power(operation_id, power_plan, progress):
     moving = [i for i in items if i["kind"] == "VirtualMachine" and picks.get(i["id"]) == "move"]
     if not waiting and not moving:
         return False
-    stopping = (f"Stopping {len(waiting)} app(s) and VM(s) to wait for the host"
-                + (f", moving {len(moving)} VM{'' if len(moving) == 1 else 's'}" if moving else "") + ". Nothing has been sent to the host yet")
+    # Named: an unattended restart stops what was marked (homestead_host_restart).
+    stopping = ((f"Stopping {len(waiting)} app(s) and VM(s) to wait for the host: {_named(waiting)}" if waiting else "")
+                + (f"{'. Moving' if waiting else 'Moving'} {len(moving)} VM{'' if len(moving) == 1 else 's'}" if moving else "")
+                + ". Nothing has been sent to the host yet")
     progress("holding", 8, stopping)
     # The whole list goes on the job once, before the first app is touched,
     # and joins what an earlier pass of this job already recorded, never
@@ -964,14 +979,23 @@ def rollout_check(node, allow_one_copy=False, allow_host_data=False):
     clear by itself (the rollout then waits first), and the same reasons as
     parts, one each. Read only. A read that fails raises: it is not an answer
     either way. A refusal whose only parts are "one-copy-left" is the one a
-    person can allow (AsksOneCopy)."""
+    person can allow (AsksOneCopy). Whether it refuses or not, a "will-stop"
+    part comes last when apps marked to stop while their host restarts would
+    stop (homestead_host_restart): never a reason to wait, but what a person
+    agrees to when they allow a restart, so the review names them."""
     try:
-        _unattended_plan(node, allow_one_copy, allow_host_data)
+        power_plan = _unattended_plan(node, allow_one_copy, allow_host_data)
     except DRAIN_BLOCKERS.MayClear as error:
-        return str(error), True, getattr(error, "reasons", [])
+        return str(error), True, getattr(error, "reasons", []) + _will_stop(getattr(error, "will_stop", []))
     except ValueError as error:
-        return str(error), False, getattr(error, "reasons", [])
-    return "", False, []
+        return str(error), False, getattr(error, "reasons", []) + _will_stop(getattr(error, "will_stop", []))
+    return "", False, _will_stop(power_plan.get("will_stop"))
+
+
+def _will_stop(stopping):
+    """The "will-stop" part: what the restart stops, never a reason to wait."""
+    stopping = list(stopping or [])
+    return [_part("will-stop", HOST_RESTART.said(stopping), "", stopping, len(stopping))] if stopping else []
 
 
 # What a person reviewing an update reads, one line per reason (#1494): each
@@ -1226,20 +1250,23 @@ def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_co
         clears = all(row["kind"] in DRAIN_BLOCKERS.CLEARS_BY_ITSELF + ROLLOUT_REMOVES for row in rows)
         (may_clear if clears else stays).append(said)
         (clear_parts if clears else stay_parts).extend(_drain_parts(rows))
-    if power_plan.get("stranded"):
+    hold = power_plan.get("hold") or []
+    # Apps marked to stop while their host restarts (homestead_host_restart):
+    # their wait is accepted ahead of time, so they are no reason to stay.
+    will_stop = HOST_RESTART.names(hold)
+    stranded = [w for w in power_plan.get("stranded") or [] if f"{w.get('ns', '')}/{w.get('name', '')}" not in will_stop]
+    if stranded:
         stays.append("some workloads have no other host to run on")
-        stranded = power_plan["stranded"]
         stay_parts.append(_part("stranded", _counted(len(stranded), "workload has", "workloads have") + " no other host to run on.",
                                 f"Only a person can accept stopping {'it' if len(stranded) == 1 else 'them'}, "
                                 "in this host's Restart host… review.",
                                 [f"{w.get('ns', '')}/{w.get('name', '')}" for w in stranded[:6]], len(stranded)))
-    hold = power_plan.get("hold") or []
     vms = [i for i in hold if i["kind"] == "VirtualMachine"]
     if vms:
         stays.append("Running VMs are on this host. Migrate or stop them and review again.")
         stay_parts.append(_part("vms", _counted(len(vms), "virtual machine is", "virtual machines are") + " running on this host.",
                                 f"Migrate or stop {'it' if len(vms) == 1 else 'them'} first.", [f"{i['ns']}/{i['name']}" for i in vms[:6]], len(vms)))
-    waits = [f"{i['ns']}/{i['name']}" for i in hold if i["default"] != "move"]
+    waits = [f"{i['ns']}/{i['name']}" for i in hold if i["default"] != "move" and not HOST_RESTART.covered(i)]
     if waits:
         stays.append("These would have to stop and wait for the host: " + ", ".join(waits[:6]))
         stay_parts.append(_part("would-wait", _counted(len(waits), "workload", "workloads") + " would have to stop and wait for this host.",
@@ -1293,6 +1320,7 @@ def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_co
         kind = ValueError if stays else DRAIN_BLOCKERS.MayClear if may_clear else DRAIN_BLOCKERS.AsksOneCopy
         error = kind("; ".join(stays + may_clear + asks))
         error.reasons = stay_parts + clear_parts + ask_parts
+        error.will_stop = will_stop     # rollout_check says them; the reasons stay reasons
         raise error
     choices = {}
     for approval in (reviewed_downtime or {}).values():
@@ -1301,6 +1329,7 @@ def _unattended_plan(node, allow_one_copy, allow_host_data=False, *, reviewed_co
             app["downtime"] = approval
             choices[app["id"]] = "wait"
     power_plan["choices"] = HOLD.choose(hold, choices or None)
+    power_plan["will_stop"] = will_stop
     return power_plan
 
 

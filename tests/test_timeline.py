@@ -282,6 +282,13 @@ class FeedTests(DataDir):
                          (host["node-3"]["text"], host["node-3"]["tone"]))
         self.assertEqual("node-4 went into maintenance (New disk)", host["node-4"]["text"])
 
+    def test_a_restart_names_the_apps_it_stopped(self):
+        self.src.hosts = [{"node": "node-2", "start": T0 - 4000, "end": T0 - 3600, "reason": "OS update", "job": "j1",
+                           "outcome": "returned", "stopped": ["home/recorder", "home/panel", "printing/printer"]}]
+        host = next(e for e in self.feed()["entries"] if e["kind"] == "host")
+        self.assertEqual("node-2 went into maintenance (OS update; stopped home/recorder, home/panel and printing/printer), "
+                         "back after 7 min", host["text"])
+
     # #871: the Host filter had nothing but maintenance to offer.
     def test_restarts_carry_the_host_they_happened_on(self):
         self.src.restarts[0]["node"] = "node-1"

@@ -375,10 +375,13 @@ class Logs(unittest.TestCase):
         self.assertEqual(200, answer.code)
         self.assertIn("hunter2", answer.body)
 
-    def test_an_ordinary_pods_log_is_unchanged_for_a_viewer(self):
+    def test_an_ordinary_pods_log_reaches_a_viewer_with_its_password_hidden(self):
+        # Below the role that may edit apps, known password forms are hidden
+        # (homestead_log_view); an operator reads the line as written.
         answer = self.logs("viewer", ns="lab", pod="web-1", container="web")
         self.assertEqual(200, answer.code)
-        self.assertEqual(LOG_TEXT, answer.body)
+        self.assertEqual(LOG_TEXT.replace("hunter2", "•••"), answer.body)
+        self.assertEqual(LOG_TEXT, self.logs("operator", ns="lab", pod="web-1", container="web").body)
 
     def test_an_agent_running_as_viewer_is_refused_too(self):
         # MCP reads logs through this route, under its key's role.
@@ -428,8 +431,9 @@ class JobLogs(unittest.TestCase):
     def test_an_admin_gets_it(self):
         self.assertIn("hunter2", self.log(self.helm, "admin")["sources"][0]["text"])
 
-    def test_other_jobs_output_is_unchanged_for_a_viewer(self):
-        self.assertEqual(LOG_TEXT, self.log(self.plain, "viewer")["sources"][0]["text"])
+    def test_other_jobs_output_reaches_a_viewer_with_its_password_hidden(self):
+        self.assertEqual(LOG_TEXT.replace("hunter2", "•••"), self.log(self.plain, "viewer")["sources"][0]["text"])
+        self.assertEqual(LOG_TEXT, self.log(self.plain, "operator")["sources"][0]["text"])
 
 
 # Found by the review.

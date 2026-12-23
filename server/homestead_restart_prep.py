@@ -237,7 +237,7 @@ def preview(request):
     plan = review(lh, nodes[0] if len(nodes) == 1 else nodes)
     active = next((j for j in OPS.stored() if j.get("kind") == KIND and j.get("status") not in OPS.TERMINAL), None)
     if active:
-        plan["active"] = {k: active[k] for k in ("id", "title", "message")}
+        plan["active"] = {"id": active["id"], "title": active["title"], "message": OPS.plain_message(active["message"])}
     return plan
 
 

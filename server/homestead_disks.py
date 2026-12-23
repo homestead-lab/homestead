@@ -26,9 +26,11 @@ import urllib.error
 
 import homestead_job_errors as ERRORS
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 from homestead_disk_setup import hardware_id
 import homestead_operations as OPS
+import homestead_restart_hold as RESTART
 import homestead_routes
 import homestead_storage_conflicts as CONFLICTS
 import homestead_whole_copy as WHOLE
@@ -168,7 +170,7 @@ def _lh_disks(node):
                     "replicas": len(st.get("scheduledReplica") or {}),
                     "replica_names": sorted(st.get("scheduledReplica") or {}),
                     "tags": [t for t in d.get("tags") or [] if not str(t).startswith(INTERNAL_TAG)],
-                    "ready": ready.get("status", "True") == "True", "problem": ready.get("message", "") if ready.get("status") == "False" else ""})
+                    "ready": ready.get("status", "True") == "True", "problem": LOG_VIEW.outside(ready.get("message")) if ready.get("status") == "False" else ""})
     return out
 
 
@@ -501,7 +503,7 @@ def _refused(error, what):
         message = json.loads(error.read().decode("utf-8", "replace")).get("message", "")
     except Exception:
         message = ""
-    return ValueError(f"{what} was refused: {message or f'HTTP {error.code}'}")
+    return ValueError(f"{what} was refused: {LOG_VIEW.outside(message) or f'HTTP {error.code}'}")
 
 
 def _patch(path, body, what):
@@ -737,7 +739,7 @@ def retire_plan(node, disk_id):
     rows.sort(key=lambda r: (order[r["outcome"]], r["claim"]))
     bd = next((b for b in _blockdevices() or [] if b["metadata"]["name"] == disk_id), None)
     return {"node": node, "disk": disk_id, "path": disk.get("path", ""),
-            "problem": ready.get("message", "") or ready.get("reason", ""),
+            "problem": LOG_VIEW.outside(ready.get("message") or ready.get("reason")),
             "harvester_device": _bd_row(bd) if bd else None,
             "volumes": rows, "only_copies": sum(r["outcome"] == "only-copy" for r in rows)}
 
@@ -1107,7 +1109,9 @@ def alert_facts(inv):
                               "resolved": f"Longhorn disk warning cleared: {node} / {disk['path']}",
                               "body": (disk.get("missing") or disk.get("problem") or "Longhorn reports that it is not ready")
                                       + f" ({disk['path']}). Check the volume copies, because apps depend on healthy copies.",
-                              "href": f"/nodes?node={node}&section=storage"})
+                              "href": f"/nodes?node={node}&section=storage",
+                              # Held while Homestead restarts the host (homestead_restart_hold).
+                              "away": RESTART.on_host(node)})
     return facts
 
 

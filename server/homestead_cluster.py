@@ -10,8 +10,10 @@ import urllib.parse
 from datetime import datetime, timezone
 import homestead_alerts as ALERTS
 import homestead_host_rows as HOST_ROWS
+import homestead_log_view as LOG_VIEW
 import homestead_roles as ROLES
 import homestead_rebuild_failures as REBUILD_FAILURES
+import homestead_restart_hold as RESTART
 import homestead_routes
 
 
@@ -180,7 +182,7 @@ def _warning_rows(events, now=None):
             continue
         rows.append({"namespace": namespace, "object": obj.get("name", "cluster"),
                      "kind": obj.get("kind", ""), "reason": event.get("reason", "Warning"),
-                     "message": event.get("message", ""), "count": event.get("count", 1),
+                     "message": LOG_VIEW.text(event.get("message", "")), "count": event.get("count", 1),
                      "time": stamp, "age_seconds": age})
     return sorted(rows, key=lambda row: row["age_seconds"])[:20]
 
@@ -385,9 +387,12 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
     for volume in volumes:
         robustness = str(volume.get("robustness", "") or "").lower()
         label = volume.get("pvc_name") or volume.get("name") or "unknown"
+        # Short only of copies on a host that may be restarting: alerts hold it then (homestead_restart_hold).
+        away = RESTART.volume_away(volume) if robustness in ("faulted", "degraded") else None
+        away = {"away": away} if away else {}
         if robustness == "faulted":
             issues.append({"severity": "critical", "kind": "Volume", "name": label,
-                           "reason": "Longhorn reports the volume faulted"})
+                           "reason": "Longhorn reports the volume faulted", **away})
         elif volume.get("rebuild_pause"):
             pause = volume["rebuild_pause"]
             reason = ("The saved rebuild pause needs inspection." if pause.get("invalid") else
@@ -433,14 +438,17 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
             elif repairing:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
                                "reason": f"Degraded for {_span(now - since)}. Current rebuild {int(rebuild.get('pct') or 0)}%.",
-                               "for_s": int(now - since - REPAIR_GRACE)})
+                               "for_s": int(now - since - REPAIR_GRACE), **away})
             elif volume.get("rebuild_waiting") and not rebuild:
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
-                               "reason": f"Waiting to rebuild on {', '.join(volume['rebuild_waiting'])}. Keep the other hosts online."})
+                               "reason": f"Waiting to rebuild on {', '.join(volume['rebuild_waiting'])}. Keep the other hosts online.",
+                               **away})
             else:
+                # A failed rebuild is a cause of its own, whatever host is away.
                 issues.append({"severity": "degraded", "kind": "Volume", "name": label,
                                "reason": f"Rebuild failed. {rebuild['error']}" if rebuild.get("error") else
-                                         "Longhorn is rebuilding or missing a replica"})
+                                         "Longhorn is rebuilding or missing a replica",
+                               **({} if rebuild.get("error") else away)})
     for workload in workloads:
         desired = int(workload.get("desired", 0) or 0)
         ready = int(workload.get("ready", 0) or 0)
@@ -456,8 +464,9 @@ def classify_cluster_health(nodes, workloads, volumes, startup_grace=300, protec
         resource = f"{namespace}/{name}" if namespace else name
         problems = workload.get("problems") or []
         if problems:
+            away = RESTART.workload_away(workload, nodes)
             issues.append({"severity": "degraded", "kind": "Workload", "name": resource,
-                           "reason": str(problems[0])[:260]})
+                           "reason": str(problems[0])[:260], **({"away": away} if away else {})})
             continue
         age = int(workload.get("transition_age", startup_grace + 1) or 0)
         if age <= startup_grace:
@@ -608,7 +617,7 @@ def _event_row(e, when):
         "obj": e.get("involvedObject", {}).get("name", ""),
         "kind": e.get("involvedObject", {}).get("kind", ""),
         "reason": e.get("reason", ""),
-        "msg": (e.get("message") or "")[:160],
+        "msg": LOG_VIEW.message(e.get("message"), 160),
         "type": e.get("type", "Normal"),
         "time": when,
         "count": e.get("count", 1),

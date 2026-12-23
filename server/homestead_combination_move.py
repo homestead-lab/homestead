@@ -44,7 +44,7 @@ def _job(items, ident):
 
 def _public(item):
     ref = item["ref"]
-    return {"operation": item["id"], "status": item["status"], "phase": ref["stage"], "message": item["message"],
+    return {"operation": item["id"], "status": item["status"], "phase": ref["stage"], "message": OPS.plain_message(item["message"]),
             "step": ref["idx"], "total": len(ref["plan"]["steps"]), "child": ref.get("child"),
             "expires": ref.get("deadline", ref["plan"]["expires"])}
 
@@ -231,8 +231,8 @@ def preview(body, *, automatic=None):
         rolling = "kernels" in observed
         first = KERNEL.first_host(steps) if rolling else None
         steps = KERNEL.order_first(observed, steps, first)
-        downtime = {}
-        blockers, remaining = KERNEL.preflight(steps, downtime=downtime) if rolling else ([], {})
+        downtime, stopping = {}, {}
+        blockers, remaining = KERNEL.preflight(steps, downtime=downtime, stopping=stopping) if rolling else ([], {})
         if any(step["part"] in PARTS.DISTRIBUTIONS for step in steps):
             try:
                 COMPONENTS.review_controller()
@@ -253,7 +253,7 @@ def preview(body, *, automatic=None):
         if blockers:
             # A blocked preview has no approval ID and cannot be submitted.
             return {"steps": steps, "blocked": blockers, "target_pin": target,
-                    "downtime": downtime, "remaining": remaining}
+                    "downtime": downtime, "remaining": remaining, **({"will_stop": stopping} if stopping else {})}
         pin = {"source": observed, "steps": steps, "target_id": target["id"], "target_pin": target,
                "health": evidence, "untested": any(s["combination"] is None for s in steps), "run_seconds": RUN_SECONDS}
         if first:
@@ -267,6 +267,9 @@ def preview(body, *, automatic=None):
             pin["remaining"] = remaining
         if downtime:
             pin["downtime"] = downtime
+        if stopping:
+            # Apps marked to stop while their host restarts: said, and in the token.
+            pin["will_stop"] = stopping
         if disks is not None:
             pin["disks"] = disks
         if rolling and "longhorn" in observed["parts"]:

@@ -242,6 +242,9 @@ class ObjectStoreTests(unittest.TestCase):
             {"type": "Scheduled", "status": "False", "reason": "ReplicaSchedulingFailure",
              "message": "precheck new replica failed: insufficient storage"}]}}
         self.assertEqual("precheck new replica failed: insufficient storage", store.transfers()["volume_problem"])
+        volume = self.objects["/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes/pvc-3a8d"]
+        volume["status"]["conditions"][0]["message"] = "precheck failed: --db-password " + "x" * 9
+        self.assertEqual("precheck failed: --db-password •••", store.transfers()["volume_problem"])
 
     def test_a_class_of_that_name_homestead_did_not_make_is_not_used(self):
         self.objects["/apis/storage.k8s.io/v1/storageclasses/longhorn-r2"] = {"provisioner": "driver.longhorn.io", "parameters": {}}

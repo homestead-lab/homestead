@@ -234,9 +234,15 @@ function pwaAlertsHtml(report) {
   })));
   const groups=items=>ALERT_LEVELS.map(([level,name])=>{const these=items.filter(a=>alertLevel(a)===level);
     return these.length?`<div class="sec alerts-group">${name} · ${these.length}</div>${rows(these)}`:"";}).join("");
+  /* Held while Homestead restarts a host (homestead_restart_hold): not raised
+     yet, so nothing to acknowledge; one closed line per host opens them. */
+  const expected=(report?.expected || []).filter(g=>g.alerts?.length).map(g=>UI.more(`Expected while ${g.host} restarts · ${g.alerts.length}`,
+    UI.insightList(newest(g.alerts).map(a=>({title:a.title,detail:a.body,label:"",
+      tone:(ALERT_LEVELS.find(([level])=>level===alertLevel(a))||[])[2],
+      actionsHtml:UI.button("Review",`closeModal();openOperation(${jsArg(a.href || '/')})`)}))),false,`alerts-expected:${g.host}`)).join("");
   return UI.lead("Critical first, then warnings and information, newest first in each. Acknowledging silences a condition on every device until it gets worse.")+
-    (pending.length?groups(pending):'<div class="empty small">No unacknowledged conditions.</div>')+
-    (acknowledged.length?UI.more(`Acknowledged · ${acknowledged.length}`,rows(acknowledged)):"");
+    (pending.length?groups(pending):'<div class="empty small">No unacknowledged conditions.</div>')+expected+
+    (acknowledged.length?UI.more(`Acknowledged · ${acknowledged.length}`,rows(acknowledged),false,"alerts-acknowledged"):"");
 }
 /* The sidebar pill's verdict (#940): the last one an alerts read carried,
    aged by the time since that read, so a repaint from a kept read, an answer
@@ -257,7 +263,8 @@ function paintPwaAlerts(report) {
       window.paintHealthPill?.(pwaHealth(report));
       window.paintBell?.();
       pwaAlertsLine(report);
-      const dialog=$("#pwaAlertsDialog");if(dialog){const expanded=!!dialog.querySelector("details[open]");dialog.innerHTML=pwaAlertsHtml(report);if(expanded && dialog.querySelector("details"))dialog.querySelector("details").open=true;}
+      // A repaint keeps open the lines a person opened: acknowledged, and each host's expected alerts.
+      const dialog=$("#pwaAlertsDialog");if(dialog){const open=[...dialog.querySelectorAll("details[open][data-disclosure^='alerts-']")].map(d=>d.dataset.disclosure);dialog.innerHTML=pwaAlertsHtml(report);for(const d of dialog.querySelectorAll("details[data-disclosure^='alerts-']"))if(open.includes(d.dataset.disclosure))d.open=true;}
 }
 /* Settings' line: the counts, or that the alerts could not be read; counts
    from an earlier read are said to be from before (#620). */

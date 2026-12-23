@@ -28,6 +28,7 @@ import threading
 import time
 import urllib.error
 
+import homestead_log_view as LOG_VIEW
 import homestead_operations as OPS
 import homestead_self as SELF
 import homestead_shared as SHARED
@@ -144,7 +145,7 @@ def vip_tick():
         try:
             detail = vip_setup(vip)
         except Exception as error:
-            row["error"] = detail = str(error)[:240]
+            row["error"] = detail = LOG_VIEW.outside(error, 240)
         done["vip"] = row
         _save(state)
     return {"id": "vip", "ok": not row["error"], "detail": detail}
@@ -239,7 +240,7 @@ def probe_tick():
             else:
                 detail = probe.install(probe_version).get("detail", "")
         except Exception as error:
-            row["error"] = detail = str(error)[:240]
+            row["error"] = detail = LOG_VIEW.outside(error, 240)
         done[PROBE] = row
         _save(state)
     return {"id": PROBE, "ok": not row["error"], "detail": detail}
@@ -272,11 +273,11 @@ def report():
     state = _load()
     if not applies(p):
         return {"applies": False, "parts": [], "missing": [], "distribution": p.get("distribution", ""),
-                "harvester": bool(p.get("harvester")), "done": state.get("done", {})}
+                "harvester": bool(p.get("harvester")), "done": LOG_VIEW.everywhere(state.get("done", {}))}
     rows = parts(p, addons.status())
     return {"applies": True, "parts": rows, "missing": [row["id"] for row in rows if row["missing"]],
             "distribution": p.get("distribution", ""), "harvester": False,
-            "done": state.get("done", {}), "requested": sorted(requested())}
+            "done": LOG_VIEW.everywhere(state.get("done", {})), "requested": sorted(requested())}
 
 
 def install(which=None, versions=None, reason="asked"):
@@ -305,10 +306,10 @@ def install(which=None, versions=None, reason="asked"):
                 results.append({"id": part, "ok": False, "held": True, "detail": str(error)[:400]})
             except Exception as error:
                 done[part] = {"at": int(time.time()), "version": cfg.get("version", ""), "reason": reason,
-                              "error": str(error)[:240]}
-                results.append({"id": part, "ok": False, "detail": str(error)[:240]})
+                              "error": LOG_VIEW.outside(error, 240)}
+                results.append({"id": part, "ok": False, "detail": LOG_VIEW.outside(error, 240)})
         _save(state)
-        return results
+        return LOG_VIEW.everywhere(results)
 
 
 def tick():

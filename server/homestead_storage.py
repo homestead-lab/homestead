@@ -18,6 +18,7 @@ import homestead_copy_holds as COPY_HOLDS
 import homestead_forecast as FORECAST
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
+import homestead_log_view as LOG_VIEW
 import homestead_whole_copy as WHOLE
 import homestead_nodes as NODES
 import homestead_rebuild_failures as REBUILD_FAILURES
@@ -72,7 +73,7 @@ def _volume_health_reason(volume):
         conditions.append({"type": condition.get("type", ""),
                            "status": condition.get("status", ""),
                            "reason": condition.get("reason", ""),
-                           "message": (condition.get("message") or "")[:300]})
+                           "message": LOG_VIEW.outside(condition.get("message"), 300)})
     # Longhorn's volume conditions do not share a polarity: Scheduled is False
     # when replicas cannot be placed, while WaitForBackingImage is False in the
     # ordinary case of a volume that has no backing image to wait for. Reading
@@ -81,7 +82,7 @@ def _volume_health_reason(volume):
                if (row["status"] == "False" and row["type"] == "Scheduled")
                or (row["status"] == "True" and row["type"] in ("TooManySnapshots",
                                                                "WaitForBackingImage"))]
-    scheduling = annotations.get("longhorn.io/volume-scheduling-error", "") or ""
+    scheduling = LOG_VIEW.outside(annotations.get("longhorn.io/volume-scheduling-error"))
     robustness = str(status.get("robustness", "") or "").lower()
     reason = ""
     if failing:
@@ -135,14 +136,14 @@ def _engine_progress(engines):
             entry["rebuild"] = {
                 "pct": min(int(row.get("progress") or 0) for row in rebuilding),
                 "replicas": len(rebuilding),
-                "error": next((str(row["error"])[:300] for row in rebuilding if row.get("error")), ""),
+                "error": next((LOG_VIEW.outside(row["error"], 300) for row in rebuilding if row.get("error")), ""),
             }
         restoring = [row for row in (status.get("restoreStatus") or {}).values()
                      if row and (row.get("isRestoring") or row.get("error"))]
         if restoring:
             entry["restore"] = {
                 "pct": min(int(row.get("progress") or 0) for row in restoring),
-                "error": next((str(row["error"])[:300] for row in restoring if row.get("error")), ""),
+                "error": next((LOG_VIEW.outside(row["error"], 300) for row in restoring if row.get("error")), ""),
             }
     for volume, rows in purging.items():
         cleanup = SNAPSHOT_DELETE.engine_progress(volume, rows)
@@ -430,7 +431,7 @@ def other_volumes():
         for event in kget("/api/v1/events?fieldSelector=reason%3DProvisioningFailed").get("items", []):
             obj = event.get("involvedObject") or {}
             if obj.get("kind") == "PersistentVolumeClaim":
-                reasons[(obj.get("namespace"), obj.get("name"))] = (event.get("message") or "")[:300]
+                reasons[(obj.get("namespace"), obj.get("name"))] = LOG_VIEW.message(event.get("message"), 300)
     except Exception:
         reasons = {}
     # A claim backed by a Longhorn volume is Longhorn whatever its class says:

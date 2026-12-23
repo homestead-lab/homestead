@@ -21,8 +21,10 @@ from datetime import datetime
 import homestead_disk_v2 as DISK_V2
 import homestead_drain_blockers as BLOCKERS
 import homestead_operations as OPS
+import homestead_restart_hold as RESTART
 import homestead_routes
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_self as SELF
 
 kget = ksend = None
@@ -508,7 +510,7 @@ def capacity(cfg=None):
             condition = next((c for c in d.get("conditions") or [] if c.get("type") == "Schedulable"), {})
             reason = ("" if node_ok else "scheduling is off on this node") or \
                      ("" if disk_spec.get("allowScheduling", True) is not False else "scheduling is off on this disk") or \
-                     ("" if condition.get("status", "True") == "True" else (condition.get("message") or "Longhorn marks it unschedulable")) or \
+                     ("" if condition.get("status", "True") == "True" else (LOG_VIEW.outside(condition.get("message")) or "Longhorn marks it unschedulable")) or \
                      ("" if available > maximum * minimal / 100 else f"less than {minimal}% of it is physically free")
             disks.append({"id": disk_id, "path": disk_spec.get("path", ""), "type": disk_spec.get("diskType", "filesystem"),
                           "tags": list(disk_spec.get("tags") or []),
@@ -592,7 +594,7 @@ def _patch_setting(name, value):
             message = json.loads(error.read().decode("utf-8", "replace")).get("message", "")
         except Exception:
             message = ""
-        raise ValueError(f"Longhorn refused {name} = {value}: {message or f'HTTP {error.code}'}")
+        raise ValueError(f"Longhorn refused {name} = {value}: {LOG_VIEW.outside(message) or f'HTTP {error.code}'}")
 
 
 def _wait_words(seconds):
@@ -719,7 +721,9 @@ def alert_facts(cap):
                       "resolved": f"Longhorn capacity warning cleared on {node['name']}",
                       "body": (node["blocked"] or f"{node['allocated_gb']} of {node['limit_gb']} GiB allocated ({node['pct']}%); "
                                f"a new replica there can be at most {node['room_gb']} GiB"),
-                      "href": "/volumes"})
+                      "href": "/volumes",
+                      # Blocked is held while Homestead restarts the host (homestead_restart_hold).
+                      **({"away": RESTART.on_host(node["name"])} if node["blocked"] else {})})
     return facts
 
 

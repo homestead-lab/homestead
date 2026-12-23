@@ -118,6 +118,7 @@ MODULES = (
     "homestead_host_console",
     "homestead_host_maintenance",
     "homestead_host_os",
+    "homestead_host_restart",
     "homestead_housekeeping",
     "homestead_icons",
     "homestead_image_cleanup",

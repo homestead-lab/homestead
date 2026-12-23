@@ -30,6 +30,8 @@ checks each named number is still there.
 """
 import time
 
+import homestead_log_view as LOG_VIEW
+
 clock = time.time
 # Kept on the job item, beside its ref and never inside it (refs are hashed
 # into reviews and compared with plans saved on hosts). Left out of the page's
@@ -259,7 +261,7 @@ def failed(item, error, now=None):
         since = last = now
     elif now - last >= LAST_EVERY:
         last = now
-    text = " ".join(str(error).split())[:240]
+    text = LOG_VIEW.outside(" ".join(str(error).split()), 240)
     state = {"since": since, "last": last, "error": text}
     if now - since <= limit(kind):
         item[KEY] = state

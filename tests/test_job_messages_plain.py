@@ -216,7 +216,7 @@ class OutputTests(Store):
         for _ in range(3):
             OPS.list_operations()
         steps = OPS.log(job_id)["history"]
-        self.assertEqual(["Setting up curl", "Fetching https://h.example.com/a?token=<hidden>"],
+        self.assertEqual(["Setting up curl", "Fetching https://h.example.com/a?token=•••"],
                          [step["m"] for step in steps if step.get("output")])
         self.assertEqual(1, sum(1 for step in steps if step["m"].startswith("Installing updates")))
         row, texts = self.shown(job_id)
