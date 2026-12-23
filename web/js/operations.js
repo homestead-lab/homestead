@@ -66,7 +66,7 @@ window.toggleMoveLog = panel => {
   panel.stepPoll = UI.poll(async signal => {
     if (!current()) return false;
     try {
-      const read = key => api(`/api/operations/log?id=${encodeURIComponent(key)}`, {keep:true,signal});
+      const read = key => api(`/api/operations/log?id=${encodeURIComponent(key)}`, {keep:true,home:true,signal});
       const data = completed || await read(id);
       if (!current() || UI.pollCancelled(signal) || data.id !== id) return false;
       let live = operationActive(data);
@@ -328,8 +328,10 @@ function paintJobsDialog() {
 // progress view where it has one, otherwise its card in Jobs, with its log,
 // error and actions. Open on that card goes to what the job is about.
 window.openJob = async id => {
+  // From a linked cluster's row the job is that cluster's: its own log, as Jobs lists this one's (#1905).
+  if (window.fleetHeld?.()) return operationLog(id);
   if (!(STATE.data.operations || []).some(item => item.id === id)) {
-    try { STATE.data.operations = await api("/api/operations", { keep: true }); } catch (_) { /* the list says why */ }
+    try { STATE.data.operations = await api("/api/operations", { keep: true, home: true }); } catch (_) { /* the list says why */ }
   }
   operationPanelOpen = false;
   renderOperations();
@@ -351,7 +353,7 @@ window.dismissCompletedOperations = async () => {
   const button = $("#jobsClearCompleted"); if (button) button.disabled = true;
   try {
     for (const item of completedJobs(STATE.data.operations || [])) {
-      await api("/api/operations/dismiss", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id:item.id})});
+      await api("/api/operations/dismiss", {method:"POST", home:true, headers:{"Content-Type":"application/json"}, body:JSON.stringify({id:item.id})});
       STATE.data.operations = (STATE.data.operations || []).filter(row => row.id !== item.id);
     }
   } catch (error) { toast(error.message, "bad"); }
@@ -394,7 +396,7 @@ async function refreshOperations(immediate = false) {
     // never settles, which stopped this loop for good - the job an App Store
     // install started sat at "queued" while its container ran.
     const wasStale = STATE.operationsStale;
-    STATE.data.operations = await api("/api/operations", { keep: true, timeout:30000 });
+    STATE.data.operations = await api("/api/operations", { keep: true, home: true, timeout:30000 });
     STATE.operationsStale = false;
     const currentMove = window.currentCombinationMove?.();
     if (previousMove?.id !== currentMove?.id || previousMove?.move.completed !== currentMove?.move.completed) {
@@ -478,19 +480,21 @@ window.openOperation = (href, id = "", savedOperation = null) => {
 };
 /* Bring the row or card that mentions this name into view and mark it for a
    moment, once the page has drawn. The name must match a whole word, so
-   "frigate" does not land on "frigate-config". */
+   "frigate" does not land on "frigate-config". With a cluster given, another
+   cluster's row of that name is passed over (#1906). */
 const wholeWord = name => new RegExp(`(^|[^a-z0-9-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9-])`, "i");
 const flashFound = el => {
   el.classList.add("flash-find");
   setTimeout(() => el.classList.remove("flash-find"), 2600);
 };
-function highlightInPage(name, tries = 8) {
+function highlightInPage(name, tries = 8, cluster = "") {
   const words = wholeWord(name);
   const find = () => [...document.querySelectorAll("#views tr, #views .card, #views [data-vol], #views .wlcard, #views .row-item")]
-    .filter(el => el.offsetParent !== null && words.test(el.innerText || ""))
+    .filter(el => el.offsetParent !== null && words.test(el.innerText || "")
+      && (!cluster || (el.closest("[data-cluster]")?.dataset.cluster ?? cluster) === cluster))
     .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length)[0];
   const el = find();
-  if (!el) { if (tries > 0) setTimeout(() => highlightInPage(name, tries - 1), 400); return; }
+  if (!el) { if (tries > 0) setTimeout(() => highlightInPage(name, tries - 1, cluster), 400); return; }
   el.scrollIntoView({ block: "center", behavior: "smooth" });
   flashFound(el);
 }
@@ -523,7 +527,7 @@ window.focusInPage = focusInPage;
 
 window.dismissFinishedOperations = async () => {
   try {
-    const result = await api("/api/operations/dismiss", { method: "POST",
+    const result = await api("/api/operations/dismiss", { method: "POST", home: true,
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
     toast(result.detail || "Finished jobs cleared", "ok");
   } catch (e) { toast(e.message, "bad"); }
@@ -857,15 +861,24 @@ const CANCEL_LEAD = {
   stop: "Cancelling stops this job. What it has already done is kept.",
   forget: "This job cannot be stopped from Homestead. Cancelling only stops tracking it here.",
 };
+/* A cancel is several requests, and the page can be clicked between them: each
+   goes to the cluster the job was on when Cancel was chosen, this one from Jobs
+   or the bell, the linked one from a dialog of its own (a disk's V2 task). */
+const cancelTo = cluster => ({ headers: { "Content-Type": "application/json", ...(cluster ? { "X-Homestead-Cluster": cluster } : {}) }, home: !cluster });
 window.cancelOperation = async id => {
+  const cluster = window.fleetHeld?.() || "";
   let plan;
   try {
-    plan = await api("/api/operations/cancel-plan", { method: "POST", headers: { "Content-Type": "application/json" },
+    plan = await api("/api/operations/cancel-plan", { method: "POST", ...cancelTo(cluster),
       body: JSON.stringify({ id }) });
   } catch (e) { toast(e.message, "bad"); refreshOperations(true); return; }
   operationPanelOpen = false;
   renderOperations();
-  if (plan.image_review) return imageRollback(plan.image_review.ns, plan.image_review.name);
+  if (plan.image_review) {
+    // The rollback finds the app by its name, which another cluster can have too.
+    if ((window.fleetHeld?.() || "") !== cluster) return toast("The page was changed while this job was checked, so nothing was opened. Open Jobs and cancel it again.", "warn");
+    return imageRollback(plan.image_review.ns, plan.image_review.name);
+  }
   const list = rows => `<ul>${rows.map(row => `<li>${esc(row)}</li>`).join("")}</ul>`;
   const high = plan.severity === "high";
   const cleanup = plan.cleanup && plan.mode !== "forget";
@@ -886,7 +899,7 @@ window.cancelOperation = async id => {
           onclick="cancelOperationGo(${jsq(plan.id)})">${esc(cleanup && !plan.cleanup_says_action ? "Remove what it created" : plan.action)}</button>
         <button data-dialog-dismiss="true" class="btn" onclick="closeModal()">${plan.mode === "forget" ? "Keep tracking" : plan.cleanup ? "Leave as is" : "Keep running"}</button>`)}`;
   modal(`${plan.review_title || (plan.copy_recovery ? "Check storage copy" : plan.mode === "forget" ? "Stop tracking" : cleanup ? "Clean up" : "Cancel")} · ${plan.title}`, body, false, "operation-review");
-  window.__cancelPlan = plan;
+  window.__cancelPlan = { ...plan, cluster };
   if (window.applyRole) window.applyRole();
 };
 window.cancelOperationGate = () => {
@@ -905,7 +918,7 @@ window.cancelOperationGo = async id => {
   const go = $("#oc_go");
   if (go) { go.disabled = true; go.textContent = plan.copy_recovery ? "Releasing…" : "Cancelling…"; }
   try {
-    const result = await api("/api/operations/cancel", { method: "POST", headers: { "Content-Type": "application/json" },
+    const result = await api("/api/operations/cancel", { method: "POST", ...cancelTo(plan.cluster),
       body: JSON.stringify({ id, options, confirm }) });
     toast(result.detail || "Cancelled", "ok");
     closeModal();
@@ -1004,7 +1017,7 @@ function operationCopyProgress(progress, active) {
 
 window.dismissOperation = async id => {
   try {
-    await api("/api/operations/dismiss", { method: "POST", headers: { "Content-Type": "application/json" },
+    await api("/api/operations/dismiss", { method: "POST", home: true, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id }) });
     STATE.data.operations = (STATE.data.operations || []).filter(item => item.id !== id);
     renderOperations();

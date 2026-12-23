@@ -131,7 +131,7 @@ function monitoringFieldValue(prefix) {
 }
 
 window.wlMonitoring = window.wlAnswering = (ns, name) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name);
+  const w = fleetRow(STATE.data.wl, name, ns);
   if (!w) return monitorUnreadRow(name, STATE.data.wl, "containers");
   const a = answerOf(w) || answerBlank();
   const u = STATE.data.uptime || {};
@@ -174,7 +174,7 @@ window.answerSave = async () => {
   try {
     const result = await api("/api/uptime/setting", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     toast(result.detail, "ok");
-    const w = (STATE.data.wl || []).find(x => x.ns === body.ns && x.name === body.name) || { ns: body.ns, name: body.name };
+    const w = fleetRow(STATE.data.wl, body.name, body.ns) || { ns: body.ns, name: body.name };
     w.answer_check = result.value ?? (mode === "auto" ? "" : mode === "http" ? body.path || "/" : mode);
     await outageSave("app", w);
     closeModal();
@@ -185,7 +185,7 @@ window.answerSave = async () => {
 /* Loaded beside the containers. A failed read keeps what was read before,
    marked unread, so pages say so rather than show it as current (#620). */
 async function loadUptime() {
-  try { STATE.data.uptime = await api("/api/uptime"); }
+  try { STATE.data.uptime = await api("/api/uptime", { home: true }); }
   catch (e) { STATE.data.uptime = { ...(STATE.data.uptime || {}), unread: e.message }; }
 }
 
@@ -203,7 +203,7 @@ function vmMonitorChoice(value) {
 }
 
 window.vmMonitoring = (ns, name, back = null) => {
-  const v = (STATE.data.vms || []).find(x => x.ns === ns && x.name === name);
+  const v = fleetRow(STATE.data.vms, name, ns);
   window.__vmMonitorBack = back;
   if (!v) return monitorUnreadRow(name, STATE.data.vms, "VMs", back ? "vmMonitorBack()" : "");
   const a = answerOf(v, true) || answerBlank();
@@ -247,7 +247,7 @@ window.vmMonitorSave = async () => {
   try {
     const result = await api("/api/vms/monitoring", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     toast(result.detail, "ok");
-    const v = (STATE.data.vms || []).find(x => x.ns === body.ns && x.name === body.name) || { ns: body.ns, name: body.name };
+    const v = fleetRow(STATE.data.vms, body.name, body.ns) || { ns: body.ns, name: body.name };
     v.monitoring = mode === "auto" ? "" : mode === "off" ? "off" : `${mode}:${body.port}${mode === "http" ? body.path : ""}`;
     await outageSave("vm", v);
     vmMonitorBack();
@@ -353,8 +353,8 @@ function monitorSummary(rows) {
 /* The apps, VMs and checks Monitoring shows, for its page and the dashboard's
    widget. Unread VMs are said, not stored as none: the next read tries again. */
 async function loadMonitorLists() {
-  const [wl, vms] = await Promise.all([STATE.data.wl ? Promise.resolve(STATE.data.wl) : api("/api/workloads"),
-    STATE.data.vms ? Promise.resolve(STATE.data.vms) : api("/api/vms").catch(e => ({ unread: e.message })), loadUptime()]);
+  const [wl, vms] = await Promise.all([STATE.data.wl ? Promise.resolve(STATE.data.wl) : api("/api/workloads", { home: true }),
+    STATE.data.vms ? Promise.resolve(STATE.data.vms) : api("/api/vms", { home: true }).catch(e => ({ unread: e.message })), loadUptime()]);
   STATE.data.wl = wl;
   MONITOR.vmsUnread = vms.unread || "";
   if (!vms.unread) STATE.data.vms = vms;
@@ -366,7 +366,7 @@ async function viewMonitoring() {
   renderMonitoring();
   const repaint = () => { if (STATE.view === "monitoring" && $("#modal").classList.contains("hidden")) renderMonitoring(); };
   // The apps again, fresher: a failure marks the list shown as the one last read.
-  api("/api/workloads").then(fresh => { STATE.data.wl = fresh; MONITOR.wlUnread = ""; repaint(); },
+  api("/api/workloads", { home: true }).then(fresh => { STATE.data.wl = fresh; MONITOR.wlUnread = ""; repaint(); },
     e => { MONITOR.wlUnread = e.message; repaint(); });
 }
 

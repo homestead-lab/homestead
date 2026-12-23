@@ -10,7 +10,7 @@
 // Each collection/graph, and its combined-cluster page. Elsewhere - a
 // deploy placing pods, say - a list means this cluster's own.
 const FLEET_LISTS = { "/api/workloads": "workloads", "/api/vms": "vms", "/api/nodes": "nodes", "/api/volumes": "storage", "/api/flow": "flow" };
-window.FLEET = { view: null, target: "", missingSaid: new Set() };
+window.FLEET = { view: null, target: "", missingSaid: new Set(), platforms: {} };
 
 /* Linking sends the admin password there, then the clusters' shared key, to
    the address typed; a key change sends the new key to every member. Over
@@ -43,31 +43,53 @@ const fleetAnswer = m => m.self || m.reachable ? `v${m.version}` : fleetStillChe
    FLEET.target (the file manager's headers). */
 function fleetTarget() {
   if (FLEET.targetView && FLEET.targetView !== STATE.view) { FLEET.target = ""; FLEET.targetView = ""; }
-  return FLEET.target;
+  return FLEET.aside ? "" : FLEET.target;
 }
 
-/* Where api() sends a request. Collections and Architecture come from every cluster in
-   the view of all of them; an action taken on another cluster's row - or a
-   dialog opened from one - goes to that cluster. */
-window.fleetRoute = (path, opts = {}) => {
+/* The linked cluster whose row is held, or "" for this one. */
+window.fleetHeld = () => { const target = fleetTarget(); return target && target !== FLEET.view?.self ? target : ""; };
+/* Where api() sends a request: the caller says whose it is (#1905).
+   { home: true } marks what the page itself reads - its load, its refresh, the
+   checks that run behind it: this cluster's, whatever row is held. Only such a
+   read of a page's list comes from every cluster in the view of all of them.
+   Anything else belongs to the row it came from while one is held, with or
+   without a dialog, so a dialog's or a card's read needs no mark.
+   tests/fleet-whose-request.test.js finds a mark that is missing. */
+window.fleetRoute = (path, asked = {}) => {
+  const { home, ...opts } = asked;
   if (path.startsWith("/api/diagnostics")) return { path, opts };
   // A request that names its cluster itself - updating every linked
   // Homestead from one dialog - goes where it says.
   if (opts.headers?.["X-Homestead-Cluster"]) return { path, opts };
   const method = String(opts.method || "GET").toUpperCase();
-  if (method === "GET" && FLEET_LISTS[path] === STATE.view && fleetAll()) return { path: `/api/fleet/all/${path.slice(5)}`, opts };
-  const target = fleetTarget();
-  if (!target || target === FLEET.view?.self || path.startsWith("/api/fleet") || path.startsWith("/api/auth/")) return { path, opts };
-  const dialog = !$("#modal")?.classList.contains("hidden");
-  // A plain list read with no dialog open is the page refreshing itself.
-  if (method === "GET" && !path.includes("?") && !dialog) return { path, opts };
+  if (home && method === "GET" && FLEET_LISTS[path] === STATE.view && fleetAll()) return { path: `/api/fleet/all/${path.slice(5)}`, opts };
+  const target = home ? "" : fleetHeld();
+  if (!target || path.startsWith("/api/fleet") || path.startsWith("/api/auth/")) return { path, opts };
   return { path, opts: { ...opts, headers: { ...(opts.headers || {}), "X-Homestead-Cluster": target } } };
 };
 
+/* An answer kept for reuse is one cluster's. api() notes which linked cluster
+   an answer came from; fleetKept gives a kept one back only while its own
+   cluster is the one asked, so another's is read afresh. */
+FLEET.from = new WeakMap();
+window.fleetNote = (answer, opts) => {
+  const cluster = opts?.headers?.["X-Homestead-Cluster"];
+  if (cluster && cluster !== FLEET.view?.self && answer && typeof answer === "object") FLEET.from.set(answer, cluster);
+};
+window.fleetKept = answer => (answer && typeof answer === "object" && (FLEET.from.get(answer) || "") !== fleetHeld() ? null : answer);
+// What dialogs and a host's page keep under one name for the next one, which
+// reads its own when there is none.
+const fleetKeeps = (on, key) => {
+  let kept = on[key];
+  Object.defineProperty(on, key, { configurable: true, enumerable: true, get: () => fleetKept(kept), set: answer => { kept = answer; } });
+};
+if (typeof STATE !== "undefined" && STATE.data) ["disks", "network", "storageClasses", "v2"].forEach(key => fleetKeeps(STATE.data, key));
+fleetKeeps(window, "__vmCreateOptions");
+
 /* A console cannot send a header, so it names the cluster in its address. */
 window.fleetSocketUrl = url => {
-  const target = fleetTarget();
-  if (!target || target === FLEET.view?.self) return url;
+  const target = fleetHeld();
+  if (!target) return url;
   return `${url}${url.includes("?") ? "&" : "?"}hs_cluster=${encodeURIComponent(target)}`;
 };
 
@@ -98,21 +120,44 @@ window.fleetNoteMissing = header => {
 
 // Which cluster a click is about: the row it was made in. What opens from a
 // row - a dialog, its confirmation, the row's "…" menu (moved out of the row),
-// a suggestion list, a page of its own such as a host's - stays with that
-// row's cluster; a click anywhere else (sidebar, phone bar, search, the
-// breadcrumb, the list page's own buttons, the job tray) is about this
-// cluster again (#598).
-const FLEET_FLOATING = "#modal, .askdlg, .actionmenu-portal, .actionmenu-pop, .suggest-pop, #uiTooltip, #toast";
-const FLEET_CHROME = "#nav, #bottombar, #searchwrap, #crumb, #jobTray";
+// a suggestion list, the list of free addresses, a download it starts (a link
+// clicked by script), a page of its own such as a host's - stays with that
+// row's cluster; on a list, a click anywhere else (sidebar, phone bar, search,
+// the breadcrumb, the list page's own buttons) is about this cluster again (#598).
+const FLEET_FLOATING = "#modal, .askdlg, .actionmenu-portal, .actionmenu-pop, .suggest-pop, #searchResults, .ipam-pop, a[download], #uiTooltip, #toast";
+// This cluster's own, whatever page is open: the bell, the job tray, the sidebar
+// and what leads to other pages. What they open is about this cluster; a linked
+// host's page under them stays its cluster's until another page opens (go).
+const FLEET_ASIDE = "#bell, #jobTray, .side, #bottombar, #crumb, .fleet-menu";
+// A page of its own is everything else in the page: its content, its title and
+// its buttons in the top bar (core-paint.js moves them there on a computer, and
+// the main one on a phone), Refresh, the search field, the notices of old data and of a sign-in that ended.
+const FLEET_OWN_PAGE = ".main, #navscrim, .backtop, .signin-lapsed, #uiCard";
+/* Which page of its own is open: a host's, the only one a row opens within the
+   same view, named by `node` in the address. The rest of the address is the
+   same page's: a search, a filter or a closed dialog rewrites it (#1905). */
+const fleetPage = () => new URLSearchParams(location.search).get("node") || "";
+// The hold moves without a click on a row: a search result lets go of the row
+// before it, and holds the linked cluster its own item is on (searchOpen).
+window.fleetHold = id => { if (id && fleetAll() && id !== FLEET.view?.self) { FLEET.aside = false; FLEET.target = id; FLEET.targetView = STATE.view; FLEET.targetFrom = fleetPage(); } };
+window.fleetLetGo = () => { FLEET.aside = false; FLEET.target = ""; FLEET.targetView = ""; FLEET.targetFrom = ""; };
+const fleetOpened = () => !!FLEET.target && fleetPage() !== FLEET.targetFrom;
+// What follows is about this cluster, with no click on the page to say so: a tapped notification (pwa.js).
+window.fleetHere = () => { if (fleetOpened()) FLEET.aside = true; else fleetLetGo(); };
+// Set aside for the bell or the sidebar, the hold ends if that leads to a page (go).
+window.fleetAsideEnds = () => { if (FLEET.aside) fleetLetGo(); };
+// What the open page reads and draws for itself is its own cluster's, also while the hold is set
+// aside: `read` says whose it is at once, before it waits for anything.
+window.fleetOwnPage = read => { const aside = FLEET.aside; FLEET.aside = false; try { return read(); } finally { FLEET.aside = aside; } };
 document.addEventListener("click", event => {
   const el = event.target;
   const owner = el.closest?.(".actionmenu-portal")?.owner;
   const row = el.closest?.("[data-cluster]") || owner?.closest?.("[data-cluster]");
-  if (row) { FLEET.target = row.dataset.cluster; FLEET.targetView = STATE.view; FLEET.targetFrom = location.href; return; }
+  if (row) { FLEET.aside = false; FLEET.target = row.dataset.cluster; FLEET.targetView = STATE.view; FLEET.targetFrom = fleetPage(); return; }
   if (el.closest?.(FLEET_FLOATING)) return;
-  const opened = FLEET.target && location.href !== FLEET.targetFrom && el.closest?.("#views");
-  if (opened && !el.closest?.(FLEET_CHROME)) return;
-  FLEET.target = ""; FLEET.targetView = ""; FLEET.targetFrom = "";
+  const aside = !!el.closest?.(FLEET_ASIDE);
+  if (fleetOpened() && (aside || el.closest?.(FLEET_OWN_PAGE))) { FLEET.aside = aside; return; }
+  fleetLetGo();
 }, true);
 
 /* Rows in the view of all clusters: whose each is. */

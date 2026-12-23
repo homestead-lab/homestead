@@ -128,12 +128,47 @@ this cluster's own, and tags each row `site: {id, name, handle, self}`. Members
 that do not answer are named in `X-Homestead-Fleet-Missing`, and the page says
 so once.
 
-In the browser, `fleetRoute` in `api()` swaps a list for its all-clusters
-version only on the page that shows it, so a deploy placing pods still reads
-this cluster's nodes. A click inside an element with `data-cluster` makes
-that the target cluster until another row or the navigation is clicked;
-while set, writes, reads naming an object (a query string) and anything read
-with a dialog open go to it.
+In the browser, a click inside an element with `data-cluster` makes that the
+target cluster until another row, the navigation or anything else on that page
+is clicked, or another page opens. A page opened from the row, such as a
+host's, keeps it: the `node` in the address tells the two apart, and nothing
+else there does, as a search or a closed dialog rewrites the rest. A search
+result, clicked or opened with Enter, ends it and holds the cluster its own item
+is on. The bell, the job tray and the sidebar are this cluster's: on a linked
+host's page they set its cluster aside, and the next click in the page, its
+buttons in the top bar included, takes it up again. What the page reads or draws
+for itself later, after a wait or on a timer, goes through `fleetOwnPage()`, so
+the bell does not change whose it is. An action of several requests keeps the
+cluster it began on (`cancelTo` in `operations.js`). What a dialog adds straight
+to the page's body, such as the list of free addresses or a download's link, is
+named in `FLEET_FLOATING`, or a click there ends the hold.
+
+While a linked cluster is the target, the caller says whose a request is, and
+`fleetRoute` in `api()` sends it there:
+
+- **The page's own reads** - its load, its refresh, and the checks that run
+  behind every page (alerts, jobs, last visit) - are marked: `api("/api/uptime",
+  { home: true })`. They go to the cluster signed in to. Only a marked read of a
+  page's list is swapped for its all-clusters version, and only on the page that
+  shows it.
+- **Everything else** belongs to the row: a dialog's reads, before or after it
+  opens, a card on a host's page, and every write. It needs no mark.
+- **A request that names its cluster** in the header goes there.
+
+So a new read in a page's `view…()` or in a timer needs `home: true`, and one
+opened from a row must not have it. `tests/fleet-whose-request.test.js` and
+`tests/integration/linked-row-page-reads.mjs` fail on a missing mark, and the
+first lists every marked path.
+
+A list for all clusters can hold two apps, VMs or hosts of one name. A dialog
+finds its row with `fleetRow(list, name, ns)`, which also compares the cluster,
+and takes that cluster's part of a list with `fleetRows(list)`. Both are in
+`ui.js`, so a dialog tested without `fleet.js` still finds them.
+
+An answer kept for reuse belongs to one cluster. `api()` notes which linked
+cluster an answer came from, and `fleetKept(answer)` gives it back only while
+that cluster is the target. The names `fleet.js` lists with `fleetKeeps` do so
+by themselves; the hardware features are kept per cluster (`core-hardware.js`).
 
 ## Endpoints
 

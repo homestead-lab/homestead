@@ -2,6 +2,8 @@ import sys
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -302,13 +304,35 @@ class VolumeDeletionTests(unittest.TestCase):
         # The Snapshots dialog and the volume panel say "could not be read" only
         # when the route fails; an empty answer read as "no backups".
         import homestead_longhorn as LH
-        from types import SimpleNamespace
         from unittest import mock
         route = LH.ROUTES[("GET", "/api/lh/backups")][1]
         refused = urllib.error.HTTPError("backups", 503, "unavailable", {}, None)
         with mock.patch.object(LH, "kget", side_effect=refused):
             with self.assertRaises(urllib.error.HTTPError):
                 route(SimpleNamespace(query={"volume": ["lh-1"]}))
+
+    def asked_review(self, **query):
+        """The review as a page asks for it (#1905): `unbound` says it showed no volume."""
+        route = volumes.ROUTES[("GET", "/api/volumes/delete-plan")][1]
+        with mock.patch.object(volumes, "_review", lambda plan: plan):
+            return route(SimpleNamespace(query={"ns": ["lab"], "name": ["media"], **{k: [v] for k, v in query.items()}}))
+
+    def test_a_claim_with_a_volume_is_refused_when_the_page_showed_none(self):
+        self.claim()
+        with self.assertRaisesRegex(ValueError, "bound to pv-1"):
+            self.asked_review(unbound="1")
+
+    def test_a_claim_that_has_no_volume_is_reviewed(self):
+        self.claim()
+        self.objects["/api/v1/namespaces/lab/persistentvolumeclaims/media"]["spec"].pop("volumeName")
+        plan = self.asked_review(unbound="1")
+        self.assertEqual("uid-1", plan["uid"])
+        self.assertTrue(plan["actions"]["delete_claim"]["enabled"])
+
+    def test_a_page_that_names_the_volume_or_says_nothing_is_answered_as_before(self):
+        self.claim()
+        self.assertEqual("pv-1", self.asked_review(volume="lh-1")["pv"]["name"])
+        self.assertEqual("pv-1", self.asked_review()["pv"]["name"])
 
 
 if __name__ == "__main__":

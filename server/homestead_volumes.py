@@ -674,9 +674,19 @@ def _q(request, name, default=""):
     return (request.query.get(name) or [default])[0]
 
 
+def _review_asked(request):
+    """The review a page asks for. `unbound` says the page showed a claim with
+    no volume: one that has a volume here is not the one it showed (#1905)."""
+    plan = deletion_plan(_q(request, "ns", DEFAULT_NAMESPACE), _q(request, "name"), _q(request, "volume"), _q(request, "pv"))
+    volume = (plan.get("pv") or {}).get("name")
+    if _q(request, "unbound") and volume:
+        raise ValueError(f"The page showed this volume as not created, but its claim is bound to {volume}. "
+                         "Close this review and open Delete again once the page shows the volume")
+    return _review(plan)
+
+
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
-    ("GET", "/api/volumes/delete-plan"): ("viewer", lambda request: _review(deletion_plan(
-        _q(request, "ns", DEFAULT_NAMESPACE), _q(request, "name"), _q(request, "volume"), _q(request, "pv")))),
+    ("GET", "/api/volumes/delete-plan"): ("viewer", _review_asked),
     ("POST", "/api/volumes/delete"): ("admin", lambda request: delete_reviewed(request.body)),
 }

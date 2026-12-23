@@ -14,7 +14,7 @@ async function viewWorkloads() {
   const side = Promise.allSettled([check && loadImageUpdates(false, true), check && gitopsLoad(),
     typeof releasedVolumesLoad === "function" && releasedVolumesLoad(STATE.refreshRead?.signal)])
     .then(() => { sideDone = true; });
-  [data.wl] = await Promise.all([api("/api/workloads"), loadUptime()]);
+  [data.wl] = await Promise.all([api("/api/workloads", { home: true }), loadUptime()]);
   renderWorkloads();
   if (!sideDone) side.then(() => {
     if (STATE.view === "workloads" && window.NAV_TOKEN === visit && $("#modal").classList.contains("hidden")) renderWorkloads();
@@ -174,7 +174,7 @@ async function loadImageUpdates(force = false, quiet = false, only = "") {
     // whole app, not just the view that asked. only="homestead" checks
     // Homestead's own parts and leaves every app's answer as it was.
     const query = force ? `?force=1${only ? `&only=${encodeURIComponent(only)}` : ""}` : "";
-    let report = await api(`/api/image-updates${query}`, force ? { keep: true } : undefined);
+    let report = await api(`/api/image-updates${query}`, { home: true, ...(force ? { keep: true } : {}) });
     const selectedChannel = STATE.data.appSettings?.updates?.channel;
     if (selectedChannel && report.channel && report.channel !== selectedChannel) return STATE.data.imageUpdates;
     // The page's quiet refresh asks every few seconds and can land before or
@@ -335,10 +335,11 @@ window.toggleImageUpdateSelection = checked => {
   document.querySelectorAll("#mbody .update-select").forEach(box => { box.checked = checked; });
   return syncImageUpdateSelection();
 };
-window.openUpdateWorkload = name => {
+window.openUpdateWorkload = (name, cluster = "") => {
   closeModal();
   go("workloads");
-  highlightInPage(name);
+  // Not said whose, it is this cluster's: a search from another page, or Image updates.
+  highlightInPage(name, 8, cluster || (window.fleetAll?.() && FLEET.view.self) || "");
 };
 
 // Node only (tests): the same names, for require(). The browser has no `module`.

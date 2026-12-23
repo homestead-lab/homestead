@@ -173,7 +173,7 @@ function volumeProgressWatch() {
   if (live) return;
   volumeProgressPoll?.stop();
   volumeProgressPoll = UI.poll(async signal => {
-    const vols = await api("/api/volumes", { signal });
+    const vols = await api("/api/volumes", { signal, home: true });
     STATE.data.vols = vols;
     for (const x of vols) {
       const row = document.querySelector(`#views tr[data-vol="${CSS.escape(x.name)}"]`);
@@ -265,7 +265,7 @@ async function viewStorage() {
   // A paint that throws fails the load, as before, rather than leaving it unsettled.
   const drawn = async () => { while (queued) await queued; if (broken) throw broken; };
   // The path comes first and is written out, so the API contract test reads it.
-  const part = (path, key, label, fallback) => api(path)
+  const part = (path, key, label, fallback) => api(path, { home: true })
     .then(answer => { delete load.missed[key]; return answer; },
       e => { load.missed[key] = `${label}: ${e.message}`; return fallback; })
     .then(answer => { load.parts[key] = answer; draw(); });
@@ -274,7 +274,7 @@ async function viewStorage() {
   const parts = [part("/api/storage", "st", "totals", null),
     part("/api/storage/forecast", "forecast", "the forecast", null), part("/api/volumes/old-copies", "oldCopies", "old copies", []),
     part("/api/volumes/other", "others", "other volumes", [])];
-  volumes = await api("/api/volumes");
+  volumes = await api("/api/volumes", { home: true });
   if (!current()) return;
   load.volumes = volumes;
   draw();
@@ -433,6 +433,8 @@ window.volumeDelete = async x => {
   volumeDeleteTarget = {name: x.name, pvc_name: x.pvc_name, namespace: x.namespace, ...(x.pv ? {pv: x.pv} : {})};
   window.__volumeDeletePlan = null;
   const namespace = x.namespace || "lab", name = x.pvc_name || x.name;
+  // A claim the page knows no volume for is asked for as one without (#1905):
+  // the server refuses when it has one, as it is then not what the page showed.
   // A Released volume is asked for by its PV (#932): its claim name may be
   // another volume's now, and only the server can say which is which.
   modal(x.pv ? "Delete released volume · " + x.pv : "Delete volume · " + name,
@@ -440,7 +442,7 @@ window.volumeDelete = async x => {
   const waiting = $("#volumeDeleteReview");
   let p;
   try {
-    p = await api(`/api/volumes/delete-plan?ns=${encodeURIComponent(namespace)}&name=${encodeURIComponent(name)}&volume=${encodeURIComponent(x.name)}${x.pv ? `&pv=${encodeURIComponent(x.pv)}` : ""}`);
+    p = await api(`/api/volumes/delete-plan?ns=${encodeURIComponent(namespace)}&name=${encodeURIComponent(name)}&volume=${encodeURIComponent(x.name || "")}${x.pv ? `&pv=${encodeURIComponent(x.pv)}` : x.name ? "" : "&unbound=1"}`);
   } catch (e) {
     if (request !== volumeDeleteRequest || $("#volumeDeleteReview") !== waiting) return;
     return void ($("#mbody").innerHTML = UI.callout("bad", "Impact check failed.", esc(e.message)) +

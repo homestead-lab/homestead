@@ -59,7 +59,7 @@ window.wlFailoverSave = async () => {
   const items = $$("#mbody select[data-fo]").filter(s => s.value !== s.dataset.was)
     .map(s => ({ ns: s.dataset.ns, name: s.dataset.name, mode: s.value }));
   if (!items.length) return closeModal();
-  if (items.some(i => (STATE.data.wl || []).some(w => w.self && w.ns === i.ns && w.name === i.name))
+  if (items.some(i => fleetRows(STATE.data.wl).some(w => w.self && w.ns === i.ns && w.name === i.name))
       && !(await ask("Homestead is one of them, so it restarts, and this page reconnects when it is back.", { title: "Homestead restarts", ok: "Save and restart" }))) return;
   try {
     const r = await api("/api/workloads/failover", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -127,18 +127,21 @@ window.wlDelete = async (ns, name) => {
   // The card list alone cannot say which Services or claims belong to this
   // workload, and deleting it removes the first and keeps the second.
   // A failed read is not "none": it is shown, and the delete is not offered.
+  // Read now, from the app's own cluster: the page's lists can be another cluster's (#1906).
+  const revision = window.dialogRevision;
   const [network, vols] = await Promise.all([
-    STATE.data.network ? Promise.resolve(STATE.data.network) : api("/api/network").catch(e => ({ error: e.message })),
-    STATE.data.vols ? Promise.resolve(STATE.data.vols) : api("/api/volumes").catch(e => ({ error: e.message })),
+    api("/api/network").catch(e => ({ error: e.message })),
+    api("/api/volumes").catch(e => ({ error: e.message })),
   ]);
+  if (revision !== window.dialogRevision) return;
   const failed = [network, vols].find(read => read?.error);
   const unread = read => `<span class="warn">could not be read: ${esc(read.error)}</span>`;
-  const workload = (STATE.data.wl || []).find(row => row.ns === ns && row.name === name) || {};
+  const workload = fleetRow(STATE.data.wl, name, ns) || {};
   const services = (network.services || [])
     .filter(row => row.namespace === ns && (row.targets || []).includes(name));
   const listeners = services.flatMap(row => (row.external_ips || [])
     .flatMap(ip => (row.ports || []).map(port => `${ip}:${port.port}/${port.protocol}`)));
-  const claims = vols.error ? [] : (vols || []).filter(vol => (vol.attached || []).includes(name));
+  const claims = vols.error ? [] : (vols || []).filter(vol => (vol.namespace || ns) === ns && (vol.attached || []).includes(name));
   $("#mbody").innerHTML = `
     ${UI.callout("bad", { html: `This removes the app, not its data.` }, `The app and every service pointing at it are deleted. Its volumes are kept, and can be
       removed afterwards on the Volumes page.`)}

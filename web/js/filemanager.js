@@ -76,7 +76,7 @@ async function fmStart(panes) {
   Object.assign(FM, { open: true, opening, active: 0, editing: null, busy: "", lastSeen: Date.now(), headers: fmHeaders(), panes, volumes: [], volumesUnread: "" });
   $("#mbody").innerHTML = `<div class="fm" id="fm">${fmShellHtml()}</div>`;
   fmBindActivity();
-  api("/api/volumes", { keep: true }).then(rows => {
+  fmGet("/api/volumes").then(rows => {
     if (FM.opening !== opening) return;
     FM.volumes = (rows || []).filter(v => v.pvc_name || v.name).map(v => ({ namespace: v.namespace || "lab", pvc: v.pvc_name || v.name, attached: v.state === "attached" }));
     FM.volumesUnread = "";
