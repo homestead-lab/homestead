@@ -182,7 +182,9 @@ def get(url, *, limit, seconds, timeout=None, headers=None, data=None, method=No
         error.close()
         raise urllib.error.HTTPError(error.url, error.code, error.msg, error.hdrs, io.BytesIO(kept)) from None
     except Exception as error:
-        if any(cut.fired.is_set() for cut in cuts):
+        # The socket's own timeout can end a wait at the deadline just before the cut fires.
+        timed_out = isinstance(getattr(error, "reason", error), TimeoutError) and time.monotonic() >= deadline
+        if timed_out or any(cut.fired.is_set() for cut in cuts):
             raise TimeoutError(f"{what} took too long") from error
         raise
     finally:
