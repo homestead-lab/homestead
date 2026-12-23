@@ -240,7 +240,8 @@ const NODE_POWER = UI.reviewFlow({
         + UI.table([{ label: "App or VM" }, { label: "While the host is down" }], hold.map((h, i) => [
           `<span class="mono">${esc(h.ns)}/${esc(h.name)}</span> <span class="sub">${h.kind === "VirtualMachine" ? "VM" : esc(h.kind)}${h.here > 1 ? ` · ${h.here} copies` : ""}</span>`,
           !h.options.length ? UI.chip(h.why || "stop it manually", "bad")
-          : h.options.length === 1 ? `${UI.chip(h.options[0] === "wait" ? "stops and waits" : h.kind === "VirtualMachine" ? "moves while running" : "moves", h.options[0] === "wait" ? "warn" : "ok")}${h.why ? ` <span class="sub">${esc(h.why)}</span>` : ""}`
+          : h.options.length === 1 ? `${UI.chip(h.options[0] === "wait" ? "stops and waits" : h.kind === "VirtualMachine" ? "moves while running" : "moves", h.options[0] === "wait" ? "warn" : "ok")}${h.why ? ` <span class="sub">${esc(h.why)}</span>` : ""}${
+            h.marked ? ` <span class="sub">Marked to stop while its host restarts</span>` : ""}`
           : `<select id="pw_hold_${i}" data-hold="${esc(h.id)}" onchange="nodePowerChoices()" aria-label="${esc(h.ns)}/${esc(h.name)} while the host is down">
               <option value="move" ${h.default === "move" ? "selected" : ""}>${h.kind === "VirtualMachine" ? "Move while running" : "Move"} to ${esc(h.hosts.length === 1 ? h.hosts[0] : "another host")}</option>
               <option value="wait" ${h.default === "wait" ? "selected" : ""}>Stop and wait for this host</option></select>`]))

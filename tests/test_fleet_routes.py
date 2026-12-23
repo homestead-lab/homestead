@@ -23,9 +23,9 @@ from fakes.kube import no_cluster
 
 LISTS = ("workloads", "vms", "nodes", "volumes", "flow")
 SENDER = {"id": "loft1", "name": "Loft", "handle": "loft"}
-CLEAR = "homestead_cluster=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
-# Under TLS a cleared cluster cookie is Secure, as the one it clears was (#764, PR 4).
-CLEAR_TLS = "homestead_cluster=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0"
+CLEAR = ["homestead_cluster=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"]
+# Under TLS a cleared cluster cookie is Secure, as the one it clears was (#764, PR 4), under both its names.
+CLEAR_TLS = [f"{prefix}homestead_cluster=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0" for prefix in ("__Host-", "")]
 NO_POLICY = {"error": "this route has no declared authorization policy"}
 
 
@@ -159,14 +159,14 @@ class ReadingTests(Served):
                 code, headers, body = self.ask("GET", "/api/fleet/home", tls=tls)
                 self.assertEqual((302, {"ok": True}), (code, body))
                 self.assertEqual("/", self.header(headers, "Location"))
-                self.assertEqual([CLEAR_TLS if tls else CLEAR], self.cookies(headers))
+                self.assertEqual(CLEAR_TLS if tls else CLEAR, self.cookies(headers))
 
     def test_home_is_the_way_back_even_without_a_session(self):
         # A public path: the page a cluster that does not answer shows links to it.
         code, headers, body = self.ask("GET", "/api/fleet/home", session=False)
         self.assertEqual((302, {"ok": True}), (code, body))
         self.assertEqual("/", self.header(headers, "Location"))
-        self.assertEqual([CLEAR], self.cookies(headers))
+        self.assertEqual(CLEAR, self.cookies(headers))
 
     def test_home_is_get_only(self):
         for session in (True, False):
@@ -218,16 +218,16 @@ class SwitchTests(Served):
 
     def test_switch_sets_and_clears_the_cluster_cookie_with_tls_and_without(self):
         self.reachable()
-        for tls, secure in ((False, ""), (True, "; Secure")):
+        for tls, secure, names in ((False, "", ("",)), (True, "; Secure", ("__Host-", ""))):
             with self.subTest(tls=tls):
                 code, headers, body = self.ask("POST", "/api/fleet/switch", {"id": "shed1"}, tls=tls)
                 self.assertEqual((200, {"ok": True, "id": "shed1", "name": "Shed"}), (code, body))
-                self.assertEqual([f"homestead_cluster=shed1; Path=/; HttpOnly; SameSite=Strict{secure}; Max-Age=2592000"],
+                self.assertEqual([f"{prefix}homestead_cluster=shed1; Path=/; HttpOnly; SameSite=Strict{secure}; Max-Age=2592000" for prefix in names],
                                  self.cookies(headers))
                 for back in ({"id": "me"}, {"id": ""}, {}):
                     code, headers, body = self.ask("POST", "/api/fleet/switch", back, tls=tls)
                     self.assertEqual((200, {"ok": True, "id": "me"}), (code, body))
-                    self.assertEqual([CLEAR_TLS if tls else CLEAR], self.cookies(headers))
+                    self.assertEqual(CLEAR_TLS if tls else CLEAR, self.cookies(headers))
 
     def test_an_unknown_or_silent_cluster_is_not_switched_to(self):
         self.reachable(False)
@@ -262,14 +262,14 @@ class SwitchTests(Served):
                 code, headers, _ = self.ask("GET", "/api/fleet", tls=tls,
                                             headers={"Cookie": "homestead_session=tok; homestead_cluster=gone1"})
                 self.assertEqual(200, code)
-                self.assertEqual([CLEAR_TLS if tls else CLEAR], self.cookies(headers))
+                self.assertEqual(CLEAR_TLS if tls else CLEAR, self.cookies(headers))
 
     def test_a_browser_switched_away_still_switches_here(self):
         self.reachable()
         code, headers, body = self.ask("POST", "/api/fleet/switch", {"id": "me"},
                                        headers={"Cookie": "homestead_session=tok; homestead_cluster=shed1"})
         self.assertEqual((200, {"ok": True, "id": "me"}), (code, body))
-        self.assertEqual([CLEAR], self.cookies(headers))
+        self.assertEqual(CLEAR, self.cookies(headers))
 
 
 class LinkingTests(Served):

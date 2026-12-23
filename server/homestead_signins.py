@@ -65,6 +65,10 @@ def record(event, user, ip="", ok=True, detail="", agent="", via=""):
     row = {"at": round(time.time(), 3), "event": event, "user": str(user or "")[:64], "ok": bool(ok),
            "ip": str(ip or "")[:64], "device": device(agent), "via": str(via or "")[:32],
            "detail": str(detail or "")[:200]}
+    # An address Cloudflare reported (homestead_request_source.Address): the
+    # connection's own is kept beside it.
+    if getattr(ip, "reported", False):
+        row["peer"] = ip.peer[:64]
     line = json.dumps(row, separators=(",", ":")) + "\n"
     try:
         with _lock:

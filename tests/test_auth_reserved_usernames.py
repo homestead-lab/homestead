@@ -20,7 +20,8 @@ class ReservedUsernameTests(unittest.TestCase):
         self.store = {"users": {"owner": {"id": "owner-id", "ver": 1, "role": "admin", "salt": "YQ==", "hash": "hash"}},
                       "signing_key": "k" * 48}
         mock.patch.object(auth, "_load", side_effect=lambda **kw: self.store).start()
-        self.save = mock.patch.object(auth, "_save").start()
+        # A save is what the next read sees, as with the accounts Secret.
+        self.save = mock.patch.object(auth, "_save", side_effect=self.store.update).start()
         mock.patch.object(auth, "_hash", return_value="hash").start()
         self.addCleanup(mock.patch.stopall)
 

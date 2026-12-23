@@ -614,6 +614,24 @@ class MoveTests(Store):
         run = ROLL._load()["rollout"]
         self.assertEqual({"vol":entry}, M.KERNEL.authorize(run, "one")["reviewed_downtime"])
 
+    def test_apps_that_stop_while_a_host_restarts_are_named_and_bound_to_the_review(self):
+        # homestead_host_restart: what a kernel restart stops is agreed to, never a reason to refuse.
+        self.rolling_plan()
+        said = "These apps stop while the host restarts: lab/recorder."
+        stop = {"kind": "will-stop", "text": said, "count": 1, "names": ["lab/recorder"], "clears": ""}
+        plain = self.review()
+        self.assertNotIn("will_stop", plain)
+        self.check.side_effect = lambda name, _: ("", False, [stop] if name == "two" else [])
+        draft = self.review()
+        self.assertIn("id", draft, "no reason to refuse")
+        self.assertEqual({"two": {"names": ["lab/recorder"], "text": said}}, draft["will_stop"])
+        self.assertNotEqual(plain["checksum"], draft["checksum"])
+        body = dict(id=draft["id"], checksum=draft["checksum"], confirm=True, accept_untested=True,
+                    accept_disk_risk=True, accept_restarts=True)
+        self.check.side_effect = lambda name, _: ("", False, [])
+        with self.assertRaisesRegex(ValueError, "apps that stop while a host restarts changed"):
+            self.call("start", body)
+
     def test_one_remaining_copy_consent_is_bound_to_the_affected_volumes(self):
         self.rolling_plan()
         remaining = {"pvc-1": "lab/media"}

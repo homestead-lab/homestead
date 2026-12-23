@@ -110,7 +110,8 @@ class LoginRouteTests(LoginRouteFixture):
         self.assertEqual("signin-blocked", self.server.SIGNINS.history()[0]["event"])
 
     def test_a_sign_in_is_recorded(self):
-        with mock.patch.object(self.server.AUTH, "idle_ttl", return_value=60):
+        with mock.patch.object(self.server.AUTH, "idle_ttl", return_value=60), \
+                mock.patch.object(self.server.AUTH, "known_browser", return_value=""):
             self.post({"username": "robin", "password": "right", "remember": True}, lambda *a, **k: "token")
         row = self.server.SIGNINS.history()[0]
         self.assertEqual(("signin", "robin", True, "kept signed in"), (row["event"], row["user"], row["ok"], row["detail"]))

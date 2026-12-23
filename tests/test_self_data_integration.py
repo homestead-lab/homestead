@@ -82,7 +82,7 @@ class MutationHooksTests(unittest.TestCase):
                              ("DELETE", "/api/workload/lab/app"), ("GET", "/api/console"),
                              ("GET", "/api/node/shell"), ("GET", "/api/vm/console")):
             handler = object.__new__(server.H)
-            handler.command = method; handler._send = mock.Mock()
+            handler.command = method; handler._send, handler.headers = mock.Mock(), {}
             with mock.patch.object(server.CFACCESS, "enabled", return_value=False):
                 self.assertTrue(handler._guard(path))
             self.assertEqual(503, handler._send.call_args.args[0])

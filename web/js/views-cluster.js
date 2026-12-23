@@ -892,6 +892,9 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       UI.facts(copies.map(([node, volumes]) => [node, esc(Object.values(volumes).sort().join(", "))]), {rows:true}))
       + UI.lead("A second failure during a restart could cause data loss.")
       + UI.ack("comboOneCopy", "Allow one healthy copy on another host during each restart.", {onchange:"moveConsentChanged()"}) : "";
+    // Apps marked to stop while their host restarts (homestead_host_restart): the server's own words per host.
+    const stopping = Object.entries(plan.will_stop || {});
+    const stopReview = stopping.length ? UI.facts(stopping.map(([node, s]) => [node, esc(s.text)]), {rows:true}) : "";
     const destinationConsent = untestedDestination ? UI.ack("comboDestination",
       "Accept the untested steps and final combination for this upgrade.", {onchange:"moveConsentChanged()"}) : "";
     const downtime = combinationDowntimeReview(plan.downtime);
@@ -916,7 +919,7 @@ window.reviewCombinationMove = async (targetId, custom = null) => {
       <div class="combo-safety">${icon("shield")}<div>Homestead checks hosts, apps, VMs and storage after each update.
         If a check fails, the move pauses. Completed updates stay in place.</div></div>
       <p class="dim small">Other operating system packages, including security fixes, are separate. Review them in Settings → Updates → Host updates.</p>
-      ${downtime}${copyReview}${restartConsent}${diskConsent}${consent}${destinationConsent}
+      ${downtime}${copyReview}${stopReview}${restartConsent}${diskConsent}${consent}${destinationConsent}
       <div class="combo-line combo-hint"><span>${plan.strategy === "latest" ? "Latest stable stays on." : custom ? "Custom stays on." : "Validated only stays on."}</span>${expires}</div>
       <div id="comboMoveResult" role="status"></div></div>`
       + UI.actions(UI.cancel("Close") + button));
