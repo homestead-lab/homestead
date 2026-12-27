@@ -29,9 +29,39 @@
    },
    "recovery_seconds": 129,
    "topology": "three-server-ha"
+  },
+  {
+   "blocked_volumes": [
+    "rwo",
+    "rwx"
+   ],
+   "homestead": "2.10.1-dev.4",
+   "host": {
+    "arch": "amd64",
+    "kernel": "7.3.0-23-generic",
+    "os": "ubuntu",
+    "release": "26.04",
+    "sysctls": {
+     "kernel.apparmor_restrict_unprivileged_unconfined": "0"
+    }
+   },
+   "id": "af97ed5797271eeef77f28fa58efb1b73f3e91a85a94bc8e5a946c03a46135db",
+   "install_run": "https://github.com/homestead-lab/homestead/actions/runs/52101526539",
+   "kernel_package_version": "7.3.0-23.23~26.04.1",
+   "parts": {
+    "cdi": "v1.67.0",
+    "k3s": "v1.37.4+k3s1",
+    "kube-vip": "0.11.2",
+    "kubevirt": "v1.10.0",
+    "longhorn": "v1.13.1",
+    "macvtap": "v0.13.2",
+    "multus": "4.3.215"
+   },
+   "recovery_seconds": 50,
+   "topology": "three-server-ha"
   }
  ],
- "generated": "2026-12-17T08:00:39Z",
+ "generated": "2026-12-27T12:35:00Z",
  "ha_combinations": [
   {
    "homestead": "2.9.1-dev.24",
