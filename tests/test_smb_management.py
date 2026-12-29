@@ -124,6 +124,82 @@ class SmbMigrationTests(unittest.TestCase):
         self.assertIn(self.old_dep, self.objects)
         self.assertNotIn(self.new_dep, self.objects)
 
+    def test_a_failed_cutover_puts_the_legacy_service_back_as_it_was(self):
+        old = self.objects[self.old_svc]
+        # Everything the cluster sets on a Service it has made, as a read returns it.
+        server_set_meta = {"resourceVersion": "9", "uid": "u1", "generation": 2,
+                           "creationTimestamp": "2026-01-01T00:00:00Z", "managedFields": [{"manager": "kubectl"}],
+                           "selfLink": "/api/v1/namespaces/lab/services/samba",
+                           "deletionTimestamp": "2026-01-02T00:00:00Z", "deletionGracePeriodSeconds": 0,
+                           "ownerReferences": [{"kind": "Deployment", "name": "samba", "uid": "u0"}]}
+        server_set_spec = {"clusterIP": "10.43.1.2", "clusterIPs": ["10.43.1.2"], "ipFamilies": ["IPv4"],
+                           "healthCheckNodePort": 31000}
+        old["metadata"].update({"labels": {"app": "samba", "team": "files"}, **server_set_meta,
+                                "annotations": {"kube-vip.io/loadbalancerIPs": "192.0.2.245", "note": "kept"}})
+        old["spec"].update({"selector": {"app": "samba", "tier": "files"}, "externalTrafficPolicy": "Local",
+                            "ipFamilyPolicy": "SingleStack", **server_set_spec})
+
+        def fail_new_service(method, path, body=None, **kwargs):
+            if method == "POST" and path.endswith("/services") and body["metadata"]["name"] == server.SMB_NAME:
+                raise ValueError("service rejected")
+            return self.send(method, path, body, **kwargs)
+
+        with mock.patch.object(SERVERS, "kget", self.get), \
+                mock.patch.object(SERVERS, "ksend", fail_new_service), \
+                mock.patch.object(server.SHARES, "_state", return_value=([], {}, None, None, None)):
+            with self.assertRaisesRegex(ValueError, "service rejected"):
+                SERVERS.install_samba()
+        back = self.objects[self.old_svc]
+        self.assertEqual({"app": "samba", "tier": "files"}, back["spec"]["selector"], "its own selector")
+        self.assertEqual({"app": "samba", "team": "files"}, back["metadata"]["labels"], "its own labels, none added")
+        self.assertEqual({"kube-vip.io/loadbalancerIPs": "192.0.2.245", "note": "kept"},
+                         back["metadata"]["annotations"])
+        self.assertEqual("Local", back["spec"]["externalTrafficPolicy"])
+        self.assertEqual("SingleStack", back["spec"]["ipFamilyPolicy"])
+        self.assertEqual([{"name": "smb", "port": 445, "targetPort": 445}], back["spec"]["ports"],
+                         "the cluster gives a new node port")
+        self.assertEqual(set(), set(server_set_spec) & set(back["spec"]), "the cluster sets these again")
+        self.assertEqual(set(), set(server_set_meta) & set(back["metadata"]), "the cluster sets these again")
+        self.assertNotIn("status", back)
+
+    def test_a_legacy_service_on_metallbs_own_address_key_keeps_it_as_its_one_address(self):
+        self.objects[self.old_svc]["metadata"]["annotations"] = {"metallb.io/loadBalancerIPs": "192.0.2.245"}
+        address_keys = ("kube-vip.io/loadbalancerIPs", "metallb.universe.tf/loadBalancerIPs",
+                        "metallb.io/loadBalancerIPs")
+        unread = SERVERS.PLATFORM.Unread("Homestead could not read what this cluster runs; try again in a moment")
+        legacy = copy.deepcopy(self.objects)
+        for platform in ({"load_balancer": "metallb"}, {"load_balancer": "kube-vip"}, unread):
+            with self.subTest(platform=platform):
+                self.objects, self.sent = copy.deepcopy(legacy), []
+                with mock.patch.object(SERVERS, "kget", self.get), \
+                        mock.patch.object(SERVERS, "ksend", self.send), \
+                        mock.patch.object(SERVERS.PLATFORM, "detect",
+                                          **({"side_effect": platform} if platform is unread else
+                                             {"return_value": platform})), \
+                        mock.patch.object(server.SHARES, "_state", return_value=([], {}, None, None, None)):
+                    SERVERS.install_samba()
+                annotations = self.objects[self.new_svc]["metadata"]["annotations"]
+                self.assertEqual({"metallb.io/loadBalancerIPs": "192.0.2.245"},
+                                 {k: v for k, v in annotations.items() if k in address_keys})
+                self.assertNotIn("metallb.universe.tf/allow-shared-ip", annotations)
+
+    def test_the_smb_and_nfs_readouts_show_an_address_set_with_metallbs_own_key(self):
+        dep = SERVERS._smb_new_object(self.objects[self.old_dep], server.SMB_NAME)
+        self.objects[self.new_dep] = dep
+        self.objects[SERVERS._smb_path("deployments", SERVERS.NFS.NAME)] = {
+            "metadata": {"name": SERVERS.NFS.NAME}, "spec": {"replicas": 1}}
+        for name, address in ((server.SMB_NAME, "192.0.2.246"), (SERVERS.NFS.NAME, "192.0.2.247")):
+            # Not yet given its address: only the annotation says which it asked for.
+            self.objects[SERVERS._smb_path("services", name)] = {
+                "apiVersion": "v1", "kind": "Service",
+                "metadata": {"name": name, "namespace": self.namespace,
+                             "annotations": {"metallb.io/loadBalancerIPs": address}},
+                "spec": {"type": "LoadBalancer"}}
+        with mock.patch.object(SERVERS, "kget", self.get), \
+                mock.patch.object(server.SHARES, "_state", return_value=([], {}, None, None, dep)):
+            self.assertEqual("192.0.2.246", SERVERS.samba_state()["address"])
+            self.assertEqual("192.0.2.247", SERVERS.nfs_state()["address"])
+
     def test_a_migration_with_nothing_known_of_the_platform_changes_nothing(self):
         unread = SERVERS.PLATFORM.Unread("Homestead could not read what this cluster runs; try again in a moment")
         with mock.patch.object(SERVERS, "kget", self.get), \
