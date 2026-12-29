@@ -279,7 +279,10 @@ class Responses(Counters):
         def excess():
             with socket.create_connection(listener.server_address, timeout=3) as sock:
                 self.assertIn(b" 503 ", sock.recv(4096).split(b"\r\n", 1)[0])
-        self.assertEqual(1, self.grew('homestead_http_responses_total{class="5xx"}', excess))
+        # Counting takes a moment here, so a 503 sent before it is counted is seen (#1907).
+        slow = [lambda code: time.sleep(0.2), *HTTP.RESPONSE_SENT]
+        with mock.patch.object(HTTP, "RESPONSE_SENT", slow):
+            self.assertEqual(1, self.grew('homestead_http_responses_total{class="5xx"}', excess))
 
     def test_every_class_is_there_from_the_start(self):
         values = scrape()[0]
