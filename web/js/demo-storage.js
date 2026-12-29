@@ -326,6 +326,17 @@
         workloads: v.attached || [] })),
       storage_classes: ["harvester-longhorn", "longhorn", "longhorn-r2"],
       shared_storage_classes: ["longhorn"], storage_class_facts: deployOptions.storage_class_facts },
+    "/api/shares/locks": (url, init) => {
+      const body = JSON.parse(init?.body || "{}"), now = Math.floor(Date.now()/1000);
+      const report = window.__demoSMBLocks ||= {automatic:false, locks:[], checked:now};
+      if (body.action === "automatic") report.automatic = body.enabled;
+      if (body.action === "restore") {
+        const row = report.locks.find(item => item.id === body.id);
+        if (row) { report.last = {...row, at:now, verified:true}; report.locks = report.locks.filter(item => item !== row); }
+      }
+      if (body.action) report.checked = now;
+      return report;
+    },
     "/api/shares/recycle": { name: "media", recycle: true, recycle_days: 30, bytes: 4831838208, gb: 4.5, files: 12,
       folder: "/shares/media/.deleted" },
     "/api/shares/recycle/empty": { ok: true, detail: "emptied the recycle bin of media: 4.5 GiB in 12 files" },

@@ -175,6 +175,7 @@ NOT_CONFIGURATION = {
         "recovery.json": STATE, "root-guard.json": STATE, "schedules.json": STATE, "self-data-grow.json": STATE,
         "storage-runtime-v1.json": STATE, "transfer-jobs.json": STATE,
         # this install's own
+        "smb-locks.json": "live SMB sessions and local permission to disconnect them must never be imported",
         "homestead.json": INSTALL, "push.json": INSTALL, "vapid.json": INSTALL, "setup.json": INSTALL,
         "setup-code.json": INSTALL, "welcome.json": INSTALL,
         "default-class.json": "a hint: the chosen default class is the cluster's own annotation, which stays on its StorageClass",

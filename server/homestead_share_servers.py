@@ -17,6 +17,7 @@ import homestead_operations as OPS
 import homestead_platform as PLATFORM
 import homestead_share_recycle as RECYCLE
 import homestead_shares as SHARES
+import homestead_smb_locks as SMB_LOCKS
 
 kget = ksend = build_deployment = None
 shared_classes = default_class = storage_options = None
@@ -597,8 +598,22 @@ def delete_share(b):
     return {"ok": True, **result}
 
 
+def locks_ready(state):
+    return (state.get("name") == SMB_NAME and state.get("ready") == 1
+            and state.get("enabled") and state.get("in_sync"))
+
+
+def _lock_action(body):
+    # Turning off recovery must always work, including while SMB is restarting.
+    if body != {"action": "automatic", "enabled": False, "confirm": True} and not locks_ready(samba_state()):
+        raise ValueError("Wait for the SMB server to be ready and its shares to match the saved settings.")
+    return SMB_LOCKS.action(kget, SMB_NAMESPACE, SMB_NAME, body)
+
+
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
+    ("GET", "/api/shares/locks"): ("admin", lambda request: SMB_LOCKS.view()),
+    ("POST", "/api/shares/locks"): ("admin", lambda request: _lock_action(request.body)),
     ("GET", "/api/shares/server"): ("viewer", lambda request: samba_state()),
     ("GET", "/api/shares/nfs/server"): ("viewer", lambda request: nfs_state()),
     ("GET", "/api/shares/options"): ("admin", lambda request: storage_options()),
