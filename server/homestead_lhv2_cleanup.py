@@ -29,7 +29,9 @@ def items(path):
     return KUBE.items(path, read=SETUP.kget)
 
 
-def inventory(*, cleaning=False):
+def inventory(*, cleaning=False, live=True):
+    """live=False: without the pods and V2 instance managers (pods and active
+    come back empty), which the job reads again on every round anyway."""
     if KUBE.get_optional(CAP.HARVESTER_V2, read=SETUP.kget) is not None:
         raise ValueError('Harvester manages host memory. Use its V2 settings and maintenance tools.')
     setting = SETUP.kget(CAP.LH + '/settings/v2-data-engine')
@@ -44,7 +46,9 @@ def inventory(*, cleaning=False):
     if any(i.get('kind') in ('longhorn-v2-prepare', 'disk-v2-convert', 'longhorn-runtime', 'disk-allocation', 'host-os', 'platform-upgrade') + (() if cleaning else ('node-power',))
            and (i.get('status') not in SETUP.ops.TERMINAL or CONFLICTS.unresolved(i)) for i in SETUP.ops.stored()):
         raise ValueError('Finish active host, disk and component maintenance before disabling V2')
-    nodes = items('/api/v1/nodes'); pods = items('/api/v1/pods')
+    nodes = items('/api/v1/nodes')
+    if not live: return setting, nodes, [], []
+    pods = items('/api/v1/pods')
     managers = items(CAP.LH + '/instancemanagers')
     names = [m['metadata']['name'] for m in managers if m.get('spec', {}).get('dataEngine') == 'v2']
     active = names + [p['metadata']['name'] for p in pods if p.get('metadata', {}).get('labels', {}).get('longhorn.io/data-engine') == 'v2']
@@ -77,40 +81,80 @@ def node_rows(nodes):
 def review():
     existing = pending()
     if existing: return {'operation': public(existing)}
+    context = _read_hosts()
+    cfg = {'request_id': secrets.token_hex(12)}
+    # Live free counters change as V2 works. Ownership, identity and policy are
+    # pinned; live use is rechecked before any host policy write.
+    return {**context, **cfg, 'capacity_token': REVIEW.issue(cfg, _context(context))}
+
+
+def _read_hosts():
+    """What a review shows and a start saves. It runs a script on each ready host
+    (up to 90 s each), so never under the job store's lock."""
     setting, nodes, pods, active = inventory()
     rows = []
     for row in node_rows(nodes):
         try:
             if not row['ready']: raise ValueError('The host is unavailable, so its reservation is kept')
             memory = host(row)
-            if memory['boot'] != row['boot']: raise ValueError('Host restarted during review')
+            if memory['boot'] != row['boot']: raise ValueError('The host restarted while it was read')
             rows.append({**row, **memory})
         except (ValueError, OSError) as error:
             # A review the person asked for: its reason keeps what the host said.
             rows.append({**row, 'owned_pages': 0, 'phase': 'retained', 'reason': getattr(error, 'whole', str(error))})
-    context = {'setting_uid': setting['metadata']['uid'], 'enabled': setting['value'] == 'true', 'nodes': rows,
-               'managers': active}
-    cfg = {'request_id': secrets.token_hex(12)}
-    # Live free counters change as V2 works. Ownership, identity and policy are
-    # pinned; live use is rechecked before any host policy write.
-    stable = _context(context)
-    return {**context, **cfg, 'capacity_token': REVIEW.issue(cfg, stable)}
+    return {'setting_uid': setting['metadata']['uid'], 'enabled': setting['value'] == 'true', 'nodes': rows,
+            'managers': active}
 
 
 def _context(plan):
     return {'setting_uid': plan['setting_uid'], 'nodes': [{k: r.get(k) for k in ('node', 'uid', 'boot', 'proof', 'owned_pages', 'baseline', 'phase')} for r in plan['nodes']]}
 
 
+def _already(body):
+    """The saved clean-up, when this same approval started it; None without one."""
+    existing = pending()
+    if not existing: return None
+    if existing['ref'].get('approval') != body.get('capacity_token'): raise ValueError('Open the saved V2 resource cleanup job')
+    return public(existing)
+
+
+def _require_unchanged(plan):
+    """Refuse when what the start relies on changed while it read the hosts, by a
+    fresh look at the cluster: five reads, none of a host."""
+    setting, nodes, _, _ = inventory(live=False)
+    changed = []
+    if setting['metadata']['uid'] != plan['setting_uid']: changed.append('The V2 setting was replaced')
+    elif (setting['value'] == 'true') != plan['enabled']:
+        changed.append('V2 was turned ' + ('off' if plan['enabled'] else 'on'))
+    read = {r['node']: r for r in plan['nodes']}
+    now = {r['node']: r for r in node_rows(nodes)}
+    for name in sorted({*read, *now}):
+        if name not in now: changed.append(name + ' left the cluster')
+        elif name not in read: changed.append(name + ' joined the cluster')
+        elif now[name]['uid'] != read[name]['uid']: changed.append(name + ' was replaced')
+        elif now[name]['boot'] != read[name]['boot']: changed.append(name + ' restarted')
+    if changed: raise ValueError(', '.join(changed) + ' while Homestead read the hosts. Review it again.')
+
+
 def start(body):
     if body.get('confirm_capacity') is not True: raise ValueError('Review and confirm V2 resource cleanup first')
+    if saved := _already(body): return saved
+    plan = _read_hosts()
+    cfg = {'request_id': body.get('request_id'), 'capacity_token': body.get('capacity_token')}
+    if not REVIEW.valid(cfg, _context(plan)):
+        # The same request sent twice: the first may have saved its job meanwhile.
+        if saved := _already(body): return saved
+        if REVIEW.expired(cfg, _context(plan)):
+            raise ValueError(f'The review is more than {REVIEW.TTL // 60} minutes old. Review it again.')
+        unread = [f"{r['node']} ({r['reason'].rstrip('.')[:200]})" for r in plan['nodes'] if 'baseline' not in r]
+        raise ValueError('The hosts or their memory changed since the review. '
+                         + ('Not read this time: ' + '; '.join(unread) + '. ' if unread else '') + 'Review it again.')
+    # Held from the checks until the job is saved, so nothing comes between them.
+    # ops.start refuses a running disk change. A host's memory is compared with
+    # the review again before the job changes that host.
     with SETUP.ops.transaction():
-        existing = pending()
-        if existing:
-            if existing['ref'].get('approval') != body.get('capacity_token'): raise ValueError('Open the saved V2 resource cleanup job')
-            return public(existing)
-        plan = review()
-        cfg = {'request_id': body.get('request_id'), 'capacity_token': body.get('capacity_token')}
-        if not REVIEW.valid(cfg, _context(plan)): raise ValueError('The host memory changed, or the review expired. Review it again.')
+        if saved := _already(body): return saved
+        _require_unchanged(plan)
         op = SETUP.ops.start(KIND, 'Turn off V2 and release its resources', {'kind': 'Cluster', 'name': 'longhorn'},
                             '/settings?tab=hardware', {**_context(plan), 'nodes': plan['nodes'], 'managers': plan['managers'],
                             'approval': body['capacity_token'], 'phase': 'stopping'}, 'Waiting for V2 to stop. Host memory is not changed.')

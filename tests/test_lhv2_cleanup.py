@@ -1,7 +1,11 @@
+import contextlib
 import copy
 from contextlib import nullcontext
 from pathlib import Path
 import sys
+import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,10 +17,15 @@ REAL_HOST = C.host   # before the tests put a stand-in in its place
 import homestead_kube as K
 from fakes.kube import Kube
 import homestead_capacity_review as REVIEW
+import homestead_operations as OPS
 import homestead_storage_conflicts as CONFLICTS
+from fakes import disk_change
+
+REAL_TIME = time.time
 
 
-class CleanupTests(unittest.TestCase):
+class CleanupBase(unittest.TestCase):
+    """The cluster, the hosts and a stand-in job store, for the tests below."""
     def setUp(self):
         self.setting={'metadata':{'uid':'setting-uid','resourceVersion':'3'},'value':'true'}
         self.node={'metadata':{'name':'host-1','uid':'node-uid','resourceVersion':'7'},'spec':{},
@@ -43,6 +52,8 @@ class CleanupTests(unittest.TestCase):
     def start(self):
         plan=C.review(); return C.start({k:plan[k] for k in ('request_id','capacity_token')}|{'confirm_capacity':True})
 
+
+class CleanupTests(CleanupBase):
     def test_disable_waits_for_managers_then_cordons_and_stages_only_owned_pages(self):
         self.rows[C.CAP.LH+'/instancemanagers']=[{'metadata':{'name':'manager-1'},'spec':{'dataEngine':'v2'}}]
         self.start(); item=self.saved[0]
@@ -139,6 +150,131 @@ class CleanupTests(unittest.TestCase):
         with patch.object(C.SETUP,'ksend',side_effect=send):state,_,message=C.progress(item)
         self.assertEqual('failed',state);self.assertIn('claimed hugepages',message)
         self.assertFalse(self.host_writes)
+
+
+class StartReadsHostsFirstTests(CleanupBase):
+    """The start reads the hosts with the job store free, then checks under its
+    lock what changed meanwhile (#1866). The job store and disk lock are real."""
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(OPS,'DATA_DIR',self.enterContext(tempfile.TemporaryDirectory())))
+        self.enterContext(patch.object(C.SETUP,'ops',OPS))
+        self.enterContext(patch.object(C.SETUP,'kget',lambda path:copy.deepcopy(self.setting)))   # each read its own answer
+        self.second=copy.deepcopy(self.node); self.second['metadata'].update(name='host-2',uid='node-uid-2')
+        self.second['status']['nodeInfo']['bootID']='boot-2'
+        self.rows['/api/v1/nodes'].append(self.second)
+        self.meanwhile=None; self.reads=[]; self.boots={}
+        def host(row,action='inspect',**kwargs):
+            self.reads.append(row['node'])
+            if self.meanwhile and len(self.reads)==2:
+                change,self.meanwhile=self.meanwhile,None; change()   # once every host was listed
+            return {**self.memory,'boot':self.boots.get(row['node'],row['boot'])}
+        self.enterContext(patch.object(C,'host',host))
+
+    def start(self,meanwhile=None,body=None):
+        if body is None:
+            plan=C.review(); body={k:plan[k] for k in ('request_id','capacity_token')}|{'confirm_capacity':True}
+        self.reads.clear(); self.meanwhile=meanwhile
+        return C.start(body)
+
+    def job(self,kind='longhorn-volume-delete',**ref):
+        return OPS.start(kind,'Other job',{'kind':'Node','name':'host-1'},'/nodes',ref,'Running')
+
+    def refused(self,words,meanwhile):
+        with self.assertRaisesRegex(ValueError,words): self.start(meanwhile)
+        self.assertIsNone(self.meanwhile,'the change was made while the hosts were read')
+        self.assertFalse([i for i in OPS.stored() if i['kind']==C.KIND]); self.assertFalse(self.writes)
+
+    def test_another_job_starts_while_the_hosts_are_read(self):
+        started,ended=[],threading.Event()
+        def job():
+            try: started.append(self.job())
+            except Exception as error: started.append(error)   # the store was busy: it gave up
+            finally: ended.set()
+        def other():
+            threading.Thread(target=job,daemon=True).start()
+            self.assertTrue(ended.wait(60),'the other start neither saved nor gave up')
+        self.start(other)
+        self.assertIsInstance(started[0],dict,'the job store was held while a host was read')
+        self.assertIn(C.KIND,[i['kind'] for i in OPS.stored()])
+
+    def test_the_same_request_sent_twice_gives_one_job(self):
+        plan=C.review(); body={k:plan[k] for k in ('request_id','capacity_token')}|{'confirm_capacity':True}
+        first=[]
+        second=self.start(lambda:first.append(C.start(body)),body)
+        self.assertEqual(first[0]['id'],second['id'])
+        self.assertEqual(1,len([i for i in OPS.stored() if i['kind']==C.KIND]))
+
+    def test_the_same_request_gets_its_job_even_when_that_job_has_already_changed_a_host(self):
+        plan=C.review(); body={k:plan[k] for k in ('request_id','capacity_token')}|{'confirm_capacity':True}
+        first=[]
+        def meanwhile():
+            first.append(C.start(body)); self.memory['proof']='staged by the first'
+        second=self.start(meanwhile,body)
+        self.assertEqual(first[0]['id'],second['id'])
+
+    def test_a_clean_up_another_review_saved_meanwhile_is_not_joined(self):
+        mine=C.review(); other=C.review()
+        bodies=[{k:p[k] for k in ('request_id','capacity_token')}|{'confirm_capacity':True} for p in (mine,other)]
+        with self.assertRaisesRegex(ValueError,'Open the saved V2 resource cleanup job'):
+            self.start(lambda:C.start(bodies[1]),bodies[0])
+        self.assertEqual([other['capacity_token']],[i['ref']['approval'] for i in OPS.stored()])
+
+    def test_an_excluded_job_saved_meanwhile_refuses_it(self):
+        self.refused('Finish active host, disk and component maintenance',lambda:self.job('node-power',node='host-1',action='reboot'))
+
+    def test_a_disk_change_begun_meanwhile_refuses_it_and_is_named(self):
+        self.refused('^Setting up /dev/sdb is running on host-2',lambda:self.enterContext(disk_change.running('host-2')))
+
+    def test_a_v2_volume_or_disk_added_meanwhile_refuses_it(self):
+        self.refused('Move V2 volumes to V1',lambda:self.rows[C.CAP.LH+'/volumes'].append({'spec':{'dataEngine':'v2'}}))
+        self.rows[C.CAP.LH+'/volumes'].clear()
+        self.refused('Remove empty V2 disk',lambda:self.rows[C.CAP.LH+'/nodes'].append({'spec':{'disks':{'data':{'diskType':'block'}}}}))
+
+    def test_a_host_that_changed_meanwhile_refuses_it_and_is_named(self):
+        nodes=self.rows['/api/v1/nodes']; third=copy.deepcopy(self.second); third['metadata'].update(name='host-3',uid='node-uid-3')
+        for words,change,undo in (
+                ('host-1 restarted',lambda:self.node['status']['nodeInfo'].update(bootID='boot-9'),lambda:self.node['status']['nodeInfo'].update(bootID='boot-1')),
+                ('host-1 was replaced',lambda:self.node['metadata'].update(uid='new'),lambda:self.node['metadata'].update(uid='node-uid')),
+                ('host-3 joined the cluster',lambda:nodes.append(third),lambda:nodes.remove(third)),
+                ('host-2 left the cluster',lambda:nodes.remove(self.second),lambda:nodes.append(self.second))):
+            with self.subTest(words=words):
+                self.refused('^'+words+' while Homestead read the hosts. Review it again.$',change)
+                undo()
+
+    def test_a_v2_setting_that_changed_meanwhile_refuses_it(self):
+        self.refused('^V2 was turned off while',lambda:self.setting.update(value='false'))
+        self.refused('^V2 was turned on while',lambda:self.setting.update(value='true'))
+        self.refused('^The V2 setting was replaced while',lambda:self.setting['metadata'].update(uid='new'))
+
+    def test_under_the_lock_no_host_pod_or_instance_manager_list_is_read(self):
+        transaction,under,locked,read=OPS.transaction,[],[],C.items
+        @contextlib.contextmanager
+        def held():
+            with transaction() as tx:
+                under.append(True)
+                try: yield tx
+                finally: under.pop()
+        def items(path):
+            if under: locked.append(path)
+            return read(path)
+        with patch.object(OPS,'transaction',held),patch.object(C,'items',items),patch.object(C,'host',lambda *a,**k:self.fail('a host was read under the lock') if under else {**self.memory,'boot':a[0]['boot']}):
+            plan=C.review(); C.start({k:plan[k] for k in ('request_id','capacity_token')}|{'confirm_capacity':True})
+        self.assertEqual([C.CAP.LH+'/nodes',C.CAP.LH+'/volumes','/api/v1/nodes'],locked)
+
+    def test_a_review_that_is_only_old_says_so_and_a_changed_one_says_what(self):
+        plan=C.review(); body={k:plan[k] for k in ('request_id','capacity_token')}|{'confirm_capacity':True}
+        with patch.object(REVIEW.time,'time',lambda:REAL_TIME()+REVIEW.TTL+5),self.assertRaisesRegex(ValueError,'more than 10 minutes old'):
+            self.start(body=body)
+        self.memory['proof']='changed'
+        with self.assertRaisesRegex(ValueError,'^The hosts or their memory changed since the review. Review it again.$'): self.start(body=body)
+        self.assertEqual([],OPS.stored())
+
+    def test_a_host_that_restarts_before_its_own_read_is_named(self):
+        self.refused('changed since the review. Not read this time: host-2 \\(The host restarted while it was read\\). Review it again.$',
+                     lambda:self.boots.update({'host-2':'boot-9'}))
+
+
 
 
 class RefusalEndsTests(unittest.TestCase):
