@@ -131,9 +131,12 @@ so once.
 In the browser, `fleetRoute` in `api()` swaps a list for its all-clusters
 version only on the page that shows it, so a deploy placing pods still reads
 this cluster's nodes. A click inside an element with `data-cluster` makes
-that the target cluster until another row or the navigation is clicked;
-while set, writes, reads naming an object (a query string) and anything read
-with a dialog open go to it.
+that the target cluster until another row, the navigation or anything else on
+that page is clicked. A page opened from the row, such as a host's, keeps it:
+the `node` in the address tells the two apart, and nothing else there does, as a
+search or a closed dialog rewrites the rest. A search result opened with Enter
+ends it like a click on one. While set, writes, reads naming an object (a query
+string) and anything read with a dialog open go to it.
 
 ## Endpoints
 
