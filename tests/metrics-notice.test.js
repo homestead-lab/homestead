@@ -12,6 +12,7 @@ const workloads = require("./helpers/workloads-source")();
 function notice(rows) {
   const ctx = { esc: s => String(s), fmtAgo: sec => `${Math.floor(sec / 60)}m ago`, document: {} };
   ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  require("./helpers/live-age")(ctx);
   vm.runInContext(`${between(overview, "function metricsNotice(", "\n}\n", { through: true })}; this.metricsNotice = metricsNotice;`, ctx);
   return ctx.metricsNotice(rows);
 }
