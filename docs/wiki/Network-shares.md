@@ -1,5 +1,26 @@
 # Network shares
 
+## When a device blocks a folder
+
+Under **Network shares**, administrators can check for an exclusive lock on the
+top folder of an SMB share. The check runs about once a minute. **Check now**
+reads the current locks. A clean report does not test network or login problems.
+When possible, Homestead matches the connection to an address and its saved
+device name. Behind kube-vip it uses a temporary read-only host command to
+look up the original address for a new lock. An ambiguous connection appears
+as **Device unknown**.
+
+**Restore access** disconnects that device from that share. Reopen the folder
+afterwards. Homestead leaves ordinary file locks alone and refuses recovery
+when it sees open files, writes, leases or an ambiguous session. If access
+is still blocked, close open files on the named device and check again.
+
+**Automatic recovery** starts off. When enabled it requires a known device
+and a safe lock for at least two minutes, with at most one automatic attempt
+across all shares every 15 minutes. Homestead checks the session again before
+disconnecting it and records the result. If the lock keeps returning, check
+which app on that device opens the folder.
+
 Removing a share keeps its PVC and data. Homestead rebuilds SMB's volume and
 mount lists from the saved share inventory, and the removal job waits for old
 SMB pods to release their mounts before reporting completion. If another share

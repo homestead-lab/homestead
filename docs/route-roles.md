@@ -519,6 +519,8 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/shares` | admin |  | homestead_share_servers |
 | POST | `/api/shares/delete` | admin |  | homestead_share_servers |
 | POST | `/api/shares/edit` | admin |  | homestead_share_servers |
+| GET | `/api/shares/locks` | admin |  | homestead_share_servers |
+| POST | `/api/shares/locks` | admin |  | homestead_share_servers |
 | POST | `/api/shares/nfs` | admin |  | homestead_share_servers |
 | GET | `/api/shares/nfs/server` | viewer |  | homestead_share_servers |
 | GET | `/api/shares/options` | admin |  | homestead_share_servers |

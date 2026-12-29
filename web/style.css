@@ -971,6 +971,9 @@ html[data-theme="light"] .a2act{background:rgba(0,0,0,.07)}
 .vm-state-confirm{overflow-wrap:anywhere}
 html[data-theme="light"] .vm-state-confirm .note.warn{color:var(--tx)}
 .note code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:#ffc86b}
+.smb-locks{display:grid;gap:10px;padding:14px 16px;overflow-wrap:anywhere;margin-bottom:14px}
+.smb-locks .row{justify-content:space-between;gap:8px;flex-wrap:wrap}
+.smb-locks .grow{min-width:0}
 /* Maintenance window calendar */
 .sc-preview{--sc-muted:color-mix(in srgb,var(--tx) 70%,var(--surf));font-size:13px;line-height:1.45;color:var(--tx);font-variant-numeric:tabular-nums;container-type:inline-size}
 .sc-preview .sc-heading,.sc-preview .sc-key,.sc-heading label,.sc-key span{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

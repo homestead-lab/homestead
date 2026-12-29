@@ -17,6 +17,8 @@ async function viewShares() {
   // SMB users belong on the SMB server's card, with their count (#370).
   // Unread is not "no SMB users yet" (#620): the card says so.
   const smbUsersRead = can("admin") ? await api("/api/shares/users").catch(e => ({ unread: e.message })) : null;
+  const locks = can("admin") && smb.enabled && smb.ready ? await api("/api/shares/locks").catch(e => ({unavailable:e.message})) : null;
+  STATE.data.shareLocks = locks;
   const smbUserList = Array.isArray(smbUsersRead) ? smbUsersRead : null;
   const smbUsersUnread = smbUsersRead?.unread || "";
   if (smbUserList) STATE.data.smbUsers = smbUserList;
@@ -33,6 +35,7 @@ async function viewShares() {
   ].filter(Boolean).join("");
   paint(`${UI.pageHeader(`Network shares`, sharesSummary(sh, smb, nfs), `<button class="btn pri" data-need="admin" onclick="newShare()">＋ New share</button>`)}
   ${sharesServers(sh, smb, nfs, smbUserList)}
+  ${shareLockPanel(locks)}
   ${notices ? `<div class="share-notices">${notices}</div>` : ""}
   <div class="card flat pad0"><div class="tblwrap sharetable"><table data-sort="shares" class="tbl stack">
     <thead><tr><th>Share</th><th>Storage</th><th>Size</th><th>Access</th><th>Windows path</th><th></th></tr></thead><tbody>
@@ -49,6 +52,48 @@ async function viewShares() {
       <td data-actions>${actionBar([{ ...items[0], plain: true }, ...items.slice(1)], { shown: 1, label: `More actions for ${s.name}` })}</td></tr>`; }).join("")
       || `<tr><td colspan=6 class="empty">No shares yet. Create one with ＋ New share.</td></tr>`}</tbody></table></div></div>`);
 }
+function shareLockPanel(report) {
+  if (!report) return "";
+  if (report.unavailable) return UI.callout("warn", "Could not check folder locks", esc(report.unavailable));
+  const locks = report.locks || [], last = report.last;
+  const age = at => esc(fmtAgo(Math.max(1, Date.now()/1000 - at)));
+  const title = report.warning ? "Lock check unavailable" : locks.length ? "Folder access blocked" :
+    report.checked ? "No exclusive folder locks" : "Waiting for first check";
+  const toggle = UI.button(report.automatic ? "Turn off" : "Turn on", "shareLockAction(this,'automatic'," + !report.automatic + ")", {kind:"sm"});
+  return `<section class="card smb-locks" aria-label="SMB folder locks">
+    <div class="row wrap"><div class="grow"><b>${title}</b>
+      ${report.checked ? `<span class="dim small"> · Checked ${age(report.checked)}</span>` : ""}</div>
+      ${UI.button("Check now", "shareLockAction(this,'check')", {kind:"sm"})}</div>
+    ${report.warning ? UI.callout("warn", "", esc(report.warning)) : ""}
+    ${locks.map(r => UI.callout("warn", r.share + " · " + r.device,
+      `Exclusive lock first seen ${age(r.since)}. ` + (r.safe ? "Other devices may be unable to open this share." :
+        "Close open files on this device, then check again. Homestead could not confirm a safe disconnect."),
+      {actions:r.safe ? UI.button("Restore access", "shareLockAction(this,'restore'," + JSON.stringify(r.id) + ")", {kind:"sm"}) : ""})).join("")}
+    <div class="row wrap"><div class="grow small">Automatic recovery · <b>${report.automatic ? "On" : "Off"}</b></div>${toggle}</div>
+    ${last ? `<div class="dim small">${last.verified ? "Lock cleared" : "Recovery unconfirmed"} · ${esc(last.share)} · ${esc(last.device)} · ${age(last.at)}</div>` : ""}
+  </section>`;
+}
+
+window.shareLockAction = async (button, action, value) => {
+  const body = {action};
+  if (action === "automatic") {
+    if (value && !await ask("After two minutes, Homestead can disconnect a device that blocks a shared folder. It checks for open files first and skips unknown devices. The user may need to reopen the folder. At most one automatic attempt every 15 minutes across all shares.",
+      {title:"Turn on automatic recovery?", ok:"Turn on"})) return;
+    Object.assign(body, {enabled:value, confirm:true});
+  } else if (action === "restore") {
+    const row = STATE.data.shareLocks?.locks.find(item => item.id === value);
+    if (!row?.safe || !await ask(`Disconnect ${row.device} from “${row.share}”? The user may need to reopen the folder. Homestead checks for open files again first.`,
+      {title:"Restore access?", ok:"Restore access"})) return;
+    Object.assign(body, {id:row.id, confirm:true});
+  }
+  button.disabled = true;
+  try {
+    const result = await api("/api/shares/locks", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    if (action === "restore" && result.last?.verified) toast("Folder lock cleared. Try opening the share again.", "good");
+  } catch (e) { toast(e.message, "bad"); }
+  finally { button.disabled = false; if (STATE.view === "shares") await viewShares(); }
+};
+
 window.nfsExport = name => {
   const share = (STATE.data.shares || []).find(row => row.name === name);
   if (!share) return toast("The share details are no longer available. Refresh and try again.", "bad");
@@ -364,6 +409,6 @@ window.rmShare = async name => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  viewShares, SHARE_BIN_MAX_DAYS, shareBinChip, shareBinFields, shareBinHolds, shareBinLoad, shareBinBody,
+  viewShares, shareLockPanel, SHARE_BIN_MAX_DAYS, shareBinChip, shareBinFields, shareBinHolds, shareBinLoad, shareBinBody,
   shareAccountSiblings
 };
