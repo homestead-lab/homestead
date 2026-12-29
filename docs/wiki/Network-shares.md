@@ -20,6 +20,8 @@ and a safe lock for at least two minutes, with at most one automatic attempt
 across all shares every 15 minutes. Homestead checks the session again before
 disconnecting it and records the result. If the lock keeps returning, check
 which app on that device opens the folder.
+Importing a configuration backup does not transfer permission to disconnect
+devices. Check **Automatic recovery** on the destination installation.
 
 Removing a share keeps its PVC and data. Homestead rebuilds SMB's volume and
 mount lists from the saved share inventory, and the removal job waits for old
