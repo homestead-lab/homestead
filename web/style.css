@@ -1475,6 +1475,11 @@ body[data-role="viewer"] .btn.danger{opacity:.4;pointer-events:none}
   border-radius:12px;background:rgba(255,255,255,.025)}
 .diskrow.smart-failed{border-color:rgba(255,77,79,.42);background:rgba(255,77,79,.06)}
 #nodeHpPower:empty{display:none}
+.hp-group{margin-top:12px;border-top:1px solid var(--line)}
+.hp-group summary{cursor:pointer;padding:12px 0 2px;font-size:13px;font-weight:600}
+.hp-group[open] summary{padding-bottom:6px}
+.hp-choice{display:grid;gap:6px;font-weight:600}
+.hp-choice select{width:100%;min-width:0}
 #nodeDevices .pt-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #nodeDevices .pt-body>.ui-section{margin-top:18px}
 #nodeDevices .ui-section .ui-section+.ui-section{margin-top:16px}

@@ -570,9 +570,19 @@ unsupported, not failed.
 Open **Hosts → Hardware** on the host card or choose **Open hardware** from
 its **…** menu. On a phone, select the host in the comparison first.
 
-On supported HP hosts, **HP BIOS power settings** shows the switches the
-firmware makes available for PCI Express, runtime power management, extended
-idle states and SATA. An administrator can change one switch at a time after
+On supported HP hosts, **HP BIOS power settings** shows settings the host
+firmware reports. Under **Startup and recovery**, choose what happens when
+AC power returns after an outage. **Turn on** starts the host automatically,
+**Stay off** leaves it off and **Restore previous state** starts it only if it
+was running before the outage. Startup delay, Wake on LAN, S5 power saving
+and Fast Boot appear where supported. S5 power saving may prevent network wake.
+
+**Performance and power** includes Turbo Boost, PCI Express, runtime power
+management, extended idle states and SATA. CPU virtualization, device
+virtualization and Hyper-Threading are view only. Changing them can affect
+VM availability or host capacity.
+
+An administrator can change one setting at a time after
 confirming the host name. Password-protected settings are read-only. Saving
 does not restart the host. Plan a managed restart to apply the change.
 If network or disk access is lost, restoring the setting may require physical
@@ -580,7 +590,7 @@ access to BIOS Setup.
 
 After an update the power controls appear when the host probe reports again.
 The read-only MCP tool `list_nodes` and `GET /api/v1/nodes` include `hp_power`.
-It lists the detected switches and whether an administrator can review a
+It lists the detected values and which settings an administrator can review for a
 change in Hardware. A null value means no supported settings were reported.
 
 **Settings → Hardware and storage** names devices on your hosts - a Coral TPU, a Zigbee

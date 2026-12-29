@@ -16,7 +16,7 @@ import re
 import urllib.error
 
 import homestead_api_keys as API_KEYS
-from homestead_hp_power import SETTINGS as HP_POWER_SETTINGS
+from homestead_hp_power import OPTIONS as HP_POWER_SETTINGS, READ_ONLY as HP_READ_ONLY
 import homestead_routes as MODULE_ROUTES
 
 VERSION = "1"
@@ -60,11 +60,13 @@ def _hp_power(n):
     if not isinstance(hp, dict) or not isinstance(hp.get("settings"), dict):
         return None
     settings = {key: hp["settings"][key] for key in HP_POWER_SETTINGS
-                if hp["settings"].get(key) in ("Enable", "Disable")}
+                if hp["settings"].get(key) in HP_POWER_SETTINGS[key]}
     if not settings:
         return None
-    return {"settings": settings, "editable": bool(hp.get("editable") is True and n.get("uid")
-            and n.get("boot_id") and n.get("status") == "Ready" and n.get("schedulable", True))}
+    can_edit = (hp.get("editable") is True and n.get("uid") and n.get("boot_id")
+                and n.get("status") == "Ready" and n.get("schedulable", True))
+    editable = [key for key in settings if can_edit and key not in HP_READ_ONLY]
+    return {"settings": settings, "editable": bool(editable), "editable_settings": editable}
 
 
 def _node(n):
@@ -185,9 +187,9 @@ SCHEMAS = {
     "Node": _obj({"name": S, "ready": B, "schedulable": B, "roles": {"type": "array", "items": S},
                   "cpu_percent": NULLABLE(N), "memory_percent": NULLABLE(N), "memory_used_gb": NULLABLE(N),
                   "memory_total_gb": NULLABLE(N), "pods": NULLABLE(I), "vms": NULLABLE(I), "os": S, "kernel": S,
-                  "hp_power": NULLABLE(_obj({"editable": B, "settings": {
+                  "hp_power": NULLABLE(_obj({"editable": B, "editable_settings": {"type": "array", "items": S}, "settings": {
                       "type": "object", "additionalProperties": False,
-                      "properties": {key: {"type": "string", "enum": ["Enable", "Disable"]} for key in HP_POWER_SETTINGS}
+                      "properties": {key: {"type": "string", "enum": list(values)} for key, values in HP_POWER_SETTINGS.items()}
                   }}))}),
     "Container": _obj({"namespace": S, "name": S,
                        "state": {"type": "string", "enum": ["running", "starting", "failing", "stopped"]},

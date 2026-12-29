@@ -238,6 +238,12 @@
               "editable": {
                 "type": "boolean"
               },
+              "editable_settings": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "settings": {
                 "type": "object",
                 "additionalProperties": false,
@@ -245,29 +251,106 @@
                   "PCI Express Power Management": {
                     "type": "string",
                     "enum": [
-                      "Enable",
-                      "Disable"
+                      "Disable",
+                      "Enable"
                     ]
                   },
                   "Runtime Power Management": {
                     "type": "string",
                     "enum": [
-                      "Enable",
-                      "Disable"
+                      "Disable",
+                      "Enable"
                     ]
                   },
                   "Extended Idle Power States": {
                     "type": "string",
                     "enum": [
-                      "Enable",
-                      "Disable"
+                      "Disable",
+                      "Enable"
                     ]
                   },
                   "SATA Power Management": {
                     "type": "string",
                     "enum": [
-                      "Enable",
-                      "Disable"
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Turbo-boost": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Fast Boot": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "S5 Maximum Power Savings": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Hyperthreading": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Virtualization Technology (VTx)": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Virtualization Technology for Directed I!O (VTd)": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "After Power Loss": {
+                    "type": "string",
+                    "enum": [
+                      "Power Off",
+                      "Power On",
+                      "Previous State"
+                    ]
+                  },
+                  "Wake On LAN": {
+                    "type": "string",
+                    "enum": [
+                      "Disabled",
+                      "Boot to Network",
+                      "Boot to Hard Drive",
+                      "Boot to Normal Boot Order"
+                    ]
+                  },
+                  "Startup Delay (sec.)": {
+                    "type": "string",
+                    "enum": [
+                      "0",
+                      "5",
+                      "10",
+                      "15",
+                      "20",
+                      "25",
+                      "30",
+                      "35",
+                      "40",
+                      "45",
+                      "50",
+                      "55",
+                      "60"
                     ]
                   }
                 }
@@ -275,6 +358,7 @@
             },
             "required": [
               "editable",
+              "editable_settings",
               "settings"
             ]
           }

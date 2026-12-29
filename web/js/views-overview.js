@@ -884,23 +884,58 @@ window.diskRename = async (node, device, current) => {
 
 /* A node's detail is a page of its own: /nodes?node=<name>. */
 const hpPowerOptions = new Map([
+  ["After Power Loss", "Choose what happens when AC power returns after an outage."],
+  ["Startup Delay (sec.)", "Wait before starting up, for example while a network switch starts."],
+  ["Wake On LAN", "Choose how the host starts after a network wake request."],
+  ["S5 Maximum Power Savings", "Reduces power use when shut down. This can prevent Wake on LAN."],
+  ["Fast Boot", "Skips some startup checks. Changes to attached devices may go undetected."],
+  ["Turbo-boost", "Lets the processor run faster under load. This can increase heat and power use."],
   ["PCI Express Power Management", "Saves power on idle PCIe links. Changing this can affect network adapters."],
   ["Runtime Power Management", "Lets the processor save power while the host is running."],
   ["Extended Idle Power States", "Allows deeper sleep between tasks. Waking the processor may take longer."],
   ["SATA Power Management", "Saves power on idle SATA links. Changing this can affect disk response times."],
+  ["Hyperthreading", "Changing this in BIOS Setup affects available CPU capacity."],
+  ["Virtualization Technology (VTx)", "Required for hardware-assisted virtual machines."],
+  ["Virtualization Technology for Directed I!O (VTd)", "Allows VMs to use physical devices directly."],
 ]);
+const hpReadOnly = new Set(["Hyperthreading", "Virtualization Technology (VTx)", "Virtualization Technology for Directed I!O (VTd)"]);
+const hpChoices = new Map([
+  ["After Power Loss", ["Power Off", "Power On", "Previous State"]],
+  ["Startup Delay (sec.)", Array.from({length:13}, (_, i) => String(5 * i))],
+  ["Wake On LAN", ["Disabled", "Boot to Network", "Boot to Hard Drive", "Boot to Normal Boot Order"]],
+]);
+const hpTitle = key => ({
+  "After Power Loss":"AC power recovery", "Startup Delay (sec.)":"Startup delay", "Wake On LAN":"Wake on LAN",
+  "S5 Maximum Power Savings":"Power saving when off (S5)", "Turbo-boost":"Turbo Boost",
+  "Hyperthreading":"Hyper-Threading", "Virtualization Technology (VTx)":"CPU virtualization (VT-x)",
+  "Virtualization Technology for Directed I!O (VTd)":"Device virtualization (VT-d)",
+})[key] || key;
+const hpValue = (key, value) => key === "Startup Delay (sec.)" ? (value === "0" ? "No delay" : `${value} seconds`) : ({
+  Enable:"Enabled", Disable:"Disabled", "Power Off":"Stay off", "Power On":"Turn on",
+  "Previous State":"Restore previous state", "Boot to Network":"Start from network",
+  "Boot to Hard Drive":"Start from disk", "Boot to Normal Boot Order":"Use normal boot order",
+})[value] || value;
+const hpValid = (key, value) => (hpChoices.get(key) || ["Enable", "Disable"]).includes(value);
 
 function hpPowerCard(n) {
   const hp = n.temps?.hp_power;
   const editable = hp?.editable && n.uid && n.boot_id && n.status === "Ready" && n.schedulable !== false;
-  const rows = [...hpPowerOptions].map(([key, hint]) => {
-    const old = hp?.settings?.[key];
-    if (!["Enable", "Disable"].includes(old)) return "";
-    const edit = editable
-      ? `<button class="btn sm" data-need="admin" onclick="reviewHpPower(${jsq(n.name)},${jsq(key)})" aria-label="Change ${esc(key)}">Change</button>` : "";
-    return `<div class="hp-power-row"><div><b>${esc(key)}</b><div class="dim xs">${esc(hint)}</div></div>
-      <div class="hp-power-state"><span data-hp-setting="${esc(key)}">${UI.chip(old === "Enable" ? "Enabled" : "Disabled", "neutral")}</span>${edit}</div></div>`;
-  }).join("");
+  const group = (title, keys, expanded = false) => {
+    const rows = keys.map(key => {
+      const hint = hpPowerOptions.get(key);
+      const old = hp?.settings?.[key];
+      if (!hpValid(key, old)) return "";
+      const edit = editable && !hpReadOnly.has(key)
+        ? `<button class="btn sm" data-need="admin" onclick="reviewHpPower(${jsq(n.name)},${jsq(key)})" aria-label="Change ${esc(hpTitle(key))}">Change</button>` : "";
+      return `<div class="hp-power-row"><div><b>${esc(hpTitle(key))}</b><div class="dim xs">${esc(hint)}</div></div>
+        <div class="hp-power-state"><span data-hp-setting="${esc(key)}">${UI.chip(hpValue(key, old), "neutral")}</span>${edit}</div></div>`;
+    }).join("");
+    return rows ? `<details class="hp-group"${expanded ? " open" : ""}><summary>${esc(title)}</summary>${rows}</details>` : "";
+  };
+  const startup = group("Startup and recovery", ["After Power Loss", "Startup Delay (sec.)", "Wake On LAN", "S5 Maximum Power Savings", "Fast Boot"], true);
+  const rows = startup +
+    group("Performance and power", ["Turbo-boost", "PCI Express Power Management", "Runtime Power Management", "Extended Idle Power States", "SATA Power Management"], !startup) +
+    group("CPU and virtualization · view only", [...hpReadOnly]);
   if (!rows) return "";
   return `<div class="card flat">${UI.moduleHeader("HP BIOS power settings", editable
     ? "Saved settings for this host. A restart may be needed for changes to take effect."
@@ -924,21 +959,32 @@ let hpChange = null;
 window.reviewHpPower = (node, setting) => {
   const n = NODE_PICK.node.get(node), hp = n?.temps?.hp_power;
   const old = hp?.settings?.[setting];
-  if (!hpPowerOptions.has(setting) || !hp?.editable || !["Enable", "Disable"].includes(old)) return;
-  const value = old === "Enable" ? "Disable" : "Enable";
+  if (!hpPowerOptions.has(setting) || hpReadOnly.has(setting) || !hp?.editable || !hpValid(setting, old)) return;
+  const choices = hpChoices.get(setting);
+  const value = choices ? old : old === "Enable" ? "Disable" : "Enable";
   hpChange = {node, uid:n.uid, boot_id:n.boot_id, setting, old, value};
-  modal("Change HP BIOS setting", UI.lead(`<b>${esc(value)} ${esc(setting)} on ${esc(node)}?</b>`) +
+  const choice = choices ? `<label class="hp-choice">${esc(hpTitle(setting))}<select id="hpValue" onchange="pickHpPower(this.value)">${choices.map(v =>
+    `<option value="${esc(v)}"${v === old ? " selected" : ""}>${esc(hpValue(setting, v))}${v === old ? " (current)" : ""}</option>`).join("")}</select></label>` : "";
+  modal("Change HP BIOS setting", UI.lead(`<b>${esc(node)} · ${esc(hpTitle(setting))}</b><br>${esc(hpPowerOptions.get(setting))}`) +
+    (choice || UI.lead(`${hpValue(setting, old)} → <b>${hpValue(setting, value)}</b>`)) +
+    (setting === "After Power Loss" ? UI.lead("<b>Turn on</b> starts the host whenever power returns. <b>Restore previous state</b> starts it only if it was running before the outage. <b>Stay off</b> requires a separate start.") : "") +
     UI.callout("warn", "This change persists after a restart",
       "The host will stay on. Plan a managed restart to apply the setting. If the host loses network or disk access, recovery may require physical access to BIOS Setup.") +
     UI.section("Confirm host", UI.typedConfirm({id:"hpConfirm", expect:node, oninput:"checkHpPower()"})) +
     UI.actions(UI.cancel("Cancel") + UI.button("Save BIOS setting", "saveHpPower()", {kind:"danger", id:"hpSave", disabled:true})));
 };
+window.pickHpPower = value => {
+  if (!hpChange || !hpChoices.get(hpChange.setting)?.includes(value)) return;
+  hpChange.value = value;
+  $("#hpConfirm").value = "";
+  checkHpPower();
+};
 window.checkHpPower = () => {
   const button = $("#hpSave");
-  if (button) button.disabled = !hpChange || !typedConfirmMatches("hpConfirm");
+  if (button) button.disabled = !hpChange || hpChange.old === hpChange.value || !typedConfirmMatches("hpConfirm");
 };
 window.saveHpPower = async () => {
-  if (!hpChange || !$("#hpSave") || !typedConfirmMatches("hpConfirm")) return;
+  if (!hpChange || hpChange.old === hpChange.value || !$("#hpSave") || !typedConfirmMatches("hpConfirm")) return;
   const plan = hpChange;
   hpChange = null;
   const button = $("#hpSave");
@@ -953,7 +999,7 @@ window.saveHpPower = async () => {
       n.temps.hp_power.settings[plan.setting] = result.value;
       if ($("#nodePage")?.dataset.node === plan.node) {
         const state = $(`#nodePage [data-hp-setting="${plan.setting}"]`);
-        if (state) state.innerHTML = UI.chip(result.value === "Enable" ? "Enabled" : "Disabled", "neutral");
+        if (state) state.innerHTML = UI.chip(hpValue(plan.setting, result.value), "neutral");
       }
     }
     if ($("#hpSave") === button) closeModal();

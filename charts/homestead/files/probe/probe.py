@@ -41,12 +41,19 @@ def _read(p):
 def hp_power():
     base = os.path.join(SYS, "class/firmware-attributes/hp-bioscfg")
     rows = {}
-    for name in ("PCI Express Power Management", "Runtime Power Management",
-                 "Extended Idle Power States", "SATA Power Management"):
+    switches = ("PCI Express Power Management", "Runtime Power Management",
+                "Extended Idle Power States", "SATA Power Management", "Turbo-boost",
+                "Fast Boot", "S5 Maximum Power Savings", "Hyperthreading",
+                "Virtualization Technology (VTx)", "Virtualization Technology for Directed I!O (VTd)")
+    options = {**dict.fromkeys(switches, ("Disable;Enable", "Enable;Disable")),
+               "After Power Loss": ("Power Off;Power On;Previous State",),
+               "Wake On LAN": ("Disabled;Boot to Network;Boot to Hard Drive;Boot to Normal Boot Order",),
+               "Startup Delay (sec.)": (";".join(str(seconds) for seconds in range(0, 61, 5)),)}
+    for name, allowed in options.items():
         attr = os.path.join(base, "attributes", name)
         value = _read(attr + "/current_value")
-        if (value in ("Enable", "Disable") and _read(attr + "/type") == "enumeration"
-                and _read(attr + "/possible_values") in ("Disable;Enable", "Enable;Disable")):
+        choices = _read(attr + "/possible_values") if value else None
+        if choices in allowed and value in choices.split(";") and _read(attr + "/type") == "enumeration":
             rows[name] = value
     if not rows:
         return None
