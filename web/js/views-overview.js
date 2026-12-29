@@ -845,7 +845,7 @@ window.reviewHpPower = (node, setting) => {
   hpChange = {node, uid:n.uid, boot_id:n.boot_id, setting, old, value};
   modal("Change HP BIOS setting", UI.lead(`<b>${esc(value)} ${esc(setting)} on ${esc(node)}?</b>`) +
     UI.callout("warn", "This change persists after a restart",
-      "The host will stay on. Plan a managed restart to apply the setting. If the host loses network or disk access, you may need to undo this in BIOS Setup at the machine.") +
+      "The host will stay on. Plan a managed restart to apply the setting. If the host loses network or disk access, recovery may require physical access to BIOS Setup.") +
     UI.section("Confirm host", UI.typedConfirm({id:"hpConfirm", expect:node, oninput:"checkHpPower()"})) +
     UI.actions(UI.cancel("Cancel") + UI.button("Save BIOS setting", "saveHpPower()", {kind:"danger", id:"hpSave", disabled:true})));
 };
