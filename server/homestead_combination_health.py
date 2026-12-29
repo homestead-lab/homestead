@@ -8,6 +8,8 @@ import homestead_lease_clock as LEASE_CLOCK
 import homestead_lhrebuild as REBUILD
 import homestead_namespaces as NAMESPACES
 import homestead_operations as OPS
+import homestead_ports as PORTS
+import homestead_share_health as SHARE_HEALTH
 import homestead_rebuild_pause as PAUSE
 import homestead_storage as STORAGE
 import homestead_storage_conflicts as CONFLICTS
@@ -228,6 +230,10 @@ def _storage_wait(busy, labels):
 def _storage(read, handles, snapshot):
     engines = KUBE.items(LH + "engines", read=read)
     volumes = KUBE.items(LH + "volumes", read=read)
+    try:
+        SHARE_HEALTH.require_healthy(volumes, read)
+    except SHARE_HEALTH.Blocked as error:
+        raise NotSettled(str(error)) from error
     replicas = KUBE.items(LH + "replicas", read=read)
     disks = {}
     for node in KUBE.items(LH + "nodes", read=read):
@@ -299,6 +305,8 @@ def observe(read, parts, *, baseline=None, jobs=None, readyz=None, now=None):
         result = {"hosts": {}, "workloads": {}, "claims": {}, "volumes": {}}
         stage = "host readiness and heartbeats"
         _hosts(read, result, now or datetime.now(timezone.utc))
+        network = PORTS.recent_stall()
+        _settling(not network, network)
         stage = "running applications"
         controllers = _workloads(read, result)
         claims, launchers = _pods(read, result, controllers)

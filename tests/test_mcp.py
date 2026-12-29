@@ -977,6 +977,8 @@ class CatalogueTests(unittest.TestCase):
                         "file shares and their users hold passwords, which agents are never given"),
         "/api/shares/recycle/empty": "emptying a share's recycle bin deletes people's files for good: a person's call",
         "/api/shares/locks": "only an administrator may disconnect a device or authorize automatic disconnections",
+        "/api/storage/share-recovery": "a human administrator must verify a separate backup and accept downtime",
+        "/api/storage/share-recovery/review": "only an administrator can request a live engine check on the host",
         "/api/move/holds/release": "ending a transfer's hold can start a workload on two clusters at once, and deletes its backups: a person's call",
         "/api/move/holds/tidy": "removing a transfer's leftovers deletes backups: a person's call",
         **dict.fromkeys(("/api/mqtt", "/api/mqtt/control", "/api/mqtt/test"), "the MQTT broker's credentials"),

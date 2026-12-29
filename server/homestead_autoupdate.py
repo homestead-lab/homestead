@@ -27,6 +27,7 @@ import re
 import time
 
 import homestead_job_errors as ERRORS
+import homestead_share_health as SHARE_HEALTH
 import homestead_start_order as START_ORDER
 
 KIND = "auto-update"
@@ -144,7 +145,10 @@ def _claims_volumes(ns, claims):
             continue
         pv = kget(f"/api/v1/persistentvolumes/{pv_name}")
         if ((pv.get("spec") or {}).get("csi") or {}).get("driver") == "driver.longhorn.io":
-            out.append((claim, pv["spec"]["csi"].get("volumeHandle") or pv_name))
+            handle = pv["spec"]["csi"].get("volumeHandle") or pv_name
+            if "ReadWriteMany" in pvc["spec"].get("accessModes", []):
+                SHARE_HEALTH.check_claim(handle, kget)
+            out.append((claim, handle))
     return out
 
 
@@ -175,7 +179,10 @@ def resolve(item, checkpoint, now=None):
         dep = kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
         claims = sorted({(v.get("persistentVolumeClaim") or {}).get("claimName")
                          for v in dep["spec"]["template"]["spec"].get("volumes") or []} - {None, ""})
-        volumes = _claims_volumes(ns, claims)
+        try:
+            volumes = _claims_volumes(ns, claims)
+        except SHARE_HEALTH.Blocked as error:
+            return "failed", 0, str(error)
         planned = [{"claim": c, "volume": v, "snapshot": _snapshot_name(item, i)} for i, (c, v) in enumerate(volumes)]
         to("snapshotting", snapshots=planned, skipped=[c for c in claims if c not in {p["claim"] for p in planned}])
         phase = "snapshotting"

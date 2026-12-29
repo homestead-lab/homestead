@@ -63,6 +63,7 @@ import homestead_self_data_placement as SELF_PLACEMENT
 import homestead_self_data_grow as SELF_DATA_GROW
 import homestead_portal as PORTAL
 import homestead_ports as PORTS
+import homestead_share_health as SHARE_HEALTH
 import homestead_probe as PROBE
 import homestead_push as PUSH
 import homestead_quiet_hours as QUIET
@@ -388,6 +389,7 @@ def _alert_sources():
     take("agents", MCP.alert_facts)
     take("rootguard", ROOT_GUARD.alert_facts)
     take("shared-locks", SHARED.alert_facts)
+    take("share-heartbeat", lambda: cached("share-heartbeat", 30, SHARE_HEALTH.alerts))
     take("audit", AUDIT_LOG.alert_facts)
     take("platform", lambda: ALERTS.upgrade_facts(UPGRADES.report(
         cached(CLUSTER.VERSION_KEY, VERSION_SECONDS, CLUSTER.harvester_version))))

@@ -46,6 +46,8 @@ import homestead_os_package_policy as PACKAGE_POLICY
 import homestead_lhcapacity as LHCAP
 import homestead_os_canary as CANARY
 import homestead_operations as OPS
+import homestead_ports as PORTS
+import homestead_share_health as SHARE_HEALTH
 import homestead_routes as ROUTER
 import homestead_shared as SHARED
 import homestead_storage_conflicts as STORAGE_CONFLICTS
@@ -301,6 +303,16 @@ def _rebalancing():
         return False
 
 
+def _upgrade_guard():
+    network = PORTS.recent_stall()
+    if network:
+        return network
+    rows = SHARE_HEALTH.scan(kget)
+    if rows:
+        return f"{rows[0]['label']} may block new connections. {rows[0]['reason']} {SHARE_HEALTH.REVIEW}"
+    return ""
+
+
 def _busy_cluster(move_id=None):
     """Why no chosen host can start: a job across the cluster, or Balance hosts
     moving containers onto the hosts this would drain. "" when none. An
@@ -311,7 +323,7 @@ def _busy_cluster(move_id=None):
             return "Wait for the move to a tested set to finish."
         if item.get("kind") in CLUSTER_JOBS and item.get("status") not in OPS.TERMINAL:
             return f"{item.get('title') or item.get('kind')} is running. It must end first."
-    return "Containers are being rebalanced. That must end first." if _rebalancing() else ""
+    return "Containers are being rebalanced. That must end first." if _rebalancing() else _upgrade_guard()
 
 
 def _in_rows(rows, name):
@@ -900,6 +912,11 @@ def step(state, now=None):
         if not _not_in_maintenance(name):
             _result(rollout, False, "in maintenance, so left alone")
             return True
+        guard = _upgrade_guard()
+        if guard:
+            _result(rollout, False, guard)
+            rollout.update(stop=True, failed=True)
+            return True
         rollout["node"]["cordoned_before"] = bool((item.get("spec") or {}).get("unschedulable"))
         rollout["phase"], rollout["message"] = "check", f"Refreshing the package lists on {name}"
         return True
@@ -1054,6 +1071,12 @@ def step(state, now=None):
         # A person may have declared maintenance since this host's turn began.
         if not _not_in_maintenance(name):
             _result(rollout, True, "in maintenance, so not restarted", restart_needed=True)
+            return True
+        guard = _upgrade_guard()
+        if guard:
+            _uncordon(rollout)
+            _result(rollout, False, guard, restart_needed=True)
+            rollout.update(stop=True, failed=True)
             return True
         node["attempts"] = node.get("attempts", 0) + 1
         try:

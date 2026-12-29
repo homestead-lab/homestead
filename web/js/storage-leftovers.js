@@ -108,5 +108,61 @@ async function staleSessionsReview(node) {
     UI.actions(UI.cancel("Close")), true);
 }
 
-if (typeof window !== "undefined") Object.assign(window, { releasedVolumesReview, releasedVolumeDelete, staleSessionsReview,
+let sharePlan = null, shareReviewNumber = 0;
+async function shareRecoveryReview(volume) {
+  const title = "Shared storage", serial = ++shareReviewNumber;
+  sharePlan = null;
+  if (!can("admin")) return modal(title, UI.lead("Ask a cluster administrator to check this volume before updating.") + UI.actions(UI.cancel("Close")));
+  const again = UI.button("Check again", `shareRecoveryReview(${jsArg(volume)})`);
+  const footer = (extra = "") => UI.actions(UI.cancel("Close") + again + extra);
+  modal(title, UI.lead('<span id="shareReading" role="status">Checking the file server and live copies…</span>') + UI.actions(UI.cancel("Close")));
+  try {
+    const row = await api("/api/storage/share-recovery/review", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({volume}), timeout:40000, keep:true});
+    if (serial !== shareReviewNumber || !$("#shareReading")) return;
+    const heading = UI.lead(`<b>${esc(row.label)}</b>${row.host ? " · " + esc(row.host) : ""}`);
+    if (row.healthy) return modal(title, heading + UI.callout("ok", "Storage checks passed",
+      "Longhorn reports a running file server and healthy copies. Check the original job before trying the update again.") + footer());
+    const problem = UI.callout("warn", "New connections may fail", esc(row.reason || "Longhorn is still checking the copies."));
+    if (!row.token) return modal(title, heading + problem + UI.lead(esc(row.blocked || "Wait for all copies to recover. Check Volumes for progress.")) + footer());
+    sharePlan = row;
+    modal(title, heading + problem +
+      UI.section("Restart this file server", `<div>All ${esc(row.copies)} copies accept reads and writes. Only this volume’s file server will restart. The host stays on.</div>
+        <div><b>Pause writes first.</b> Access may pause for ${esc(row.apps?.join(", ") || "apps using this volume")}. If Homestead disconnects, reopen it and check storage before retrying.</div>`) +
+      UI.section("Before restarting", `<label><input type="checkbox" id="shareBackup" onchange="shareRecoveryReady()"> I verified a separate, current backup of this volume.</label>` +
+        UI.typedConfirm({id:"shareConfirm", expect:row.label, oninput:"shareRecoveryReady()"})) +
+      footer(UI.button("Restart file server", "shareRecoveryStart()", {kind:"danger", id:"shareStart", disabled:true})));
+  } catch (error) {
+    if (serial === shareReviewNumber && $("#shareReading")) modal(title, UI.callout("warn","Storage checks unavailable",esc(error.message)) + footer());
+  }
+}
+
+function shareRecoveryReady() {
+  const button = $("#shareStart");
+  const ready = !!(sharePlan && button && $("#shareBackup")?.checked && typedConfirmMatches("shareConfirm"));
+  if (button) button.disabled = !ready;
+  return ready;
+}
+
+async function shareRecoveryStart() {
+  if (!shareRecoveryReady()) return;
+  const {volume, token, label} = sharePlan, serial = ++shareReviewNumber;
+  sharePlan = null;
+  $("#shareStart").disabled = true;
+  modal("Shared storage", UI.lead('<span id="shareSending" role="status">Rechecking copies before restarting…</span>') + UI.actions(UI.cancel("Close")));
+  let status;
+  try {
+    const result = await api("/api/storage/share-recovery", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({volume, token, backup:true, confirm:label}), timeout:40000, keep:true});
+    if (!result?.requested) throw new Error("No confirmation received.");
+    status = UI.callout("warn", "Restart requested", "Wait for Longhorn to reconnect the volume, then check again before continuing the update.");
+  } catch (error) {
+    status = UI.callout("warn", "Check storage before retrying", esc(error.message) + " The restart may already be in progress.");
+  }
+  if (serial === shareReviewNumber && $("#shareSending")) modal("Shared storage", status + UI.actions(UI.cancel("Close") +
+    UI.button("Check again", `shareRecoveryReview(${jsArg(volume)})`, {kind:"pri"})));
+}
+
+if (typeof window !== "undefined") Object.assign(window, { shareRecoveryReview, shareRecoveryReady, shareRecoveryStart,
+  releasedVolumesReview, releasedVolumeDelete, staleSessionsReview,
   releasedVolumesLoad, appReleasedRow, releasedVolumeDeleteFor });

@@ -77,6 +77,17 @@ def observe(probes, now=None):
             samples = host.get("samples") or []
             if boot and host.get("boot") and abs(boot - host["boot"]) > 120:
                 samples = []                       # it restarted: counters began again
+                host.pop("last_tx_stall", None)
+                host.pop("timeouts", None)
+            carries = _carries(rows, probe.get("default_interface"), {})
+            for iface, counters in _counters(rows).items():
+                if "tx_timeouts" not in counters:
+                    continue
+                last = host.setdefault("timeouts", {}).get(iface)
+                count = counters["tx_timeouts"]
+                if last is not None and count > last and "host address" in carries[iface]:
+                    host["last_tx_stall"] = {"at": round(now), "name": iface, "count": count - last}
+                host["timeouts"][iface] = count
             if not samples or now - samples[-1]["t"] >= SAMPLE_EVERY:
                 samples.append({"t": round(now), "c": _counters(rows)})
             host["samples"] = [s for s in samples if s["t"] >= now - WINDOW - SAMPLE_EVERY]
@@ -105,6 +116,18 @@ def observe(probes, now=None):
         if json.dumps(state, sort_keys=True) != before:
             _save(state)                           # a sample, a speed or a partner changed; else no write
     return state
+
+
+def recent_stall(now=None):
+    """A new watchdog event on the host uplink warrants a short quiet period.
+    Never infer its time from an existing cumulative count."""
+    now = now or time.time()
+    for node, saved in _load().items():
+        stall = saved.get("last_tx_stall")
+        if stall and 0 <= now - stall["at"] < 300:
+            return (f"{node} recently stopped sending traffic on {stall['name']}. "
+                    "Check the host network and wait five minutes without another timeout before updating.")
+    return ""
 
 
 def _rates(name, current, samples, now):
@@ -197,6 +220,21 @@ def host(node, probe, saved=None, context=None, now=None):
         name = row["name"]
         current = _counters([row]).get(name, {})
         counts, seconds = _rates(name, current, samples, now)
+        stalls = current.get("tx_timeouts")
+        recent = (counts or {}).get("tx_timeouts")
+        if stalls:
+            # An old count has no timestamp. Show it on the port without paging
+            # the user again at every boot of Homestead.
+            elapsed = seconds
+            last = saved.get("last_tx_stall") or {}
+            if not recent and last.get("name") == name and 0 <= now - last["at"] < MIN_WINDOW:
+                recent, elapsed = last["count"], now - last["at"]
+            driver = row.get("driver") or "unknown driver"
+            if recent:
+                condition(name, "tx-timeout", "degraded", f"{name} on {node} stopped sending traffic",
+                          f"{recent} transmit timeout{'s' if recent != 1 else ''} in {max(1, round(elapsed / 60))} min ({driver}). "
+                          "This can interrupt shared storage. Check the host network and storage before updating.",
+                          {"count": stalls})
         errors = None if counts is None else counts.get("rx_errors", 0) + counts.get("tx_errors", 0)
         flaps = None if counts is None else counts.get("carrier_changes", 0)
         drops = None if counts is None else counts.get("rx_dropped", 0) + counts.get("tx_dropped", 0)
@@ -206,6 +244,7 @@ def host(node, probe, saved=None, context=None, now=None):
                 "driver": row.get("driver", ""), "master": row.get("master", ""),
                 "carries": carries.get(name, []), "uplink": bool(uplink) and uplink in _chain(name, by_name),
                 "errors": errors, "flaps": flaps, "drops": drops, "window_s": round(seconds),
+                "tx_timeouts": stalls, "recent_timeouts": recent,
                 "crc": None if counts is None else counts.get("rx_crc_errors", 0),
                 "was_mbps": best.get("speed") if best.get("speed", 0) > (row.get("speed_mbps") or 0) and row.get("carrier") else None,
                 "bond": row.get("bond"), "bond_member": row.get("bond_member")}

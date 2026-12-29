@@ -1,4 +1,4 @@
-"""What storage leaves behind, for Cluster Health to name (#932). Reads only.
+"""Storage findings for Cluster Health (#932) and administrator recovery routes.
 
 Released volumes: a claim was deleted and its class keeps the data (reclaim
 policy Retain), so the volume stays Released with its space allocated on the
@@ -28,6 +28,7 @@ import json
 import urllib.parse
 
 import homestead_kube as KUBE
+import homestead_share_health as SHARE_HEALTH
 import homestead_memory as MEMORY
 import homestead_names as NAMES
 import homestead_node_probes as NODE_PROBES
@@ -161,7 +162,14 @@ def facts():
         iscsi = _stale_sessions(pvs)
     except Exception as error:
         iscsi = {"state": "unknown", "error": _error(error), "hosts": []}
-    return {"released": released, "iscsi": iscsi}
+    try:
+        shared = {"state": "ok", "volumes": SHARE_HEALTH.scan()} if pvs is None or any(
+            (pv.get("spec", {}).get("csi") or {}).get("driver") == "driver.longhorn.io"
+            and "ReadWriteMany" in pv["spec"].get("accessModes", []) for pv in pvs
+        ) else {"state": "ok", "volumes": []}
+    except Exception:
+        shared = {"state": "unknown", "volumes": []}
+    return {"released": released, "iscsi": iscsi, "shared": shared}
 
 
 def reading():
@@ -184,5 +192,10 @@ def stale_session(node, pv=None):
 
 
 ROUTES = {
+    # Review uses a short-lived host helper for the live read. Never run it
+    # from the automatic health collector or a prefetched GET.
+    ("POST", "/api/storage/share-recovery/review"): ("admin", lambda request: SHARE_HEALTH.review(
+        request.body.get("volume") if isinstance(request.body, dict) else None)),
+    ("POST", "/api/storage/share-recovery"): ("admin", lambda request: SHARE_HEALTH.recover(request.body)),
     ("GET", "/api/storage/leftovers"): ("viewer", lambda request: reading()),
 }

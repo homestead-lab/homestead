@@ -560,6 +560,8 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/storage/classes/delete` | admin |  | homestead_storage_classes |
 | GET | `/api/storage/forecast` | viewer |  | homestead_forecast |
 | GET | `/api/storage/leftovers` | viewer |  | homestead_storage_leftovers |
+| POST | `/api/storage/share-recovery` | admin |  | homestead_storage_leftovers |
+| POST | `/api/storage/share-recovery/review` | admin |  | homestead_storage_leftovers |
 | GET | `/api/storage/v2` | viewer |  | homestead_storage_classes |
 | GET | `/api/storageclasses` | viewer |  | homestead_storage_classes |
 | GET | `/api/timeline` | viewer |  | homestead_timeline |

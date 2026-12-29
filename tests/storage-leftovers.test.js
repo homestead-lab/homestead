@@ -57,6 +57,13 @@ test("unread instance-managers are said; no probe reporting sessions is no row",
   assert.equal(H.advice(base({ released: { state: "ok", volumes: [] }, iscsi: { state: "n/a", hosts: [] } })).filter(r => r.id.startsWith("iscsi")).length, 0);
 });
 
+test("a stalled file server offers a scoped review before updates", () => {
+  const shared = {state:"ok",volumes:[{volume:"pv",label:"lab/data",reason:"Heartbeat stopped."}]};
+  const row = H.advice(base(facts([], [], {shared}))).find(r => r.id === "share-heartbeat:pv");
+  assert.equal(row.route, "share-recovery:pv");
+  assert.match(row.detail, /Heartbeat stopped/);
+});
+
 function setup(answer) {
   const sent = [], modals = [], calls = [];
   const ctx = { console, STATE: { data: {} }, modals, calls,
@@ -75,6 +82,33 @@ function setup(answer) {
   vm.runInContext(fs.readFileSync("web/js/storage-leftovers.js", "utf8"), ctx);
   return { ctx, sent, modals, calls };
 }
+
+test("recovery needs an administrator, backup and matching name and cannot double submit", async () => {
+  const {ctx, modals, sent} = setup({});
+  ctx.can = () => false;
+  await ctx.shareRecoveryReview("pv");
+  assert.equal(sent.length, 0);
+  ctx.can = () => true;
+  const field = {value:"", dataset:{typedExpect:"lab/data"}}, box = {checked:false};
+  ctx.$ = q => ({"#shareBackup":box, "#shareConfirm":field}[q] || {});
+  ctx.api = async (path, opts) => {
+    sent.push([path,JSON.parse(opts.body)]);
+    if (path.endsWith("/review")) return {volume:"pv", label:"lab/data", reason:"Lost heartbeat", copies:3, token:"proof"};
+    return {requested:true};
+  };
+  await ctx.shareRecoveryReview("pv");
+  assert.match(modals.at(-1).html, /Restart file server/);
+  field.value="lab/data";
+  await ctx.shareRecoveryStart();
+  box.checked=true; field.value="other";
+  await ctx.shareRecoveryStart();
+  assert.equal(sent.length, 1);
+  field.value="lab/data";
+  await Promise.all([ctx.shareRecoveryStart(), ctx.shareRecoveryStart()]);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], ["/api/storage/share-recovery",{volume:"pv", token:"proof", backup:true, confirm:"lab/data"}]);
+  assert.match(modals.at(-1).html, /Restart requested/);
+});
 
 test("the list names each Released volume with its claim, class, size, hosts and age, and changes nothing", async () => {
   const t = setup(facts());
