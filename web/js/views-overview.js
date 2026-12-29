@@ -813,6 +813,62 @@ window.diskRename = async (node, device, current) => {
 };
 
 /* A node's detail is a page of its own: /nodes?node=<name>. */
+const hpPowerOptions = new Map([
+  ["PCI Express Power Management", "Saves power on idle PCIe links. Changing this can affect network adapters."],
+  ["Runtime Power Management", "Lets the processor save power while the host is running."],
+  ["Extended Idle Power States", "Allows deeper sleep between tasks. Waking the processor may take longer."],
+  ["SATA Power Management", "Saves power on idle SATA links. Changing this can affect disk response times."],
+]);
+
+function hpPowerCard(n) {
+  const hp = n.temps?.hp_power;
+  const rows = [...hpPowerOptions].map(([key, hint]) => {
+    const old = hp?.settings?.[key];
+    if (!["Enable", "Disable"].includes(old)) return "";
+    const edit = hp.editable && n.uid && n.boot_id
+      ? `<button class="btn sm" data-need="admin" onclick="reviewHpPower(${jsq(n.name)},${jsq(key)})" aria-label="Change ${esc(key)}">Change</button>` : "";
+    return `<div class="hp-power-row"><div><b>${esc(key)}</b><div class="dim xs">${esc(hint)}</div></div>
+      <div class="hp-power-state">${UI.chip(old === "Enable" ? "Enabled" : "Disabled", "neutral")}${edit}</div></div>`;
+  }).join("");
+  if (!rows) return "";
+  return `<div class="card flat">${UI.moduleHeader("HP BIOS power settings", hp.editable
+    ? "Saved settings for this host. A restart may be needed for changes to take effect."
+    : "View only. Use HP BIOS Setup on this host to make changes.")}${rows}</div>`;
+}
+
+let hpChange = null;
+window.reviewHpPower = (node, setting) => {
+  const n = NODE_PICK.node.get(node), hp = n?.temps?.hp_power;
+  const old = hp?.settings?.[setting];
+  if (!hpPowerOptions.has(setting) || !hp?.editable || !["Enable", "Disable"].includes(old)) return;
+  const value = old === "Enable" ? "Disable" : "Enable";
+  hpChange = {node, uid:n.uid, boot_id:n.boot_id, setting, old, value};
+  modal("Change HP BIOS setting", UI.lead(`<b>${esc(value)} ${esc(setting)} on ${esc(node)}?</b>`) +
+    UI.callout("warn", "This change persists after a restart",
+      "The host will stay on. Plan a managed restart to apply the setting. If the host loses network or disk access, you may need to undo this in BIOS Setup at the machine.") +
+    UI.section("Confirm host", UI.typedConfirm({id:"hpConfirm", expect:node, oninput:"checkHpPower()"})) +
+    UI.actions(UI.cancel("Cancel") + UI.button("Save BIOS setting", "saveHpPower()", {kind:"danger", id:"hpSave", disabled:true})));
+};
+window.checkHpPower = () => {
+  const button = $("#hpSave");
+  if (button) button.disabled = !hpChange || !typedConfirmMatches("hpConfirm");
+};
+window.saveHpPower = async () => {
+  if (!hpChange || !$("#hpSave") || !typedConfirmMatches("hpConfirm")) return;
+  const plan = hpChange;
+  hpChange = null;
+  $("#hpSave").disabled = true;
+  try {
+    const result = await api("/api/node/hp-power", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({...plan, confirm:plan.node, acknowledge:true}), timeout:100000, keep:true});
+    if (!result?.saved) throw new Error("No BIOS change confirmed.");
+    if ($("#hpSave") && !hpChange) closeModal();
+    toast(`Saved on ${plan.node}. Allow time for Hardware to refresh. Restart separately to apply.`, "ok");
+  } catch (error) {
+    toast(error.message + " Reopen Hardware and check the setting before retrying.", "bad");
+  }
+};
+
 window.nodeDetail = (name, fromRoute = false) => {
   if (fromRoute && STATE.view === "nodes") return viewNodes();
   go("nodes", { params: { node: name } });
@@ -921,6 +977,7 @@ async function nodePage(name) {
     ["hardware", "Hardware", esc([hwNames.join(", "), nodeTemp(n).value != null ? `${nodeTemp(n).label} ${nodeTemp(n).text}` : ""].filter(Boolean).join(" · ") || "none defined"), `
       <div class="card flat">${UI.moduleHeader(`Hardware for apps`, `Devices that apps can use on this host, checked before an app moves or starts`, `<button class="btn sm" data-need="admin" onclick="hardwareEdit(${esc(JSON.stringify(n))})">Define</button>`)}
         <div>${hardwareTags(hw) || '<span class="dim xs">No hardware is set up.</span>'}</div></div>
+      ${hpPowerCard(n)}
       <div class="card flat" id="nodeDevices"><div class="ctitle">Devices for VMs</div><div class="csub">PCI and USB devices this host can give to its virtual machines</div>
         <div class="pt-body" style="margin-top:10px"></div></div>
       <div class="card flat"><div class="ctitle">Temperatures</div>
