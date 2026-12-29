@@ -54,7 +54,7 @@ module.exports = function dialogPollWorld(files, extra = {}) {
       const dataset = Object.fromEntries([...tag.matchAll(/\sdata-([a-z-]+)="([^"]*)"/g)].map(([, k, v]) => [k.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v]));
       const el = { id, checked: false, disabled: /\sdisabled\b/.test(tag), value: "", dataset, outerHTML: tag, textContent: "",
         classList: { contains: () => false, add() {}, remove() {}, toggle() {} } };
-      Object.defineProperty(el, "innerHTML", { get: () => content, set: value => { content = value; register(value); } });
+      Object.defineProperty(el, "innerHTML", { get: () => content, set: value => { content = value; el.writes = (el.writes || 0) + 1; register(value); } });
       fields["#" + id] = el;
     }
   };
@@ -69,6 +69,7 @@ module.exports = function dialogPollWorld(files, extra = {}) {
     MODAL_STACK: [], pushModal() { return true; }, jobLog() {}, jobLogs() {}, enhanceActions() {},
     $: sel => sel === "#modal" ? { classList: { contains: c => c === "hidden" && hidden } } : sel === "#mtitle" ? { textContent: title } : fields[sel],
     modal: draw, childModal: draw,
+    paintPart: (host, html) => { if (host && host.innerHTML !== html) host.innerHTML = html; },   // the real one morphs; same end markup
     // A read waits for the test: answer(value) / fail(error). A cancelled one rejects as fetch does.
     api: (path, opts = {}) => new Promise((resolve, reject) => {
       if (opts.method && opts.method !== "GET") { resolve(answers.reply ? answers.reply(path, opts) : {}); return; }

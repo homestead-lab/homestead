@@ -481,7 +481,8 @@ window.osUpdatesCardPaint = async signal => {
     const moving = needsReview && typeof currentCombinationMove === "function" && currentCombinationMove();
     const action = can("admin") ? "Open Manage host updates to review packages or set a weekly window."
       : "Ask an administrator to review the waiting packages.";
-    card.innerHTML = header(`${can("admin")
+    // Written only when the markup changed, so a button someone is on keeps focus while a check runs.
+    paintPart(card, header(`${can("admin")
       ? UI.button(check.running ? "Checking hosts…" : "Check now", "osUpdatesCheckAll()", { icon: check.running ? "" : "refresh", id: "osuCheckAll", attrs: `data-need="admin"${check.running ? " disabled" : ""}` })
       : UI.button("Reload", "osUpdatesCardPaint()")}${can("admin")
       ? UI.button("Manage host updates", "osUpdates()", { attrs: 'data-need="admin"' }) : UI.chip("admin managed")}`) +
@@ -498,7 +499,7 @@ window.osUpdatesCardPaint = async signal => {
         <p class="dim small">${r.automatic?.security ? "Homestead installs security fixes in the maintenance window." : manual ? "Homestead installs packages only when you start a host update."
           : (s.manage === "homestead" ? "Managed by Homestead" : "Each host controls its own automatic updates") + " · " + esc(windowText) + "."}
           ${s.reboot === "never" ? "Homestead leaves restarts to you." : "Homestead restarts a host only if required and safety checks pass."}</p>
-      </div>`;
+      </div>`);
     if (window.applyRole) applyRole();
     return following ? undefined : false;
   } catch (e) {
@@ -939,8 +940,9 @@ function osUpdatesFollow(run) {
     try { r = await api("/api/os-updates", { keep: true, signal }); } catch (e) { return UI.pollCancelled(signal) ? false : undefined; }
     if (UI.pollCancelled(signal) || !$("#osu_status")) return false;
     const now = osUpdatesRunning(r);
-    $("#osu_status").innerHTML = osUpdatesStatusHtml(r);
-    $("#osu_hosts").innerHTML = osUpdatesHostsHtml(r, true);
+    // Only a part whose markup changed is written, so a button someone is on keeps focus.
+    paintPart($("#osu_status"), osUpdatesStatusHtml(r));
+    paintPart($("#osu_hosts"), osUpdatesHostsHtml(r, true));
     if (window.applyRole) applyRole();
     if (!now !== !run || !now?.node?.waiting !== !run?.node?.waiting) { $("#osu_run").innerHTML = osUpdatesRunActions(now, r); if (window.applyRole) applyRole(); }
     if (!now) { osUpdatesCardPaint(); return false; }
