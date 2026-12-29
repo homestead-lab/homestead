@@ -48,6 +48,8 @@ class Base(unittest.TestCase):
         VALIDATED.DATA_DIR = KERNEL.DATA_DIR = folder.name
         public = ED25519.public_key(SECRET).hex()
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", public))
+        # listing() is newer than the built-in list, whenever that was last refreshed.
+        self.enterContext(mock.patch.dict(VALIDATED.BUNDLED.LIST, generated="2026-11-19T00:00:00Z"))
         self.host = Host()
         KERNEL.hostrun = self.host
         # The cluster's nodes, as the kernel hold reads them: every host these tests name, Ready.

@@ -1070,6 +1070,9 @@ async function validatedVersionsPaint() {
   const choose = (value, active, label) => UI.button(label, `chooseVersionPolicy(${jsArg(value)})`,
     {kind:active ? "pri" : "", attrs:`aria-pressed="${active}" data-need="admin"`, disabled:active});
   const from = r.source === "downloaded" ? "downloaded" : "built into this release";
+  // The tested sets come from a signed list, so not always from the version list.
+  const sets = r.combinations_generated && r.combinations_generated !== r.generated
+    ? `<br>Tested combinations · ${esc(r.combinations_generated.slice(0, 10))} · downloaded` : "";
   host.innerHTML = `<div class="combo-policy">
       <div class="combo-line"><strong>Cluster upgrade strategy</strong><div class="combo-switch" role="group" aria-label="Cluster upgrade strategy">${choose("validated", !custom, "Validated only")}${choose("latest", latest, "Latest stable")}${choose("custom", custom && !latest, "Custom")}</div></div>
       <div class="combo-safety">${icon(custom ? "info" : "shield")}<div>${latest ? "Show one upgrade to the latest stable versions. They may not have been tested together." : custom ? "Choose individual versions or plan a cluster upgrade. Untested combinations are allowed." : "Only offer kernel and platform versions tested together."}
@@ -1077,7 +1080,7 @@ async function validatedVersionsPaint() {
         Host security updates are checked separately every 6 hours and appear in the bell.</div></div>
     </div>
     ${UI.more("Tested versions", `<div class="combo-line combo-catalogue">${UI.button("Browse tested combinations", "browseTestedCombinations()")}
-      <span class="combo-hint">Version list · ${esc(r.generated.slice(0, 10))} · ${from}</span></div>
+      <span class="combo-hint">Version list · ${esc(r.generated.slice(0, 10))} · ${from}${sets}</span></div>
       <p class="combo-hint">Kernel updates also require a test that restarts one host at a time.</p>`)}
     ${r.stale || r.error ? UI.lead("The latest version list may be unavailable. Using the list from " + esc(r.generated.slice(0, 10)) + ".") : ""}`;
   // The policy, host inventory and platform report can arrive in any order.
