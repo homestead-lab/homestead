@@ -48,6 +48,33 @@ def _cluster(read):
     return READY.warning(prior) if prior.get("node") and not prior["ready"] else ""
 
 
+def _local_effects(rows, blocked):
+    """Only device mounts, temporary storage, Longhorn's manager and verified CSI sockets.
+    Keep persistent host paths, other drivers and unverified claims blocked."""
+    effects = []
+    for row in rows:
+        if not MAINTENANCE.on_host(row):
+            continue
+        pod, source, kind = (row.get(key) for key in ("pod", "source", "kind"))
+        if not pod or not source:
+            blocked.append("Incomplete local storage inventory. Review this host in Hosts.")
+            continue
+        if kind == "emptyDir (deleted by drain)":
+            effect = "Temporary files are deleted"
+        elif kind == "host-local path (not moved)" and row.get("instance_manager") is True:
+            effect = "Longhorn manages this host path during the drain"
+        elif (kind == "host-local path (not moved)" and row.get("csi_socket") is True
+              and source == "/var/lib/kubelet/plugins/driver.longhorn.io"):
+            effect = "Longhorn reconnects this storage controller to its local driver"
+        elif kind == "host-local path (not moved)" and source in ("/dev/dri", "/dev/bus/usb"):
+            effect = "The device stays on this host. The app may be interrupted"
+        else:
+            blocked.append(f"{pod} uses {source} ({kind}). Review this storage in Hosts.")
+            continue
+        effects.append({"pod": pod, "source": source, "effect": effect})
+    return sorted(effects, key=lambda item: (item["pod"], item["source"], item["effect"]))
+
+
 def review(plan, read):
     """Return only reviewable facts. Never send raw pod specs or arbitrary options to MCP."""
     blocked = list(plan["blockers"])
@@ -58,12 +85,15 @@ def review(plan, read):
             or not plan["node_uid"] or not plan["boot_id"] or not plan["review_token"]):
         blocked.append("Only a normal restart of a ready host in a multi-host cluster is supported.")
     if plan["drain_blockers"] or plan["requires_blocker_ack"]:
-        blocked.append("Resolve the drain blockers in Hosts before restarting.")
+        blocked.extend(row.get("what") or "Review the drain blocker in Hosts." for row in plan["drain_blockers"])
+        if not plan["drain_blockers"]:
+            blocked.append("Resolve the drain blockers in Hosts before restarting.")
     moves = sorted(i["id"] for i in plan["hold"])
     if plan["stranded"] or any("move" not in i["options"] or not i["hosts"] for i in plan["hold"]):
         blocked.append("Some workloads cannot move. Review downtime in Hosts.")
-    if plan["storage_unknown"] or any(MAINTENANCE.on_host(v) for v in plan["maintenance"]["local_storage"]):
-        blocked.append("Storage is unverified or tied to this host. Review it in Hosts.")
+    effects = _local_effects(plan["maintenance"]["local_storage"], blocked)
+    if plan["storage_unknown"]:
+        blocked.append("Cannot verify the storage inventory. Review it in Hosts.")
     reduced = []
     for v in plan["volumes"]:
         if (v["risk"] not in ("single-copy", "resync") or v["healthy_elsewhere"] < 1
@@ -72,7 +102,7 @@ def review(plan, read):
             blocked.append(f"{v['claim']} needs a complete copy on another host and all copies healthy.")
         if v["risk"] == "single-copy":
             reduced.append(v["claim"])
-    if plan["requires_data_ack"] and not reduced:
+    if plan["requires_data_ack"] and not (reduced or effects):
         blocked.append("Review the storage risk in Hosts.")
     if not blocked:
         try:
@@ -83,7 +113,7 @@ def review(plan, read):
             blocked.append(why)
     return {"node": plan["node"], "ready": not blocked, "blockers": blocked, "move": moves,
             "one_copy_remaining": sorted(reduced), "affected_volumes": len(plan["volumes"]),
-            "warnings": plan["warnings"]}
+            "local_effects": effects, "warnings": plan["warnings"]}
 
 
 def token(plan, facts, issued):
@@ -99,7 +129,7 @@ def preview(plan, read):
     return facts
 
 
-def validate(plan, read, supplied, accept):
+def validate(plan, read, supplied, accept, accept_local=False):
     facts = review(plan, read)
     if not facts["ready"]:
         raise ValueError(" ".join(facts["blockers"])[:550])
@@ -111,4 +141,6 @@ def validate(plan, read, supplied, accept):
         raise ValueError("The host review changed or expired. Run preview_host_restart again.")
     if facts["one_copy_remaining"] and accept is not True:
         raise ValueError("Confirm temporary reduced redundancy for the listed volumes before restarting.")
+    if facts["local_effects"] and accept_local is not True:
+        raise ValueError("Confirm temporary file removal and host device interruptions before restarting.")
     return facts

@@ -144,14 +144,20 @@ def pod_container_rows(pod):
     return rows
 
 
-def image_update_capacity_plan(body, action):
+def image_update_capacity_plan(body, action, *, preview=False):
     """Resolve immutable images and review the whole rollout without writes."""
     if action not in ("update", "rollback"):
         raise ValueError("image action must be update or rollback")
     ns = _dns_name(body.get("ns"), "namespace")
     name = _dns_name(body.get("name"), "workload name")
     guard_managed_smb(ns, name)
-    if action == "update":
+    if action == "update" and preview:
+        # A read-only review precedes approval. Still respect the update
+        # policy and window. Apply checks explicit approval before and after.
+        policy = update_policy_status()
+        if not policy["allows_install"]:
+            raise PermissionError(policy["reason"])
+    elif action == "update":
         enforce_update_policy(body)
     version = body.get("version")
     if version is not None and (action != "update" or not isinstance(version, str)):
@@ -198,7 +204,7 @@ def release_tag(dep, container_name, image=""):
 
 def preview_image_update(body):
     action = body.get("action", "update")
-    prepared, capacity, context = image_update_capacity_plan(body, action)
+    prepared, capacity, context = image_update_capacity_plan(body, action, preview=True)
     old = {c["name"]: c.get("image", "") for c in ROLLOUTS._pod_containers(prepared["current"])}
     images = [{"container": c["name"], "before": old.get(c["name"], ""), "after": c.get("image", ""),
                "before_tag": release_tag(prepared["current"], c["name"], old.get(c["name"], "")),
