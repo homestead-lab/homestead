@@ -169,6 +169,8 @@ def body(node, lifetime=900, name=""):
             "spec": {"nodeName": node, "hostPID": True, "hostIPC": True, "hostNetwork": True,
                      "restartPolicy": "Never", "terminationGracePeriodSeconds": 1,
                      "activeDeadlineSeconds": lifetime, "tolerations": [{"operator": "Exists"}],
+                     # Scripts run in the host's namespaces (HOST); the pod needs no API access.
+                     "automountServiceAccountToken": False,
                      "containers": [{"name": "host", "image": IMAGE,
                                      "command": ["sh", "-c", f"trap 'exit 0' TERM; sleep {lifetime} & wait"],
                                      "securityContext": {"privileged": True, "runAsUser": 0},

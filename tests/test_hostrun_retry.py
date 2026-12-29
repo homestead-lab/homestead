@@ -19,16 +19,19 @@ class Cluster:
 
     def __init__(self, answers):
         self.answers, self.calls = list(answers), 0
+        self.pods, self.argvs = [], []
 
     def send(self, method, path, body=None, **kw):
         result = K.ksend(method, path, body, **kw)
         if method == "POST" and path.endswith("/pods"):
+            self.pods.append(body)
             K.ksend("PATCH", f"{path}/{body['metadata']['name']}/status", {"status": {"phase": "Running"}},
                     ctype="application/merge-patch+json")
         return result
 
     def exec_in(self, *args, **kwargs):
         self.calls += 1
+        self.argvs.append(args[2])
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -89,6 +92,33 @@ class RetryTests(unittest.TestCase):
 
     def test_a_refusal_is_still_a_connection_error_for_other_callers(self):
         self.assertTrue(issubclass(POD_EXEC.ExecRefused, ConnectionError))
+
+
+class HelperPodTests(unittest.TestCase):
+    def cluster(self, runs):
+        cluster = Cluster([b"ok"] * runs)
+        self.enterContext(Kube())
+        self.enterContext(mock.patch.multiple(HOSTRUN, kget=HOSTRUN.kget, ksend=HOSTRUN.ksend,
+                                              exec_in=HOSTRUN.exec_in, NS=HOSTRUN.NS))
+        HOSTRUN.bind(K.kget, cluster.send, cluster.exec_in, "lab")
+        return cluster
+
+    def test_the_helper_starts_without_a_cluster_token(self):
+        cluster = self.cluster(1)
+        HOSTRUN.run("node-2", "echo ok")
+        self.assertIs(False, cluster.pods[0]["spec"].get("automountServiceAccountToken"))
+
+    def test_every_script_runs_in_the_hosts_mount_namespace(self):
+        # So a script reads the host's files, never the pod's: what lets the
+        # pod go without a cluster token.
+        cluster = self.cluster(3)
+        HOSTRUN.run("node-2", "read")
+        HOSTRUN.run("node-2", "fed", stdin=b"input")
+        HOSTRUN.run("node-2", "write", change="Change something")
+        self.assertEqual(["read", "fed", "write"], [argv[-1] for argv in cluster.argvs])
+        for argv in cluster.argvs:
+            entry = argv[:argv.index("--")]
+            self.assertEqual(["nsenter", "-t", "1", "-m"], entry[:4])
 
 
 if __name__ == "__main__":
