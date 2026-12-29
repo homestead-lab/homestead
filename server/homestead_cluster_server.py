@@ -74,18 +74,25 @@ def bind_routes(helpers, **values):
 
 
 # ---------------------------------------------------------------- collectors
+# As often as the leader reads the host list for the pages (PAGE_SECONDS):
+# that read labelled the hosts too, before reading one stopped writing.
+HARDWARE_EVERY = 20
+
+
 def _hardware_loop():
     while True:
         if LEADER.is_leader():
             try:
                 with self_data_activity():
-                    NODES.reconcile_hardware()
-                    PORTS.observe(NODES.node_temps())
-                beat("hardware", 30, leader_only=True)
+                    try:
+                        NODES.reconcile_hardware()
+                    finally:     # a host that was not labelled does not stop the ports' watch
+                        PORTS.observe(NODES.node_temps())
+                beat("hardware", HARDWARE_EVERY, leader_only=True)
             except Exception as error:
-                beat("hardware", 30, error, leader_only=True)
+                beat("hardware", HARDWARE_EVERY, error, leader_only=True)
                 print(f"hardware: {str(error)[:160]}", flush=True)
-        time.sleep(30)
+        time.sleep(HARDWARE_EVERY)
 
 
 def _housekeeping_loop():
