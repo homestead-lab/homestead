@@ -267,7 +267,12 @@ def _run(node, script, timeout, wait, sleep, stdin):
     _clear_ended()
     name = pod_name(node)
     path = f"/api/v1/namespaces/{NS}/pods/{name}"
-    ksend("POST", f"/api/v1/namespaces/{NS}/pods", body(node, lifetime=max(300, timeout + wait + 60), name=name))
+    helper = body(node, lifetime=max(300, timeout + wait + 60), name=name)
+    import homestead_disk_host_lock as HOST_LOCK    # it imports the job store
+    if disk_change := HOST_LOCK.mine(node):
+        # Read by a cluster shutdown (homestead_cluster_shutdown.disk_change_of).
+        helper["metadata"]["annotations"] = {NAMES.key("disk-change"): disk_change}
+    ksend("POST", f"/api/v1/namespaces/{NS}/pods", helper)
     try:
         for _ in range(int(wait * 2)):
             status = (KUBE.get_optional(path, read=kget) or {}).get("status") or {}

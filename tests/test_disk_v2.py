@@ -1,4 +1,5 @@
 """Disk conversion never treats missing evidence as permission to erase."""
+import contextlib
 import copy
 import json
 import os
@@ -264,6 +265,28 @@ class DiskV2Tests(unittest.TestCase):
         first = self.c.start(plan); second = self.c.start(plan)
         self.assertEqual(first['id'], second['id']); self.assertEqual(len(self.c.ops.items), 1)
         self.assertFalse(self.c.writes)
+    def _holds_the_store_while_reading_the_host(self, request):
+        """Whether the job store's lock is held at each read of the host during request."""
+        real, held = V._host_facts, []
+        def facts(*args):
+            held.append(self.c.ops._lock._is_owned()); return real(*args)
+        # The stand-in's job_held is its store's lock; the real one is the job's own.
+        with patch.object(V, '_host_facts', facts), patch.object(self.c.ops, 'job_held', lambda ident: contextlib.nullcontext()):
+            request()
+        self.assertTrue(held)
+        return any(held)
+    def test_other_jobs_go_on_while_a_start_or_an_erase_review_reads_the_host(self):
+        plan = self.c.review()
+        self.assertFalse(self._holds_the_store_while_reading_the_host(lambda: self.c.start(plan)))
+        self.c.tick(); self.c.evacuate(); self.c.tick()
+        self.assertFalse(self._holds_the_store_while_reading_the_host(lambda: V.prepare_review('task-0')))
+    def test_a_job_saved_while_the_start_reads_the_host_still_refuses_it(self):
+        plan, real = self.c.review(), V._host_facts
+        def facts(*args):
+            self.c.ops.items.append({'id': 'other', 'kind': 'platform-upgrade', 'status': 'running', 'ref': {'component': 'longhorn'}})
+            return real(*args)
+        with patch.object(V, '_host_facts', facts), self.assertRaisesRegex(ValueError, 'Finish disk preparation'): self.c.start(plan)
+        self.assertEqual(['platform-upgrade'], [i['kind'] for i in self.c.ops.items])
     def test_evacuation_waits_for_both_inventory_and_rw_health_without_erasing(self):
         self.c.start(); self.c.tick(); self.assertFalse(self.c.jobs)
         self.c.put(LHN('node-1'), ('status', 'diskStatus', 'data', 'scheduledReplica'), {})
@@ -432,7 +455,8 @@ class DiskV2Tests(unittest.TestCase):
         for apply in (lambda: DISKS.set_up({'node': 'node-1', 'device': '/dev/sdc'}), lambda: DISKS.remove('node-2', 'data')):
             reached.clear()
             with self.assertRaises(Exception): apply()
-            self.assertTrue(reached and all(reached), reached)
+            # The job store's lock is held for the check only, not across the change.
+            self.assertTrue(reached and not any(reached), reached)
     def test_rebinding_the_disk_reader_keeps_the_guards_and_the_saved_task(self):
         self.c.awaiting(); reached = self._guarded_disks()
         self.assertTrue(DISKS.v2_tasks())

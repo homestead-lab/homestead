@@ -15,6 +15,7 @@ import urllib.error
 from urllib.parse import quote
 
 import homestead_capacity_review as REVIEW
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_hostrun as HOST
 import homestead_disk_setup as SETUP
 import homestead_disk_region as REGION
@@ -407,8 +408,13 @@ def start(body):
     node, disk, request_id = _name(body.get('node')), _name(body.get('disk')), str(body.get('request_id', ''))
     if body.get('confirm_capacity') is not True or not re.fullmatch(r'[a-f0-9]{24}', request_id):
         raise ValueError('Review and confirm disk evacuation first')
-    with ops.transaction():
-        saved = ops.stored()
+    # The host first, as a disk change takes it: none runs there while this starts.
+    # The job store's lock is let go before the host is read (up to a minute):
+    # no job or disk change this one excludes can start while the host is held,
+    # and ops.start checks the saved jobs once more.
+    with HOST_LOCK.held(node, 'The start of a V2 preparation'):
+        with ops.transaction():
+            saved = ops.stored()
         prior = next((i for i in saved if i.get('kind') == KIND and i.get('ref', {}).get('request_id') == request_id), None)
         if prior:
             if prior['ref'].get('approval') != body.get('capacity_token') or (prior['ref']['node'], prior['ref']['disk']) != (node, disk):
@@ -496,7 +502,7 @@ def _same_volume(volume, row):
 
 
 def prepare_review(operation_id):
-    with ops.transaction():
+    with ops.job_held(operation_id):   # as prepare: the store is not held across its host script
         item = _saved(operation_id)
         ref = item['ref']
         if item.get('status') in ops.TERMINAL or ref['phase'] != 'awaiting-erase':
@@ -965,9 +971,10 @@ def protect_mutations(disks):
     """Keep the saved approval and ordinary disk writes mutually exclusive."""
     @contextmanager
     def scope(node, disk, device):
-        with ops.transaction():
-            mutation_guard(node, disk, device)
-            yield
+        # The check only: the disk change holds the host (homestead_disk_host_lock),
+        # and starting a preparation takes the same lock, so none starts meanwhile.
+        mutation_guard(node, disk, device)
+        yield
     disks.add_guard('disk_v2', scope)
     disks.v2_tasks = tasks
 

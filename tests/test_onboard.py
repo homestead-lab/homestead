@@ -453,6 +453,12 @@ class DiskJobRemovalTests(Base):
             onboard.remove_node("node3")
         self.assertEqual([], self.cluster.sent, "refused before anything changed: no Longhorn PATCH, no DELETE")
 
+    def test_a_host_whose_disk_is_being_set_up_is_not_removed(self):
+        from fakes import disk_change
+        with disk_change.running("node3"), self.assertRaisesRegex(ValueError, "^Setting up /dev/sdb is running on node3"):
+            onboard.remove_node("node3")
+        self.assertEqual([], self.cluster.sent, "refused before anything changed")
+
     def test_each_disk_job_kind_counts(self):
         for label, job in PENDING.items():
             with self.subTest(label):

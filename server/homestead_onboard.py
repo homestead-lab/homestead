@@ -24,6 +24,7 @@ import time
 import urllib.error
 
 import homestead_api_errors as API_ERRORS
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_kube as KUBE
 import homestead_storage_conflicts as CONFLICTS
 import homestead_whole_copy as WHOLE
@@ -739,8 +740,10 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
     # under this lock, so none can be saved in between; afterwards the host is
     # gone. If Longhorn's record is deleted below, a disk retire saved later
     # fails on its first step; if the record is kept (replicas still listed), a
-    # later retire can still run, which is harmless.
-    with OPS.transaction() if OPS is not None else contextlib.nullcontext():
+    # later retire can still run, which is harmless. A disk change is no saved job:
+    # it holds the host's disk lock, taken first, so none runs there meanwhile.
+    with HOST_LOCK.held(name, "The removal of this host") if OPS is not None else contextlib.nullcontext(), \
+            OPS.transaction() if OPS is not None else contextlib.nullcontext():
         left = _require_no_disk_jobs(name, gone, accept_jobs)
         pods, vmis, attachments = _stuck_on(name) if gone else ([], [], [])     # read before anything changes
         log = []
