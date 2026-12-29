@@ -427,7 +427,7 @@ stays too.
 | `HelmChart` `homestead-system-upgrade` and its `Plan`s | `kube-system`, `system-upgrade` | k3s and RKE2 upgrades in progress |
 | `Secret`s `homestead-backup-target` and `homestead-backup-credentials` | `longhorn-system` | Longhorn's backup target still reads its keys from them: backups stop |
 | The object store: `Deployment`, `Service` and claim `homestead-objectstore`, `Secret` `homestead-objectstore-keys` | `lab` | the backups kept in it |
-| The share servers and their records: `homestead-smb`, `homestead-nfs`, `homestead-shares`, `homestead-share-credentials` | `lab` | your network shares |
+| The share servers and their records: `homestead-smb`, `homestead-nfs`, `homestead-shares`, `homestead-share-credentials`, `homestead-share-logins` | `lab` | your network shares |
 | `StorageClass`es Homestead made (`homestead-single-copy`, the ISO class `homestead-isos`, restore classes) | the cluster | volumes made from them |
 | `PriorityClass`es `homestead-critical`, `homestead-normal`, `homestead-low`, or `homestead-<tier>-<value>` | the cluster | Kubernetes refuses a new pod that names a class that is gone, so an app, VM or Helm release still naming one cannot restart, update or move. Delete one only once nothing names it (below) |
 | What Homestead made for an app: its VIP `Service`, firewall `NetworkPolicy`s, `NetworkAttachmentDefinition`s, its environment `Secret`, its outage webhook `Secret` (`homestead-outage-*`) | the app's namespace | the app; without the webhook's `Secret`, its outage webhook |
