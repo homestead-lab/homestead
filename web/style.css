@@ -1474,6 +1474,17 @@ body[data-role="viewer"] .btn.danger{opacity:.4;pointer-events:none}
   align-items:center;gap:14px;padding:11px 13px;border:1px solid var(--line);
   border-radius:12px;background:rgba(255,255,255,.025)}
 .diskrow.smart-failed{border-color:rgba(255,77,79,.42);background:rgba(255,77,79,.06)}
+#nodeHpPower:empty{display:none}
+#nodeDevices .pt-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#nodeDevices .pt-body>.ui-section{margin-top:18px}
+#nodeDevices .ui-section .ui-section+.ui-section{margin-top:16px}
+#nodeDevices .ui-section .ui-section p{margin:4px 0 10px}
+#nodeDevices .ui-table td{overflow-wrap:anywhere}
+@media(min-width:801px){
+  #nodeDevices .ui-table{table-layout:fixed}
+  #nodeDevices .ui-table th:first-child{width:44%}
+  #nodeDevices .ui-table th:nth-child(2){width:16%}
+}
 .hp-power-row,.hp-power-state{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .hp-power-row{justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)}
 .hp-power-row>div:first-child{flex:1 1 260px;min-width:0}

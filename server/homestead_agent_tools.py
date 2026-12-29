@@ -888,7 +888,9 @@ TOOLS = [
     Tool("whoami", "Who am I", None, READ, "This key: its name, its scopes and when it expires.", run=_v1("/api/v1/whoami")),
     Tool("get_status", "Cluster status", "read", READ,
          "The cluster at a glance: nodes, containers, VMs and alerts, counted.", run=_v1("/api/v1/status")),
-    Tool("list_nodes", "List hosts", "read", READ, "Every host with its health and use.", run=_v1("/api/v1/nodes")),
+    Tool("list_nodes", "List hosts", "read", READ, "Every host with its health, use and reported HP BIOS power settings. "
+         "hp_power is null when unavailable. editable means an administrator can review a change in Hardware. "
+         "MCP can only read these settings.", run=_v1("/api/v1/nodes")),
     Tool("get_host_network", "Check host network ports", "read", READ,
          "Link state, speed and counters for one host. tx_timeouts counts transmit stalls since the driver started. "
          "A missing counter is unknown, not zero.",

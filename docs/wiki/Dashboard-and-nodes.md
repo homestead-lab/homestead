@@ -578,6 +578,11 @@ does not restart the host. Plan a managed restart to apply the change.
 If network or disk access is lost, restoring the setting may require physical
 access to BIOS Setup.
 
+After an update the power controls appear when the host probe reports again.
+The read-only MCP tool `list_nodes` and `GET /api/v1/nodes` include `hp_power`.
+It lists the detected switches and whether an administrator can review a
+change in Hardware. A null value means no supported settings were reported.
+
 **Settings → Hardware and storage** names devices on your hosts - a Coral TPU, a Zigbee
 stick, an Intel iGPU - as hardware features containers can ask for. Hosts are
 checked every 30 seconds, so a device plugged in later is found without a

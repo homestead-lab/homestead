@@ -78,6 +78,8 @@ test("reopening the host restores a retained inspection and groups every compani
   await t.ctx.nodeDevicesPaint("node1");
   assert.match(t.body.innerHTML, /IOMMU group 12 · 3 devices/);
   assert.match(t.body.innerHTML, /2 devices move together.*1 PCI bridge stays/);
+  assert.match(t.body.innerHTML, /class="pt-actions"/);
+  assert.doesNotMatch(t.body.innerHTML, /1 device move together/);
   for (const name of ["Named GPU", "GPU audio", "PCI bridge", "IOMMU group 0"]) assert.ok(t.body.innerHTML.includes(name));
   assert.match(t.body.innerHTML, /Refresh devices/);
   assert.match(t.body.innerHTML, /Last checked/);

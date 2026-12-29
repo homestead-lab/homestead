@@ -228,6 +228,55 @@
           },
           "kernel": {
             "type": "string"
+          },
+          "hp_power": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "editable": {
+                "type": "boolean"
+              },
+              "settings": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "PCI Express Power Management": {
+                    "type": "string",
+                    "enum": [
+                      "Enable",
+                      "Disable"
+                    ]
+                  },
+                  "Runtime Power Management": {
+                    "type": "string",
+                    "enum": [
+                      "Enable",
+                      "Disable"
+                    ]
+                  },
+                  "Extended Idle Power States": {
+                    "type": "string",
+                    "enum": [
+                      "Enable",
+                      "Disable"
+                    ]
+                  },
+                  "SATA Power Management": {
+                    "type": "string",
+                    "enum": [
+                      "Enable",
+                      "Disable"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "editable",
+              "settings"
+            ]
           }
         },
         "required": [
@@ -242,7 +291,8 @@
           "pods",
           "vms",
           "os",
-          "kernel"
+          "kernel",
+          "hp_power"
         ]
       },
       "Container": {
