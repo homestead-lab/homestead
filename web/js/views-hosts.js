@@ -95,10 +95,11 @@ function hostCard(n) {
         : '<span class="dim xs">none</span>'}</div></div>
     <div class="host-verdict" data-host-verdict="${esc(hostImpactKey(n))}">${hostVerdictHtml(hostImpactKey(n))}</div>
     <div class="host-actions">${actionBar([
+      { label: "Hardware", run: `openHostHardware(${jsq(n.name)})`, plain: true },
       { label: "Restart host…", run: `nodePowerReview(${jsq(n.name)},'reboot')`, need: "admin", plain: true, tip: "Reviewed first: what moves, what waits for the host, and its volume copies." },
       // A host already in maintenance changes it from its ⋯ (host actions).
       window.hostMaintenanceReview && !window.hostMaintenanceChip?.(n.name, n.site) && { label: "Start maintenance…", run: `hostMaintenanceReview(${jsq(n.name)})`, need: "admin", plain: true, tip: "Mark the host as in maintenance, so its downtime is not counted against its uptime." },
-    ].filter(Boolean), { shown: 2 })}</div></div>`;
+    ].filter(Boolean), { shown: 3 })}</div></div>`;
 }
 
 /* Reads what a restart of each host would stop, then fills each card's

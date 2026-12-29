@@ -567,6 +567,17 @@ unsupported, not failed.
 
 ## Hardware
 
+Open **Hosts → Hardware** on the host card or choose **Open hardware** from
+its **…** menu. On a phone, select the host in the comparison first.
+
+On supported HP hosts, **HP BIOS power settings** shows the switches the
+firmware makes available for PCI Express, runtime power management, extended
+idle states and SATA. An administrator can change one switch at a time after
+confirming the host name. Password-protected settings are read-only. Saving
+does not restart the host. Plan a managed restart to apply the change.
+If network or disk access is lost, restoring the setting may require physical
+access to BIOS Setup.
+
 **Settings → Hardware and storage** names devices on your hosts - a Coral TPU, a Zigbee
 stick, an Intel iGPU - as hardware features containers can ask for. Hosts are
 checked every 30 seconds, so a device plugged in later is found without a

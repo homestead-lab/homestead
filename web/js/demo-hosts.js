@@ -145,7 +145,8 @@
       const report = demoPorts();
       const node = url.searchParams.get("node");
       return node ? report.hosts[node] || { node, available: false, ports: [], conditions: [], reason: "No node probe answers on this host." } : report;
-    }, "/api/node": url => {
+    }, "/api/node/hp-power": () => ({saved: false}),
+    "/api/node": url => {
       const host = nodes.find(n => n.name === url.searchParams.get("name")) || {};
       // A host an ended cluster upgrade left cordoned (scripts/audit_pages.mjs, node-page-cordoned-by-job).
       const by = window.__demoCordonedByJob;

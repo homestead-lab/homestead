@@ -377,6 +377,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/node/cordon` | admin |  | homestead_lifecycle |
 | POST | `/api/node/drain` | admin |  | homestead_nodes |
 | POST | `/api/node/hardware` | admin |  | homestead_nodes |
+| POST | `/api/node/hp-power` | admin |  | homestead_nodes |
 | GET | `/api/node/impact` | viewer |  | homestead_nodes |
 | POST | `/api/node/kernel/boot-validated` | admin |  | homestead_kernel_hold |
 | GET | `/api/node/maintenance` | viewer |  | homestead_host_maintenance |

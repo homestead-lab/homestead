@@ -38,6 +38,22 @@ def _read(p):
     except Exception:
         return None
 
+def hp_power():
+    base = os.path.join(SYS, "class/firmware-attributes/hp-bioscfg")
+    rows = {}
+    for name in ("PCI Express Power Management", "Runtime Power Management",
+                 "Extended Idle Power States", "SATA Power Management"):
+        attr = os.path.join(base, "attributes", name)
+        value = _read(attr + "/current_value")
+        if (value in ("Enable", "Disable") and _read(attr + "/type") == "enumeration"
+                and _read(attr + "/possible_values") in ("Disable;Enable", "Enable;Disable")):
+            rows[name] = value
+    if not rows:
+        return None
+    editable = all(_read(base + "/authentication/" + name + "/is_enabled") == "0" for name in ("Setup Password", "SPM"))
+    return {"settings": rows, "editable": editable}
+
+
 def thermal():
     out = []
     base = os.path.join(SYS, "class/thermal")
@@ -628,7 +644,7 @@ def payload(caller=""):
             "max_c": max(allt) if allt else None,
             "max_source": hottest,
             "cpu_model": cpu_model(),
-            "thermal": t, "hwmon": hw,
+            "thermal": t, "hwmon": hw, "hp_power": hp_power(),
             "sensors": len(t) + len(hw),
             "devices": devices(),
             "disks": disk_activity(caller),

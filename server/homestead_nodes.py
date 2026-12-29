@@ -736,6 +736,11 @@ def _impact(request):
     return cached("impact:" + node, 5, lambda: PLACE.impact(node))
 
 
+def _hp_power(request):
+    import homestead_hp_power
+    return homestead_hp_power.change(request.body, kget)
+
+
 def _smart_test(request):
     b = request.body
     result = SMART.start_test(b.get("node"), b.get("disk"), b.get("test"))
@@ -771,6 +776,7 @@ ROUTES = {
     # Whether the last host restart has settled (#1290): kept a short while, as the page reads it each time.
     ("GET", "/api/nodes/restart-ready"): ("viewer", lambda request: ROUTER.cached(
         "restart-ready", 15, lambda: RESTART_READY.state(kget, OPS.stored()))),
+    ("POST", "/api/node/hp-power"): ("admin", _hp_power),
     ("POST", "/api/node/smart/test"): ("admin", _smart_test),
     ("POST", "/api/node/hardware"): ("admin", lambda request: set_node_hardware(request.body)),
     ("POST", "/api/hardware/rescan"): ("operator", lambda request: {"ok": True, "nodes": reconcile_hardware(fresh=True)}),
